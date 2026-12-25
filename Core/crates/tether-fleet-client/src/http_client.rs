@@ -167,7 +167,7 @@ pub fn probe_hub_health(
                 .connect(url.host(), url.port())
                 .await
                 .map_err(|error| format!("Cannot reach the hub: {error}."))?,
-            None => TcpStream::connect((url.host(), url.port()))
+            None => direct(url.host(), url.port())
                 .await
                 .map_err(|_| "Cannot reach the hub. Check DNS, port and network access.")?,
         };
@@ -962,7 +962,7 @@ impl HttpClient {
         let proxy = forward_proxy::for_host(host, port, self.url.tls()).map_err(through)?;
         let stream = match proxy {
             Some(proxy) => proxy.connect(host, port).await.map_err(through)?,
-            None => TcpStream::connect((host, port)).await.map_err(|error| {
+            None => direct(host, port).await.map_err(|error| {
                 RpcError::Unreachable(format!(
                     "Cannot reach {}: {error}. Check the address, the port and the network.",
                     self.url.authority()
@@ -981,6 +981,16 @@ impl HttpClient {
         }
         Ok(Box::new(stream))
     }
+}
+
+/// A connection to the server itself, without a proxy. Small writes go out at once: with TLS the
+/// end of the handshake and the request are two of them, and Nagle's algorithm would hold the
+/// second until the first is acknowledged.
+async fn direct(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect((host, port)).await?;
+    // It affects speed only, so a socket that refuses it is still used.
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
 }
 
 impl Drop for HttpClient {
@@ -1374,6 +1384,14 @@ mod tests {
         ] {
             assert_eq!(decision(body), None);
         }
+    }
+
+    #[tokio::test]
+    async fn a_direct_connection_sends_small_writes_at_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = direct("127.0.0.1", port).await.unwrap();
+        assert!(stream.nodelay().unwrap());
     }
 
     const TOKEN: &str = "test-only-private-token";
