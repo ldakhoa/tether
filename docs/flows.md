@@ -450,12 +450,12 @@ whole run was recorded.
 
 #### Install the client from a release
 
-On an x86_64 or arm64 Linux runner, choose a release after 0.7.0 with a Linux archive.
+On an x86_64 or arm64 Linux runner, choose a release after 0.8.0 with a Linux archive.
 The action can install it without a Rust toolchain.
 
 ```yaml title="Inputs that use a release"
     install: release
-    version: '0.8.0'
+    version: '0.9.0'
     sha256: <the archive's line in the release's SHA256SUMS, without the file name>
 ```
 

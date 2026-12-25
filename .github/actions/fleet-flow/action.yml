@@ -47,7 +47,7 @@ inputs:
     description: "true builds the locked client from this action revision, false uses tether-fleet on PATH, release downloads a release's program (Linux runners)"
     default: 'true'
   version:
-    description: With install release, the release to download from, such as 0.8.0
+    description: With install release, the release to download from, such as 0.9.0
   sha256:
     description: With install release, the SHA-256 of the archive for the runner's processor, from the release's SHA256SUMS
 outputs:

@@ -2,7 +2,7 @@
 # Adds the Linux archives of tether-fleet and their SHA256SUMS to a release that exists, with the
 # `gh` command, which needs GH_TOKEN and GH_REPO.
 #
-#   Tools/tether-distribution/publish-release.sh v0.8.0 build/fleet-release
+#   Tools/tether-distribution/publish-release.sh v0.9.0 build/fleet-release
 #
 # Nothing in the release is ever overwritten. A file that is there with the same SHA-256 counts as
 # done, so that an upload that failed halfway can be run again; one with other content stops the
