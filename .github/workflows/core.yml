@@ -144,7 +144,22 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
 
+      # A pull request's own cache would serve no other branch, and a few of them fill the
+      # repository's allowance. Pull requests read the one that linux-cache saves on main.
+      - uses: actions/cache/restore@v6
+        if: github.event_name == 'pull_request'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          restore-keys: |
+            core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+
       - uses: actions/cache@v6
+        if: github.event_name != 'pull_request'
         with:
           path: |
             ~/.cargo/registry/index
@@ -157,3 +172,45 @@ jobs:
 
       - name: Checks
         run: Scripts/check.sh
+
+  # Builds only when the dependencies changed or the cache is gone.
+  linux-cache:
+    name: Keep the pull requests' Linux cache
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - name: Look for a cache of these dependencies
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          lookup-only: true
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+      - name: Compile what Scripts/check.sh compiles
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: Core
+        run: |
+          cargo clippy --locked -j 4 --workspace --all-targets
+          cargo test --locked -j 4 --workspace --no-run
+      - uses: actions/cache/save@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
