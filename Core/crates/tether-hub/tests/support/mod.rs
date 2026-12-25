@@ -924,6 +924,16 @@ impl View {
             sender,
         }
     }
+
+    /// The same, and waits until the hub has taken the connection: an answer shows that. A test that
+    /// opens hundreds in a row can otherwise get ahead of a busy hub. The connections it has not
+    /// taken yet then fill the listen queue, and macOS resets the next one.
+    pub async fn connect_and_wait(&self) -> KeptConnection {
+        let mut connection = self.connect().await;
+        let answer = connection.send("GET", "/healthz", &[], Bytes::new()).await;
+        assert!(answer.is_some(), "the hub closed a new connection");
+        connection
+    }
 }
 
 /// An answer that is read as it comes (see [`View::listen`]). Dropping it closes the connection.
