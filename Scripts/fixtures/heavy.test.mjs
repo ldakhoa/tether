@@ -55,4 +55,18 @@ test('a command that has to wait says what it waits for', { skip: process.platfo
     holder.stdin.end('\n')
     assert.equal(await ended, 0)
     assert.equal(printed, 'ran\n')
+
+    // With the holder started by --try and nobody else in line, there is little to say.
+    const optional = spawn(wrapper, ['--try', 'sh', '-c', 'echo started; read line'], { env })
+    t.after(() => optional.kill())
+    await new Promise(resolve => optional.stdout.once('data', resolve))
+    const second = spawn(wrapper, ['echo', 'secret'], { env })
+    let after = ''
+    second.stdout.on('data', data => { after += data })
+    const over = new Promise(resolve => second.once('close', resolve))
+    await sleep(500)
+    assert.equal(second.exitCode, null, 'it waits instead of giving up')
+    optional.stdin.end('\n')
+    assert.equal(await over, 0)
+    assert.equal(after, 'secret\n')
 })

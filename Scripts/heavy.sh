@@ -26,8 +26,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/lib/cargo-target.sh"
 
 lock="${TETHER_HEAVY_LOCK:-/tmp/tether-heavy.lock}"
-# Who holds the lock: process, start time, checkout and command, a line each. The arguments stay
-# out of it, because they can hold anything.
+# Who holds the lock: process, start time, checkout and command, a line each. Of the
+# arguments only the subcommand of cargo, swift and make is kept, because the rest can hold anything.
 holder="${TETHER_HEAVY_LOCK:-$HOME/Library/Caches/tether/heavy}.holder"
 
 # Says on standard error what this command is about to wait for, if the lock is taken.
@@ -35,7 +35,8 @@ announce_wait() {
     local pid="" started="" checkout="" command="" others
     if /usr/bin/lockf -k -s -t 0 "$lock" true 2>/dev/null; then return; fi
     { read -r pid && read -r started && read -r checkout && read -r command; } 2>/dev/null <"$holder" || true
-    others=$(($(pgrep -f "^/usr/bin/lockf -k $lock " | wc -l) - 1))
+    # The holder is one of them. It may be gone by now, and then there may be none.
+    others=$(($({ pgrep -f "^/usr/bin/lockf -k (-t 0 )?$lock " || true; } | wc -l) - 1))
     # A checkout with an older copy of this script does not say that it holds the lock.
     if [[ -n $command && $pid =~ ^[0-9]+$ && $started =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
         echo "heavy.sh: waiting for \`$command\` in $checkout, running for $((($(date +%s) - started) / 60)) min." >&2
@@ -49,7 +50,7 @@ if [ "${1:-}" = "--inside-lock" ]; then
     shift
     # This process becomes the command, so its number stays right until the lock is free again.
     { mkdir -p "$(dirname "$holder")" && printf '%s\n' "$$" "$(date +%s)" "$(basename "$(dirname "$here")")" \
-        "${1##*/}$([[ ${2:-} =~ ^[a-z][a-z-]*$ ]] && echo " $2")" >"$holder"; } 2>/dev/null || true
+        "${1##*/}$([[ ${1##*/} =~ ^(cargo|swift|make)$ && ${2:-} =~ ^[a-z][a-z-]*$ ]] && echo " $2")" >"$holder"; } 2>/dev/null || true
     level="${TETHER_HEAVY_WAIT_LEVEL:-4}"
     limit="${TETHER_HEAVY_WAIT_SECONDS:-600}"
     waited=0
