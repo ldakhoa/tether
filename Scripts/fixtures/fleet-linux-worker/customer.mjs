@@ -106,7 +106,8 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         assert.ok(bytes.length > 10_000, 'the picture is empty')
         return `picture of ${Math.round(bytes.length / 1024)} KB`
     })
-    await steps.run('wrong-abi', `a build for ${foreignAbi} alone is refused before the install`, { needs: ['clean'] }, async () => {
+    // Not every check has such a build.
+    if (foreignApk) await steps.run('wrong-abi', `a build for ${foreignAbi} alone is refused before the install`, { needs: ['clean'] }, async () => {
         const { id } = await fleet.json(fleet.client(['builds', 'upload', foreignApk, '--json'], { token: fleet.writer }))
         const refused = await fleet.device(name, ['install', String(id)], { status: null })
         assert.notEqual(refused.status, 0, 'the build was installed')
