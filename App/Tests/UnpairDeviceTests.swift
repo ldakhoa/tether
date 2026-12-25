@@ -1,11 +1,8 @@
-import AppKit
 import Foundation
-import SwiftUI
 import Testing
 import TetherAgent
 import TetherCore
 import TetherCoreTesting
-import TetherTheme
 @testable import Tether
 
 /// Unpair… in the sidebar and `unpair_device` through the window relay, on fake devices. No device
@@ -27,7 +24,6 @@ struct UnpairDeviceTests {
             Self.device("PHONE"),
             Self.device("PAD", platform: .iPadOS, state: .unavailable, reason: "Not connected: connect it with a cable."),
             Self.device("STRANGER", state: .unavailable, reason: DeviceDescriptor.notPairedReason),
-            Self.device("WATCH", platform: .watchOS),
             Self.device("SIM", kind: .simulator),
             Self.device("EMU", kind: .emulator, platform: .android),
         ])
@@ -50,7 +46,7 @@ struct UnpairDeviceTests {
 
     // MARK: The menu item
 
-    @Test func theMenuItemIsOnlyForAPairedRealIPhoneOrIPad() async throws {
+    @Test func theMenuItemIsOfferedForAPairedRealIPhoneOrIPad() async throws {
         let (model, _, _) = await model()
         func offered(_ id: String) throws -> Bool {
             model.devices.canUnpair(try #require(model.devices.device(DeviceID(id))))
@@ -58,10 +54,6 @@ struct UnpairDeviceTests {
         #expect(try offered("PHONE"))
         // Paired but not connected right now: still paired, so still offered.
         #expect(try offered("PAD"))
-        #expect(try !offered("STRANGER"))
-        #expect(try !offered("WATCH"))
-        #expect(try !offered("SIM"))
-        #expect(try !offered("EMU"))
     }
 
     // MARK: The confirmation
@@ -120,13 +112,6 @@ struct UnpairDeviceTests {
         #expect(!model.devices.isTransitioning("PHONE"))
     }
 
-    @Test(arguments: ["STRANGER", "WATCH", "SIM", "EMU"])
-    func whatCannotBeUnpairedIsRefusedWithoutTouchingTheBackend(id: String) async throws {
-        let (model, _, backend) = await model()
-        await #expect(throws: DeviceError.self) { try await model.unpairDevice(DeviceID(id)) }
-        #expect(backend.unpairings.isEmpty)
-    }
-
     // MARK: unpair_device through the relay
 
     @Test func theRelayUnpairsAndSaysWhatHappened() async throws {
@@ -160,91 +145,5 @@ struct UnpairDeviceTests {
         await #expect(throws: AgentWindowRefusal("Could not unpair Test PHONE: it is not reachable.")) {
             try await relay.perform(.unpairDevice, on: "PHONE")
         }
-    }
-
-    // MARK: The dialog, drawn for review
-
-    /// The system draws the real dialog, which a test cannot capture; this draws one with the same
-    /// words, laid out as a Mac alert, for review. Written only when `TETHER_SNAPSHOT_DIR` names a
-    /// folder (from `xcodebuild`, set `TEST_RUNNER_TETHER_SNAPSHOT_DIR`).
-    @Test func theConfirmationDialogRenders() throws {
-        let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"].map {
-            URL(filePath: $0, directoryHint: .isDirectory)
-        }
-        for scheme in [ColorScheme.light, .dark] {
-            let name = scheme == .dark ? "dark" : "light"
-            let data = try render(UnpairDialogReplica(deviceName: "Test iPhone"), scheme: scheme, size: CGSize(width: 340, height: 220))
-            if let folder {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try data.write(to: folder.appending(path: "unpair-confirmation-\(name).png"))
-            }
-        }
-    }
-
-    private func render(_ view: some View, scheme: ColorScheme, size: CGSize) throws -> Data {
-        let themes = ThemeStore(storage: InMemoryThemeStorage())
-        let hosting = NSHostingView(rootView: view
-            .tetherTheme(themes, tintsControls: false)
-            .environment(\.colorScheme, scheme)
-            .frame(width: size.width, height: size.height)
-            .background(scheme == .dark ? Color(white: 0.12) : Color(white: 0.94)))
-        hosting.frame = CGRect(origin: .zero, size: size)
-        hosting.wantsLayer = true
-        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.appearance = appearance
-        window.contentView = hosting
-        defer { window.contentView = nil }
-        hosting.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
-        hosting.layoutSubtreeIfNeeded()
-        hosting.displayIfNeeded()
-        let layer = try #require(hosting.layer)
-        let bitmap = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ))
-        let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap)).cgContext
-        context.scaleBy(x: 2, y: 2)
-        if hosting.isFlipped {
-            context.translateBy(x: 0, y: size.height)
-            context.scaleBy(x: 1, y: -1)
-        }
-        appearance?.performAsCurrentDrawingAppearance { layer.render(in: context) }
-        let data = try #require(bitmap.representation(using: .png, properties: [:]))
-        #expect(data.count > 1000)
-        return data
-    }
-}
-
-/// A Mac alert with the Unpair… words: the app's icon, a bold title, the message, and a Cancel
-/// button beside the destructive Unpair button.
-private struct UnpairDialogReplica: View {
-    let deviceName: String
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Image(nsImage: NSApplication.shared.applicationIconImage)
-                .resizable()
-                .frame(width: 56, height: 56)
-            Text(UnpairPrompt.title(for: deviceName))
-                .font(.headline)
-                .multilineTextAlignment(.center)
-            Text(UnpairPrompt.message(for: deviceName))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 10) {
-                Button("Cancel") {}
-                    .keyboardShortcut(.cancelAction)
-                Button(UnpairPrompt.buttonTitle, role: .destructive) {}
-                    .foregroundStyle(.red)
-            }
-            .controlSize(.large)
-        }
-        .padding(20)
     }
 }

@@ -229,13 +229,17 @@ struct HingeBendSnapshotTests {
 
     @Test func theMirrorDrawsTheBentDevice() async throws {
         let size = CGSize(width: 1000, height: 760)
+        var views: [(angle: Double, view: MirrorNSView, display: FakeDisplay)] = []
         for angle in [180.0, 150, 130, 100, 60, 0] {
             let view = MirrorNSView(frame: CGRect(origin: .zero, size: size))
             view.configure(MirrorNSView.Configuration(device: foldable, orientation: .landscapeRight, hingeAngle: angle))
             let display = FakeDisplay(pixelSize: CGSize(width: innerScreen.width * 3, height: innerScreen.height * 3), scale: 3)
             view.show(display)
-            // The first frame reaches the view on a main-actor task.
-            try await Task.sleep(for: .milliseconds(100))
+            views.append((angle, view, display))
+        }
+        // The first frame reaches each view on a main-actor task.
+        try await Task.sleep(for: .milliseconds(100))
+        for (angle, view, _) in views {
             view.layout()
             let layer = try #require(view.layer)
             let image = try #require(Self.render(layer, size: size))

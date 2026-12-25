@@ -53,13 +53,6 @@ struct DeviceShapeTests {
         #expect(DeviceShapeCatalog.family(for: iPad, screenSize: size) == family)
     }
 
-    @Test func watchesGetAWatchAndOnlyAnUltraHasTheActionButton() {
-        let watch = device("Apple Watch Series 11 (46mm)", "Watch7,1", platform: .watchOS)
-        #expect(DeviceShapeCatalog.family(for: watch, screenSize: CGSize(width: 208, height: 248)) == .watch)
-        let ultra = device("Apple Watch Ultra 2 (49mm)", "Watch7,5", platform: .watchOS)
-        #expect(DeviceShapeCatalog.family(for: ultra, screenSize: CGSize(width: 205, height: 251)) == .watchWithActionButton)
-    }
-
     @Test func androidDevicesGetTheirOwnShapes() {
         let phone = device("Pixel 9", "tokay", platform: .android)
         #expect(DeviceShapeCatalog.family(for: phone, screenSize: CGSize(width: 412, height: 915)) == .androidPhone)

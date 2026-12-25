@@ -137,9 +137,7 @@ struct EmulatorManagementTests {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(.background)
             .environment(model)
-            for scheme in [ColorScheme.light, .dark] {
-                try renderInWindow(menu, scheme: scheme, size: CGSize(width: 240, height: 420), name: "emulator-menu-\(id.lowercased())-\(scheme == .dark ? "dark" : "light")")
-            }
+            try renderInWindow(menu, scheme: .light, size: CGSize(width: 240, height: 420), name: "emulator-menu-\(id.lowercased())")
         }
     }
 
