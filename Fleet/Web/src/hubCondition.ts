@@ -1,5 +1,46 @@
 import { formatBytes } from '../../../Packages/TetherWebShared/formatBytes.ts';
 
+export const levels = ['error', 'warn', 'info', 'debug'];
+export const periods = ['10m', '1h', '6h', '1d', '7d'];
+
+export function logCommand(level: string, period: string, lines: string) {
+  if (!levels.includes(level) || !periods.includes(period) || !/^(?:[1-9]\d{0,2}|1000)$/.test(lines)) return null;
+  return 'tether-fleet admin logs --level ' + level + ' --since ' + period + ' --lines ' + lines;
+}
+
+// A local example for the operator's admission program. Never copy a real
+// booking, member, token or device into the file.
+export function admissionSample(job: string, trial: boolean, waiting: string, token: string, member: string) {
+  if (!['', 'nightly', 'release'].includes(job)) return { error: 'Choose a sample job.' };
+  if (![waiting, token, member].every(value => /^(0|[1-9]\d{0,3})$/.test(value))) {
+    return { error: 'Enter whole counts from 0 to 9999.' };
+  }
+  if (Number(member) < Number(token)) return { error: 'Member holds must include all holds by this token.' };
+  const session = 'A'.repeat(43);
+  const filename = ['admission', job || 'none', trial ? 'trial' : 'ci', waiting, token, member].join('-') + '.json';
+  const command = 'tether-hub admission test --request ' + filename;
+  return { filename, command, text: JSON.stringify({
+    version: 1, request: '1790000000-00000000-0000-4000-8000-00000000a001', kind: 'booking',
+    token: { id: 'B'.repeat(22), label: trial ? 'Trial' : 'CI' }, member: 'm_0123456789',
+    requirements: { sessionId: session, revision: 'C'.repeat(43), leaseSeconds: 300, waitSeconds: 60 },
+    candidates: [{ session, mac: 'Test Mac', platform: 'iOS', model: 'iPhone 17', tags: [] }],
+    device: session, waiting: Number(waiting), holding: { token: Number(token), member: Number(member) },
+    metadata: job ? { job } : {},
+  }, null, 2) + '\n' };
+}
+
+export interface Delivery {
+  email_delivery: boolean;
+  approved: string[];
+}
+
+export function deliveryStatus(info: Delivery) {
+  const count = info.approved.length;
+  const mail = info.email_delivery ? 'Mail relay configured' : 'Mail relay not configured';
+  const hooks = count ? count + ' approved review destination' + (count === 1 ? '' : 's') : 'No approved review destinations';
+  return { mail, hooks };
+}
+
 export interface Condition {
   hub: { running: boolean; version: string; started_at: number; settings_reload?: { at: number; result: string } };
   hosts: { connected: boolean }[];

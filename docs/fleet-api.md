@@ -93,9 +93,10 @@ Which of `401` and `403` a caller who is not on a route's `**Callers:**` line ge
 | administrator token | `401` | `403` | `401` | `401` | `401` | `403` | `403` |
 | unknown or revoked token | `401` | `403` | `403` | `401` | `401` | `403` | `401` |
 
-Two exceptions: a viewer who asks for [readiness](#get-apiaccountreadiness), or for the devices,
-systems or saved devices [they could book](#get-apiaccountdevicesexplain), gets `403`, and so does
-every member but an administrator who asks for [components](#components).
+A viewer gets `403` for [readiness](#get-apiaccountreadiness) and for the devices, systems or
+saved devices [they could book](#get-apiaccountdevicesexplain). A signed-in member without
+administrator access gets `403` for [components](#components) and
+[delivery settings](#get-apiaccountdelivery).
 
 The first two columns of the table assume that a request without a token which changes something
 carries the hub's own `origin`. Without it the answer is `403`, signed in or not.
@@ -1369,6 +1370,27 @@ the run takes no more reports.
 The hub tells a URL about review events. Only URLs listed in `review-hooks.json` in the hub's
 state folder may be used; see [Review webhooks](review-hooks.md). Every route here needs a
 caller who may write, even to read.
+
+### `GET /api/account/delivery`
+
+The delivery settings in effect for this hub. A signed-in administrator can see the approved
+review destinations, including those without an active registration. Changing the list and
+configuring the mail relay require access to the hub computer.
+
+**Callers:** admin.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The current configuration. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| email_delivery | boolean | The hub has a mail relay configured. It does not send a test message. |
+| approved | [string] | The exact review webhook URLs approved at startup. No signing secrets. |
 
 ### `GET /api/v1/webhooks`
 
