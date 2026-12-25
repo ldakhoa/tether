@@ -12,6 +12,7 @@ use crate::environment::Environment;
 use crate::files::{self, shown};
 use crate::manager::{Loaded, Manager, System};
 use crate::unit::{self, Installed, Ownership, Unit};
+use crate::wsl::{TO_WSL_2, TURN_ON_SYSTEMD, Wsl};
 use crate::{Home, Identity, Kind, Platform, Service, log};
 
 /// How long `install` and `start` wait for the program's own answer.
@@ -397,10 +398,27 @@ fn said(
     lines
 }
 
+/// What to say on a Linux machine that systemd does not run, with what turns it on where that is
+/// known: in a distribution inside Windows it is off unless a file says otherwise.
+pub fn no_systemd(context: &Context) -> String {
+    match context.system.machine().wsl {
+        Some(Wsl::One) => format!(
+            "This is WSL 1, which has no systemd, so no service can run. {TO_WSL_2}"
+        ),
+        Some(Wsl::Two) => format!(
+            "systemd does not run in this WSL distribution, so no service can run: {TURN_ON_SYSTEMD}."
+        ),
+        None => "systemd does not run this machine, so no service can run. Start the program yourself, or from the service manager this machine has.".into(),
+    }
+}
+
 /// What to say when nobody is logged in to run a service.
 fn no_session(context: &Context) -> String {
     match context.platform {
         Platform::Launchd => "Nobody is logged in to this Mac's desktop, so there is no session to run the service in (an SSH login has none). Log in at the Mac, or with Screen Sharing, then run this again. Nothing was written.".into(),
+        Platform::Systemd if !context.system.machine().systemd => {
+            format!("{} Nothing was written.", no_systemd(context))
+        }
         Platform::Systemd => format!(
             "There is no systemd user manager for this login (systemctl --user cannot connect). Log in on the machine, or have an administrator run loginctl enable-linger {}, then run this again. Nothing was written.",
             context.user
@@ -725,13 +743,19 @@ fn platform_notes(context: &Context) -> Vec<String> {
         Platform::Launchd => vec![
             "It runs while you are logged in and starts again at your next login. After the Mac restarts, nothing runs until this account logs in: turn on automatic login in System Settings ▸ Users & Groups. With FileVault on, macOS does not log in automatically, so someone has to unlock the Mac after each restart.".into(),
         ],
-        Platform::Systemd => match context.manager().lingers(&context.user) {
-            Some(true) => Vec::new(),
-            _ => vec![format!(
-                "It runs while you are logged in. To keep it running after you log out and start it at boot, an administrator runs: loginctl enable-linger {}",
-                context.user
-            )],
-        },
+        Platform::Systemd => {
+            let mut notes = Vec::new();
+            if context.manager().lingers(&context.user) != Some(true) {
+                notes.push(format!(
+                    "It runs while you are logged in. To keep it running after you log out and start it at boot, an administrator runs: loginctl enable-linger {}",
+                    context.user
+                ));
+            }
+            if context.system.machine().wsl.is_some() {
+                notes.push("Windows ends a distribution that no Windows program uses, with every service in it, and starts none by itself. A scheduled task in Windows keeps this one running: see \"A Windows PC\" in docs/fleet-disposable-workers.md.".into());
+            }
+            notes
+        }
     }
 }
 
@@ -1010,6 +1034,8 @@ pub fn entry_text(context: &Context, entry: &Entry) -> String {
         State::NotLoaded => format!(
             "{name}: not loaded: {}",
             match context.platform {
+                Platform::Systemd if !context.system.machine().systemd =>
+                    "systemd does not run here",
                 Platform::Launchd => "nobody is logged in to this account's desktop",
                 Platform::Systemd =>
                     "there is no user bus; log in, or ask an administrator for loginctl enable-linger",
