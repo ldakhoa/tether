@@ -689,7 +689,10 @@ It checks what a worker needs: the SDK with adb and the emulator, the system ima
 newest for this processor, `google_apis` before the Play Store), hardware acceleration (`/dev/kvm`
 present and openable by this user on Linux, the hypervisor on a Mac), free disk in your home folder
 (it fails below 4 GiB, where no emulator starts, and warns below 8 GiB), 4 GiB of memory, and
-whether the machine is itself virtual. A worker needs no JDK and no command-line tools. With
+whether the machine is itself virtual. On Linux it also names the libraries the emulator lacks: a
+failure when the emulator without a window, which a worker starts, cannot run. In
+[WSL](fleet-disposable-workers.md#a-windows-pc) it checks the distribution: WSL 2, systemd, and an SDK
+that is not on a Windows drive. A worker needs no JDK and no command-line tools. With
 `--json`, the lines about the machine have ids starting with `serve_`. It installs nothing and
 starts nothing.
 
@@ -754,7 +757,11 @@ users you trust. What a leased app reaches is another matter, below.
 
 `TETHER_ANDROID_AGENT_DEX` points at the UI tree reader when it is not beside the executable;
 without it the tree comes from `uiautomator`. On Linux, emulators draw in software
-(`swiftshader`) unless a lease asks for the host's graphics.
+(`lavapipe`) unless a lease asks for the host's graphics. The emulator package brings Lavapipe
+with it, so the machine needs no graphics packages. Emulator 36.4.9 made it the default for
+software drawing, and the workers are checked with 37.3.10: update an older emulator. When an
+emulator crashes, the kernel writes no core dump of it, which would hold gigabytes of the guest's
+memory.
 
 ### What a leased app can reach
 

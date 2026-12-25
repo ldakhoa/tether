@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use tether_core::device::DeviceRegistry;
 use tether_core::host::{ApprovalDecision, FixedApprovals, NoObserver};
 use tether_core::server::AgentServer;
-use tether_core::server::socket::scratch_socket_path;
 use tether_core::statefile::{ServerState, ServerSwitch, write_state};
 use tether_core::testing::FakeBackend;
 use tether_core::tools::ToolHost;
@@ -70,7 +69,7 @@ fn server(socket: PathBuf) -> AgentServer {
 
 #[test]
 fn relays_to_a_live_server() {
-    let socket = scratch_socket_path("helper");
+    let socket = tether_scratch::socket_path("helper");
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = server(socket.clone());
     runtime.block_on(server.start()).unwrap();
@@ -95,7 +94,7 @@ fn relays_to_a_live_server() {
 
 #[test]
 fn says_the_server_is_off_within_a_second() {
-    let socket = scratch_socket_path("helper");
+    let socket = tether_scratch::socket_path("helper");
     // This test process plays the app: alive, server off.
     write_state(&socket, &ServerState::current(ServerSwitch::Off)).unwrap();
     let started = Instant::now();
@@ -119,7 +118,7 @@ fn says_the_server_is_off_within_a_second() {
 
 #[test]
 fn does_not_launch_when_told_not_to() {
-    let socket = scratch_socket_path("helper");
+    let socket = tether_scratch::socket_path("helper");
     let mut child = helper(&socket, &[("TETHER_MCP_NO_LAUNCH", "1")]);
     let replies = exchange(&mut child, &[initialize()]);
     assert!(
@@ -133,7 +132,7 @@ fn does_not_launch_when_told_not_to() {
 
 #[test]
 fn launches_through_open_and_waits_for_the_server() {
-    let socket = scratch_socket_path("helper");
+    let socket = tether_scratch::socket_path("helper");
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let marker = socket.parent().unwrap().join("open-args");
     let stub = socket.parent().unwrap().join("open");
@@ -171,7 +170,7 @@ fn launches_through_open_and_waits_for_the_server() {
 
 #[test]
 fn a_failed_launch_is_reported() {
-    let socket = scratch_socket_path("helper");
+    let socket = tether_scratch::socket_path("helper");
     let mut child = helper(&socket, &[]);
     let replies = exchange(
         &mut child,

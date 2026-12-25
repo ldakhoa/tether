@@ -7,7 +7,6 @@ use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -312,18 +311,6 @@ where
 
 // MARK: Engines
 
-static COUNTER: AtomicU32 = AtomicU32::new(0);
-
-pub fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "tether-net-test-{name}-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
 pub struct Harness {
     pub engine: Engine,
     pub port: u16,
@@ -356,7 +343,7 @@ impl Harness {
 }
 
 pub async fn harness(name: &str, pki: &Pki, change: impl FnOnce(&mut EngineConfig)) -> Harness {
-    let dir = temp_dir(name);
+    let dir = tether_scratch::path(name);
     let mut config = EngineConfig::new(&dir);
     config.extra_root_certificates = vec![pki.root_der.to_vec()];
     change(&mut config);

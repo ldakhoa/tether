@@ -4,7 +4,7 @@
 use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use socket2::{Domain, SockAddr, Socket, Type};
 
@@ -183,19 +183,13 @@ pub fn remove(path: &Path) {
     }
 }
 
-/// A short private path for tests: `$TMPDIR` can be too long for a socket.
-pub fn scratch_socket_path(tag: &str) -> PathBuf {
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    PathBuf::from(format!("/tmp/tether-{tag}-{}/mcp.sock", &id[..12]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn rejects_long_paths() {
-        let long = PathBuf::from(format!("/tmp/{}/mcp.sock", "x".repeat(100)));
+        let long = std::path::PathBuf::from(format!("/tmp/{}/mcp.sock", "x".repeat(100)));
         assert!(matches!(
             check_length(&long),
             Err(SocketError::PathTooLong { .. })
@@ -204,7 +198,7 @@ mod tests {
 
     #[test]
     fn an_inherited_descriptor_does_not_extend_socket_ownership() {
-        let path = scratch_socket_path("claim");
+        let path = tether_scratch::socket_path("claim");
         let initial = claim(&path).unwrap();
         // A concurrent spawn can hold the same open file description until exec.
         let inherited = initial.0.try_clone().unwrap();
@@ -219,7 +213,7 @@ mod tests {
 
     #[tokio::test]
     async fn listens_privately_and_recovers_a_stale_socket() {
-        let path = scratch_socket_path("sock");
+        let path = tether_scratch::socket_path("sock");
         let (ownership, listener) = claim_and_listen(&path).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);

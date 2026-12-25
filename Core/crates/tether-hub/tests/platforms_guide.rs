@@ -13,12 +13,28 @@ fn read(path: &str) -> String {
         .replace("\r\n", "\n")
 }
 
-/// The workflows of the automated checks, as one text.
-fn workflows() -> String {
-    std::fs::read_dir(sources::root().join(".github/workflows"))
-        .unwrap()
-        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
-        .collect()
+/// The workflows of the automated checks, each with the runners it names whose label starts with
+/// one of `kinds` and goes on with a version.
+fn runners(kinds: &[&str]) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(sources::root().join(".github/workflows")).unwrap() {
+        let entry = entry.unwrap();
+        let file = entry.file_name().into_string().unwrap();
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+            let named = kinds.iter().any(|kind| {
+                word.strip_prefix(kind).is_some_and(|version| {
+                    version == "latest" || version.starts_with(|c: char| c.is_ascii_digit())
+                })
+            });
+            if named {
+                found.push((file.clone(), word.to_owned()));
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 #[test]
@@ -36,29 +52,18 @@ fn the_guide_on_new_releases_names_the_version_and_runner_in_use() {
         section.contains(&format!("needs macOS {major} or later")),
         "{section}"
     );
-    let workflows = workflows();
-    let mut runners: Vec<&str> = workflows
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-        .filter(|word| {
-            ["macos-", "xcode-"].iter().any(|kind| {
-                word.strip_prefix(kind)
-                    .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
-            })
-        })
-        .collect();
-    runners.sort_unstable();
-    runners.dedup();
+    let runners = runners(&["macos-", "xcode-"]);
     assert!(!runners.is_empty());
-    for runner in runners {
+    for (file, runner) in runners {
         assert!(
             section.contains(&format!("`{runner}`")),
-            "the checks run on {runner}: {section}"
+            "{file} runs on {runner}: {section}"
         );
     }
 }
 
 #[test]
-fn the_table_of_systems_offers_windows_only_the_browser_while_nothing_is_built_for_it() {
+fn the_table_of_systems_offers_windows_the_browser_and_wsl_while_nothing_is_built_for_it() {
     let guide = read("docs/fleet.md");
     let section = guide
         .split_once("\n## What each system can do\n")
@@ -82,8 +87,15 @@ fn the_table_of_systems_offers_windows_only_the_browser_while_nothing_is_built_f
             "{row:?}"
         );
     }
-    // The day something is built or published for Windows, the table has to say so.
-    assert!(!workflows().contains("windows-"));
+    // The workers a Windows PC lends are Linux programs inside WSL 2.
+    let workers = "Lend Android emulators to agents and CI";
+    let workers = rows.iter().find(|row| row[0] == workers).unwrap();
+    assert!(workers[3].starts_with("In [WSL 2]"), "{workers:?}");
+    // Their check is the only one on Windows. The day something is built or published for Windows
+    // itself, the table has to say so.
+    for (file, runner) in runners(&["windows-"]) {
+        assert_eq!(file, "fleet-windows-wsl.yml", "{runner}");
+    }
     let package: serde_json::Value =
         serde_json::from_str(&read("Tools/tether-distribution/package.json")).unwrap();
     assert_eq!(package["os"], serde_json::json!(["darwin"]));

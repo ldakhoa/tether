@@ -75,11 +75,11 @@ struct DiagnosticsExportTests {
         let report = try #require(export.report)
         #expect(report.sections.map(\.id) == ["planted", "settings"])
 
-        let folder: URL
-        if let kept = ProcessInfo.processInfo.environment["TETHER_DIAGNOSTICS_OUTPUT"], !kept.isEmpty {
-            folder = URL(filePath: kept, directoryHint: .isDirectory)
-        } else {
-            folder = FileManager.default.temporaryDirectory.appending(path: "DiagnosticsExportTests-\(UUID().uuidString)")
+        let kept = ProcessInfo.processInfo.environment["TETHER_DIAGNOSTICS_OUTPUT"].flatMap { $0.isEmpty ? nil : $0 }
+        let folder = kept.map { URL(filePath: $0, directoryHint: .isDirectory) }
+            ?? FileManager.default.temporaryDirectory.appending(path: "DiagnosticsExportTests-\(UUID().uuidString)")
+        defer {
+            if kept == nil { try? FileManager.default.removeItem(at: folder) }
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let saved = try #require(await export.save(to: folder.appending(path: DiagnosticsSetup.defaultFileName(for: Date()))))

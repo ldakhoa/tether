@@ -12,7 +12,7 @@ use tether_core::tools::catalog::Tool;
 use tether_core::tools::{ToolFailure, user_defaults};
 
 fn app_folder() -> String {
-    let folder = scratch_dir("safety-apps");
+    let folder = tether_scratch::folder("safety-apps");
     let app = folder.join("Notes.app");
     std::fs::create_dir_all(&app).unwrap();
     app.to_string_lossy().into_owned()
