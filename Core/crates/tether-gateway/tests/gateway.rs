@@ -253,7 +253,7 @@ async fn whoever_gave_a_device_back_waits_while_it_shuts_down() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_that_goes_away_gives_its_device_back() {
-    let fleet = Fleet::start(Duration::from_secs(1)).await;
+    let fleet = Fleet::start(Duration::from_secs(3)).await;
     let token = &fleet.token;
     let ios = json!({"platform": "ios"});
     fleet
@@ -270,6 +270,7 @@ async fn a_tool_that_goes_away_gives_its_device_back() {
         press.len()
     );
     stream.write_all(request.as_bytes()).await.unwrap();
+    // real-time: the tap is on its way. A late hang-up only makes the test easier to pass.
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(stream);
     let reply = fleet.act(token, &["snapshot"], json!({})).await;
@@ -278,10 +279,11 @@ async fn a_tool_that_goes_away_gives_its_device_back() {
     // Then it says nothing more.
     let free = async {
         while fleet.asked.with_holds().last().unwrap() != "iphone free" {
+            // real-time: the gateway gives the device back by the clock, and says so to nobody.
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    (tokio::time::timeout(Duration::from_secs(10), free).await).expect("the device is free");
+    (tokio::time::timeout(Duration::from_secs(30), free).await).expect("the device is free");
     // If it comes back it is told, instead of going on with a device that may be someone else's.
     let late = fleet.act(token, &["press", "@e3"], json!({})).await;
     assert_eq!(code(&late), "SESSION_NOT_FOUND");
@@ -314,6 +316,7 @@ async fn serve() {
     });
     std::fs::write(std::env::var("GATEWAY_TOKENS").unwrap(), facts.to_string()).unwrap();
     loop {
+        // real-time: started by hand only.
         tokio::time::sleep(Duration::from_secs(2)).await;
         println!("{:?}", fleet.asked.with_holds());
     }

@@ -2,9 +2,9 @@
 //! front of it.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -29,10 +29,11 @@ pub fn png() -> Vec<u8> {
 /// What the Mac was asked to do, as `<device> <tool>`, in order, with `take` and `free` for the
 /// start and the end of a hold.
 #[derive(Clone, Default)]
-pub struct Asked(Arc<Mutex<Vec<String>>>, Arc<Mutex<Option<Instant>>>);
+pub struct Asked(Arc<Mutex<Vec<String>>>, Arc<AtomicUsize>);
 
-/// How long the tablet shuts down after a hold, for which it was started.
-const SHUTS_DOWN: Duration = Duration::from_millis(1500);
+/// How many claims the tablet refuses after a hold, for which it was started, as if it were still
+/// shutting down.
+const REFUSED: usize = 2;
 
 impl Asked {
     /// The steps, without the holds around them.
@@ -115,8 +116,8 @@ impl HostActions for TestMac {
 #[async_trait]
 impl DeviceAgent for TestDevice {
     async fn claim(&self) -> Result<(), agent::ClaimError> {
-        let stopping = self.asked.1.lock().unwrap();
-        if self.id == "ipad" && stopping.is_some_and(|since| since.elapsed() < SHUTS_DOWN) {
+        let left = |left: usize| left.checked_sub(1);
+        if self.id == "ipad" && self.asked.1.try_update(Relaxed, Relaxed, left).is_ok() {
             return Err(agent::ClaimError::Waiting(agent::Admission::Capacity));
         }
         self.claimed.store(true, Relaxed);
@@ -148,7 +149,7 @@ impl DeviceAgent for TestDevice {
                 message: "unknown_ref: @e99 was never issued on this device.".into(),
             },
             "tap" => {
-                // Long enough for a caller to hang up in the middle.
+                // real-time: long enough to hang up in the middle. A later one fails nothing.
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 if argument("ref") == "@e3" {
                     self.screen.lock().unwrap().1 = true;
@@ -206,7 +207,7 @@ impl DeviceAgent for TestDevice {
     async fn release(&self) {
         // A refused claim ends in a release too.
         if self.id == "ipad" && self.claimed.load(Relaxed) {
-            *self.asked.1.lock().unwrap() = Some(Instant::now());
+            self.asked.1.store(REFUSED, Relaxed);
         }
         self.asked.note(&self.id, "free");
     }
@@ -380,6 +381,7 @@ impl Fleet {
                 if reply["result"]["ok"] == true {
                     break;
                 }
+                // real-time: a look over HTTP, repeated until the Mac is there.
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
