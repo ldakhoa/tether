@@ -232,7 +232,7 @@ fi
 echo "==> $(basename "$DMG")"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
-hdiutil create -quiet -volname "Tether" -srcfolder "$STAGE" -format UDZO "$DMG"
+hdiutil create -quiet -volname "Tether" -srcfolder "$STAGE" -format ULMO "$DMG"
 codesign --force "$TIMESTAMP" --sign "$IDENTITY" "$DMG"
 
 if [[ "$NOTARIZE" -eq 1 ]]; then
