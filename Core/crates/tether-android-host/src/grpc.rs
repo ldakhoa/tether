@@ -126,20 +126,6 @@ pub fn fields(mut data: &[u8]) -> Option<Vec<(u32, ProtoValue<'_>)>> {
     Some(found)
 }
 
-fn field<'a>(data: &'a [u8], number: u32) -> Option<ProtoValue<'a>> {
-    fields(data)?
-        .into_iter()
-        .find(|(field, _)| *field == number)
-        .map(|(_, value)| value)
-}
-
-fn string_field(data: &[u8], number: u32) -> Option<String> {
-    match field(data, number)? {
-        ProtoValue::Bytes(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
-        _ => None,
-    }
-}
-
 // MARK: Requests
 
 /// One finger of a touch event, in framebuffer pixels of the native orientation.
@@ -210,20 +196,6 @@ pub fn gps_request(latitude: f64, longitude: f64, altitude: f64) -> Vec<u8> {
     writer.double(6, altitude);
     writer.int(7, 4);
     writer.data
-}
-
-/// What `getStatus` says.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Status {
-    pub version: String,
-    pub booted: bool,
-}
-
-pub fn status(reply: &[u8]) -> Status {
-    Status {
-        version: string_field(reply, 1).unwrap_or_default(),
-        booted: matches!(field(reply, 3), Some(ProtoValue::Varint(value)) if value != 0),
-    }
 }
 
 // MARK: Client
@@ -408,8 +380,9 @@ impl Grpc {
             .map(drop)
     }
 
-    pub async fn status(&self) -> Result<Status, HostError> {
-        Ok(status(&self.unary("getStatus", &[]).await?))
+    /// Asks for the emulator's status, to learn whether it answers this client.
+    pub async fn status(&self) -> Result<(), HostError> {
+        self.unary("getStatus", &[]).await.map(drop)
     }
 }
 
@@ -525,12 +498,10 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn calls_with_the_token_and_reads_the_reply() {
+    async fn calls_with_the_token() {
         let (port, calls) = fake_grpc("token").await;
         let grpc = Grpc::new(port, Some("token".into()));
-        let status = grpc.status().await.unwrap();
-        assert!(status.booted);
-        assert_eq!(status.version, "37.3.10");
+        grpc.status().await.unwrap();
         grpc.send_key_name("GoHome").await.unwrap();
         let calls = calls.lock().unwrap();
         assert_eq!(calls[1].0, "sendKey");

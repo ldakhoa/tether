@@ -16,6 +16,7 @@ hub's own refusals; this page gathers them with the rest.
 - [Builds and uploads](#builds-and-uploads)
 - [Agents](#agents)
 - [CI and flow runs](#ci-and-flow-runs)
+- [A Windows PC lends nothing](#a-windows-pc-lends-nothing)
 - [A service does not run](#a-service-does-not-run)
 - [An update does not go through](#an-update-does-not-go-through)
 - [Collect diagnostics](#collect-diagnostics)
@@ -178,7 +179,7 @@ one token.
 | --- | --- | --- |
 | "This link is no longer available. Open Devices and choose the device again." | The page could not pair with the Mac. The usual cause on a new set-up is a proxy that does not pass WebSocket upgrades: the hub then logs "refused a request from … with HTTP 426 for /h/…: it was not a WebSocket upgrade". It also appears when the page was opened without a pairing or saved code, or when the Mac refused or did not answer the pairing. | Check the hub's log for HTTP 426 and pass the `Upgrade` and `Connection` headers ([What to send](fleet-proxy.md#what-to-send)); otherwise open Devices and choose the device again. |
 | "The connection to Tether was lost." (repeating) | A browser that has paired with this Mac before could not keep its connection, and keeps trying. Behind a new proxy the cause is the same: it does not pass WebSocket upgrades. | Check the hub's log for HTTP 426 and pass the `Upgrade` and `Connection` headers ([What to send](fleet-proxy.md#what-to-send)). |
-| "The fleet’s hub cannot be reached. This page reconnects by itself when it is back." | A device page that was open lost the hub: it stopped or restarted, or the network or proxy between the browser and it dropped. The page tries again with growing waits and opens the device again once the hub answers. | Wait, or choose Try Now. If it stays, check `tether-hub health` on the hub's computer and the proxy. |
+| "The fleet’s hub cannot be reached. This page reconnects by itself when it is back." | A device page that was open lost the hub: it stopped or restarted, or the network or proxy between the browser and it dropped. The page tries again by itself and opens the device again once the hub answers. While it is in view it waits at most 3 seconds between tries, or 10 seconds after 10 minutes without an answer. A hidden page waits up to 30 seconds, and tries at once when you return to it. | Wait, or choose Try Now. If it stays, check `tether-hub health` on the hub's computer and the proxy. |
 | "This Mac is too busy to take another device now: …. Try again later, or pick another Mac." | The Mac's processor or memory use is above the load limit (80 percent unless changed); the reason names which, as "its processor is over 80% in use" or "over 80% of its memory is in use". | Try later, choose another Mac, or change `--load-limit`. See [When a Mac is full](fleet-sessions.md#when-a-mac-is-full). |
 | "service_tier_unavailable: …" | The Mac's owner [does not accept](fleet-sessions.md#service-tiers-of-a-mac) the service tier the start asks for, or no matching Mac does. Nothing was started. | Leave `--service-tier` out, choose another tier, or change `service-tiers` on the Mac, and `android-service-tier` for [its emulators](fleet-sessions.md#service-tiers-of-android-emulators). |
 | "Live views are turned off on this Mac." | The Mac runs with `watching` off. | Use tools and screenshots, choose another Mac, or run `tether serve config set watching on` on the Mac and restart it. |
@@ -240,12 +241,14 @@ one token.
 | `cmdline_tools` | `android` | `sdkmanager` or `avdmanager` is missing | Install the command-line tools (latest) |
 | `adb` | `android` | `adb` is missing | Install Platform-Tools |
 | `emulator` | `android` | The emulator is missing | Install the Android Emulator in SDK Manager |
+| `emulator_libraries` | `android` | The machine lacks a library an emulator program is linked to | Install the packages the message names. With `--serve` it is a warning when only the emulator with a window needs it |
 | `aapt` | `android` | `aapt` is missing | Install Build-Tools |
 | `image` | `android` | No phone image for this processor | Install a system image that matches the processor |
 | `avd` | `android` | No virtual device is configured | Create one in Device Manager or with `avdmanager` |
 | `serve_image`, `serve_acceleration`, `serve_disk`, `serve_memory`, `serve_virtual` | `android --serve` | This machine cannot serve emulators to a hub | Do what the message says: an image, hardware virtualization, disk or memory |
+| `serve_wsl` | `android --serve`, `workers` | This WSL distribution cannot keep workers running | See [A Windows PC lends nothing](#a-windows-pc-lends-nothing) |
 | `worker_state` | `worker` | The state folder is missing, linked or open to others | Use an existing private folder of the worker's account |
-| `emulator_cleanup` | `worker` | An emulator may still run or was not cleaned up (`FleetAVDs` on a Mac, `FleetWorld` on a Linux machine) | Check for a running worker and confirm the guest exited before recovery |
+| `emulator_cleanup` | `worker` | An emulator may still run or was not cleaned up (`FleetAVDs` on a Mac, `FleetWorld` on a Linux machine, also for a container) | Check for a running worker and confirm the guest exited before recovery |
 | `simulator_cleanup` | `worker` | A disposable simulator may be left over | Inspect the private device set and creation log |
 | `shared_cleanup` | `worker` | A shared device's shutdown is unfinished | [Recover a shared device](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) |
 | `pool_slot_cleanup` | `worker` | The pool slot is marked occupied | Verify the worker ended and its guest is gone before reuse |
@@ -356,6 +359,21 @@ from before.
 | "Device ownership check timed out." (the run is reported as interrupted) | While a run holds a device, the CLI asks the Mac about once a second, and again before and after the command, to prove the run still holds it, and waits up to five seconds for each answer. When the Mac, the hub or the computer running the CLI is too busy to answer in time, the CLI stops the command, or does not start it, rather than go on with a device the run may no longer hold. | Run it again. If it happens again, run fewer suites or devices on that Mac at once, or give the Mac and the hub more CPU and memory. See [Run an external test suite on a Fleet device](fleet-cli.md#run-an-external-test-suite-on-a-fleet-device). |
 | A device is left in a bad state after an interrupted run | The worker did not clean up. | See [Recover a shared device after interrupted shutdown](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) and `tether-fleet doctor worker`. |
 
+## A Windows PC lends nothing
+
+The workers of [a Windows PC](fleet-disposable-workers.md#a-windows-pc) run in WSL 2. In the
+distribution, run `tether-fleet doctor workers <workers.json>`.
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| "This is WSL 1, where no emulator can start." | The distribution was made for the first generation of WSL. | `wsl --set-version <distribution> 2` in PowerShell. |
+| "/dev/kvm is missing: nested virtualisation is off." | Windows 10, virtualization turned off in the firmware, or `nestedVirtualization=false` in `.wslconfig`. | Do what the message says, then `wsl --shutdown`. |
+| "/dev/kvm is missing, as it is without systemd …" or "systemd does not run in this WSL distribution …" | `/etc/wsl.conf` does not turn systemd on. | Add the lines `[boot]` and `systemd=true`, then `wsl --shutdown`. |
+| "/dev/kvm is present but this user cannot open it." | The account is not in the group `kvm`, or its services started before it was. | `sudo usermod -aG kvm "$USER"`, then `wsl --shutdown`. |
+| "The Android SDK is on a Windows drive." or "The workers file puts … on a Windows drive …" | Folders under `/mnt/c` belong to Windows: they are slow and open to all. | Use folders of the distribution, such as in your home folder. |
+| "This distribution has … GB of memory, enough for … device(s) …" | WSL gets half of the PC's memory by default. | Set `memory=` in `.wslconfig`, or lower `limits.reserve_gb` or `limits.total`. |
+| The PC leaves the fleet seconds after you close the terminal, or after Windows restarts | Windows ended the distribution, or did not start it. | Add the scheduled task of [step 7](fleet-disposable-workers.md#a-windows-pc). |
+
 ## A service does not run
 
 Start with `tether service status` and `tether-fleet doctor service`; `tether service logs <kind>`
@@ -366,6 +384,7 @@ shows what the service printed. See [Start at login](fleet-operations.md#start-a
 | "… did not start: …" then "Nothing was installed." | The service did not answer within 20 seconds. The message shows the lines this attempt wrote. | Fix what the lines say and run `install` again. Run the same command in a terminal (`tether hub serve …`) to watch it start. |
 | "… did not start: …" then "The service as it was before is in place and started again." | An update did not come up, so the previous unit was put back. | As above; the old service keeps running meanwhile. |
 | "Nobody is logged in to this Mac's desktop, so there is no session to run the service in …" | An SSH login has no desktop session to run a LaunchAgent in. | Log in at the Mac or with Screen Sharing, then run `install` again. |
+| "systemd does not run in this WSL distribution …" or "systemd does not run this machine …" | A service needs systemd. | In WSL, do what the message says. Elsewhere start the program from the service manager the machine has. |
 | "There is no systemd user manager for this login …" | Linux has no user manager for this login. | Log in on the machine, or have an administrator run `loginctl enable-linger <user>`. |
 | "Run tether service as the user the service is for, without sudo …" | A service runs as the logged-in user, never as root. | Run it without `sudo`. |
 | "… did not start: it was refused. It said: “The fleet hub at … refused this Mac: …”" then "Nothing was installed." | The Mac answered, but the hub refused it: the token is wrong or the Mac was removed. Waiting does not fix that. | Fix what the hub's sentence says (a new token from `tether hub host add`, saved with `chmod 600`) and run `install` again. |
@@ -375,7 +394,7 @@ shows what the service printed. See [Start at login](fleet-operations.md#start-a
 | "The hub service on this Mac runs with --join …" or "A mac service is installed on this Mac …" | A hub with `--join` and a Mac service would both offer this Mac's devices. | Remove one of them first, as the message says. |
 | `install mac` ends with "Link: not joined to … yet" | The Mac runs, but the hub has not taken it within 30 seconds, usually because the hub cannot be reached yet. The Mac keeps trying. | `tether service logs mac --follow` shows when it joins, or why not. |
 | "A service cannot run with --http-port: …" (or `--auth-token`, `--url`, `--save-script`, `--log-file`) | The option would put a secret or a one-off file in the unit. | Leave it out; the message says what to use instead. |
-| "Give the Mac's token in a file with --hub-token-file <path> (mode 600) …" or "The token file … is open to others" | A Mac service reads its token from a private file only. | Save the token in a file and `chmod 600` it. |
+| "Give the Mac's token in a file with --hub-token-file \<path> (mode 600) …" or "The token file … is open to others" | A Mac service reads its token from a private file only. | Save the token in a file and `chmod 600` it. |
 | "… was not written by Tether, so Tether does not replace it." | A unit of the same name is someone else's. | Move it away yourself, or keep using it. |
 | "… was edited since Tether wrote it. Run the command again with --force …" | Someone changed the unit. | `--force` replaces it and keeps the edited file beside it. |
 | `status` says `broken: … is gone` | The program moved, usually with an upgrade that installs each version in its own folder. | `tether-fleet doctor --fix program`, or run `install` again from the program's path on `PATH`. |

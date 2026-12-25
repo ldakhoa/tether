@@ -35,7 +35,7 @@ pub(super) async fn settings(
             let keep = shared.limits().min_free_disk;
             let input = timeout(
                 Duration::from_secs(10),
-                multipart(request, &folder, 0, keep),
+                multipart(request, &folder, 0, keep, shared.uploads.window()),
             )
             .await
             .map_err(|_| invalid("Incomplete settings form."))??;

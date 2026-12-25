@@ -2,7 +2,12 @@
   "name": "@tether-cli/tether",
   "version": "0.0.0",
   "mcpName": "io.github.ldakhoa/tether",
-  "description": "Run Tether's standalone device host and browser UI",
+  "description": "Mirror and control iOS simulators, iPhones and Android from a browser, a CLI or an MCP server for AI coding agents",
+  "keywords": [
+    "ios-simulator", "android-emulator", "iphone", "android", "screen-mirroring", "device-farm",
+    "mobile-testing", "ui-testing", "mcp", "mcp-server", "claude-code", "codex", "cursor", "cli"
+  ],
+  "homepage": "https://tethercli.space/",
   "license": "GPL-3.0-only",
   "repository": {
     "type": "git",

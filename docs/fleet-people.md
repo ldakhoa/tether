@@ -144,6 +144,11 @@ invitation or reset link by email, set the hub's `--public-origin` to the HTTPS
 address recipients can open. The hub uses this address even behind a proxy.
 It ignores request headers when building the link.
 
+In **Settings → Hub → Status**, open **Prepare mail settings** to preview
+the relay DNS name, sender, encryption and port as JSON. The preview stays
+in the browser. Closing the section clears it. Add authentication and
+private CA settings on the hub computer. The preview never contacts the relay.
+
 Set `TETHER_HUB_SMTP_CONFIG` to the absolute path of a JSON file like this one
 and restart the hub. Substitute your own relay and sender.
 

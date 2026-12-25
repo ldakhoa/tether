@@ -2860,6 +2860,7 @@ dependencies = [
  "tether-hub",
  "tether-hub-link",
  "tether-mcp",
+ "tether-scratch",
  "tether-service",
  "tether-update",
  "tokio",
@@ -2896,6 +2897,7 @@ dependencies = [
  "tempfile",
  "tether-core",
  "tether-reach",
+ "tether-scratch",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -2933,6 +2935,7 @@ dependencies = [
  "tether-device-agent",
  "tether-hub-link",
  "tether-net",
+ "tether-scratch",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -3049,6 +3052,7 @@ dependencies = [
  "tether-components",
  "tether-hub-link",
  "tether-reach",
+ "tether-scratch",
  "tether-service",
  "tether-update",
  "thiserror",
@@ -3100,6 +3104,7 @@ dependencies = [
  "libc",
  "serde_json",
  "tether-core",
+ "tether-scratch",
  "tokio",
 ]
 
@@ -3126,6 +3131,7 @@ dependencies = [
  "ruzstd",
  "serde_json",
  "socket2",
+ "tether-scratch",
  "thiserror",
  "time",
  "tokio",
@@ -3179,6 +3185,14 @@ dependencies = [
  "serde_json",
  "tether-remote",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "tether-scratch"
+version = "0.8.0"
+dependencies = [
+ "libc",
+ "tempfile",
 ]
 
 [[package]]

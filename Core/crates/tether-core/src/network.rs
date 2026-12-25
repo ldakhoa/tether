@@ -16,6 +16,11 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 
+mod select;
+pub use select::{
+    RequestFacts, RequestFilter, RequestQuery, RequestSelection, StatusFilter, started_since,
+};
+
 // MARK: Requests
 
 /// One header line. Names are lowercase, as HTTP/2 sends them. Repeats of a name are kept, in
@@ -170,7 +175,7 @@ impl NetworkRequest {
 
     /// True for a failed exchange and for a 4xx or 5xx response.
     pub fn is_error(&self) -> bool {
-        matches!(self.state, NetworkState::Failed(_)) || self.status.unwrap_or(0) >= 400
+        self.facts().is_error()
     }
 }
 
@@ -503,6 +508,16 @@ pub trait NetworkHost: Send + Sync {
     async fn stop_capture(&self, device_id: &str) -> NetworkResult<()>;
     /// Everything recorded for the device, oldest first.
     async fn requests(&self, device_id: &str) -> NetworkResult<Vec<NetworkRequest>>;
+    /// The part of [`requests`](Self::requests) that `query` asks for. A host that can reach its
+    /// records does this in place with [`RequestQuery::select`]: tools ask again and again
+    /// while a capture runs, and copying a long history each time is slow.
+    async fn select_requests(
+        &self,
+        device_id: &str,
+        query: &RequestQuery,
+    ) -> NetworkResult<RequestSelection<NetworkRequest>> {
+        Ok(query.select_from_all(&self.requests(device_id).await?))
+    }
     /// `None` when the request has no such body (or is no longer recorded).
     async fn body(
         &self,

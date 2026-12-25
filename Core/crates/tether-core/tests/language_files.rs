@@ -507,7 +507,7 @@ async fn a_png_comes_back_as_an_image_too() {
 #[tokio::test]
 async fn a_destination_receives_the_whole_file() {
     let h = with_files(vec![]);
-    let folder = scratch_dir("dest");
+    let folder = tether_scratch::folder("dest");
     let text = h
         .text(
             "read_app_file",
@@ -536,7 +536,7 @@ async fn a_destination_receives_the_whole_file() {
 #[tokio::test]
 async fn a_destination_never_replaces_a_file_on_the_mac() {
     let h = with_files(vec![]);
-    let folder = scratch_dir("dest-kept");
+    let folder = tether_scratch::folder("dest-kept");
     std::fs::write(folder.join("copy.txt"), b"mine").unwrap();
     std::fs::write(folder.join("notes.txt"), b"mine too").unwrap();
     let text = h
@@ -679,7 +679,7 @@ async fn the_answer_can_be_remembered_for_the_session() {
 
 #[tokio::test]
 async fn copying_a_mac_file_is_asked_every_time_but_text_can_be_remembered() {
-    let source = scratch_dir("language-source").join("seed.txt");
+    let source = tether_scratch::folder("language-source").join("seed.txt");
     std::fs::write(&source, "seed").unwrap();
     let source = source.to_string_lossy().into_owned();
     // The first answer is for the session, and covers the text writes only.
@@ -821,7 +821,7 @@ async fn when_the_old_file_cannot_be_kept_nothing_is_changed() {
 #[tokio::test]
 async fn a_file_from_the_mac_is_copied_in() {
     let h = with_files(vec![Some(ApprovalDecision::AllowOnce)]);
-    let folder = scratch_dir("source");
+    let folder = tether_scratch::folder("source");
     let source = folder.join("seed.db");
     std::fs::write(&source, [1u8, 2, 3, 0, 255]).unwrap();
     let text = h

@@ -346,6 +346,18 @@ impl Choice {
 
     /// Reads the fleet again.
     fn look(&mut self, shared: &Shared, hash: &str, selection: &Selection) {
+        self.look_with(shared, hash, selection, None);
+    }
+
+    /// Reads the fleet again. `granted` is a device the booking has already: if it fits, it is
+    /// among the targets even when more devices fit than the booking stands in line for.
+    fn look_with(
+        &mut self,
+        shared: &Shared,
+        hash: &str,
+        selection: &Selection,
+        granted: Option<(&str, &str, &str)>,
+    ) {
         self.looked = Instant::now();
         let real = self.criteria.as_ref().is_some_and(|wanted| wanted.real);
         let rows = visible(shared, hash, real).unwrap_or_default();
@@ -395,7 +407,7 @@ impl Choice {
         self.openings = self.makes(shared, selection, &makers);
         self.keep_newest(shared, selection, &mut targets, &makers);
         prefer_warm(shared, hash, &mut targets);
-        targets.truncate(MAX_PLACES);
+        shorten(&mut targets, |target| Some(target.identity()) == granted);
         (self.sites, self.switched_off) = (Vec::new(), None);
         if !targets.is_empty() || !self.openings.is_empty() {
             self.unfound = None;
@@ -534,7 +546,7 @@ impl Choice {
         selection: &Selection,
         device: (&str, &str, &str),
     ) -> Option<Target> {
-        self.look(shared, hash, selection);
+        self.look_with(shared, hash, selection, Some(device));
         let targets = &mut self.seen.targets;
         let index = targets
             .iter()
@@ -751,7 +763,9 @@ impl Choice {
         let mut places: Vec<(usize, Place)> = Vec::new();
         // Tags an administrator gives or takes in the hub count at once, not at the next look.
         let mut tags = shared.tags_changed();
+        let mut lost = Lost::default();
         loop {
+            let mut pause = None;
             // A device or slot can be granted on this very look, without another
             // call to load. Settle the download before publishing or taking either.
             if self.installing.waits() && (!self.targets().is_empty() || !self.openings.is_empty())
@@ -839,10 +853,15 @@ impl Choice {
                     return Err(("unavailable", Code::StaleRevision));
                 };
                 let device = (&*place.host, &*place.device, &*place.revision);
+                let refused = self.refused.len();
                 if let Some(target) = self.settle(shared, key, selection, device).await? {
                     return Ok(Got::Device(target, lease));
                 }
                 drop(lease);
+                // One the program refused is never asked about again, so that comes to an end.
+                if self.refused.len() == refused {
+                    pause = lost.again();
+                }
             } else {
                 if Instant::now() >= deadline {
                     return Err(("expired", Code::QueueExpired));
@@ -860,6 +879,10 @@ impl Choice {
                 if let Some(code) = missing.or_else(|| self.unmet()) {
                     return Err(("unavailable", code));
                 }
+            }
+            if let Some(until) = pause {
+                tokio::time::sleep_until(until.min(deadline)).await;
+                self.look(shared, &key.0, selection);
             }
         }
     }
@@ -993,6 +1016,37 @@ impl Choice {
     }
 }
 
+/// Leaves the first [`MAX_PLACES`] of `targets`, and among them the one that is `granted`, wherever
+/// it stood. A device the booking has is busy, so it comes after all that are free.
+fn shorten<T>(targets: &mut Vec<T>, granted: impl Fn(&T) -> bool) {
+    if targets.len() <= MAX_PLACES {
+        return;
+    }
+    if let Some(index) = targets[MAX_PLACES..].iter().position(granted) {
+        targets.swap(MAX_PLACES - 1, MAX_PLACES + index);
+    }
+    targets.truncate(MAX_PLACES);
+}
+
+/// The devices a booking got and had to let go because they did not fit any more.
+#[derive(Default)]
+struct Lost {
+    /// From when on the next one costs no wait.
+    calm: Option<Instant>,
+}
+
+impl Lost {
+    /// Notes one more, and says until when the booking waits before it asks for another device.
+    /// It goes on at once after a single one. Should every device it gets be lost, it asks no more
+    /// often than it looks at the fleet while it waits.
+    fn again(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        let until = self.calm.filter(|calm| *calm > now);
+        self.calm = Some(until.unwrap_or(now) + LOOK);
+        until
+    }
+}
+
 /// While the program decides on a device or slot already reserved for this booking,
 /// leave the other slots free. If it has to wait again, publish restores its place.
 fn leave_slot_line(shared: &Shared, key: &Key) {
@@ -1061,6 +1115,46 @@ fn room_to_wait(shared: &Shared, principal: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_list_keeps_the_first_and_the_granted_one() {
+        let kept = |count: usize, granted: usize| {
+            let mut all: Vec<_> = (0..count).collect();
+            shorten(&mut all, |one| *one == granted);
+            all
+        };
+        let first = |count: usize| (0..count).collect::<Vec<_>>();
+        for count in [0, 5, MAX_PLACES - 1, MAX_PLACES] {
+            assert_eq!(kept(count, count.saturating_sub(1)), first(count));
+        }
+        for count in [MAX_PLACES + 1, 1000] {
+            // One that is among the first, and one that does not fit any more.
+            assert_eq!(kept(count, 7), first(MAX_PLACES));
+            assert_eq!(kept(count, count), first(MAX_PLACES));
+            for granted in [MAX_PLACES, count - 1] {
+                let mut expected = first(MAX_PLACES - 1);
+                expected.push(granted);
+                assert_eq!(kept(count, granted), expected);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_booking_that_keeps_losing_devices_asks_as_often_as_one_that_waits() {
+        let mut lost = Lost::default();
+        assert_eq!(lost.again(), None, "the first costs no wait");
+        let started = Instant::now();
+        let mut asked = 0;
+        while started.elapsed() < LOOK * 60 {
+            if let Some(until) = lost.again() {
+                tokio::time::sleep_until(until).await;
+            }
+            asked += 1;
+        }
+        assert_eq!(asked, 60);
+        tokio::time::advance(LOOK).await;
+        assert_eq!(lost.again(), None, "nor does one after a while");
+    }
 
     #[test]
     fn names_stay_where_they_are_while_more_are_added() {
