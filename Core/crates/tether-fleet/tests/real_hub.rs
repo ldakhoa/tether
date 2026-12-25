@@ -386,6 +386,7 @@ fn config(listen: SocketAddr, state_dir: PathBuf) -> HubConfig {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: None,
         agent_devices: None,
+        upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         settings: Default::default(),
         operations: Default::default(),
     }

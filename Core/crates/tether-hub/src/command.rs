@@ -686,6 +686,7 @@ impl Settings {
                 }
                 None => None,
             },
+            upload_window: crate::uploads::RATE_WINDOW,
             settings: Applied {
                 limits,
                 program: self.admission_program()?,
@@ -1262,6 +1263,7 @@ mod tests {
         assert_eq!(config.session_grace, Duration::from_secs(90));
         assert_eq!(config.load_limit, Some(60));
         assert_eq!(config.agent_devices, None);
+        assert_eq!(config.upload_window, Duration::from_secs(60));
         let unset = Settings::default()
             .with_option("state-dir", "/Users/someone/hub")
             .hub_config(None)
