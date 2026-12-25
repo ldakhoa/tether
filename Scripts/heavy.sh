@@ -6,7 +6,8 @@
 #   Scripts/heavy.sh cargo test -j 8
 #   Scripts/heavy.sh xcodebuild -jobs 8 ...
 #   Scripts/heavy.sh --try make test-core    # optional check, exit 75 if the Mac is busy
-#   Scripts/heavy.sh --quick cargo test -j 4 -p tether-cli name_of_a_test    # a short job
+#   Scripts/heavy.sh --quick cargo test -j 4 -p tether-cli --lib name_of_a_test    # a short job
+#   Scripts/heavy.sh --alone Scripts/bench-web.sh ...    # nothing else beside it
 #
 # Wrap builds and test runs. Do not wrap anything that keeps running (a server, the app, a log
 # stream): it would hold the lock and stop everyone else. Simulators are booted through
@@ -25,13 +26,17 @@
 #
 # --quick is for a job of a few seconds, such as one filtered test of code that is already built.
 # It does not wait behind the long builds: one quick job at a time may run beside the heavy
-# command, with at most 4 parallel jobs (-j 4). It is stopped with exit status 124 after
-# TETHER_HEAVY_QUICK_SECONDS (default 120); run it again without --quick then. While macOS reports
-# any memory pressure, a quick job waits its turn like every other command.
+# command, with at most 4 parallel jobs (cargo gets 4 by default, swift needs -j 4). It is stopped
+# with exit status 124 after TETHER_HEAVY_QUICK_SECONDS (default 120); run it again without --quick
+# then. It has no terminal to read from. When macOS reports any memory pressure at the start, a
+# quick job waits its turn like every other command.
 #
 # Only these run as quick jobs: cargo check, cargo clippy, cargo test --lib, swift build, swift test
 # and node --test. Everything else waits its turn. Checkouts share one Cargo target folder, and a
 # test that starts a built program (cargo test without --lib) could find another checkout's there.
+# While the same checkout builds its Rust bindings, a quick swift job can miss them and fail.
+#
+# --alone keeps quick jobs out too, for measuring time.
 #
 # A command that is already inside the lock runs directly, so scripts may call this freely.
 set -euo pipefail
@@ -78,8 +83,12 @@ if [ "${1:-}" = "--inside-lock" ]; then
     done
     if [ "$(df -g "$HOME" | awk 'END { print $4 }')" -lt "${TETHER_HEAVY_FREE_GB:-30}" ]; then
         # A quick job uses the cache too: let it finish, and keep the next one out meanwhile.
-        /usr/bin/lockf -k -t 150 "$lock.quick" \
+        /usr/bin/lockf -k -t 300 "$lock.quick" \
             nice -n 10 "$here/trim-cargo-cache.py" --automatic >&2 || true
+    fi
+    if [ "${TETHER_HEAVY_ALONE:-}" = 1 ]; then
+        unset TETHER_HEAVY_ALONE
+        set -- /usr/bin/lockf -k "$lock.quick" "$@"
     fi
     # Hosted Fleet tests run the hub, daemon and lease monitor under this
     # lock. Inherit runner priority so a busy guest does not get a ten-point
@@ -103,6 +112,8 @@ if [ "${1:-}" = "--inside-quick-lock" ]; then
         my $child = fork() // die "heavy.sh: cannot start the command: $!\n";
         if (!$child) {
             setpgrp(0, 0);
+            # In a process group of its own, a job that reads the terminal would hang.
+            open STDIN, "<", "/dev/null" if -t STDIN;
             exec { $ARGV[0] } @ARGV or do { print STDERR "heavy.sh: $ARGV[0]: $!\n"; POSIX::_exit(127) };
         }
         setpgrp($child, $child);
@@ -115,15 +126,30 @@ if [ "${1:-}" = "--inside-quick-lock" ]; then
             for (1 .. 50) { waitpid($child, POSIX::WNOHANG()); last unless kill 0 => -$child, @all; select(undef, undef, undef, 0.1) }
             kill KILL => -$child, @all;
         };
-        for my $name (qw(INT TERM HUP)) { $SIG{$name} = sub { $stop->(); exit 130 } }
+        # Killed at once (SIGKILL), this process can stop nothing. The guard then sees its end of the
+        # pipe close without a word, and stops the job.
+        pipe(my $ear, my $mouth) or die "heavy.sh: $!\n";
+        my $guard = fork() // die "heavy.sh: $!\n";
+        if (!$guard) {
+            setpgrp(0, 0);
+            close $mouth;
+            open $_, "+<", "/dev/null" for *STDIN, *STDOUT, *STDERR;
+            $stop->() unless sysread($ear, my $word, 1);
+            POSIX::_exit(0);
+        }
+        close $ear;
+        my $leave = sub { syswrite($mouth, "."); waitpid($guard, 0); exit $_[0] };
+        for my $name (qw(INT TERM HUP)) { $SIG{$name} = sub { $stop->(); $leave->(130) } }
         $SIG{ALRM} = sub {
             print STDERR "heavy.sh: stopped after $limit s; run it again without --quick.\n";
             $stop->();
-            exit 124;
+            $leave->(124);
         };
         alarm $limit;
         waitpid($child, 0);
-        exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+        my $status = $?;
+        alarm 0;
+        $leave->($status & 127 ? 128 + ($status & 127) : $status >> 8);
     ' "$@"
 fi
 
@@ -146,6 +172,24 @@ may_be_quick() {
     [ "$lib" = 1 ]
 }
 
+# Ends the script when a quick job asks for more than 4 parallel jobs, or leaves swift to choose.
+check_quick_jobs() {
+    local argument previous="" jobs=""
+    for argument in "$@"; do
+        if [[ $argument == -- ]]; then break; fi
+        if [[ $argument == --parallel && ${1##*/} == swift ]]; then jobs=all; break; fi
+        if [[ $previous == -j || $previous == --jobs ]]; then
+            jobs="$argument"
+        elif [[ $argument =~ ^(-j|--jobs)=?([0-9]+)$ ]]; then
+            jobs="${BASH_REMATCH[2]}"
+        fi
+        previous="$argument"
+    done
+    if [[ -z $jobs && ${1##*/} != swift ]] || [[ $jobs =~ ^[1-4]$ ]]; then return; fi
+    echo "heavy.sh: a quick job runs beside another build, with at most 4 parallel jobs: use -j 4." >&2
+    exit 64
+}
+
 options=(-k)
 quick=0
 if [[ ${1:-} == --try ]]; then
@@ -154,10 +198,13 @@ if [[ ${1:-} == --try ]]; then
 elif [[ ${1:-} == --quick ]]; then
     shift
     quick=1
+elif [[ ${1:-} == --alone ]]; then
+    shift
+    export TETHER_HEAVY_ALONE=1
 fi
 
-if [ "$#" -eq 0 ]; then
-    echo "usage: Scripts/heavy.sh [--try | --quick] command [arguments...]" >&2
+if [[ $# -eq 0 || $1 == --* ]]; then
+    echo "usage: Scripts/heavy.sh [--try | --quick | --alone] command [arguments...]" >&2
     exit 64
 fi
 
@@ -167,22 +214,32 @@ if [[ "${1##*/}" == cargo && "${2:-}" == clean && "${CARGO_TARGET_DIR%/}" == "$T
 fi
 
 if [ "${TETHER_HEAVY_HELD:-}" = "1" ]; then
+    # A quick job does not hold the build lock, and must not wait for it either.
+    if [ "${TETHER_HEAVY_QUICK:-}" = 1 ] && ! may_be_quick "$@"; then
+        echo "heavy.sh: a quick job cannot start this command. Run the whole job without --quick." >&2
+        exit 64
+    fi
     exec "$@"
 fi
 
 export TETHER_HEAVY_HELD=1 TETHER_SHARED_TARGET
 if [ "$quick" = 1 ]; then
-    if [[ ${1##*/} == swift && " $* " == *" --parallel "* ]]; then
-        echo "heavy.sh: swift test --parallel starts one process per core; use -j 4 instead." >&2
+    seconds="${TETHER_HEAVY_QUICK_SECONDS:-120}"
+    if [[ ! $seconds =~ ^[1-9][0-9]*$ ]]; then
+        echo "heavy.sh: TETHER_HEAVY_QUICK_SECONDS must be a number of seconds, not '$seconds'." >&2
         exit 64
     fi
     if ! may_be_quick "$@"; then
         echo "heavy.sh: this command cannot be a quick job; it waits its turn (see the top of heavy.sh)." >&2
-    elif [ "$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1)" -lt "${TETHER_HEAVY_QUICK_LEVEL:-2}" ]; then
-        exec /usr/bin/lockf -k "$lock.quick" "$here/heavy.sh" \
-            --inside-quick-lock "${TETHER_HEAVY_QUICK_SECONDS:-120}" "$@"
-    else
+    elif [ "$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1)" -ge "${TETHER_HEAVY_QUICK_LEVEL:-2}" ]; then
         echo "heavy.sh: the Mac is short of memory; this quick job waits its turn." >&2
+    else
+        check_quick_jobs "$@"
+        if ! /usr/bin/lockf -k -s -t 0 "$lock.quick" true 2>/dev/null; then
+            echo "heavy.sh: waiting for another quick job." >&2
+        fi
+        export TETHER_HEAVY_QUICK=1 CARGO_BUILD_JOBS=4
+        exec /usr/bin/lockf -k "$lock.quick" "$here/heavy.sh" --inside-quick-lock "$seconds" "$@"
     fi
 fi
 if [ "${#options[@]}" -eq 1 ]; then announce_wait; fi

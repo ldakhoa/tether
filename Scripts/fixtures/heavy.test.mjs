@@ -105,15 +105,25 @@ test('a quick job runs beside a heavy one, within its time', { skip: process.pla
     await new Promise(resolve => heavy.stdout.once('data', resolve))
     assert.equal(run(['--try', 'echo', 'ran']).status, 75, 'the build lock is held')
 
-    const quick = run(['--quick', 'swift', 'test', '--filter', 'name'], { JOB: 'echo "$TETHER_HEAVY_HELD"; exit 23' })
+    const quick = run(['--quick', 'swift', 'test', '-j', '4', '--filter', 'name'],
+        { JOB: 'echo "$TETHER_HEAVY_HELD $CARGO_BUILD_JOBS"; exit 23' })
     assert.equal(quick.status, 23, quick.stderr)
-    assert.equal(quick.stdout, '1\n')
+    assert.equal(quick.stdout, '1 4\n')
     assert.equal(run(['--quick', 'cargo', 'test', '-p', 'one', '--lib', 'name', '--', '--test']).stdout, 'ran\n')
-    assert.equal(run(['--quick', 'swift', 'test', '--parallel']).status, 64)
+    for (const args of [['swift', 'test', '-j', '4', '--parallel'], ['swift', 'test'], ['cargo', 'check', '-j8']]) {
+        assert.equal(run(['--quick', ...args]).status, 64, args.join(' '))
+    }
+    assert.equal(run(['--quick', '--try', 'cargo', 'check']).status, 64)
+    assert.equal(run(['--quick', 'cargo', 'check'], { TETHER_HEAVY_QUICK_SECONDS: '2m' }).status, 64)
+
+    // What a quick job starts through the wrapper is held to the same list, and does not wait.
+    const nested = run(['--quick', 'cargo', 'check'], { JOB: `JOB='echo ran' ${wrapper} cargo check; ${wrapper} sh -c 'echo no'` })
+    assert.equal(nested.stdout, 'ran\n')
+    assert.equal(nested.status, 64)
 
     // Too long: it ends with what it started, also in a process group of its own.
-    const late = run(['--quick', 'swift', 'test'], {
-        TETHER_HEAVY_QUICK_SECONDS: '1',
+    const late = run(['--quick', 'cargo', 'check'], {
+        TETHER_HEAVY_QUICK_SECONDS: '4',
         JOB: 'sleep 60 & echo $!; /usr/bin/perl -e \'setpgrp(0, 0); $| = 1; print "$$\\n"; sleep 60\' & wait',
     })
     assert.equal(late.status, 124)
@@ -121,6 +131,14 @@ test('a quick job runs beside a heavy one, within its time', { skip: process.pla
     const started = late.stdout.trim().split('\n').map(Number)
     assert.equal(started.length, 2)
     for (const pid of started) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+
+    // Nor does it outlive a wrapper that is killed with its whole process group.
+    const killed = spawn(wrapper, ['--quick', 'cargo', 'check'], { env: { ...env, JOB: 'echo $$; exec sleep 60' }, detached: true })
+    const orphan = Number(await new Promise(resolve => killed.stdout.once('data', resolve)))
+    process.kill(-killed.pid, 'SIGKILL')
+    const lives = () => { try { return process.kill(orphan, 0) } catch { return false } }
+    for (let tries = 0; lives() && tries < 100; tries++) await sleep(100)
+    assert.equal(lives(), false)
 
     // A test that may start a built program, any other command, and a Mac short of memory: all wait.
     const queued = [
@@ -142,7 +160,7 @@ test('a quick job runs beside a heavy one, within its time', { skip: process.pla
     assert.equal(run(['--quick']).status, 64)
 
     // The Cargo cache is not trimmed while a quick job uses it.
-    const quickJob = spawn(wrapper, ['--quick', 'swift', 'test'], { env: { ...env, JOB: 'echo started; read line' } })
+    const quickJob = spawn(wrapper, ['--quick', 'cargo', 'check'], { env: { ...env, JOB: 'echo started; read line' } })
     t.after(() => quickJob.kill())
     await new Promise(resolve => quickJob.stdout.once('data', resolve))
     const trimming = spawn(wrapper, ['echo', 'ran'], { env: { ...env, TETHER_HEAVY_FREE_GB: '999999' } })
@@ -154,4 +172,24 @@ test('a quick job runs beside a heavy one, within its time', { skip: process.pla
     quickJob.stdin.end('\n')
     assert.equal(await over, 0)
     assert.equal(after, 'ran\n')
+
+    // Neither lane starts anything beside a command that asked to be alone.
+    const alone = spawn(wrapper, ['--alone', 'sh', '-c', 'echo started; read line; exit 5'], { env })
+    t.after(() => alone.kill())
+    await new Promise(resolve => alone.stdout.once('data', resolve))
+    const beside = spawn(wrapper, ['--quick', 'cargo', 'check'], { env })
+    let done = ''
+    let told = ''
+    beside.stdout.on('data', data => { done += data })
+    beside.stderr.on('data', data => { told += data })
+    const finished = new Promise(resolve => beside.once('close', resolve))
+    for (let tries = 0; !told && tries < 100; tries++) await sleep(50)
+    assert.match(told, /waiting for another quick job/)
+    await sleep(300)
+    assert.equal(done, '')
+    const left = new Promise(resolve => alone.once('close', resolve))
+    alone.stdin.end('\n')
+    assert.equal(await left, 5)
+    assert.equal(await finished, 0)
+    assert.equal(done, 'ran\n')
 })

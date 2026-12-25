@@ -41,7 +41,8 @@ a Mac of your own the wrappers cost nothing.
   `cargo test --lib`, use `Scripts/heavy.sh --quick <command>` with `-j 4`. It runs beside the
   heavy command instead of behind it, one quick job at a time, and is stopped after two minutes.
   Cargo still makes it wait while another command compiles into the same target folder. Never use
-  it for a full build, a whole test suite or a timing measurement. Commands that are not safe
+  it for a full build, a whole test suite or a timing measurement; to measure time, use
+  `Scripts/heavy.sh --alone <command>`, which keeps quick jobs out. Commands that are not safe
   beside a build, such as `cargo test` without `--lib`, wait their turn; `heavy.sh` lists the ones
   that are.
 - Boot simulators only through `Scripts/with-simulator.sh <udid>[,<udid>...] <command>`. It accepts
