@@ -103,9 +103,15 @@ const adb = (...args) => {
     return [join(sdk, 'platform-tools/adb'), '-L', `localfilesystem:${join(state, 'slots/1/daemon/FleetWorld/adb.sock')}`,
         '-s', `emulator-${port}`, ...args]
 }
+/// The activity in front, without the numbers that Android gives it.
+const resumed = async () => {
+    const [program, ...args] = adb('exec-out', 'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity')
+    const said = await command(program, ...args)
+    return said.match(/ u0 (\S+)/)?.[1] ?? assert.fail(`no activity in front: ${said}`)
+}
 /// What Android has in front and how it holds the screen, for the log of a failed step.
 const front = async () => {
-    const [program, ...args] = adb('exec-out', 'dumpsys activity activities | grep -m1 topResumedActivity; ' +
+    const [program, ...args] = adb('exec-out', 'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity; ' +
         "dumpsys window displays | grep -E 'mCurrentRotation|mUserRotation|mLastOrientation|mCurrentFocus|mDisplayFrozen'")
     return (await command(program, ...args)).trim().replace(/\s+/g, ' ')
 }
@@ -260,16 +266,19 @@ try {
         watched.stdout.setEncoding('utf8').on('data', text => { events += text })
         const over = new Promise(resolve => { watched.once('close', resolve) })
         await pause(1500)
+        const before = await resumed()
+        // Along the list, not across it: a finger that stays on its row clicks it and opens a page,
+        // and some pages do not turn with the device.
         await screen.touch('begin', [0.4, 0.4], [0.6, 0.6])
-        for (let moved = 1; moved <= 5; moved++) await screen.touch('move', [0.4 - moved * 0.03, 0.4], [0.6 + moved * 0.03, 0.6])
-        await screen.touch('end', [0.25, 0.4], [0.75, 0.6])
+        for (let moved = 1; moved <= 5; moved++) await screen.touch('move', [0.4, 0.4 - moved * 0.03], [0.6, 0.6 - moved * 0.03])
+        await screen.touch('end', [0.4, 0.25], [0.6, 0.45])
         await over
         writeFileSync(join(out, 'touches.txt'), events)
         const ids = [...events.matchAll(/ABS_MT_TRACKING_ID\s+([0-9a-f]+)/g)].map(([, id]) => id)
         const firstUp = ids.indexOf('ffffffff')
         assert.ok(firstUp >= 2, `${firstUp} fingers went down before one went up`)
         assert.equal(ids.filter(one => one === 'ffffffff').length, 2)
-        return front()
+        assert.equal(await resumed(), before, 'the fingers opened another page')
     })
 
     // --- Turning ---
