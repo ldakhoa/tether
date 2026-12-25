@@ -78,8 +78,6 @@ const OPEN_LIMIT: Duration = Duration::from_secs(10);
 
 /// What a tool call hears while the screen socket has the turn.
 pub const INPUT_GOES_ON: &str = "The screen socket of this hold has a finger down or is still sending input. Nothing was done. Lift the finger and try again.";
-/// What a client hears when it may not use the screen.
-pub const NO_SCREEN: &str = "This hold does not allow the screen socket. The Mac's owner can turn it on with --fleet-agent-screen, and the hub's operator can allow it for the pool.";
 
 /// The limits of the client's socket at the hub.
 pub fn socket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {

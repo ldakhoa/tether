@@ -186,6 +186,18 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     /// A real iPhone or iPad this Mac trusts, which Unpair… and `unpair_device` can make it stop
     /// trusting. Simulators, emulators, watches, TVs and devices that are not paired are not.
     public var canBeUnpaired: Bool { unpairRefusal == nil }
+
+    /// Why a real device is listed while a cable connects it but CoreDevice cannot reach it: it is
+    /// still locked after a restart, or it no longer trusts this Mac.
+    public static let cabledButNotReadyReason =
+        "Connected by cable but not ready: unlock it. If that is not enough, pair it with this Mac."
+
+    /// A real iPhone or iPad that Pair can help: this Mac does not trust it, or a cable connects
+    /// it and it still cannot be reached.
+    public var canBePaired: Bool {
+        kind == .physical && (platform == .iOS || platform == .iPadOS)
+            && (isNotPaired || unavailabilityReason == Self.cabledButNotReadyReason)
+    }
 }
 
 public struct AppInfo: Identifiable, Hashable, Sendable, Codable {

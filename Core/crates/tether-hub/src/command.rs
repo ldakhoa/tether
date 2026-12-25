@@ -44,11 +44,8 @@ use crate::store::StateDir;
 pub use crate::updates::{OPTIONS as UPDATE_OPTIONS, UpdateCommand};
 use crate::{DEFAULT_PORT, Hub, HubConfig, default_web_root};
 
-/// The environment variable of each setting.
+/// The environment variable of the state folder.
 pub const STATE_DIR_VARIABLE: &str = "TETHER_HUB_STATE_DIR";
-pub const EVENT_DAYS_VARIABLE: &str = "TETHER_HUB_EVENT_DAYS";
-pub const USAGE_DAYS_VARIABLE: &str = "TETHER_HUB_USAGE_DAYS";
-pub const LOG_LEVEL_VARIABLE: &str = "TETHER_HUB_LOG_LEVEL";
 
 /// How long `health` waits for the hub's answer.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -686,6 +683,7 @@ impl Settings {
                 }
                 None => None,
             },
+            upload_window: crate::uploads::RATE_WINDOW,
             settings: Applied {
                 limits,
                 program: self.admission_program()?,
@@ -1262,6 +1260,7 @@ mod tests {
         assert_eq!(config.session_grace, Duration::from_secs(90));
         assert_eq!(config.load_limit, Some(60));
         assert_eq!(config.agent_devices, None);
+        assert_eq!(config.upload_window, Duration::from_secs(60));
         let unset = Settings::default()
             .with_option("state-dir", "/Users/someone/hub")
             .hub_config(None)
@@ -1584,8 +1583,7 @@ mod tests {
         std::fs::create_dir_all(&folder.0).unwrap();
         std::fs::set_permissions(&folder.0, PermissionsExt::from_mode(0o700)).unwrap();
         let path = folder.0.canonicalize().unwrap().join("admit");
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o700)).unwrap();
+        crate::access::fake::write_program(&path, text, 0o700);
         path
     }
 

@@ -365,6 +365,7 @@ runHistory = (() => {
   function syncAddress(filtering = false) {
     if (address !== location.search) {
       closeVideo?.();
+      flowPlayer.forget();
       address = location.search;
       retry = 0;
       previous = '';
@@ -487,6 +488,7 @@ runHistory = (() => {
       live = true;
       retry = 0;
       closeVideo?.();
+      flowPlayer.forget();
       member = fleet?.member_id;
       expanded.clear();
       previous = '';

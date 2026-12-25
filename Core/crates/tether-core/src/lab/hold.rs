@@ -486,11 +486,6 @@ impl LabHost {
         self.store.read().ok()?.by_alias(alias).cloned()
     }
 
-    /// The alias of the enrolled phone the tools call `id`.
-    pub fn alias_of(&self, id: &str) -> Option<String> {
-        Some(self.store.read().ok()?.phone(id)?.alias.clone())
-    }
-
     /// Why `phone` cannot be used now, from what the probe sees; None when it is ready.
     fn condition(phone: &Phone, attached: &[Attached]) -> Option<AbsentReason> {
         let Some(seen) = attached.iter().find(|seen| seen.id == phone.id) else {

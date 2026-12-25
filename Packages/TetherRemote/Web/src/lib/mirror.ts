@@ -109,10 +109,10 @@ const RESIZE_DELAY_MS = 400;
 const SHARPEN_DELAY_MS = 1200;
 const ZOOM_ANIMATION_MS = 240;
 /**
- * How long the page may stay hidden (a background tab, a minimized window) before it gives its
- * stream back to the host. Each stream costs the host a capture, an encoder and, for a foldable,
- * a 3D renderer, so tabs left in the background would otherwise add up. A shorter look away keeps
- * the stream and comes back without a restart.
+ * How long nobody may see the device (a background tab, a minimized window, a device scrolled out
+ * of view) before the page gives its stream back to the host. Each stream costs the host a capture,
+ * an encoder and, for a foldable, a 3D renderer, and the page a decoder, so devices left out of
+ * sight would otherwise add up. A shorter look away keeps the stream and comes back without a restart.
  */
 export const HIDDEN_RELEASE_MS = 10_000;
 
@@ -365,9 +365,13 @@ export class Mirror {
   #inputAt = -Infinity;
   /** The first frame of a stream that has arrived since one was last drawn. */
   #undrawn: { streamId: number; sinceMs: number } | null = null;
-  #hiddenTimer: ReturnType<typeof setTimeout> | undefined = undefined;
-  /** Set while the stream is given back because the page is hidden; it restarts when shown. */
-  #released = false;
+  #restTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  /** Whether the device is in the part of the page that shows, or near it (`setInView`). */
+  #inView = true;
+  /** Set while the stream is given back because nobody sees the device; it restarts when seen. */
+  #resting = false;
+  /** The picture shown is the last one from before a rest: no stream has drawn over it yet. */
+  #stale = false;
   #previewOnly = false;
   #keepsEnded: MirrorOptions['keepsEnded'];
   #inUse: MirrorOptions['inUse'];
@@ -495,14 +499,11 @@ export class Mirror {
       this.#quality?.resetSamples();
       if (document.visibilityState !== 'visible') {
         this.#cancelEarlyPaint();
-        this.#scheduleRelease();
+        this.#scheduleRest();
         return;
       }
-      clearTimeout(this.#hiddenTimer);
-      if (this.#released && this.deviceId) {
-        if (this.#canRestart(this.deviceId)) void this.show(this.deviceId, this.#device, this.#passiveRestart());
-        else this.stop(true);
-      } else if (this.#streamId !== null) {
+      if (this.#isSeen) this.#wake();
+      if (this.#streamId !== null) {
         // The decoder stays live during a short absence. Keep accepting its deltas
         // while the refresh request is in flight. A decoder reset still requires a key.
         this.#requestKeyframe();
@@ -660,7 +661,7 @@ export class Mirror {
   }
 
   recordingFrame() {
-    if (this.status !== 'live') return null;
+    if (this.status !== 'live' || this.#stale) return null;
     if (this.isModel3D) {
       const model = this.#foldable3D;
       const frame = model?.currentFrame;
@@ -836,7 +837,8 @@ export class Mirror {
   }
 
   get touchTarget(): TouchTarget | null {
-    if (this.status !== 'live') return null;
+    // A touch is meant for what the person sees, which after a rest is an old picture at first.
+    if (this.status !== 'live' || this.#stale) return null;
     if (this.isModel3D) {
       if (!this.posture || !this.#foldable3D?.hasLiveVideo) return null;
     } else if (this.#canvas.hidden) {
@@ -879,6 +881,21 @@ export class Mirror {
     if (this.deviceId && this.status !== 'ended' && this.#connection.isConnected && this.#canRestart(this.deviceId)) {
       void this.show(this.deviceId, this.#device, this.#passiveRestart());
     }
+  }
+
+  /**
+   * Whether the device is in the part of the page that shows, or near it. One that stays out of
+   * view rests as one in a hidden tab does.
+   */
+  setInView(inView: boolean): void {
+    if (inView === this.#inView) return;
+    this.#inView = inView;
+    if (this.#isSeen) this.#wake();
+    else this.#scheduleRest();
+  }
+
+  get #isSeen(): boolean {
+    return this.#inView && document.visibilityState === 'visible';
   }
 
   #canRestart(deviceId: string): boolean {
@@ -948,7 +965,7 @@ export class Mirror {
     } finally {
       if (this.#pendingStart === start) this.#pendingStart = null;
     }
-    if (document.visibilityState !== 'visible') this.#scheduleRelease();
+    if (!this.#isSeen) this.#scheduleRest();
   }
 
   /**
@@ -995,8 +1012,9 @@ export class Mirror {
   #releaseStream(): void {
     this.#quality = null;
     const streamId = this.#streamId;
-    clearTimeout(this.#hiddenTimer);
-    this.#released = false;
+    clearTimeout(this.#restTimer);
+    this.#resting = false;
+    this.#stale = false;
     this.#resetDecoder();
     this.#resetFoldable3D();
     this.#setStreamId(null);
@@ -1007,23 +1025,87 @@ export class Mirror {
     if (streamId !== null) this.#connection.send({ type: 'stopStream', streamId });
   }
 
-  #scheduleRelease(): void {
-    clearTimeout(this.#hiddenTimer);
-    if (this.#released || !this.deviceId || this.status === 'ended' || this.status === 'idle') return;
-    this.#hiddenTimer = setTimeout(() => this.#releaseWhileHidden(), HIDDEN_RELEASE_MS);
+  #scheduleRest(): void {
+    clearTimeout(this.#restTimer);
+    if (this.#resting || !this.deviceId || this.status === 'ended' || this.status === 'idle') return;
+    this.#restTimer = setTimeout(() => this.#rest(), HIDDEN_RELEASE_MS);
   }
 
   /**
-   * Gives the stream back while the page is hidden. The device stays chosen and the mirror reads
-   * as starting, so the rest of the page keeps its state, and showing the page starts it again.
+   * Gives the stream back while nobody sees the device. The device stays chosen, so the page goes
+   * on telling the host that it shows it, and the last picture stays up for the return.
    */
-  #releaseWhileHidden(): void {
-    if (document.visibilityState === 'visible' || this.#released || !this.deviceId) return;
+  #rest(): void {
+    if (this.#isSeen || this.#resting || !this.deviceId) return;
     if (this.status === 'ended' || this.status === 'idle') return;
-    this.#releaseStream();
-    this.#released = true;
-    this.status = 'starting';
+    // What needs the stream goes on first. In a page that shows, neither does a device rest that
+    // an older host would not give back.
+    if (this.#recording || this.#sharingMicrophone || this.#isUnderWay()
+      || (document.visibilityState === 'visible' && !this.#canRestart(this.deviceId))) {
+      this.#scheduleRest();
+      return;
+    }
+    const streamId = this.#streamId;
+    if (this.status !== 'live' || !this.info) {
+      this.#releaseStream();
+      this.#resting = true;
+      this.status = 'starting';
+    } else {
+      this.#resting = true;
+      this.#stale = true;
+      this.#quality?.resetSamples();
+      this.#cancelStreamRequests();
+      this.#resetDecoder();
+      this.#lastModelConfig = null;
+      this.#foldable3D?.resetStream(true);
+      this.#setStreamId(null);
+      if (streamId !== null) this.#connection.send({ type: 'stopStream', streamId });
+    }
     this.#changed();
+  }
+
+  /** The device is seen again: keeps its stream, or starts it again behind the last picture. */
+  #wake(): void {
+    clearTimeout(this.#restTimer);
+    const deviceId = this.deviceId;
+    if (!this.#resting || !deviceId) return;
+    if (!this.#canRestart(deviceId)) this.stop(true);
+    else if (this.#stale) void this.#restartBehindPicture(deviceId);
+    else void this.show(deviceId, this.#device, this.#passiveRestart());
+  }
+
+  async #restartBehindPicture(deviceId: string): Promise<void> {
+    this.#resting = false;
+    const preference = this.#decoderGaveUp || this.info?.codec === 'mjpeg' ? 'mjpeg' : this.#codecPreference;
+    const codecs = streamCodecs(preference, this.#connection.protocolVersion);
+    const start = this.#pendingStart = new AbortController();
+    this.#streamFps = this.#targetFps();
+    try {
+      await this.#connection.startStream(
+        {
+          deviceId, maxFps: this.#streamFps, maxLongSide: this.#requestedLongSide, codecs,
+          ...(this.#passiveRestart() && { previewOnly: true }),
+        },
+        start.signal, (info) => this.#restarted(info), this.#stage.id === 'stage',
+      );
+    } catch (error) {
+      if (!start.signal.aborted) this.#end(errorMessage(error));
+    } finally {
+      if (this.#pendingStart === start) this.#pendingStart = null;
+    }
+  }
+
+  #restarted(info: StreamInfo): boolean {
+    if (this.#showsDisplay(info)) return this.#resized(info);
+    if (info.deviceId !== this.deviceId) return false;
+    // Folded or unfolded meanwhile: the last picture is of the other screen.
+    this.#stale = false;
+    this.#resetFoldable3D();
+    this.posture = null;
+    this.#displayDrawn = false;
+    this.#canvas.hidden = true;
+    this.status = 'starting';
+    return this.#started(info);
   }
 
   #setStreamId(id: number | null): void {
@@ -1069,15 +1151,21 @@ export class Mirror {
     this.#changed();
   }
 
-  #resized(info: StreamInfo): boolean {
-    if (this.#streamId === null || info.deviceId !== this.deviceId) return false;
-    this.#quality?.resetSamples();
-    const previousStreamId = this.#streamId;
-    const sameDisplay = Boolean(
+  /** Whether a stream is of the display whose picture is shown. */
+  #showsDisplay(info: StreamInfo): boolean {
+    return Boolean(
       this.info
       && Math.abs(this.info.pointWidth - info.pointWidth) < 1
       && Math.abs(this.info.pointHeight - info.pointHeight) < 1,
     );
+  }
+
+  /** Another stream takes over from the one that runs, or from the last picture after a rest. */
+  #resized(info: StreamInfo): boolean {
+    if ((this.#streamId === null && !this.#stale) || info.deviceId !== this.deviceId) return false;
+    this.#quality?.resetSamples();
+    const previousStreamId = this.#streamId;
+    const sameDisplay = this.#showsDisplay(info);
     bench?.framesDiscarded(this.#sizes.keys(), 'streamReplaced');
     this.#resetDecoder();
     this.#setStreamId(info.streamId);
@@ -1104,7 +1192,7 @@ export class Mirror {
     } else {
       this.#format(info);
     }
-    this.#connection.send({ type: 'stopStream', streamId: previousStreamId });
+    if (previousStreamId !== null) this.#connection.send({ type: 'stopStream', streamId: previousStreamId });
     return true;
   }
 
@@ -1285,8 +1373,9 @@ export class Mirror {
   #end(reason: string, byConnection = false): void {
     this.#recording?.fail(new Error(reason));
     this.#recording = null;
-    clearTimeout(this.#hiddenTimer);
-    this.#released = false;
+    clearTimeout(this.#restTimer);
+    this.#resting = false;
+    this.#stale = false;
     this.#resetDecoder();
     this.#resetFoldable3D();
     this.#setStreamId(null);
@@ -1945,7 +2034,8 @@ export class Mirror {
       }
       const hasLive3D = using3D && Boolean(this.#foldable3D?.hasLiveVideo);
       if (using3D && this.#modelCanvas?.hidden) this.#foldable3D?.setVisible(true);
-      const becameLive = this.status !== 'live';
+      const becameLive = this.status !== 'live' || this.#stale;
+      this.#stale = false;
       if (becameLive || (!using3D && canvas.hidden) || (hasLive3D && !this.#wasLiveVideo3D)) {
         this.status = 'live';
         if (!using3D) canvas.hidden = false;
