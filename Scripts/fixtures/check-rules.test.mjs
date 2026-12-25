@@ -69,6 +69,7 @@ test('waits for real time are found in the added lines of tests', () => {
     const rust = 'sleep(Duration::from_millis(5)).await;'
     assert.deepEqual(realTimeWaits('Core/crates/a/tests/b.rs', rust, [1]), [1])
     assert.deepEqual(realTimeWaits('Core/crates/a/tests/b.rs', `${rust}\n#[tokio::test(start_paused = true)]`, [1]), [])
+    // real-time: only the text that is checked, nothing waits
     assert.deepEqual(realTimeWaits('Fleet/Tests/a.test.ts', 'setTimeout(done, 5)', [1]), [1])
 })
 
