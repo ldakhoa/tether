@@ -74,11 +74,6 @@ final class RemoteHIDInput: Sendable {
         }
     }
 
-    /// Whether the connection is open now.
-    var isConnected: Bool {
-        state.withLock { state in state.channel.map { !$0.isInvalidated } ?? false }
-    }
-
     /// The open connection, opening it first if needed. Throws why it could not be opened.
     @discardableResult
     func connect() async throws -> any RemoteHIDChannel {

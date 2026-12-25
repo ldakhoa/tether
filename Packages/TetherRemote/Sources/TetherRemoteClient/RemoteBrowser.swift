@@ -47,7 +47,6 @@ public final class RemoteBrowser: Sendable {
     /// The Macs found now, then every change.
     public func updates() -> AsyncStream<[DiscoveredMac]> { macs.stream() }
     public func stateUpdates() -> AsyncStream<State> { states.stream() }
-    public var current: [DiscoveredMac] { macs.latest ?? [] }
 
     public func start() {
         guard browser.state == .setup else { return }
@@ -69,10 +68,6 @@ public final class RemoteBrowser: Sendable {
             }
         }
         browser.start(queue: queue)
-    }
-
-    public func stop() {
-        browser.cancel()
     }
 
     static func mac(_ result: NWBrowser.Result) -> DiscoveredMac? {

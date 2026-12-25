@@ -39,24 +39,4 @@ extension LookinService {
         else { throw LookinError.appNotFound(bundleIdentifier) }
         return app
     }
-
-    /// Each node's own image (without sublayers), for stacking in 3D. Nodes LookinServer does not
-    /// render, or whose image fails, are left out.
-    public func layerImages(of app: LookinApp, nodes: [LookinViewNode], concurrency: Int = 8) async
-        -> [UInt64: LookinImage]
-    {
-        await withTaskGroup(of: (UInt64, LookinImage?).self) { group in
-            var result: [UInt64: LookinImage] = [:]
-            var iterator = nodes.filter(\.canCaptureImage).makeIterator()
-            func add(_ node: LookinViewNode) {
-                group.addTask { (node.layerOID, try? await image(of: app, layerOID: node.layerOID, scope: .layerOnly)) }
-            }
-            for _ in 0..<max(1, concurrency) { if let node = iterator.next() { add(node) } }
-            for await (oid, image) in group {
-                if let image { result[oid] = image }
-                if let node = iterator.next() { add(node) }
-            }
-            return result
-        }
-    }
 }

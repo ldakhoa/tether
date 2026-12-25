@@ -147,9 +147,6 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     public var display: (any DeviceDisplay)? { simulatorDisplay }
 
-    /// How input reaches the device: "dtuhid" (Xcode 27 and later) or "indigo"; nil without input.
-    public var inputTransport: String? { hid?.transportName }
-
     // MARK: Orientation
 
     /// How the picture of the screen in use is turned: the way the device is held, turned by the
@@ -453,10 +450,6 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     /// The host cannot read the hinge, only which screen shows something: the cover means closed, the
     /// inner display means half open or open (the two look the same from outside).
-    private static func posture(of display: SimulatorDisplay) -> DevicePosture {
-        posture(screenName: display.screenName)
-    }
-
     static func posture(screenName: String?) -> DevicePosture {
         switch screenName {
         case "primary": .closed

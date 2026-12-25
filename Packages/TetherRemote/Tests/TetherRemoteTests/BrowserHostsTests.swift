@@ -226,15 +226,13 @@ struct BrowserHostsTests {
         #expect(!policy.contains("mac.example.ts.net"))
     }
 
-    @Test func pageAddressesAndCertificateNamesComeFromTheMacsNames() {
+    @Test func pageAddressesComeFromTheMacsNames() {
         let names = LocalNetworkNames(localHostName: "test-mac.local", addresses: ["192.0.2.4", "10.0.0.7", "100.64.0.1", "[fd00::4]"])
-        #expect(names.certificateNames == ["test-mac.local", "localhost"])
         // The .local name first, then IPv4 addresses on the local network (192.0.2.0/24 is not a
         // private range, so it is left out like any routed address).
         #expect(names.pageURLs(port: 48634).map(\.absoluteString) == ["https://test-mac.local:48634/", "https://10.0.0.7:48634/"])
         let unnamed = LocalNetworkNames(localHostName: "not a name", addresses: [])
         #expect(unnamed.localHostName == nil)
-        #expect(unnamed.certificateNames == ["localhost"])
         #expect(unnamed.pageURLs(port: 48634).isEmpty)
     }
 }

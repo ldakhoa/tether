@@ -77,7 +77,7 @@ struct ClientTests {
         let window = try #require(hierarchy.windows.first)
         #expect(window.layerID == 2)
         #expect(window.window == ViewProbeNode.WindowInfo(isKey: true, level: 0, sceneState: "foregroundActive"))
-        #expect(window.isKind(of: "UIView"))
+        #expect(window.classChain.contains("UIView"))
         let scroll = try #require(hierarchy.node(accessibilityIdentifier: "fixture.scroll"))
         #expect(scroll.bounds.origin == CGPoint(x: 0, y: -76))
         #expect(scroll.clipsToBounds)

@@ -337,7 +337,7 @@ extension ProxySuites {
             #expect(entry.status == 200)
             #expect(entry.requestBodySize == 5)
             #expect(entry.responseBodySize == Int64(TestHTTPServer.responseBody.utf8.count))
-            #expect(entry.responseMediaType == "application/json")
+            #expect(entry.responseHeader("Content-Type") == "application/json")
             #expect(entry.finishedAt != nil && entry.respondedAt != nil)
 
             let requestBody = try #require(try await service.body(.request, of: entry.id))

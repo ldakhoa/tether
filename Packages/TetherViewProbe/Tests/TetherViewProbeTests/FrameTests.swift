@@ -20,7 +20,6 @@ struct FrameTests {
         #expect(try reader.next() == first)
         #expect(try reader.next() == second)
         #expect(try reader.next() == nil)
-        #expect(reader.pendingByteCount == 0)
     }
 
     @Test("A frame split at any byte reads back once it is complete")

@@ -108,7 +108,6 @@ struct EmulatorController: Sendable {
 
     struct Status: Sendable {
         var version: String
-        var booted: Bool
         var hardware: [String: String]
     }
 
@@ -139,7 +138,6 @@ struct EmulatorController: Sendable {
         }
         return Status(
             version: ProtoReader.string(data, field: 1) ?? "",
-            booted: (ProtoReader.varint(data, field: 3) ?? 0) != 0,
             hardware: hardware)
     }
 
@@ -195,15 +193,6 @@ struct EmulatorController: Sendable {
         _ = try await client.unary("sendKey", writer.data)
     }
 
-    /// A key by its Linux evdev code.
-    func sendKey(evdev code: Int, _ type: KeyEventType = .press) async throws {
-        var writer = ProtoWriter()
-        writer.varint(1, 1)  // Evdev
-        writer.varint(2, type.rawValue)
-        writer.int(3, code)
-        _ = try await client.unary("sendKey", writer.data)
-    }
-
     /// Types text; the emulator turns each printable ASCII character into key presses.
     func sendText(_ text: String) async throws {
         var writer = ProtoWriter()
@@ -224,19 +213,6 @@ struct EmulatorController: Sendable {
         writer.double(6, altitude)
         writer.int(7, 4)
         _ = try await client.unary("setGps", writer.data)
-    }
-
-    func gps() async throws -> (latitude: Double, longitude: Double) {
-        let data = try await client.unary("getGps")
-        return (ProtoReader.double(data, field: 2) ?? 0, ProtoReader.double(data, field: 3) ?? 0)
-    }
-
-    /// Turns the virtual device: angles in degrees around x, y and z.
-    func setRotation(x: Float, y: Float, z: Float) async throws {
-        var writer = ProtoWriter()
-        writer.varint(1, 1)  // ROTATION
-        writer.message(3) { $0.floats(1, [x, y, z]) }
-        _ = try await client.unary("setPhysicalModel", writer.data)
     }
 
     // MARK: Battery
@@ -387,11 +363,6 @@ struct EmulatorController: Sendable {
         _ = try await client.unary("setClipboard", Self.clipboardRequest(text))
     }
 
-    /// The text of a `ClipData` message.
-    static func clipboardText(_ message: Data) -> String {
-        String(decoding: ProtoReader.bytes(message, field: 1) ?? Data(), as: UTF8.self)
-    }
-
     /// The guest clipboard's text; an empty clipboard reads as an empty string.
     func clipboard() async throws -> String {
         Self.clipboardText(reply: try await client.unary("getClipboard"))
@@ -405,7 +376,6 @@ struct EmulatorController: Sendable {
 
     /// `PhysicalModelValue.PhysicalType` values relevant to foldables.
     enum PhysicalType: UInt64, Sendable {
-        case rotation = 1
         case hingeAngle0 = 10
         case posture = 16
     }

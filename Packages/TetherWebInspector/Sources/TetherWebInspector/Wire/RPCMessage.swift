@@ -135,15 +135,12 @@ enum WIRKey {
     static let applicationDictionary = "WIRApplicationDictionaryKey"
     static let isApplicationProxy = "WIRIsApplicationProxyKey"
     static let isApplicationActive = "WIRIsApplicationActiveKey"
-    static let isApplicationReady = "WIRIsApplicationReadyKey"
     static let hostApplicationIdentifier = "WIRHostApplicationIdentifierKey"
-    static let automationAvailability = "WIRAutomationAvailabilityKey"
     static let listing = "WIRListingKey"
     static let pageIdentifier = "WIRPageIdentifierKey"
     static let title = "WIRTitleKey"
     static let url = "WIRURLKey"
     static let type = "WIRTypeKey"
-    static let overrideName = "WIROverrideNameKey"
     static let sender = "WIRSenderKey"
     static let destination = "WIRDestinationKey"
     static let socketData = "WIRSocketDataKey"
@@ -153,9 +150,6 @@ enum WIRKey {
     static let messageDataType = "WIRMessageDataTypeKey"
     static let automaticallyPause = "WIRAutomaticallyPause"
     static let indicateEnabled = "WIRIndicateEnabledKey"
-    static let simulatorName = "WIRSimulatorNameKey"
-    static let simulatorBuild = "WIRSimulatorBuildKey"
-    static let simulatorProductVersion = "WIRSimulatorProductVersionKey"
 }
 
 /// Messages this client sends.
@@ -232,10 +226,7 @@ enum OutboundMessage: Equatable, Sendable {
 
 /// Messages the service sends, decoded.
 enum InboundMessage: Equatable, Sendable {
-    case setup(WebInspectorHostInfo)
     case applicationList([WebInspectorApplicationRecord])
-    case applicationConnected(WebInspectorApplicationRecord)
-    case applicationUpdated(WebInspectorApplicationRecord)
     case applicationDisconnected(String)
     case listing(application: String, pages: [WebInspectorPageRecord])
     /// Inspector protocol JSON from a page to the session named `destination`.
@@ -247,25 +238,11 @@ enum InboundMessage: Equatable, Sendable {
     init(_ message: RPCMessage) {
         let argument = message.argument
         switch message.selector {
-        case "_rpc_reportSetup:":
-            self = .setup(
-                WebInspectorHostInfo(
-                    simulatorName: argument[WIRKey.simulatorName]?.string,
-                    simulatorBuild: argument[WIRKey.simulatorBuild]?.string,
-                    productVersion: argument[WIRKey.simulatorProductVersion]?.string))
         case "_rpc_reportConnectedApplicationList:":
             let apps = argument[WIRKey.applicationDictionary]?.dictionary ?? [:]
             self = .applicationList(
                 apps.compactMap { key, value in WebInspectorApplicationRecord(value, fallbackIdentifier: key) }
                     .sorted { $0.identifier < $1.identifier })
-        case "_rpc_applicationConnected:", "_rpc_applicationUpdated:":
-            if let record = WebInspectorApplicationRecord(.dictionary(argument), fallbackIdentifier: nil) {
-                self =
-                    message.selector == "_rpc_applicationConnected:"
-                    ? .applicationConnected(record) : .applicationUpdated(record)
-            } else {
-                self = .other(selector: message.selector)
-            }
         case "_rpc_applicationDisconnected:":
             if let identifier = argument[WIRKey.applicationIdentifier]?.string {
                 self = .applicationDisconnected(identifier)
@@ -304,20 +281,6 @@ enum InboundMessage: Equatable, Sendable {
     }
 }
 
-/// What the service says about itself in `_rpc_reportSetup:` (sent by some services; the
-/// simulator's sends `_rpc_reportCurrentState:` instead).
-public struct WebInspectorHostInfo: Hashable, Sendable {
-    public var simulatorName: String?
-    public var simulatorBuild: String?
-    public var productVersion: String?
-
-    public init(simulatorName: String? = nil, simulatorBuild: String? = nil, productVersion: String? = nil) {
-        self.simulatorName = simulatorName
-        self.simulatorBuild = simulatorBuild
-        self.productVersion = productVersion
-    }
-}
-
 /// An application entry as the service reports it.
 public struct WebInspectorApplicationRecord: Hashable, Sendable {
     /// `PID:<pid>`.
@@ -329,19 +292,17 @@ public struct WebInspectorApplicationRecord: Hashable, Sendable {
     /// `WIRIsApplicationActiveKey`: 0 in the background, 1 active, 2 active and frontmost (the
     /// foreground app on a simulator).
     public var activeState: Int
-    public var isReady: Bool
     public var hostIdentifier: String?
 
     public init(
         identifier: String, bundleIdentifier: String? = nil, name: String? = nil, isProxy: Bool = false,
-        activeState: Int = 2, isReady: Bool = true, hostIdentifier: String? = nil
+        activeState: Int = 2, hostIdentifier: String? = nil
     ) {
         self.identifier = identifier
         self.bundleIdentifier = bundleIdentifier
         self.name = name
         self.isProxy = isProxy
         self.activeState = activeState
-        self.isReady = isReady
         self.hostIdentifier = hostIdentifier
     }
 
@@ -357,7 +318,6 @@ public struct WebInspectorApplicationRecord: Hashable, Sendable {
         case .bool(let value)?: activeState = value ? 2 : 0
         default: activeState = 2
         }
-        isReady = item[WIRKey.isApplicationReady]?.bool ?? true
         hostIdentifier = item[WIRKey.hostApplicationIdentifier]?.string
     }
 }
@@ -371,18 +331,16 @@ public struct WebInspectorPageRecord: Hashable, Sendable {
     public var type: String?
     /// Set while another client is attached to the page.
     public var connectionIdentifier: String?
-    public var overrideName: String?
 
     public init(
         identifier: Int, title: String? = nil, url: String? = nil, type: String? = nil,
-        connectionIdentifier: String? = nil, overrideName: String? = nil
+        connectionIdentifier: String? = nil
     ) {
         self.identifier = identifier
         self.title = title
         self.url = url
         self.type = type
         self.connectionIdentifier = connectionIdentifier
-        self.overrideName = overrideName
     }
 
     init?(_ item: PlistItem, fallbackIdentifier: Int?) {
@@ -392,6 +350,5 @@ public struct WebInspectorPageRecord: Hashable, Sendable {
         url = item[WIRKey.url]?.string
         type = item[WIRKey.type]?.string
         connectionIdentifier = item[WIRKey.connectionIdentifier]?.string
-        overrideName = item[WIRKey.overrideName]?.string
     }
 }

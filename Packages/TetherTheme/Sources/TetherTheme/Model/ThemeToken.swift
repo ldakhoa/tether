@@ -50,30 +50,6 @@ public enum ThemeToken: String, CaseIterable, Codable, Sendable, Identifiable {
     case error
 
     public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .windowBackground: "Window Background"
-        case .sidebarBackground: "Sidebar Background"
-        case .elevatedBackground: "Elevated Background"
-        case .canvasBackground: "Canvas Background"
-        case .primaryText: "Primary Text"
-        case .secondaryText: "Secondary Text"
-        case .tertiaryText: "Tertiary Text"
-        case .separator: "Separator"
-        case .strongSeparator: "Strong Separator"
-        case .accent: "Accent"
-        case .accentText: "Accent Text"
-        case .onAccent: "On Accent"
-        case .selection: "Selection"
-        case .controlFill: "Control Fill"
-        case .hoverFill: "Hover Fill"
-        case .pressedFill: "Pressed Fill"
-        case .success: "Success"
-        case .warning: "Warning"
-        case .error: "Error"
-        }
-    }
 }
 
 /// macOS's own dynamic colours, used by the System theme so it changes nothing.

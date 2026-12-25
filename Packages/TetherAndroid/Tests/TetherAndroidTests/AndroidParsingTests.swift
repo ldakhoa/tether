@@ -884,7 +884,6 @@ struct LogParsingTests {
         #expect(AndroidParsing.reportKind(dropboxTag: "data_app_crash") == .crash)
         #expect(AndroidParsing.reportKind(dropboxTag: "data_app_native_crash") == .crash)
         #expect(AndroidParsing.reportKind(dropboxTag: "data_app_anr") == .hang)
-        #expect(AndroidParsing.crashProcess("Process: dev.tether.testapp\nPID: 3846\n") == "dev.tether.testapp")
     }
 }
 

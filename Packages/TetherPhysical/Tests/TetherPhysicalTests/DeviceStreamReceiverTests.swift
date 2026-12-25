@@ -524,6 +524,6 @@ struct DecodeBacklogTests {
         }
         let overflowed = !backlog.push(frame(4))
         #expect(overflowed)
-        #expect(backlog.isEmpty && backlog.overflows == 1 && backlog.dropped == 4)
+        #expect(backlog.isEmpty && backlog.dropped == 4)
     }
 }

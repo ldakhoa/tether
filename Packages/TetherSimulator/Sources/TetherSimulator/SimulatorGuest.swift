@@ -71,21 +71,6 @@ struct SimulatorGuest: Sendable {
         try await spawn(["defaults", "write", domain, key, "-bool", value ? "YES" : "NO"], operation: "to set \(key)")
     }
 
-    func writeFloat(_ value: Double, domain: String, key: String) async throws {
-        try await spawn(["defaults", "write", domain, key, "-float", String(value)], operation: "to set \(key)")
-    }
-
-    func writeInteger(_ value: Int, domain: String, key: String) async throws {
-        try await spawn(["defaults", "write", domain, key, "-int", String(value)], operation: "to set \(key)")
-    }
-
-    func deleteDefault(domain: String, key: String) async throws {
-        let output = try await simctl.run(["spawn", udid, "defaults", "delete", domain, key], timeout: .seconds(30))
-        if !output.succeeded && !SimulatorGuest.isMissingDefault(output.failureMessage) {
-            throw DeviceError.operationFailed("Failed to reset \(key): \(output.failureMessage)")
-        }
-    }
-
     /// Posts Darwin notifications in the guest, in order.
     func post(_ names: [String]) async throws {
         for name in names {

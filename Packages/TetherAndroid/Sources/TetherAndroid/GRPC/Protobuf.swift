@@ -133,13 +133,6 @@ struct ProtoReader {
         return nil
     }
 
-    static func double(_ data: Data, field: Int) -> Double? {
-        for (number, value) in fields(data) where number == field {
-            if case .fixed64(let bits) = value { return Double(bitPattern: bits) }
-        }
-        return nil
-    }
-
     static func string(_ data: Data, field: Int) -> String? {
         bytes(data, field: field).map { String(decoding: $0, as: UTF8.self) }
     }

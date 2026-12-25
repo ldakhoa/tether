@@ -144,18 +144,6 @@ public final class WebInspectorWindows {
         inspectors[page.id]
     }
 
-    public var openInspectors: [WebInspectorWindowController] { Array(inspectors.values) }
-
-    /// The Web Views model for a device whose window is open.
-    public func webViews(for device: WebInspectorDevice) -> WebViewsModel? {
-        lists[device]?.1
-    }
-
-    /// Turns inspect mode (the element picker) on or off in the device's frontmost Web Inspector.
-    public func setInspectMode(_ enabled: Bool, on device: WebInspectorDevice) {
-        inspectors.values.first { $0.page.device == device && !$0.isDisconnected }?.frontEnd.setInspectMode(enabled)
-    }
-
     // MARK: Element picker
 
     /// Where a page's web view is drawn on the device's screen, in points (`WebScreenMapping`'s

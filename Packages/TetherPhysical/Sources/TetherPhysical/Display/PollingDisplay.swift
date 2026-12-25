@@ -23,7 +23,6 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
         var subscribers = 0
         var loop: Task<Void, Never>?
         var sequence: UInt64 = 0
-        var lastError: String?
         var lastVideo: ContinuousClock.Instant?
         var liveStream = false
         var frameTimes: [ContinuousClock.Instant] = []
@@ -68,8 +67,6 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
             return seconds > 0 ? Double(recent.count - 1) / seconds : 0
         }
     }
-
-    public var lastError: String? { state.withLock { $0.lastError } }
 
     var receivingVideo: Bool {
         state.withLock { $0.liveStream || ($0.lastVideo.map { ContinuousClock.now - $0 < .seconds(1) } ?? false) }
@@ -125,7 +122,6 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
                     !video || pending, let latestFrame { return (latestFrame, false) }
                 if video { state.lastVideo = .now }
                 state.sequence += 1
-                state.lastError = nil
                 // Neither a decoder's pictures nor the ones drawn here say it themselves.
                 let colorSpaceName = state.info.colorSpaceName
                 if !surface.isShownAsDrawn(colorSpaceName: colorSpaceName) { surface.setColorSpace(named: colorSpaceName) }
@@ -188,7 +184,6 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
                 return
             } catch {
                 failures += 1
-                state.withLock { $0.lastError = (error as? LocalizedError)?.errorDescription ?? "\(error)" }
                 // Back off up to ten seconds while the device is unreachable.
                 let pause = Duration.milliseconds(min(10_000, 500 * (1 << min(failures, 5))))
                 try? await Task.sleep(for: pause)

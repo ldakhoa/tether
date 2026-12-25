@@ -274,9 +274,6 @@ public struct ViewProbeNode: Sendable, Identifiable, Equatable {
 
     /// The readable name when there is one, else the class name.
     public var name: String { displayName ?? className }
-
-    /// Whether `className` or one of its superclasses is `name`.
-    public func isKind(of name: String) -> Bool { classChain.contains(name) }
 }
 
 /// A node placed on the screen: what a 3D view needs to stack layers.

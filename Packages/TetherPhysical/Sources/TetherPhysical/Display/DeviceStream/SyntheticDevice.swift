@@ -33,8 +33,6 @@ final class SyntheticEncoder: SyntheticSource {
     /// The strips that do not change in a frame, which is then sent without them.
     var unchanged: @Sendable (_ frame: Int) -> Set<Int> = { _ in [] }
     private var parameterSets: [Data] = []
-    /// Encode time of the last frame in milliseconds.
-    private(set) var lastEncodeMilliseconds = 0.0
 
     static let blockSize = 40
 
@@ -49,7 +47,6 @@ final class SyntheticEncoder: SyntheticSource {
 
     /// `length` rounded up to whole 16-pixel blocks; the width is padded on the right like this.
     static func wholeBlocks(_ length: Int) -> Int { (length + 15) / 16 * 16 }
-    static let markRows = 4
 
     init?(width: Int, height: Int, tiles: Int, chroma444: Bool, bitsPerSecond: Int,
           primaries: String? = kCVImageBufferColorPrimaries_P3_D65 as String) {
@@ -93,7 +90,6 @@ final class SyntheticEncoder: SyntheticSource {
 
     func frame(_ index: Int, key: Bool) -> [[Data]]? {
         guard let session, let pool else { return nil }
-        let start = ContinuousClock.now
         var pictures: [[Data]] = []
         let leftOut = key ? [] : unchanged(index)
         for strip in 0..<tiles {
@@ -131,8 +127,6 @@ final class SyntheticEncoder: SyntheticSource {
             }
             pictures.append(units)
         }
-        let elapsed = (ContinuousClock.now - start).components
-        lastEncodeMilliseconds = Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
         return pictures
     }
 

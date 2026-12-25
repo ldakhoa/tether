@@ -138,7 +138,6 @@ struct DecodeBacklog: Sendable {
     let capacity: Int
     private(set) var frames: [StreamFrame] = []
     private(set) var dropped = 0
-    private(set) var overflows = 0
     private(set) var skippedDisplays = 0
 
     init(capacity: Int = 8) {
@@ -152,7 +151,6 @@ struct DecodeBacklog: Sendable {
         frames.append(frame)
         guard frames.count > capacity else { return true }
         dropped += frames.count
-        overflows += 1
         frames.removeAll()
         return false
     }

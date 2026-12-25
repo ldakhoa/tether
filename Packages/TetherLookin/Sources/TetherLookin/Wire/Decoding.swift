@@ -6,14 +6,10 @@ struct ResponseEnvelope: Sendable {
     var data: ArchiveValue
     var protocolVersion: Int
     var error: ServerError?
-    /// For responses that come in several frames: how many items in all, and in this frame.
-    var totalCount: Int
-    var currentCount: Int
     var appIsInBackground: Bool
 
     struct ServerError: Equatable, Sendable {
         var code: Int
-        var domain: String
         var message: String
     }
 
@@ -24,8 +20,6 @@ struct ResponseEnvelope: Sendable {
         }
         data = object["0"] ?? .null
         protocolVersion = Int(object["lookinServerVersion"]?.int64 ?? 0)
-        totalCount = Int(object["dataTotalCount"]?.int64 ?? 0)
-        currentCount = Int(object["currentDataCount"]?.int64 ?? 0)
         appIsInBackground = object["appIsInBackground"]?.bool ?? false
         if let error = object["error"]?.object {
             let info = error["NSUserInfo"]
@@ -33,7 +27,7 @@ struct ResponseEnvelope: Sendable {
             let suggestion = info?["NSLocalizedRecoverySuggestion"]?.string
             let message = [description, suggestion].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
             self.error = ServerError(
-                code: Int(error["NSCode"]?.int64 ?? 0), domain: error["NSDomain"]?.string ?? "",
+                code: Int(error["NSCode"]?.int64 ?? 0),
                 message: message.isEmpty ? "error \(error["NSCode"]?.int64 ?? 0)" : message)
         } else {
             error = nil

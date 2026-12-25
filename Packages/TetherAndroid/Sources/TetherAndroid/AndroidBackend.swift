@@ -697,10 +697,7 @@ public final class AndroidBackend: DeviceBackend {
     /// Foldable hardware profile for creating foldable AVDs.
     struct FoldableProfile: Sendable {
         var axis: FoldAxis
-        /// When set on API 34+, creates a dual-display foldable (Pixel Fold / Pixel 9 Pro Fold).
-        var dualDisplayCover: (width: Int, height: Int, density: Int)?
-        /// Sub-region cover dimensions (`hw.displayRegion.0.1.*`), used for single-display
-        /// foldables and as fallback on older API levels.
+        /// Sub-region cover dimensions (`hw.displayRegion.0.1.*`).
         var coverRegion: (x: Int, y: Int, width: Int, height: Int)
         var hingeArea: String
     }
@@ -741,7 +738,6 @@ public final class AndroidBackend: DeviceBackend {
             width: 2076, height: 2152, density: 390,
             foldable: FoldableProfile(
                 axis: .vertical,
-                dualDisplayCover: nil,
                 coverRegion: (x: 0, y: 0, width: 1080, height: 2424),
                 hingeArea: "1038-0-0-2152"
             )
@@ -756,7 +752,6 @@ public final class AndroidBackend: DeviceBackend {
             width: 1768, height: 2208, density: 420,
             foldable: FoldableProfile(
                 axis: .vertical,
-                dualDisplayCover: nil,
                 coverRegion: (x: 0, y: 0, width: 884, height: 2208),
                 hingeArea: "884-0-0-2208"
             )
@@ -771,7 +766,6 @@ public final class AndroidBackend: DeviceBackend {
             width: 1080, height: 2640, density: 420,
             foldable: FoldableProfile(
                 axis: .horizontal,
-                dualDisplayCover: nil,
                 coverRegion: (x: 0, y: 0, width: 1080, height: 1320),
                 hingeArea: "0-1320-1080-0"
             )
@@ -1383,16 +1377,6 @@ enum AndroidAVDFiles {
                 ("hw.displayRegion.0.1.width", String(foldable.coverRegion.width)),
                 ("hw.displayRegion.0.1.height", String(foldable.coverRegion.height)),
             ])
-            if let dual = foldable.dualDisplayCover {
-                lines.append(contentsOf: [
-                    ("hw.display1.width", String(dual.width)),
-                    ("hw.display1.height", String(dual.height)),
-                    ("hw.display1.density", String(dual.density)),
-                    ("hw.display1.xOffset", "-1"),
-                    ("hw.display1.yOffset", "-1"),
-                    ("hw.display1.flag", "0"),
-                ])
-            }
         }
         hardware.apply(to: &lines)
         return lines.map { "\($0.0)=\($0.1)" }.joined(separator: "\n") + "\n"

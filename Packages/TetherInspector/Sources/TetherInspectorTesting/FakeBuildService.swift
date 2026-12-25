@@ -51,7 +51,6 @@ public final class FakeBuildService: BuildService {
     public func fail(with failure: BuildFailure?) { state.withLock { $0.failure = failure } }
     /// Stop at `step` until the build task is cancelled; nil lets builds finish.
     public func hold(at step: BuildStep?) { state.withLock { $0.holdAt = step } }
-    public func setSchemes(_ schemes: [String]) { state.withLock { $0.schemes = schemes } }
     /// Make `schemes(for:)` throw this message; nil lets it work again.
     public func failSchemes(with message: String?) { state.withLock { $0.schemesError = message } }
     public var requests: [BuildRequest] { state.withLock { $0.requests } }

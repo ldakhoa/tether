@@ -22,8 +22,6 @@ public final class SampleBufferFactory: Sendable {
 
     public init() {}
 
-    public var formatDescription: CMVideoFormatDescription? { format.withLock { $0 } }
-
     /// Forget the format, e.g. after the display layer was flushed.
     public func reset() { format.withLock { $0 = nil } }
 

@@ -463,15 +463,6 @@ extension SimulatorSession: AppActionsSession {
         try await perform(arguments, failure: "Could not \(change.rawValue) access to \(service.rawValue) on \(device.name)")
     }
 
-    /// Changes a simulator permission, including limited access, critical alerts and location levels.
-    public func changePermission(
-        _ change: SimulatorPermissionChange, for service: SimulatorPermissionService, bundleID: String?
-    ) async throws {
-        try require(.permissions, "changing permissions")
-        try checkOpen()
-        try await requirePermissionStore().change(change, of: service, for: bundleID)
-    }
-
     /// Reads saved permissions for an app, or for every app when `bundleID` is nil.
     public func listPermissions(for bundleID: String?) async throws -> AppPermissionsSnapshot {
         try require(.permissions, "listing permissions")

@@ -49,9 +49,6 @@ struct ProbeFrameReader: Sendable {
         buffer.append(data)
     }
 
-    /// Bytes received but not yet part of a whole frame.
-    var pendingByteCount: Int { buffer.count }
-
     /// The next whole frame, nil when more bytes are needed. Throws when the stream is broken;
     /// the connection must then be closed.
     mutating func next() throws -> ProbeFrame? {

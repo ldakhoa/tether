@@ -46,10 +46,6 @@ public final class FakeLookinService: LookinService {
         }
     }
 
-    public func setWindows(_ windows: [LookinViewNode], for app: LookinApp) {
-        state.withLock { $0.hierarchies[app.id] = windows }
-    }
-
     public func setAttributes(_ groups: [LookinAttributeGroup], layerOID: UInt64) {
         state.withLock { $0.attributes[layerOID] = groups }
     }

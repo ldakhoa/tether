@@ -215,16 +215,6 @@ public struct ResolvedTheme: Hashable, Sendable {
     public let opaqueSidebar: Bool
     public let tokens: ThemeTokens
 
-    public subscript(token: ThemeToken) -> ThemeColorValue {
-        tokens[token]
-    }
-
-    /// What VoiceOver and the Settings window call this appearance, e.g. "Rosé Pine Dawn".
-    public var displayName: String {
-        guard let variantName, !themeName.localizedCaseInsensitiveContains(variantName) else { return themeName }
-        return "\(themeName) \(variantName)"
-    }
-
     /// The default: the System theme in the light appearance.
     public static let standard = Theme.system.resolved(for: .light)
 }

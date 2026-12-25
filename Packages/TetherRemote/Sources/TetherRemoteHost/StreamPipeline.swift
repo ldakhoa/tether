@@ -202,9 +202,6 @@ actor StreamPipeline {
     /// The most pictures a second any viewer gets.
     static let mostFPS = 120
 
-    /// The rate the stream runs at now.
-    var currentFPS: Int { pacer.fps }
-
     /// The rate for pictures of `size` from the device: what it draws, as far as a decoder follows.
     /// Every JPEG picture is whole, so twice as many would be twice the bytes.
     private func fps(for size: CGSize) -> Int {

@@ -17,7 +17,6 @@ public struct AndroidSDK: Sendable, Hashable {
     public let avdHome: URL
 
     public var emulatorURL: URL { root.appending(path: "emulator/emulator") }
-    public var adbURL: URL { root.appending(path: "platform-tools/adb") }
     public var systemImagesURL: URL { root.appending(path: "system-images", directoryHint: .isDirectory) }
 
     public init(root: URL, avdHome: URL) {

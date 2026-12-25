@@ -91,10 +91,7 @@ final class Foldable3DStore {
     private var state = State.idle
     private let log = Logger(subsystem: Tether.identity.loggerSubsystem, category: "RemoteFoldable3D")
 
-    func model(overrideURL: URL? = nil) async -> Foldable3DModel? {
-        if let overrideURL {
-            return try? await Foldable3DModel.load(contentsOf: overrideURL)
-        }
+    func model() async -> Foldable3DModel? {
         switch state {
         case .loaded(let model):
             return model.copy()
@@ -1181,19 +1178,6 @@ final class Foldable3DRenderer {
         func encode() -> RenderedShell? {
             Foldable3DRenderer.cropAndEncodePNG(surface: surface, square: square, pixels: pixels, timing: timing)
         }
-    }
-
-    /// Renders the shell into an IOSurface on the GPU, then crops to the tight non-empty alpha
-    /// bounding box and encodes a PNG off the main actor.
-    func render(
-        opening: Double, orientation: simd_quatf, camera view: Foldable3DCamera, square: CGRect, pixels: Int,
-        presses: [Int: Double], measure: Bool
-    ) async -> RenderedShell? {
-        guard let drawn = await draw(
-            opening: opening, orientation: orientation, camera: view, square: square, pixels: pixels,
-            presses: presses, measure: measure
-        ) else { return nil }
-        return await Task.detached(priority: .userInitiated) { drawn.encode() }.value
     }
 
     /// Renders the shell into the next IOSurface of the ring on the GPU and returns once the GPU

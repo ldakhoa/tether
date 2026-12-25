@@ -39,12 +39,6 @@ struct StreamSimulation {
         /// When the device began to send fewer pictures because it was told of many packets lost in a row.
         var slowedAt: Double?
         var statistics: DeviceStreamStatistics?
-
-        func percentile(_ values: [Double], _ fraction: Double) -> Double {
-            guard !values.isEmpty else { return 0 }
-            let sorted = values.sorted()
-            return sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * fraction))]
-        }
     }
 
     var profile: DeviceStreamProfile

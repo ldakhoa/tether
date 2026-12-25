@@ -97,10 +97,6 @@ public final class FakeWebInspectorService: WebInspectorService {
         state.withLock { $0.scripts[page.id] = script }
     }
 
-    public func updateScript(for page: WebInspectorPage, _ change: (inout PageScript) -> Void) {
-        state.withLock { change(&$0.scripts[page.id, default: PageScript()]) }
-    }
-
     /// Every following call throws `error` (nil: calls succeed again).
     public func fail(with error: WebInspectorError?) {
         state.withLock { $0.failure = error }
@@ -202,7 +198,6 @@ public final class FakeWebPageSession: WebPageSession {
     public var isClosed: Bool { state.withLock { $0.closed } }
     public var navigations: [String] { state.withLock { $0.navigations } }
     public var reloadCount: Int { state.withLock { $0.reloads } }
-    public var currentURL: String { state.withLock { $0.url } }
 
     /// Delivers a console message as if the page logged it.
     public func log(_ message: WebConsoleMessage) {

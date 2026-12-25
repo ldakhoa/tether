@@ -39,11 +39,6 @@ public final class AppsModel {
             }
         }
 
-        /// Whether `app` belongs to this group.
-        public func includes(_ app: AppInfo) -> Bool {
-            includes(app, platform: .iOS)
-        }
-
         /// Whether `app` belongs to this group on `platform`.
         public func includes(_ app: AppInfo, platform: DevicePlatform) -> Bool {
             switch self {
@@ -65,9 +60,6 @@ public final class AppsModel {
         case installing(String)
         case failed(String)
     }
-
-    /// File extensions `installApp(at:)` accepts.
-    public static let installableExtensions: Set<String> = ["app", "ipa", "apk"]
 
     public let session: any DeviceSession
 
@@ -253,10 +245,6 @@ public final class AppsModel {
             replaced = true
         }
         return replaced
-    }
-
-    public static func isInstallable(_ url: URL) -> Bool {
-        installableExtensions.contains(url.pathExtension.lowercased())
     }
 
     /// Installs the `.app`, `.ipa` or `.apk` at `url`, then reloads the list. Returns whether it worked.

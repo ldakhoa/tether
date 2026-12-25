@@ -87,10 +87,6 @@ extension ThemeScheme {
     public init(_ colorScheme: ColorScheme) {
         self = colorScheme == .dark ? .dark : .light
     }
-
-    public var colorScheme: ColorScheme {
-        self == .dark ? .dark : .light
-    }
 }
 
 // MARK: - ShapeStyle
@@ -130,8 +126,6 @@ public struct ThemeStyles: Sendable {
     public var success: ThemeStyle { ThemeStyle(.success) }
     public var warning: ThemeStyle { ThemeStyle(.warning) }
     public var error: ThemeStyle { ThemeStyle(.error) }
-
-    public subscript(token: ThemeToken) -> ThemeStyle { ThemeStyle(token) }
 }
 
 extension ShapeStyle where Self == ThemeStyle {

@@ -16,7 +16,6 @@ struct ReceptionStatistics: Sendable {
     private var lastSenderReport: (middle: UInt32, arrival: Double)?
 
     var expected: Int64 { baseSequence.map { highestSequence - $0 + 1 } ?? 0 }
-    var cumulativeLost: Int64 { max(0, expected - received) }
 
     mutating func packet(extendedSequence: Int64, timestamp: UInt32, arrival: Double) {
         if baseSequence == nil { baseSequence = extendedSequence; highestSequence = extendedSequence }

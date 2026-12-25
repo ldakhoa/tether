@@ -10,8 +10,6 @@ public enum RunGoalSetting {
     public static var title: String { runGoalSettingTitle() }
     /// The line under it: what it does and where the screen text goes.
     public static var description: String { runGoalSettingDescription() }
-    /// The key `get_tether_settings` and `set_tether_setting` know it by; agents cannot change it.
-    public static let key = "run_goal"
 }
 
 /// How `run_goal` would run for one agent now.

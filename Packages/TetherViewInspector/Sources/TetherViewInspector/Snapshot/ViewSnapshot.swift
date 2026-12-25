@@ -310,11 +310,6 @@ public struct ViewSnapshot: Sendable {
         indexByID = index
     }
 
-    /// The node's children, back to front.
-    public func children(of id: String) -> [ViewSnapshotNode] {
-        node(id: id)?.childIDs.compactMap { node(id: $0) } ?? []
-    }
-
     public var roots: [ViewSnapshotNode] { rootIDs.compactMap { node(id: $0) } }
 
     public func node(id: String) -> ViewSnapshotNode? {
@@ -344,14 +339,6 @@ public struct ViewSnapshot: Sendable {
 
     /// The highest level of any node.
     public var maxLevel: Int { nodes.map(\.level).max() ?? 0 }
-
-    /// Sets images that arrived after the snapshot. Unknown ids are ignored.
-    public mutating func setImages(_ images: [String: CGImage]) {
-        for (id, image) in images {
-            guard let offset = indexByID[id] else { continue }
-            nodes[offset].image = image
-        }
-    }
 }
 
 /// An app (or another thing) a source can take snapshots of.

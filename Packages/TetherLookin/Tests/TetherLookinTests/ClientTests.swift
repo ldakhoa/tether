@@ -100,9 +100,6 @@ import TetherLookinTesting
                     .init(oid: 30, property: .placeholder),
                 ], in: app)
             #expect(values == ["Hello", "title", nil])
-
-            let images = await client.layerImages(of: app, nodes: hierarchy.flattened().map(\.node))
-            #expect(images.count == 4)
             // One connection served everything.
             #expect(server.requests.count >= 10)
         }

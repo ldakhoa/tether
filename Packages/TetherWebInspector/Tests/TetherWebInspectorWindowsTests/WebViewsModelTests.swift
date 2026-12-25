@@ -187,7 +187,7 @@ import TetherWebInspectorTesting
             actions: { RecordingHostActions() }, target: { _ in .iOSSimulator(version: nil, build: nil) },
             showsWindows: false)
         await #expect(throws: WebInspectorError.pageInUse) { try await windows.inspect(page, deviceName: "iPhone") }
-        #expect(windows.openInspectors.isEmpty)
+        #expect(windows.inspector(for: page) == nil)
     }
 
     @Test func withoutTheSystemFrontEndItSaysWhy() async throws {

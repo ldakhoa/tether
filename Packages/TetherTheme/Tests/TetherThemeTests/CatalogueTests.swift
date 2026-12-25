@@ -55,8 +55,6 @@ import Testing
         #expect(moon.dark?.surface.hex == "#232136")
         #expect(main.light?.variantName == "Dawn")
         #expect(main.light?.surface.hex == "#faf4ed")
-        #expect(main.resolved(for: .light).displayName == "Rosé Pine Dawn")
-        #expect(moon.resolved(for: .dark).displayName == "Rosé Pine Moon")
     }
 
     @Test func singleAppearancePalettesStayInTheirAppearance() throws {
