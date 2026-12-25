@@ -75,10 +75,22 @@ fn version(text: &str) -> Version {
     Version::parse(text).unwrap()
 }
 
+/// Writes a program that can be started at once. `cp` makes the file, because Linux refuses to run
+/// one that is open for writing, and a program another test starts meanwhile would inherit it open
+/// from this process.
 fn script(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut draft = path.as_os_str().to_owned();
+    draft.push(".draft");
+    fs::write(&draft, text).unwrap();
+    fs::set_permissions(&draft, fs::Permissions::from_mode(0o755)).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-p")
+        .args([draft.as_os_str(), path.as_os_str()])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    fs::remove_file(draft).unwrap();
 }
 
 fn program(path: &Path, version: &str) {
