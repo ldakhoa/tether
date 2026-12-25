@@ -637,6 +637,10 @@ struct ActionsCard: View {
                 .fixedSize()
                 .help("Reconnect (⇧⌘R)")
             } else if device.state == .unavailable {
+                if device.canBePaired {
+                    Button("Pair") { devices.pair(device.id) }
+                        .disabled(busy)
+                }
                 Button("Check Again") { Task { await devices.reload() } }
             } else {
                 Button("Start") { devices.boot(device.id) }

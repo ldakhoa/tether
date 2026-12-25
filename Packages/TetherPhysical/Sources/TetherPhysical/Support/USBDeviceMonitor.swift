@@ -65,6 +65,27 @@ final class USBDeviceMonitor: @unchecked Sendable {
         port = nil
     }
 
+    /// The serial numbers of the Apple devices on USB now, as `serialNumber(forUDID:)` writes them.
+    static func attachedSerialNumbers() -> Set<String> {
+        guard let matching = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary? else { return [] }
+        matching[kUSBVendorID] = appleVendorID
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(iterator) }
+        var serials: Set<String> = []
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            let property = IORegistryEntryCreateCFProperty(service, "USB Serial Number" as CFString, kCFAllocatorDefault, 0)
+            if let serial = property?.takeRetainedValue() as? String { serials.insert(serialNumber(forUDID: serial)) }
+        }
+        return serials
+    }
+
+    /// A UDID as USB reports it: without the dash, and in capitals here so that two can be compared.
+    static func serialNumber(forUDID udid: String) -> String {
+        udid.trimmingCharacters(in: .controlCharacters.union(.whitespaces)).replacing("-", with: "").uppercased()
+    }
+
     private static func drain(_ iterator: io_iterator_t) -> Bool {
         var changed = false
         while case let service = IOIteratorNext(iterator), service != 0 {

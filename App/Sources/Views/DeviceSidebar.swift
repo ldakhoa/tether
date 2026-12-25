@@ -244,6 +244,11 @@ struct DeviceContextMenu: View {
         if devices.offersShowInFinder(device) {
             Button("Show in Finder") { devices.showInFinder(device.id) }
         }
+        if device.canBePaired {
+            Divider()
+            Button("Pair") { devices.pair(device.id) }
+                .disabled(busy)
+        }
         if devices.canUnpair(device) {
             Divider()
             // This Mac stops trusting it; the dialog says what that means.

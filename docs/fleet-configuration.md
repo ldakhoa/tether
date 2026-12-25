@@ -678,7 +678,9 @@ first; name the SMTP password's file in `TETHER_HUB_SMTP_PASSWORD_FILE`). It lea
 A Linux machine with KVM serves Android emulators to agents through the hub with one program,
 `tether-fleet`: no Tether app, no `tether` command and no Mac. The machine runs
 [a supervisor](fleet-disposable-workers.md#workers-on-a-linux-machine) that starts one
-`tether-fleet worker serve` per device. `doctor android --serve` says whether the machine is ready:
+`tether-fleet worker serve` per device. A machine without KVM can serve
+[Android in a container](fleet-disposable-workers.md#android-in-a-container-without-kvm), which this
+`doctor` does not look at; `worker check` does. `doctor android --serve` says whether the machine is ready:
 
 ```sh
 tether-fleet doctor android --serve
@@ -757,7 +759,11 @@ users you trust. What a leased app reaches is another matter, below.
 
 `TETHER_ANDROID_AGENT_DEX` points at the UI tree reader when it is not beside the executable;
 without it the tree comes from `uiautomator`. On Linux, emulators draw in software
-(`swiftshader`) unless a lease asks for the host's graphics.
+(`lavapipe`) unless a lease asks for the host's graphics. The emulator package brings Lavapipe
+with it, so the machine needs no graphics packages. Emulator 36.4.9 made it the default for
+software drawing, and the workers are checked with 37.3.10: update an older emulator. When an
+emulator crashes, the kernel writes no core dump of it, which would hold gigabytes of the guest's
+memory.
 
 ### What a leased app can reach
 
@@ -830,6 +836,42 @@ table inet tether_fleet {
   device, run one emulator on that machine, or one machine per tenant.
 - To keep guests off your internal network too, put the machine in a network of its own. A rule by
   user has to leave the hub's address and the name server open.
+
+#### From Android in a container
+
+A worker whose baseline names [a container image](fleet-disposable-workers.md#android-in-a-container-without-kvm)
+has other limits, because its Android shares the kernel of the machine and runs in a privileged
+container. Root in it is root on the machine. So before it offers a device, the worker makes sure
+that nothing in this Android becomes root, and offers none where that does not hold:
+
+- The image's `su` is covered, and Android starts with `ro.debuggable=0`, so its adb daemon refuses
+  `adb root`.
+- The daemon accepts the key of this worker alone, and the dialog in which somebody could accept
+  another key is turned off.
+- No port is published. The worker reaches the daemon through the engine, and the port it opens on
+  the machine's loopback for its own adb server asks for that key.
+- Android cannot change the settings, the clock or the modules of the machine's kernel, nor see its
+  keyboards, sound cards, graphics cards and USB devices.
+
+What is left open: an app can write lines to the machine's kernel log, and it can open the device
+files that every account of a Linux machine can, such as `/dev/fuse` and `/dev/net/tun`.
+
+These are the limits of Android itself. A fault in Android or in the machine's kernel that gives an
+app root gives it the machine.
+
+What an app reaches from there:
+
+| | From a container |
+| --- | --- |
+| The machine's loopback (`localhost`) | Closed: the container has a loopback of its own. A Metro bundler on the machine has to listen on all its addresses. |
+| Another leased device | Closed: each container has a network of its own. |
+| The machine's addresses, and services that listen on all of them, such as SSH | Open. |
+| The local network and the internet | Open, as from the machine itself. |
+| The address where a cloud keeps a machine's credentials (`169.254.169.254`) | Open. |
+
+On a rented machine, turn off or restrict its metadata service and give the machine no role that
+matters. To close more, add rules to Docker's `DOCKER-USER` chain, which covers what containers send
+to other machines, and to the machine's `INPUT` chain, which covers the machine itself.
 
 ## `tether lend`
 

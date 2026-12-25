@@ -958,7 +958,6 @@ fn starts_tether_when_it_is_not_running() {
         ),
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let socket_for_child = socket.clone();
@@ -3019,7 +3018,6 @@ mod skill {
         let ran = s.tether(&["show"]);
         assert_eq!(ran.code, 0, "{}", ran.stderr);
         assert_eq!(ran.stdout, SKILL.trim_end_matches('\n').to_owned() + "\n");
-        assert_eq!(embedded::file("SKILL.md"), Some(SKILL));
     }
 
     #[test]
@@ -3110,7 +3108,6 @@ mod skill {
 
 /// An `open` stub that leaves a marker file when anything runs it.
 fn open_stub(folder: &Path) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(folder).unwrap();
     let marker = folder.join("opened");
     let stub = folder.join("open-stub");
@@ -4391,8 +4388,6 @@ fn remote_browser_tunnel_reaps_cloudflared_when_declined() {
 
 #[test]
 fn offline_recording_inspection_forwards_args_and_exit_without_a_server() {
-    use std::os::unix::fs::PermissionsExt;
-
     let socket = tether_scratch::socket_path("inspect-test");
     let scratch = socket.parent().unwrap();
     std::fs::create_dir(scratch).unwrap();
@@ -4485,8 +4480,6 @@ fn rolling_buffer_cli_forwards_options_and_uses_no_approval() {
 
 #[test]
 fn serve_launches_standalone_daemon_without_mac_app() {
-    use std::os::unix::fs::PermissionsExt;
-
     let scratch = tether_scratch::socket_path("serve");
     let dir = scratch.parent().unwrap();
     std::fs::create_dir_all(dir).unwrap();

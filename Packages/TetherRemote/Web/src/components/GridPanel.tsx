@@ -3,6 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import { describeSystem, inDisplayOrder } from '../lib/devices.ts';
 import { GRID_PREVIEW, gridPage } from '../lib/grid.ts';
+import { watchInView } from '../lib/inView.ts';
 import { Mirror } from '../lib/mirror.ts';
 import { mayPreview, sessionAccess, sessionLabel } from '../lib/sessions.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
@@ -77,8 +78,10 @@ function GridTile({
       },
     });
     void mirror.show(id, device, intent === 'preview');
+    const stopWatching = watchInView(stage, stage.closest('section'), (shows) => mirror.setInView(shows));
     return () => {
       mounted = false;
+      stopWatching();
       mirror.destroy();
     };
   }, [connection, protocol, codecPreference, id, device.platform, streams, access, intent]);

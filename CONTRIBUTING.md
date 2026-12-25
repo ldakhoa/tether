@@ -182,11 +182,23 @@ result is there within half an hour of getting them:
 - `Swift packages` tests every other package.
 
 An app-only change needs just the first, and a change to package tests runs those packages on one
-Mac. Changes confined to the fixtures, the middleware, the Fleet action or the Core workflow
-need only Linux. A change to Swift sources also tests dependent packages and the app. Changes to
-Rust sources follow both bindings into their Swift consumers. Shared build inputs select the full
-Swift suite. When only package tests need the Mac, SwiftPM checks their manifests and
+Mac. A change to Swift sources also tests dependent packages and the app. A change to a Rust crate
+tests the Swift packages that link it, and the app when it bundles the crate's command. A change
+that no Swift test reaches needs only Linux: the hub, the fleet client, the Fleet tests, the
+fixtures and most workflows. Such a change to Rust code is first built on a Mac after the merge.
+Shared build inputs and unknown files select the full Swift suite. When only package tests need the Mac, SwiftPM checks their manifests and
 dependencies, and the job skips the Rust bindings if no package links them.
+
+The Rules workflow runs [`Scripts/check-rules.mjs`](Scripts/check-rules.mjs), which you can run
+yourself with `node Scripts/check-rules.mjs --base origin/main`:
+
+- Home folders, email addresses, hardware identifiers of devices, team IDs and tailnet names in
+  tracked files have to be made-up ones. Names of people and identifiers written as UUIDs are not
+  checked: look for those yourself.
+- Commit messages do not credit AI tools (no `Co-Authored-By` line for one, no "Generated with").
+- A new line of a test that waits for real time gets a warning, which does not fail the check. Wait
+  for the event or use a test clock. When the wait is meant, say why in a comment on that line or
+  the one above: `real-time: <reason>`.
 
 Three checks run after the merge, on `main`, and not on the pull request: the standalone Release
 build with its first start, the Fleet host's demo integration tests, and the Rust workspace on a
@@ -200,6 +212,11 @@ build them again. Only the standalone check uses the profile people install.
 If GitHub assigned a job no Mac and nothing else failed, a workflow on the default branch runs
 the missing jobs again, up to four times. It skips closed or superseded pull requests, commits
 that are no longer the head of `main`, manual cancellations and build or test failures.
+
+When a workflow fails on `main`, **Alert about main** sends the commit, its pull request and the
+failed jobs to the Claude threads listed in the repository secret `MAIN_CI_ALERT_HOOKS`. Each line
+holds the address of a scheduled task's API trigger, a space and its token. Jobs that a newer merge
+replaced or that got no Mac are not reported. Without the secret nobody is told.
 
 Fleet builds its Debug host in a separate checkout. It checks locks, process reports and XML
 reports, and runs the demo integration tests. Fleet host and standalone also support manual runs
