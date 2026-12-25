@@ -103,6 +103,12 @@ const adb = (...args) => {
     return [join(sdk, 'platform-tools/adb'), '-L', `localfilesystem:${join(state, 'slots/1/daemon/FleetWorld/adb.sock')}`,
         '-s', `emulator-${port}`, ...args]
 }
+/// What Android has in front and how it holds the screen, for the log of a failed step.
+const front = async () => {
+    const [program, ...args] = adb('exec-out', 'dumpsys activity activities | grep -m1 topResumedActivity; ' +
+        "dumpsys window displays | grep -E 'mCurrentRotation|mUserRotation|mLastOrientation|mCurrentFocus|mDisplayFrozen'")
+    return (await command(program, ...args)).trim().replace(/\s+/g, ' ')
+}
 /// Seconds of processor time a process has used.
 const processor = pid => {
     const fields = readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /, '').split(' ')
@@ -263,12 +269,21 @@ try {
         const firstUp = ids.indexOf('ffffffff')
         assert.ok(firstUp >= 2, `${firstUp} fingers went down before one went up`)
         assert.equal(ids.filter(one => one === 'ffffffff').length, 2)
+        return front()
     })
 
     // --- Turning ---
     let turned
     await step('H.264 of a turned device stays as the screen is built', async () => {
-        const { ms } = await screen.accepted({ type: 'orientation', orientation: 'landscape_left' })
+        const turn = { type: 'orientation', orientation: 'landscape_left' }
+        const { type, ms, message } = await screen.send(turn)
+        if (type !== 'accepted') {
+            say(`      the turn failed after ${ms.toFixed(0)} ms (${message}): ${await front()}`)
+            await device.call('launch_app', { bundle_id: 'com.android.settings' })
+            const again = await screen.send(turn)
+            say(`      with the first page of Settings: ${again.type} after ${again.ms.toFixed(0)} ms: ${await front()}`)
+            throw new Error('the device did not turn')
+        }
         await screen.until('word of the turn', 15, () => screen.messages.find(one =>
             ['orientation', 'format'].includes(one.type) && one.orientation === 'landscape_left'))
         await still(screen)
@@ -344,6 +359,7 @@ try {
 } catch (error) {
     failure = error
     say(`FAIL  ${error.stack}${error.cause ? `\n${error.cause}` : ''}`)
+    say(`      in front: ${await front().catch(({ message }) => message)}`)
     say(`      messages: ${JSON.stringify(screen?.messages.filter(one => one.type !== 'accepted').slice(-8))}`)
 }
 screen?.close()
