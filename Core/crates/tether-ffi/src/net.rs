@@ -19,6 +19,8 @@ use tether_net::{
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::network::{FfiNetworkQuery, FfiNetworkSelection};
+
 // MARK: Runtime
 
 /// The runtime the network engine's listeners, connections and subscriptions run on.
@@ -520,6 +522,18 @@ impl FfiNetworkEngine {
             .collect()
     }
 
+    /// What the query asks of the requests recorded for the device. Only the requests it brings
+    /// are copied.
+    pub fn select_requests(
+        &self,
+        device_id: String,
+        query: Arc<FfiNetworkQuery>,
+    ) -> FfiNetworkSelection {
+        self.engine
+            .read_requests(&device_id, |requests| query.select(requests))
+            .into()
+    }
+
     /// One recorded request.
     pub fn request(&self, id: u64) -> Option<FfiNetworkRequest> {
         self.engine.request(id).map(Into::into)
@@ -602,6 +616,14 @@ impl FfiNetworkEngine {
             }
         });
         Arc::new(FfiNetworkEngineSubscription { token })
+    }
+}
+
+#[cfg(test)]
+impl FfiNetworkEngine {
+    /// Puts a made-up request on record.
+    pub(crate) fn record(&self, request: Request) -> u64 {
+        self.engine.record(request)
     }
 }
 

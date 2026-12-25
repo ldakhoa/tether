@@ -62,6 +62,20 @@ struct DeviceCtl: Sendable {
         _ = try await runEnvelope(arguments, as: IgnoredResult.self, operation: operation, deviceName: deviceName, timeout: timeout)
     }
 
+    /// Like `check`, but returns false when CoreDevice does not know the device: it is not in its
+    /// list, or left it while the command ran.
+    func checkKnown(_ arguments: [String], operation: String, deviceName: String? = nil, timeout: Duration = .seconds(60)) async throws -> Bool {
+        do {
+            _ = try await runEnvelopeAndOutput(
+                arguments, as: IgnoredResult.self, operation: operation, deviceName: deviceName, timeout: timeout, reportsUnknownDevice: true)
+            return true
+        } catch is UnknownDevice {
+            return false
+        }
+    }
+
+    private struct UnknownDevice: Error {}
+
     /// Like `check`, for a command whose payload is what it prints on standard output (such as
     /// `device pasteboard paste`); `--quiet` keeps devicectl's own messages out of it.
     func standardOutput(_ arguments: [String], operation: String, deviceName: String? = nil, timeout: Duration = .seconds(60)) async throws -> Data {
@@ -83,7 +97,8 @@ struct DeviceCtl: Sendable {
         as type: Result.Type,
         operation: String,
         deviceName: String?,
-        timeout: Duration
+        timeout: Duration,
+        reportsUnknownDevice: Bool = false
     ) async throws -> (Result?, ProcessOutput) {
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-physical", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -104,6 +119,7 @@ struct DeviceCtl: Sendable {
             throw DeviceError.operationFailed("Could not \(operation): devicectl wrote output Tether does not understand (\(error.localizedDescription)).")
         }
         if let error = envelope.error {
+            if reportsUnknownDevice, error.isUnknownDevice { throw UnknownDevice() }
             throw DeviceCtlErrors.map(error, outcome: envelope.info?.outcome, operation: operation, deviceName: deviceName)
         }
         if let outcome = envelope.info?.outcome, outcome != "success" {

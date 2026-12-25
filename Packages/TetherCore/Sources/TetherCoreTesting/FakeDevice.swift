@@ -23,6 +23,8 @@ public final class FakeBackend: DeviceBackend {
         var createdCount = 0
         var unpairings: [Unpairing] = []
         var unpairFailure: DeviceError?
+        var pairings: [DeviceID] = []
+        var pairFailure: DeviceError?
         /// Frames a second the displays of new sessions animate at (see `animateDisplays`); nil for still ones.
         var animationFramesPerSecond: Double?
         /// How late, at most, those frames are delivered (see `FakeDisplay.startAnimating`).
@@ -420,6 +422,26 @@ public final class FakeBackend: DeviceBackend {
             device.unavailabilityReason = DeviceDescriptor.notPairedReason
         }
         state.withLock { _ = $0.sessions.removeValue(forKey: id) }
+    }
+
+    public func pairDevice(_ id: DeviceID) async throws {
+        let failure = state.withLock { state -> DeviceError? in
+            state.pairings.append(id)
+            return state.pairFailure
+        }
+        if let failure { throw failure }
+        try update(id) { device in
+            device.state = .booted
+            device.unavailabilityReason = nil
+        }
+    }
+
+    /// Every `pairDevice` call, in order.
+    public var pairings: [DeviceID] { state.withLock { $0.pairings } }
+
+    /// Every later `pairDevice` call fails with `error` (nil: succeeds again).
+    public func failPairing(with error: DeviceError?) {
+        state.withLock { $0.pairFailure = error }
     }
 
     /// Every `unpairDevice` call, in order.

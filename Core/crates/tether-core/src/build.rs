@@ -5,12 +5,13 @@
 //! process group).
 
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use crate::device::DeviceSession;
 use crate::model::{AppLaunchOptions, DeviceDescriptor, DeviceKind, DevicePlatform};
@@ -165,14 +166,47 @@ impl XcodeBuilder {
         let project = ProjectFile::find(&request.project)?;
         let destination =
             destination(device).map_err(|m| BuildFailure::new(BuildStep::OpeningProject, m))?;
-        let schemes = self.list(&project).await?;
-        let scheme = choose_scheme(&schemes, &project.name, request.scheme.as_deref())
-            .map_err(|m| BuildFailure::new(BuildStep::OpeningProject, m))?;
-
-        observer.event(BuildEvent::Step(BuildStep::Building));
         let derived = self
             .derived_data_root
             .join(derived_data_folder(&project.path));
+        let arguments = |scheme: &str| {
+            let mut args = project.arguments();
+            args.extend([
+                "-scheme".into(),
+                scheme.to_owned(),
+                "-configuration".into(),
+                request.configuration.clone(),
+                "-destination".into(),
+                destination.clone(),
+                "-derivedDataPath".into(),
+                derived.display().to_string(),
+            ]);
+            args
+        };
+        // Listing the schemes and reading the build settings each take xcodebuild about as long
+        // as a build with little to do, so both run beside the build where that is safe. A
+        // project's first build, long anyway, goes step by step, so that a mistyped scheme
+        // leaves nothing behind.
+        let built_before = derived.join("Build/Products").is_dir();
+        // With a scheme given, the build can start before the list has confirmed it. Nothing of
+        // it shows until then: no step, no line and no change to the last build's log.
+        let mut early = request
+            .scheme
+            .as_deref()
+            .filter(|_| built_before)
+            .map(|scheme| self.start_build(arguments(scheme), &project, scheme));
+        let schemes = self.list(&project).await?;
+        let scheme = choose_scheme(&schemes, &project.name, request.scheme.as_deref())
+            .map_err(|m| BuildFailure::new(BuildStep::OpeningProject, m))?;
+        if request.scheme.as_ref() != Some(&scheme)
+            && let Some(started) = early.take()
+        {
+            // Asked for in another case than the project writes it. Two builds cannot share a
+            // folder, so this one has to be gone before the right one starts.
+            started.stop().await;
+        }
+
+        observer.event(BuildEvent::Step(BuildStep::Building));
         tokio::fs::create_dir_all(&derived).await.map_err(|e| {
             BuildFailure::new(
                 BuildStep::Building,
@@ -180,25 +214,40 @@ impl XcodeBuilder {
             )
         })?;
         let log = derived.join("tether-build.log");
-        let mut args = project.arguments();
-        args.extend([
-            "-scheme".into(),
-            scheme.clone(),
-            "-configuration".into(),
-            request.configuration.clone(),
-            "-destination".into(),
-            destination,
-            "-derivedDataPath".into(),
-            derived.display().to_string(),
-        ]);
-        let mut build_args = args.clone();
-        build_args.push("build".into());
-        let run = run_streaming(&self.xcodebuild, &build_args, &log, observer)
-            .await
-            .map_err(|message| BuildFailure {
-                log: Some(log.clone()),
-                ..BuildFailure::new(BuildStep::Building, message)
-            })?;
+        let failed = |message: String| BuildFailure {
+            log: Some(log.clone()),
+            ..BuildFailure::new(BuildStep::Building, message)
+        };
+        let args = arguments(&scheme);
+        let StartedBuild { build, settings } = match early {
+            Some(started) => started,
+            None if built_before => self.start_build(args.clone(), &project, &scheme),
+            None => StartedBuild {
+                build: self.start_build_alone(args.clone()),
+                settings: None,
+            },
+        };
+        let (run, early_settings) = {
+            let mut build = pin!(async { build?.stream(&log, observer).await });
+            let mut settings = pin!(async {
+                match settings {
+                    Some(settings) => settings.finish().await.ok(),
+                    None => None,
+                }
+            });
+            let mut answer = None;
+            // A failed build returns at once and stops the settings call with it.
+            let run = loop {
+                tokio::select! {
+                    run = &mut build => break run.map_err(failed)?,
+                    text = &mut settings, if answer.is_none() => answer = Some(text),
+                }
+            };
+            if run.success && answer.is_none() {
+                answer = Some(settings.await);
+            }
+            (run, answer.flatten())
+        };
         if !run.success {
             let mut details = error_lines(&run.lines);
             if let Some(reason) = destination_reason(&run.lines, &device.id) {
@@ -222,19 +271,20 @@ impl XcodeBuilder {
             });
         }
 
-        let mut settings_args = args;
-        settings_args.extend(["-showBuildSettings".into(), "-json".into()]);
-        let output = run_captured(&self.xcodebuild, &settings_args)
-            .await
-            .map_err(|m| BuildFailure {
-                log: Some(log.clone()),
-                ..BuildFailure::new(BuildStep::Building, m)
-            })?;
-        let (app, setting_bundle_id) =
-            product_from_settings(&output, &scheme).map_err(|m| BuildFailure {
-                log: Some(log.clone()),
-                ..BuildFailure::new(BuildStep::Building, m)
-            })?;
+        // An answer read beside the build counts only when it leads to an app that is there.
+        // Otherwise the settings are read now, after the build, and that answer is final.
+        let early_product = early_settings
+            .and_then(|output| product_from_settings(&output, &scheme).ok())
+            .filter(|(app, _)| bundle_id_of(app).is_some());
+        let (app, setting_bundle_id) = match early_product {
+            Some(product) => product,
+            None => {
+                let output = run_captured(&self.xcodebuild, &settings_arguments(args))
+                    .await
+                    .map_err(failed)?;
+                product_from_settings(&output, &scheme).map_err(failed)?
+            }
+        };
         let bundle_id = bundle_id_of(&app).or(setting_bundle_id).ok_or_else(|| {
             BuildFailure::new(
                 BuildStep::Building,
@@ -267,6 +317,24 @@ impl XcodeBuilder {
             log: product.log,
             process_id,
         })
+    }
+
+    /// Starts a build of `scheme`, and reading its settings beside it where the two cannot
+    /// disturb each other.
+    fn start_build(&self, args: Vec<String>, project: &ProjectFile, scheme: &str) -> StartedBuild {
+        let settings = project
+            .settings_can_be_read_beside_a_build(scheme)
+            .then(|| Running::start(&self.xcodebuild, &settings_arguments(args.clone())).ok())
+            .flatten();
+        StartedBuild {
+            build: self.start_build_alone(args),
+            settings,
+        }
+    }
+
+    fn start_build_alone(&self, mut args: Vec<String>) -> Result<Running, String> {
+        args.push("build".into());
+        Running::start(&self.xcodebuild, &args)
     }
 
     async fn list(&self, project: &ProjectFile) -> Result<Vec<String>, BuildFailure> {
@@ -887,6 +955,78 @@ impl ProjectFile {
         })
     }
 
+    /// Whether xcodebuild may read the settings of `scheme` while it builds it. It may not when
+    ///
+    /// - the scheme runs a script of its own first (a pre-action), which can rewrite the settings
+    ///   that the same build then uses, so that an early answer names an outdated product;
+    /// - a project uses Swift packages: when one has changed, both calls check it out into the
+    ///   same folder and either can fail.
+    ///
+    /// What cannot be read or found counts as one of these.
+    fn settings_can_be_read_beside_a_build(&self, scheme: &str) -> bool {
+        let mut containers = vec![self.path.clone()];
+        if self.is_workspace {
+            let Some(projects) = self.workspace_projects() else {
+                return false;
+            };
+            containers.extend(projects);
+        }
+        let file = format!("{scheme}.xcscheme");
+        let mut found = false;
+        for container in containers {
+            if container.extension().is_some_and(|e| e == "xcodeproj") {
+                let Ok(project) = std::fs::read(container.join("project.pbxproj")) else {
+                    return false;
+                };
+                let project = String::from_utf8_lossy(&project);
+                // A project inside this one may use packages too.
+                if project.contains("SwiftPackage") || project.contains("wrapper.pb-project") {
+                    return false;
+                }
+            }
+            let mut folders = vec![container.join("xcshareddata/xcschemes")];
+            if let Ok(users) = std::fs::read_dir(container.join("xcuserdata")) {
+                folders.extend(users.flatten().map(|user| user.path().join("xcschemes")));
+            }
+            for path in folders.into_iter().map(|folder| folder.join(&file)) {
+                match std::fs::read_to_string(&path) {
+                    Ok(text) if text.contains("<PreActions") => return false,
+                    Ok(_) => found = true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return false,
+                }
+            }
+        }
+        found
+    }
+
+    /// The projects a workspace names, or `None` when it names a package or a project that is
+    /// not where a plain reading of the workspace file puts it.
+    fn workspace_projects(&self) -> Option<Vec<PathBuf>> {
+        let text = std::fs::read_to_string(self.path.join("contents.xcworkspacedata")).ok()?;
+        let folder = self.path.parent()?;
+        let mut projects = Vec::new();
+        for value in text.split('"') {
+            let Some((kind, path)) = value.split_once(':') else {
+                continue;
+            };
+            let item = match kind {
+                "group" | "container" => folder.join(path),
+                "absolute" => PathBuf::from(path),
+                _ => continue,
+            };
+            if path.ends_with(".xcodeproj") {
+                if !item.is_dir() {
+                    return None;
+                }
+                projects.push(item);
+            } else if item.join("Package.swift").exists() {
+                return None;
+            }
+        }
+        Some(projects)
+    }
+
     fn arguments(&self) -> Vec<String> {
         let flag = if self.is_workspace {
             "-workspace"
@@ -1184,33 +1324,94 @@ fn spawn_failure(program: &Path, error: std::io::Error) -> String {
     )
 }
 
-/// Runs to completion and returns stdout. A failure carries the last line of stderr.
-async fn run_captured(program: &Path, args: &[String]) -> Result<String, String> {
-    let child = command(program, args)
-        .spawn()
-        .map_err(|e| spawn_failure(program, e))?;
-    let mut killer = GroupKiller(child.id().map(|id| id as i32));
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| format!("{} failed: {e}", program.display()))?;
-    killer.0 = None;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let reason = error_lines(&stderr.lines().map(str::to_owned).collect::<Vec<_>>())
-            .into_iter()
-            .next()
-            .or_else(|| {
-                stderr
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| format!("exit status {}", output.status));
-        return Err(format!("xcodebuild failed: {reason}"));
+fn settings_arguments(mut args: Vec<String>) -> Vec<String> {
+    args.extend(["-showBuildSettings".into(), "-json".into()]);
+    args
+}
+
+/// A build that has started and, where it is safe, its settings being read beside it. Dropping
+/// it kills both.
+struct StartedBuild {
+    build: Result<Running, String>,
+    settings: Option<Running>,
+}
+
+impl StartedBuild {
+    /// Kills both and waits until the build is gone.
+    async fn stop(self) {
+        drop(self.settings);
+        if let Ok(build) = self.build {
+            build.stop().await;
+        }
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// A child process in its own group. Dropping it kills the group.
+struct Running {
+    program: PathBuf,
+    child: Child,
+    killer: GroupKiller,
+}
+
+impl Running {
+    fn start(program: &Path, args: &[String]) -> Result<Self, String> {
+        Self::spawn(program, command(program, args))
+    }
+
+    fn spawn(program: &Path, mut command: Command) -> Result<Self, String> {
+        let child = command.spawn().map_err(|e| spawn_failure(program, e))?;
+        let killer = GroupKiller(child.id().map(|id| id as i32));
+        Ok(Self {
+            program: program.to_owned(),
+            child,
+            killer,
+        })
+    }
+
+    async fn stop(self) {
+        let Self {
+            mut child, killer, ..
+        } = self;
+        drop(killer);
+        let _ = child.wait().await;
+    }
+}
+
+/// Runs to completion and returns stdout, as [`Running::finish`] does.
+async fn run_captured(program: &Path, args: &[String]) -> Result<String, String> {
+    Running::start(program, args)?.finish().await
+}
+
+impl Running {
+    /// Waits for the end and returns stdout. A failure carries the last line of stderr.
+    async fn finish(self) -> Result<String, String> {
+        let Self {
+            program,
+            child,
+            mut killer,
+        } = self;
+        let output = child
+            .wait_with_output()
+            .await
+            .map_err(|e| format!("{} failed: {e}", program.display()))?;
+        killer.0 = None;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let reason = error_lines(&stderr.lines().map(str::to_owned).collect::<Vec<_>>())
+                .into_iter()
+                .next()
+                .or_else(|| {
+                    stderr
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| format!("exit status {}", output.status));
+            return Err(format!("xcodebuild failed: {reason}"));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
 }
 
 struct StreamedRun {
@@ -1219,15 +1420,6 @@ struct StreamedRun {
 }
 
 /// Runs to completion, sending every line to the observer and the log file.
-async fn run_streaming(
-    program: &Path,
-    args: &[String],
-    log: &Path,
-    observer: &dyn BuildObserver,
-) -> Result<StreamedRun, String> {
-    run_streaming_in(program, args, None, &[], log, observer).await
-}
-
 async fn run_streaming_in(
     program: &Path,
     args: &[String],
@@ -1236,9 +1428,6 @@ async fn run_streaming_in(
     log: &Path,
     observer: &dyn BuildObserver,
 ) -> Result<StreamedRun, String> {
-    let mut file = tokio::fs::File::create(log)
-        .await
-        .map_err(|e| format!("Could not write {}: {e}.", log.display()))?;
     let mut cmd = command(program, args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
@@ -1246,46 +1435,59 @@ async fn run_streaming_in(
     for (key, value) in env {
         cmd.env(key, value);
     }
-    let mut child = cmd.spawn().map_err(|e| spawn_failure(program, e))?;
-    let mut killer = GroupKiller(child.id().map(|id| id as i32));
-    let stdout = child.stdout.take().expect("piped");
-    let stderr = child.stderr.take().expect("piped");
-    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let forward = |stream: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
-                   sender: tokio::sync::mpsc::UnboundedSender<String>| {
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stream).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if sender.send(line).is_err() {
-                    break;
+    Running::spawn(program, cmd)?.stream(log, observer).await
+}
+
+impl Running {
+    /// Waits for the end, sending every line so far and to come to the observer and the log file.
+    async fn stream(self, log: &Path, observer: &dyn BuildObserver) -> Result<StreamedRun, String> {
+        let Self {
+            program,
+            mut child,
+            mut killer,
+        } = self;
+        let mut file = tokio::fs::File::create(log)
+            .await
+            .map_err(|e| format!("Could not write {}: {e}.", log.display()))?;
+        let stdout = child.stdout.take().expect("piped");
+        let stderr = child.stderr.take().expect("piped");
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let forward = |stream: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+                       sender: tokio::sync::mpsc::UnboundedSender<String>| {
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stream).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if sender.send(line).is_err() {
+                        break;
+                    }
                 }
-            }
+            })
+        };
+        let readers = [
+            forward(Box::new(stdout), sender.clone()),
+            forward(Box::new(stderr), sender),
+        ];
+        let mut lines = Vec::new();
+        while let Some(line) = receiver.recv().await {
+            let _ = file.write_all(line.as_bytes()).await;
+            let _ = file.write_all(b"\n").await;
+            observer.event(BuildEvent::Log(line.clone()));
+            lines.push(line);
+        }
+        for reader in readers {
+            let _ = reader.await;
+        }
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| format!("{} failed: {e}", program.display()))?;
+        killer.0 = None;
+        let _ = file.flush().await;
+        Ok(StreamedRun {
+            success: status.success(),
+            lines,
         })
-    };
-    let readers = [
-        forward(Box::new(stdout), sender.clone()),
-        forward(Box::new(stderr), sender),
-    ];
-    let mut lines = Vec::new();
-    while let Some(line) = receiver.recv().await {
-        let _ = file.write_all(line.as_bytes()).await;
-        let _ = file.write_all(b"\n").await;
-        observer.event(BuildEvent::Log(line.clone()));
-        lines.push(line);
     }
-    for reader in readers {
-        let _ = reader.await;
-    }
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("{} failed: {e}", program.display()))?;
-    killer.0 = None;
-    let _ = file.flush().await;
-    Ok(StreamedRun {
-        success: status.success(),
-        lines,
-    })
 }
 
 #[cfg(test)]
@@ -1409,6 +1611,60 @@ mod tests {
             .unwrap_err(),
             "The scheme K does not build an app."
         );
+    }
+
+    #[test]
+    fn settings_are_read_beside_a_build_only_when_nothing_can_disturb_them() {
+        let folder = tether_scratch::folder("beside");
+        let project = folder.join("App/Notes.xcodeproj");
+        let shared = project.join("xcshareddata/xcschemes");
+        let own = project.join("xcuserdata/someone.xcuserdatad/xcschemes");
+        let workspace = folder.join("All.xcworkspace");
+        for path in [&shared, &own, &workspace, &folder.join("Kit")] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let write = |path: PathBuf, text: &str| std::fs::write(path, text).unwrap();
+        let list = |locations: &[&str]| {
+            let files: String = locations
+                .iter()
+                .map(|l| format!("<FileRef\n location = \"{l}\"></FileRef>"))
+                .collect();
+            write(
+                workspace.join("contents.xcworkspacedata"),
+                &format!("<Workspace version = \"1.0\">{files}</Workspace>"),
+            );
+        };
+        // The answers for the project itself and for the workspace around it.
+        let beside = || {
+            ["App/Notes.xcodeproj", "All.xcworkspace"].map(|path| {
+                ProjectFile::from_path(&folder.join(path))
+                    .unwrap()
+                    .settings_can_be_read_beside_a_build("Notes")
+            })
+        };
+        let app = "group:App/Notes.xcodeproj";
+        list(&[app, "group:Kit"]);
+        write(project.join("project.pbxproj"), "// !$*UTF8*$!");
+        assert_eq!(beside(), [false, false], "no scheme file");
+        write(shared.join("Notes.xcscheme"), "<Scheme/>");
+        assert_eq!(beside(), [true, true]);
+
+        list(&["group:Moved/Notes.xcodeproj"]);
+        assert_eq!(beside(), [true, false], "a project that is not there");
+        list(&[app, "group:Kit"]);
+        write(folder.join("Kit/Package.swift"), "");
+        assert_eq!(beside(), [true, false], "a package in the workspace");
+        list(&[app]);
+        for part in [
+            "isa = XCRemoteSwiftPackageReference;",
+            "lastKnownFileType = \"wrapper.pb-project\";",
+        ] {
+            write(project.join("project.pbxproj"), part);
+            assert_eq!(beside(), [false, false], "{part}");
+        }
+        write(project.join("project.pbxproj"), "");
+        write(own.join("Notes.xcscheme"), "<PreActions>");
+        assert_eq!(beside(), [false, false], "a pre-action");
     }
 
     #[test]
