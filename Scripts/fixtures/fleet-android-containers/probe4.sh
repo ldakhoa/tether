@@ -35,12 +35,12 @@ docker image inspect "$image" --format '{{json .Config.Entrypoint}} {{json .Conf
 run() { docker run --rm --privileged --entrypoint "$1" "$image" "${@:2}" 2>&1 | head -5; }
 echo "--- plain sh"; run /system/bin/sh -c 'echo works; mount | head -3'
 echo "--- bootstrap linker"; run /system/bin/bootstrap/linker64 /system/bin/sh -c 'echo works'
-echo "--- files"; docker create --name f "$image" >/dev/null; docker export f | tar tv 2>/dev/null | grep -E ' (\./)?(system/bin/(sh|toybox|linker64|bootstrap.*|mount)|init|bin|system/lib64/bootstrap.*|apex/com.android.runtime.*)( |$)' | head -40; docker rm f >/dev/null
+echo "--- files"; docker create --name files1 "$image" >/dev/null; docker export files1 | tar tv 2>/dev/null | grep -E ' (\./)?(system/bin/(sh|toybox|linker64|bootstrap.*|mount)|init|bin|system/lib64/bootstrap.*|apex/com.android.runtime.*)( |$)' | head -40; docker rm files1 >/dev/null
 docker network create --label $L p1 >/dev/null
-shut='for d in /proc/sys/kernel /proc/sys/vm /proc/sys/fs /proc/sys/dev /proc/sys/debug /proc/sysrq-trigger /sys; do [ -e $d ] || continue; /system/bin/toybox mount -o bind $d $d && /system/bin/toybox mount -o remount,bind,ro $d || exit 70; done; exec "$@"'
+shut='for d in /proc/sys/kernel /proc/sys/vm /proc/sys/fs /proc/sys/dev /proc/sys/debug /proc/sysrq-trigger /sys; do [ -e $d ] || continue; /system/bin/bootstrap/linker64 /system/bin/toybox mount -o bind $d $d && /system/bin/bootstrap/linker64 /system/bin/toybox mount -o remount,bind,ro $d || exit 70; done; exec "$@"'
 base=(--privileged --network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755)
 snap "$work/a"
-for way in "/system/bin/sh" "/system/bin/bootstrap/linker64 /system/bin/sh"; do
+for way in "/system/bin/bootstrap/linker64 /system/bin/sh"; do
   read -r first rest <<<"$way"
   echo "=== $way"
   if begin p1 "${base[@]}" -e LD_LIBRARY_PATH_=x --entrypoint "$first" "$image" $rest -c "$shut" sh /init qemu=1 androidboot.hardware=redroid $boot; then
