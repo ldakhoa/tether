@@ -5,10 +5,14 @@
 //! **What holds an app in.** Android's own init needs a privileged container, and root in one is
 //! root on the machine. So nothing in this Android may become root: its `su` is covered, its adb
 //! daemon refuses `adb root`, that daemon serves the key of this worker alone, and the dialog in
-//! which somebody could accept another key is turned off. Android also opens the tracing of its
-//! kernel to every app as it starts, and here that is the machine's, so the container has no
-//! `/sys/kernel` at all. A device where one of these does not hold is not offered. The kernel is the machine's own, which an emulator's is not: a fault in it
+//! which somebody could accept another key is turned off. A device where one of these does not
+//! hold is not offered. The kernel is the machine's own, which an emulator's is not: a fault in it
 //! is a way out, so the guide asks for a machine that can be spared.
+//!
+//! **What Android leaves alone.** Android takes the machine for its phone. It opens the tracing of
+//! the kernel to every app, loosens the kernel's settings, sets the clock, and offers apps the
+//! keyboards and USB devices it finds. So there is no `/sys/kernel` in the container, and
+//! [`first_steps`] and [`without_rights`] change what its init does before anything else runs.
 //!
 //! No port of the container is published. The worker's adb server connects to a port of this
 //! process, which passes each connection to the daemon through the engine. The container has a
@@ -63,12 +67,63 @@ const WORK: Duration = Duration::from_secs(90);
 /// again.
 const CONNECTIONS: usize = 4;
 
-/// Turns off the dialog that asks whoever sees the screen to accept a new key for adb. An app may
-/// connect to the daemon on the container's own loopback, and an agent that taps "Allow" would
-/// give that app a shell.
-const NO_NEW_KEYS: &str = "PATH=/system/bin; \
-     pm disable com.android.systemui/.usb.UsbDebuggingActivity && \
-     { pm disable com.android.systemui/.usb.UsbDebuggingSecondaryUserActivity; true; }";
+/// Where Android's adb daemon looks for the keys it serves.
+const KEYS: &str = "/data/misc/adb/adb_keys";
+/// Where an image keeps what Android's init does, since Android 11.
+const INIT: &str = "/system/etc/init/hw";
+/// The settings and controls of the machine that Android's init writes to or gives to others.
+const SETTINGS: [&str; 9] = [
+    "/proc/sys/kernel",
+    "/proc/sys/vm",
+    "/proc/sys/fs",
+    "/proc/sys/dev",
+    "/proc/sys/debug",
+    "/proc/sysrq-trigger",
+    "/sys/power",
+    "/sys/module",
+    "/sys/firmware",
+];
+/// Two settings without which Android does not start when it cannot write them, each with what it
+/// reads there first. It gets a file of its own in their place.
+const PRETENDED: [(&str, &str); 2] = [
+    ("/proc/sys/kernel/unprivileged_bpf_disabled", "2"),
+    ("/proc/sys/vm/mmap_rnd_bits", "24"),
+];
+/// Keyboards and mice, sound, graphics cards and USB devices of the machine.
+const HARDWARE: [&str; 4] = ["/dev/input", "/dev/snd", "/dev/dri", "/dev/bus"];
+/// What Android's services and apps may do at most: everything but to set the clock, to load
+/// modules into the kernel and to reach the hardware past it (`SYS_TIME`, `SYS_MODULE`,
+/// `SYS_RAWIO`).
+const RIGHTS: &str = "CHOWN DAC_OVERRIDE DAC_READ_SEARCH FOWNER FSETID KILL SETGID SETUID SETPCAP \
+     LINUX_IMMUTABLE NET_BIND_SERVICE NET_BROADCAST NET_ADMIN NET_RAW IPC_LOCK IPC_OWNER \
+     SYS_CHROOT SYS_PTRACE SYS_PACCT SYS_ADMIN SYS_BOOT SYS_NICE SYS_RESOURCE SYS_TTY_CONFIG \
+     MKNOD LEASE AUDIT_WRITE AUDIT_CONTROL SETFCAP MAC_OVERRIDE MAC_ADMIN SYSLOG WAKE_ALARM \
+     BLOCK_SUSPEND AUDIT_READ PERFMON BPF CHECKPOINT_RESTORE";
+
+/// Run as root in the started container; fails unless Android keeps to what it was given.
+///
+/// First it turns off the dialog that asks whoever sees the screen to accept a new key for adb. An
+/// app may connect to the daemon on the container's own loopback, and an agent that taps "Allow"
+/// would give that app a shell. Then it looks at the settings and the hardware, as init and as the
+/// system's services see them, and at the three rights that [`RIGHTS`] leaves out.
+fn closing() -> String {
+    format!(
+        "PATH=/system/bin; set -e
+pm disable com.android.systemui/.usb.UsbDebuggingActivity
+pm disable com.android.systemui/.usb.UsbDebuggingSecondaryUserActivity || true
+server=$(pidof system_server)
+for root in /proc/1/root /proc/$server/root; do
+for place in {settings}; do [ ! -w $root$place ]; done
+for place in {hardware}; do [ -z \"$(ls -A $root$place)\" ]; done
+done
+rights=$(grep CapPrm: /proc/$server/status)
+rights=${{rights#*:?????????}}
+[ ${{#rights}} -eq 8 ]
+[ $((0x$rights & 0x2030000)) -eq 0 ]",
+        settings = SETTINGS.join(" "),
+        hardware = HARDWARE.join(" "),
+    )
+}
 /// Who a shell over adb is, whether the daemon wants a key and refuses root, whether `su` gives it,
 /// and how many ways there are to the tracing and debugging of the machine's kernel.
 const WHO: &str = "echo \"$(id -u) $(getprop ro.adb.secure) $(getprop ro.debuggable) \
@@ -511,6 +566,7 @@ impl Inner {
         let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
         self.engine.run(&arguments, WORK).await?;
 
+        self.change_init(name).await?;
         // Android gives the folders their owners as it starts.
         let keys = self.keys().await?;
         let misc = self.world.tmp().join("misc");
@@ -531,6 +587,34 @@ impl Inner {
         system_image(folder, &fs::read_to_string(properties)?).ok_or_else(|| {
             HostError::Setup("The image does not say which Android it holds.".into())
         })
+    }
+
+    /// Changes what Android's init does, in the container alone.
+    async fn change_init(&self, name: &str) -> Result<(), HostError> {
+        let (image, own) = (self.world.tmp().join("init"), self.world.tmp().join("hw"));
+        let clear = || [&image, &own].map(|folder| fs::remove_dir_all(folder).ok());
+        clear();
+        let work = async {
+            let from = format!("{name}:{INIT}");
+            let to = image.to_string_lossy();
+            match self.engine.call(&["cp", &from, &to], WORK).await? {
+                Ok(_) => {}
+                Err(Refused::Missing) => return Err(unknown_init()),
+                Err(Refused::Said(words)) => {
+                    return Err(HostError::Setup(format!(
+                        "The container engine refused: {words}"
+                    )));
+                }
+            }
+            changed_init(&image, &own)?;
+            let to = format!("{name}:{}", INIT.trim_end_matches("hw"));
+            self.engine
+                .run(&["cp", &own.to_string_lossy(), &to], WORK)
+                .await
+        };
+        let changed = work.await;
+        clear();
+        changed.map(drop)
     }
 
     /// The public half of the key the worker's adb server made for itself.
@@ -674,15 +758,16 @@ impl Inner {
 
     /// Takes away the ways to root, or says that the device is not offered.
     async fn close(&self, name: &str, serial: &str) -> Result<(), HostError> {
-        let shell = ["exec", name, "/system/bin/sh", "-c", NO_NEW_KEYS];
-        let dialog = self.engine.call(&shell, ASK).await?;
+        let closing = closing();
+        let shell = ["exec", name, "/system/bin/sh", "-c", &closing];
+        let closed = self.engine.call(&shell, ASK).await?;
         let who = self.client.shell(serial, WHO, ASK).await?;
-        if dialog.is_ok() && who.output().trim() == CLOSED {
+        if closed.is_ok() && who.output().trim() == CLOSED {
             return Ok(());
         }
         Err(HostError::Setup(
-            "An app could become root in this image, and so on this machine, or trace its kernel. \
-             The device is not offered. Use an image whose Android takes ro.adb.secure and \
+            "An app could become root in this image, and so on this machine, or the image \
+             changes the machine it runs on. The device is not offered. Use an image whose Android takes ro.adb.secure and \
              ro.debuggable from its start."
                 .into(),
         ))
@@ -782,6 +867,90 @@ fn readable(folder: &Path, keys: &[u8]) -> Result<(), HostError> {
         fs::set_permissions(folder, fs::Permissions::from_mode(0o755))?;
     }
     fs::set_permissions(file, fs::Permissions::from_mode(0o644))?;
+    Ok(())
+}
+
+fn unknown_init() -> HostError {
+    HostError::Setup(
+        "The image starts Android in a way this worker does not know. Use one with Android 11 or \
+         later."
+            .into(),
+    )
+}
+
+/// What Android's init does before anything of its own. `files` are the files the engine put into
+/// the container, which it gives the owner they have on this machine.
+fn first_steps(files: &[String]) -> String {
+    let mut steps = vec!["on early-init".to_owned()];
+    for file in files {
+        steps.push(format!("chown root root {file}"));
+    }
+    for place in SETTINGS {
+        // Android's services see other mounts than its init. Theirs get a mount as it is made, but
+        // not that it becomes read-only later, so it is mounted again once it is.
+        steps.push(format!("mount none {place} {place} bind"));
+        steps.push(format!("mount none none {place} remount bind ro"));
+        steps.push(format!("mount none {place} {place} bind"));
+    }
+    for (place, value) in PRETENDED {
+        let own = format!("/dev/.{}", place.rsplit('/').next().unwrap_or_default());
+        steps.push(format!("write {own} {value}"));
+        steps.push(format!("mount none {own} {place} bind"));
+    }
+    for place in HARDWARE {
+        steps.push(format!("mkdir {place} 0755 root root"));
+        steps.push(format!("mount tmpfs tmpfs {place} ro mode=755,size=4k"));
+    }
+    steps.join("\n    ") + "\n\n"
+}
+
+/// `service`, one of the files that start Android's services and apps, with [`RIGHTS`] for them.
+/// `None` when it starts none.
+fn without_rights(service: &str) -> Option<String> {
+    let mut found = false;
+    let mut lines = String::new();
+    for line in service.lines() {
+        lines.push_str(line);
+        lines.push('\n');
+        if line.starts_with("service zygote") {
+            found = true;
+            lines.push_str(&format!("    capabilities {RIGHTS}\n"));
+        }
+    }
+    found.then_some(lines)
+}
+
+/// Writes into `own` the files of the image's folder `image` that have to change.
+fn changed_init(image: &Path, own: &Path) -> Result<(), HostError> {
+    let mut changed = Vec::new();
+    for entry in fs::read_dir(image)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // A link would lead out of the folder.
+        if name.starts_with("init.zygote") && entry.file_type()?.is_file() {
+            let service = without_rights(&fs::read_to_string(entry.path())?);
+            changed.extend(service.map(|service| (name, service)));
+        }
+    }
+    let main = image.join("init.rc");
+    if changed.is_empty() || !fs::symlink_metadata(&main).is_ok_and(|file| file.is_file()) {
+        return Err(unknown_init());
+    }
+    let mut files = vec![INIT.to_owned(), format!("{INIT}/init.rc"), KEYS.to_owned()];
+    files.extend(changed.iter().map(|(name, _)| format!("{INIT}/{name}")));
+    // The kernel keeps one store of crashes, and Android would take over the machine's.
+    let rest = fs::read_to_string(main)?
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("mount pstore "))
+        .fold(String::new(), |rest, line| rest + line + "\n");
+    changed.push(("init.rc".into(), first_steps(&files) + &rest));
+    fs::create_dir_all(own)?;
+    fs::set_permissions(own, fs::Permissions::from_mode(0o755))?;
+    for (name, text) in changed {
+        let file = own.join(name);
+        fs::write(&file, text)?;
+        fs::set_permissions(file, fs::Permissions::from_mode(0o644))?;
+    }
     Ok(())
 }
 
@@ -1073,13 +1242,66 @@ mod tests {
             .collect()
     }
 
-    /// Copies `build.prop` out of the made-up image.
+    /// Copies `build.prop` and what init does out of the made-up image.
     fn copies() -> String {
         format!(
-            "case \"$*\" in 'cp '*':/system/build.prop '*) for to in \"$@\"; do :; done; \
-             printf '{}' > \"$to\";; esac",
+            "for to in \"$@\"; do :; done; case \"$*\" in \
+             'cp '*':/system/build.prop '*) printf '{}' > \"$to\";; \
+             'cp '*':/system/etc/init/hw '*) mkdir \"$to\"; echo 'on boot' > \"$to/init.rc\"; \
+             echo 'service zygote /bin/app' > \"$to/init.zygote64.rc\";; esac",
             PROPERTIES.replace('\n', "\\n")
         )
+    }
+
+    #[test]
+    fn init_leaves_the_machine_alone_before_it_does_anything_of_its_own() {
+        let folder = tempfile::tempdir().unwrap();
+        let (image, own) = (folder.path().join("init"), folder.path().join("hw"));
+        fs::create_dir(&image).unwrap();
+        let service = "service zygote /bin/app\n    class main\n";
+        fs::write(image.join("init.zygote64.rc"), service).unwrap();
+        assert!(changed_init(&image, &own).is_err(), "no init.rc");
+        let main = "on early-init\n    start ueventd\n    mount pstore pstore /sys/fs/pstore\n";
+        fs::write(image.join("init.rc"), main).unwrap();
+        fs::write(image.join("init.usb.rc"), "on boot\n").unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", image.join("init.zygote32.rc")).unwrap();
+
+        changed_init(&image, &own).unwrap();
+        let read = |name: &str| fs::read_to_string(own.join(name)).unwrap();
+        assert_eq!(fs::read_dir(&own).unwrap().count(), 2);
+        let services = read("init.zygote64.rc");
+        let rights = services.lines().nth(1).unwrap();
+        assert!(rights.starts_with("    capabilities CHOWN ") && rights.contains(" SYS_ADMIN "));
+        for never in ["SYS_TIME", "SYS_MODULE", "SYS_RAWIO"] {
+            assert!(!rights.contains(never), "{rights}");
+        }
+        assert!(services.ends_with("\n    class main\n"));
+        let init = read("init.rc");
+        assert!(init.starts_with("on early-init\n    chown root root /system/etc/init/hw\n"));
+        assert!(init.ends_with("\n\non early-init\n    start ueventd\n"));
+        for step in [
+            "chown root root /system/etc/init/hw/init.zygote64.rc",
+            "chown root root /data/misc/adb/adb_keys",
+            "mount none none /proc/sys/kernel remount bind ro\n    \
+             mount none /proc/sys/kernel /proc/sys/kernel bind",
+            "mount none /dev/.mmap_rnd_bits /proc/sys/vm/mmap_rnd_bits bind",
+            "mount tmpfs tmpfs /dev/input ro mode=755,size=4k",
+        ] {
+            assert!(init.contains(&format!("    {step}\n")), "{step}: {init}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_image_whose_init_is_not_known_makes_no_device() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let script = "case \"$*\" in *:/system/etc/init/hw*) \
+                      echo 'Error response from daemon: Could not find the file /system/etc/init/hw \
+                      in container x' >&2; exit 1;; esac";
+        let host = host(at, engine(at, script), Adb::new(at.join("none")));
+        let error = host.prepare(&small()).await.unwrap_err().to_string();
+        assert!(error.contains("does not know"), "{error}");
+        assert!(host.is_empty() && host.inner.world.worker_avds().is_empty());
     }
 
     fn host(folder: &Path, engine: Engine, client: Adb) -> ContainerHost {
@@ -1221,7 +1443,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_device_whose_shell_could_become_root_is_not_offered() {
-        for (who, dialog, offered) in [
+        for (who, closing, offered) in [
             (SHELL_IS_NOBODY, "exit 0", true),
             ("2000 1 0 0 0\n", "exit 0", false),
             ("2000 1 1 none 0\n", "exit 0", false),
@@ -1233,9 +1455,9 @@ mod tests {
             let folder = tempfile::tempdir().unwrap();
             let at = folder.path();
             let fake = FakeAdb::start(move |_| Reply::ok(who)).await;
-            let host = host(at, engine(at, dialog), fake.adb());
+            let host = host(at, engine(at, closing), fake.adb());
             let closed = host.inner.close("Fleet-CI-1", "127.0.0.1:1").await;
-            assert_eq!(closed.is_ok(), offered, "{who} {dialog}");
+            assert_eq!(closed.is_ok(), offered, "{who} {closing}");
         }
     }
 

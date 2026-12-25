@@ -640,7 +640,7 @@ can choose one.
 
 The machine needs:
 
-- **An image of Android made for containers**, for its processor, that takes the settings
+- **An image of Android 11 or later made for containers**, for its processor, that takes the settings
   `androidboot.redroid_width`, `_height`, `_dpi` and `_gpu_mode` as arguments and has `nc`. Tether
   has none of its own and downloads none: get the one you chose with `docker pull` and name it by its
   digest, so that it cannot change under the same name.
@@ -665,6 +665,16 @@ tether-fleet service install ~/fleet/workers.json
 `worker check` says when the engine, binder, adb or the image is missing. Run the workers as a user
 unit, as here: the hardened system unit of `service print --system` keeps its account away from the
 engine.
+
+Android takes the machine it finds itself on for its phone. The worker changes, in each container,
+what Android's `init` does, and does not offer a device where that did not work:
+
+- The kernel's settings and its power, module and firmware controls are read-only for Android, which
+  would loosen some of them for the whole machine until it restarts. One still changes:
+  `kernel.kptr_restrict` becomes 2, which hides more.
+- Android's services cannot set the machine's clock or load modules into its kernel.
+- Android sees no keyboard, sound card, graphics card or USB device of the machine, and none of the
+  kernel's tracing.
 
 Each lease gets a new container with a network and a data volume of its own, and all three are
 deleted with it. A killed worker leaves them, and `worker recover` removes them. What differs from an

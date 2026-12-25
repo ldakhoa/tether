@@ -1,8 +1,9 @@
 // The check itself; run.sh builds what it needs and starts it. What a customer does is the same as
 // on emulators, so those steps come from the check of the Linux worker.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
@@ -68,6 +69,37 @@ class Containers extends Fleet {
     }
 }
 
+/// What Android would change of the machine it runs on: the kernel's settings with their values, and
+/// who may use what in /sys.
+function machine() {
+    const seen = new Map()
+    // Its exit status is that of folders only root reads.
+    const lines = (...find) => spawnSync('find', find, { encoding: 'utf8', maxBuffer: 64 << 20 }).stdout.split('\n').filter(Boolean)
+    // These count something, or the kernel changes them by itself.
+    const moving = /\/(random|fs\/quota|sched_domain)\/|-nr$|-state$|ns_last_pid|perf_event_max_sample_rate/
+    for (const file of lines('/proc/sys/kernel', '/proc/sys/vm', '/proc/sys/fs', '/proc/sys/dev', '/proc/sys/debug', '/proc/sys/net/core', '-type', 'f')) {
+        if (moving.test(file)) continue
+        try {
+            seen.set(file, readFileSync(file, 'utf8').trim())
+        } catch {
+            // Only root reads this one.
+        }
+    }
+    for (const line of lines('/sys', '-xdev', '(', '-type', 'f', '-o', '-type', 'd', ')', '-not', '-path', '*/block/loop*', '-printf', '%p\t%m %U:%G\n')) {
+        const [file, rights] = line.split('\t')
+        seen.set(`${file} (rights)`, rights)
+    }
+    assert.ok(seen.has('/proc/sys/kernel/modprobe') && seen.size > 1000, `only ${seen.size} settings can be read`)
+    return { seen, clock: Date.now() - performance.now() }
+}
+
+function changes(before, after) {
+    const changed = [...before.seen].filter(([name, value]) => after.seen.has(name) && after.seen.get(name) !== value)
+        .map(([name, value]) => `${name}: ${value} -> ${after.seen.get(name)}`)
+    const moved = Math.abs(after.clock - before.clock)
+    return moved > 5000 ? [...changed, `the clock moved by ${Math.round(moved / 1000)} s`] : changed
+}
+
 async function check(fleet, steps, { apk, port }) {
     const run = steps.run.bind(steps)
     const password = fleet.scrubber.add(randomBytes(18).toString('hex'))
@@ -110,6 +142,7 @@ async function check(fleet, steps, { apk, port }) {
         assert.doesNotMatch(said, /kvm|SDK/i)
         return said
     })
+    const before = machine()
     await run('workers-unit', 'the supervisor runs as a user unit', { needs: ['setup'] }, async () =>
         (await fleet.worker(['service', 'install', fleet.file])).text)
     await run('ready', `${slots} devices start one after the other and can be booked`, { needs: ['workers-unit'] }, async () => {
@@ -206,6 +239,20 @@ async function check(fleet, steps, { apk, port }) {
         const note = `${disks.length} disks and the like; open to all: ${open.join(' ')}; settings: ${settings.join(' ') || 'none'}; setuid: ${setuid.join(' ') || 'none'}`
         assert.deepEqual([lines(stdout), settings, setuid], [['done'], ['/proc/sys/kernel/ns_last_pid'], []], note)
         return note
+    })
+    await run('machine', 'the machine keeps its settings and its clock, and Android sees none of its hardware', { needs: ['typed'] }, async () => {
+        const { device } = await fleet.slotOf('one')
+        // As root, who may do more than whoever holds the device.
+        const said = await fleet.inside(device, `cmd alarm set-time ${Date.now() + 500_000}`)
+        for (const root of ['', '/proc/$(pidof system_server)/root']) {
+            const found = await fleet.inside(device, `for f in input snd dri bus; do ls -A ${root}/dev/$f; done`)
+            assert.equal(found, '', 'Android sees hardware of the machine')
+        }
+        // Android hides the kernel's addresses better than most machines do, before its init reads
+        // what the worker gave it.
+        const changed = changes(before, machine()).filter(line => !/kptr_restrict: [01] -> 2$/.test(line))
+        assert.deepEqual(changed, [])
+        return `${before.seen.size} settings and rights are as before; setting the clock: ${said || 'no answer'}`
     })
     await run('network', 'an app reaches the internet, not the machine\'s loopback nor another device', { needs: ['typed'] }, async () => {
         const { slot, device } = await fleet.slotOf('one')

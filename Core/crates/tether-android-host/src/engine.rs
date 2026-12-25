@@ -240,6 +240,7 @@ fn refusal(complaint: &str) -> Refused {
         .unwrap_or(line);
     let lower = line.to_ascii_lowercase();
     if lower.starts_with("no such ")
+        || lower.starts_with("could not find the file ")
         || (lower.starts_with("network ") && lower.ends_with(" not found"))
         || (lower.starts_with("get ") && lower.contains("no such volume"))
     {
