@@ -3,7 +3,7 @@ import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { ConfirmChange } from './HubPanel.tsx';
 import { HubRefusal, message } from './hubRequest.ts';
-import { canHandOver, handOver, reviewedBooking, type Booking, type Orders } from './bookingActions.ts';
+import { canHandOver, handOver, reviewedBooking, type Booking, type MyBooking, type MyBookings, type Orders } from './bookingActions.ts';
 
 type Receipt = { secret: string; trigger: HTMLElement };
 
@@ -32,11 +32,11 @@ function HandoverResult({ secret, trigger, close }: Receipt & { close: () => voi
 }
 
 type Action = 'issue' | 'revoke';
-type Review = { row: Booking; choice: Action; trigger: HTMLElement };
+type Review = { row: Booking | MyBooking; choice: Action; trigger: HTMLElement };
 
 // The page is keyed by member. A transient read failure or a disappearing
 // row must not discard the only copy of a successful handover.
-export function useHandover(reload: () => void, orders?: Orders, error?: Error) {
+export function useHandover(reload: () => void, lists?: Orders | MyBookings, error?: Error) {
   const [review, choose] = useState<Review>();
   const [receipt, show] = useState<Receipt>();
   const [notice, report] = useState<{ text: string; failed?: boolean }>();
@@ -53,7 +53,7 @@ export function useHandover(reload: () => void, orders?: Orders, error?: Error) 
     window.addEventListener('pagehide', forget);
     return () => window.removeEventListener('pagehide', forget);
   }, [refused]);
-  async function submit(row: Booking, action: Action, trigger: HTMLElement) {
+  async function submit(row: Booking | MyBooking, action: Action, trigger: HTMLElement) {
     const request = ++generation.current;
     report(undefined);
     try {
@@ -74,7 +74,7 @@ export function useHandover(reload: () => void, orders?: Orders, error?: Error) 
     });
   }
   const feedback = !refused && <>
-    {review && <HandoverReview review={review} current={reviewedBooking(review.row, orders)}
+    {review && <HandoverReview review={review} current={reviewedBooking(review.row, lists)}
       close={closeReview} confirm={submit} />}
     {receipt && <HandoverResult {...receipt} close={() => show(undefined)} />}
     {notice && <p className="p-2 wrap-anywhere" role={notice.failed ? 'alert' : 'status'}>{notice.text}</p>}
@@ -82,8 +82,8 @@ export function useHandover(reload: () => void, orders?: Orders, error?: Error) 
   return { choose, feedback };
 }
 
-export function Handover({ row, choose }: { row: Booking; choose: (review: Review) => void }) {
-  const name = row.label || row.booking;
+export function Handover({ row, choose }: { row: Booking | MyBooking; choose: (review: Review) => void }) {
+  const name = row.label || ('requestId' in row ? row.requestId : row.booking);
   const issue = row.handover ? 'Replace handover…' : 'Hand over…';
   return <>
     {row.handover && <span className="text-xs">Handover · {row.handover}</span>}
@@ -95,11 +95,13 @@ export function Handover({ row, choose }: { row: Booking; choose: (review: Revie
 }
 
 function HandoverReview({ review, current, close, confirm }: {
-  review: Review; current?: Booking; close: () => void;
-  confirm: (row: Booking, action: Action, trigger: HTMLElement) => Promise<void>;
+  review: Review; current?: Booking | MyBooking; close: () => void;
+  confirm: (row: Booking | MyBooking, action: Action, trigger: HTMLElement) => Promise<void>;
 }) {
   const { row, choice, trigger } = review;
-  const details = [row.memberName, row.tokenName ?? row.token, row.booking, row.model ?? row.device ?? 'Any device', row.macName ?? 'Any Mac'];
+  const details = 'requestId' in row
+    ? [row.token.name, row.requestId, row.device?.name ?? row.device?.model ?? 'Any device', row.device?.host ?? 'Any Mac']
+    : [row.memberName, row.tokenName ?? row.token, row.booking, row.model ?? row.device ?? 'Any device', row.macName ?? 'Any Mac'];
   const issuing = choice === 'issue';
   const changed = !current || current.handover !== row.handover || current.status !== row.status;
   return <ConfirmChange title={issuing ? 'Hand over this booking?' : 'Revoke this handover?'}

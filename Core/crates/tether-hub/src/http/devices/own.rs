@@ -34,15 +34,16 @@ pub(in crate::http) fn bookings(shared: &Shared, headers: &http::HeaderMap) -> R
     )
 }
 
-/// The body of both changes.
+/// Changes to an existing booking on the page.
 #[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Change {
     /// How long the booking lasts from the start of its hold; only for `renew`.
     lease_seconds: Option<u64>,
-    /// The id of the token that made the booking. Needed only when two tokens of the person made
-    /// bookings with the same id.
+    /// Required for handovers, closing runs and distinguishing bookings with the same id.
     token_id: Option<String>,
+    /// Close this token's entire run only if the selected booking still belongs to it.
+    confirm_run_id: Option<String>,
 }
 
 /// One receipt or the figures of one of the current member's working device tokens.
@@ -70,7 +71,7 @@ pub(in crate::http) fn report(shared: &Shared, request: &Request<Incoming>) -> R
     }
 }
 
-/// Create, cancel or renew a booking of the member's own token. The caller checked the origin.
+/// Act on a booking of the member's own token. The caller checked the origin.
 pub(in crate::http) async fn booking(
     shared: &Arc<Shared>,
     request: Request<Incoming>,
@@ -116,12 +117,31 @@ pub(in crate::http) async fn booking(
             )
             .await;
     }
-    let Some((id, action @ ("cancel" | "renew"))) = rest.split_once('/') else {
+    let Some((id, action @ ("cancel" | "renew" | "handover" | "handover/revoke" | "close-run"))) =
+        rest.split_once('/')
+    else {
         return error(shared, StatusCode::NOT_FOUND, "Nothing here.");
     };
+    let explicit = matches!(action, "handover" | "handover/revoke" | "close-run");
+    if explicit && headers.contains_key(header::AUTHORIZATION) {
+        return error(
+            shared,
+            StatusCode::FORBIDDEN,
+            "Use your signed-in session without an Authorization header.",
+        );
+    }
+    if explicit && request.uri().query().is_some() {
+        return check(shared);
+    }
     let Some(change) = super::super::read_typed_json::<Change>(request, 1024).await else {
         return check(shared);
     };
+    if explicit && (change.token_id.is_none() || change.lease_seconds.is_some()) {
+        return check(shared);
+    }
+    if (action == "close-run") != change.confirm_run_id.is_some() {
+        return check(shared);
+    }
     // Asked after the body, which may have taken its time.
     shared.refresh();
     let Some(member) = super::super::member(shared, &headers) else {
@@ -142,7 +162,21 @@ pub(in crate::http) async fn booking(
             "Two of your tokens have a booking with this ID. Name one with tokenId.",
         );
     }
+    if let Some(run) = change.confirm_run_id {
+        let Some(created) = tether_hub_link::dial::booking_timestamp(&run) else {
+            return check(shared);
+        };
+        if created > crate::fleet::now() + 30 {
+            return check(shared);
+        }
+        return booking::page_close_run(shared.clone(), (token.hash, id.to_owned()), run, created)
+            .await;
+    }
     match (action, change.lease_seconds) {
+        ("handover" | "handover/revoke", None) => {
+            let key = (token.hash, id.to_owned());
+            booking::page_handover(shared, key, action == "handover/revoke")
+        }
         ("cancel", None) => booking::cancel(shared, &token.hash, id),
         ("renew", Some(0)) => refuse(
             shared,
