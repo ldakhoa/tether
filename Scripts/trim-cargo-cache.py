@@ -14,8 +14,9 @@ cache meanwhile, and removes in this order:
 4. incremental compilation state, oldest first.
 
 Nobody misses 1 and 2. 3 and 4 cost whoever still needs them one compilation, so they stop once
-60 GB are free or the checkouts' own crates are down to 30 GB. Dependencies and the units of every
-checkout that exists always stay.
+60 GB are free or the checkouts' own crates are down to 30 GB. Dependencies always stay, and so do
+the units known to belong to a checkout that exists. A crate that was only ever built on its own may
+name no checkout, and then 3 can take it.
 """
 
 import argparse

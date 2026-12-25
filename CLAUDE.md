@@ -47,7 +47,9 @@ a Mac of your own the wrappers cost nothing.
   local to each worktree.
 - Never run `cargo clean` on the shared cache or delete anything in it by hand. `make clean` keeps
   it intact. When less than 30 GB is free on the disk, `heavy.sh` trims it with
-  `Scripts/trim-cargo-cache.py`. What a checkout built stays there as long as the checkout exists.
+  `Scripts/trim-cargo-cache.py`. Dependencies and nearly all of what an existing checkout built
+  stay. Incremental state, and crates built on their own that name no checkout, may go and are
+  compiled again when needed.
   Once your branch is merged or dropped, remove the worktree you created
   (`git worktree remove <path>`, never `--force` over uncommitted work) and delete the temporary
   files and folders you wrote. Leave other sessions' worktrees and files alone.
