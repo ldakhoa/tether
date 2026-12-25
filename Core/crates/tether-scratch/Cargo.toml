@@ -1,0 +1,15 @@
+[package]
+name = "tether-scratch"
+description = "Temporary folders for Tether's tests, removed when the test program ends"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+tempfile = "=3.27.0"
+
+[lints]
+workspace = true

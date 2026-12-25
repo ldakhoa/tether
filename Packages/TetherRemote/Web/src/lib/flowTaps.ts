@@ -26,7 +26,8 @@ function sameTarget(first: Tap, second: Tap) {
     return first.viewport && second.viewport && first.viewport[0] === second.viewport[0] && first.viewport[1] === second.viewport[1]
       && Math.hypot((left[0] - right[0]) * first.viewport[0], (left[1] - right[1]) * first.viewport[1]) <= 8;
   }
-  return !Array.isArray(left) && !Array.isArray(right) && left.id === right.id;
+  if (Array.isArray(left) || Array.isArray(right)) return false;
+  return 'id' in left ? 'id' in right && left.id === right.id : 'label' in right && left.label === right.label;
 }
 
 function contains(rect: Rect, point: Point) {

@@ -315,5 +315,6 @@ put the job on pull requests from forks:
 | "has expired" or "is not issued for" | Renew the hub's certificate, or use the host name it names. |
 | "the token is not allowed to do this (HTTP 403)" in the MCP server's log, at its start | `--allow-devices` was given with a read-only or build-write token. The hub is asked once when the server starts; use a Device control token. |
 | "Cannot reach" | Check the address, the port and the network, then run `tether-fleet doctor hub --hub https://fleet.example.com`. |
+| "the proxy at … refused to connect to …" | The network's proxy, from `HTTPS_PROXY`, does not allow the hub. Have it allow the hub's name, or list the name in `NO_PROXY` if this computer can reach the hub directly: see [Out through a forward proxy](fleet-proxy.md#out-through-a-forward-proxy). |
 | "this run is not recorded on the hub because TETHER_HUB_RUN_TOKEN is not set" | The run went ahead without a run token, so `runs list` will not show it. Set `TETHER_HUB_RUN_TOKEN` to a Build write token to record it, or pass `--no-record` if you do not want that. |
 | "The hub did not record this run" | `TETHER_HUB_RUN_TOKEN` was refused or may not record runs, or the hub could not be reached. The sentence says which; the result of the flows still counts. |

@@ -201,6 +201,17 @@ struct GeneralSettingsPane: View {
             }
             LoginItemSection(loginItem: model.loginItem)
             if let updates { UpdatesSection(updates: updates) }
+            // The same address as the About window's link. A build without one leaves the row out.
+            if let repository = AboutPanel.repositoryURL(info: Bundle.main.infoDictionary ?? [:]) {
+                Section("About") {
+                    LabeledContent {
+                        Link("View on GitHub", destination: repository)
+                            .fixedSize()
+                    } label: {
+                        ItemLabel(.sourceCode)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .tint(ThemeStyle(.accent))

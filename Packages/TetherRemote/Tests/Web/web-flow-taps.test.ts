@@ -291,3 +291,28 @@ test('scroll observations expire on stabilization, stop on an input field and ig
   await watchScroll(scrollGesture, [400, 800], async () => { live = false; return listTree(0); },
     () => live, () => assert.fail('stale sample'), async () => {});
 });
+
+for (const [width, height] of [[400, 800], [800, 400]]) {
+  test('a slanted swipe at ' + width + '×' + height + ' becomes a scroll only for a newly visible row in the moving list', () => {
+    function sampleAt(offset: number) {
+      const tree = listTree(0);
+      tree.screen = { width, height };
+      const list = tree.root.children[0];
+      list.frame = { x: 0, y: height * 0.1, width, height: height * 0.8 };
+      list.children.forEach((row, index) => {
+        row.frame = { x: 12, y: height * 0.3 + 40 * index + offset, width: width - 24, height: 32 };
+      });
+      return tree;
+    }
+    const size: [number, number] = [width, height];
+    const before = sampleAt(0);
+    const after = sampleAt(-24);
+    after.root.children[0].children.push({ path: '0.1.4', role: 'Cell', identifier: 'next', children: [],
+      frame: { x: 12, y: height * 0.72, width: width - 24, height: 32 } });
+    const candidate = scrollCandidate({ ...scrollGesture, from: [0.44, 0.72], to: [0.55, 0.28] }, size, before);
+    assert.ok(candidate);
+    assert.deepEqual(candidate(after, 'next'), { scroll: { direction: 'down', until: { id: 'next', within: 10 } } });
+    assert.equal(candidate(after, 'row1'), undefined);
+    assert.equal(scrollCandidate({ ...scrollGesture, from: [0.1, 0.72], to: [0.9, 0.28] }, size, before), undefined);
+  });
+}
