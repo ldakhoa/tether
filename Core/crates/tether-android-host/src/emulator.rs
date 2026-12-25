@@ -237,7 +237,7 @@ impl Emulator {
         match self.child.try_wait() {
             Ok(Some(status)) => Some(stopped_while_starting(
                 &status.to_string(),
-                &check::acceleration_line(Path::new("/dev/kvm")),
+                &check::acceleration_line(Path::new("/dev/kvm"), None),
                 &log_tail(&self.log),
             )),
             _ => None,

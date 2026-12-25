@@ -14,6 +14,7 @@ mod probe;
 mod service;
 mod setup;
 mod workers;
+mod wsl;
 
 use std::path::Path;
 
