@@ -324,6 +324,14 @@ try {
             itself.push(compare(now, own).apart)
             behind.push(compare(before, own).apart, compare(after, now).apart)
         }
+        const key = screen.pictures.findLastIndex(one => one.key)
+        const look = (data, format, turn) => execFileSync('ffmpeg', ['-v', 'error', '-f', format, '-i', '-', '-vf', `${turn}scale=200:-2`,
+            '-q:v', '12', '-f', 'mjpeg', '-update', '1', join(out, 'look.jpg'), '-y'], { input: data, maxBuffer: 1 << 28 })
+        look(Buffer.concat(screen.pictures.slice(key).map(one => one.data)), 'h264', '')
+        console.log(`LOOK h264 ${readFileSync(join(out, 'look.jpg'), 'base64')}`)
+        const [program, ...args] = adb('exec-out', 'screencap -p')
+        look(execFileSync(program, args, { env, maxBuffer: 1 << 26 }), 'png_pipe', '')
+        console.log(`LOOK own ${readFileSync(join(out, 'look.jpg'), 'base64')}`)
         const numbers = `the pictures moved by ${moved.map(one => one.toFixed(1))}, ` +
             `the device's own screen by ${itself.map(one => one.toFixed(1))}, ` +
             `and at rest they were ${behind.map(one => one.toFixed(1))} apart`
