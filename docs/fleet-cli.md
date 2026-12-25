@@ -463,6 +463,20 @@ tether-fleet doctor hub --hub https://fleet.example.com
 hub, and to nothing else. `doctor hub` sends them with its health check and names them, never
 their values. See [Service headers](fleet-proxy.md#service-headers-for-macs-and-programs).
 
+### Through a network's own proxy
+
+On a computer that reaches the internet only through an HTTP proxy, as in many company networks and
+cloud containers, `tether-fleet` uses the proxy that `HTTPS_PROXY` names:
+
+```sh
+export HTTPS_PROXY=http://proxy.example.com:3128
+tether-fleet doctor hub --hub https://fleet.example.com
+```
+
+`tether`'s commands for a hub or another host and a Mac's link to its hub do the same. See
+[Out through a forward proxy](fleet-proxy.md#out-through-a-forward-proxy) for the other variables
+and what the proxy has to allow.
+
 ## Sign-in proxy commands
 
 `tether-hub` (or `tether hub`) checks and manages
@@ -686,7 +700,7 @@ report identifies the source and actual value for each requested trait.
 For example, use `--require 'image=android-35.google_apis.arm64-v8a'`
 to match the exact Android catalog ID. A single-use worker can report
 `workerImage` and the Android ABI directly, and a running one on a Linux machine
-its `gpu` (`host` or `software`). For a required installed image,
+its `gpu` (`hardware` or `software`). For a required installed image,
 check that the source is `connector` and pass the same session ID and
 revision when claiming.
 [Operator declarations](fleet-device-control.md#device-profiles) describe the
@@ -2081,7 +2095,7 @@ The codes are those of [the HTTP reference](fleet-api.md#codes).
 | 4 | Someone at the Mac declined the step. | `declined` |
 | 5 | Only `tether`: the running Tether does not have the tool. | |
 | 6 | Only `tether`: another Tether runs already. | |
-| 7 | Nobody at the Mac could approve the step. | `nobody_here` |
+| 7 | Nobody at the Mac could approve the step, or a worker's operator does not allow it. | `nobody_here` |
 | 8 | The hold has ended, or it ended during the action and its outcome is unknown: check the device rather than repeat the action. | `hold_ended`, `ended_by_operator`, `device_stopped`, `interrupted`, `outcome_unknown`, `cancelled` |
 | 9 | No device session on this machine has that name. | `no_session` |
 | 10 | Refused: the token, a device pool or a policy does not allow it, or it is not possible as asked. The same command is refused again, except with `session_busy`, `component_busy` and `component_in_use`. | every other code |
