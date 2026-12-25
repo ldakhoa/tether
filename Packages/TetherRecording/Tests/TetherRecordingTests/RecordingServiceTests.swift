@@ -171,8 +171,8 @@ struct RecordingServiceTests {
             try await recorder.startRecording(of: tablet, to: nil)
             #expect(await recorder.activeRecordings().map(\.deviceID.rawValue).sorted() == ["PHONE", "TABLET"])
 
-            async let phoneAnimation: Void = animate(phone, for: 0.5)
-            async let tabletAnimation: Void = animate(tablet, for: 0.5)
+            async let phoneAnimation: Void = animate(phone, for: 0.5, atLeast: 10)
+            async let tabletAnimation: Void = animate(tablet, for: 0.5, atLeast: 10)
             try await phoneAnimation
             try await tabletAnimation
 

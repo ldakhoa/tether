@@ -97,9 +97,10 @@ pub(super) struct CallReport {
     sent: std::sync::Mutex<Option<String>>,
     pub(super) before_input: OnceLock<String>,
     pub(super) withheld: OnceLock<String>,
-    /// The holder's sentence when the device's holder refused the call or its start partway, after
-    /// which nothing more was read: a fact of the call, never read off its message, which can repeat
-    /// text the agent chose (what a fill typed, say).
+    /// The sentence that ended the call when the device's holder refused it or its start partway,
+    /// or when the agents' session ended while it started something, after which nothing more was
+    /// read: a fact of the call, never read off its message, which can repeat text the agent chose
+    /// (what a fill typed, say).
     refused: OnceLock<String>,
     /// When the call went to the device, right after the holder's last ask before it.
     pub(super) dispatched: OnceLock<tokio::time::Instant>,
@@ -387,7 +388,14 @@ impl Executor<'_> {
                 return super::webview::run(self.host, device, call).await;
             }
             ToolCall::Buffer(call) => {
-                return super::buffer::run(self.host, require(device)?, call, self.work).await;
+                return super::buffer::run(
+                    self.host,
+                    require(device)?,
+                    call,
+                    self.report,
+                    self.work,
+                )
+                .await;
             }
             ToolCall::Network(call) => {
                 return super::network::run(
@@ -396,6 +404,7 @@ impl Executor<'_> {
                     call,
                     self.session_since,
                     self.remote_work,
+                    self.report,
                     self.work,
                 )
                 .await;
@@ -1243,10 +1252,11 @@ impl Executor<'_> {
                 }
                 if !runs_on {
                     // Its movie is offered to no one: it may hold the next holder's first frames.
-                    return Ok(ToolOutput::text(super::left_running::cleanup_pending(
+                    return Ok(super::left_running::cleanup_pending(
+                        self.report,
                         "The recording",
                         &device.name,
-                    )));
+                    ));
                 }
                 Ok(ToolOutput::text(format!(
                     "Recording {} to {}. Call stop_recording to finish the movie.",

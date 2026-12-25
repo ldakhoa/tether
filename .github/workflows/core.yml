@@ -1,6 +1,6 @@
-# Run Scripts/check.sh on Linux for every PR. Fleet host covers the native Apple code paths
-# on its existing Mac when the Rust workspace changes. Keep checking the standalone Linux
-# tools separately so they still build without the rest of the workspace's features.
+# Run Scripts/check.sh on Linux for every PR and on a Mac after the merge, which covers the native
+# Apple code paths. Keep checking the standalone Linux tools separately so they still build without
+# the rest of the workspace's features.
 #
 # Every pull request runs this workflow, whatever it changes, so that the check for private details
 # covers changes outside Core/ too. A push to main runs it when it changes one of the paths below.
@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: core-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always

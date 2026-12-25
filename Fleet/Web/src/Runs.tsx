@@ -449,6 +449,8 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
                 </div>
                 {(step.evidence || step.reachNote) && <p className="text-xs text-secondary">{[step.evidence, step.reachNote].filter(Boolean).join(' · ')}</p>}
                 {step.message && <p className="mt-1 whitespace-pre-wrap">{step.message}</p>}
+                {step.checkNotes?.map((note, position) =>
+                  <p key={position} className="mt-1 text-xs wrap-anywhere">{note}</p>)}
                 {step.status === 'failed' && step.expectations?.map(check =>
                   <ReviewCheck key={`${check.group}:${check.entry}:${check.numeric}`} steps={steps.slice(0, index + 1)} check={check} />)}
                 {!!step.suggestions?.length && <Selectors steps={steps} index={index} />}
