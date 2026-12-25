@@ -144,8 +144,8 @@ final class MirrorNSView: NSView {
     /// and the model has loaded. Tests hand in their own.
     var foldableModelSource: @MainActor () -> FoldableModel? = { FoldableModelStore.shared.instance() }
     /// Whether the person asked for less motion (System Settings ▸ Accessibility): the device then
-    /// turns, folds and zooms at once. The short fade between a foldable's two screens stays: it
-    /// moves nothing, and without it the screen is dark until the model has drawn the other one.
+    /// turns, folds and zooms at once. The short fade between a foldable's two screens stays, because it
+    /// moves nothing.
     var reducesMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// Whether the model of a foldable moves only when `advanceModel(by:)` steps it, rather than
     /// with the screen's frames: for drawing the mirror offscreen, frame by frame. Set it before
