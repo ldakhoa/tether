@@ -734,3 +734,24 @@ fn a_device_folder_that_is_open_to_others_is_refused_with_one_typed_line() {
     cannot_open(&error, &output);
     assert_eq!(*events.lock().unwrap(), ["sandbox_rejected"]);
 }
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_deleted_at_once_is_deleted_a_moment_later() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join(WORLD);
+    let logs = folder.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("emulator.log"), "").unwrap();
+    // Closed for a moment, in place of a helper that goes on writing there.
+    let mode = |mode| std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let opened = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Root deletes it at the first attempt.
+        let _ = mode(0o700);
+    };
+    let (removed, ()) = tokio::join!(remove_used_folder(&folder, HELPERS_END), opened);
+    removed.unwrap();
+    assert!(!folder.exists());
+    remove_used_folder(&folder, Duration::ZERO).await.unwrap();
+}
