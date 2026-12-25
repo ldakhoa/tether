@@ -44,7 +44,7 @@ struct RecordingTimingTests {
 
     @Test("of a faster display every second picture is shown, at its own time")
     func fasterDisplay() async throws {
-        let movie = try await record((0...60).map { NumberedPicture($0, drawn: Double($0) / 120, arrived: Double($0) / 120) })
+        let movie = try await record((0...60).map { NumberedPicture($0, drawn: Double($0) / 120, arrived: Double($0) / 120) }, together: 2)
         let gaps = zip(movie, movie.dropFirst()).map { $1.time - $0.time }
         #expect(gaps.allSatisfy { $0 > 0.0165 }, "\(gaps)")
         // How fast it is shows after a few pictures.
@@ -59,7 +59,7 @@ struct RecordingTimingTests {
             let (engine, url) = try makeEngine(in: directory)
             // Every second one is recorded, so the 40th waits for the 41st, which never comes.
             let pictures = (0..<40).map { NumberedPicture($0, drawn: Double($0) / 120, arrived: Double($0) / 120) }
-            let surfaces = try await play(pictures, to: engine)
+            let surfaces = try await play(pictures, to: engine, together: 2)
             #expect(surfaces.map(\.isInUse) == Array(repeating: false, count: 39) + [true])
             _ = try await engine.stop(at: .now).get()
             #expect(!surfaces[39].isInUse)
@@ -147,8 +147,14 @@ struct RecordingTimingTests {
 
     /// Hands the pictures over a few times faster than they say they came, as only the times they carry may
     /// count. (All at once would be too many for the encoder.) Gives back the surfaces they were drawn in.
+    ///
+    /// - Parameter together: There is a pause only after each picture whose number is a multiple of this. A
+    ///   picture that waits for a newer one is recorded without it when that takes over two frames, and on a
+    ///   busy Mac the shortest pause can.
     @discardableResult
-    private func play(_ pictures: [NumberedPicture], to engine: RecordingEngine, in surface: IOSurface? = nil) async throws -> [IOSurface] {
+    private func play(
+        _ pictures: [NumberedPicture], to engine: RecordingEngine, in surface: IOSurface? = nil, together: Int = 1
+    ) async throws -> [IOSurface] {
         await engine.run()
         let start = HostClock.now
         var surfaces: [IOSurface] = []
@@ -156,16 +162,16 @@ struct RecordingTimingTests {
             let frame = picture.frame(start: start, in: surface)
             surfaces.append(frame.surface)
             await engine.ingest(frame)
-            try await Task.sleep(for: .milliseconds(4))
+            if picture.number.isMultiple(of: together) { try await Task.sleep(for: .milliseconds(4)) }
         }
         return surfaces
     }
 
     /// Records the pictures and gives back what the movie shows.
-    private func record(_ pictures: [NumberedPicture]) async throws -> [(number: Int, time: Double)] {
+    private func record(_ pictures: [NumberedPicture], together: Int = 1) async throws -> [(number: Int, time: Double)] {
         try await withTemporaryDirectory { directory in
             let (engine, url) = try makeEngine(in: directory)
-            try await play(pictures, to: engine)
+            try await play(pictures, to: engine, together: together)
             _ = try await engine.stop(at: .now).get()
             return try await shownPictures(in: url)
         }

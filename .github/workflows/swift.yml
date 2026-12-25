@@ -11,7 +11,9 @@ permissions:
 
 concurrency:
   group: swift-${{ github.ref }}
-  cancel-in-progress: true
+  # A merge must not stop the checks that are running. Of the merges waiting behind them GitHub keeps
+  # the newest, which contains the others.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,7 +29,6 @@ jobs:
     outputs:
       fixtures: ${{ steps.plan.outputs.fixtures }}
       run: ${{ steps.plan.outputs.run }}
-      share: ${{ steps.plan.outputs.share }}
       matrix: ${{ steps.plan.outputs.matrix }}
       sources: ${{ steps.plan.outputs.sources }}
       tests: ${{ steps.plan.outputs.tests }}
@@ -48,39 +49,12 @@ jobs:
     if: needs.plan.outputs.fixtures == 'true'
     uses: ./.github/workflows/fleet-host.yml
 
-  bindings:
-    name: Prepare Release bindings
-    needs: plan
-    if: github.event_name != 'pull_request' && needs.plan.outputs.share == 'true'
-    runs-on: xcode-27
-    timeout-minutes: 45
-    outputs:
-      fingerprint: ${{ steps.products.outputs.fingerprint }}
-      attempt: ${{ github.run_attempt }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/mac-build
-        id: build
-        with:
-          rust: defer
-      - uses: ./.github/actions/mac-build/bindings
-        id: products
-        with:
-          toolchain: ${{ steps.build.outputs.key }}
-          role: producer
-          attempt: ${{ github.run_attempt }}
-
   swift:
-    needs: [plan, bindings]
-    # A single selected job prepares its own inputs without queuing an extra Mac.
-    if: >-
-      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' &&
-          (needs.bindings.result == 'success' || needs.plan.outputs.share == 'false') }}
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     name: ${{ matrix.name }}
     runs-on: xcode-27
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 180 || 60 }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -97,47 +71,35 @@ jobs:
 
       - name: Check whether the selected package tests need bindings
         id: package_inputs
-        if: >-
-          github.event_name == 'pull_request' && matrix.packages && !matrix.app &&
-          !matrix.standalone && matrix.fleet == 'none' && needs.plan.outputs.sources == ''
+        if: matrix.packages == 'all' && needs.plan.outputs.sources == ''
         env:
           TESTS: ${{ needs.plan.outputs.tests }}
         run: python3 -B Scripts/ci/swift_checks.py check-bindings
 
       - uses: ./.github/actions/mac-build/bindings
         id: products
-        if: matrix.app || matrix.standalone || (matrix.packages && steps.package_inputs.outputs.required != 'false')
+        if: matrix.app || (matrix.packages != 'none' && steps.package_inputs.outputs.required != 'false')
         with:
           toolchain: ${{ steps.build.outputs.key }}
-          role: ${{ needs.plan.outputs.share == 'true' && 'consumer' || 'single' }}
-          attempt: ${{ needs.bindings.outputs.attempt || github.run_attempt }}
-          expected: ${{ needs.bindings.outputs.fingerprint }}
 
       - name: Test Swift packages
-        if: matrix.packages
+        if: matrix.packages != 'none'
         timeout-minutes: 60
         env:
+          PART: ${{ matrix.packages }}
           SOURCES: ${{ needs.plan.outputs.sources }}
           TESTS: ${{ needs.plan.outputs.tests }}
         run: python3 -B Scripts/ci/swift_checks.py test-packages
 
-      # A package failure still fails the job. Standalone and the app can
-      # report their own results if the shared Release products were verified.
       - uses: ./.github/actions/mac-build/rust
-        id: standalone_rust
-        if: >-
-          ${{ !cancelled() && matrix.standalone && steps.products.outcome == 'success' &&
-              steps.products.outputs.built != 'true' }}
+        if: matrix.standalone
         with:
           toolchain: ${{ steps.build.outputs.key }}
-          web: 'false'
-
       - uses: ./.github/actions/mac-build/standalone
-        if: >-
-          ${{ !cancelled() && matrix.standalone && steps.products.outcome == 'success' &&
-              (steps.products.outputs.built == 'true' || steps.standalone_rust.outcome == 'success') }}
+        if: matrix.standalone
         timeout-minutes: 60
 
+      # A package failure still fails the job, and the app reports its own result.
       - uses: jdx/mise-action@v3
         id: tuist
         if: ${{ !cancelled() && matrix.app && steps.products.outcome == 'success' }}
@@ -147,18 +109,9 @@ jobs:
         timeout-minutes: 60
         run: make test-app
 
-      # Reclaim Xcode intermediates before building the Debug host. The shared
-      # SwiftPM scratch was already discarded. Leave both Actions caches intact.
-      - name: Free space after the app checks
-        if: ${{ !cancelled() && matrix.app && matrix.fleet != 'none' && runner.environment == 'github-hosted' }}
-        run: |
-          df -h .
-          make clean
-          df -h .
-
       # The Debug host does not depend on the Release bindings or Swift tests.
       - name: Test the Fleet host
-        if: ${{ !cancelled() && matrix.fleet != 'none' && steps.build.outcome == 'success' }}
+        if: matrix.fleet != 'none'
         uses: ./.github/actions/mac-build/fleet
         timeout-minutes: 75
         env:

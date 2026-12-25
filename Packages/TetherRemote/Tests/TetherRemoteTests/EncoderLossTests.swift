@@ -19,12 +19,14 @@ extension EncoderHookTests {
     /// these tests, so no newer picture would ever replace the lost one.
     @Suite(.timeLimit(.minutes(1)))
     struct EncoderLossTests {
-        /// The fake iPhone (1206×2622) in a stream at most 300 pixels long: 138×300, a size no other
-        /// test encodes, so the simulated losses touch only these streams.
-        static let maxLongSide: UInt32 = 300
-        static let encoded = (width: Int32(138), height: Int32(300))
+        /// The fake iPhone (1206×2622) in a stream at most 520 pixels long: 240×520, a size that every
+        /// Mac's encoder gives frames at. At a smaller one a virtual Mac's gives none in low-latency mode,
+        /// and the stream replaces it, which shifts the count of the pictures. Only the tests under
+        /// `EncoderHookTests` encode this size, so the simulated losses touch only these streams.
+        static let maxLongSide = SilentEncoderTests.widerMaxLongSide
+        static let encoded = SilentEncoderTests.wider
 
-        /// Loses the pictures `lose` picks, counting each picture given to a 138×300 encoder from 0.
+        /// Loses the pictures `lose` picks, counting each picture given to a 240×520 encoder from 0.
         static func simulate(_ lose: @escaping @Sendable (_ index: Int, _ forcedKeyframe: Bool) -> EncoderLoss.Kind?) {
             let count = Mutex(0)
             VideoEncoder.simulatedLoss.withLock {
@@ -40,7 +42,7 @@ extension EncoderHookTests {
         }
 
         /// Makes `encode` refuse the pictures `refuse` picks with a status, counting each picture
-        /// given to a 138×300 encoder from 0. Returns how many pictures were given so far.
+        /// given to a 240×520 encoder from 0. Returns how many pictures were given so far.
         @discardableResult
         static func simulateRefusal(_ refuse: @escaping @Sendable (_ index: Int) -> OSStatus?) -> @Sendable () -> Int {
             let count = Mutex(0)
@@ -57,7 +59,7 @@ extension EncoderHookTests {
             return { count.withLock { $0 } }
         }
 
-        /// Makes 138×300 encoders after the first `working` fail to start.
+        /// Makes 240×520 encoders after the first `working` fail to start.
         static func simulateStartFailure(after working: Int) {
             let count = Mutex(0)
             VideoEncoder.simulatedStartFailure.withLock {
