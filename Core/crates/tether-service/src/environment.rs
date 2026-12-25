@@ -137,6 +137,17 @@ pub const KEPT: &[&str] = &[
     "TETHER_HUB_SMTP_CA_FILE",
 ];
 
+/// The network's own proxy, through which a Mac reaches its hub. Kept for that service alone, and
+/// a proxy only while its address holds no user name or password.
+pub const FORWARD_PROXY: &[&str] = &[
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+];
+
 /// The kept names whose value is one path. A service runs in the home folder, so a path that was
 /// relative to the folder of the installing command would lead somewhere else.
 pub const PATHS: &[&str] = &[
@@ -254,9 +265,10 @@ pub const ELSEWHERE: &[(&str, &str)] = &[
 /// What goes into a unit, and what was left out.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Environment {
-    /// Name and value, in the order of [`KEPT`].
+    /// Name and value, in the order of [`KEPT`] and then [`FORWARD_PROXY`].
     pub kept: Vec<(String, String)>,
-    /// `TETHER_…` names that were set but are not passed on.
+    /// `TETHER_…` names that were set but are not passed on, and those of [`FORWARD_PROXY`] that
+    /// hold a password.
     pub left_out: Vec<String>,
     /// `PATH` entries dropped because they were not absolute.
     pub dropped_path_entries: usize,
@@ -309,6 +321,21 @@ pub fn for_unit(
         .filter(|name| !matches!(name.as_str(), "TETHER_SUPERVISOR_PID" | "TETHER_MCP_SOCKET"))
         .cloned()
         .collect();
+    if kind == Kind::Mac {
+        for name in FORWARD_PROXY {
+            let Some(value) = variable(name) else {
+                continue;
+            };
+            if value.is_empty() || value.contains(['\0', '\n', '\r']) {
+                continue;
+            }
+            if value.contains('@') {
+                left_out.push((*name).to_owned());
+            } else {
+                environment.kept.push(((*name).to_owned(), value));
+            }
+        }
+    }
     left_out.sort();
     left_out.dedup();
     environment.left_out = left_out;
@@ -408,6 +435,35 @@ mod tests {
         );
         assert_eq!(environment.left_out, ["TETHER_SOMETHING_NEW"]);
         assert_eq!(environment.dropped_path_entries, 4);
+    }
+
+    #[test]
+    fn a_macs_service_keeps_the_networks_proxy_but_never_its_password() {
+        let set = [
+            ("HTTPS_PROXY", "http://proxy.example.com:3128"),
+            ("ALL_PROXY", "http://someone:hidden@proxy.example.com:3128"),
+            ("no_proxy", "localhost,.example.com"),
+            ("NO_PROXY", ""),
+        ];
+        let (names, variable) = lookup(&set);
+        let environment = for_unit(Kind::Mac, &names, variable, Path::new("/")).unwrap();
+        assert_eq!(
+            environment.kept,
+            [
+                (
+                    "HTTPS_PROXY".to_owned(),
+                    "http://proxy.example.com:3128".to_owned()
+                ),
+                ("no_proxy".to_owned(), "localhost,.example.com".to_owned()),
+            ]
+        );
+        assert_eq!(environment.left_out, ["ALL_PROXY"]);
+        // No other service reaches a hub through it.
+        for kind in [Kind::Hub, Kind::Workers] {
+            let (names, variable) = lookup(&set);
+            let environment = for_unit(kind, &names, variable, Path::new("/")).unwrap();
+            assert_eq!(environment, Environment::default());
+        }
     }
 
     #[test]

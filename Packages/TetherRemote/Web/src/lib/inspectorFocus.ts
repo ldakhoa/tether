@@ -14,3 +14,14 @@ export function restoreInspectorFocus(page: Document, previous: Element | null) 
     if (page.activeElement === target) return;
   }
 }
+
+// Escape returns to the control that was active before a pointer opened the explanation.
+// Clicking elsewhere already chose a destination, so leave that focus decision to the popover.
+export function popoverReturnFocus(kind: string, previous: HTMLElement | null, trigger: HTMLElement | null) {
+  if (kind !== 'keyboard') return false;
+  for (const target of [previous, trigger]) {
+    if (target?.isConnected && !target.matches(':disabled') && !target.closest('[hidden], [inert]')
+      && target.getClientRects().length) return target;
+  }
+  return false;
+}

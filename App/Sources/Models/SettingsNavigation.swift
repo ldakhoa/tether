@@ -41,6 +41,7 @@ extension SettingsItem {
         "Downloads new versions in the background and installs them when Tether quits or is idle."
     )
     static let checkForUpdates = SettingsItem("Check for Updates", "Looks for a new version of Tether now.")
+    static let sourceCode = SettingsItem("Source Code", "Tether’s code, issues and releases on GitHub.")
 
     // Appearance
     static let appearance = SettingsItem("Appearance", "Match the system, or always light or dark.")
@@ -209,7 +210,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .general:
             [
                 .showDeviceFrame, .showTouches, .usbMirror, .keyboardShortcuts, .showInMenuBar, .openAtLogin,
-                .checkForUpdatesAutomatically, .downloadUpdatesAutomatically, .checkForUpdates,
+                .checkForUpdatesAutomatically, .downloadUpdatesAutomatically, .checkForUpdates, .sourceCode,
             ]
         case .appearance: [.appearance, .theme]
         case .simulators: [.slimSimulators, .stopSimulatorsOnQuit, .removedDevices]

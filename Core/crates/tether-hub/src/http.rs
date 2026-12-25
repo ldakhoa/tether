@@ -42,11 +42,14 @@
 
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::io::Write;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -65,6 +68,7 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::fleet::{ACCOUNT_SESSIONS, CircuitError, JoinRefused, Member, SESSION_LIFETIME, Shared};
+use crate::webpage::accepts_gzip;
 use crate::{ConnectionPermit, accounts, control, page};
 
 mod admin;
@@ -155,6 +159,39 @@ fn json_response(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
+    secure(shared, response)
+}
+
+/// The longest body [`polled_response`] sends as it is.
+const GZIP_OVER: usize = 1024;
+
+/// A 200 answer the fleet page asks for again and again, gzipped when the request takes it and
+/// that makes it smaller. Not for an answer that holds a secret beside text an outsider can
+/// choose: the length of a compressed answer tells something of what is in it.
+fn polled_response(shared: &Shared, gzip: bool, value: serde_json::Value) -> Response<Body> {
+    let plain = value.to_string();
+    let packed = (gzip && plain.len() > GZIP_OVER)
+        .then(|| {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(plain.as_bytes()).ok()?;
+            encoder.finish().ok()
+        })
+        .flatten()
+        .filter(|packed| packed.len() < plain.len());
+    let compressed = packed.is_some();
+    let mut response = Response::new(match packed {
+        Some(packed) => full(packed),
+        None => full(plain),
+    });
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if compressed {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
     secure(shared, response)
 }
 
@@ -630,11 +667,23 @@ async fn route(
             Some(file) => secure(&shared, static_file(request.headers(), file)),
             None => missing(&shared, &method, request.headers(), page::Missing::Page),
         },
-        (Method::GET | Method::HEAD, "/account.js") => secure(&shared, page::account_script()),
-        (Method::GET | Method::HEAD, "/fleet.js") => secure(&shared, page::script()),
-        (Method::GET | Method::HEAD, "/library.js") => secure(&shared, page::library_script()),
-        (Method::GET | Method::HEAD, "/runs.js") => secure(&shared, page::runs_script()),
-        (Method::GET | Method::HEAD, "/watch.js") => secure(&shared, page::watch_script()),
+        (Method::GET | Method::HEAD, "/account.js") => secure(
+            &shared,
+            static_file(request.headers(), &page::ACCOUNT_SCRIPT),
+        ),
+        (Method::GET | Method::HEAD, "/fleet.js") => {
+            secure(&shared, static_file(request.headers(), &page::SCRIPT))
+        }
+        (Method::GET | Method::HEAD, "/library.js") => secure(
+            &shared,
+            static_file(request.headers(), &page::LIBRARY_SCRIPT),
+        ),
+        (Method::GET | Method::HEAD, "/runs.js") => {
+            secure(&shared, static_file(request.headers(), &page::RUNS_SCRIPT))
+        }
+        (Method::GET | Method::HEAD, "/watch.js") => {
+            secure(&shared, static_file(request.headers(), &page::WATCH_SCRIPT))
+        }
         (Method::GET | Method::HEAD, "/watch") => {
             let mut response = page::watch(shared.page.as_ref());
             if let Some(host) = header_text(request.headers(), &header::HOST)
@@ -650,8 +699,12 @@ async fn route(
             }
             secure(&shared, response)
         }
-        (Method::GET | Method::HEAD, "/fleet.css") => secure(&shared, page::style()),
-        (Method::GET | Method::HEAD, "/fleet-icon.png") => secure(&shared, page::icon()),
+        (Method::GET | Method::HEAD, "/fleet.css") => {
+            secure(&shared, static_file(request.headers(), &page::STYLE))
+        }
+        (Method::GET | Method::HEAD, "/fleet-icon.png") => {
+            secure(&shared, static_file(request.headers(), &page::ICON))
+        }
         (Method::GET | Method::HEAD, "/favicon.ico") => {
             let mut response = Response::new(full(Bytes::new()));
             *response.status_mut() = StatusCode::NO_CONTENT;
@@ -1304,9 +1357,9 @@ async fn fleet(shared: &Arc<Shared>, headers: &HeaderMap) -> Response<Body> {
     } else {
         shared.attach_removed(&mut hosts, Some(&member.id));
     }
-    json_response(
+    polled_response(
         shared,
-        StatusCode::OK,
+        accepts_gzip(headers),
         json!({
             "member": member.name,
             "workspace": fleet.team.workspace(),
@@ -1356,12 +1409,14 @@ async fn resources(shared: Arc<Shared>, request: &Request<Incoming>) -> Response
             "Ask for a range of 1h, 6h, 24h or 7d.",
         );
     };
+    let turn = shared.history.turn().await;
     let now = crate::fleet::now();
     // Points start at multiples of `step`; the last one holds the time now.
     let to = (now.div_euclid(step) + 1) * step;
     let from = to - span;
     let reader = shared.clone();
     let read = tokio::task::spawn_blocking(move || {
+        let _turn = turn;
         let samples = reader.history.range(from, to, step)?;
         let recent = reader
             .history
@@ -1424,18 +1479,21 @@ async fn resources(shared: Arc<Shared>, request: &Request<Incoming>) -> Response
             }))
         })
         .collect();
-    json_response(
-        &shared,
-        StatusCode::OK,
-        json!({
-            "range": range,
-            "from": from,
-            "to": to,
-            "step": step,
-            "now": now,
-            "hosts": hosts,
-        }),
-    )
+    let value = json!({
+        "range": range,
+        "from": from,
+        "to": to,
+        "step": step,
+        "now": now,
+        "hosts": hosts,
+    });
+    // Days of samples of many Macs are long enough to write and compress off the async threads.
+    let gzip = accepts_gzip(request.headers());
+    let writer = shared.clone();
+    match tokio::task::spawn_blocking(move || polled_response(&writer, gzip, value)).await {
+        Ok(response) => response,
+        Err(failure) => unreadable(format!("writing the load history stopped: {failure}")),
+    }
 }
 
 fn rescan(shared: &Shared, headers: &HeaderMap, id: &str) -> Response<Body> {

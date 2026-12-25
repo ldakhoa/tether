@@ -649,12 +649,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> StateDir {
-        let path = std::env::temp_dir().join(format!(
-            "tether-hub-sign-in-{name}-{}-{}",
-            std::process::id(),
-            &secrets::random_secret()[..8]
-        ));
-        StateDir::open(path).unwrap()
+        StateDir::open(tether_scratch::path(name)).unwrap()
     }
 
     fn role_of(state: &StateDir, key: &str) -> Role {

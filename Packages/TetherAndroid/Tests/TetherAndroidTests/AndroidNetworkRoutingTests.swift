@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 import TetherCore
+import TetherCoreTesting
 
 @testable import TetherAndroid
 
@@ -70,7 +71,7 @@ private final class ScriptedShell: Sendable {
 }
 
 private func route(port: Int = 9300, pem: String = version3PEM) throws -> NetworkRoute {
-    let url = FileManager.default.temporaryDirectory.appending(path: "tether-route-test-\(UUID().uuidString).pem")
+    let url = TestFiles.path("route.pem")
     try pem.write(to: url, atomically: true, encoding: .utf8)
     return NetworkRoute(proxyHost: AndroidNetworkRouting.hostAlias, proxyPort: port, certificateURL: url)
 }

@@ -10,7 +10,12 @@ struct Suite(PathBuf);
 
 impl Suite {
     fn new() -> Self {
-        Self(scratch_socket_path("import").parent().unwrap().to_owned())
+        Self(
+            tether_scratch::socket_path("import")
+                .parent()
+                .unwrap()
+                .to_owned(),
+        )
     }
 
     fn write(&self, file: &str, text: &str) {

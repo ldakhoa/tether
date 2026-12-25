@@ -363,6 +363,11 @@ Use [fleet-flow](../.github/actions/fleet-flow/action.yml) in a **trusted** Linu
 after checkout and compilation of the app. The runner needs Bash and `jq`. By default the
 action installs `tether-fleet` from its own locked source, so provide Rust and a C compiler
 as well. Set `install: 'false'` to use a compatible, trusted `tether-fleet` already on `PATH`.
+On an Apple silicon runner with macOS 26 or later, `npm install -g @tether-cli/tether@0.8.0` puts
+a released client on `PATH` in seconds. Name an exact version, set `install: 'false'`, and keep
+the action pinned to a commit that goes with that release.
+On a Linux runner, [`install: release`](#install-the-client-from-a-release) downloads a
+release's program instead.
 In a different repository replace the local `uses:` value with the action's repository and
 path pinned to a reviewed full commit SHA. Do not use a local action checked out from an
 untrusted PR. Keep the origin and both credentials in protected environment secrets and
@@ -407,7 +412,7 @@ files from each other, invoke the action once per file. A retry on a worker
 can see state from the previous attempt. No policy verifies the host's
 integrity or grants additional permissions.
 
-`queue-seconds` accepts 1–3600 seconds to wait for eligible capacity, including
+`queue-seconds` accepts 1–300 seconds to wait for eligible capacity, including
 workers still being provisioned, up to what the hub allows. The default `0` disables the queue. The
 [queue budget](fleet-cli.md#run-and-inspect-tests) covers discovery and waiting for a
 grant. Boot and execution can take longer. The policy stays in effect during
@@ -445,6 +450,25 @@ A run with a failed flow keeps exit code 1, and the `exit-code` output keeps the
 own status in both cases. With `install: 'false'`, `require-report` needs a `tether-fleet` that
 writes the `reporting` field; an older one fails the step, because it cannot say whether the
 whole run was recorded.
+
+#### Install the client from a release
+
+On an x86_64 or arm64 Linux runner, choose a release after 0.8.0 with a Linux archive.
+The action can install it without a Rust toolchain.
+
+```yaml title="Inputs that use a release"
+    install: release
+    version: '0.9.0'
+    sha256: <the archive's line in the release's SHA256SUMS, without the file name>
+```
+
+`sha256` is that of the archive for the runner's processor,
+`tether-fleet-<version>-x86_64-unknown-linux-musl.tar.gz` or
+`…-aarch64-unknown-linux-musl.tar.gz`. A matrix over both needs one value for each. Copy it when you
+choose the version, so that the job accepts that file and no other. If the download fails, the
+checksum differs or the program is not that version, the step fails. It never uses another client.
+The action and the client are versioned apart, so keep the action pinned to a commit that goes with
+the release. The runner needs `curl`, `tar` and `sha256sum`.
 
 #### Link the two reports
 
@@ -955,7 +979,13 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
    the screen before each action, opt into [step pictures](#step-pictures) on a test device.
 2. Choose **Start Capture**. When the Mac offers `describe_ui`, choose **Match Next** before
    a touch. Wait for the screen read to finish. Tether looks for a unique enabled identifier at
-   that location, preferring the smallest control. Matching alone keeps no labels or screenshots.
+   that location, preferring the smallest control. By default, matching keeps no labels or screenshots.
+   If you turn on **Match by label when an ID is missing**, Match Next can use a unique exact
+   label when a control has no unique ID. Text inside an identified row uses the row's ID.
+   A separate button in the row needs its own match. If several rows have a **Delete** button
+   with the same label and no unique ID, Tether omits that tap unless you allow positions.
+   A saved label is visible to anyone with the file.
+   Label matching stops after private or refused input. Review the draft before sharing it.
    Each match is for one gesture. To start by typing in an already focused field on an iPhone or
    iPad simulator or Android emulator, choose **Match Next** and type within three seconds of the
    notice. If the device confirms a nonsecure field with a unique ID, the draft adds a tap before
@@ -1113,7 +1143,12 @@ The same [privacy restrictions](#step-pictures) apply as for other pictures.
 3. Add more labels or choose **Done**. **Cancel** discards these edits. In Review, select an
    expected label to reopen the picture or use **×** to remove the check.
 
-Each chosen label becomes a separate `visible` step immediately after the tap. It matches the
+On **Before Tap**, select a label that disappeared and choose **Must Be Gone** to add an
+`absent` check. If the label still appears anywhere in the new screen's accessibility tree,
+even in a title outside the picture, Tether leaves it out of this list.
+A green outline marks each check. A blue outline marks the selected label.
+
+Each label chosen on **After Tap** becomes a separate `visible` step immediately after the tap. It matches the
 whole accessibility label, ignoring case and accents. Unlike [expected changes](#expected-changes),
 it does not require the label to be new. Removing the tap removes those checks too. The picture
 and list of candidates stay in the tab; **the labels you add are saved as plain text**. The
@@ -1148,6 +1183,15 @@ The tap numbers refer to the original draft, while replay progress counts only s
 including any startup actions. Verify again after changing the selection.
 
 ### Match and Verify
+
+At the top of **Verify Flow**, choose **Keep app data** or **Clear app data here**.
+Clearing requires a launch identifier, room for the step and approval on the Mac.
+Changing this choice also updates Match and the saved file. Review the confirmation again.
+
+On a hub, **New device in Fleet CLI…** prepares a [separate disposable run](#a-new-device-for-each-flow).
+Save the YAML, set TETHER_HUB_URL to this hub and run the displayed command in the folder
+where you saved the file. It uses your selected build or a device with the app already installed.
+The terminal reports the result. The browser keeps its current device and verification history.
 
 Both passes **send real input** to the running simulator or emulator you control. Browser tools
 must be enabled on the Mac. The page doesn't reinstall the build or restore a saved screen.

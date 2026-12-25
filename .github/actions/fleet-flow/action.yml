@@ -44,8 +44,12 @@ inputs:
     description: "true to fail the step when the hub does not record the run, even if every flow passed; with false (the default) that is a warning and the step result follows the flows"
     default: 'false'
   install:
-    description: Build the locked client from this action revision, or false to use PATH
+    description: "true builds the locked client from this action revision, false uses tether-fleet on PATH, release downloads a release's program (Linux runners)"
     default: 'true'
+  version:
+    description: With install release, the release to download from, such as 0.9.0
+  sha256:
+    description: With install release, the SHA-256 of the archive for the runner's processor, from the release's SHA256SUMS
 outputs:
   build-id:
     description: Selected or uploaded build ID
@@ -71,23 +75,52 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Check the inputs
+      shell: bash
+      env:
+        FLEET_ORIGIN: ${{ inputs.hub }}
+        CONTROL_TOKEN: ${{ inputs.control-token }}
+        WRITER_TOKEN: ${{ inputs.writer-token }}
+        FLOWS: ${{ inputs.flows }}
+        UPLOAD: ${{ inputs.upload }}
+        BUILD: ${{ inputs.build }}
+        APP_ID: ${{ inputs.app-id }}
+        PLATFORM: ${{ inputs.platform }}
+        LABEL: ${{ inputs.label }}
+        PARALLEL: ${{ inputs.parallel }}
+        WORKER_POLICY: ${{ inputs.worker-policy }}
+        QUEUE_SECONDS: ${{ inputs.queue-seconds }}
+        RETRIES: ${{ inputs.retries }}
+        DASHBOARD_ORIGIN: ${{ inputs.dashboard-origin }}
+        LINK_WORKFLOW: ${{ inputs.link-workflow }}
+        REQUIRE_REPORT: ${{ inputs.require-report }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh" check
     - name: Prepare Fleet client
       id: client
       shell: bash
       env:
         INSTALL_CLIENT: ${{ inputs.install }}
+        RELEASE_VERSION: ${{ inputs.version }}
+        RELEASE_SHA256: ${{ inputs.sha256 }}
+        RELEASE_BASE: https://github.com/ldakhoa/tether/releases/download
       run: |
         set -euo pipefail
         unset TETHER_HUB_API_TOKEN TETHER_HUB_RUN_TOKEN TETHER_HUB_URL
         command -v jq >/dev/null
+        if [[ $INSTALL_CLIENT != release && -n $RELEASE_VERSION$RELEASE_SHA256 ]]; then
+          echo 'version and sha256 go with install: release' >&2; exit 2
+        fi
         case "$INSTALL_CLIENT" in
           true)
             folder=$(mktemp -d "$RUNNER_TEMP/fleet-cli.XXXXXXXX")
             cd "$GITHUB_ACTION_PATH/../../../Core"
-            cargo install --locked --jobs 4 --root "$folder" --path crates/tether-fleet
+            # Used for one job: link-time optimization would take longer than it saves.
+            CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_DEBUG=0 \
+              cargo install --locked --jobs 4 --root "$folder" --path crates/tether-fleet
             client="$folder/bin/tether-fleet" ;;
           false) client=$(type -P tether-fleet) ;;
-          *) echo 'install must be true or false' >&2; exit 2 ;;
+          release) client=$(bash "$GITHUB_ACTION_PATH/release.sh") ;;
+          *) echo 'install must be true, false or release' >&2; exit 2 ;;
         esac
         "$client" --version
         printf 'client=%s\n' "$client" >> "$GITHUB_OUTPUT"
