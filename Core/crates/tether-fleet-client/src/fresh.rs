@@ -32,7 +32,8 @@ const UNLISTED: &str = "The hub does not list the held device any more, so it wa
 const UNDESCRIBED: &str =
     "The hub does not say enough about the held device to ask for another one like it.";
 
-/// The first and the longest pause between two looks at the hub's list.
+/// The usual and the longest pause between two looks at the hub's list. The pause grows only after
+/// the hub refused a booking, because every refused one counts toward the account's hourly quota.
 const PAUSE: Duration = Duration::from_secs(2);
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 
@@ -143,6 +144,15 @@ fn may_pass(problem: &Problem) -> bool {
     )
 }
 
+/// How long to wait before the next look, after a pause of `pause`.
+fn next_pause(pause: Duration, refused: bool) -> Duration {
+    if refused {
+        (pause * 2).min(LONGEST_PAUSE)
+    } else {
+        PAUSE
+    }
+}
+
 fn rows(client: &HttpClient) -> Result<Vec<Value>, Problem> {
     let mut page = library::page(client, "/api/v1/devices")?;
     match page["items"].take() {
@@ -181,9 +191,10 @@ pub(crate) fn reserve(
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
+        let mut refused = false;
         if listed.iter().any(|row| free(row, held, &wanted, &read)) {
             match book(client, &wanted, asked, cancel) {
-                Err(problem) if may_pass(&problem) => {}
+                Err(problem) if may_pass(&problem) => refused = true,
                 result => return result,
             }
         }
@@ -191,8 +202,8 @@ pub(crate) fn reserve(
         if left.is_zero() {
             return Err(Problem::new(Code::DeviceBusy, NONE_FREE));
         }
+        pause = next_pause(pause, refused);
         sleep(pause.min(left), cancel);
-        pause = (pause * 2).min(LONGEST_PAUSE);
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
@@ -343,6 +354,17 @@ mod tests {
             different[field] = other;
             assert!(!fits(&different), "{field}");
         }
+    }
+
+    #[test]
+    fn the_pause_grows_only_after_a_refusal() {
+        assert_eq!(next_pause(PAUSE, false), PAUSE);
+        let mut pause = PAUSE;
+        for seconds in [4, 8, 15, 15] {
+            pause = next_pause(pause, true);
+            assert_eq!(pause, Duration::from_secs(seconds));
+        }
+        assert_eq!(next_pause(pause, false), PAUSE);
     }
 
     #[test]
