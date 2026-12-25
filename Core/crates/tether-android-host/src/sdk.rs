@@ -185,12 +185,6 @@ impl Sdk {
         self.root.join("platform-tools/adb")
     }
 
-    /// `Pkg.Revision` of an SDK package folder, such as `emulator` or `platform-tools`.
-    pub fn revision(&self, package: &str) -> Option<String> {
-        let text = fs::read_to_string(self.root.join(package).join("source.properties")).ok()?;
-        crate::parse::properties(&text).remove("Pkg.Revision")
-    }
-
     /// The system images installed for `abi`, newest API first.
     pub fn images(&self, abi: &str) -> Vec<SystemImage> {
         let mut images = Vec::new();
@@ -335,13 +329,8 @@ pub(crate) mod tests {
                 .unwrap();
             }
         }
-        for (package, revision) in [("emulator", "37.3.10"), ("platform-tools", "37.0.3")] {
+        for package in ["emulator", "platform-tools"] {
             fs::create_dir_all(root.join(package)).unwrap();
-            fs::write(
-                root.join(package).join("source.properties"),
-                format!("Pkg.Desc=x\nPkg.Revision={revision}\n"),
-            )
-            .unwrap();
         }
         for program in ["emulator/emulator", "platform-tools/adb"] {
             let path = root.join(program);
@@ -375,10 +364,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn finds_images_and_versions() {
+    fn finds_images() {
         let folder = tempfile::tempdir().unwrap();
         let sdk = fake_sdk(folder.path());
-        assert_eq!(sdk.revision("emulator").as_deref(), Some("37.3.10"));
         let images = sdk.images("arm64-v8a");
         assert_eq!(images.len(), 3);
         assert_eq!(images[0].api, 35);

@@ -143,16 +143,6 @@ impl ServiceHeaders {
         Self::parse(&bytes).map_err(|why| format!("{why} ({shown})"))
     }
 
-    /// Reads the file `variable` names, if it names one.
-    pub fn from_variable(variable: &str) -> Result<Self, String> {
-        match std::env::var_os(variable) {
-            Some(path) if !path.is_empty() => {
-                Self::read(Path::new(&path)).map_err(|why| format!("{variable}: {why}"))
-            }
-            _ => Ok(Self::default()),
-        }
-    }
-
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

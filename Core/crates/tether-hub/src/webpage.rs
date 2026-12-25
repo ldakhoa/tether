@@ -139,6 +139,18 @@ fn accepted_encodings(values: &[&str]) -> Vec<String> {
     accepted
 }
 
+/// Whether a request's `Accept-Encoding` names gzip with a `q` that is not zero.
+pub(crate) fn accepts_gzip(headers: &http::HeaderMap) -> bool {
+    let values: Vec<&str> = headers
+        .get_all(http::header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    accepted_encodings(&values)
+        .iter()
+        .any(|name| name == "gzip")
+}
+
 /// The page, read from its folder.
 pub struct WebPage {
     root: PathBuf,
