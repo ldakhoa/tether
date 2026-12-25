@@ -843,6 +843,11 @@ that nothing in this Android becomes root, and offers none where that does not h
   another key is turned off.
 - No port is published. The worker reaches the daemon through the engine, and the port it opens on
   the machine's loopback for its own adb server asks for that key.
+- Android cannot change the settings, the clock or the modules of the machine's kernel, nor see its
+  keyboards, sound cards, graphics cards and USB devices.
+
+What is left open: an app can write lines to the machine's kernel log, and it can open the device
+files that every account of a Linux machine can, such as `/dev/fuse` and `/dev/net/tun`.
 
 These are the limits of Android itself. A fault in Android or in the machine's kernel that gives an
 app root gives it the machine.

@@ -680,7 +680,7 @@ Each lease gets a new container with a network and a data volume of its own, and
 deleted with it. A killed worker leaves them, and `worker recover` removes them. What differs from an
 emulator:
 
-- A start takes 10 to 25 seconds with four processor threads. A container is given 3 GB of memory
+- A start takes 10 to 40 seconds with four processor threads. A container is given 3 GB of memory
   unless the baseline says `--memory-mb`, and Android uses 1 to 1.5 GB of it.
 - An agent [never gets adb](fleet-files-and-ports.md#adb-on-a-held-emulator) on it. `worker check`
   refuses `"offer": ["adb"]` for such a baseline.
