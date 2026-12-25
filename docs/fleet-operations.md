@@ -783,7 +783,8 @@ the hub updates it, its workers are updated with it.
 
 ### What an update does
 
-1. **checking**: asks the package manager whether it offers the version.
+1. **checking**: asks the package manager whether it offers the version, and for a hub whether the
+   backup folder can take its state.
 2. **copying**: keeps a private copy of the present version, one at most.
 3. **waiting**: the hub gives out none of the Mac's devices to agents (`updating`), and the update
    waits up to an hour for them to finish with theirs. The Mac's
