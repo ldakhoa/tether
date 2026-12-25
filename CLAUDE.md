@@ -57,8 +57,8 @@ set of checks, and `make test-packages PACKAGE=TetherCore` (with `FILTER=<test>`
 What `make check` runs, from the repository root:
 
 ```sh
-Scripts/heavy.sh Scripts/build-core.sh          # make core: Rust core and its Swift bindings
-Scripts/heavy.sh Scripts/build-remote-core.sh   # make remote-core: remote protocol and bindings
+TETHER_RUST_FAST=1 Scripts/heavy.sh Scripts/build-core.sh         # make core: Rust core and its Swift bindings
+TETHER_RUST_FAST=1 Scripts/heavy.sh Scripts/build-remote-core.sh  # make remote-core: remote protocol and bindings
 # make test-core, then make lint (Clippy and the formatting check):
 (cd Core && ../Scripts/heavy.sh cargo test -j 8 --workspace)
 (cd Core && ../Scripts/heavy.sh cargo clippy -j 8 --workspace --all-targets -- -D warnings)
