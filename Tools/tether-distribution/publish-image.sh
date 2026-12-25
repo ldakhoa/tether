@@ -2,7 +2,7 @@
 # Publishes the hub's image of one version for both processor types, from the two images that were
 # tried (`docker save` files), with Docker and jq, signed in to the registry.
 #
-#   Tools/tether-distribution/publish-image.sh ghcr.io/owner/tether-hub 0.8.0 releases.txt \
+#   Tools/tether-distribution/publish-image.sh ghcr.io/owner/tether-hub 0.9.0 releases.txt \
 #     hub-amd64.tar hub-arm64.tar
 #
 # releases.txt holds the tags of the releases that are no draft and no pre-release, one per line.

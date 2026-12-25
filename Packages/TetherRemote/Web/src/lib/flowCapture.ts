@@ -741,7 +741,7 @@ function exactAppId(text: string) {
   return text.length <= 255 && /^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/.test(text);
 }
 
-export type CaptureBuild = { bundleId: string | null | undefined };
+export type CaptureBuild = { id?: number | null; bundleId: string | null | undefined };
 
 export function canClearApp(launch: string, build: CaptureBuild | null) {
   const app = launch.trim();

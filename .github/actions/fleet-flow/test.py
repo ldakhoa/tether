@@ -95,7 +95,7 @@ class Action(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
-    def invoke(self, expected=2, **inputs):
+    def invoke(self, expected=2, check=False, **inputs):
         origin = f'http://127.0.0.1:{self.server.server_port}'
         output = self.root / 'output'
         output.write_text('')
@@ -109,7 +109,9 @@ class Action(unittest.TestCase):
                    BUILD='', LABEL='', PLATFORM='', APP_ID='', UPLOAD='', FLOWS='-suite.yml',
                    PARALLEL='1', RETRIES='0', DASHBOARD_ORIGIN='')
         env.update(inputs)
-        result = subprocess.run(['bash', SCRIPT], cwd=self.root, env=env, capture_output=True,
+        if check:
+            del env['CLIENT']  # the action checks its inputs before there is a client
+        result = subprocess.run(['bash', SCRIPT, *(['check'] if check else [])], cwd=self.root, env=env, capture_output=True,
                                 text=True, timeout=15)
         public = result.stdout + result.stderr + summary.read_text() + output.read_text()
         self.public = public
@@ -273,6 +275,43 @@ exit 1
             self.assertEqual(self.invoke(**inputs), {})
             self.assertEqual(self.server.calls, [])
 
+    def test_the_check_refuses_bad_inputs_without_a_client_or_a_request(self):
+        before = {'-suite.yml', 'App.app.zip', 'output', 'summary'}
+        for inputs, words in [
+            (dict(BUILD='42', CONTROL_TOKEN=WRITER), 'separate control and writer tokens'),
+            (dict(BUILD='42', PARALLEL='17'), 'parallel must be'),
+            (dict(BUILD='42', WORKER_POLICY='shared'), 'worker-policy must be'),
+            (dict(BUILD='42', QUEUE_SECONDS='301'), 'queue-seconds must be'),
+            (dict(BUILD='42', RETRIES='4'), 'retries must be'),
+            (dict(BUILD='42', REQUIRE_REPORT='yes'), 'require-report must be'),
+            (dict(BUILD='latest', APP_ID='x', PLATFORM='ios'), 'Invalid app-id'),
+            (dict(BUILD='42', FLOWS='missing.yml'), 'Choose a flow file'),
+            (dict(BUILD='42', DASHBOARD_ORIGIN='http://example.org'), 'requires an HTTPS origin'),
+            (dict(BUILD='42', LINK_WORKFLOW='yes'), 'link-workflow must be'),
+            (dict(UPLOAD='App.app.zip', BUILD='42'), 'Do not combine upload'),
+            (dict(UPLOAD='App.app.zip', PLATFORM='ios'), 'Do not combine upload'),
+            (dict(UPLOAD='Missing.app.zip'), 'regular build archive'),
+            (dict(BUILD='latest'), 'latest needs app-id and platform'),
+            (dict(BUILD='42', LABEL='branch'), 'cannot be combined with selection filters'),
+            (dict(), 'a positive build ID'),
+            (dict(BUILD='42\nother=1'), 'a positive build ID'),
+        ]:
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self.invoke(check=True, **inputs), {})
+                self.assertIn(words, self.public)
+                self.assertEqual(self.server.calls, [])
+                self.assertEqual(set(os.listdir(self.root)), before)
+
+    def test_the_check_passes_good_inputs_and_writes_nothing(self):
+        before = {'-suite.yml', 'App.app.zip', 'output', 'summary'}
+        for inputs in [dict(BUILD='42'), dict(BUILD='latest', APP_ID='7', PLATFORM='android', LABEL='release/main'),
+                       dict(UPLOAD='App.app.zip', APP_ID='7', LABEL='release/main')]:
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self.invoke(expected=0, check=True, **inputs), {})
+                self.assertEqual(self.public, '')
+                self.assertEqual(self.server.calls, [])
+                self.assertEqual(set(os.listdir(self.root)), before)
+
     def test_upload_failure_never_retries_or_runs(self):
         self.assertEqual(self.invoke(UPLOAD='App.app.zip', LABEL='$(touch injected)'), {})
         self.assertFalse((self.root / 'injected').exists())
@@ -380,8 +419,32 @@ class Files(SimpleHTTPRequestHandler):
         pass
 
 
+def action_steps():
+    """The action's steps in order, as the text of each."""
+    return SCRIPT.with_name('action.yml').read_text().split('\n  steps:\n', 1)[1].split('    - name: ')[1:]
+
+
+def step_environment(step):
+    return step.split('      env:\n', 1)[1].split('      run:', 1)[0].splitlines()
+
+
+class Steps(unittest.TestCase):
+    def test_the_inputs_are_checked_before_the_client_is_built(self):
+        check, prepare, run = action_steps()
+        self.assertTrue(check.startswith('Check the inputs\n'))
+        self.assertIn('run: bash "$GITHUB_ACTION_PATH/run.sh" check\n', check)
+        self.assertEqual(step_environment(check), [line for line in step_environment(run) if 'CLIENT:' not in line])
+        self.assertIn('cargo install', prepare)
+
+    def test_the_step_that_compiles_is_given_no_token(self):
+        compiles = [step for step in action_steps() if 'cargo install' in step]
+        self.assertEqual(len(compiles), 1)
+        for line in step_environment(compiles[0]):
+            self.assertNotRegex(line, '(?i)token')
+
+
 def prepare_step():
-    """The script of the action's first step, as the runner would run it."""
+    """The script of the step that prepares the client, as the runner would run it."""
     text = SCRIPT.with_name('action.yml').read_text()
     step = text.split('- name: Prepare Fleet client', 1)[1].split('- name: Run flows', 1)[0]
     return textwrap.dedent(step.split('      run: |\n', 1)[1])

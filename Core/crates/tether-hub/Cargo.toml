@@ -55,6 +55,7 @@ x509-parser = "=0.18.1"
 [dev-dependencies]
 rustix = { version = "=1.1.6", features = ["pty"] }
 tether-components = { path = "../tether-components", features = ["testing"] }
+tether-scratch = { path = "../tether-scratch" }
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 tokio = { workspace = true, features = ["test-util"] }
 async-trait.workspace = true
