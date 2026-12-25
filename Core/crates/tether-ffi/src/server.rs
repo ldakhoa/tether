@@ -66,6 +66,10 @@ pub struct FfiServerConfig {
     /// `~/Library/Application Support/dev.tether.Tether/run-goal.json`.
     #[uniffi(default = None)]
     pub run_goal_config: Option<String>,
+    /// The host starts the server as soon as it is ready, so the state file says "starting" until
+    /// then instead of "off". False by default.
+    #[uniffi(default = false)]
+    pub starts_listening: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -113,8 +117,8 @@ pub fn clear_local_use_off(socket_path: String) {
     tether_core::statefile::clear_local_use_off(std::path::Path::new(&socket_path));
 }
 
-/// Serves Tether's tools to agents over a Unix socket. Creating it records "server off" in the
-/// state file; dropping it stops the server.
+/// Serves Tether's tools to agents over a Unix socket. Creating it records "server off", or
+/// "starting" with `starts_listening`, in the state file; dropping it stops the server.
 #[derive(uniffi::Object)]
 pub struct FfiAgentServer {
     server: Arc<AgentServer>,
@@ -198,11 +202,12 @@ impl FfiAgentServer {
                 .unwrap_or_else(|| crate::goal::default_config_path(&host.paths.home)),
         ));
         host.goals.set_enabled(config.run_goal);
-        let server = AgentServer::new(
-            host,
-            PathBuf::from(config.socket_path),
-            config.server_version,
-        );
+        let socket_path = PathBuf::from(config.socket_path);
+        let server = if config.starts_listening {
+            AgentServer::starting(host, socket_path, config.server_version)
+        } else {
+            AgentServer::new(host, socket_path, config.server_version)
+        };
         Arc::new(Self {
             server: Arc::new(server),
         })

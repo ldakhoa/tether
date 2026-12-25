@@ -516,6 +516,8 @@ public enum Daemon {
             // `--run-goal`, or the paired browser's last choice; never in the demo.
             agent.runGoal = settings.runGoalAtStart(options)
             agent.runGoalConfig = state.appending(path: "run-goal.json")
+            // Listing the devices can take many seconds. An agent that connects meanwhile waits.
+            agent.startsListening = options.listensLocally
         }
         let server = host.agentServer
         // A removed simulator or replaced AVD must not inherit the old screen's refs.
@@ -644,7 +646,7 @@ public enum Daemon {
             }
             // Hub tools call the agent server in process. Do not expose its local socket
             // or browser pairing tools on an automation-only host.
-            if !options.fleetAgentsOnly { try await server.start() }
+            if options.listensLocally { try await server.start() }
         } catch {
             await browser.stop()
             await server.stop()

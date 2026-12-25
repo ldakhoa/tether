@@ -25,6 +25,10 @@ pub struct ServerState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_started: Option<u64>,
     pub server: ServerSwitch,
+    /// With `On`: the socket is not open yet, because the host is still getting ready. A reader
+    /// from before this field sees `On` and waits too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starting: bool,
 }
 
 impl ServerState {
@@ -35,6 +39,15 @@ impl ServerState {
             pid,
             process_started: process_start_time(pid),
             server,
+            starting: false,
+        }
+    }
+
+    /// This process, on its way to opening its socket.
+    pub fn starting() -> Self {
+        Self {
+            starting: true,
+            ..Self::current(ServerSwitch::On)
         }
     }
 
@@ -147,6 +160,7 @@ pub fn local_use_off(socket: &Path) -> Option<String> {
         pid: note.pid,
         process_started: note.process_started,
         server: ServerSwitch::Off,
+        starting: false,
     };
     let another =
         read_state(socket).is_some_and(|state| state.pid != note.pid && state.process_is_alive());
@@ -246,11 +260,15 @@ pub enum HostState {
     ServerOff,
     /// The app is running and its server is on, or about to be: keep waiting.
     Starting,
+    /// The host says that it is still getting ready to open its socket, for example listing the
+    /// devices: keep waiting, for longer.
+    Preparing,
 }
 
 pub fn host_state(socket: &Path) -> HostState {
     match read_state(socket) {
         Some(state) if state.process_is_alive() => match state.server {
+            ServerSwitch::On if state.starting => HostState::Preparing,
             ServerSwitch::On => HostState::Starting,
             ServerSwitch::Off => HostState::ServerOff,
         },
@@ -307,6 +325,33 @@ mod tests {
     }
 
     #[test]
+    fn a_host_that_is_getting_ready_reads_as_on_to_older_readers() {
+        let socket = scratch();
+        write_state(&socket, &ServerState::starting()).unwrap();
+        assert_eq!(host_state(&socket), HostState::Preparing);
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(state_path(&socket)).unwrap()).unwrap();
+        assert_eq!(written["server"], "on");
+        assert_eq!(written["starting"], true);
+
+        // A file from an older host has no such field, and a listening host writes none.
+        write_state(&socket, &ServerState::current(ServerSwitch::On)).unwrap();
+        let written = std::fs::read_to_string(state_path(&socket)).unwrap();
+        assert!(!written.contains("starting"), "{written}");
+        assert_eq!(host_state(&socket), HostState::Starting);
+
+        // Left over from a process that is gone, or whose pid another process has now.
+        let mut left = ServerState::starting();
+        left.process_started = left.process_started.map(|t| t + 1);
+        write_state(&socket, &left).unwrap();
+        assert_eq!(host_state(&socket), HostState::NotRunning);
+        left.pid = i32::MAX - 7;
+        write_state(&socket, &left).unwrap();
+        assert_eq!(host_state(&socket), HostState::NotRunning);
+        std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_host_that_takes_no_local_commands_is_named_while_it_runs() {
         use std::os::unix::fs::PermissionsExt;
         let socket = scratch();
@@ -338,6 +383,7 @@ mod tests {
             pid: std::os::unix::process::parent_id() as i32,
             process_started: None,
             server: ServerSwitch::Off,
+            starting: false,
         };
         write_state(&socket, &other).unwrap();
         assert_eq!(local_use_off(&socket), None);
@@ -366,6 +412,7 @@ mod tests {
             pid: i32::MAX - 7,
             process_started: None,
             server: ServerSwitch::Off,
+            starting: false,
         };
         write_state(&socket, &dead).unwrap();
         assert_eq!(host_state(&socket), HostState::NotRunning);

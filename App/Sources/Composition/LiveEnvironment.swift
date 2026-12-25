@@ -90,6 +90,9 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     let prompts = PasscodePrompts(list: handoffs, unlockers: unlockers)
     Task { await keypad.setPrompts(prompts) }
     let unlock = AppDeviceUnlock(keypad: keypad, automation: automation)
+    let headless = LaunchOptions.current.headless
+    // The server starts with the app's models, a moment from now. Until then agents wait for it.
+    let startsListening = ServerModel.startsAtLaunch(defaults: .standard, alwaysOn: headless != nil)
     let host = TetherHost(
         registry: registry, approvals: approvals, handoff: automation,
         recordingOptions: { LiveServices.recordingOptions() }, deviceFrame: LiveServices.recordingFrame,
@@ -104,7 +107,8 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         options.deviceHolds = fleet
         options.deviceInUse = { await browsers.isUsing($0) }
         // Headless runs retain the app's automation and settings without the window tools.
-        options.headless = LaunchOptions.current.headless != nil
+        options.headless = headless != nil
+        options.startsListening = startsListening
         options.screenGate = automation
         options.unlock = unlock
         options.jevScope = { Preferences.jevScope() }
@@ -119,7 +123,6 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     reviewService.attach(server: server)
     // The page shows the same requests as the app and answers them. A headless run without a
     // terminal or notifications asks nobody.
-    let headless = LaunchOptions.current.headless
     let requests = headless.map { $0.hasTerminal || $0.postsNotifications } ?? true
         ? BrowserRequests(HostPersonRequests(registry: registry, list: handoffs, passcodes: AutomationPasscodes(
             automation: automation, keypad: keypadPasscodes

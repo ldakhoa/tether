@@ -48,6 +48,7 @@ fn fixture(state: HostState, on_launch: impl Fn(&Path) + 'static) -> Fixture {
         }),
         grace: Duration::from_millis(300),
         startup: Duration::from_millis(1500),
+        preparing: Duration::from_millis(1500),
         poll_interval: Duration::from_millis(10),
     };
     Fixture {
@@ -280,7 +281,10 @@ fn answers_requests_with_errors_when_not_connected() {
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\"}"
     );
     let mut output = Vec::new();
-    answer_every_request(input.as_bytes(), &mut output, failure::SERVER_OFF).unwrap();
+    let connected = answer_until_connected(input.as_bytes(), &mut output, |_| {
+        Err::<(), _>(failure::SERVER_OFF.to_owned())
+    });
+    assert!(connected.unwrap().is_none());
     let lines: Vec<Value> = String::from_utf8(output)
         .unwrap()
         .lines()
@@ -384,6 +388,38 @@ fn spawn_standalone_daemon_passes_detached_and_socket() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A daemon that ends while the helper waits for it must not pass for a live one.
+#[test]
+fn a_daemon_that_ends_is_seen_to_be_gone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("tether-mcp-ended-{}", uuid_like()));
+    std::fs::create_dir_all(&root).unwrap();
+    let script = root.join(DAEMON_NAME);
+    let socket = root.join("mcp.sock");
+    let state = tether_core::statefile::state_path(&socket);
+    // It says that it is starting, as a host does, and ends.
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '{{\"pid\":%s,\"server\":\"on\",\"starting\":true}}' $$ > \"{}\"\n",
+            state.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    spawn_standalone_daemon(&script, &socket).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while tether_core::statefile::read_state(&socket).is_none()
+        || host_state(&socket) != HostState::NotRunning
+    {
+        assert!(Instant::now() < deadline, "{:?}", host_state(&socket));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_socket_named_elsewhere_never_starts_the_app() {
     let own = Path::new("/Users/someone/Library/Application Support/Tether/mcp.sock");
@@ -426,4 +462,203 @@ fn a_refused_start_is_said_as_it_is() {
     let error = connect(&context).unwrap_err();
     assert_eq!(error, failure::elsewhere(&named));
     assert!(error.contains("was not started"), "{error}");
+}
+
+/// Something listens at `socket` after `delay`.
+fn listen_after(delay: Duration, socket: &Path) {
+    let socket = socket.to_path_buf();
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        let listener = listen(&socket);
+        std::thread::sleep(Duration::from_secs(5));
+        drop(listener);
+    });
+}
+
+#[test]
+fn a_host_that_is_getting_ready_is_waited_for_past_the_startup_limit() {
+    let mut f = fixture(HostState::Preparing, |_| panic!("no launch"));
+    f.context.startup = Duration::from_millis(200);
+    f.context.preparing = Duration::from_secs(10);
+    listen_after(Duration::from_millis(700), &f.context.socket_path);
+    assert!(connect(&f.context).is_ok());
+
+    // Its last word before the socket opens may already be plain "on".
+    let mut f = fixture(HostState::Preparing, |_| panic!("no launch"));
+    f.context.startup = Duration::from_millis(200);
+    f.context.preparing = Duration::from_secs(10);
+    let looks = Cell::new(0);
+    f.context.host_state = Box::new(move || {
+        looks.set(looks.get() + 1);
+        if looks.get() < 5 {
+            HostState::Preparing
+        } else {
+            HostState::Starting
+        }
+    });
+    listen_after(Duration::from_millis(700), &f.context.socket_path);
+    assert!(connect(&f.context).is_ok());
+
+    // One that never gets ready is given up on, with the time that was waited.
+    let mut f = fixture(HostState::Preparing, |_| panic!("no launch"));
+    f.context.startup = Duration::from_millis(100);
+    f.context.preparing = Duration::from_millis(1100);
+    assert_eq!(
+        connect(&f.context).unwrap_err(),
+        failure::startup_timeout(1)
+    );
+}
+
+#[test]
+fn a_host_that_stops_or_is_switched_off_while_getting_ready_is_not_waited_for() {
+    for (then, message) in [
+        (
+            HostState::NotRunning,
+            failure::could_not_start(failure::STOPPED),
+        ),
+        (HostState::ServerOff, failure::SERVER_OFF.to_owned()),
+    ] {
+        let mut f = fixture(HostState::Preparing, |_| panic!("no launch"));
+        f.context.startup = Duration::from_secs(60);
+        f.context.preparing = Duration::from_secs(60);
+        let looks = Cell::new(0);
+        f.context.host_state = Box::new(move || {
+            looks.set(looks.get() + 1);
+            if looks.get() < 5 {
+                HostState::Preparing
+            } else {
+                then
+            }
+        });
+        let started = Instant::now();
+        assert_eq!(connect(&f.context).unwrap_err(), message);
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+}
+
+const LIST: &[u8] = br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+const INITIALIZE: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"n":7}}"#;
+
+#[test]
+fn a_later_request_finds_tether_and_never_starts_it() {
+    let f = fixture(HostState::NotRunning, |_| panic!("no launch"));
+    let mut later = Reconnection::new(&f.context, "first message".into());
+    assert_eq!(later.connect_for(LIST).err().unwrap(), "first message");
+    std::thread::sleep(f.context.poll_interval);
+    assert_eq!(later.connect_for(LIST).err().unwrap(), "first message");
+    assert!(f.launches.borrow().is_empty());
+
+    // A client that sent no `initialize` gets the connection as it is.
+    let _listener = listen(&f.context.socket_path);
+    std::thread::sleep(f.context.poll_interval);
+    assert!(later.connect_for(LIST).unwrap().received.is_empty());
+}
+
+#[test]
+fn a_later_request_says_how_things_are_now() {
+    let f = fixture(HostState::ServerOff, |_| panic!("no launch"));
+    let mut later = Reconnection::new(&f.context, failure::SERVER_OFF.into());
+    let mut ask = || {
+        std::thread::sleep(f.context.poll_interval);
+        later.connect_for(LIST).err().unwrap()
+    };
+    assert_eq!(ask(), failure::SERVER_OFF);
+    // The person quit it: it is not off, and not opened again.
+    f.state.set(HostState::NotRunning);
+    assert_eq!(ask(), failure::NOT_RUNNING);
+    f.state.set(HostState::ServerOff);
+    assert_eq!(ask(), failure::SERVER_OFF);
+}
+
+#[test]
+fn requests_sent_at_once_share_one_look() {
+    let mut f = fixture(HostState::ServerOff, |_| panic!("no launch"));
+    f.context.poll_interval = Duration::from_secs(60);
+    let looks = Rc::new(Cell::new(0));
+    let counted = looks.clone();
+    f.context.host_state = Box::new(move || {
+        counted.set(counted.get() + 1);
+        HostState::ServerOff
+    });
+    let mut later = Reconnection::new(&f.context, failure::SERVER_OFF.into());
+    let before = looks.get();
+    for _ in 0..100 {
+        assert_eq!(later.connect_for(LIST).err().unwrap(), failure::SERVER_OFF);
+    }
+    assert_eq!(looks.get(), before + 1);
+}
+
+#[test]
+fn a_starting_host_is_waited_for_once_and_then_only_looked_at() {
+    let mut f = fixture(HostState::ServerOff, |_| panic!("no launch"));
+    f.context.startup = Duration::from_millis(300);
+    f.context.preparing = Duration::from_millis(300);
+    let looks = Rc::new(Cell::new(0));
+    let (counted, current) = (looks.clone(), f.state.clone());
+    f.context.host_state = Box::new(move || {
+        counted.set(counted.get() + 1);
+        current.get()
+    });
+    let mut later = Reconnection::new(&f.context, failure::SERVER_OFF.into());
+    let mut looks_for_a_request = || {
+        std::thread::sleep(f.context.poll_interval);
+        let before = looks.get();
+        let message = later.connect_for(LIST).err().unwrap();
+        (looks.get() - before, message)
+    };
+    f.state.set(HostState::Preparing);
+    let (count, message) = looks_for_a_request();
+    assert!(count > 2, "{count}");
+    assert_eq!(message, failure::startup_timeout(0));
+    assert_eq!(looks_for_a_request(), (1, failure::startup_timeout(0)));
+    // Another start is another wait.
+    f.state.set(HostState::NotRunning);
+    looks_for_a_request();
+    f.state.set(HostState::Preparing);
+    assert!(looks_for_a_request().0 > 2);
+}
+
+/// A client whose `initialize` was answered with an error does not send it again. The helper
+/// sends it for the client, and the client sees only the answer to its own request.
+#[test]
+fn makes_the_handshake_a_client_was_refused() {
+    let f = fixture(HostState::NotRunning, |_| panic!("no launch"));
+    let mut later = Reconnection::new(&f.context, "none".into());
+    assert!(later.connect_for(INITIALIZE).is_err());
+    std::thread::sleep(f.context.poll_interval);
+
+    let listener = listen(&f.context.socket_path);
+    let host = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut lines = io::BufRead::lines(io::BufReader::new(stream.try_clone().unwrap()));
+        let first: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(first["method"], "initialize");
+        assert_eq!(first["params"], json!({"n": 7}));
+        let reply = json!({"jsonrpc": "2.0", "id": first["id"], "result": {}});
+        write!(stream, "{{\"method\":\"early\"}}\n{reply}\n{{\"meth").unwrap();
+        let second: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(second["method"], "notifications/initialized");
+    });
+    let connected = later.connect_for(LIST).unwrap();
+    assert_eq!(connected.received, b"{\"method\":\"early\"}\n{\"meth");
+    host.join().unwrap();
+}
+
+#[test]
+fn what_follows_the_request_that_connects_goes_to_the_host() {
+    let input = b"{\"id\":1,\"method\":\"a\"}\n{\"method\":\"n\"}\n{\"id\":2,\"method\":\"b\"}\n{\"id\":3,\"method\":\"c\"}\n{\"id\":4";
+    let mut output = Vec::new();
+    let mut asked = 0;
+    let (_, unsent) = answer_until_connected(&input[..], &mut output, |_| {
+        asked += 1;
+        if asked == 2 { Ok(()) } else { Err("no".into()) }
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(unsent).unwrap(),
+        "{\"id\":2,\"method\":\"b\"}\n{\"id\":3,\"method\":\"c\"}\n{\"id\":4"
+    );
+    // Each request has one answer: the first from here, the others from the host.
+    assert_eq!(output.iter().filter(|b| **b == b'\n').count(), 1);
 }

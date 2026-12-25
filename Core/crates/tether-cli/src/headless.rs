@@ -344,6 +344,7 @@ mod tests {
             pid: 4242,
             process_started: None,
             server: ServerSwitch::On,
+            starting: false,
         };
         let outcome = plan(
             &Request::default(),

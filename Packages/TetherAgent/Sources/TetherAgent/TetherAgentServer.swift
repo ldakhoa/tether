@@ -15,8 +15,9 @@ public import TetherWebInspector
 /// ```
 ///
 /// Unless another host owns the socket, creation records "server off" in `<socket>.state`
-/// so `tether-mcp` can tell agents the server is off instead of waiting for it. Releasing the
-/// server stops it.
+/// so `tether-mcp` can tell agents the server is off instead of waiting for it. A host that is
+/// about to start it sets ``Options/startsListening``, and agents wait. Releasing the server
+/// stops it.
 public final class TetherAgentServer: AgentServer {
     /// Settings with defaults. New settings are added here, so existing code keeps compiling.
     public struct Options: Sendable {
@@ -102,6 +103,10 @@ public final class TetherAgentServer: AgentServer {
         /// The `run_goal` overrides file. Nil:
         /// `~/Library/Application Support/dev.tether.Tether/run-goal.json`.
         public var runGoalConfig: URL?
+        /// The host calls ``TetherAgentServer/start()`` as soon as it is ready. Until then
+        /// `<socket>.state` says that the server is starting, so an agent that connects meanwhile
+        /// waits for it. A failed start, or `stop()` before one, records "server off".
+        public var startsListening = false
 
         public init(
             approvalTimeout: Duration = .seconds(120),
@@ -207,7 +212,8 @@ public final class TetherAgentServer: AgentServer {
             buildHistoryStore: options.buildHistoryStore?.filePath,
             reviewsFolder: (options.reviewsFolder ?? Tether.identity.reviewsDirectory()).filePath,
             runGoal: options.runGoal,
-            runGoalConfig: options.runGoalConfig?.filePath
+            runGoalConfig: options.runGoalConfig?.filePath,
+            startsListening: options.startsListening
         )
         self.socketURL = socketURL
         self.registry = registry

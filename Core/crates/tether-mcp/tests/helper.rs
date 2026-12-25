@@ -58,13 +58,16 @@ fn cleanup(socket: &Path) {
 }
 
 fn server(socket: PathBuf) -> AgentServer {
+    AgentServer::new(tool_host(), socket, "0.1.0")
+}
+
+fn tool_host() -> ToolHost {
     let registry = DeviceRegistry::new(vec![Arc::new(FakeBackend::new())]);
-    let host = ToolHost::new(
+    ToolHost::new(
         registry,
         Arc::new(FixedApprovals(ApprovalDecision::Deny)),
         Arc::new(NoObserver),
-    );
-    AgentServer::new(host, socket, "0.1.0")
+    )
 }
 
 #[test]
@@ -185,4 +188,73 @@ fn a_failed_launch_is_reported() {
         "{message}"
     );
     child.wait().unwrap();
+}
+
+/// Agents that connect while the host still lists its devices wait for it, past the time given
+/// to a server that is off.
+#[test]
+fn agents_wait_for_a_host_that_is_getting_ready() {
+    let socket = scratch_socket_path("helper");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = AgentServer::starting(tool_host(), socket.clone(), "0.1.0");
+    let agents = [(); 2].map(|()| {
+        let mut child = helper(&socket, &[]);
+        std::thread::spawn(move || {
+            let replies = exchange(&mut child, &[initialize()]);
+            child.wait().unwrap();
+            replies
+        })
+    });
+    std::thread::sleep(Duration::from_millis(1800));
+    runtime.block_on(server.start()).unwrap();
+    for agent in agents {
+        let replies = agent.join().unwrap();
+        assert_eq!(replies[0]["result"]["serverInfo"]["name"], "tether");
+    }
+    runtime.block_on(server.stop());
+    cleanup(&socket);
+}
+
+/// The client's `initialize` was answered with an error. Once the server is on, its next request
+/// works, whether that is a tool call or another `initialize`.
+#[test]
+fn a_refused_agent_works_once_the_server_is_on() {
+    let tap = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tap", "arguments": {"label": "Sign In"}}});
+    for next in [vec![tap.clone()], vec![initialize(), tap]] {
+        let socket = scratch_socket_path("helper");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server(socket.clone());
+        let mut child = helper(&socket, &[]);
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut ask = |request: &Value| -> Value {
+            writeln!(stdin, "{request}").unwrap();
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        };
+        let refused = ask(&initialize());
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Tether's MCP server is off."),
+            "{refused}"
+        );
+        runtime.block_on(server.start()).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let mut last = Value::Null;
+        for request in &next {
+            last = ask(request);
+            assert_eq!(last["id"], request["id"]);
+        }
+        assert_eq!(
+            last["result"]["content"][0]["text"],
+            "Tapped \"Sign In\" at (201, 295)."
+        );
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+        runtime.block_on(server.stop());
+        cleanup(&socket);
+    }
 }

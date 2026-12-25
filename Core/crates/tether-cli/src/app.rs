@@ -301,6 +301,7 @@ pub fn already_running(pid: i32) -> String {
 
 fn server_line(state: &ServerState) -> String {
     match state.server {
+        ServerSwitch::On if state.starting => "Its MCP server is starting.".into(),
         ServerSwitch::On => "Its MCP server is on.".into(),
         ServerSwitch::Off => "Its MCP server is off; `tether mcp on` turns it on.".into(),
     }
@@ -474,6 +475,14 @@ fn status(json_output: bool, machine: &mut Machine) -> Outcome {
     let state = (machine.state)();
     let socket = machine.socket.to_string_lossy().into_owned();
     let (name, line, code) = match &state {
+        Some(s) if s.starting => (
+            "starting",
+            format!(
+                "Tether is running (pid {}) and starting its MCP server; try again in a moment.",
+                s.pid
+            ),
+            exit::UNREACHABLE,
+        ),
         Some(s) if s.server == ServerSwitch::On => (
             "on",
             format!("Tether's MCP server is on (pid {}).", s.pid),
@@ -553,7 +562,8 @@ fn switch(on: bool, machine: &mut Machine) -> Outcome {
         ServerSwitch::Off
     };
     let pid = state.pid;
-    let switched = machine.wait_until(|m| (m.state)().is_some_and(|s| s.server == wanted));
+    let switched =
+        machine.wait_until(|m| (m.state)().is_some_and(|s| s.server == wanted && !s.starting));
     if !switched {
         return Outcome::failed(
             exit::FAILED,
@@ -796,6 +806,7 @@ mod tests {
             pid,
             process_started: None,
             server,
+            starting: false,
         }
     }
 
@@ -1074,6 +1085,17 @@ mod tests {
                 "Socket: /test/mcp.sock"
             ]
         );
+
+        let starting = ServerState {
+            starting: true,
+            ..state(3, ServerSwitch::On)
+        };
+        let mut f = fake(Path::new("/nowhere/tether"), vec![Some(starting)], ok);
+        let starting = mcp(McpVerb::Status, true, &mut f.machine);
+        assert_eq!(starting.code, exit::UNREACHABLE);
+        let report: Value = serde_json::from_str(&starting.stdout[0]).unwrap();
+        assert_eq!(report["state"], "starting");
+        assert_eq!(report["server_on"], false);
 
         let mut f = fake(
             Path::new("/nowhere/tether"),

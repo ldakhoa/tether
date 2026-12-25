@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::host::ServerStatus;
-use crate::statefile::{HostState, ServerState, ServerSwitch, host_state, write_state};
+use crate::statefile::{ServerState, ServerSwitch, read_state, write_state};
 use crate::tools::ToolHost;
 
 pub use connection::{
@@ -46,19 +46,55 @@ fn set_status(host: &ToolHost, slot: &Mutex<ServerStatus>, status: ServerStatus)
     host.observer.status_changed(status);
 }
 
+/// Whether the state file is a running host's that this process must not replace: one that
+/// listens (a listener from an older build does not take the lock), or another process that is
+/// about to.
+fn spoken_for(socket_path: &Path) -> bool {
+    read_state(socket_path).is_some_and(|state| {
+        state.server == ServerSwitch::On
+            && state.process_is_alive()
+            && if state.starting {
+                state.pid != std::process::id() as i32
+            } else {
+                socket_path.exists()
+            }
+    })
+}
+
 impl AgentServer {
     /// Records "off" in the state file so the helper knows the app is up with its server off.
     pub fn new(host: ToolHost, socket_path: PathBuf, server_version: impl Into<String>) -> Self {
-        // A listener from an older build does not yet take the lock.
+        let state = ServerState::current(ServerSwitch::Off);
+        Self::recording(state, host, socket_path, server_version.into())
+    }
+
+    /// For a host that calls [`Self::start`] as soon as it is ready. The state file says so from
+    /// now on, so that an agent waits for the socket instead of hearing that the server is off.
+    /// A failed start, or [`Self::stop`] before one, records "off".
+    pub fn starting(
+        host: ToolHost,
+        socket_path: PathBuf,
+        server_version: impl Into<String>,
+    ) -> Self {
+        let state = ServerState::starting();
+        Self::recording(state, host, socket_path, server_version.into())
+    }
+
+    fn recording(
+        state: ServerState,
+        host: ToolHost,
+        socket_path: PathBuf,
+        version: String,
+    ) -> Self {
         if let Ok(_ownership) = socket::claim(&socket_path)
-            && (!socket_path.exists() || host_state(&socket_path) != HostState::Starting)
+            && !spoken_for(&socket_path)
         {
-            let _ = write_state(&socket_path, &ServerState::current(ServerSwitch::Off));
+            let _ = write_state(&socket_path, &state);
         }
         Self {
             host: Arc::new(host),
             socket_path,
-            version: server_version.into(),
+            version,
             status: Arc::new(Mutex::new(ServerStatus::Stopped)),
             running: tokio::sync::Mutex::new(None),
         }
@@ -80,7 +116,7 @@ impl AgentServer {
     }
 
     /// Starts listening. Does nothing when already running. On failure the status becomes
-    /// `Failed` and the state file is left as it was.
+    /// `Failed` and the state file is left as it was, unless it says that this host is starting.
     pub async fn start(&self) -> Result<(), SocketError> {
         let mut running = self.running.lock().await;
         if running.is_some() {
@@ -89,6 +125,7 @@ impl AgentServer {
         let (ownership, listener) = match socket::claim_and_listen(&self.socket_path) {
             Ok(pair) => pair,
             Err(error) => {
+                self.withdraw_starting();
                 set_status(
                     &self.host,
                     &self.status,
@@ -141,6 +178,22 @@ impl AgentServer {
         *token = running.shutdown.child_token();
     }
 
+    /// Records "off" if the state file still says that this process is about to listen.
+    fn withdraw_starting(&self) {
+        let ours = || {
+            read_state(&self.socket_path)
+                .is_some_and(|s| s.starting && s.pid == std::process::id() as i32)
+        };
+        // Looked at first without the lock, which makes the folder. A host that holds the lock
+        // records its own state.
+        if ours()
+            && let Ok(_ownership) = socket::claim(&self.socket_path)
+            && ours()
+        {
+            let _ = write_state(&self.socket_path, &ServerState::current(ServerSwitch::Off));
+        }
+    }
+
     /// Closes every connection (cancelling their calls) and removes the socket file.
     pub async fn stop(&self) {
         let mut running = self.running.lock().await;
@@ -153,6 +206,7 @@ impl AgentServer {
         else {
             // Turning off after a failed start clears this host's error. The socket
             // and state may still belong to another process.
+            self.withdraw_starting();
             if matches!(self.status(), ServerStatus::Failed(_)) {
                 set_status(&self.host, &self.status, ServerStatus::Stopped);
             }

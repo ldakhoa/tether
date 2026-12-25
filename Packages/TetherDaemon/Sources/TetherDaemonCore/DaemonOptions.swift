@@ -94,6 +94,8 @@ public struct DaemonOptions: Sendable {
     public private(set) var hubUpdates = false
     public private(set) var fleetAVDIdleExit = false
     public private(set) var fleetAgentsOnly = false
+    /// Whether agents and commands on this Mac reach the host through its socket.
+    public var listensLocally: Bool { !fleetAgentsOnly }
     /// `--lab-devices`: offer the phones enrolled with `tether lab enroll` to the hub's agents.
     public private(set) var labDevices = false
     /// `--auto-enroll`: enroll ready phones plugged in by cable, never one unenrolled by hand.

@@ -140,7 +140,7 @@ pub fn run(options: &Options, json_output: bool) -> i32 {
                         false,
                         "Tether is running but its MCP server is off. Turn it on in Tether → Settings → MCP.".to_owned(),
                     ),
-                    HostState::Starting => (
+                    HostState::Starting | HostState::Preparing => (
                         "starting",
                         true,
                         false,

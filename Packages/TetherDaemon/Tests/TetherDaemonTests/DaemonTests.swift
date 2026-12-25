@@ -23,6 +23,29 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: daemon.socket.path))
 }
 
+/// From the first word in its state file to the socket, the daemon says that it is starting, never
+/// that its server is off: an agent takes "off" for an answer and stops waiting.
+@Test func saysItIsStartingUntilItListens() async throws {
+    let daemon = try TestDaemon()
+    let file = URL(filePath: daemon.socket.path + ".state")
+    let deadline = ContinuousClock.now + .seconds(30)
+    var seen: [String] = []
+    while seen.last != "listening" {
+        guard .now < deadline else { throw TestFailure("The daemon did not listen: \(seen)") }
+        if let data = try? Data(contentsOf: file),
+            let state = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let word = state["starting"] as? Bool == true ? "starting" : state["server"] as? String == "on" ? "listening" : "off"
+            if seen.last != word { seen.append(word) }
+        }
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    #expect(seen == ["starting", "listening"])
+    #expect(FileManager.default.fileExists(atPath: daemon.socket.path))
+    try await daemon.stop()
+    let state = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+    #expect(state?["server"] as? String == "off")
+}
+
 @Test func savedReviewsBelongToOneStandaloneProfile() async throws {
     let files = FileManager.default
     let root = files.temporaryDirectory.appending(path: "TetherTest-Reviews-\(UUID().uuidString)")
