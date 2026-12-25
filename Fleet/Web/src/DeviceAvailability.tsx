@@ -4,17 +4,18 @@ import { Input } from './components/ui/input.tsx';
 import { NativeSelect } from './components/ui/native-select.tsx';
 import { FilterTabs } from './Filters.tsx';
 import { HubPanel, useHubRead } from './HubPanel.tsx';
-import { availabilityPath, availabilityViews, deviceEvidence, filters, requirements, systemAdvice,
+import { usableTokens, type DeviceToken } from './newBooking.ts';
+import { availabilityPath, availabilityViews, deviceEvidence, filters, requirements, slotSummary, systemAdvice,
   type Availability, type ModelList, type SavedList, type View } from './deviceAvailability.ts';
 
 function Explanation({ path, refresh }: { path: string; refresh: number }) {
   const read = useHubRead<Availability>(path, refresh);
   return <HubPanel read={read} label="availability">{data => {
-    const account = data.slots.account;
+    const scoped = new URLSearchParams(path.split('?')[1]).has('tokenId');
     return <>
       <p role="status"><strong className="capitalize">{data.status}</strong> · {data.advice}</p>
-      <p className="text-xs text-secondary">{account.held} held · {account.waiting} waiting
-        {account.left != null && ' · ' + account.left + ' more allowed'}</p>
+      <p className="text-xs text-secondary">Account · {slotSummary(data.slots.account)}</p>
+      {scoped && data.slots.token && <p className="text-xs text-secondary">Selected token · {slotSummary(data.slots.token)}</p>}
       {data.downloadable && <p>{systemAdvice(data.downloadable)}</p>}
       {data.creatable?.map((item, index) => <p key={index}>{item.model} · {item.platform} {item.osVersion} · {item.open
         ? 'Can be created now' : 'Waiting for a free slot'}</p>)}
@@ -65,23 +66,33 @@ function Versions({ refresh }: { refresh: number }) {
     </li>)}</ul>}</HubPanel>;
 }
 
-function FindDevices({ view, refresh }: { view: Exclude<View, 'saved'>; refresh: number }) {
+function FindDevices({ view, refresh, tokens = [] }: { view: Exclude<View, 'saved'>; refresh: number; tokens?: DeviceToken[] }) {
+  const [selected, choose] = useState('');
+  const unavailable = !!selected && !tokens.some(t => t.id === selected);
   const [path, apply] = useState(() => availabilityPath(view, new FormData()));
   const [runs, run] = useState(0);
   const [edited, edit] = useState(false);
   return <>
     <form className="grid gap-3" onChange={() => edit(true)} onSubmit={event => {
       event.preventDefault();
-      apply(availabilityPath(view, new FormData(event.currentTarget)));
+      if (unavailable) return;
+      apply(availabilityPath(view, new FormData(event.currentTarget), selected));
       run(n => n + 1);
       edit(false);
     }}>
+      {view === 'devices' && (!!tokens.length || !!selected) && <label className="min-w-0">Check access for
+        <NativeSelect value={selected} onChange={event => choose(event.target.value)}>
+          <option value="">My account</option>
+          {unavailable && <option disabled value={selected}>Token no longer available</option>}
+          {tokens.map(t => <option key={t.id} value={t.id}>{t.name} · {t.id}</option>)}
+        </NativeSelect>
+      </label>}
       <div className="flex flex-wrap items-end gap-2">
         <label>Platform<NativeSelect name="platform">
           <option value="">All platforms</option><option value="ios">iOS and iPadOS</option><option value="android">Android</option>
         </NativeSelect></label>
         <label className="min-w-0 flex-1 basis-40">{filters.model}<Input name="model" autoComplete="off" /></label>
-        <Button hub variant="outline" type="submit">{view === 'devices' ? 'Check availability' : 'Find models'}</Button>
+        <Button hub variant="outline" type="submit" disabled={unavailable}>{view === 'devices' ? 'Check availability' : 'Find models'}</Button>
       </div>
       <details><summary className="cursor-pointer text-secondary">More filters</summary>
         <div className="mt-2 grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2">
@@ -90,9 +101,17 @@ function FindDevices({ view, refresh }: { view: Exclude<View, 'saved'>; refresh:
         </div>
       </details>
     </form>
-    {edited ? <p role="status">Apply your filters to update the results.</p>
+    {unavailable ? <p role="alert">This token is no longer available. Choose another token or your account.</p>
+      : edited ? <p role="status">Apply your filters to update the results.</p>
       : view === 'devices' ? <Explanation path={path} refresh={refresh + runs} /> : <Models path={path} refresh={refresh + runs} />}
   </>;
+}
+
+function AccountDevices({ refresh }: { refresh: number }) {
+  const account = useHubRead<{ tokens?: DeviceToken[] }>('/api/account', refresh);
+  return <HubPanel read={account} label="device tokens">{data =>
+    <FindDevices view="devices" refresh={refresh} tokens={usableTokens(data.tokens ?? [], Date.now() / 1000)} />}
+  </HubPanel>;
 }
 
 export function DeviceAvailability({ refresh }: { refresh: number }) {
@@ -103,7 +122,8 @@ export function DeviceAvailability({ refresh }: { refresh: number }) {
     {open && <div className="mt-2 grid min-w-0 gap-3">
       <p className="text-xs text-secondary">Check what your account can book. This does not hold or start a device.</p>
       <FilterTabs ariaLabel="Find a device" value={view} options={[...availabilityViews]} onValueChange={value => select(value as View)} />
-      {view === 'saved' ? <Versions refresh={refresh} /> : <FindDevices key={view} view={view} refresh={refresh} />}
+      {view === 'saved' ? <Versions refresh={refresh} />
+        : view === 'devices' ? <AccountDevices refresh={refresh} /> : <FindDevices view={view} refresh={refresh} />}
     </div>}
   </details>;
 }

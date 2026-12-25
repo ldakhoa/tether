@@ -7,8 +7,8 @@
 <p align="center">
   The all-in-one device app for your Mac and your browser.<br>
   Mirror and control iPhones, iPads, Android devices, simulators and emulators.<br>
-  Your coding agent tests on the same screen, and you can take over at any time.<br>
-  With Tether Fleet, your whole team shares the devices on your Macs.
+  Claude Code, Codex and Cursor test on the same screen through MCP, and you can take over at any time.<br>
+  With Tether Fleet, your Macs become a self-hosted device farm for the whole team.
 </p>
 
 <p align="center">
@@ -65,7 +65,7 @@ The tap time is a median, in Chrome on the same Mac as the simulator. The frame 
 
 ## Tether Fleet
 
-**Turn your team's Macs into a shared device lab.** Fleet puts the simulators and emulators on all your Macs on one page. Teammates open them in a browser. Coding agents and CI jobs get the next free one. You host it yourself, starting with a single Mac. Fleet is in beta.
+**Turn your team's Macs into a shared device lab.** Fleet is a self-hosted device farm. It puts the simulators and emulators on all your Macs on one page. Teammates open them in a browser. Coding agents and CI jobs get the next free one. Start with a single Mac. Fleet is in beta.
 
 [![Fleet dashboard showing available and busy devices grouped by Mac](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
 

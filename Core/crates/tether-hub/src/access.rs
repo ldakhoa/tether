@@ -18,7 +18,7 @@ use crate::store::{Lock, write_json};
 mod address;
 mod dns;
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 pub(crate) mod listener;
 mod provider;
 mod trial;

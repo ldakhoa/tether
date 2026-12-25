@@ -1,0 +1,34 @@
+# The rules of CLAUDE.md that no other tool enforces (Scripts/check-rules.mjs), on every change.
+# It runs on Linux alone, builds nothing and takes seconds.
+name: Rules
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rules-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rules:
+    name: Private data, commit messages and test waits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The commit messages and the added lines need the commits since the base.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test the check
+        run: node --test Scripts/fixtures/check-rules.test.mjs
+      - name: Check the rules
+        env:
+          # A pull request is checked out as its merge into the base, which is the first parent.
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: node Scripts/check-rules.mjs --base "$BASE"

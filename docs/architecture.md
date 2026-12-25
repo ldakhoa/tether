@@ -266,7 +266,7 @@ Inside [`App/`](../App/Sources):
 - **Frames and 3D Duo**: `DeviceFrameLayers` draws the body, bezels and buttons, and keeps the screen's rounded opening that the picture shows through (see [The drawn device](#the-drawn-device) below). `HingeBendLayers` draws 2D fold shading. For the iPhone Duo, [`FoldableRenderer.swift`](../App/Sources/DeviceFrame/FoldableModel/FoldableRenderer.swift) loads Xcode's `V68.usdz` into RealityKit `RealityRenderer`. It replaces screen meshes with `OcclusionMaterial` holes so video shows through, and renders into a 3-`IOSurface` Metal ring.
 - **`DeviceCanvasNSView`**: Places multiple live `MirrorNSView` instances on one zoomable, pannable canvas at relative physical sizes.
 - **[`InputPipeline.swift`](../App/Sources/Input/InputPipeline.swift)** sends one event at a time per device. While a delivery is in progress, a new move replaces the last queued move of the same fingers. Presses, releases and keys keep their order. Consecutive Digital Crown turns add up.
-- **[`GestureSynthesis.swift`](../App/Sources/Input/GestureSynthesis.swift)** turns a trackpad scroll into a drag. When momentum carries the finger to the screen edge, Tether lifts it there so the device can continue the flick.
+- **[`GestureSynthesis.swift`](../App/Sources/Input/GestureSynthesis.swift)** turns a trackpad scroll into a drag. When momentum carries the finger to the screen edge, Tether lifts it there so the device can continue the flick. It also works out the two fingers of a trackpad pinch and of an Option-drag.
 
 ### The drawn device
 
@@ -381,7 +381,7 @@ Remote streaming uses four Rust crates (`tether-remote`, `tether-remote-ffi`, `t
   - `Presenter` fits a smooth timeline to host capture times and adds a small jitter buffer. During active touch or key input (plus 1 s after), it lowers that delay to keep control fast.
   - Two Web Workers (`shellDecoder.ts`, `shellPng.ts`) decode 3D Duo shell PNGs off the main thread. `foldable3d.ts` warps live video onto the 3D screen mesh in WebGL2.
   - For Android book foldables, [`androidFold3d.ts`](../Packages/TetherRemote/Web/src/lib/androidFold3d.ts) generates the mesh and renders the shell locally. Layout and input use the logical Android screen size even when the H.264 encoder rounds the video to multiples of eight pixels.
-  - Hidden tabs release their stream after 10 s (`HIDDEN_RELEASE_MS`). Swapping `protocol.ts` and `transport.ts` produces a standalone static demo build.
+  - A device nobody sees gives its stream back after 10 s (`HIDDEN_RELEASE_MS`): in a hidden tab, or out of view on the canvas or in the Grid ([`inView.ts`](../Packages/TetherRemote/Web/src/lib/inView.ts)). `Mirror` keeps the last picture and starts the stream again behind it. The device stays declared to the host, so its session goes on. Swapping `protocol.ts` and `transport.ts` produces a standalone static demo build.
   - **[`Packages/TetherWebShared`](../Packages/TetherWebShared)** holds build review controls, flow verification checks and the live store shared between Web Remote and the Fleet dashboard, kept independent of the WebAssembly bindings.
 
 ---
@@ -507,4 +507,4 @@ Tether Fleet puts one or more Macs behind a single self-hosted web address for a
 5. **Packaging and checks**:
    - **Mac app (`make setup && make run`)**: Tuist generates `Tether.xcworkspace` from [`Project.swift`](../Project.swift) and embeds all CLI binaries, helpers, the agent skill, and `DriverProject/` inside `Tether.app`.
    - **Standalone (`make standalone` / [`Scripts/build-standalone.sh`](../Scripts/build-standalone.sh))**: Builds `tether-daemon`, `tether`, `tether-mcp`, `tether-fleet` and helpers and packages `build/standalone/{bin,driver,web}` without `Tether.app`.
-   - **CI checks**: [`Scripts/check.sh`](../Scripts/check.sh) checks private-data hygiene, Rust formatting/Clippy/tests and middleware tests; [`Scripts/check-doc-links.mjs`](../Scripts/check-doc-links.mjs) verifies every relative Markdown link and heading anchor across tracked guides.
+   - **CI checks**: [`Scripts/check.sh`](../Scripts/check.sh) checks private-data hygiene, Rust formatting/Clippy/tests and middleware tests; [`Scripts/check-doc-links.mjs`](../Scripts/check-doc-links.mjs) verifies every relative Markdown link and heading anchor across tracked guides; [`Scripts/check-rules.mjs`](../Scripts/check-rules.mjs) looks for private data, for commit messages that credit AI tools and for new tests that wait for real time.

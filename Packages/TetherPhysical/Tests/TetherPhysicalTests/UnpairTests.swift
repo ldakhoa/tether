@@ -13,6 +13,8 @@ struct UnpairTests {
         private let calls = Mutex<[[String]]>([])
         private let listing: Mutex<Data>
         private let unpairFailure: Mutex<String?>
+        /// How many more `manage` commands fail with a CoreDevice error code.
+        private let unknown = Mutex<(code: Int, left: Int)>((0, 0))
 
         init(listing: Data, unpairFailure: String? = nil) {
             self.listing = Mutex(listing)
@@ -26,6 +28,16 @@ struct UnpairTests {
 
         var unpairs: [[String]] {
             commands.filter { $0.starts(with: ["manage", "unpair"]) }
+        }
+
+        func failManaging(code: Int, times: Int) { unknown.withLock { $0 = (code, times) } }
+
+        private func nextUnknown() -> Int? {
+            unknown.withLock { unknown in
+                guard unknown.left > 0 else { return nil }
+                unknown.left -= 1
+                return unknown.code
+            }
         }
 
         func setListing(_ data: Data) { listing.withLock { $0 = data } }
@@ -43,6 +55,13 @@ struct UnpairTests {
                     body = listing.withLock { $0 }
                 } else if command.starts(with: ["device", "info", "lockState"]) {
                     body = try Fixture.data("lockState")
+                } else if command.first == "manage", let code = nextUnknown() {
+                    body = Data(
+                        """
+                        {"error":{"code":\(code),"domain":"com.apple.dt.CoreDeviceError",\
+                        "userInfo":{"NSLocalizedDescription":{"string":"The specified device was not found."}}},\
+                        "info":{"jsonVersion":5,"outcome":"failed"}}
+                        """.utf8)
                 } else if command.starts(with: ["manage", "unpair"]), let failure = unpairFailure.withLock({ $0 }) {
                     body = Data(
                         """
@@ -59,10 +78,12 @@ struct UnpairTests {
         }
     }
 
-    private func backend(_ runner: FakeRunner, includeSimulators: Bool = true) -> PhysicalDeviceBackend {
+    private func backend(_ runner: FakeRunner, includeSimulators: Bool = true, pairingWindow: Duration = .seconds(60)) -> PhysicalDeviceBackend {
         PhysicalDeviceBackend(
             options: PhysicalBackendOptions(includeSimulators: includeSimulators),
-            deviceCtl: DeviceCtl(runner: runner.runner)
+            deviceCtl: DeviceCtl(runner: runner.runner),
+            timing: .init(
+                pairingWindow: pairingWindow, pairingRetry: .milliseconds(1), unpairingCheck: .milliseconds(1))
         )
     }
 
@@ -94,6 +115,67 @@ struct UnpairTests {
         let backend = backend(runner)
         try await backend.unpairDevice(DeviceID(Fixture.phoneID))
         #expect(runner.unpairs == [["manage", "unpair", "--device", Fixture.phoneID]])
+    }
+
+    @Test func pairingAgainListsTheDeviceAtOnce() async throws {
+        let runner = FakeRunner(listing: try listing())
+        let backend = backend(runner)
+        try await backend.unpairDevice(DeviceID(Fixture.phoneID))
+        let unpaired = try #require(try await backend.devices().first { $0.id == DeviceID(Fixture.phoneID) })
+        #expect(unpaired.canBePaired)
+
+        try await backend.pairDevice(DeviceID(Fixture.phoneID))
+
+        #expect(runner.commands.contains(["manage", "pair", "--device", Fixture.phoneID]))
+        // The minute in which an unpaired device is held as not paired has ended with it.
+        let paired = try #require(try await backend.devices().first { $0.id == DeviceID(Fixture.phoneID) })
+        #expect(paired.state == .booted)
+        #expect(!paired.canBePaired)
+        // There is nothing left to pair, so devicectl is not asked again.
+        await #expect(throws: DeviceError.self) { try await backend.pairDevice(DeviceID(Fixture.phoneID)) }
+        #expect(runner.commands.filter { $0.starts(with: ["manage", "pair"]) }.count == 1)
+    }
+
+    @Test func pairingWaitsForTrustWhileTheDeviceIsUnknown() async throws {
+        let runner = FakeRunner(listing: try listing(pairing: "unpaired"))
+        let backend = backend(runner)
+        _ = try await backend.devices()
+        runner.failManaging(code: 1000, times: 3)
+        try await backend.pairDevice(DeviceID(Fixture.phoneID))
+        #expect(runner.commands.filter { $0.starts(with: ["manage", "pair"]) }.count == 4)
+    }
+
+    @Test func pairingThatIsNeverTrustedSaysWhatToDo() async throws {
+        let runner = FakeRunner(listing: try listing(pairing: "unpaired"))
+        let backend = backend(runner, pairingWindow: .milliseconds(20))
+        _ = try await backend.devices()
+        runner.failManaging(code: 1000, times: .max)
+        do {
+            try await backend.pairDevice(DeviceID(Fixture.phoneID))
+            Issue.record("expected a failure")
+        } catch {
+            #expect(error.localizedDescription.contains("tap Trust"))
+            #expect(!error.localizedDescription.contains(Fixture.phoneID))
+        }
+    }
+
+    @Test func anUnpairingThatLosesTheDeviceHasWorkedOnceItIsNotListedAsPaired() async throws {
+        let runner = FakeRunner(listing: try listing())
+        let backend = backend(runner)
+        _ = try await backend.devices()
+        runner.setListing(try listing(pairing: "unpaired"))
+        runner.failManaging(code: 1011, times: 1)
+        try await backend.unpairDevice(DeviceID(Fixture.phoneID))
+        #expect(try await backend.devices().first { $0.id == DeviceID(Fixture.phoneID) }?.isNotPaired == true)
+    }
+
+    @Test func anUnpairingThatLosesTheDeviceFailsWhileItIsListedAsPaired() async throws {
+        let runner = FakeRunner(listing: try listing())
+        let backend = backend(runner)
+        _ = try await backend.devices()
+        runner.failManaging(code: 1011, times: 1)
+        await #expect(throws: DeviceError.self) { try await backend.unpairDevice(DeviceID(Fixture.phoneID)) }
+        #expect(try await backend.devices().first { $0.id == DeviceID(Fixture.phoneID) }?.isNotPaired == false)
     }
 
     @Test func theDeviceListsAsNotPairedAfterwards() async throws {

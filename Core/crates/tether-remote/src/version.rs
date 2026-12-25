@@ -71,12 +71,6 @@ impl VersionRange {
     }
 }
 
-impl Default for VersionRange {
-    fn default() -> Self {
-        Self::CURRENT
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

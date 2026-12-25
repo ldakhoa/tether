@@ -14,8 +14,17 @@ import type { Credentials, PairedHost } from './credentials.ts';
 import type { ConnectionState, Device, Protocol, RemoteResult, StreamInfo, StreamStatistics, VideoCodec, WasmClient } from '../types.ts';
 import { errorMessage, RemoteRequestError } from '../types.ts';
 
-/** Waits between attempts after a drop, longest last (repeated). */
+/** Waits between attempts after a drop, longest last (repeated). A hidden page waits this long. */
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 30000];
+// Someone is looking at a visible page, so it asks sooner: each wait is capped, then moved up to
+// this share either way, so that many pages do not ask in step. With the jitter the caps come to
+// 3 s, and to 10 s once nothing has answered for a long time, as with a Mac asleep overnight.
+const RETRY_JITTER = 0.2;
+const VISIBLE_RETRY_CAP_MS = 2500;
+const LONG_OUTAGE_MS = 10 * 60_000;
+const LONG_OUTAGE_RETRY_CAP_MS = 10_000 / (1 + RETRY_JITTER);
+/** Switching tabs back and forth starts no more than one attempt in this time. */
+const SHOWN_RETRY_SPACING_MS = 1000;
 // Count unanswered, regularly spaced probes. Suspended timers cannot tell us the link is dead.
 const MISSED_PONG_LIMIT = 8;
 // On a responsive video session a lost link silences both video and pongs.
@@ -135,6 +144,12 @@ export class Connection {
   #unansweredPings = 0;
   #retryTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   #retries = 0;
+  /** When the current attempt, or the last one, started. */
+  #attemptedAt = 0;
+  /** When the current wait for an answer began; showing the page or asking to try starts it anew. */
+  #unansweredSince: number | undefined = undefined;
+  /** Sessions in a row that ended before they were stable. */
+  #unstableSessions = 0;
   #missedPongs = 0;
   #silentVideoProbes = 0;
   #receivedPongs = 0;
@@ -218,10 +233,12 @@ export class Connection {
   }
 
   retryNow(): void {
+    this.#unansweredSince = undefined;
     if (this.state.name === 'waiting') void this.#begin(null);
   }
 
   leave(): void {
+    globalThis.document?.removeEventListener?.('visibilitychange', this.#visibilityChanged);
     if (this.#established && this.#client) {
       try {
         this.#client.send({ type: 'goodbye', reason: 'clientLeaving' });
@@ -235,8 +252,22 @@ export class Connection {
     this.#setState('connecting', { message: 'Disconnected.' });
   }
 
+  /** A page that comes back into view while it waits tries at once. */
+  #visibilityChanged = (): void => {
+    if (document.visibilityState === 'hidden') return;
+    this.#unansweredSince = undefined;
+    const { name, message = '', retryAt = 0 } = this.state;
+    if (name !== 'waiting') return;
+    const spacing = this.#attemptedAt + SHOWN_RETRY_SPACING_MS - Date.now();
+    if (spacing <= 0) void this.#begin(null);
+    else this.#retryIn(Math.min(spacing, Math.max(0, retryAt - Date.now())), message);
+  };
+
   async #begin(pairingCode: string | null): Promise<void> {
     this.#teardown();
+    // Adding the same listener again does nothing.
+    globalThis.document?.addEventListener?.('visibilitychange', this.#visibilityChanged);
+    this.#attemptedAt = Date.now();
     const attempt = ++this.#attempt;
     this.#setState(pairingCode ? 'pairing' : 'connecting', {
       message: pairingCode ? 'Pairing with Tether…' : 'Connecting to Tether…',
@@ -409,6 +440,8 @@ export class Connection {
           this.#receivedPongs = 0;
           this.#missedPongs = 0;
           this.#connectedBefore = true;
+          this.#unansweredSince = undefined;
+          this.#unstableSessions += 1;
           this.#setState('connected', { message: `Connected to ${event.hostName}`, hostName: event.hostName });
           this.send({ type: 'subscribeDevices' });
           this.#startTicking();
@@ -491,7 +524,10 @@ export class Connection {
         this.#unansweredPings = 0;
         this.#missedPongs = 0;
         // A successful handshake followed by another immediate close must still back off.
-        if (++this.#receivedPongs === 5) this.#retries = 0;
+        if (++this.#receivedPongs === 5) {
+          this.#retries = 0;
+          this.#unstableSessions = 0;
+        }
         break;
       default:
         if (event.type === 'streamEnded') this.#streamDevices.delete(event.streamId);
@@ -562,9 +598,26 @@ export class Connection {
 
   #scheduleRetry(message: string, reconnect = false): void {
     // Reopen a working session right away. If it keeps dropping, back off until it is stable.
-    const delay = reconnect && this.#retries === 0 ? 0
-      : RETRY_DELAYS_MS[Math.min(this.#retries, RETRY_DELAYS_MS.length - 1)];
+    const delay = reconnect && this.#retries === 0 ? 0 : this.#retryDelay(reconnect);
     this.#retries += 1;
+    this.#retryIn(delay, message);
+  }
+
+  #retryDelay(reconnect: boolean): number {
+    const now = Date.now();
+    this.#unansweredSince ??= now;
+    // A host that answers and then loses each session is in trouble. The short waits are for one
+    // that does not answer, so here the waits grow all the way, in view or not.
+    const step = reconnect ? this.#unstableSessions - 1 : this.#retries;
+    const delay = RETRY_DELAYS_MS[Math.max(0, Math.min(step, RETRY_DELAYS_MS.length - 1))];
+    if (reconnect || globalThis.document?.visibilityState === 'hidden') return delay;
+    const cap = now - this.#unansweredSince < LONG_OUTAGE_MS ? VISIBLE_RETRY_CAP_MS : LONG_OUTAGE_RETRY_CAP_MS;
+    return Math.round(Math.min(delay, cap) * (1 + RETRY_JITTER * (2 * Math.random() - 1)));
+  }
+
+  /** Waits, saying until when, and then tries again. */
+  #retryIn(delay: number, message: string): void {
+    clearTimeout(this.#retryTimer);
     const attempt = this.#attempt;
     this.#setState('waiting', { message, retryAt: Date.now() + delay });
     this.#retryTimer = setTimeout(() => {

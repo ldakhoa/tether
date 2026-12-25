@@ -6,6 +6,7 @@
 //! | `GET /`, `GET /join` | anyone | the fleet page (the join link is `/join#<secret>`) |
 //! | `GET /fleet.js`, `GET /fleet.css` | anyone | the fleet page's script and style |
 //! | `POST /api/join` | anyone with an invite | `{"secret"}` → a session cookie |
+//! | `POST /api/account/check-link` | anyone | preview a personal invitation or check a password reset |
 //! | `POST /api/leave` | a member | ends the session |
 //! | `POST /api/account/sign-in-proxy` | through the sign-in proxy | sign in again, link or unlink |
 //! | `POST /api/account/logo` | an administrator | replace the workspace logo with a PNG or JPEG |
@@ -14,8 +15,9 @@
 //! | `GET /api/v1/people/pictures`, `/<id>/picture/<version>` | a member | who has a picture, and one of them |
 //! | `/api/v1/admin/…` | an administrator, or their token | holds, settings, tokens and Macs (see `admin`) |
 //! | `GET /api/fleet` | a member | the Macs, their load and their devices |
-//! | `GET /api/account/bookings`, `POST …/<id>/cancel`, `/renew` | a member | what their own device tokens hold and wait for |
+//! | `GET /api/account/bookings`, `GET …/booking-stats`, `GET` or `POST …/bookings/<id>`, `…/cancel`, `/renew`, `/handover`, `/handover/revoke`, `/close-run` | a member | what their own device tokens hold and wait for |
 //! | `GET /api/account/devices/explain`, `/catalog`, `/baselines` | a developer | what their own device tokens may use |
+//! | `GET /api/account/delivery` | an administrator | mail availability and approved review destinations |
 //! | `GET /api/account/overview` | a member | the fleet in numbers, and the member's waiting bookings |
 //! | `GET /api/operations/attention` | an administrator | what needs someone now, worst first |
 //! | `POST /api/operations/bookings/<id>/handover`, `/revoke` | an administrator | a secret with which somebody finishes that booking, or its end |
@@ -711,6 +713,10 @@ async fn route(
             secure(&shared, response)
         }
         (Method::POST, "/api/join") => join(&shared, request).await,
+        (Method::POST, "/api/account/check-link") => {
+            let client = peer.client(request.headers());
+            check_link(&shared, client, request).await
+        }
         (Method::GET, "/api/v1/invitations/verify") => {
             let client = peer.client(request.headers());
             let token = request
@@ -724,6 +730,7 @@ async fn route(
             invitation(&shared, client, &token).await
         }
         (Method::POST, "/api/leave") => leave(&shared, request.headers()),
+        (Method::GET, "/api/account/delivery") => delivery(&shared, request.headers()),
         (Method::GET, "/api/account/readiness") => {
             devices::dashboard_readiness(&shared, &request).await
         }
@@ -731,6 +738,12 @@ async fn route(
             Method::GET,
             "/api/account/devices/explain" | "/api/account/catalog" | "/api/account/baselines",
         ) => devices::own_devices(&shared, &request).await,
+        (Method::GET, path)
+            if path == "/api/account/booking-stats"
+                || path.starts_with("/api/account/bookings/") =>
+        {
+            devices::own_report(&shared, &request)
+        }
         (Method::GET, "/api/account/bookings") => devices::own_bookings(&shared, request.headers()),
         (Method::POST, path) if path.starts_with("/api/account/bookings/") => {
             devices::own_booking(&shared, request).await
@@ -1005,6 +1018,47 @@ async fn join(shared: &Shared, request: Request<Incoming>) -> Response<Body> {
     response
 }
 
+/// The browser keeps the fragment out of the request URL. No account change,
+/// password check or cookie is needed to preview a personal link.
+async fn check_link(
+    shared: &Shared,
+    client: accounts::Client,
+    request: Request<Incoming>,
+) -> Response<Body> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Check {
+        secret: String,
+        reset: bool,
+    }
+    if let Some(refusal) = not_json(shared, &request) {
+        return refusal;
+    }
+    let Some(Check { secret, reset }) = read_typed_json(request, 1024).await else {
+        return error(
+            shared,
+            StatusCode::BAD_REQUEST,
+            "Check the link and its purpose.",
+        );
+    };
+    let Some(_turn) = shared.sign_ins.stranger_turn(client).await else {
+        return account_error(shared, accounts::Error::Busy(1));
+    };
+    let details = if reset {
+        shared
+            .valid_reset(&secret)
+            .then(|| json!({"valid":true,"role":null,"workspace":null}))
+    } else {
+        shared.invitation(&secret).and_then(|(role, workspace)| {
+            role.map(|role| json!({"valid":true,"role":role,"workspace":workspace}))
+        })
+    };
+    match details {
+        Some(info) => json_response(shared, StatusCode::OK, info),
+        None => account_error(shared, accounts::Error::Expired),
+    }
+}
+
 /// Says what an invitation is for before anyone uses it. One that never existed, was used,
 /// withdrawn or has expired gets the same answer, and the secret is written nowhere. It waits its
 /// turn as joining does.
@@ -1102,6 +1156,35 @@ fn protected(
         Some(scheme) if scheme.eq_ignore_ascii_case("http") => Err(admin::UNPROTECTED),
         _ if proxied => Err(admin::UNSAID),
         _ => Err(admin::UNPROTECTED),
+    }
+}
+
+/// Show only what is in force, never the mail configuration or signing secrets.
+fn delivery(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
+    let Some(user) = member(shared, headers) else {
+        return not_member(shared);
+    };
+    if !shared
+        .fleet()
+        .team
+        .actor(&user.key)
+        .is_some_and(|actor| actor.role == accounts::Role::Admin)
+    {
+        return account_error(shared, accounts::Error::Forbidden);
+    }
+    match crate::webhooks::approved(&shared.history.database()) {
+        Ok(urls) => json_response(
+            shared,
+            StatusCode::OK,
+            json!({
+                "email_delivery": shared.mailer.is_some(), "approved": urls
+            }),
+        ),
+        Err(_) => error(
+            shared,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The hub could not read the approved review destinations.",
+        ),
     }
 }
 

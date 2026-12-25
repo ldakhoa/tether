@@ -107,6 +107,7 @@ let project = Project(
                 .pre(
                     script: """
                     set -euo pipefail
+                    if [[ "${CONFIGURATION}" != Release ]]; then export TETHER_RUST_FAST=1; fi
                     "${SRCROOT}/Scripts/build-core.sh"
                     """,
                     name: "Build Rust core",

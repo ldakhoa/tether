@@ -15,6 +15,9 @@
 # TETHER_HEAVY_WAIT_LEVEL (2 is warning, 4 is critical; the default is 4), for at most
 # TETHER_HEAVY_WAIT_SECONDS (default 600), then runs the command anyway.
 #
+# When less than TETHER_HEAVY_FREE_GB (default 30, 0 for never) is free on the disk, the script
+# first makes room in the Cargo cache that the checkouts share (Scripts/trim-cargo-cache.py).
+#
 # A command that is already inside the lock runs directly, so scripts may call this freely.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -34,6 +37,9 @@ if [ "${1:-}" = "--inside-lock" ]; then
         sleep 5
         waited=$((waited + 5))
     done
+    if [ "$(df -g "$HOME" | awk 'END { print $4 }')" -lt "${TETHER_HEAVY_FREE_GB:-30}" ]; then
+        nice -n 10 "$here/trim-cargo-cache.py" --automatic >&2 || true
+    fi
     # Hosted Fleet tests run the hub, daemon and lease monitor under this
     # lock. Inherit runner priority so a busy guest does not get a ten-point
     # advantage over the processes responsible for enforcing its lease.
@@ -65,5 +71,5 @@ if [ "${TETHER_HEAVY_HELD:-}" = "1" ]; then
     exec "$@"
 fi
 
-export TETHER_HEAVY_HELD=1
+export TETHER_HEAVY_HELD=1 TETHER_SHARED_TARGET
 exec /usr/bin/lockf "${options[@]}" "${TETHER_HEAVY_LOCK:-/tmp/tether-heavy.lock}" "$here/heavy.sh" --inside-lock "$@"

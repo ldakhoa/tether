@@ -41,6 +41,8 @@ mod evidence;
 mod launch_defaults;
 #[path = "devices/learning.rs"]
 mod learning;
+#[path = "devices/many.rs"]
+mod many;
 #[path = "devices/overview.rs"]
 mod overview;
 #[path = "devices/page_administration.rs"]
@@ -125,6 +127,8 @@ struct TestMac {
     /// The pool of this worker, when its owner lets the hub have versions removed or lets the
     /// pool learn kinds.
     removals: Option<std::path::PathBuf>,
+    /// The simulators of this Mac, when it has others than the usual ones.
+    rack: Option<Arc<std::sync::Mutex<Vec<DeviceSummary>>>>,
 }
 
 impl TestMac {
@@ -154,6 +158,9 @@ impl HostActions for TestMac {
     async fn devices(&self) -> Vec<DeviceSummary> {
         if self.retired.load(Ordering::SeqCst) {
             return vec![];
+        }
+        if let Some(rack) = &self.rack {
+            return rack.lock().unwrap().clone();
         }
         let mut devices = StandIn::new("Virtual").devices.clone();
         let mut android = devices[0].clone();

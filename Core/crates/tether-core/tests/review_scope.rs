@@ -1090,7 +1090,7 @@ async fn stale_mac_edits_cannot_replace_a_new_review_with_the_same_id() {
             "expectedRevision":first["revision"],
             "notes":[{"text":"Edit to the original draft"}]
         });
-        store.delete("r1").unwrap();
+        store.delete_on("r1", None, None).unwrap();
         browser(&h, replacement, "save_review", json!({"notes":[note()]}))
             .await
             .unwrap();
@@ -1271,11 +1271,18 @@ async fn stale_browser_changes_leave_a_reused_or_edited_review_intact() {
             change["edit_token"] = json!(edit_token(&h).await);
             let store = &h.host.reviews;
             if replace {
-                store.delete("r1").unwrap();
+                store.delete_on("r1", None, None).unwrap();
                 save_marked_phone(&h).await;
             } else {
                 store
-                    .set_note_status("r1", 1, NoteStatus::Open, Some("New comment".into()))
+                    .set_note_status_on(
+                        "r1",
+                        None,
+                        None,
+                        1,
+                        NoteStatus::Open,
+                        Some("New comment".into()),
+                    )
                     .unwrap();
             }
             let current = store.get("r1", None).unwrap();

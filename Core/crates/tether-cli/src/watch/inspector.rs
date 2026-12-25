@@ -5,7 +5,7 @@
 //! asks for, drawn as lines of text. A tab is told when it is shown, when a call's answer
 //! arrives, when a key or the mouse reaches it, and when another device is watched; it answers
 //! with [`Effects`]: calls to make, a line for the status row, a question to ask there (a menu, a
-//! yes or no, a line of text), or text to hand to the terminal's clipboard. Nothing here touches
+//! line of text), or text to hand to the terminal's clipboard. Nothing here touches
 //! a terminal or a connection, so every tab is tested from recorded results.
 //!
 //! A tab asks for calls only while it is shown. They go over a connection of their own
@@ -119,10 +119,6 @@ pub enum Ui {
         title: String,
         choices: Vec<(char, String, u32)>,
     },
-    /// y does it; anything else does not. For what Tether itself does not ask about; no tab
-    /// needs it yet, the status row answers it.
-    #[allow(dead_code)]
-    Confirm { text: String, id: u32 },
     /// A line of text, which pastes add to.
     Prompt {
         label: String,
