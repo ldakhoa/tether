@@ -7,8 +7,8 @@
 <p align="center">
   Mac 和浏览器上的一站式设备应用。<br>
   镜像并操控 iPhone、iPad、Android 设备以及各类模拟器。<br>
-  编程智能体在同一块屏幕上测试，你可以随时接手操作。<br>
-  借助 Tether Fleet，整个团队都能共用你们 Mac 上的设备。
+  Claude Code、Codex 和 Cursor 通过 MCP 在同一块屏幕上测试，你可以随时接手操作。<br>
+  借助 Tether Fleet，你们的 Mac 就是整个团队共用的自托管设备农场。
 </p>
 
 <p align="center">
