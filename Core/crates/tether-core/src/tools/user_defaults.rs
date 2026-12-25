@@ -59,15 +59,6 @@ pub enum UserDefaultsCall {
 
 // MARK: Catalog entries
 
-impl Tool {
-    pub fn is_user_defaults(self) -> bool {
-        matches!(
-            self,
-            Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault
-        )
-    }
-}
-
 pub fn name(tool: Tool) -> &'static str {
     match tool {
         Tool::GetUserDefaults => "get_user_defaults",

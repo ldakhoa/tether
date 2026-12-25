@@ -48,11 +48,6 @@ impl TemporarySimulators {
             .any(|(known, by)| known == id && *by == owner)
     }
 
-    /// Whether any connection made `id` as temporary.
-    pub fn is_temporary(&self, id: &str) -> bool {
-        self.made().iter().any(|(known, _)| known == id)
-    }
-
     /// The simulator is gone (deleted by whoever), so nothing is left to delete for it.
     pub fn forget(&self, id: &str) {
         self.made().retain(|(known, _)| known != id);
@@ -77,22 +72,6 @@ impl TemporarySimulators {
                 deleted.push(id.clone());
             }
             self.forget(&id);
-        }
-        deleted
-    }
-
-    /// Deletes every temporary simulator any connection made.
-    pub async fn delete_all(&self, registry: &DeviceRegistry) -> Vec<String> {
-        let owners: Vec<Owner> = {
-            let made = self.made();
-            let mut owners: Vec<Owner> = made.iter().map(|(_, by)| *by).collect();
-            owners.sort_unstable();
-            owners.dedup();
-            owners
-        };
-        let mut deleted = Vec::new();
-        for owner in owners {
-            deleted.extend(self.delete_owned_by(registry, owner).await);
         }
         deleted
     }

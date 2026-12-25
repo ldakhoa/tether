@@ -58,6 +58,8 @@ All user, operator and architecture guides in `docs/`, grouped by task. Start wi
   an agent.
 - [Connect agents and CI to a fleet](fleet-agents.md): scoped tokens, Fleet MCP configuration and
   a CI recipe.
+- [A tool with its own remote protocol](fleet-gateway.md): let another device automation tool use
+  the fleet's devices through `tether-gateway`.
 - [Device control for agents and CI](fleet-device-control.md): let agents and CI control virtual
   devices, limit them by pool and watch them live.
 - [Your own rule for who gets a device](fleet-admission.md): refuse or reorder claims with a small

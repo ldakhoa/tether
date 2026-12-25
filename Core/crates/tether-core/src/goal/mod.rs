@@ -29,7 +29,7 @@ pub mod model;
 pub mod process;
 pub mod prompt;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -418,11 +418,6 @@ impl Goals {
     }
 }
 
-/// The default overrides file of an app whose Application Support folder is `support`.
-pub fn config_path_in(support: &Path) -> PathBuf {
-    support.join(CONFIG_FILE_NAME)
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -431,6 +426,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
