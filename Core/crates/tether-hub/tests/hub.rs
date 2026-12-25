@@ -222,6 +222,90 @@ async fn dashboard_retains_the_builtin_page_without_a_complete_bundle() {
 }
 
 #[tokio::test]
+async fn revalidates_its_own_scripts_style_and_icon_and_compresses_the_text() {
+    use std::io::Read as _;
+
+    let fleet = Fleet::start_without_page("built-in-files").await;
+    for (path, compressed) in [
+        ("/fleet.js", true),
+        ("/account.js", true),
+        ("/library.js", true),
+        ("/runs.js", true),
+        ("/watch.js", true),
+        ("/fleet.css", true),
+        ("/fleet-icon.png", false),
+    ] {
+        let plain = fleet.send("GET", path, &[], Bytes::new()).await;
+        let zipped = fleet
+            .send("GET", path, &[("accept-encoding", "gzip")], Bytes::new())
+            .await;
+        let refused = fleet
+            .send(
+                "GET",
+                path,
+                &[("accept-encoding", "gzip;q=0")],
+                Bytes::new(),
+            )
+            .await;
+        for answer in [&plain, &zipped, &refused] {
+            assert_eq!(answer.status, StatusCode::OK, "{path}");
+            only_hub_headers(answer, &[]);
+            assert_eq!(answer.header("cache-control").unwrap(), "no-cache");
+            assert_eq!(
+                answer.header("vary").as_deref(),
+                compressed.then_some("Accept-Encoding"),
+                "{path}"
+            );
+        }
+        assert_eq!(plain.header("content-encoding"), None, "{path}");
+        assert_eq!(refused.header("content-encoding"), None, "{path}");
+        assert_eq!(refused.body, plain.body, "{path}");
+        if compressed {
+            assert_eq!(zipped.header("content-encoding").unwrap(), "gzip");
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(zipped.body.as_ref())
+                .read_to_end(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, plain.body, "{path}");
+            assert_ne!(zipped.header("etag"), plain.header("etag"), "{path}");
+        } else {
+            assert_eq!(zipped.header("content-encoding"), None, "{path}");
+            assert_eq!(zipped.body, plain.body, "{path}");
+        }
+        for (encoding, answer) in [("identity", &plain), ("gzip", &zipped)] {
+            let etag = answer.header("etag").unwrap();
+            let unchanged = fleet
+                .send(
+                    "GET",
+                    path,
+                    &[("accept-encoding", encoding), ("if-none-match", &etag)],
+                    Bytes::new(),
+                )
+                .await;
+            assert_eq!(unchanged.status, StatusCode::NOT_MODIFIED, "{path}");
+            assert!(unchanged.body.is_empty(), "{path}");
+            only_hub_headers(&unchanged, &[]);
+            for name in [
+                "etag",
+                "vary",
+                "cache-control",
+                "content-security-policy",
+                "x-content-type-options",
+                "referrer-policy",
+                "x-frame-options",
+                "cross-origin-opener-policy",
+                "cross-origin-resource-policy",
+            ] {
+                assert_eq!(unchanged.header(name), answer.header(name), "{path} {name}");
+            }
+        }
+    }
+    let html = fleet.send("GET", "/", &[], Bytes::new()).await;
+    assert_eq!(html.header("cache-control").unwrap(), "no-store");
+    assert_eq!(html.header("etag"), None);
+}
+
+#[tokio::test]
 async fn a_browser_without_a_sign_in_that_opens_a_device_link_gets_a_page_to_join() {
     let fleet = Fleet::start("device-link-join").await;
     let browser = [("accept", "text/html")];
@@ -719,6 +803,7 @@ async fn says_so_when_started_without_the_page() {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         settings: Default::default(),
         operations: Default::default(),
     })
@@ -1839,6 +1924,7 @@ async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         settings: Default::default(),
         operations: Default::default(),
     })
@@ -2034,6 +2120,7 @@ async fn commands_name_the_state_folder_they_cannot_use_and_status_reads_a_read_
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         settings: Default::default(),
         operations: Default::default(),
     };
@@ -2205,6 +2292,7 @@ async fn a_hub_that_cannot_start_says_which_folder_or_address_is_the_problem() {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
         agent_devices: None,
+        upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         settings: Default::default(),
         operations: Default::default(),
     };
@@ -2234,4 +2322,129 @@ async fn a_hub_that_cannot_start_says_which_folder_or_address_is_the_problem() {
     assert!(error.contains("--state-dir"), "{error}");
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::remove_dir_all(&parent).unwrap();
+}
+
+/// `answer`'s JSON without the hub's clock, unzipped first when it says it is gzip.
+fn polled_json(answer: &Answer) -> serde_json::Value {
+    let mut value: serde_json::Value = match answer.header("content-encoding").as_deref() {
+        Some("gzip") => {
+            serde_json::from_reader(flate2::read::GzDecoder::new(&answer.body[..])).unwrap()
+        }
+        _ => answer.json(),
+    };
+    for clock in ["now", "from", "to"] {
+        value.as_object_mut().unwrap().remove(clock);
+    }
+    value
+}
+
+#[tokio::test]
+async fn gzips_only_the_two_polled_answers_for_a_request_that_takes_it() {
+    let mut fleet = Fleet::start("gzip").await;
+    let origin = fleet.origin();
+    let setup = fleet
+        .send(
+            "POST",
+            "/api/account",
+            &[("origin", &origin), ("content-type", "application/json")],
+            r#"{"action":"setup","name":"Admin","email":"admin@example.com","password":"correct horse passing"}"#,
+        )
+        .await;
+    assert_eq!(setup.status, StatusCode::OK, "{}", setup.text());
+    let cookie = setup.header("set-cookie").unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let ask = async |fleet: &Fleet, path: &str, accept: Option<&str>| {
+        let mut headers = vec![("cookie", cookie.as_str())];
+        headers.extend(accept.map(|accept| ("accept-encoding", accept)));
+        fleet.send("GET", path, &headers, Bytes::new()).await
+    };
+    let polled = ["/api/fleet", "/api/resources"];
+    let takes_gzip = Some("br, gzip");
+
+    // A fleet with no Macs has little to say.
+    for path in polled {
+        let answer = ask(&fleet, path, takes_gzip).await;
+        assert_eq!(answer.status, StatusCode::OK, "{path}");
+        assert!(answer.body.len() <= 1024, "{path}: {}", answer.body.len());
+        assert_eq!(answer.header("content-encoding"), None, "{path}");
+        assert_eq!(answer.header("vary").unwrap(), "Accept-Encoding");
+    }
+
+    for number in 0..30 {
+        fleet.add_mac(&format!("Studio Mac {number}"));
+    }
+    fleet.stop().await;
+    let database = rusqlite::Connection::open(fleet.state_dir.join("hub.sqlite3")).unwrap();
+    let minute = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 60;
+    for number in 0..30 {
+        database
+            .execute(
+                "INSERT INTO load_samples VALUES (?1, ?2, 1, 10, 20, 30, 40, 1000, 0, 4, 2)",
+                rusqlite::params![format!("studio-mac-{number}"), minute as i64 - 5],
+            )
+            .unwrap();
+        // The hub writes both in one transaction and reads only the samples of the Macs listed here.
+        database
+            .execute(
+                "INSERT OR REPLACE INTO hosts_seen (host_id, last_seen) VALUES (?1, ?2)",
+                rusqlite::params![format!("studio-mac-{number}"), (minute as i64 - 5) * 60],
+            )
+            .unwrap();
+    }
+    drop(database);
+    fleet.restart().await;
+
+    for path in polled {
+        let plain = ask(&fleet, path, None).await;
+        assert!(plain.body.len() > 1024, "{path}: {}", plain.body.len());
+        let packed = ask(&fleet, path, takes_gzip).await;
+        assert!(packed.body.len() < plain.body.len(), "{path}");
+        assert_eq!(packed.header("content-encoding").unwrap(), "gzip", "{path}");
+        assert_eq!(polled_json(&packed), polled_json(&plain), "{path}");
+        let refused = ask(&fleet, path, Some("gzip;q=0, br")).await;
+        assert_eq!(polled_json(&refused), polled_json(&plain), "{path}");
+        assert_eq!(plain.header("content-encoding"), None, "{path}");
+        assert_eq!(refused.header("content-encoding"), None, "{path}");
+        for answer in [&plain, &packed, &refused] {
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(answer.header("vary").unwrap(), "Accept-Encoding");
+            assert_eq!(answer.header("cache-control").unwrap(), "no-store");
+            assert_eq!(answer.header("content-type").unwrap(), "application/json");
+            only_hub_headers(answer, &[]);
+        }
+    }
+
+    for (path, cookie, status) in [
+        ("/api/fleet", "", StatusCode::UNAUTHORIZED),
+        ("/api/resources?range=2d", &cookie, StatusCode::BAD_REQUEST),
+    ] {
+        let headers = [("cookie", cookie), ("accept-encoding", "gzip")];
+        let answer = fleet.send("GET", path, &headers, Bytes::new()).await;
+        assert_eq!(answer.status, status, "{path}");
+        assert_eq!(answer.header("content-encoding"), None, "{path}");
+        assert!(answer.json()["error"].is_string(), "{path}");
+    }
+
+    // Invitations make the account answer long enough to have been compressed.
+    for number in 0..10 {
+        let invite =
+            format!(r#"{{"action":"invite","role":"qa","email":"tester-{number}@example.com"}}"#);
+        let headers = [
+            ("origin", origin.as_str()),
+            ("content-type", "application/json"),
+            ("cookie", cookie.as_str()),
+        ];
+        let invited = fleet.send("POST", "/api/account", &headers, invite).await;
+        assert_eq!(invited.status, StatusCode::OK, "{}", invited.text());
+    }
+    let other = ask(&fleet, "/api/account", takes_gzip).await;
+    assert_eq!(other.status, StatusCode::OK);
+    assert!(other.body.len() > 1024, "{}", other.body.len());
+    assert_eq!(other.header("content-encoding"), None);
+    assert!(other.json().is_object());
+    fleet.stop().await;
 }

@@ -57,6 +57,11 @@ impl FfiFleetBaseline {
             return Err(refused("Name a baseline with its digest."));
         }
         let held = baseline::hold(Path::new(&pool), &pin).map_err(refused)?;
+        if held.baseline.container().is_some() {
+            return Err(refused(
+                "This baseline is a container, which only the workers of a Linux machine start.",
+            ));
+        }
         Ok(Arc::new(Self { held }))
     }
 
@@ -116,5 +121,12 @@ mod tests {
         assert!(baseline::remove(root.path(), "phone@1", None, true).is_err());
         drop(open);
         assert!(baseline::remove(root.path(), "phone@1", None, true).is_ok());
+
+        let container = format!("phone@container/android@sha256:{}", "0".repeat(64));
+        let pin = Baseline::create(root.path(), "box@1", Platform::Android, &container)
+            .unwrap()
+            .pin();
+        let pool = root.path().to_string_lossy().into_owned();
+        assert!(FfiFleetBaseline::open(pool, pin).is_err());
     }
 }

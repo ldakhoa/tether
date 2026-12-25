@@ -191,7 +191,20 @@ fn is_program(candidate: &Path, name: &str) -> bool {
 /// Everything doctor finds about the services, in order.
 pub fn findings(context: &Context) -> Vec<Finding> {
     let mut found = Vec::new();
-    for entry in ops::entries(context, &Kind::ALL) {
+    let entries = ops::entries(context, &Kind::ALL);
+    if context.platform == Platform::Systemd && !context.system.machine().systemd {
+        // Nothing is broken on a machine that has no service, only none can be installed.
+        let installed = entries
+            .iter()
+            .any(|entry| entry.state != State::NotInstalled);
+        let status = if installed {
+            Status::Fail
+        } else {
+            Status::Warning
+        };
+        found.push(finding("systemd", status, ops::no_systemd(context)));
+    }
+    for entry in entries {
         service_findings(context, &entry, &mut found);
     }
     if context.platform == Platform::Launchd {
@@ -258,6 +271,15 @@ fn service_findings(context: &Context, entry: &Entry, found: &mut Vec<Finding>) 
                 entry: reference(entry),
             }),
         },
+        State::NotLoaded
+            if context.platform == Platform::Systemd && !context.system.machine().systemd =>
+        {
+            finding(
+                "service",
+                Status::Fail,
+                format!("The {name} service is installed, but systemd does not run here."),
+            )
+        }
         State::NotLoaded => finding(
             "service",
             Status::Fail,
@@ -737,6 +759,49 @@ mod tests {
         );
         // State itself is never removed.
         assert!(state.exists() && token.exists());
+    }
+
+    #[test]
+    fn a_machine_without_systemd_is_not_ready_for_a_service() {
+        let folder = tempfile::tempdir().unwrap();
+        fn on_linux<'a>(system: &'a Fake, home: &Path) -> Context<'a> {
+            Context {
+                platform: Platform::Systemd,
+                ..bench(system, home)
+            }
+        }
+        let home = folder.path();
+        let mut fake = Fake::new();
+        assert!(
+            findings(&on_linux(&fake, home))
+                .iter()
+                .all(|finding| finding.check.status == Status::Ok)
+        );
+        fake.machine = tether_service::wsl::Machine {
+            wsl: Some(tether_service::wsl::Wsl::Two),
+            systemd: false,
+        };
+        let found = findings(&on_linux(&fake, home));
+        assert_eq!(found[0].check.id, "systemd");
+        assert_eq!(found[0].check.status, Status::Warning);
+        assert!(found[0].check.message.contains("/etc/wsl.conf"));
+
+        // With a service that is meant to run, it is a failure.
+        let program = folder.path().join("tether");
+        std::fs::write(&program, "").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state = folder.path().join("state");
+        files::private_folder(&state).unwrap();
+        let token = folder.path().join("token");
+        files::write_private(&token, "x").unwrap();
+        let running = Fake::new();
+        install_mac(&on_linux(&running, home), &program, &state, &token, &[]);
+        fake.no_session = true;
+        let found = findings(&on_linux(&fake, home));
+        assert_eq!(found[0].check.status, Status::Fail);
+        assert!(found.iter().any(|finding| {
+            finding.check.message == "The mac service is installed, but systemd does not run here."
+        }));
     }
 
     #[test]

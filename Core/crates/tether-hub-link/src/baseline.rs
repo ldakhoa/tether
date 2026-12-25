@@ -31,6 +31,8 @@ const STORE: &str = ".tether-baselines";
 const BAD_POOL: &str = "Use an absolute path to a private worker pool with private numbered slots.";
 const BAD_ID: &str = "Use a lowercase baseline name and a positive version, for example phone@1.";
 const BAD_DEVICE: &str = "Choose a supported device type and an exact catalog image.";
+/// What the image of an Android baseline begins with when it is a container image.
+const CONTAINER: &str = "container/";
 const INVALID: &str = "Cannot read this private baseline. Check ownership, format and permissions.";
 pub const MISSING: &str = "No such baseline version in this pool.";
 const SAVE: &str = "Could not save a complete baseline. Check the local pool before trying again.";
@@ -138,6 +140,21 @@ pub struct Baseline {
     image: Option<Image>,
 }
 
+/// `registry.example.com/android@sha256:<digest>`. A tag alone could name another image tomorrow.
+fn valid_container(image: &str) -> bool {
+    let Some((name, digest)) = image.split_once("@sha256:") else {
+        return false;
+    };
+    let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-/:".contains(&c);
+    name.len() <= 255
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name.bytes().all(plain)
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 /// Whether a baseline is a recipe or the sealed data of a prepared device.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -235,6 +252,9 @@ impl Baseline {
                 ) {
                     return false;
                 }
+                if let Some(container) = image.strip_prefix(CONTAINER) {
+                    return valid_container(container);
+                }
                 let Some(image) = image
                     .strip_prefix("system-images/")
                     .and_then(|s| s.strip_suffix('/'))
@@ -272,6 +292,11 @@ impl Baseline {
     /// The device type or profile, and the runtime or system image.
     pub fn model_and_image(&self) -> (&str, &str) {
         self.spec.split_once('@').unwrap_or((&self.spec, ""))
+    }
+    /// The container image this baseline starts Android from, when it is no system image of the
+    /// Android SDK. Only a Linux machine runs one.
+    pub fn container(&self) -> Option<&str> {
+        self.model_and_image().1.strip_prefix(CONTAINER)
     }
     pub fn image(&self) -> Option<&Image> {
         self.image.as_ref()
@@ -665,6 +690,45 @@ mod tests {
             format!(r#"{{"format":1,"id":"phone@1","platform":"android","spec":"{SPEC}"}}"#)
         );
         assert_eq!(recipe.hardware().argument(), None);
+    }
+
+    #[test]
+    fn a_container_image_is_named_by_its_digest() {
+        let spec = |image: &str| format!("phone@container/{image}");
+        let valid = |spec: &str| {
+            Baseline::new("phone@1", Platform::Android, spec, Hardware::default()).valid_spec()
+        };
+        let digest = "0123456789abcdef".repeat(4);
+        for name in [
+            "android",
+            "team/android",
+            "registry.example.com:5000/a/android:15",
+        ] {
+            let image = format!("{name}@sha256:{digest}");
+            assert!(valid(&spec(&image)), "{image}");
+            let baseline = Baseline::new(
+                "phone@1",
+                Platform::Android,
+                &spec(&image),
+                Hardware::default(),
+            );
+            assert_eq!(baseline.container(), Some(image.as_str()));
+        }
+        for image in [
+            "android".to_owned(),
+            "android:15".into(),
+            format!("android@sha256:{}", &digest[1..]),
+            format!("android@sha256:{}", digest.to_uppercase()),
+            format!("--privileged@sha256:{digest}"),
+            format!("a b@sha256:{digest}"),
+            format!("@sha256:{digest}"),
+            format!("android@sha256:{digest}/"),
+        ] {
+            assert!(!valid(&spec(&image)), "{image}");
+        }
+        assert!(!valid(&format!("fridge@container/android@sha256:{digest}")));
+        let system = Baseline::new("phone@1", Platform::Android, SPEC, Hardware::default());
+        assert_eq!(system.container(), None);
     }
 
     #[test]

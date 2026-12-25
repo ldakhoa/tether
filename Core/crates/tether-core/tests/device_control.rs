@@ -68,7 +68,7 @@ fn setup(app: FakeAppHost, script: Vec<Option<ApprovalDecision>>) -> (Harness, A
     let feed = Arc::new(Feed::default());
     let registry = DeviceRegistry::new(vec![backend.clone()]);
     let mut host = ToolHost::new(registry, approvals.clone(), feed.clone());
-    let home = scratch_dir("control-home");
+    let home = tether_scratch::folder("control-home");
     host.paths = HostPaths::for_home(home.clone());
     host.app = Some(app.clone());
     let host = Arc::new(host);

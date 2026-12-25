@@ -198,6 +198,10 @@ pub const HOME_QUESTION: &str = "echo set_up=$(settings get global device_provis
      echo home=$(cmd package resolve-activity --brief -a android.intent.action.MAIN \
      -c android.intent.category.HOME | tail -n 1); dumpsys window | grep mCurrentFocus";
 
+/// What [`home_shows`] says of a slow machine: Android asks whether to close an app that has not
+/// answered for some seconds, and the question stays until somebody answers.
+pub const NOT_RESPONDING: &str = "Android's dialog about an app that does not respond is in front";
+
 /// Whether a booted device shows its home screen, from the answer to [`HOME_QUESTION`]; what is
 /// missing otherwise. `sys.boot_completed` comes seconds earlier: Android then still unlocks the
 /// user behind a stand-in home screen, sets the device up and starts the real one. Until that is
@@ -223,8 +227,14 @@ pub fn home_shows(text: &str) -> Result<(), &'static str> {
     });
     if focused {
         Ok(())
+    } else if text.contains(" Application Not Responding: ") {
+        Err(NOT_RESPONDING)
+    } else if text.contains(" Application Error: ") {
+        Err("Android's dialog about an app that crashed is in front")
+    } else if text.contains("mCurrentFocus=null") {
+        Err("no window is in front")
     } else {
-        Err("its home screen is not in front")
+        Err("another window is in front of its home screen")
     }
 }
 
@@ -728,34 +738,21 @@ pub fn shell_quoted(value: &str) -> String {
 
 /// The most one `input text` is given. All its keys carry the time it started, and Android drops
 /// a key that is ten seconds old. While the keyboard app starts for the first time, 30 characters
-/// can take that long.
+/// can take that long, and on a busy machine ten of them.
 pub const TEXT_COMMAND_LENGTH: usize = 10;
 
-/// The `input text` commands that type `line`, which holds no line break. `input text` reads
-/// `%s` as a space, so a `%s` in the text itself is split between two commands.
-pub fn text_commands(line: &str) -> Vec<String> {
-    let mut commands = Vec::new();
-    let chars: Vec<char> = line.chars().collect();
-    for run in chars.chunks(TEXT_COMMAND_LENGTH) {
-        let run: String = run.iter().collect();
-        let parts: Vec<&str> = run.split("%s").collect();
-        for (index, part) in parts.iter().enumerate() {
-            let piece = format!(
-                "{}{}{}",
-                if index > 0 { "s" } else { "" },
-                part,
-                if index < parts.len() - 1 { "%" } else { "" }
-            );
-            if piece.is_empty() {
-                continue;
-            }
-            commands.push(format!(
-                "input text {}",
-                shell_quoted(&piece.replace(' ', "%s"))
-            ));
-        }
-    }
-    commands
+/// The `input text` command that types the beginning of `text`, which holds no line break and is not
+/// empty, and how many characters that is: at most `most`. `input text` reads `%s` as a space, so
+/// the command ends within a `%s` of the text itself.
+pub fn text_command(text: &[char], most: usize) -> (String, usize) {
+    let most = text.len().min(most.max(1));
+    let length = text[..most]
+        .windows(2)
+        .position(|pair| pair == ['%', 's'])
+        .map_or(most, |percent| percent + 1);
+    let piece: String = text[..length].iter().collect();
+    let command = format!("input text {}", shell_quoted(&piece.replace(' ', "%s")));
+    (command, length)
 }
 
 /// The `am` command that follows `url` as tapping a link does. An intent URL that names a
@@ -1230,6 +1227,8 @@ mod tests {
             );
         }
         assert!(home_shows("").is_err());
+        let dialog = "Window{2f u0 Application Not Responding: com.android.systemui}";
+        assert_eq!(answer("1", launcher, dialog), Err(NOT_RESPONDING));
     }
 
     #[test]
@@ -1317,25 +1316,21 @@ mod tests {
 
     #[test]
     fn types_text_in_quoted_pieces() {
-        assert_eq!(text_commands("a b"), vec!["input text 'a%sb'".to_owned()]);
-        assert_eq!(
-            text_commands("100%sure"),
-            vec![
-                "input text '100%'".to_owned(),
-                "input text 'sure'".to_owned()
-            ]
-        );
-        assert_eq!(
-            text_commands("it's"),
-            vec!["input text 'it'\\''s'".to_owned()]
-        );
-        assert_eq!(
-            text_commands(&"x".repeat(TEXT_COMMAND_LENGTH + 1)),
-            vec![
-                format!("input text '{}'", "x".repeat(TEXT_COMMAND_LENGTH)),
-                "input text 'x'".to_owned()
-            ]
-        );
+        let first = |text: &str, most| {
+            let text: Vec<char> = text.chars().collect();
+            let (command, length) = text_command(&text, most);
+            (
+                command.strip_prefix("input text ").unwrap().to_owned(),
+                length,
+            )
+        };
+        assert_eq!(first("a b", 10), ("'a%sb'".to_owned(), 3));
+        assert_eq!(first("a b", 2), ("'a%s'".to_owned(), 2));
+        assert_eq!(first("a b", 0), ("'a'".to_owned(), 1));
+        assert_eq!(first("100%sure", 10), ("'100%'".to_owned(), 4));
+        assert_eq!(first("100%sure", 4), ("'100%'".to_owned(), 4));
+        assert_eq!(first("sure", 10), ("'sure'".to_owned(), 4));
+        assert_eq!(first("it's", 10), ("'it'\\''s'".to_owned(), 4));
     }
 
     #[test]

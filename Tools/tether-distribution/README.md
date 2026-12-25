@@ -34,17 +34,46 @@ and open the printed HTTPS link there. See the
 
 ## Fleet client only
 
-The Apple silicon package above already includes `tether-fleet`. For a Linux runner, an Intel
-Mac, or a machine that needs only the client, `make package-fleet-cli` from the repository root
-builds a native archive for Linux or macOS. It contains only `bin/tether-fleet`, the license and
-Rust notices. It does not include the standalone Mac host, hub, browser or WebAssembly. See
-[the client guide](../../docs/fleet-cli.md).
+The Apple silicon package above already includes `tether-fleet`. Releases after 0.8.0 can include
+static Linux programs, `tether-fleet-<version>-x86_64-unknown-linux-musl.tar.gz` and
+`tether-fleet-<version>-aarch64-unknown-linux-musl.tar.gz` with their `SHA256SUMS`; the
+[client guide](../../docs/fleet-cli.md#install) says how to install one. For an Intel Mac, or to
+build from source, `make package-fleet-cli` from the repository root builds a native archive for
+Linux or macOS. Each archive contains only `bin/tether-fleet`, the license and the notices of what
+is linked into it. It does not include the standalone Mac host, hub, browser or WebAssembly.
 
 ## The fleet hub's image
 
 `hub/Dockerfile` builds a container image of the fleet hub, `tether-hub`, with the browser page
 it serves, for Linux servers. [docs/fleet-hub.md](../../docs/fleet-hub.md#in-a-container) says how to
-build and run it. There is no published image yet.
+run it. For releases after 0.8.0, the maintainer can publish it for x86_64 and arm64 as
+`ghcr.io/ldakhoa/tether-hub`.
+
+## Linux programs and the hub's image
+
+`.github/workflows/fleet-linux-programs.yml` builds both. A push, a merge and a release publish
+nothing: a pull request that touches the client or this folder builds the programs, runs each one
+on clean Debian and Alpine containers against a hub of the same checkout, and pushes the image to a
+registry that lasts as long as the job.
+
+To add them to a release that exists, run the workflow by hand (Actions ▸ Fleet Linux programs ▸
+Run workflow) with the release's tag, such as `v0.9.0`, and tick **publish**. Without the tick it
+does everything except publishing. The tag must match the version in `Core/Cargo.toml`.
+
+- The archives and `SHA256SUMS` are added to the release. Nothing there is replaced: a file with
+  the same content counts as done, and one with other content stops the upload. When an upload
+  failed halfway, use **Re-run failed jobs**, which uploads the files the run already built. If the
+  release holds an unfinished file, delete it there first. A repository with immutable releases
+  refuses files on a published release: add them while the release is a draft.
+- The image is pushed once the archives are in the release. It gets the tag `<version>`,
+  `<major>.<minor>` when no release of that line is newer, and
+  `latest` when no release at all is newer. Drafts and pre-releases do not count. A version that
+  the registry has is never replaced; running again only completes its other tags. The two
+  processor types also stay visible as `<version>-amd64` and `<version>-arm64`. For a release
+  that was a draft during the run, publish it and then re-run the image job within seven days, to
+  set `<major>.<minor>` and `latest`.
+- The first push creates the package as private. Make it public once, in the package's settings on
+  GitHub.
 
 ## Prepare a release
 
@@ -63,6 +92,8 @@ The script uses the version reported by `tether --version` and writes two files 
 
 - `tether-cli-tether-<version>.tgz` is the npm package and the archive referenced by Homebrew.
 - `Formula/tether.rb` pins the download URL and SHA-256 checksum for the tap.
+
+Once the release exists, add its [Linux programs and hub image](#linux-programs-and-the-hubs-image).
 
 The script creates local files. A release needs the archive at the generated formula's URL,
 the formula in the tap, and the archive published under `@tether-cli/tether` in the npm registry.

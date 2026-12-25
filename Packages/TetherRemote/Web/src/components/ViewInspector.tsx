@@ -482,7 +482,11 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
   const canvasHoveredId = hoveredId ? itemOf?.get(hoveredId) ?? null : null;
 
   const menuNode = snapshot && menuId ? snapshot.byId.get(menuId) ?? null : null;
-  const nodeMenu = (
+  const showAllOnCanvas = useCallback(() => setHiddenIds(new Set()), []);
+  const fitCanvas = useCallback(() => canvasApi.current?.fit(true), []);
+  // The outline is memoized and takes this as a prop: kept, so that hovering and camera frames
+  // don't draw the outline again.
+  const nodeMenu = useMemo(() => (
     <NodeMenu
       node={menuNode}
       content={snapshot?.content ?? 'views'}
@@ -495,10 +499,13 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
       onExpand={toggleExpanded}
       onExpandAll={expandAll}
       onHide={setHiddenFromCanvas}
-      onShowAll={() => setHiddenIds(new Set())}
-      onFit={() => canvasApi.current?.fit(true)}
+      onShowAll={showAllOnCanvas}
+      onFit={fitCanvas}
     />
-  );
+  ), [
+    expanded, expandAll, fitCanvas, focus, focusedId, hiddenIds, menuNode, setHiddenFromCanvas,
+    showAllOnCanvas, snapshot, toggleExpanded,
+  ]);
 
   const outlineKey = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
     const move = vi.outlineKey(rows, selectedId, event.key);
@@ -974,6 +981,92 @@ function DisplayOptions({
 
 // MARK: Outline
 
+/** One view in the outline. It takes the row's values one by one, not the row, because the rows
+ * are made anew whenever one opens or closes: only a row that changed is drawn again. */
+const OutlineRowView = memo(function OutlineRowView({
+  node,
+  depth,
+  hasChildren,
+  expanded,
+  matches,
+  selected,
+  offCanvas,
+  onSelect,
+  onToggle,
+  onToggleAll,
+  onHide,
+  onHover,
+}: vi.OutlineRow & {
+  selected: boolean;
+  /** Hidden from the canvas. */
+  offCanvas: boolean;
+  onSelect: (id: string) => void;
+  onToggle: (id: string) => void;
+  onToggleAll: (id: string, open: boolean) => void;
+  onHide: (id: string, hidden: boolean) => void;
+  onHover: (id: string | null) => void;
+}) {
+  const KindIcon = KIND_ICONS[node.kind];
+  const reason = hiddenReason(node);
+  return (
+    <div
+      id={`vi-row-${node.id}`}
+      data-id={node.id}
+      role="treeitem"
+      aria-level={depth + 1}
+      aria-selected={selected}
+      aria-expanded={hasChildren ? expanded : undefined}
+      className={`vi-row ${matches ? '' : 'vi-row-context'} ${reason ? 'vi-row-hidden' : ''} ${offCanvas ? 'vi-row-off-canvas' : ''}`}
+      style={{ '--indent': `${vi.outlineIndent(depth)}px` } as CSSProperties}
+      onClick={() => onSelect(node.id)}
+      onPointerEnter={() => onHover(node.id)}
+    >
+      <button
+        type="button"
+        tabIndex={-1}
+        className={`vi-disclosure ${hasChildren ? '' : 'vi-disclosure-none'}`}
+        aria-label={expanded ? 'Collapse' : 'Expand'}
+        aria-hidden={!hasChildren || undefined}
+        disabled={!hasChildren}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (event.altKey) onToggleAll(node.id, !expanded);
+          else onToggle(node.id);
+        }}
+      >
+        <ChevronRight className={`w-3 h-3 transition-transform ${expanded ? 'rotate-90' : ''}`} strokeWidth={2.2} aria-hidden />
+      </button>
+      <KindIcon className={`vi-kind vi-kind-${KIND_TINTS[node.kind]}`} strokeWidth={1.8} aria-hidden />
+      <span className="vi-row-text">
+        <span className="vi-row-class">{node.className}</span>
+        {node.subtitle && <span className="vi-row-subtitle">{node.subtitle}</span>}
+      </span>
+      {reason && (
+        <span className="vi-row-mark" title={reason}>
+          <EyeOff className="w-3 h-3" strokeWidth={1.9} aria-hidden />
+          <span className="visually-hidden">{reason}</span>
+        </span>
+      )}
+      <button
+        type="button"
+        tabIndex={-1}
+        className="vi-row-eye"
+        aria-label={offCanvas ? 'Show on Canvas' : 'Hide From Canvas'}
+        title={offCanvas ? 'Show on Canvas' : 'Hide From Canvas'}
+        aria-pressed={offCanvas}
+        onClick={(event) => {
+          event.stopPropagation();
+          onHide(node.id, !offCanvas);
+        }}
+      >
+        {offCanvas
+          ? <EyeOff className="w-3 h-3" strokeWidth={1.9} aria-hidden />
+          : <Eye className="w-3 h-3" strokeWidth={1.9} aria-hidden />}
+      </button>
+    </div>
+  );
+});
+
 const Outline = memo(function Outline({
   rows,
   selectedId,
@@ -1025,70 +1118,23 @@ const Outline = memo(function Outline({
         onMenu((event.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id ?? null);
       }}
     >
-      {rows.map((row) => {
-        const { node } = row;
-        const KindIcon = KIND_ICONS[node.kind];
-        const reason = hiddenReason(node);
-        const offCanvas = hiddenIds.has(node.id);
-        return (
-          <div
-            key={node.id}
-            id={`vi-row-${node.id}`}
-            data-id={node.id}
-            role="treeitem"
-            aria-level={row.depth + 1}
-            aria-selected={node.id === selectedId}
-            aria-expanded={row.hasChildren ? row.expanded : undefined}
-            className={`vi-row ${row.matches ? '' : 'vi-row-context'} ${reason ? 'vi-row-hidden' : ''} ${offCanvas ? 'vi-row-off-canvas' : ''}`}
-            style={{ '--indent': `${vi.outlineIndent(row.depth)}px` } as CSSProperties}
-            onClick={() => onSelect(node.id)}
-            onPointerEnter={() => onHover(node.id)}
-          >
-            <button
-              type="button"
-              tabIndex={-1}
-              className={`vi-disclosure ${row.hasChildren ? '' : 'vi-disclosure-none'}`}
-              aria-label={row.expanded ? 'Collapse' : 'Expand'}
-              aria-hidden={!row.hasChildren || undefined}
-              disabled={!row.hasChildren}
-              onClick={(event) => {
-                event.stopPropagation();
-                if (event.altKey) onToggleAll(node.id, !row.expanded);
-                else onToggle(node.id);
-              }}
-            >
-              <ChevronRight className={`w-3 h-3 transition-transform ${row.expanded ? 'rotate-90' : ''}`} strokeWidth={2.2} aria-hidden />
-            </button>
-            <KindIcon className={`vi-kind vi-kind-${KIND_TINTS[node.kind]}`} strokeWidth={1.8} aria-hidden />
-            <span className="vi-row-text">
-              <span className="vi-row-class">{node.className}</span>
-              {node.subtitle && <span className="vi-row-subtitle">{node.subtitle}</span>}
-            </span>
-            {reason && (
-              <span className="vi-row-mark" title={reason}>
-                <EyeOff className="w-3 h-3" strokeWidth={1.9} aria-hidden />
-                <span className="visually-hidden">{reason}</span>
-              </span>
-            )}
-            <button
-              type="button"
-              tabIndex={-1}
-              className="vi-row-eye"
-              aria-label={offCanvas ? 'Show on Canvas' : 'Hide From Canvas'}
-              title={offCanvas ? 'Show on Canvas' : 'Hide From Canvas'}
-              aria-pressed={offCanvas}
-              onClick={(event) => {
-                event.stopPropagation();
-                onHide(node.id, !offCanvas);
-              }}
-            >
-              {offCanvas
-                ? <EyeOff className="w-3 h-3" strokeWidth={1.9} aria-hidden />
-                : <Eye className="w-3 h-3" strokeWidth={1.9} aria-hidden />}
-            </button>
-          </div>
-        );
-      })}
+      {rows.map((row) => (
+        <OutlineRowView
+          key={row.node.id}
+          node={row.node}
+          depth={row.depth}
+          hasChildren={row.hasChildren}
+          expanded={row.expanded}
+          matches={row.matches}
+          selected={row.node.id === selectedId}
+          offCanvas={hiddenIds.has(row.node.id)}
+          onSelect={onSelect}
+          onToggle={onToggle}
+          onToggleAll={onToggleAll}
+          onHide={onHide}
+          onHover={onHover}
+        />
+      ))}
     </div>
   );
   return <MacContextMenu trigger={list}>{menu}</MacContextMenu>;

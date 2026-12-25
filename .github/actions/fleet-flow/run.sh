@@ -69,6 +69,18 @@ case "${LINK_WORKFLOW-false}" in
   *) fail 'link-workflow must be true or false.' ;;
 esac
 
+if [[ -n $UPLOAD ]]; then
+  [[ -z $BUILD && -z $PLATFORM ]] || fail 'Do not combine upload with build or platform.'
+  [[ -f $UPLOAD && ! -L $UPLOAD ]] || fail 'Choose a regular build archive.'
+elif [[ $BUILD == latest ]]; then
+  [[ -n $APP_ID && ($PLATFORM == ios || $PLATFORM == android) ]] || fail 'latest needs app-id and platform (ios or android).'
+else
+  [[ -z $APP_ID && -z $LABEL && -z $PLATFORM ]] || fail 'A build ID cannot be combined with selection filters.'
+  positive "$BUILD" || fail 'Expected an upload, latest or a positive build ID.'
+fi
+# The action checks its inputs with `run.sh check` before it builds the client.
+[[ ${1-} != check ]] || exit 0
+
 folder=$(mktemp -d "$RUNNER_TEMP/fleet-results.XXXXXXXX")
 report="$folder/results.json"
 xml="$folder/results.xml"
@@ -78,8 +90,6 @@ library() {
 }
 
 if [[ -n $UPLOAD ]]; then
-  [[ -z $BUILD && -z $PLATFORM ]] || fail 'Do not combine upload with build or platform.'
-  [[ -f $UPLOAD && ! -L $UPLOAD ]] || fail 'Choose a regular build archive.'
   args=(upload "$UPLOAD")
   [[ $UPLOAD != -* ]] || args[1]="./$UPLOAD"
   if [[ -n $APP_ID ]]; then args+=(--app-id "$APP_ID"); fi
@@ -89,7 +99,6 @@ if [[ -n $UPLOAD ]]; then
     fail "Upload failed. ${why:+$why }Check the library before repeating it."
   }
 elif [[ $BUILD == latest ]]; then
-  [[ -n $APP_ID && ($PLATFORM == ios || $PLATFORM == android) ]] || fail 'latest needs app-id and platform (ios or android).'
   args=(latest --app-id "$APP_ID" --platform "$PLATFORM")
   if [[ -n $LABEL ]]; then args+=(--label "$LABEL"); fi
   id=$(library "${args[@]}") || {
@@ -99,7 +108,6 @@ elif [[ $BUILD == latest ]]; then
     fail 'Cannot find a matching build. Check the app, platform and label.'
   }
 else
-  [[ -z $APP_ID && -z $LABEL && -z $PLATFORM ]] || fail 'A build ID cannot be combined with selection filters.'
   id=$BUILD
 fi
 positive "$id" || fail 'Expected an upload, latest or a positive build ID.'

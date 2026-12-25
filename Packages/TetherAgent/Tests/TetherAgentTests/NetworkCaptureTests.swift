@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 @testable import TetherAgent
 import TetherCore
+import TetherCoreTesting
 import TetherCoreFFI
 
 /// The suites that start real proxies. They run one test at a time, across all of them: each test
@@ -380,8 +381,7 @@ extension ProxySuites {
         // MARK: Helpers
 
         private func makeService() throws -> ProxyNetworkCaptureService {
-            let folder = FileManager.default.temporaryDirectory.appending(path: "tether-net-\(UUID().uuidString)")
-            return try ProxyNetworkCaptureService(dataDirectory: folder)
+            try ProxyNetworkCaptureService(dataDirectory: TestFiles.folder())
         }
     }
 }
