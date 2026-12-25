@@ -253,6 +253,80 @@ struct PinchSynthesizer {
     }
 }
 
+/// A pinch made with the mouse: Option and a drag, as in the iOS Simulator.
+///
+/// One finger is under the pointer and the other mirrors it about the middle of the screen, so
+/// dragging outwards spreads them and dragging around the middle turns them. With Shift held too
+/// they keep their distance and move together, which also moves the point they mirror each other
+/// about. The fingers have a place before the button goes down, to show where they would land.
+struct OptionPinchSynthesizer {
+    /// Upright display size; the fingers stay inside it.
+    var area: CGSize {
+        didSet { if area != oldValue, !isActive { reset() } }
+    }
+    /// The point the fingers mirror each other about once Shift has moved it; nil for the middle.
+    private var center: CGPoint?
+    /// Where the fingers are, or would go down.
+    private(set) var fingers: [CGPoint]?
+    /// Whether the fingers are down.
+    private(set) var isActive = false
+
+    init(area: CGSize) {
+        self.area = area
+    }
+
+    /// Places the fingers for the pointer at `location` without pressing anything.
+    mutating func hover(at location: CGPoint, movingTogether: Bool) -> [CGPoint] {
+        let first = clamp(location)
+        let placed: [CGPoint]
+        if movingTogether, let fingers {
+            // Neither finger goes further than the screen's edge lets the other follow.
+            let second = clamp(CGPoint(x: fingers[1].x + first.x - fingers[0].x, y: fingers[1].y + first.y - fingers[0].y))
+            placed = [CGPoint(x: fingers[0].x + second.x - fingers[1].x, y: fingers[0].y + second.y - fingers[1].y), second]
+            center = CGPoint(x: (placed[0].x + second.x) / 2, y: (placed[0].y + second.y) / 2)
+        } else {
+            let center = center ?? CGPoint(x: area.width / 2, y: area.height / 2)
+            placed = [first, clamp(CGPoint(x: 2 * center.x - first.x, y: 2 * center.y - first.y))]
+        }
+        fingers = placed
+        return placed
+    }
+
+    mutating func begin(at location: CGPoint, movingTogether: Bool) -> [TouchPoint] {
+        isActive = true
+        return touches(.began, at: hover(at: location, movingTogether: movingTogether))
+    }
+
+    mutating func move(to location: CGPoint, movingTogether: Bool) -> [TouchPoint] {
+        guard isActive else { return [] }
+        let before = fingers
+        let after = hover(at: location, movingTogether: movingTogether)
+        return after == before ? [] : touches(.moved, at: after)
+    }
+
+    /// Lifts the fingers where they are.
+    mutating func finish(_ phase: TouchPhase = .ended) -> [TouchPoint] {
+        guard isActive, let fingers else { return [] }
+        isActive = false
+        return touches(phase, at: fingers)
+    }
+
+    /// Option was let go: the next pinch is about the middle of the screen again.
+    mutating func reset() {
+        center = nil
+        fingers = nil
+        isActive = false
+    }
+
+    private func touches(_ phase: TouchPhase, at points: [CGPoint]) -> [TouchPoint] {
+        points.enumerated().map { TouchPoint(finger: $0.offset, phase: phase, location: $0.element) }
+    }
+
+    private func clamp(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(point.x, 1), max(1, area.width - 1)), y: min(max(point.y, 1), max(1, area.height - 1)))
+    }
+}
+
 /// Right-click is a long press: the finger stays down at least this long.
 enum LongPress {
     static let minimumDuration: Duration = .milliseconds(650)
