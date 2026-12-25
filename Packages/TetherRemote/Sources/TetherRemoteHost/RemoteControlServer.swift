@@ -643,7 +643,10 @@ public final class RemoteControlServer: Sendable {
                     }
                 case .waiting(let error):
                     // No usable network yet: keep waiting, but tell the caller it is up.
-                    self.setStatus(.failed(error.localizedDescription))
+                    self.state.withLock { state in
+                        guard state.listener === listener else { return }
+                        self.report(.failed(error.localizedDescription), in: &state)
+                    }
                     if once.claim() { continuation.resume() }
                 case .cancelled:
                     if once.claim() { continuation.resume(throwing: RemoteServerError.notRunning) }
@@ -1970,20 +1973,24 @@ public final class RemoteControlServer: Sendable {
     // MARK: Status
 
     private func updateRunningStatus() {
-        let status = state.withLock { state -> RemoteServerStatus? in
-            guard let listener = state.listener, let port = listener.port?.rawValue else { return nil }
+        state.withLock { state in
+            guard let listener = state.listener, let port = listener.port?.rawValue else { return }
             let names = state.established.values.compactMap { id in state.clients.first { $0.id == id }?.name }.sorted()
-            return .running(port: port, connected: names)
+            report(.running(port: port, connected: names), in: &state)
         }
-        if let status { setStatus(status) }
     }
 
     private func setStatus(_ status: RemoteServerStatus) {
-        let changed = state.withLock { state in
-            defer { state.status = status }
-            return state.status != status
-        }
-        if changed { statusBroadcaster.send(status) }
+        state.withLock { state in report(status, in: &state) }
+    }
+
+    /// Sets the status and tells subscribers, under the state lock its caller holds. A status that
+    /// depends on the listener is read and set under one lock: `stop()` in between would be
+    /// overwritten, and the server would say for good that it still runs.
+    private func report(_ status: RemoteServerStatus, in state: inout State) {
+        guard state.status != status else { return }
+        state.status = status
+        statusBroadcaster.send(status)
     }
 
     /// Sets the pairing state and tells subscribers, under the state lock its caller holds, so
