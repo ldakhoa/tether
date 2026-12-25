@@ -7,13 +7,17 @@
 //! an installed system image ([`avd`]), started without a window ([`emulator`]) and driven
 //! through the [`tether_core::device::DeviceSession`] trait ([`session`]), so every tool the Mac
 //! app has for an Android emulator works the same way here.
+//!
+//! On a Linux machine a device can be a container instead ([`container`]), driven over adb alone.
 
 pub mod adb;
 pub mod avd;
 pub mod capacity;
 pub mod check;
 pub mod console;
+pub mod container;
 pub mod emulator;
+pub mod engine;
 #[cfg(test)]
 mod fake_adb;
 pub mod gate;
@@ -32,6 +36,7 @@ pub mod world;
 
 use tether_core::model::DeviceError;
 
+pub use container::ContainerHost;
 pub use host::{AndroidHost, HostOptions, Lease, LeaseRequest};
 pub use isolation::Isolation;
 pub use world::{Recovery, World};

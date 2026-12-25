@@ -42,6 +42,8 @@ const NO_CONSOLE: &str = "The emulator's console is not reachable.";
 /// How long a tree read waits after a finger lifts, so the app has answered the touch (the
 /// Swift session waits as long when it has no picture to watch).
 const TOUCH_RESPONSE: Duration = Duration::from_millis(120);
+/// The longest gesture that is left to `input`, below the time a command may take.
+const LONGEST_INPUT: Duration = Duration::from_secs(50);
 /// The longest shell command a request carries, after `shell,v2,raw:`.
 const COMMAND_LIMIT: usize = REQUEST_LIMIT - 16;
 
@@ -56,6 +58,9 @@ pub struct SessionParts {
     pub console_port: Option<u16>,
     /// The console's token, from the emulator's HOME.
     pub console_token: Option<String>,
+    /// Without a gRPC port, send touches with Android's `input` program: one finger, and a
+    /// gesture that Tether paces itself is slower. Otherwise a touch is refused then.
+    pub touch_by_input: bool,
     pub agent_dex: Option<std::path::PathBuf>,
     /// The lease's end, which every request of the session passes.
     pub gate: Arc<Gate>,
@@ -85,6 +90,7 @@ pub struct AndroidSession {
     console_port: Option<u16>,
     token: Option<String>,
     console: tokio::sync::Mutex<Option<Console>>,
+    touch_by_input: bool,
     agent: Agent,
     api_level: u32,
     state: Arc<Mutex<State>>,
@@ -156,6 +162,7 @@ impl AndroidSession {
             console_port: parts.console_port,
             token: parts.console_token,
             console: tokio::sync::Mutex::new(None),
+            touch_by_input: parts.touch_by_input && parts.grpc_port.is_none(),
             gate: parts.gate,
             ui: tokio::sync::Mutex::new(()),
             agent: Agent::new(parts.agent_dex),
@@ -255,6 +262,55 @@ impl AndroidSession {
 
     fn dark_mode_is_locked(&self) -> bool {
         self.api_level > 0 && self.api_level <= 29
+    }
+
+    /// Where `input` puts a finger for `at`, which is a place on the upright screen: it counts
+    /// pixels on the screen as it is held.
+    fn input_point(&self, at: Point, orientation: DeviceOrientation) -> (i64, i64) {
+        let state = self.state();
+        let (right, bottom) = (
+            (state.pixel_width as i64 - 1).max(0),
+            (state.pixel_height as i64 - 1).max(0),
+        );
+        let x = ((at.x * state.scale).round() as i64).clamp(0, right);
+        let y = ((at.y * state.scale).round() as i64).clamp(0, bottom);
+        match orientation {
+            DeviceOrientation::Portrait => (x, y),
+            DeviceOrientation::LandscapeLeft => (y, right - x),
+            DeviceOrientation::PortraitUpsideDown => (right - x, bottom - y),
+            DeviceOrientation::LandscapeRight => (bottom - y, x),
+        }
+    }
+
+    /// The touches of one finger through `input motionevent`.
+    async fn input_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
+        if touches.iter().any(|touch| touch.finger != 0) {
+            return Err(DeviceError::Unsupported(
+                "touching with more than one finger".into(),
+            ));
+        }
+        for touch in touches {
+            let orientation = match touch.phase {
+                TouchPhase::Began => self.read_orientation().await?,
+                _ => self.orientation(),
+            };
+            let (x, y) = self.input_point(touch.location, orientation);
+            let event = match touch.phase {
+                TouchPhase::Began => "DOWN",
+                TouchPhase::Moved => "MOVE",
+                TouchPhase::Ended => "UP",
+                TouchPhase::Cancelled => "CANCEL",
+            };
+            self.check(
+                &format!("input motionevent {event} {x} {y}"),
+                "touching the screen",
+            )
+            .await?;
+            if matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                self.state().touch_ended = Some(Instant::now());
+            }
+        }
+        Ok(())
     }
 
     async fn read_orientation(&self) -> DeviceResult<DeviceOrientation> {
@@ -641,7 +697,42 @@ impl DeviceSession for AndroidSession {
         self.send_touches(&[TouchPoint::new(0, phase, at)]).await
     }
 
+    async fn tap(&self, at: Point) -> DeviceResult<()> {
+        self.long_press(at, Duration::from_millis(60)).await
+    }
+
+    async fn long_press(&self, at: Point, duration: Duration) -> DeviceResult<()> {
+        if self.touch_by_input {
+            return self.swipe(at, at, duration).await;
+        }
+        tether_core::device::hold_touch(self, at, duration).await
+    }
+
+    /// With `input` as one command, which keeps its own time and lifts the finger itself, also
+    /// when the caller stops waiting for it.
+    async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
+        if !self.touch_by_input {
+            return tether_core::device::drag_touch(self, from, to, duration).await;
+        }
+        let orientation = self.read_orientation().await?;
+        let ((from_x, from_y), (to_x, to_y)) = (
+            self.input_point(from, orientation),
+            self.input_point(to, orientation),
+        );
+        let time = duration.as_millis().min(LONGEST_INPUT.as_millis());
+        self.check(
+            &format!("input swipe {from_x} {from_y} {to_x} {to_y} {time}"),
+            "touching the screen",
+        )
+        .await?;
+        self.state().touch_ended = Some(Instant::now());
+        Ok(())
+    }
+
     async fn send_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
+        if self.touch_by_input {
+            return self.input_touches(touches).await;
+        }
         let Some(grpc) = &self.grpc else {
             return Err(DeviceError::Unsupported(
                 "streaming multi-touch input without gRPC or the Android mirror agent".into(),
@@ -1833,6 +1924,7 @@ pub(crate) mod tests {
             grpc_token: Some("secret".into()),
             console_port,
             console_token: Some("secret".into()),
+            touch_by_input: false,
             agent_dex: None,
             gate: Gate::new(None),
         }
@@ -2110,6 +2202,66 @@ pub(crate) mod tests {
             error.to_string(),
             "This device does not support streaming multi-touch input without gRPC or the Android mirror agent."
         );
+    }
+
+    #[tokio::test]
+    async fn a_device_without_an_emulator_takes_touches_through_input() {
+        let turned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is_turned = turned.clone();
+        let adb = FakeAdb::start(move |command| {
+            if command.starts_with("wm size;") {
+                Reply::ok(PROBE)
+            } else if command.contains("mCurrentRotation") {
+                let turned = is_turned.load(std::sync::atomic::Ordering::SeqCst);
+                Reply::ok(if turned {
+                    "mCurrentRotation=ROTATION_90"
+                } else {
+                    "mCurrentRotation=ROTATION_0"
+                })
+            } else {
+                Reply::ok("")
+            }
+        })
+        .await;
+        let mut parts = parts(&adb, None, None);
+        parts.touch_by_input = true;
+        let session = AndroidSession::open(parts).await.unwrap();
+        let (scale, width) = {
+            let state = session.state();
+            (state.scale, state.pixel_width as i64)
+        };
+        let pixel = |points: f64| (points * scale).round() as i64;
+        let inputs = || {
+            adb.commands()
+                .into_iter()
+                .filter_map(|command| {
+                    let at = command.find("input ")?;
+                    Some(command[at..].to_owned())
+                })
+                .collect::<Vec<_>>()
+        };
+        let (x, y) = (pixel(100.0), pixel(200.0));
+        session.tap(Point::new(100.0, 200.0)).await.unwrap();
+        assert_eq!(inputs(), [format!("input swipe {x} {y} {x} {y} 60")]);
+        for phase in [TouchPhase::Began, TouchPhase::Moved, TouchPhase::Cancelled] {
+            let at = Point::new(100.0, 200.0);
+            session.send_touch(phase, at).await.unwrap();
+        }
+        assert_eq!(
+            inputs()[1..],
+            ["DOWN", "MOVE", "CANCEL"].map(|event| format!("input motionevent {event} {x} {y}"))
+        );
+        // Android counts from the corner that is on top now.
+        turned.store(true, std::sync::atomic::Ordering::SeqCst);
+        session.tap(Point::new(100.0, 200.0)).await.unwrap();
+        let across = width - 1 - x;
+        assert_eq!(
+            inputs()[4],
+            format!("input swipe {y} {across} {y} {across} 60")
+        );
+        let second = TouchPoint::new(1, TouchPhase::Began, Point::new(1.0, 1.0));
+        assert!(session.send_touches(&[second]).await.is_err());
+        assert!(!session.capabilities().contains(Capabilities::MULTI_TOUCH));
     }
 
     #[tokio::test]

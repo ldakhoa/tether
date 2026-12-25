@@ -233,7 +233,7 @@ impl From<HostError> for Failed {
 }
 
 /// Refuses when the machine has no room for an emulator with this much memory (in MiB).
-type RoomCheck = Box<dyn Fn(u32) -> Result<(), HostError> + Send + Sync>;
+pub(crate) type RoomCheck = Box<dyn Fn(u32) -> Result<(), HostError> + Send + Sync>;
 
 struct Inner {
     world: World,
@@ -828,12 +828,7 @@ impl Inner {
         })?;
         let image = self.sdk.image(request.image.as_deref(), abi)?;
         let profile = Profile::named(&request.profile)?;
-        if !(512..=65_536).contains(&request.memory_mb) {
-            return Err(HostError::Setup("Memory is 512 to 65536 MB.".into()));
-        }
-        if !(1..=16).contains(&request.cores) {
-            return Err(HostError::Setup("Cores are 1 to 16.".into()));
-        }
+        check_hardware(request)?;
         Ok(AvdSpec {
             image,
             profile,
@@ -942,6 +937,7 @@ impl Inner {
             grpc_token: Some(emulator.grpc_token().await?),
             console_port: Some(emulator.console_port()),
             console_token: self.world.console_token(),
+            touch_by_input: false,
             agent_dex: dex,
             gate: Gate::new(Some(emulator.verify()?)),
         })
@@ -1008,7 +1004,18 @@ impl Inner {
     }
 }
 
-async fn end_session(id: &str, session: &AndroidSession) {
+/// Refuses hardware no device gets.
+pub(crate) fn check_hardware(request: &LeaseRequest) -> Result<(), HostError> {
+    if !(512..=65_536).contains(&request.memory_mb) {
+        return Err(HostError::Setup("Memory is 512 to 65536 MB.".into()));
+    }
+    if !(1..=16).contains(&request.cores) {
+        return Err(HostError::Setup("Cores are 1 to 16.".into()));
+    }
+    Ok(())
+}
+
+pub(crate) async fn end_session(id: &str, session: &AndroidSession) {
     if !session.end(DRAIN_TIME).await {
         eprintln!(
             "warning: Requests to {id} were still under way after {} s; stopping it anyway.",

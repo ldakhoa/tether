@@ -144,6 +144,10 @@ impl Machine for FakeMachine {
         Ok(())
     }
 
+    fn is_empty(&self) -> bool {
+        !self.cannot_retire
+    }
+
     fn backend(self: Arc<Self>) -> Arc<dyn DeviceBackend> {
         self.backend.clone()
     }
@@ -631,4 +635,30 @@ fn a_device_folder_that_is_open_to_others_is_refused_with_one_typed_line() {
         .unwrap();
     cannot_open(&error, &output);
     assert_eq!(*events.lock().unwrap(), ["sandbox_rejected"]);
+}
+
+#[test]
+fn a_container_keeps_the_name_of_its_image_and_gets_the_memory_it_needs() {
+    let folder = folder(&[]);
+    let pool = folder.path().join("pool");
+    let image = format!("container/team/android@sha256:{}", "0".repeat(64));
+    let spec = format!("phone@{image}");
+    Baseline::create(&pool, "box@1", Platform::Android, &spec).unwrap();
+    let asked = |id: &str| life::request(&android_baseline(&pool, id).unwrap(), false);
+    let container = asked("box@1");
+    assert_eq!(container.image.as_deref(), Some(image.as_str()));
+    assert_eq!(
+        tether_android_host::container::image_of(container.image.as_deref()),
+        android_baseline(&pool, "box@1")
+            .unwrap()
+            .baseline
+            .container()
+    );
+    assert_eq!(container.memory_mb, 3072);
+    let emulator = asked("pixel@1");
+    assert_eq!(
+        emulator.image.as_deref(),
+        Some("system-images;android-35;google_apis;x86_64")
+    );
+    assert_eq!(emulator.memory_mb, 2048);
 }

@@ -578,7 +578,7 @@ pub fn arguments(name: &str, console_port: u16, grpc_port: u16, spec: &AvdSpec) 
 
 /// Whether the booted guest shows its home screen. In the sandbox its Bluetooth is turned off
 /// with the same command, seconds before the crash that would open a dialog.
-async fn home_shows(adb: &Adb, serial: &str) -> Result<(), &'static str> {
+pub(crate) async fn home_shows(adb: &Adb, serial: &str) -> Result<(), &'static str> {
     match adb
         .shell(
             serial,
@@ -615,7 +615,7 @@ fn home_question(sandboxed: bool) -> String {
 
 /// Whether the screen shows more than one colour: a booted system that has not drawn yet sends
 /// a black picture.
-async fn screen_draws(adb: &Adb, serial: &str) -> bool {
+pub(crate) async fn screen_draws(adb: &Adb, serial: &str) -> bool {
     let Ok(data) = adb
         .exec(
             serial,

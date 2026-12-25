@@ -1,0 +1,1298 @@
+//! Android as a container on this machine's engine, in place of an emulator: for a Linux machine
+//! without KVM, and for an ARM one, for which there is no emulator. The host has one private world
+//! like [`crate::AndroidHost`], and one container for one lease.
+//!
+//! **What holds an app in.** Android's own init needs a privileged container, and root in one is
+//! root on the machine. So nothing in this Android may become root: its `su` is covered, its adb
+//! daemon refuses `adb root`, that daemon serves the key of this worker alone, and the dialog in
+//! which somebody could accept another key is turned off. A device where one of these does not
+//! hold is not offered. The kernel is the machine's own, which an emulator's is not: a fault in it
+//! is a way out, so the guide asks for a machine that can be spared.
+//!
+//! No port of the container is published. The worker's adb server connects to a port of this
+//! process, which passes each connection to the daemon through the engine. The container has a
+//! network of its own, which leads to no other device and not to the machine's loopback.
+
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tether_core::device::{DeviceBackend, DeviceSession};
+use tether_core::model::{
+    DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceResult, DeviceState,
+    SimulatorDetails,
+};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{Instant, sleep};
+
+use crate::HostError;
+use crate::adb::{Adb, AdbServer};
+use crate::avd::{self, GpuMode, Profile};
+use crate::capacity::Room;
+use crate::emulator::{RETIRING, StartOptions, home_shows, renderer, screen_draws};
+use crate::engine::{ASK, About, Engine, Refused, engine_binder};
+use crate::gate::Gate;
+use crate::host::{BACKEND_ID, LeaseRequest, Made, RoomCheck, check_hardware, end_session};
+use crate::reader;
+use crate::sdk::{Sdk, SystemImage, host_abi, is_executable};
+use crate::session::{AndroidSession, SessionParts};
+use crate::world::{Recovery, World, is_worker_avd_name};
+
+/// What the `image` of a [`LeaseRequest`] begins with when it names a container image.
+pub const IMAGE_PREFIX: &str = "container/";
+/// The memory of a container that asks for none, in MiB. Android takes 1 to 1.3 GB of it.
+pub const USUAL_MEMORY_MB: u32 = 3072;
+/// In the device's folder of a device that is a container. Written before the container is made,
+/// so that whoever finds the folder after a crash removes both.
+const RECORD: &str = "container";
+/// On everything the engine keeps for a worker.
+const LABEL: &str = "dev.tether.fleet.device=1";
+/// The tag of a [`SystemImage`] that is a container.
+const TAG: &str = "container";
+/// How long the engine may take to make, start, stop or delete one container.
+const WORK: Duration = Duration::from_secs(90);
+/// The worker's adb server opens one connection to a device; a few may overlap when it does so
+/// again.
+const CONNECTIONS: usize = 4;
+
+/// Turns off the dialog that asks whoever sees the screen to accept a new key for adb. An app may
+/// connect to the daemon on the container's own loopback, and an agent that taps "Allow" would
+/// give that app a shell.
+const NO_NEW_KEYS: &str = "PATH=/system/bin; \
+     pm disable com.android.systemui/.usb.UsbDebuggingActivity && \
+     { pm disable com.android.systemui/.usb.UsbDebuggingSecondaryUserActivity; true; }";
+/// Who a shell over adb is, whether the daemon wants a key and refuses root, and whether `su`
+/// gives it.
+const WHO: &str = "echo \"$(id -u) $(getprop ro.adb.secure) $(getprop ro.debuggable) \
+     $(su 0 id -u 2>/dev/null || echo none)\"";
+/// The one good answer to [`WHO`].
+const NOBODY_IS_ROOT: &str = "2000 1 0 none";
+
+/// The image a request names, when it names a container.
+pub fn image_of(request: Option<&str>) -> Option<&str> {
+    request?.strip_prefix(IMAGE_PREFIX)
+}
+
+/// How a host is set up.
+#[derive(Debug, Clone)]
+pub struct ContainerOptions {
+    /// The worker's private folder (absolute). Created 0700 when missing.
+    pub root: PathBuf,
+    /// The container image, by its digest.
+    pub image: String,
+    /// The UI tree reader; looked up beside the executable when `None`.
+    pub agent_dex: Option<PathBuf>,
+    /// Gives devices the `TetherTest-` names test runs on a shared machine must use.
+    pub test_names: bool,
+    pub start: StartOptions,
+}
+
+/// Finds adb: the one of the Android SDK, when there is one, else the one of the system.
+pub fn find_adb() -> Result<PathBuf, HostError> {
+    let sdk = Sdk::usual_root().map(|root| root.join("platform-tools/adb"));
+    let system = ["/usr/bin/adb", "/usr/local/bin/adb"].map(PathBuf::from);
+    sdk.into_iter()
+        .chain(system)
+        .find(|program| is_executable(program))
+        // The marker of the server names the folder its program really is in.
+        .and_then(|program| program.canonicalize().ok())
+        .ok_or_else(|| {
+            HostError::Setup(
+                "There is no adb on this machine. Install the package adb, or the Android SDK's \
+                 platform-tools and set ANDROID_HOME."
+                    .into(),
+            )
+        })
+}
+
+/// Whether this machine can run `image`: an engine on this machine, binder in its kernel, and the
+/// image, for this processor. Nothing is downloaded.
+pub async fn check(engine: &Engine, image: &str) -> Result<About, HostError> {
+    let about = engine.about().await?;
+    if engine_binder(&about) == Some(false) {
+        return Err(HostError::Setup(
+            "The kernel has no binder, which Android needs. Load it with sudo modprobe \
+             binder_linux; on Ubuntu it may be in the package linux-modules-extra-$(uname -r)."
+                .into(),
+        ));
+    }
+    let format = ["--format", "{{.Architecture}}"];
+    let found = engine
+        .call(&["image", "inspect", format[0], format[1], image], ASK)
+        .await?;
+    let architecture = match found {
+        Ok(architecture) => architecture,
+        Err(Refused::Missing) => {
+            return Err(HostError::Setup(format!(
+                "The container engine does not have the image. Get it with docker pull {image}."
+            )));
+        }
+        Err(Refused::Said(words)) => {
+            return Err(HostError::Setup(format!(
+                "The container engine refused: {words}"
+            )));
+        }
+    };
+    if abi(&architecture).is_none_or(|abi| Some(abi) != host_abi()) {
+        return Err(HostError::Setup(format!(
+            "The image is for {architecture} processors, and this machine has another one."
+        )));
+    }
+    Ok(about)
+}
+
+/// What is wrong with this machine for running `images`, one sentence each. For `worker check`; not
+/// for an async thread.
+pub fn problems(images: &[String]) -> Vec<String> {
+    let images = images.to_vec();
+    let look = async move {
+        let mut problems = Vec::new();
+        problems.extend(find_adb().err().map(|error| error.to_string()));
+        match Engine::find() {
+            Err(error) => problems.push(error.to_string()),
+            Ok(engine) => {
+                for image in images {
+                    let error = check(&engine, &image).await.err();
+                    problems.extend(error.map(|error| error.to_string()));
+                }
+            }
+        }
+        problems.dedup();
+        problems
+    };
+    blocking(look).unwrap_or_else(|error| vec![error.to_string()])
+}
+
+/// Runs `work` to its end on a thread of its own, for a caller without a runtime.
+fn blocking<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> Result<T, HostError> {
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        Ok(runtime.block_on(work))
+    })
+    .join()
+    .unwrap_or_else(|_| Err(HostError::Setup("The worker failed.".into())))
+}
+
+/// Android's name for a processor as an image names it.
+fn abi(architecture: &str) -> Option<&'static str> {
+    match architecture {
+        "amd64" => Some("x86_64"),
+        "arm64" => Some("arm64-v8a"),
+        _ => None,
+    }
+}
+
+/// The device this host made.
+#[derive(Debug)]
+struct Device {
+    name: String,
+    memory_mb: u32,
+    /// The row of the device while it is shut down.
+    descriptor: DeviceDescriptor,
+}
+
+impl Device {
+    fn row(&self, state: DeviceState) -> DeviceDescriptor {
+        DeviceDescriptor {
+            state,
+            ..self.descriptor.clone()
+        }
+    }
+}
+
+/// What belongs to a container that runs. The tasks end with it.
+struct Running {
+    session: Arc<AndroidSession>,
+    serial: String,
+    ended: Arc<AtomicBool>,
+    tasks: Tasks,
+}
+
+/// Tasks that end when this is dropped.
+#[derive(Default)]
+struct Tasks(Vec<JoinHandle<()>>);
+
+impl Drop for Tasks {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
+/// Where the host stands. Only the holder of [`Inner::work`] moves it.
+enum Stand {
+    Empty,
+    /// It has its files and does not run.
+    Off(Arc<Device>),
+    Starting(Arc<Device>),
+    Running(Arc<Device>, Box<Running>),
+    Stopping(Arc<Device>),
+    /// The container of this name could not be deleted, or not be made as a whole.
+    Left(String),
+}
+
+struct Inner {
+    world: World,
+    engine: Engine,
+    client: Adb,
+    options: ContainerOptions,
+    room: RoomCheck,
+    stand: Mutex<Stand>,
+    /// One start, stop or deletion at a time.
+    work: tokio::sync::Mutex<()>,
+    /// Set once shutting down began: nothing more is admitted.
+    retiring: AtomicBool,
+}
+
+/// The host of one container. Hold one per worker folder; a second on the same folder fails with
+/// [`HostError::Busy`]. [`ContainerHost::shut_down`] deletes the device. One that was only dropped
+/// is deleted when the folder is opened again.
+pub struct ContainerHost {
+    inner: Arc<Inner>,
+    adb: tokio::sync::Mutex<Option<AdbServer>>,
+    recovery: Recovery,
+}
+
+impl ContainerHost {
+    /// Checks the machine, locks the folder, deletes what a crashed worker left behind and starts
+    /// the private adb server.
+    pub async fn open(options: ContainerOptions) -> Result<Self, HostError> {
+        let engine = Engine::find()?;
+        check(&engine, &options.image).await?;
+        let program = find_adb()?;
+        let root = options.root.clone();
+        let (world, recovery) = tokio::task::spawn_blocking(move || World::open(&root))
+            .await
+            .map_err(|error| HostError::Setup(error.to_string()))??;
+        let server = AdbServer::start(&world, &program).await?;
+        let client = server.client();
+        let devices = world.avd_home();
+        let room: RoomCheck = Box::new(move |memory_mb| Room::now(&devices).check(memory_mb));
+        Ok(Self::assemble(
+            world,
+            engine,
+            client,
+            Some(server),
+            options,
+            recovery,
+            room,
+        ))
+    }
+
+    fn assemble(
+        world: World,
+        engine: Engine,
+        client: Adb,
+        server: Option<AdbServer>,
+        options: ContainerOptions,
+        recovery: Recovery,
+        room: RoomCheck,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                world,
+                engine,
+                client,
+                options,
+                room,
+                stand: Mutex::new(Stand::Empty),
+                work: tokio::sync::Mutex::default(),
+                retiring: AtomicBool::new(false),
+            }),
+            adb: tokio::sync::Mutex::new(server),
+            recovery,
+        }
+    }
+
+    /// What recovery found when the folder was opened.
+    pub fn recovery(&self) -> &Recovery {
+        &self.recovery
+    }
+
+    /// Whether nothing of a device is left.
+    pub fn is_empty(&self) -> bool {
+        matches!(*self.inner.stand(), Stand::Empty)
+    }
+
+    /// Whether this machine has room for `request`; changes nothing.
+    pub fn check(&self, request: &LeaseRequest) -> Result<(), HostError> {
+        self.inner.admitted()?;
+        self.inner.profile(request)?;
+        (self.inner.room)(request.memory_mb)
+    }
+
+    /// Makes the host's one device and leaves it shut down. When it cannot be made, nothing of it
+    /// stays, or the host is not empty and [`ContainerHost::shut_down`] tries to delete it again.
+    pub async fn prepare(&self, request: &LeaseRequest) -> Result<Made, HostError> {
+        let (inner, request) = (self.inner.clone(), request.clone());
+        owned(async move { inner.make(&request).await }).await
+    }
+
+    /// Starts the device and returns once it can be used. A start that fails leaves it shut down.
+    pub async fn power_on(&self, id: &str) -> Result<(), HostError> {
+        let (inner, id) = (self.inner.clone(), id.to_owned());
+        owned(async move { inner.power_on(&id).await }).await
+    }
+
+    /// Ends the session of the device and shuts it down; its data stays.
+    pub async fn power_off(&self, id: &str) -> Result<(), HostError> {
+        let (inner, id) = (self.inner.clone(), id.to_owned());
+        owned(async move {
+            let _work = inner.work.lock().await;
+            inner.stop(&id).await
+        })
+        .await
+    }
+
+    /// Whether the device runs.
+    pub fn runs(&self, id: &str) -> bool {
+        matches!(&*self.inner.stand(), Stand::Running(device, running)
+            if device.name == id && !running.ended.load(Ordering::SeqCst))
+    }
+
+    /// True only for a started device whose container has ended by itself.
+    pub fn crashed(&self, id: &str) -> bool {
+        matches!(&*self.inner.stand(), Stand::Running(device, running)
+            if device.name == id && running.ended.load(Ordering::SeqCst))
+    }
+
+    /// Whether the device is shut down and can start.
+    pub fn is_off(&self, id: &str) -> bool {
+        self.crashed(id) || matches!(&*self.inner.stand(), Stand::Off(device) if device.name == id)
+    }
+
+    /// The session of the device, with what it draws with, while it runs.
+    pub fn session(&self, id: &str) -> Option<Arc<AndroidSession>> {
+        match &*self.inner.stand() {
+            Stand::Running(device, running) if device.name == id => Some(running.session.clone()),
+            _ => None,
+        }
+    }
+
+    /// What the device `id` says it draws with.
+    pub async fn renderer(&self, id: &str) -> Option<String> {
+        let serial = match &*self.inner.stand() {
+            Stand::Running(device, running) if device.name == id => running.serial.clone(),
+            _ => return None,
+        };
+        renderer(&self.inner.client, &serial).await
+    }
+
+    /// Admits nothing more, deletes the device (a start under way gives up) and stops the adb
+    /// server. The folder stays locked until the host is dropped.
+    pub async fn shut_down(&self) -> Result<(), HostError> {
+        self.inner.retiring.store(true, Ordering::Release);
+        let inner = self.inner.clone();
+        let deleted = owned(async move { inner.delete().await }).await;
+        if let Some(server) = self.adb.lock().await.take() {
+            server.stop(&self.inner.world).await;
+        }
+        deleted
+    }
+}
+
+impl Drop for ContainerHost {
+    fn drop(&mut self) {
+        // A start under way runs in a task of its own: without this it would finish the boot.
+        self.inner.retiring.store(true, Ordering::Release);
+    }
+}
+
+/// Runs `work` in a task of its own, so that a caller that gives up never leaves half of it.
+async fn owned<T: Send + 'static>(
+    work: impl Future<Output = Result<T, HostError>> + Send + 'static,
+) -> Result<T, HostError> {
+    tokio::spawn(work)
+        .await
+        .map_err(|error| HostError::Setup(format!("The worker failed: {error}")))?
+}
+
+impl Inner {
+    fn stand(&self) -> std::sync::MutexGuard<'_, Stand> {
+        self.stand
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn set(&self, stand: Stand) -> Stand {
+        std::mem::replace(&mut *self.stand(), stand)
+    }
+
+    fn admitted(&self) -> Result<(), HostError> {
+        if self.retiring.load(Ordering::Acquire) {
+            return Err(HostError::Setup(RETIRING.into()));
+        }
+        Ok(())
+    }
+
+    fn profile(&self, request: &LeaseRequest) -> Result<Profile, HostError> {
+        check_hardware(request)?;
+        if request.gpu == Some(GpuMode::Hardware) {
+            return Err(HostError::Setup(
+                "Android in a container draws in software. Leave the GPU mode out.".into(),
+            ));
+        }
+        Profile::named(&request.profile)
+    }
+
+    fn folder(&self, name: &str) -> PathBuf {
+        self.world.avd_home().join(format!("{name}.avd"))
+    }
+
+    async fn make(&self, request: &LeaseRequest) -> Result<Made, HostError> {
+        let _work = self.work.lock().await;
+        self.admitted()?;
+        if !matches!(*self.stand(), Stand::Empty) {
+            return Err(HostError::Setup(
+                "This host already holds its one device.".into(),
+            ));
+        }
+        let profile = self.profile(request)?;
+        (self.room)(request.memory_mb)?;
+        let name = avd::new_name(self.options.test_names);
+        // From here the device is the host's to delete.
+        self.set(Stand::Left(name.clone()));
+        let made = match self.create(&name, &profile, request).await {
+            Ok(image) => self.admitted().map(|()| image),
+            Err(error) => Err(error),
+        };
+        match made {
+            Ok(image) => {
+                let descriptor = descriptor(&name, &profile, &image.version());
+                self.set(Stand::Off(Arc::new(Device {
+                    name,
+                    memory_mb: request.memory_mb,
+                    descriptor: descriptor.clone(),
+                })));
+                Ok(Made {
+                    descriptor,
+                    image,
+                    gpu: GpuMode::Software,
+                })
+            }
+            Err(error) => {
+                let _ = self.remove(&name).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Makes the folder, the network, the volume and the container, and reads from the image what
+    /// Android it is.
+    async fn create(
+        &self,
+        name: &str,
+        profile: &Profile,
+        request: &LeaseRequest,
+    ) -> Result<SystemImage, HostError> {
+        let folder = self.folder(name);
+        record(&folder)?;
+        if !request.block_network {
+            let network = ["network", "create", "--label", LABEL, name];
+            self.engine.run(&network, WORK).await?;
+        }
+        let volume = ["volume", "create", "--label", LABEL, name];
+        self.engine.run(&volume, WORK).await?;
+        let arguments = arguments(name, &self.options.image, profile, request);
+        let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+        self.engine.run(&arguments, WORK).await?;
+
+        // Android gives the folders their owners as it starts.
+        let keys = self.keys().await?;
+        let misc = self.world.tmp().join("misc");
+        readable(&misc.join("adb"), &keys)?;
+        let to = format!("{name}:/data/");
+        let copied = self
+            .engine
+            .run(&["cp", &misc.to_string_lossy(), &to], WORK)
+            .await;
+        let _ = fs::remove_dir_all(&misc);
+        copied?;
+
+        let properties = folder.join("build.prop");
+        let from = format!("{name}:/system/build.prop");
+        self.engine
+            .run(&["cp", &from, &properties.to_string_lossy()], WORK)
+            .await?;
+        system_image(folder, &fs::read_to_string(properties)?).ok_or_else(|| {
+            HostError::Setup("The image does not say which Android it holds.".into())
+        })
+    }
+
+    /// The public half of the key the worker's adb server made for itself.
+    async fn keys(&self) -> Result<Vec<u8>, HostError> {
+        let file = self.world.user_home().join("adbkey.pub");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match fs::read(&file) {
+                Ok(key) if !key.is_empty() => return Ok(key),
+                _ if Instant::now() >= deadline => {
+                    return Err(HostError::Setup("adb made no key for this worker.".into()));
+                }
+                _ => sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+
+    async fn power_on(&self, id: &str) -> Result<(), HostError> {
+        let _work = self.work.lock().await;
+        let crashed = matches!(&*self.stand(), Stand::Running(device, running)
+            if device.name == id && running.ended.load(Ordering::SeqCst));
+        if crashed {
+            self.stop(id).await?;
+        }
+        self.admitted()?;
+        let device = match &*self.stand() {
+            Stand::Off(device) if device.name == id => device.clone(),
+            Stand::Running(device, _) if device.name == id => {
+                return Err(HostError::Setup("The device is not stopped.".into()));
+            }
+            _ => return Err(DeviceError::DeviceNotFound(id.into()).into()),
+        };
+        (self.room)(device.memory_mb)?;
+        self.set(Stand::Starting(device.clone()));
+        match self.boot(&device).await {
+            Ok(running) => {
+                self.set(Stand::Running(device, Box::new(running)));
+                Ok(())
+            }
+            Err(error) => {
+                let killed = self.kill(&device.name).await;
+                self.set(match killed {
+                    Ok(()) => Stand::Off(device),
+                    Err(_) => Stand::Left(device.name.clone()),
+                });
+                Err(error)
+            }
+        }
+    }
+
+    /// Starts the container, waits for Android, closes it and opens a session.
+    async fn boot(&self, device: &Device) -> Result<Running, HostError> {
+        let name = &device.name;
+        self.engine.run(&["start", name], WORK).await?;
+        let mut tasks = Tasks::default();
+        let ended = Arc::new(AtomicBool::new(false));
+        tasks.0.push(tokio::spawn({
+            let (engine, name, ended) = (self.engine.clone(), name.clone(), ended.clone());
+            async move {
+                until_ended(&engine, &name).await;
+                ended.store(true, Ordering::SeqCst);
+            }
+        }));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let serial = format!("127.0.0.1:{}", listener.local_addr()?.port());
+        tasks.0.push(tokio::spawn(relay(
+            listener,
+            self.engine.clone(),
+            name.clone(),
+        )));
+        self.until_booted(&serial, &ended).await?;
+        self.close(name, &serial).await?;
+        let dex = self.options.agent_dex.clone().or_else(reader::locate_dex);
+        let session = AndroidSession::open(SessionParts {
+            descriptor: device.row(DeviceState::Booted),
+            adb: self.client.clone(),
+            serial: serial.clone(),
+            grpc_port: None,
+            grpc_token: None,
+            console_port: None,
+            console_token: None,
+            touch_by_input: true,
+            agent_dex: dex,
+            gate: Gate::new(None),
+        })
+        .await?;
+        Ok(Running {
+            session: Arc::new(session),
+            serial,
+            ended,
+            tasks,
+        })
+    }
+
+    async fn until_booted(&self, serial: &str, ended: &AtomicBool) -> Result<(), HostError> {
+        let deadline = Instant::now() + self.options.start.boot_timeout;
+        let mut missing = "adb does not list it";
+        loop {
+            if ended.load(Ordering::SeqCst) {
+                return Err(HostError::Setup(
+                    "Android stopped while it started in the container.".into(),
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Err(HostError::TimedOut(format!(
+                    "Android to start in the container: {missing}"
+                )));
+            }
+            self.admitted()?;
+            let devices = self.client.devices().await.unwrap_or_default();
+            match devices.iter().find(|(name, _)| name == serial) {
+                Some((_, state)) if state == "device" => {
+                    let question = "getprop sys.boot_completed";
+                    let booted = self
+                        .client
+                        .shell(serial, question, Duration::from_secs(5))
+                        .await
+                        .is_ok_and(|output| output.output().trim() == "1");
+                    missing = if !booted {
+                        "Android has not finished booting"
+                    } else if let Err(missing) = home_shows(&self.client, serial).await {
+                        missing
+                    } else if !screen_draws(&self.client, serial).await {
+                        "its screen shows nothing"
+                    } else {
+                        return Ok(());
+                    };
+                }
+                known => {
+                    if known.is_some() {
+                        missing = "adb cannot use it yet";
+                        // The daemon was not up when the server first asked.
+                        self.forget(serial).await;
+                    }
+                    let _ = self.client.host(&format!("host:connect:{serial}")).await;
+                }
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// Takes away the ways to root, or says that the device is not offered.
+    async fn close(&self, name: &str, serial: &str) -> Result<(), HostError> {
+        let shell = ["exec", name, "/system/bin/sh", "-c", NO_NEW_KEYS];
+        let dialog = self.engine.call(&shell, ASK).await?;
+        let who = self.client.shell(serial, WHO, ASK).await?;
+        if dialog.is_ok() && who.output().trim() == NOBODY_IS_ROOT {
+            return Ok(());
+        }
+        Err(HostError::Setup(
+            "An app could become root in this image, and so on this machine. The device is not \
+             offered. Use an image whose Android takes ro.adb.secure and ro.debuggable from its \
+             start."
+                .into(),
+        ))
+    }
+
+    async fn forget(&self, serial: &str) {
+        let _ = self.client.host(&format!("host:disconnect:{serial}")).await;
+    }
+
+    /// Ends the session and the container of `id`. The caller has [`Inner::work`].
+    async fn stop(&self, id: &str) -> Result<(), HostError> {
+        let device = match &*self.stand() {
+            Stand::Off(device) if device.name == id => return Ok(()),
+            Stand::Running(device, _) if device.name == id => device.clone(),
+            _ => return Err(DeviceError::DeviceNotFound(id.into()).into()),
+        };
+        if let Stand::Running(_, running) = self.set(Stand::Stopping(device.clone())) {
+            end_session(id, &running.session).await;
+            self.forget(&running.serial).await;
+            drop(running.tasks);
+        }
+        let killed = self.kill(id).await;
+        self.set(match killed {
+            Ok(()) => Stand::Off(device),
+            Err(_) => Stand::Left(id.to_owned()),
+        });
+        killed
+    }
+
+    /// Ends a container that may have ended. Android's init takes no request to end from the
+    /// engine; what it wrote is with the kernel already.
+    async fn kill(&self, name: &str) -> Result<(), HostError> {
+        let _ = self.engine.call(&["kill", name], WORK).await?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while running(&self.engine, name).await? {
+            if Instant::now() >= deadline {
+                return Err(HostError::TimedOut("the container to stop".into()));
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        Ok(())
+    }
+
+    async fn delete(&self) -> Result<(), HostError> {
+        let _work = self.work.lock().await;
+        let name = match &*self.stand() {
+            Stand::Empty => return Ok(()),
+            Stand::Off(device)
+            | Stand::Starting(device)
+            | Stand::Running(device, _)
+            | Stand::Stopping(device) => device.name.clone(),
+            Stand::Left(name) => name.clone(),
+        };
+        if let Stand::Running(_, running) = self.set(Stand::Left(name.clone())) {
+            end_session(&name, &running.session).await;
+            self.forget(&running.serial).await;
+        }
+        self.remove(&name).await
+    }
+
+    /// Deletes everything of the device `name`. The host is empty afterwards, or says what is
+    /// left.
+    async fn remove(&self, name: &str) -> Result<(), HostError> {
+        remove(&self.engine, name).await?;
+        self.world.delete_avd(name)?;
+        self.set(Stand::Empty);
+        Ok(())
+    }
+}
+
+/// Makes the folder of a device that is a container and says so in it, on disk before the engine
+/// is asked for anything.
+fn record(folder: &Path) -> Result<(), HostError> {
+    DirBuilder::new().mode(0o700).create(folder)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(folder.join(RECORD))?;
+    file.write_all(b"1\n")?;
+    file.sync_all()?;
+    fs::File::open(folder)?.sync_all()?;
+    if let Some(parent) = folder.parent() {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Puts the public keys into `folder` so that Android can read them, whatever this process's
+/// umask is.
+fn readable(folder: &Path, keys: &[u8]) -> Result<(), HostError> {
+    fs::create_dir_all(folder)?;
+    let file = folder.join("adb_keys");
+    fs::write(&file, keys)?;
+    let folders = [folder, folder.parent().unwrap_or(folder)];
+    for folder in folders {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755))?;
+    }
+    fs::set_permissions(file, fs::Permissions::from_mode(0o644))?;
+    Ok(())
+}
+
+/// How the container is made. Nothing is pulled: the operator chose the image and has it.
+fn arguments(name: &str, image: &str, profile: &Profile, request: &LeaseRequest) -> Vec<String> {
+    let memory = format!("{}m", request.memory_mb);
+    let cores = request.cores.to_string();
+    let volume = format!("{name}:/data");
+    let network = if request.block_network { "none" } else { name };
+    [
+        "create",
+        "--name",
+        name,
+        "--label",
+        LABEL,
+        "--pull",
+        "never",
+        "--privileged",
+        "--network",
+        network,
+        "--hostname",
+        "android",
+        "--cpus",
+        &cores,
+        "--memory",
+        &memory,
+        "--memory-swap",
+        &memory,
+        "--pids-limit",
+        "8192",
+        "--restart",
+        "no",
+        "--log-driver",
+        "none",
+        "--volume",
+        &volume,
+        // An image for development lets a shell become root with it.
+        "--mount",
+        "type=bind,src=/dev/null,dst=/system/xbin/su",
+        image,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain([
+        format!("androidboot.redroid_width={}", profile.width),
+        format!("androidboot.redroid_height={}", profile.height),
+        format!("androidboot.redroid_dpi={}", profile.density),
+        "androidboot.redroid_gpu_mode=guest".into(),
+        "androidboot.use_memfd=true".into(),
+        "ro.adb.secure=1".into(),
+        "ro.debuggable=0".into(),
+    ])
+    .collect()
+}
+
+/// What the image's `build.prop` says of its Android. `folder` holds that file.
+fn system_image(folder: PathBuf, properties: &str) -> Option<SystemImage> {
+    let api = properties.lines().find_map(|line| {
+        line.strip_prefix("ro.build.version.sdk=")
+            .or_else(|| line.strip_prefix("ro.system.build.version.sdk="))?
+            .trim()
+            .parse::<u32>()
+            .ok()
+    })?;
+    Some(SystemImage {
+        api,
+        platform: format!("android-{api}"),
+        tag: TAG.into(),
+        abi: host_abi()?.into(),
+        folder,
+        tag_display: None,
+    })
+}
+
+fn descriptor(name: &str, profile: &Profile, version: &str) -> DeviceDescriptor {
+    DeviceDescriptor {
+        id: name.to_owned(),
+        name: format!("{} (Android {version}, container)", profile.display_name),
+        kind: DeviceKind::Emulator,
+        platform: DevicePlatform::Android,
+        os_version: version.to_owned(),
+        model_name: profile.display_name.into(),
+        model_identifier: Some(profile.device.into()),
+        state: DeviceState::Shutdown,
+        backend_id: BACKEND_ID.into(),
+        unavailability_reason: None,
+        simulator: SimulatorDetails::default(),
+    }
+}
+
+/// Whether the container runs; one that is gone does not.
+async fn running(engine: &Engine, name: &str) -> Result<bool, HostError> {
+    let question = [
+        "container",
+        "inspect",
+        "--format",
+        "{{.State.Running}}",
+        name,
+    ];
+    match engine.call(&question, ASK).await? {
+        Ok(answer) => Ok(answer == "true"),
+        Err(Refused::Missing) => Ok(false),
+        Err(Refused::Said(words)) => Err(HostError::Setup(format!(
+            "The container engine refused: {words}"
+        ))),
+    }
+}
+
+/// Returns when the container has ended, or when the engine has said nothing of it three times in
+/// a row: without its engine nobody reaches the device.
+async fn until_ended(engine: &Engine, name: &str) {
+    let mut silent = 0;
+    loop {
+        let mut wait = engine.command(&["wait", name]);
+        wait.stdout(Stdio::null()).stderr(Stdio::null());
+        if let Ok(mut child) = wait.spawn() {
+            let _ = child.wait().await;
+        }
+        match running(engine, name).await {
+            Ok(true) => silent = 0,
+            Ok(false) => return,
+            Err(_) => silent += 1,
+        }
+        if silent == 3 {
+            return;
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Passes each connection to the adb daemon in the container. The daemon asks for the worker's
+/// key, so another program of this machine that connects here gets nothing.
+async fn relay(listener: TcpListener, engine: Engine, name: String) {
+    let mut open = JoinSet::new();
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        while open.try_join_next().is_some() {}
+        if open.len() < CONNECTIONS {
+            let (engine, name) = (engine.clone(), name.clone());
+            open.spawn(async move { pass(stream, &engine, &name).await });
+        }
+    }
+}
+
+async fn pass(stream: TcpStream, engine: &Engine, name: &str) {
+    let _ = stream.set_nodelay(true);
+    let arguments = ["exec", "-i", name, "/system/bin/nc", "127.0.0.1", "5555"];
+    let mut command = engine.command(&arguments);
+    command.stdin(Stdio::piped()).stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return;
+    };
+    let (Some(mut to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else {
+        return;
+    };
+    let (mut read, mut write) = stream.into_split();
+    // Either side ends both. The child is killed as it is dropped.
+    tokio::select! {
+        _ = tokio::io::copy(&mut read, &mut to) => {}
+        _ = tokio::io::copy(&mut from, &mut write) => {}
+    }
+}
+
+/// Deletes the container, its network and its volume. What is gone already is no error.
+async fn remove(engine: &Engine, name: &str) -> Result<(), HostError> {
+    if !is_worker_avd_name(name) {
+        return Err(HostError::Setup(format!(
+            "{name} is not a device a worker made."
+        )));
+    }
+    let mut problem = None;
+    // The engine may still be busy with the end of the container.
+    for attempt in 0..4 {
+        if attempt > 0 {
+            sleep(Duration::from_secs(1)).await;
+        }
+        problem = None;
+        for part in [
+            &["rm", "--force", "--volumes", name][..],
+            &["network", "rm", name],
+            &["volume", "rm", name],
+        ] {
+            if let Err(Refused::Said(words)) = engine.call(part, WORK).await? {
+                problem = Some(words);
+            }
+        }
+        if problem.is_none() {
+            return Ok(());
+        }
+    }
+    Err(HostError::Setup(format!(
+        "The container engine did not delete the device: {}",
+        problem.unwrap_or_default()
+    )))
+}
+
+/// Deletes the container a crashed worker left, when the device in `folder` is one. For
+/// [`World`], which then deletes the folder; it stays when this fails. Not for an async thread.
+pub(crate) fn remove_left(folder: &Path, name: &str) -> Result<(), HostError> {
+    if fs::symlink_metadata(folder.join(RECORD)).is_err() {
+        return Ok(());
+    }
+    remove_with(Engine::find()?, name)
+}
+
+fn remove_with(engine: Engine, name: &str) -> Result<(), HostError> {
+    let name = name.to_owned();
+    blocking(async move { remove(&engine, &name).await })?
+}
+
+#[async_trait]
+impl DeviceBackend for ContainerHost {
+    async fn devices(&self, _refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+        Ok(match &*self.inner.stand() {
+            Stand::Empty | Stand::Left(_) => Vec::new(),
+            Stand::Off(device) => vec![device.row(DeviceState::Shutdown)],
+            Stand::Starting(device) => vec![device.row(DeviceState::Booting)],
+            Stand::Running(device, running) => {
+                vec![device.row(if running.ended.load(Ordering::SeqCst) {
+                    DeviceState::Shutdown
+                } else {
+                    DeviceState::Booted
+                })]
+            }
+            Stand::Stopping(device) => vec![device.row(DeviceState::ShuttingDown)],
+        })
+    }
+
+    /// A device that runs already stays as it is, as for an emulator.
+    async fn boot(&self, id: &str) -> DeviceResult<()> {
+        if self.runs(id) {
+            return Ok(());
+        }
+        Ok(self.power_on(id).await?)
+    }
+
+    /// Every start here is one without a saved state.
+    async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
+        Ok(self.power_on(id).await?)
+    }
+
+    async fn shutdown(&self, id: &str) -> DeviceResult<()> {
+        Ok(self.power_off(id).await?)
+    }
+
+    async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+        self.session(id)
+            .map(|session| session as Arc<dyn DeviceSession>)
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake_adb::{FakeAdb, Reply};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const PROPERTIES: &str = "ro.build.version.release=15\nro.build.version.sdk=35\n\
+         ro.system.product.cpu.abilist=x86_64,arm64-v8a\n";
+    const SHELL_IS_NOBODY: &str = "2000 1 0 none\n";
+
+    /// An engine that writes down what it is asked and then runs `script`, which sees the
+    /// arguments as `$*`.
+    fn engine(folder: &Path, script: &str) -> Engine {
+        let program = folder.join("docker");
+        let calls = folder.join("calls");
+        let text = format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n{script}\n",
+            calls.display()
+        );
+        fs::write(&program, text).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        Engine::new(program, Some(folder.to_owned()))
+    }
+
+    fn calls(folder: &Path) -> Vec<String> {
+        fs::read_to_string(folder.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Copies `build.prop` out of the made-up image.
+    fn copies() -> String {
+        format!(
+            "case \"$*\" in 'cp '*':/system/build.prop '*) for to in \"$@\"; do :; done; \
+             printf '{}' > \"$to\";; esac",
+            PROPERTIES.replace('\n', "\\n")
+        )
+    }
+
+    fn host(folder: &Path, engine: Engine, client: Adb) -> ContainerHost {
+        let (world, recovery) = World::open(&folder.join("world")).unwrap();
+        fs::write(world.user_home().join("adbkey.pub"), "public key").unwrap();
+        let options = ContainerOptions {
+            root: folder.join("world"),
+            image: "registry.example.com/android@sha256:0".into(),
+            agent_dex: None,
+            test_names: true,
+            start: StartOptions::default(),
+        };
+        let room: RoomCheck = Box::new(|_| Ok(()));
+        ContainerHost::assemble(world, engine, client, None, options, recovery, room)
+    }
+
+    fn small() -> LeaseRequest {
+        LeaseRequest {
+            memory_mb: 512,
+            ..LeaseRequest::default()
+        }
+    }
+
+    #[test]
+    fn a_container_publishes_nothing_and_nobody_in_it_becomes_root() {
+        let phone = Profile::named("phone").unwrap();
+        let request = LeaseRequest::default();
+        let made = arguments("Fleet-CI-1", "image@sha256:0", &phone, &request);
+        let text = made.join(" ");
+        for part in [
+            "--pull never",
+            "--network Fleet-CI-1",
+            "--memory 2048m --memory-swap 2048m",
+            "--mount type=bind,src=/dev/null,dst=/system/xbin/su image@sha256:0 ",
+            "ro.adb.secure=1 ro.debuggable=0",
+            "androidboot.redroid_width=1080 androidboot.redroid_height=2340",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        for never in ["--publish", "-p", "--network host", "--device"] {
+            assert!(!made.iter().any(|one| one == never) && !text.contains(&format!(" {never} ")));
+        }
+        let offline = LeaseRequest {
+            block_network: true,
+            ..request
+        };
+        let made = arguments("Fleet-CI-1", "image@sha256:0", &phone, &offline);
+        assert!(made.join(" ").contains("--network none"));
+    }
+
+    #[test]
+    fn a_request_names_a_container_by_its_prefix() {
+        let image = "container/registry.example.com/android@sha256:0";
+        assert_eq!(
+            image_of(Some(image)),
+            Some("registry.example.com/android@sha256:0")
+        );
+        assert_eq!(image_of(Some("android-35")), None);
+        assert_eq!(image_of(None), None);
+    }
+
+    #[tokio::test]
+    async fn a_device_is_written_down_before_the_engine_makes_it_and_goes_whole() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        // The first thing the engine is asked for finds the record on disk.
+        let script = format!(
+            "case \"$*\" in 'network create'*) ls '{0}'/world/avd/*/container > '{0}/seen';; esac; {1}",
+            at.display(),
+            copies()
+        );
+        let host = host(at, engine(at, &script), Adb::new(at.join("none")));
+        let made = host.prepare(&small()).await.unwrap();
+        let id = made.descriptor.id;
+        assert!(fs::read_to_string(at.join("seen")).unwrap().contains(&id));
+        assert_eq!((made.image.api, made.image.version().as_str()), (35, "15"));
+        assert_eq!(made.image.app_abis(), ["x86_64", "arm64-v8a"]);
+        assert_eq!(made.descriptor.name, "Pixel 5 (Android 15, container)");
+        assert!(host.is_off(&id) && !host.runs(&id) && !host.is_empty());
+        assert!(host.prepare(&small()).await.is_err(), "one device");
+
+        host.shut_down().await.unwrap();
+        assert!(host.is_empty());
+        assert!(host.inner.world.worker_avds().is_empty());
+        let calls = calls(at);
+        assert_eq!(
+            calls[calls.len() - 3..],
+            [
+                format!("rm --force --volumes {id}"),
+                format!("network rm {id}"),
+                format!("volume rm {id}"),
+            ]
+        );
+        assert!(host.prepare(&small()).await.is_err(), "it is shut down");
+    }
+
+    #[tokio::test]
+    async fn a_device_that_cannot_be_made_leaves_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let script = "case $1 in create) echo 'Error response from daemon: no' >&2; exit 1;; \
+                      rm) echo 'Error response from daemon: No such container: x' >&2; exit 1;; esac";
+        let host = host(at, engine(at, script), Adb::new(at.join("none")));
+        let error = host.prepare(&small()).await.unwrap_err().to_string();
+        assert!(error.contains("refused: no"), "{error}");
+        assert!(host.is_empty() && host.inner.world.worker_avds().is_empty());
+        assert!(calls(at).iter().any(|call| call.starts_with("network rm ")));
+    }
+
+    #[tokio::test]
+    async fn a_device_the_engine_keeps_is_not_forgotten() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let script = format!(
+            "case $1 in rm) echo 'Error response from daemon: busy' >&2; exit 1;; esac; {}",
+            copies()
+        );
+        let host = host(at, engine(at, &script), Adb::new(at.join("none")));
+        let id = host.prepare(&small()).await.unwrap().descriptor.id;
+        let error = host.shut_down().await.unwrap_err().to_string();
+        assert!(error.contains("did not delete"), "{error}");
+        assert!(!host.is_empty());
+        assert_eq!(host.inner.world.worker_avds(), [id]);
+    }
+
+    #[test]
+    fn what_a_crashed_worker_left_goes_only_when_the_engine_says_so() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let name = avd::new_name(true);
+        let gone = "echo \"Error response from daemon: No such container: x\" >&2; exit 1";
+        remove_with(engine(at, gone), &name).unwrap();
+        let away = "echo 'Cannot connect to the Docker daemon at unix:///x' >&2; exit 1";
+        assert!(remove_with(engine(at, away), &name).is_err());
+        assert!(remove_with(engine(at, ""), "--all").is_err());
+        // The folder of an emulator is none of the engine's business.
+        remove_left(at, &name).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_device_whose_shell_could_become_root_is_not_offered() {
+        for (who, dialog, offered) in [
+            (SHELL_IS_NOBODY, "exit 0", true),
+            ("2000 1 0 0\n", "exit 0", false),
+            ("2000 1 1 none\n", "exit 0", false),
+            ("2000 0 0 none\n", "exit 0", false),
+            ("0 1 0 none\n", "exit 0", false),
+            (SHELL_IS_NOBODY, "exit 1", false),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let at = folder.path();
+            let fake = FakeAdb::start(move |_| Reply::ok(who)).await;
+            let host = host(at, engine(at, dialog), fake.adb());
+            let closed = host.inner.close("Fleet-CI-1", "127.0.0.1:1").await;
+            assert_eq!(closed.is_ok(), offered, "{who} {dialog}");
+        }
+    }
+
+    #[tokio::test]
+    async fn adb_reaches_the_container_through_the_engine() {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = engine(folder.path(), "exec cat");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _tasks = Tasks(vec![tokio::spawn(relay(
+            listener,
+            engine,
+            "Fleet-CI-1".into(),
+        ))]);
+        for _ in 0..CONNECTIONS + 2 {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream.write_all(b"CNXN").await.unwrap();
+            let mut answer = [0; 4];
+            tokio::time::timeout(Duration::from_secs(20), stream.read_exact(&mut answer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&answer, b"CNXN");
+            stream.shutdown().await.unwrap();
+            let _ = stream.read(&mut answer).await;
+        }
+        assert_eq!(
+            calls(folder.path())[0],
+            "exec -i Fleet-CI-1 /system/bin/nc 127.0.0.1 5555"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_image_for_this_machine_is_asked_for_and_never_fetched() {
+        let info = "context) echo unix:///run/docker.sock;; info) echo '{\"OSType\":\"linux\"}'";
+        let own = if host_abi() == Some("x86_64") {
+            ("amd64", "arm64")
+        } else {
+            ("arm64", "amd64")
+        };
+        for (answer, said) in [
+            (format!("echo {}", own.0), None),
+            (format!("echo {}", own.1), Some("another one")),
+            (
+                "echo 'Error: No such image: x' >&2; exit 1".into(),
+                Some("docker pull android@sha256:0"),
+            ),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let script = format!("case $1 in {info};; image) {answer};; esac");
+            let engine = engine(folder.path(), &script);
+            let checked = check(&engine, "android@sha256:0").await;
+            match said {
+                None => assert!(checked.is_ok(), "{checked:?}"),
+                Some(said) => {
+                    let error = checked.unwrap_err().to_string();
+                    assert!(error.contains(said), "{error}");
+                }
+            }
+            assert!(
+                !calls(folder.path())
+                    .iter()
+                    .any(|call| call.contains("pull"))
+            );
+        }
+    }
+}
