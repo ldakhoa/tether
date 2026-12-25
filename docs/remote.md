@@ -189,7 +189,7 @@ browsers until the server stops or five attempts fail.
 - A single device, a live grid of several devices, or a canvas of up to nine (below).
 - Trackpad and mouse scrolling are forwarded, a trackpad pinch zooms, and scrolling up from the
   bottom edge goes Home. With a mouse, hold Option (Alt) and drag to pinch with two fingers either
-  side of the centre of the screen.
+  side of the centre of the screen. Hold Shift too to move the two fingers together.
 - **Show Touches** draws your own taps and drags on the picture as marks that fade. It is on until
   turned off in Settings or More Actions.
 - The buttons on the sides of the drawn iPhone, iPad or Android device work: volume, lock or power,

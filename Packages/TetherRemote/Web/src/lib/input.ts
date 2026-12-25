@@ -1,7 +1,9 @@
 // Pointer and keyboard on the mirrored screen, sent to the device.
 
 import { isModifierUsage, modifierBits, usageForCode } from './hid.ts';
-import { PINCH_SLOP, pinchFingers, pinchStartSpan, pinchWheelFactor } from './pinch.ts';
+import {
+  PINCH_SLOP, optionFingers, pinchFingers, pinchStartSpan, pinchWheelFactor, type OptionFingers,
+} from './pinch.ts';
 import { crownTurnForKey, crownTurnForWheel, type CrownTurn } from './crown.ts';
 import { clipboardChord, hasCommandKey } from './clipboard.ts';
 import { elementRect } from './tools.ts';
@@ -74,7 +76,19 @@ interface GestureLikeEvent extends MouseEvent {
   scale: number;
 }
 
+/** An Option pinch's fingers on the page and in the device's own coordinates, from 0 to 1. */
+interface OptionPair {
+  /** The screen they were placed on; on another one they start about its middle again. */
+  place: string;
+  view: OptionFingers;
+  native: OptionFingers;
+}
+
+const WHOLE_SCREEN: Rect = { x: 0, y: 0, width: 1, height: 1 };
+
 interface TrackedPointer extends GestureDisplay {
+  /** Both fingers, when this pointer is an Option pinch. */
+  pair?: OptionPair | null;
   fingers: number[];
   x: number;
   y: number;
@@ -138,6 +152,10 @@ export class InputController {
   /** Where the mouse is over the stage, and whether Option (Alt) is held. */
   #over: Pick<MouseEvent, 'clientX' | 'clientY'> | null = null;
   #option = false;
+  /** Whether Shift was held when the mouse last moved: an Option pinch's fingers then move together. */
+  #shift = false;
+  /** Where Option's fingers are or would go down; null again once Option is let go. */
+  #optionPair: OptionPair | null = null;
   /** Whether the marks shown last include an Option pinch's fingers. */
   #optionMarked = false;
   #cleanups: Array<() => void> = [];
@@ -414,6 +432,10 @@ export class InputController {
       viewX: view.x,
       viewY: view.y,
     };
+    if (fingers.length === 2) {
+      this.#shift = Boolean(event.shiftKey);
+      this.#placePair(pointer, view, point);
+    }
     this.#pointers.set(event.pointerId, pointer);
     this.#sendLast(pointer, 'began');
     // A browser can hold pointermove until the next animation frame. Listen
@@ -449,6 +471,8 @@ export class InputController {
     if (event.pointerType !== 'touch') {
       this.#over = { clientX: event.clientX, clientY: event.clientY };
       this.#option = Boolean(event.altKey);
+      this.#shift = Boolean(event.shiftKey);
+      if (!this.#option) this.#optionPair = null;
     }
     const pointer = this.#pointers.get(event.pointerId);
     // Option was let go of where the page did not hear of it, as over another window.
@@ -505,16 +529,40 @@ export class InputController {
       this.#pointers.delete(pointerId);
       this.#sendLast(pointer, 'ended');
     }
+    this.#optionPair = null;
     this.#emitTouchVisuals();
   }
 
-  /** Where the first of Option's two fingers would go down, while nothing is pressed yet. */
-  #optionHint(): Point | null {
+  /** Places Option's two fingers for the pointer at `view`, which is `native` on the device. */
+  #placeOption(view: Point, native: Point): OptionPair | null {
+    const { frame, deviceId, orientation } = this.#mirror;
+    if (!frame) return null;
+    const place = [deviceId, orientation, frame.x, frame.y, frame.width, frame.height].join(' ');
+    const last = this.#optionPair?.place === place ? this.#optionPair : null;
+    this.#optionPair = {
+      place,
+      view: optionFingers(frame, view, last?.view ?? null, this.#shift),
+      native: optionFingers(WHOLE_SCREEN, native, last?.native ?? null, this.#shift),
+    };
+    return this.#optionPair;
+  }
+
+  #placePair(pointer: TrackedPointer, view: Point, native: Point): void {
+    pointer.pair = this.#placeOption(view, native);
+    if (!pointer.pair) return;
+    // Moving together, the first finger stops short of the pointer when the second is at an edge.
+    ({ x: pointer.viewX, y: pointer.viewY } = pointer.pair.view.fingers[0]);
+    ({ x: pointer.x, y: pointer.y } = pointer.pair.native.fingers[0]);
+  }
+
+  /** Where Option's two fingers would go down on the page, while nothing is pressed yet. */
+  #optionHint(): [Point, Point] | null {
     if (!this.#option || !this.#over || this.#held || this.#pointers.size || this.#pinch) return null;
     const capabilities = this.#mirror.capabilities;
     if (!capabilities?.touch || !capabilities.multiTouch || !this.#mirror.touchTarget) return null;
     const view = this.#viewPoint(this.#over as MouseEvent);
-    return this.#normalised(view, false) ? view : null;
+    const native = this.#normalised(view, false);
+    return native ? this.#placeOption(view, native)?.view.fingers ?? null : null;
   }
 
   #sendPointer(event: PointerEvent, pointer: TrackedPointer, phase: TouchPhase): void {
@@ -525,6 +573,10 @@ export class InputController {
     if (!point) return;
     pointer.x = point.x;
     pointer.y = point.y;
+    if (pointer.fingers.length === 2) {
+      this.#shift = Boolean(event.shiftKey);
+      this.#placePair(pointer, view, point);
+    }
     this.#sendLast(pointer, phase);
   }
 
@@ -539,24 +591,16 @@ export class InputController {
     if (!show && !this.recordingTouches) return;
     this.#optionMarked = option;
     const active: TouchIndicator[] = [];
-    const screen = this.#mirror.frame;
-    const mirrored = ({ x, y }: Point): Point | null => screen
-      ? { x: 2 * screen.x + screen.width - x, y: 2 * screen.y + screen.height - y }
-      : null;
     for (const [id, pointer] of this.#pointers) {
       const paired = pointer.fingers.length === 2;
       const at = { x: pointer.viewX, y: pointer.viewY };
       active.push({ id: id * 2, ...at, ...(paired && { option: true }) });
-      const other = paired ? mirrored(at) : null;
+      const other = pointer.pair?.view.fingers[1];
       if (other) active.push({ id: id * 2 + 1, ...other, option: true });
     }
     // Negative, so these rings are never taken for a pointer's.
     this.#pinch?.fingers?.forEach((finger, index) => active.push({ id: -1 - index, ...finger.view }));
-    const other = hint && mirrored(hint);
-    if (hint && other) {
-      active.push({ id: -10, ...hint, option: true, hover: true });
-      active.push({ id: -11, ...other, option: true, hover: true });
-    }
+    hint?.forEach((finger, index) => active.push({ id: -10 - index, ...finger, option: true, hover: true }));
     if (show) visuals?.set(active);
     this.recordingTouches?.set(active);
   }
@@ -564,7 +608,8 @@ export class InputController {
   #sendLast(pointer: TrackedPointer, phase: TouchPhase): void {
     const touches = [{ finger: pointer.fingers[0], phase, x: pointer.x, y: pointer.y }];
     if (pointer.fingers.length === 2) {
-      touches.push({ finger: pointer.fingers[1], phase, x: 1 - pointer.x, y: 1 - pointer.y });
+      const other = pointer.pair?.native.fingers[1] ?? { x: 1 - pointer.x, y: 1 - pointer.y };
+      touches.push({ finger: pointer.fingers[1], phase, ...other });
     }
     this.#send({ ...pointer.target, touches });
   }
