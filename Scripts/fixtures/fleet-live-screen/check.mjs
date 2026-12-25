@@ -151,6 +151,9 @@ const still = async screen => {
         await pause(1500)
     }
 }
+/// How far apart two pictures from one source are when the page moved between them. Two of a page
+/// that stood still are 0.0 apart, and a short scroll of a mostly empty page only 1.9.
+const MOVED = 1
 const middle = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
 
 let device
@@ -263,10 +266,10 @@ try {
         await still(screen)
         const scrolled = shown(screen, 'scrolled')
         const { apart } = compare(scrolled, upright)
-        assert.ok(apart > 2, `the screen did not scroll (${apart.toFixed(1)})`)
+        assert.ok(apart > MOVED, `the screen did not scroll (${apart.toFixed(1)})`)
         const behind = compare(scrolled, captured()).apart
         assert.ok(behind < 6, `the last picture is ${behind.toFixed(1)} apart from what the device shows`)
-        return `${numbers}, the last picture is ${behind.toFixed(1)} apart from what the device shows`
+        return `${numbers}, the page moved by ${apart.toFixed(1)}, the last picture is ${behind.toFixed(1)} apart from what the device shows`
     })
 
     await step('two fingers are down at once', async () => {
@@ -315,7 +318,9 @@ try {
         const moved = []
         const itself = []
         const behind = []
-        for (const [from, to] of [[0.8, 0.2], [0.2, 0.8]]) {
+        // The list may be at its end already, so the first drag may move nothing. The other two lead
+        // away from the end.
+        for (const [from, to] of [[0.8, 0.2], [0.2, 0.8], [0.2, 0.8]]) {
             const [before, own] = [shown(screen), captured({ turned: true })]
             await screen.drag([from, 0.5], [to, 0.5])
             await still(screen)
@@ -327,7 +332,9 @@ try {
         const numbers = `the pictures moved by ${moved.map(one => one.toFixed(1))}, ` +
             `the device's own screen by ${itself.map(one => one.toFixed(1))}, ` +
             `and at rest they were ${behind.map(one => one.toFixed(1))} apart`
-        assert.ok(Math.max(...moved) > 2 && Math.max(...behind) < 6, numbers)
+        assert.ok(Math.max(...itself) > MOVED, `the device did not scroll: ${numbers}`)
+        const differ = Math.max(...moved.map((one, at) => Math.abs(one - itself[at])))
+        assert.ok(Math.max(...moved) > MOVED && differ < MOVED && Math.max(...behind) < 6, numbers)
         turned = shown(screen, 'turned-scrolled')
         return numbers
     })
