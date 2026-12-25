@@ -268,7 +268,7 @@ try {
     // --- Turning ---
     let turned
     await step('H.264 of a turned device stays as the screen is built', async () => {
-        await screen.accepted({ type: 'orientation', orientation: 'landscape_left' })
+        const { ms } = await screen.accepted({ type: 'orientation', orientation: 'landscape_left' })
         await screen.until('word of the turn', 15, () => screen.messages.find(one =>
             ['orientation', 'format'].includes(one.type) && one.orientation === 'landscape_left'))
         await still(screen)
@@ -276,6 +276,7 @@ try {
         assert.deepEqual([format.width, format.height], portrait)
         turned = shown(screen, 'turned')
         assert.ok(compare(turned, turned).spread > 3)
+        return `turned in ${(ms / 1000).toFixed(1)} s`
     })
     await step('a drag on a turned device goes where the picture shows it', async () => {
         const moved = []
