@@ -3197,7 +3197,12 @@ impl ToolSession {
                     output
                 }
             };
-            if late && let Err(sentence) = context.check(device).await? {
+            // A start that the end of the agents' session refused read nothing, so what it says stays.
+            // The next step asks the holder itself.
+            if late
+                && !report.refused()
+                && let Err(sentence) = context.check(device).await?
+            {
                 return Ok(Self::withheld(
                     content,
                     (number, total, name),
