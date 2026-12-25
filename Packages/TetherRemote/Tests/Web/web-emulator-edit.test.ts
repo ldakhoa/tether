@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  canDuplicateEmulator,
-  canEditEmulator,
   canSave,
   changesHardware,
   coreChoices,
@@ -34,24 +32,6 @@ const device = (overrides: Partial<Device> = {}): Device => ({
   state: 'shutdown',
   canBoot: true,
   ...overrides,
-});
-
-const BOTH = new Set(['edit_emulator', 'duplicate_emulator']);
-
-test('the menu offers Edit and Duplicate only for a stopped Android emulator the host can change', () => {
-  assert.equal(canEditEmulator(device(), BOTH), true);
-  assert.equal(canDuplicateEmulator(device(), BOTH), true);
-  for (const other of [
-    device({ state: 'booted' }),
-    device({ state: 'booting' }),
-    device({ kind: 'physical' }),
-    device({ kind: 'simulator', platform: 'ios' }),
-  ]) {
-    assert.equal(canEditEmulator(other, BOTH), false, JSON.stringify(other));
-    assert.equal(canDuplicateEmulator(other, BOTH), false, JSON.stringify(other));
-  }
-  assert.equal(canEditEmulator(device(), new Set(['duplicate_emulator'])), false);
-  assert.equal(canDuplicateEmulator(device(), new Set(['edit_emulator'])), false);
 });
 
 test('the settings are read from edit_emulator, and odd answers are refused', () => {

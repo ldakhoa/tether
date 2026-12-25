@@ -211,10 +211,6 @@ export class DuoShellAnimator {
     if (!this.#moving) this.#sendRest();
   }
 
-  get streamId(): number {
-    return this.#streamId;
-  }
-
   /**
    * The page took a new stream in place of this one's: the shells go on in the new stream, for its
    * stage, from where they are, a turn under way included. Those sent for the old stream will
@@ -270,10 +266,6 @@ export class DuoShellAnimator {
   stop(): void {
     this.#stopped = true;
     clearTimeout(this.#timer);
-  }
-
-  get moving(): boolean {
-    return this.#moving;
   }
 
   #begin(): void {

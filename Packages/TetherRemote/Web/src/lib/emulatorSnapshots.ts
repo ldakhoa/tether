@@ -8,8 +8,6 @@ import type { RemoteResult } from '../types.ts';
 
 /** The longest snapshot name a browser may give, in characters. */
 export const MAX_SNAPSHOT_NAME = 64;
-/** How many of the snapshots one browser saved may be on the Mac at once. */
-export const MAX_BROWSER_SNAPSHOTS = 3;
 /** The emulator's own Quick Boot snapshot, which is never listed or saved over. */
 export const QUICK_BOOT_SNAPSHOT = 'default_boot';
 

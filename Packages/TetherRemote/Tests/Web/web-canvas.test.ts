@@ -5,8 +5,8 @@ import {
   ARRANGE_GAP, ARRANGE_SCALE, FirstShapes, CANVAS_LIMIT, CANVAS_SEED_LIMIT, CANVAS_STORAGE_KEY, MAX_LONG_SIDE, MAX_ZOOM, MIN_LONG_SIDE, MIN_ZOOM,
   addCandidates, addRefusal, arrange, bodyPoints, canvasSeedPlan, canvasSubtitle, canvasWaitingForSessions, fitViewport, hitTest,
   initialMembers, keepListed, memberBox, parseCanvasState, placeNew, readCanvasState, removeMember,
-  resizeFromCorner, revealBox, saveCanvasState, selectionAfterRemoval, selectionOnEntering, sidebarChoice,
-  stepSelection, toCanvas, toView, zoomAbout,
+  resizeFromCorner, revealBox, saveCanvasState, selectionAfterRemoval, selectionOnEntering,
+  toCanvas, toView, zoomAbout,
 } from '../../Web/src/lib/canvas.ts';
 import { SessionBook } from '../../Web/src/lib/sessions.ts';
 import type { CanvasMember } from '../../Web/src/lib/canvas.ts';
@@ -187,12 +187,8 @@ test('Add offers running devices not on the canvas and stopped ones it can start
   assert.match(addRefusal(full) ?? '', /up to 9 devices/);
 });
 
-test('The selection moves with the keyboard, follows removal and settles on entering', () => {
+test('The selection follows removal and settles on entering', () => {
   const members = [member('a'), member('b'), member('c')];
-  assert.equal(stepSelection(members, 'c', 1), 'a');
-  assert.equal(stepSelection(members, 'a', -1), 'c');
-  assert.equal(stepSelection(members, null, 1), 'a');
-  assert.equal(stepSelection([], 'a', 1), null);
   assert.equal(selectionAfterRemoval(members, 'b', 'b'), 'c');
   assert.equal(selectionAfterRemoval(members, 'c', 'c'), 'b');
   assert.equal(selectionAfterRemoval(members, 'a', 'b'), 'b');
@@ -200,8 +196,6 @@ test('The selection moves with the keyboard, follows removal and settles on ente
   assert.equal(selectionOnEntering(members, 'b'), 'b');
   assert.equal(selectionOnEntering(members, 'elsewhere'), 'a');
   assert.equal(selectionOnEntering([], 'elsewhere'), 'elsewhere');
-  assert.equal(sidebarChoice(members, 'a'), 'select');
-  assert.equal(sidebarChoice(members, 'elsewhere'), 'leave');
   assert.deepEqual(removeMember(members, 'b').map((entry) => entry.id), ['a', 'c']);
 });
 

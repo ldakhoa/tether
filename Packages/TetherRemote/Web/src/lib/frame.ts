@@ -153,12 +153,6 @@ export function isAndroidTablet(
   return Math.min(width, height) >= 600;
 }
 
-/** Native fold axis of a foldable device (matching `AndroidFoldableSpec.axis` and `DeviceShape.Hinge`). */
-export function foldableAxis(device: DeviceHint | null | undefined): FoldAxis {
-  if (device?.platform === 'android' && !isAndroidFlip(device)) return 'vertical';
-  return 'horizontal';
-}
-
 /** The Mac chooses the active Duo display by its shorter dimension in points. */
 export function foldableDisplayKind(width: number, height: number): FoldableDisplayKind {
   return Math.min(width, height) >= 560 ? 'inner' : 'cover';

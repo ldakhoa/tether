@@ -395,22 +395,6 @@ export function replaceMember(members: readonly CanvasMember[], next: CanvasMemb
 // MARK: Selection
 
 /**
- * What choosing a device in the sidebar does while the canvas shows: one on the canvas is selected
- * there and brought into view; another leaves the canvas and shows alone, as without it.
- */
-export function sidebarChoice(members: readonly CanvasMember[], id: string): 'select' | 'leave' {
-  return members.some((member) => member.id === id) ? 'select' : 'leave';
-}
-
-/** The device the selection moves to from the keyboard: the next or previous on the canvas, wrapping. */
-export function stepSelection(members: readonly CanvasMember[], selectedId: string | null, step: 1 | -1): string | null {
-  if (!members.length) return null;
-  const index = members.findIndex((member) => member.id === selectedId);
-  if (index < 0) return members[step > 0 ? 0 : members.length - 1].id;
-  return members[(index + step + members.length) % members.length].id;
-}
-
-/**
  * The selection after `removedId` leaves the canvas: unchanged unless it was the one selected,
  * then the device after it (or before it, at the end), or none when the canvas is empty.
  */

@@ -54,7 +54,6 @@ const toSummary = (rec) => ({
   openNotes: rec.notes.filter((n) => n.status === 'open').length,
   resolvedNotes: rec.notes.filter((n) => n.status === 'resolved').length,
   acceptedNotes: rec.notes.filter((n) => n.status === 'accepted').length,
-  needsUserNotes: rec.notes.filter((n) => n.status === 'needsUser').length,
   firstScreenFile: rec.context.includeScreenshot ? rec.screens[0]?.imageFile || null : null,
 });
 const storageHas = (storage, needle) => {

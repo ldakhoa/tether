@@ -16,7 +16,6 @@
 
 @theme {
   --color-canvas: var(--canvas-background);
-  --color-window: var(--window-background);
   --color-sidebar: var(--sidebar-background);
   --color-elevated: var(--elevated-background);
   --color-card: var(--card-background);
@@ -39,7 +38,6 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-error: var(--error);
-  --color-caution: var(--caution);
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
@@ -114,15 +112,11 @@
   --text-body: 13px;
   --text-callout: 12px;
   --text-subheadline: 11px;
-  --text-caption: 10px;
-  --text-title: 15px;
-  --text-code: 28px;
   --segment-height: 24px;
   --radius-banner: 14px;
   --sidebar-width: 248px;
   --inspector-width: 304px;
   --titlebar-height: 52px;
-  --row-height: 50px;
   --tile-size: 36px;
   --glass-button-size: 34px;
   --capsule-button-size: 30px;
@@ -2548,23 +2542,6 @@
 
   .inspector > .resize-handle {
     display: none;
-  }
-
-  .inspector-panel[data-tab="elements"] {
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    align-items: start;
-  }
-
-  .inspector-panel[data-tab="elements"] > .inspector-bar,
-  .inspector-panel[data-tab="elements"] > .inspector-footer {
-    grid-column: 1 / -1;
-  }
-
-  .inspector-panel[data-tab="elements"] > .inspector-list,
-  .inspector-panel[data-tab="elements"] > .details {
-    max-height: 100%;
   }
 }
 

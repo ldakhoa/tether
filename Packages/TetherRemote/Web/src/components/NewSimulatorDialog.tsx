@@ -55,7 +55,6 @@ const PLATFORM_OPTIONS: ReadonlyArray<{ value: NewDevicePlatform; label: string 
 
 export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: NewSimulatorDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const nameRef = useRef<HTMLInputElement>(null);
   const [catalogState, setCatalogState] = useState<CatalogState>({ name: 'loading' });
   const [form, setForm] = useState<NewSimulatorForm>(EMPTY_FORM);
   const [creating, setCreating] = useState(false);
@@ -235,7 +234,6 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
               Name
             </label>
             <input
-              ref={nameRef}
               id="new-simulator-name"
               type="text"
               className="mac-input w-full"

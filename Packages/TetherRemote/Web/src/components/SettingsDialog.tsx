@@ -14,7 +14,6 @@ import {
   SET_SETTING_TOOL,
   choiceLabel,
   parseHostSettings,
-  setSettingArguments,
   settingsInPane,
   withSetting,
 } from '../lib/tetherSettings.ts';
@@ -182,7 +181,7 @@ export function SettingsDialog({
     setHostSettings((current) => withSetting(current, setting.key, value));
     setHostProblem(null);
     try {
-      replyText(await callHostTool(SET_SETTING_TOOL, setSettingArguments(setting.key, value)), 'answer');
+      replyText(await callHostTool(SET_SETTING_TOOL, { key: setting.key, value }), 'answer');
     } catch (error) {
       await readHostSettings();
       setHostProblem(error instanceof Error ? error.message : String(error));

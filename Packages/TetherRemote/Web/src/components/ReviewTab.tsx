@@ -272,7 +272,6 @@ export function ReviewTab({
       openNotes: saved.notes.filter((n) => n.status === 'open').length,
       acceptedNotes: saved.notes.filter((n) => n.status === 'accepted').length,
       resolvedNotes: saved.notes.filter((n) => n.status === 'resolved').length,
-      needsUserNotes: saved.notes.filter((n) => n.status === 'needsUser').length,
     }));
   }, [changeView, discardPreview]);
 

@@ -167,7 +167,6 @@ check('parses list_reviews and get_review replies and exposes Review tab when sa
             openNotes: 1,
             resolvedNotes: 1,
             acceptedNotes: 0,
-            needsUserNotes: 0,
             firstScreenFile: 'screen-1-marked.png',
             previewText: 'Fix Watch icon alignment',
             editToken: 'tok-list-1',
@@ -234,12 +233,8 @@ check('finds the agent request_review call waiting on the selected device', () =
     outcome: 'running', byThisClient: false, ...over,
   });
   const state = (entries: unknown[]) => ({ ...agents.NO_AGENTS, entries }) as agents.AgentsState;
-  assert.equal(review.runningReviewRequest(state([entry({})]), 'D1'), 'a1');
-  assert.equal(review.runningReviewRequest(state([entry({})]), 'D2'), null);
-  assert.equal(review.runningReviewRequest(state([entry({})]), null), null);
-  assert.equal(review.runningReviewRequest(state([entry({ outcome: 'succeeded' })]), 'D1'), null);
-  assert.equal(review.runningReviewRequest(state([entry({ tool: 'tap' })]), 'D1'), null);
-  assert.equal(review.runningReviewRequest(state([entry({ byThisClient: true })]), 'D1'), null);
+  assert.deepEqual(review.runningReviewRequestIds(state([entry({ tool: 'tap' })]), 'D1'), []);
+  assert.deepEqual(review.runningReviewRequestIds(state([entry({ byThisClient: true })]), 'D1'), []);
 
   // Track every running request_review id on the device so ending one of two calls is detected.
   const reviewApi = review as Record<string, unknown>;

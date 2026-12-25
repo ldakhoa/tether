@@ -53,7 +53,6 @@ test('a dragged slider is sent on while the device still folds, the newest angle
   advance(10);
   sender.request(30);
   assert.deepEqual(sent.map((fold) => fold.degrees), [10]);
-  assert.equal(sender.queued, 30);
   advance(FOLD_SEND_INTERVAL_MS);
   assert.deepEqual(sent.map((fold) => fold.degrees), [10, 30]);
 

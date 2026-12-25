@@ -417,7 +417,7 @@ check('groups devices into the sidebar’s sections, running ones first', () => 
     device('e', 'Test iPhone', 'physical', 'unavailable', { unavailabilityReason: 'Locked' }),
     device('f', 'Old iPhone', 'simulator', 'unavailable'),
   ];
-  const sections = devices.deviceSections(list);
+  const sections = devices.arrangeDeviceSections(list, { order: 'name' });
   assert.deepEqual(sections.map((section) => section.title),
     ['Devices', 'Simulators', 'Android Emulators', 'Unavailable']);
   // Devices stays, empty, so the page can say none is connected.

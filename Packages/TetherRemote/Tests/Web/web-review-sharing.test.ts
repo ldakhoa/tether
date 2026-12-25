@@ -120,7 +120,6 @@ function makeSummary(overrides: Partial<ReviewSummaryRecord> = {}): ReviewSummar
     openNotes: 1,
     resolvedNotes: 0,
     acceptedNotes: 0,
-    needsUserNotes: 0,
     firstScreenFile: 'screen-1-marked.png',
     previewText: 'Check spacing',
     ...overrides,
@@ -384,20 +383,6 @@ test('screen preview and thumbnail helpers never advertise a note crop as a scre
   });
   assert.equal(review.screenPreviewImage(missingScreenWithCrop, missingScreenWithCrop.screens?.[0]), null);
   assert.equal(review.reviewThumbnailEntry(missingScreenWithCrop), null);
-
-  // Retaining images across status updates drops excluded screenshots when Screenshot is turned off.
-  const prevImages = {
-    'screen-1-marked.png': SCREEN_1_URL,
-    'note-1.png': CROP_BEFORE_URL,
-    'note-1-after.png': CROP_AFTER_URL,
-  };
-  assert.deepEqual(review.retainReviewImages(cropOnly, prevImages), {
-    'note-1.png': CROP_BEFORE_URL,
-    'note-1-after.png': CROP_AFTER_URL,
-  });
-  assert.deepEqual(review.retainReviewImages(screenOnly, prevImages), {
-    'screen-1-marked.png': SCREEN_1_URL,
-  });
 });
 
 test('ReviewThumbnailCache isolates crops and evicts stale list thumbnails when sharing choices change', () => {
@@ -2172,7 +2157,6 @@ test('PendingReviewCoordinator orders reversed tab/activity reads, definite clea
   const reviewApi = review as Record<string, unknown>;
   assert.equal(typeof reviewApi.PendingReviewCoordinator, 'function');
   type Coordinator = {
-    readonly owner: string | null;
     readonly list: review.PendingReviewRequest[];
     readonly ambiguous: boolean;
     setAmbiguous(value: boolean): void;

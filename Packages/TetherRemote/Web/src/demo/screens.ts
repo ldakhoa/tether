@@ -239,16 +239,12 @@ export interface Styles {
   font: string;
   fieldText: Record<Appearance, string>;
   placeholder: Record<Appearance, string>;
-  fieldFill: Record<Appearance, string>;
   /** Text size in fields, and its distance from the field's left edge. */
   fieldFont: number;
   fieldInset: number;
-  button: Record<Appearance, string>;
   buttonFont: number;
   error: Record<Appearance, string>;
   errorFont: number;
-  /** The background behind the error line. */
-  sheet: Record<Appearance, string>;
   /** The colour of a saved heart. */
   heartColor: Record<Appearance, string>;
   /** How wide the heart in the heart button is, in points. */
@@ -309,8 +305,6 @@ export interface DeviceSpec {
   bundleId: string;
   /** Lakeside's process, for the logs. */
   process: string;
-  /** The keyboard's key for submitting, as the platform names it in the log. */
-  platformName: 'ios' | 'android';
 }
 
 /** Pixels per point of the pictures in `screens/`, made by `npm run screens`. */
@@ -334,14 +328,11 @@ const appleStyles: Styles = {
   font: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif',
   fieldText: { light: '#000000', dark: '#ffffff' },
   placeholder: { light: '#c4c4c7', dark: '#5b5c62' },
-  fieldFill: { light: '#f6f7f8', dark: '#22242b' },
   fieldFont: 17,
   fieldInset: 16,
-  button: { light: '#105bff', dark: '#105bff' },
   buttonFont: 17,
   error: { light: '#e0382b', dark: '#ff6452' },
   errorFont: 15,
-  sheet: { light: '#ffffff', dark: '#16171c' },
   heartColor: { light: '#ff3c5c', dark: '#ff3c5c' },
   heartSize: 16,
 };
@@ -354,7 +345,6 @@ const androidStyles: Styles = {
   fieldInset: 17,
   buttonFont: 16,
   errorFont: 13,
-  sheet: { light: '#ffffff', dark: '#16171c' },
   heartSize: 16.5,
 };
 
@@ -377,7 +367,6 @@ export const DEVICES: readonly DeviceSpec[] = [
     scale: PICTURE_SCALE,
     bundleId: 'com.example.LakesideDemo',
     process: 'LakesideDemo',
-    platformName: 'ios',
     portrait: {
       size: { width: 402, height: 874 },
       // Only the iPhone has a picture of a wrong password.
@@ -457,7 +446,6 @@ export const DEVICES: readonly DeviceSpec[] = [
     scale: PICTURE_SCALE,
     bundleId: 'com.example.LakesideDemo',
     process: 'LakesideDemo',
-    platformName: 'ios',
     // The cover display, in use while the Duo is closed.
     portrait: {
       size: { width: 466, height: 678 },
@@ -595,7 +583,6 @@ export const DEVICES: readonly DeviceSpec[] = [
     scale: PICTURE_SCALE,
     bundleId: 'com.example.lakeside',
     process: 'com.example.lakeside',
-    platformName: 'android',
     portrait: {
       size: { width: 393, height: 851 },
       pictures: pictures('pixel', { light: COMMON, dark: COMMON }),
@@ -712,8 +699,3 @@ export const DEVICES: readonly DeviceSpec[] = [
 export { IPHONE_ID };
 export const DUO_ID = DUO;
 export const PIXEL_ID = PIXEL;
-
-/** The name of a place's control, for the agent's summaries (`Tap "Reserve"`). */
-export function controlLabel(screen: ScreenName, place: PlaceName): string | undefined {
-  return FLOW[screen].controls.find((control) => control.place === place)?.label;
-}

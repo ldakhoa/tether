@@ -55,11 +55,6 @@ export class ShellClock {
     return this.#anchor !== null;
   }
 
-  /** The display's refresh interval as measured from the refreshes seen so far. */
-  get refreshIntervalMs(): number {
-    return this.#refreshMs;
-  }
-
   reset(): void {
     this.#anchor = null;
     this.#shown = null;

@@ -340,11 +340,6 @@ export class Presenter<T> {
     this.#base = new WindowMinimum(baseWindowMs);
   }
 
-  /** The display's refresh interval as measured, in ms. */
-  get refreshIntervalMs(): number {
-    return this.#refreshMs;
-  }
-
   /** Frames waiting. */
   get length(): number {
     return this.#queue.length;

@@ -4,7 +4,6 @@ import {
   canChangeHostSettings,
   choiceLabel,
   parseHostSettings,
-  setSettingArguments,
   settingsInPane,
   withSetting,
 } from '../../Web/src/lib/tetherSettings.ts';
@@ -70,9 +69,7 @@ test('a host offers its settings when it lists both tools', () => {
   assert.equal(canChangeHostSettings(new Set()), false);
 });
 
-test('a change names the key and the new value, and shows before the host answers', () => {
-  assert.deepEqual(setSettingArguments('slim_simulators', false), { key: 'slim_simulators', value: false });
-  assert.deepEqual(setSettingArguments('recording_format', 'mov'), { key: 'recording_format', value: 'mov' });
+test('a change shows before the host answers', () => {
   const settings = parseHostSettings(reply({ settings: [SLIM, FORMAT] }));
   const changed = withSetting(settings, 'recording_format', 'mov');
   assert.equal(changed[1]?.value, 'mov');

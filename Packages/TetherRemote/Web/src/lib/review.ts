@@ -89,7 +89,6 @@ export interface ReviewSummaryRecord {
   openNotes: number;
   resolvedNotes: number;
   acceptedNotes: number;
-  needsUserNotes: number;
   firstScreenFile?: string | null;
   previewText?: string | null;
 }
@@ -1347,36 +1346,6 @@ export function noteCropImages(
   return out;
 }
 
-/** Keeps only previously fetched inline images still permitted and referenced by `review`. */
-export function retainReviewImages(
-  review: Pick<SavedReviewRecord, 'context' | 'screens' | 'notes'>,
-  prevImages?: Record<string, string>,
-): Record<string, string> | undefined {
-  if (!prevImages) return undefined;
-  const allowed = new Set<string>();
-  if (review.context?.includeScreenshot !== false) {
-    for (const screen of review.screens ?? []) {
-      const marked = nonEmptyFilename(screen.markedImageFile);
-      const raw = nonEmptyFilename(screen.imageFile);
-      if (marked) allowed.add(marked);
-      if (raw) allowed.add(raw);
-    }
-  }
-  if (review.context?.includeCrops !== false) {
-    for (const note of review.notes) {
-      const before = nonEmptyFilename(note.cropFile);
-      const after = nonEmptyFilename(note.resolution?.afterCropFile);
-      if (before) allowed.add(before);
-      if (after) allowed.add(after);
-    }
-  }
-  const retained: Record<string, string> = {};
-  for (const [file, dataUrl] of Object.entries(prevImages)) {
-    if (allowed.has(file)) retained[file] = dataUrl;
-  }
-  return Object.keys(retained).length > 0 ? retained : undefined;
-}
-
 interface CachedReviewThumbnail {
   version: string;
   editToken: string | null;
@@ -1518,10 +1487,6 @@ export class ReviewThumbnailCache {
   delete(deviceId: string, reviewId: string, options?: ReviewThumbnailCacheOptions): boolean {
     return this.#entries.delete(this.#key(deviceId, reviewId, options?.scope));
   }
-
-  clear(): void {
-    this.#entries.clear();
-  }
 }
 
 /** Formats a self-contained Markdown prompt for pasting into any AI coding agent. */
@@ -1569,19 +1534,6 @@ export function formatCopyPrompt(options: {
     }
   }
   return `${lines.join('\n').trim()}\n`;
-}
-
-/**
- * The id of the agent's `request_review` call still waiting on `deviceId`, from the pushed agent
- * activity, or null. The page uses it to learn that an agent is waiting without polling
- * `list_reviews`.
- */
-export function runningReviewRequest(state: AgentsState, deviceId: string | null): string | null {
-  if (!deviceId) return null;
-  const entry = state.entries.find(
-    (e) => e.tool === 'request_review' && e.outcome === 'running' && e.deviceId === deviceId && !e.byThisClient,
-  );
-  return entry?.id ?? null;
 }
 
 /**
@@ -1706,7 +1658,6 @@ export class PendingReviewCoordinator {
   #list: PendingReviewRequest[] = [];
   #ambiguous = false;
 
-  get owner(): string | null { return this.#owner; }
   get list(): PendingReviewRequest[] { return this.#list; }
   get ambiguous(): boolean { return this.#ambiguous; }
 

@@ -158,7 +158,6 @@ export function ReviewOverlay({
   const [showColors, setShowColors] = useState(false);
   const [showLinkMenu, setShowLinkMenu] = useState(false);
   const colorButton = useRef<HTMLButtonElement>(null);
-  const svgRef = useRef<SVGSVGElement | null>(null);
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -413,7 +412,6 @@ export function ReviewOverlay({
 
         {/* Interactive SVG drawing surface in upright device points */}
         <svg
-          ref={svgRef}
           viewBox={`0 0 ${uprightPoints.width} ${uprightPoints.height}`}
           preserveAspectRatio="none"
           className={`absolute inset-0 w-full h-full touch-none ${cursorClass}`}
@@ -512,9 +510,6 @@ export function ReviewOverlay({
                           strokeLinecap="round"
                           strokeLinejoin="round"
                         />
-                      )}
-                      {shape.kind === 'text' && (
-                        <g />
                       )}
                       {anchor && shape.kind !== 'text' && (
                         <g>

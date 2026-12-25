@@ -28,18 +28,6 @@ export interface EmulatorSettings {
   hostCores: number;
 }
 
-/** Whether a row's menu offers Edit… and Duplicate…: a stopped Android emulator on a host that
- * offers the tool. */
-export function canEditEmulator(device: Device, tools: ReadonlySet<string>): boolean {
-  return device.kind === 'emulator' && device.platform === 'android' && device.state === 'shutdown'
-    && tools.has(EDIT_TOOL);
-}
-
-export function canDuplicateEmulator(device: Device, tools: ReadonlySet<string>): boolean {
-  return device.kind === 'emulator' && device.platform === 'android' && device.state === 'shutdown'
-    && tools.has(DUPLICATE_TOOL);
-}
-
 const whole = (value: unknown, min: number, max: number): number | null =>
   typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : null;
 

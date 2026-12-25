@@ -78,13 +78,6 @@ export function resolvePageTheme(id: string | null | undefined, mode: ThemeMode,
   return { theme, scheme, variant: theme[scheme] ?? null };
 }
 
-/** The display name of a theme in an appearance, such as "Rosé Pine Dawn". */
-export function variantDisplayName(theme: PageTheme, scheme: ThemeScheme): string {
-  const variantName = theme[scheme]?.variantName;
-  if (!variantName || theme.name.toLowerCase().includes(variantName.toLowerCase())) return theme.name;
-  return `${theme.name} ${variantName}`;
-}
-
 /** The line under the appearance choice, as the Mac's Settings words it. */
 export function appearanceNote(theme: PageTheme): string {
   const only = onlyScheme(theme);

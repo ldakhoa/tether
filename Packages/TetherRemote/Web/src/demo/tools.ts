@@ -627,7 +627,6 @@ function reviewSummary(review: DemoSavedReview): Record<string, unknown> {
     openNotes: count('open'),
     resolvedNotes: 0,
     acceptedNotes: count('accepted'),
-    needsUserNotes: 0,
     previewText: review.notes.find((note) => note.text.trim())?.text.trim() ?? null,
   };
 }

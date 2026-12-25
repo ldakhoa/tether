@@ -11,7 +11,7 @@
 //   does: what the host sends beyond that waits in the host, which can then see it.
 // - Delay (`delayMs`): every byte arrives this much later, in order.
 // - Stalls (`stallMs`, `stallEveryMs`): like bursts, but long, as a link that stops for a moment.
-// - A dropped connection (`dropAfterMs`): every connection open at that moment is cut once.
+// - A dropped connection (`drop`): every connection open at that moment is cut once.
 //
 // Only the direction from the host to the page is shaped: what the page sends (input, acknowledgements)
 // is small and its delays are a separate question.
@@ -29,7 +29,6 @@ export interface LinkShape {
   delayMs?: number;
   stallMs?: number;
   stallEveryMs?: number;
-  dropAfterMs?: number;
   seed?: number;
 }
 
@@ -39,7 +38,7 @@ export interface Link {
   holds: number;
   heldMs: number;
   drops: number;
-  /** Cuts every connection the link has accepted, once, as `dropAfterMs` does at its time. */
+  /** Cuts every connection the link has accepted. */
   drop(): void;
   close(): Promise<void>;
 }
@@ -169,15 +168,12 @@ export async function startLink(targetPort: number, shape: LinkShape): Promise<L
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const address = server.address();
   link.port = typeof address === 'object' && address ? address.port : 0;
-  let dropTimer: ReturnType<typeof setTimeout> | undefined;
   link.drop = () => {
     link.drops += 1;
     for (const end of [...connections]) end();
   };
-  if (shape.dropAfterMs !== undefined) dropTimer = setTimeout(link.drop, shape.dropAfterMs);
   link.close = async () => {
     closed = true;
-    if (dropTimer) clearTimeout(dropTimer);
     for (const end of [...connections]) end();
     await new Promise<void>((done) => server.close(() => done()));
   };

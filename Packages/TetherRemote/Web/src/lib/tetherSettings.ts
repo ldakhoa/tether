@@ -66,11 +66,6 @@ export function settingsInPane(settings: readonly HostSetting[], pane: string): 
   return settings.filter((setting) => setting.pane === pane);
 }
 
-/** The arguments of `set_tether_setting`. */
-export function setSettingArguments(key: string, value: boolean | string): Record<string, unknown> {
-  return { key, value };
-}
-
 /** The list with one setting changed, for showing a change before the host confirms it. */
 export function withSetting(
   settings: readonly HostSetting[],
