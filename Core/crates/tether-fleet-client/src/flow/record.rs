@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Case, Flow};
 use crate::devices::Row;
-use crate::http_client::{HttpClient, REQUEST_LIMIT, SCREENSHOT_LIMIT};
+use crate::http_client::{HttpClient, SCREENSHOT_LIMIT};
 use crate::problem::Problem;
 use crate::remote_connect::RemoteUrl;
 use crate::render;
@@ -188,10 +188,14 @@ fn drop_results(body: &mut Value) -> bool {
     dropped
 }
 
-/// A list of flows as the hub takes it: without the results when they make it too large. Each is
-/// then posted on its own.
+/// The largest list of flows that is sent with its results. A request has ten seconds to arrive
+/// whole, also over a slow link, so this is well below what the hub takes.
+const LISTED_RESULTS_LIMIT: usize = 256 * 1024;
+
+/// A list of flows as it is sent: without the results when they make it large. Each is then posted
+/// on its own.
 fn fitted(mut body: Value) -> Value {
-    if body.to_string().len() > REQUEST_LIMIT {
+    if body.to_string().len() > LISTED_RESULTS_LIMIT {
         drop_results(&mut body);
     }
     body
@@ -971,5 +975,12 @@ mod tests {
         });
         run.result(4, body.clone()).unwrap();
         assert_eq!(server.join().unwrap(), body);
+    }
+
+    #[test]
+    fn a_large_list_of_flows_is_sent_without_its_results() {
+        let list = |message: usize| json!({"flows": [{"name": "a", "result": {"failureMessage": "x".repeat(message)}}]});
+        assert_eq!(fitted(list(200 * 1024)), list(200 * 1024));
+        assert_eq!(fitted(list(256 * 1024)), json!({"flows": [{"name": "a"}]}));
     }
 }

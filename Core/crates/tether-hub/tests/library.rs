@@ -2286,6 +2286,9 @@ async fn results_sent_with_a_list_are_stored_like_results_posted_one_by_one() {
     bad[2]["result"]["status"] = json!("maybe");
     let refused = post("/api/v1/runs", json!({"client":"test","flows":bad})).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let bare = json!([{"name":"first","result":"passed"}]);
+    let refused = post("/api/v1/runs", json!({"client":"test","flows":bare})).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     let runs = ok(fleet.get("/api/v1/runs", &admin).await);
     assert_eq!(runs["items"].as_array().unwrap().len(), 1);
     let run = ok(post("/api/v1/runs", json!({"client":"test","flows":listed})).await);

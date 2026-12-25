@@ -173,11 +173,15 @@ fn store_results(database: &Connection, run: &str, flows: &[Value]) -> Result<bo
     let mut stored = false;
     for (index, flow) in flows.iter().enumerate() {
         let fields = &flow["result"];
-        if fields.is_object() {
-            crate::unkept::check_run(database, run, &["flows", &index.to_string()], fields)?;
-            result(database, run, index as i64, fields)?;
-            stored = true;
+        if fields.is_null() {
+            continue;
         }
+        if !fields.is_object() {
+            return Err(invalid("Expected a passed, failed or skipped result."));
+        }
+        crate::unkept::check_run(database, run, &["flows", &index.to_string()], fields)?;
+        result(database, run, index as i64, fields)?;
+        stored = true;
     }
     Ok(stored)
 }
