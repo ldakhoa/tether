@@ -30,6 +30,8 @@ $SIG{USR1} = sub { $usr1 = 1 }; $SIG{TERM} = sub { $term = 1 };
 sub put { my ($path, $text) = @_; open(my $f, '>', $path) or die; print $f $text; close $f; }
 if ($b eq 'refused') { print qq({"event":"error","message":"No space for a device."}\n); exit 1; }
 umask 077;
+put($o{socket} . '.lock', '');
+put($o{socket} . '.state', 'off');
 my $device;
 if ($o{'fleet-baseline'} =~ /^pixel/) {
   $device = 'Fleet-CI-00000000-0000-0000-0000-00000000A001';
@@ -200,6 +202,23 @@ fn a_prepared_device_becomes_one_version_and_leaves_nothing_else() {
     let next = world.ready("shop@2", &saved.pin());
     assert_eq!(next.record.from, saved.pin());
     next.remove(&machine).unwrap();
+}
+
+#[test]
+fn discarding_a_preparation_removes_only_the_daemons_files() {
+    let world = World::new("");
+    let machine = Fake::default();
+    let prep = world.ready("shop@1", "phone@1");
+    let dir = folder(&world.pool, "shop@1");
+    let other = dir.join("other.state");
+    std::fs::write(&other, "keep").unwrap();
+    drop(prep);
+    let error = discard(&world.pool, "shop@1", &machine).unwrap_err();
+    assert!(error.contains("holds something else"), "{error}");
+    assert_eq!(std::fs::read_to_string(other).unwrap(), "keep");
+    assert!(!dir.join("s.state").exists());
+    assert!(!dir.join("s.lock").exists());
+    assert_eq!(*machine.deleted.borrow(), [UDID]);
 }
 
 #[test]

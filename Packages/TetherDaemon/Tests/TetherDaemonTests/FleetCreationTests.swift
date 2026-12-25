@@ -18,7 +18,7 @@ struct FleetCreationTests {
         let slot = FleetOpenSlot(id: "fake")
         let place: FleetWorkerPlace
         let creation: FleetCreation
-        let output = DaemonOutput(json: true)
+        let output: DaemonOutput
         let ended = Mutex(0)
 
         /// - Parameters:
@@ -27,7 +27,8 @@ struct FleetCreationTests {
         ///   - making: runs right before the device is made, after its place was taken.
         init(
             places: [String] = ["1"], draining: Bool = false, shortage: HubCreationFailure? = nil, overloaded: [Bool] = [],
-            patience: Duration = .seconds(30), usual: Duration = .seconds(60), making: @escaping @Sendable () async throws -> Void = {}
+            patience: Duration = .seconds(30), usual: Duration = .seconds(60),
+            output: DaemonOutput = DaemonOutput(json: true), making: @escaping @Sendable () async throws -> Void = {}
         ) throws {
             let root = FileManager.default.temporaryDirectory.appending(path: "FleetCreation-" + UUID().uuidString)
             let folders = ["", "pool", "state"] + places.map { "pool/" + $0 }
@@ -36,6 +37,7 @@ struct FleetCreationTests {
                     at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             }
             self.root = root
+            self.output = output
             place = FleetWorkerPlace(taking: { simulator in
                 try FleetWorkerPool(root.appending(path: "pool"), state: root.appending(path: "state"), simulator: simulator)
             }, reserved: { _ in })
@@ -270,7 +272,19 @@ struct FleetCreationTests {
         #expect(!quick.output.hub.pending.contains { $0.event == "creation_stalled" })
         try await quick.retire()
 
-        let slow = try Bench(usual: .milliseconds(20)) { try await Task.sleep(for: .milliseconds(400)) }
+        // Keep the make step open until the watch has reported it. On a busy Mac both timers
+        // could wake together and creation could finish before the watch even ran.
+        let output = DaemonOutput(json: true)
+        let slow = try Bench(usual: .milliseconds(20), output: output) {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !output.hub.pending.contains(where: { $0.event == "creation_stalled" }) {
+                guard ContinuousClock.now < deadline else {
+                    Issue.record("The worker did not report the stall while making the device.")
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
         _ = try await slow.create()
         let told = slow.output.hub.pending.filter { $0.event == "creation_stalled" }
         #expect(told.count == 1)

@@ -382,7 +382,12 @@ tether hub config set admin-tokens on
 tether hub token create --admin --name "Night shift" --days 30
 ```
 
-The token is shown once and works for at most 90 days. With several administrators, add `--person`
+With this setting on, administrators can also use **Settings → Tokens → New token**
+and choose **Administrator**. For read access to events, bookings and usage alone,
+choose **Operations**. To limit a device token, review its ID under **Hub → Pools**
+before giving the token to a client.
+
+The administrator token is shown once and works for at most 90 days. With several administrators, add `--person`
 with an ID or an address. Put the token in a file that only you can read (`chmod 600`), then on the
 other computer:
 

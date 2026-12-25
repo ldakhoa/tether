@@ -616,11 +616,17 @@ struct LiveInputSessionTests {
         let session = try await session(setup)
         var states = session.screenStateUpdates().makeAsyncIterator()
         try #require(await states.next() == .locked)
-        // As over Wi-Fi: a reading takes longer than the whole code.
-        setup.deviceCtl.lockDelay.withLock { $0 = .seconds(1) }
-        let start = ContinuousClock.now
-        try await session.enterPasscode(try #require(Passcode("012345")))
-        #expect(ContinuousClock.now - start < .seconds(4))
+        // As over Wi-Fi: a reading takes longer than the whole code. From the first key on it takes far
+        // longer than the slowest Mac needs for all of them, so a key that waited for one would show.
+        let deviceCtl = setup.deviceCtl
+        deviceCtl.lockDelay.withLock { $0 = .seconds(1) }
+        let firstKey = Mutex<ContinuousClock.Instant?>(nil)
+        try await session.enterPasscode(try #require(Passcode("012345")), onFirstKey: {
+            deviceCtl.lockDelay.withLock { $0 = .seconds(60) }
+            firstKey.withLock { $0 = .now }
+        })
+        let began = try #require(firstKey.withLock { $0 })
+        #expect(ContinuousClock.now - began < .seconds(60))
         let channel = try #require(setup.opener.latest)
         #expect(channel.sent == emptied + keys([0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22]))
         for (earlier, later) in zip(channel.times, channel.times.dropFirst()) {

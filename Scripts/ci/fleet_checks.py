@@ -28,12 +28,6 @@ def portable_node():
                         for path in FIXTURES.glob(pattern) if str(path) not in MAC_NODE and path.is_file()))
 
 
-def portable_only(event, files):
-    """Deleted or unknown inputs and manual runs retain the full Mac check."""
-    covered = set(portable_node()).union(path for path in PORTABLE_PYTHON if Path(path).is_file())
-    return event == "pull_request" and bool(files) and set(files) <= covered
-
-
 def triggers_host(path):
     """The Fleet CLI has Apple-only integration tests."""
     if path.startswith("Core/crates/tether-fleet/tests/"):
@@ -47,20 +41,6 @@ def triggers_host(path):
 
 def host_required(files):
     return not files or any(map(triggers_host, files))
-
-
-def mac_checks(event, files):
-    """Choose Fleet work once on Linux. Unknown diffs and manual runs keep both checks."""
-    if event != "pull_request" or not files:
-        return "both"
-    if not host_required(files) or portable_only(event, files):
-        return "none"
-    if all(re.fullmatch(r"Core/crates/[^/]+/tests/.+", path) for path in files):
-        return "rust"
-    if any(path in WORKFLOWS or path.startswith(("Core/", ".github/actions/mac-build/fleet/",
-                                                "Scripts/ci/")) for path in files):
-        return "both"
-    return "demo"
 
 
 def fixture_test(path):

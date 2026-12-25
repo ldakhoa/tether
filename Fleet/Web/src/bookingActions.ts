@@ -25,7 +25,8 @@ export interface Release {
   items: (Hold & { result: 'released' | 'cleaning' | 'unreachable' | 'refused'; message?: string })[];
 }
 
-interface Booking {
+export interface Booking {
+  handover?: 'open' | 'attached' | null;
   booking: string;
   token: string | null;
   tokenName: string | null;
@@ -64,6 +65,7 @@ interface Connection {
 }
 
 export interface MyBooking extends Connection {
+  handover?: 'open' | 'attached' | null;
   kind: 'booking';
   requestId: string;
   label: string | null;
@@ -130,4 +132,29 @@ export function changeBooking(row: MyBooking, change: 'cancel' | 'renew', total?
   return hubRequest<{ status: string; reason?: string; expiresAt?: number }>(
     `/api/account/bookings/${segment(row.requestId)}/${change}`,
     { body: { tokenId: row.token.id, ...(change === 'renew' && { leaseSeconds: total }) } });
+}
+
+// A booking can move between lists during review. Only the same request by
+// the same owner can be confirmed, even if its name has been reused.
+export function reviewedBooking(row: Booking, orders?: Orders) {
+  if (!orders) return;
+  const same = (item: Booking) => item.booking === row.booking && item.token === row.token && item.created === row.created;
+  return orders.waiting.items.find(same) ?? orders.held.items.find(same);
+}
+
+type HandoverRequest = Pick<Booking, 'token' | 'booking' | 'status' | 'handover'>;
+
+export function canHandOver(row: HandoverRequest) {
+  return !!row.token && row.handover !== 'attached' && ['pending', 'preparing', 'reserved'].includes(row.status);
+}
+
+export async function handOver(row: HandoverRequest, action: 'issue' | 'revoke') {
+  const issuing = action === 'issue';
+  if (!row.token || (issuing ? !canHandOver(row) : !row.handover)) {
+    throw Error('The booking has changed. Review its status first.');
+  }
+  const path = '/api/operations/bookings/' + segment(row.booking) + '/handover' + (issuing ? '' : '/revoke');
+  const result = await hubRequest<{ status: string; secret?: string }>(path, { body: { tokenId: row.token } });
+  if (issuing && !result.secret) throw Error('No secret was returned. Check the handover before continuing.');
+  return { status: result.status, secret: issuing ? result.secret : undefined };
 }

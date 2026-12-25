@@ -307,6 +307,12 @@ button.primary:disabled { opacity: .6; }
 }
 .account #access { max-width: 400px; margin: 24px auto; }
 .account #access .detail { margin-top: 0; }
+#terminal { overflow-wrap: anywhere; }
+#terminal-code { grid-template-columns: minmax(0, 1fr) auto; }
+#terminal-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+#terminal-details dt { color: var(--secondary); }
+#terminal-details dd { margin: 0; font-variant-numeric: tabular-nums; }
+#terminal-review .actions { justify-content: end; flex-wrap: wrap; }
 .actions { display: flex; gap: 8px; flex-shrink: 0; }
 .actions .favorite { padding: 0 4px; font-size: 20px; border-color: transparent; color: var(--secondary); }
 .actions .favorite[aria-pressed="true"] { color: var(--accent); }

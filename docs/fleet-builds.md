@@ -16,7 +16,13 @@ unconfirmed. Check **Builds** before trying again.
 
 An iOS download link ending in `.zip` or `.app` must return a ZIP with one `.app` at its root. If
 the link shows the contents of a folder, zip that folder first. You can also link directly to a
-`.tar.gz`, `.tgz` or `.apk` file. The form takes a signed `.ipa` only as a file.
+`.tar.gz`, `.tgz`, signed `.ipa` or `.apk` file.
+
+The build list shows the iOS target and minimum OS when known. **Test** in the browser
+uses virtual devices. Device builds remain available for lab use. Open a review and
+choose **Download build** to get the stored file. Reopen a **Done** review first. If
+the file is missing, you can still read the review. The author or an administrator can
+choose **Delete** beside a comment and confirm removal of the comment and its image.
 
 For iOS, put one simulator `.app` at the root of a `.app.zip`, `.tar.gz` or `.tgz` archive. For
 Android choose an `.apk`, not an app bundle (`.aab`). The hub checks paths, links, archive sizes and metadata. It packages the iOS app for transfer to

@@ -39,6 +39,7 @@ export interface HubSettings {
   version: string;
   settings: Setting[];
   file_refused: boolean;
+  fault?: string;
   at_the_hub: { ability: string; command: string; why: string }[];
 }
 

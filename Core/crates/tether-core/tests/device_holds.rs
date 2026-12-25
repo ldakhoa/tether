@@ -1188,6 +1188,98 @@ async fn a_start_the_mac_stops_at_once_is_not_said_to_run() {
     assert!(running(&holds).iter().all(|(event, ..)| *event == "left"));
 }
 
+/// A rolling buffer that takes `0` to start.
+struct SlowBuffers(Duration);
+
+#[async_trait::async_trait]
+impl tether_core::tools::buffer::RollingBufferHost for SlowBuffers {
+    async fn buffer(
+        &self,
+        _: &str,
+        _: &tether_core::tools::buffer::BufferCall,
+    ) -> Result<tether_core::tools::buffer::BufferResult, String> {
+        tokio::time::sleep(self.0).await;
+        Ok(tether_core::tools::buffer::BufferResult {
+            json: "{}".into(),
+            jpeg: None,
+        })
+    }
+}
+
+/// The answer to a call that starts a recording and a buffer slowly, on a Mac that stops them at
+/// once. A person takes the device before the first of them has started.
+async fn answer_to_a_slow_start(tool: &str, arguments: Value) -> (Harness, Result<String, String>) {
+    let slow = Duration::from_secs(2);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    holds
+        .stops_at_once
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let shared = holds.clone();
+    let h = Harness::with(vec![], move |t| {
+        t.holds = Some(shared);
+        t.recording = Some(Arc::new(SlowRecorder {
+            inner: Arc::new(FakeRecorder::default()),
+            delay: slow,
+        }));
+        t.rolling_buffer = Some(Arc::new(SlowBuffers(slow)));
+    });
+    h.session.keep_to_device_holds();
+    let Value::Object(arguments) = arguments else {
+        unreachable!()
+    };
+    let (answer, ()) = tokio::join!(h.session.call(tool, &arguments), async {
+        tokio::time::sleep(slow / 2).await;
+        holds.hold_for_person("FAKE-IPHONE");
+    });
+    let output = answer.unwrap();
+    let text = output.joined_text();
+    (h, if output.is_error { Err(text) } else { Ok(text) })
+}
+
+const SLOW_STARTS: [(&str, &str); 2] = [
+    ("start_recording", "The recording"),
+    ("buffer_start", "The rolling frame buffer"),
+];
+
+/// After a second the device's holder is asked again before a call says what it read. A start
+/// that the Mac stops read nothing, so how long it took does not change its answer.
+#[tokio::test(start_paused = true)]
+async fn a_slow_start_the_mac_stops_says_so_too() {
+    for (tool, what) in SLOW_STARTS {
+        let (_, answer) = answer_to_a_slow_start(tool, json!({"device": "FAKE-IPHONE"})).await;
+        assert_eq!(
+            answer.unwrap(),
+            format!(
+                "{what} on Fake iPhone is scheduled to stop because your session on the device had ended."
+            )
+        );
+    }
+}
+
+/// As a step of a batch too. The next step asks the holder itself, so it does not run.
+#[tokio::test(start_paused = true)]
+async fn a_slow_start_the_mac_stops_says_so_in_a_batch_and_ends_it() {
+    for (tool, what) in SLOW_STARTS {
+        let stops = format!(
+            "Step 1 ({tool}): {what} on Fake iPhone is scheduled to stop because your session on the device had ended."
+        );
+        let alone = json!({"device": "FAKE-IPHONE", "steps": [{"tool": tool}]});
+        let (_, answer) = answer_to_a_slow_start("batch", alone).await;
+        assert_eq!(answer.unwrap(), format!("Ran 1 step.\n{stops}"));
+
+        let more = json!({
+            "device": "FAKE-IPHONE",
+            "steps": [{"tool": tool}, {"tool": "press_button", "button": "home"}],
+        });
+        let (h, answer) = answer_to_a_slow_start("batch", more).await;
+        let text = answer.unwrap_err();
+        assert!(text.contains(&stops), "{text}");
+        assert!(text.contains("is in use by Someone"), "{text}");
+        let phone = h.backend.fake_session("FAKE-IPHONE").unwrap();
+        assert!(phone.events().is_empty(), "{:?}", phone.events());
+    }
+}
+
 /// Waits until the fake has heard `count` start events.
 async fn starts(holds: &FakeDeviceHolds, count: usize) -> Vec<(&'static str, String)> {
     for _ in 0..200 {

@@ -208,6 +208,12 @@ rule: to go back to an older hub, restore the backup taken before the upgrade. C
 `tether-hub sign-in-proxy check`, and a token with `tether-hub sign-in-proxy test < token.txt`
 (see [the commands](fleet-cli.md#sign-in-proxy-commands)).
 
+On the sign-in page, open **Company sign-in**. **Settings → Profile** lists your
+linked identities. Use your password there to confirm or unlink your company sign-in.
+Administrators manage other accounts under **Settings → Hub → Sign-in links**.
+Verify the issuer and subject with the member first. Unlinking ends their company
+sessions and they may need a password reset to get back in.
+
 ### What the hub accepts
 
 - **Tokens.** RS256 keys of 2048 to 8192 bits and ES256, with the algorithm taken from the key.

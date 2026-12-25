@@ -8,7 +8,7 @@ import { captureName, saveBlob } from './saving.ts';
 
 const FPS = 30;
 const AVC_LEVEL_51_MACROBLOCKS_PER_SECOND = 983_040;
-const SAVE_AT_BYTES = 512 * 1024 * 1024;
+export const DEFAULT_RECORDING_BYTES = 512 * 1024 * 1024;
 const PREPARATION_TIMEOUT_MS = 10_000;
 const FORMATS = [
   'video/mp4;codecs=avc1',
@@ -85,6 +85,7 @@ export interface SessionCapture {
 }
 
 interface CaptureOptions {
+  maxBytes?: number;
   name: string;
   input: Pick<InputController, 'recordingTouches'>;
   frame: () => Frame | null;
@@ -157,7 +158,9 @@ export function startSessionRecording(options: SessionOptions): SessionCapture {
   return { stop, discard };
 }
 
-export function recordSession({ name, input, frame, saving, finished, failed }: CaptureOptions, fullSize = false): SessionCapture {
+export function recordSession({
+  name, input, frame, saving, finished, failed, maxBytes = DEFAULT_RECORDING_BYTES,
+}: CaptureOptions, fullSize = false): SessionCapture {
   const canvas = document.createElement('canvas');
   const unsupported = 'This browser can’t record the device screen.';
   if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) throw new Error(unsupported);
@@ -248,7 +251,7 @@ export function recordSession({ name, input, frame, saving, finished, failed }: 
         if (closed || !data.size) return;
         chunks.push(data);
         bytes += data.size;
-        if (!stopping && bytes >= SAVE_AT_BYTES) {
+        if (!stopping && bytes >= maxBytes) {
           reachedLimit = true;
           stop();
         }
