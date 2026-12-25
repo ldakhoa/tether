@@ -258,7 +258,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
         if (!active()) return 'stopped';
         if (find) id = matchPress(press, tree, screen());
         if (previousSwipe && 'tap' in press) {
-          const target = Array.isArray(press.tap) ? id : press.tap.id;
+          const target = Array.isArray(press.tap) ? id : 'id' in press.tap ? press.tap.id : undefined;
           if (target && matchTargets(tree, screen()).some(candidate => candidate.id === target)) {
             listScroll = previousSwipe(tree, target);
           }
@@ -320,7 +320,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
       } else if (mode === 'verify' && observe && press && !result.evidence.reach && !result.evidence.effect
         && result.message === 'no visible element matched' && active()) {
         const target = 'tap' in press ? press.tap : press.long_press.target;
-        if (!Array.isArray(target)) {
+        if ('id' in target) {
           const repairs = await timedTree(connection, deviceId, signal, 1500)
             .then(tree => tree && active() ? repairIds(target.id, tree, screen()) : []).catch(() => []);
           if (repairs.length) result.repairs = repairs;

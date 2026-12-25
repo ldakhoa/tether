@@ -67,9 +67,9 @@ struct StreamSimulation {
         let decoder = decode ? StreamDecoder(tiles: tiles, screen: screen) : nil
         var queue = EventQueue()
         var wantKey = true
-        // Per timestamp: frame index, datagrams sent, datagrams delivered (by their header), key, and the
+        // Per timestamp: frame index, the datagrams it still lacks (by their header), key, and the
         // frame that each of the four marks of the picture was last sent with.
-        var sent: [UInt32: (index: Int, total: Int, delivered: Set<Data>, key: Bool, marks: [Int])] = [:]
+        var sent: [UInt32: (index: Int, missing: Set<Data>, key: Bool, marks: [Int])] = [:]
         var marks = [0, 0, 0, 0]
         // How many packets the first source sent: a device's reports count no others.
         var reported: UInt32 = 0
@@ -91,8 +91,8 @@ struct StreamSimulation {
             if datagram.count >= 12 {
                 let timestamp = datagram[4..<8].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
                 if var record = sent[timestamp] {
-                    record.delivered.insert(datagram.prefix(12))
-                    if record.delivered.count == record.total { incomplete.remove(record.index) }
+                    record.missing.remove(datagram.prefix(12))
+                    if record.missing.isEmpty { incomplete.remove(record.index) }
                     sent[timestamp] = record
                 }
             }
@@ -199,7 +199,11 @@ struct StreamSimulation {
             let timestamp = clock
             let datagrams = packetizer.packets(pictures, timestamp: timestamp)
             for mark in marks.indices where pictures.count != marks.count || !pictures[mark].isEmpty { marks[mark] = index }
-            sent[timestamp] = (index, datagrams.count, [], key, marks)
+            // In the first frame nothing tells the receiver that a source had a packet before the first one
+            // it gets. One that only repeats the parameter sets of the strip above is not missed either.
+            let needed = sent.isEmpty
+                ? datagrams.filter { SyntheticPacketizer.source(of: $0) == sender || !SyntheticPacketizer.hasOnlyParameterSets($0) } : datagrams
+            sent[timestamp] = (index, Set(needed.map { $0.prefix(12) }), key, marks)
             incomplete.insert(index)
             result.framesSent += 1
             if key { result.keyFramesSent += 1 }
