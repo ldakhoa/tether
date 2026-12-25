@@ -49,7 +49,9 @@ mod launching;
 mod live;
 mod outbound;
 mod own;
-pub(super) use own::{booking as own_booking, bookings as own_bookings, read as own_devices};
+pub(super) use own::{
+    booking as own_booking, bookings as own_bookings, read as own_devices, report as own_report,
+};
 mod retagged;
 mod runs;
 mod screen;
