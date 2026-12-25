@@ -1210,7 +1210,7 @@ mod tests {
 
     #[test]
     fn a_mac_without_samples_since_the_start_is_left_out() {
-        let folder = scratch("since");
+        let folder = tether_scratch::folder("since");
         let history = History::open(&folder, T0).unwrap();
         history.record("studio", reading(10.0, 10.0, false), T0 + 3600);
         history.record("old", reading(10.0, 10.0, false), T0);
@@ -1228,7 +1228,7 @@ mod tests {
 
     #[test]
     fn reading_the_load_history_does_not_wait_for_the_main_connection() {
-        let folder = scratch("held");
+        let folder = tether_scratch::folder("held");
         let history = History::open(&folder, T0).unwrap();
         history.record("studio", reading(10.0, 10.0, false), T0);
         history.flush_all().unwrap();
