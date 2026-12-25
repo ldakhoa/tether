@@ -38,6 +38,7 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false, features = 
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 tokio = { workspace = true, features = ["signal", "test-util"] }
 http-body-util = { version = "=0.1.5", features = ["channel"] }
+tether-scratch = { path = "../tether-scratch" }
 
 [lints]
 workspace = true

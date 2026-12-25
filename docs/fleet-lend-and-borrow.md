@@ -112,7 +112,7 @@ Everyone whose token may use these Macs on that hub can borrow the devices. To n
 the Macs in the hub's [pools](fleet-device-control.md#restrict-device-control-by-pool).
 
 A Linux machine lends Android emulators from
-[baselines](fleet-disposable-workers.md#workers-on-a-linux-machine) that you save first.
+[baselines](fleet-disposable-workers.md#workers-on-a-linux-machine) that you save first, and [a Windows PC](fleet-disposable-workers.md#a-windows-pc) does so inside WSL 2.
 
 ## Borrow a device
 

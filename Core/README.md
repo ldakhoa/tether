@@ -34,6 +34,7 @@ Core/
   crates/tether-hub-link        the link between a Mac and a fleet hub: protocol, connector,
                                 the Mac's load sampler, and the limits of the session grace
                                 period, the load limit and the agents' cap
+  crates/tether-scratch         temporary folders for the tests, removed when the test program ends
   crates/tether-service         `tether service`: launchd and systemd units for the hub, a Mac and its
                                 workers, shared by the three commands
   crates/tether-update          `tether update`: installs a newer version with Homebrew or npm,
