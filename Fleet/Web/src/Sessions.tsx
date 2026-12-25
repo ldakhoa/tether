@@ -246,7 +246,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
     {current === 'holds' ? <Holds key={fleet.memberId} refresh={refresh} />
       : current === 'bookings' ? <AllBookings key={fleet.memberId} refresh={refresh} />
       : current === 'history' ? <SessionHistory key={fleet.memberId} refresh={refresh} admin={fleet.role === 'admin'} />
-      : current === 'mine' ? <PersonalBookings key={fleet.memberId} refresh={refresh} />
+      : current === 'mine' ? <PersonalBookings key={fleet.memberId} owner={fleet.memberId} refresh={refresh} />
       : current === 'grid' ? <div className="pt-3"><LiveGrid key={fleet.memberId} refresh={refresh} /></div> : <>
     {!selected && <div role="search" aria-label="Sessions" className="fleet-filters">
       <FilterTabs value={filter} options={sessionFilters} ariaLabel="Filter sessions" onValueChange={filter => change({ words, filter })} />

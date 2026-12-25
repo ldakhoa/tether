@@ -27,9 +27,6 @@ use crate::session::{self, Options, exit};
 
 /// Tether's preference for the server switch, in its defaults domain.
 pub const SERVER_ENABLED_KEY: &str = "MCPServerEnabled";
-/// The distributed notification the release Tether quits on. Its object is the target's process
-/// id. Each build has its own (`AppIdentity::quit_request`), so a request reaches only that build.
-pub const QUIT_REQUEST: &str = "dev.tether.Tether.quitRequest";
 /// The name agents know the server by.
 pub const SERVER_NAME: &str = "tether";
 pub const HELPER_NAME: &str = "tether-mcp";
@@ -1167,7 +1164,6 @@ mod tests {
     fn each_build_has_its_own_names() {
         // The release's, pinned.
         let release = AppIdentity::release();
-        assert_eq!(release.quit_request(), QUIT_REQUEST);
         assert_eq!(
             headless_log(Path::new("/test/home"), &release),
             PathBuf::from("/test/home/Library/Logs/Tether/Headless.log")

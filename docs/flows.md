@@ -1184,6 +1184,15 @@ including any startup actions. Verify again after changing the selection.
 
 ### Match and Verify
 
+At the top of **Verify Flow**, choose **Keep app data** or **Clear app data here**.
+Clearing requires a launch identifier, room for the step and approval on the Mac.
+Changing this choice also updates Match and the saved file. Review the confirmation again.
+
+On a hub, **New device in Fleet CLI…** prepares a [separate disposable run](#a-new-device-for-each-flow).
+Save the YAML, set TETHER_HUB_URL to this hub and run the displayed command in the folder
+where you saved the file. It uses your selected build or a device with the app already installed.
+The terminal reports the result. The browser keeps its current device and verification history.
+
 Both passes **send real input** to the running simulator or emulator you control. Browser tools
 must be enabled on the Mac. The page doesn't reinstall the build or restore a saved screen.
 If you chose [to clear app data](#clearing-one-app), **each pass** asks you to confirm deletion

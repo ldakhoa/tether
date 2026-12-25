@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Putting made-up requests on record, for tests in other crates.
+testing = []
+
 [dependencies]
 base64.workspace = true
 brotli = "=9.1.3"

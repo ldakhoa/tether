@@ -853,12 +853,6 @@ impl<'a> Interaction<'a> {
                 self.local = Some(Local::Tab(tab, ui));
                 None
             }
-            (Ui::Confirm { id, .. }, Key::Char('y' | 'Y')) => Some((id, Some(String::new()))),
-            (Ui::Confirm { .. }, Key::Char('n' | 'N') | Key::Enter | Key::Escape) => None,
-            (ui @ Ui::Confirm { .. }, _) => {
-                self.local = Some(Local::Tab(tab, ui));
-                None
-            }
             (Ui::Prompt { id, text, .. }, Key::Enter) => Some((id, Some(text))),
             (Ui::Prompt { .. }, Key::Escape) => None,
             (
@@ -1488,7 +1482,6 @@ fn local_prompt(local: &Local) -> String {
                 .collect();
             format!("{title}: {} · Esc cancels", choices.join(" · "))
         }
-        Local::Tab(_, Ui::Confirm { text, .. }) => format!("{text} y/N"),
         Local::Tab(_, Ui::Prompt { label, text, .. }) => {
             format!("{label}: {text}▏ · Return · Esc cancels")
         }

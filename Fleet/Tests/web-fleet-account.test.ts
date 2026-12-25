@@ -180,20 +180,24 @@ test('a link that is used up or expired says so before the form, and the check u
   await page.settle();
   assert.equal(page.byId('entry').hidden, true);
   assert.equal(page.byId('explanation').textContent, 'This link has expired. Ask your administrator for a new one.');
-  // One request, with no password: the hub answers a dead link first, and a live one never signs anyone up.
-  assert.equal(page.posted.length, 1);
-  assert.equal(page.posted[0].password, '');
-  assert.equal(page.posted[0].action, 'accept');
+  assert.deepEqual(page.paths, ['/api/account/check-link']);
+  assert.deepEqual(page.posted, [{ secret: 'secret', reset: false }]);
 });
 
-test('a link that still works shows the form with the usual explanation', async () => {
-  const page = accountPage({
-    path: '/accept', hash: '#secret',
-    answer: method => method === 'GET' ? { status: 200, body: { initialized: true } } : { status: 400, body: { error: 'Choose a longer password.' } },
-  });
-  await page.settle();
-  assert.equal(page.byId('entry').hidden, false);
-  assert.equal(page.byId('explanation').textContent, 'Choose a password with at least 8 characters.');
+test('a live account invitation names the workspace and role while a reset names neither', async () => {
+  for (const reset of [false, true]) {
+    const page = accountPage({
+      path: reset ? '/reset' : '/accept', hash: '#secret',
+      answer: method => method === 'GET' ? { status: 200, body: { initialized: true } }
+        : { status: 200, body: { valid: true, workspace: 'Tundra', role: 'qa' } },
+    });
+    await page.settle();
+    assert.equal(page.byId('entry').hidden, false);
+    assert.equal(page.byId('explanation').textContent,
+      (reset ? '' : 'Join Tundra as QA. ') + 'Choose a password with at least 8 characters.');
+    assert.deepEqual(page.paths, ['/api/account/check-link']);
+    assert.deepEqual(page.posted, [{ secret: 'secret', reset }]);
+  }
 });
 
 test('a link is not declared dead when the hub cannot be asked', async () => {
@@ -202,14 +206,19 @@ test('a link is not declared dead when the hub cannot be asked', async () => {
     path: '/accept', hash: '#secret',
     answer: method => {
       if (method === 'GET') return { status: 200, body: { initialized: true } };
-      asked++;
-      throw new TypeError('Failed to fetch');
+      if (++asked === 1) throw new TypeError('Failed to fetch');
+      return { status: 200, body: { valid: true, workspace: '', role: 'viewer' } };
     },
   });
   await page.settle();
   assert.equal(asked, 1);
   assert.equal(page.byId('entry').hidden, false);
-  assert.equal(page.byId('explanation').textContent, 'Choose a password with at least 8 characters.');
+  assert.match(page.byId('explanation').textContent, /^Could not check this link/);
+  const retry = page.byId('check-link-again');
+  assert.equal(retry.hidden, false);
+  await retry.onclick();
+  assert.equal(retry.hidden, true);
+  assert.match(page.byId('explanation').textContent, /^Join this fleet as Viewer/);
 });
 
 test('a link with nothing after the address is not checked', async () => {

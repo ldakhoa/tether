@@ -7,6 +7,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use support::write_program;
+
+mod support;
 
 const ORIGIN: &str = "https://127.0.0.1:9";
 
@@ -29,8 +32,8 @@ impl Setup {
             fs::write(&path, text).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         };
-        write(
-            bin.join("ssh"),
+        write_program(
+            &bin.join("ssh"),
             format!(
                 r#"#!/bin/sh
 if [ "$1" = "-G" ]; then
@@ -43,7 +46,7 @@ exec sleep 600
             ),
             0o755,
         );
-        write(bin.join("ssh-keygen"), "#!/bin/sh\nexit 0\n".into(), 0o755);
+        write_program(&bin.join("ssh-keygen"), "#!/bin/sh\nexit 0\n", 0o755);
         write(dir.path().join("id"), "key\n".into(), 0o600);
         write(
             dir.path().join("known"),

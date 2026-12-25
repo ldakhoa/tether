@@ -263,24 +263,6 @@ impl Store {
         })
     }
 
-    /// The entry called `name` and where it is.
-    pub fn find(&self, name: &str) -> Result<(Entry, PathBuf), Code> {
-        if !names::valid(name) {
-            return Err(Code::InvalidName);
-        }
-        let state = self.state();
-        if state.closed {
-            return Err(Code::Ended);
-        }
-        let entry = state
-            .entries
-            .get(&name.to_ascii_lowercase())
-            .cloned()
-            .ok_or(Code::NotFound)?;
-        let path = self.folder.join(&entry.name);
-        Ok((entry, path))
-    }
-
     /// The entry called `name` and where it is, kept from being replaced or deleted until the
     /// returned hold is dropped.
     ///

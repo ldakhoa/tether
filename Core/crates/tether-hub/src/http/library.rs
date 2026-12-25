@@ -286,7 +286,8 @@ async fn execute(
             crate::uploads::UPLOAD_TIME,
             async {
                 let keep = shared.limits().min_free_disk;
-                let mut input = multipart(request, &folder, limit, keep).await?;
+                let window = shared.uploads.window();
+                let mut input = multipart(request, &folder, limit, keep, window).await?;
                 if route == "builds" && let Some(url) = input.fields.as_object_mut().and_then(|fields| fields.remove("url")) {
                     if input.upload.is_some() {
                         return Err(invalid("Choose either a build file or a URL."));
@@ -296,7 +297,7 @@ async fn execute(
                     input.upload = Some(tokio::select! {
                         biased;
                         () = cancel => return Err(unauthorized()),
-                        result = import::download(url.as_str().unwrap_or_default(), &folder, limit, keep) => result?,
+                        result = import::download(url.as_str().unwrap_or_default(), &folder, limit, keep, window) => result?,
                     });
                 }
                 Ok::<_, Error>(input)
@@ -859,6 +860,7 @@ async fn multipart(
     folder: &Path,
     limit: u64,
     keep: u64,
+    window: Duration,
 ) -> Result<Input> {
     let boundary = multer::parse_boundary(
         header_text(request.headers(), &header::CONTENT_TYPE).unwrap_or(""),
@@ -880,6 +882,7 @@ async fn multipart(
         crate::uploads::rate_limited(
             request.into_body().into_data_stream(),
             if length > 0 { length } else { total },
+            window,
         ),
         boundary,
         constraints,
