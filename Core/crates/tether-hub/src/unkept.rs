@@ -129,6 +129,7 @@ pub const ROUTES: &[(&str, Decision)] = &[
     ("PATCH /api/v1/settings", ACCOUNT),
     // Accounts and the hub.
     ("POST /api/account", ACCOUNT),
+    ("POST /api/account/check-link", CALLER),
     ("POST /api/account/logo", ACCOUNT),
     ("POST /api/account/sign-in-proxy", ACCOUNT),
     ("POST /api/account/cli-logins", ACCOUNT),
