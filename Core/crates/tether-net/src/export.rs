@@ -352,6 +352,7 @@ mod tests {
     use std::time::Duration;
 
     fn recorded(method: &str, body: &[u8]) -> Recorded {
+        let started = SystemTime::now();
         Recorded {
             request: Request {
                 id: 7,
@@ -372,9 +373,9 @@ mod tests {
                 status: Some(200),
                 response_headers: vec![Header::new("content-type", "text/plain")],
                 response_body_size: 2,
-                started_at: SystemTime::now(),
-                responded_at: Some(SystemTime::now()),
-                finished_at: Some(SystemTime::now()),
+                started_at: started,
+                responded_at: Some(started + Duration::from_millis(250)),
+                finished_at: Some(started + Duration::from_millis(750)),
                 conditions: None,
             },
             request_body: Capture {
