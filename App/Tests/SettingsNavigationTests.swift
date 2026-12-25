@@ -30,6 +30,8 @@ struct SettingsNavigationTests {
         var navigation = SettingsNavigation()
         navigation.search("background services")
         #expect(navigation.visiblePanes == [.simulators])
+        navigation.search("github")
+        #expect(navigation.visiblePanes == [.general])
         navigation.search("bluetooth")
         #expect(navigation.visiblePanes.isEmpty)
     }
