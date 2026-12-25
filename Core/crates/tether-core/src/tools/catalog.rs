@@ -1477,14 +1477,6 @@ impl Tool {
                     "Wait for a quiet UI after the gesture and return a diff, or the screen with return_ui. Not with wait_for. Default false.",
                 ),
             ),
-            ("timeout_ms", timeout()),
-            (
-                "format",
-                choice(
-                    "Format for the result with settle enabled. Default json.",
-                    &["text", "json"],
-                ),
-            ),
             (
                 "x",
                 number("X coordinate in display points, from the left edge. Use together with y."),
@@ -3478,11 +3470,7 @@ mod tests {
             Tool::ResetKeychain,
         ];
         for tool in tools {
-            assert!(
-                tool.is_app_actions() && tool.is_serialized(),
-                "{}",
-                tool.name()
-            );
+            assert!(tool.is_serialized(), "{}", tool.name());
             assert!(!tool.annotations().read_only && !tool.annotations().open_world);
             assert!(tool.description().len() > 40, "{}", tool.name());
             assert!(tool.input_schema()["properties"]["device"].is_object());

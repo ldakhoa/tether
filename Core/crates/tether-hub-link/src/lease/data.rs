@@ -71,7 +71,6 @@ pub async fn receive_head<T: DeserializeOwned>(
 pub struct DataWriter<'a, W> {
     stream: &'a mut W,
     digest: Context,
-    sent: u64,
 }
 
 impl<'a, W: AsyncWrite + Unpin> DataWriter<'a, W> {
@@ -79,7 +78,6 @@ impl<'a, W: AsyncWrite + Unpin> DataWriter<'a, W> {
         Self {
             stream,
             digest: Context::new(&SHA256),
-            sent: 0,
         }
     }
 
@@ -89,14 +87,8 @@ impl<'a, W: AsyncWrite + Unpin> DataWriter<'a, W> {
             self.stream.write_u32(chunk.len() as u32).await?;
             self.stream.write_all(chunk).await?;
             self.digest.update(chunk);
-            self.sent += chunk.len() as u64;
         }
         Ok(())
-    }
-
-    /// The bytes sent so far.
-    pub fn sent(&self) -> u64 {
-        self.sent
     }
 
     /// End the data with its digest.
@@ -133,11 +125,6 @@ impl<'a, R: AsyncRead + Unpin> DataReader<'a, R> {
             size,
             stall,
         }
-    }
-
-    /// The bytes received so far.
-    pub fn received(&self) -> u64 {
-        self.received
     }
 
     /// The next chunk, or `None` once the data ended and its digest matched.
