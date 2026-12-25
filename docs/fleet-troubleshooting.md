@@ -248,7 +248,7 @@ one token.
 | `serve_image`, `serve_acceleration`, `serve_disk`, `serve_memory`, `serve_virtual` | `android --serve` | This machine cannot serve emulators to a hub | Do what the message says: an image, hardware virtualization, disk or memory |
 | `serve_wsl` | `android --serve`, `workers` | This WSL distribution cannot keep workers running | See [A Windows PC lends nothing](#a-windows-pc-lends-nothing) |
 | `worker_state` | `worker` | The state folder is missing, linked or open to others | Use an existing private folder of the worker's account |
-| `emulator_cleanup` | `worker` | An emulator may still run or was not cleaned up (`FleetAVDs` on a Mac, `FleetWorld` on a Linux machine) | Check for a running worker and confirm the guest exited before recovery |
+| `emulator_cleanup` | `worker` | An emulator may still run or was not cleaned up (`FleetAVDs` on a Mac, `FleetWorld` on a Linux machine, also for a container) | Check for a running worker and confirm the guest exited before recovery |
 | `simulator_cleanup` | `worker` | A disposable simulator may be left over | Inspect the private device set and creation log |
 | `shared_cleanup` | `worker` | A shared device's shutdown is unfinished | [Recover a shared device](fleet-sessions.md#recover-a-shared-device-after-interrupted-shutdown) |
 | `pool_slot_cleanup` | `worker` | The pool slot is marked occupied | Verify the worker ended and its guest is gone before reuse |
