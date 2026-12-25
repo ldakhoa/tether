@@ -42,11 +42,14 @@
 
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::io::Write;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -65,6 +68,7 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::fleet::{ACCOUNT_SESSIONS, CircuitError, JoinRefused, Member, SESSION_LIFETIME, Shared};
+use crate::webpage::accepts_gzip;
 use crate::{ConnectionPermit, accounts, control, page};
 
 mod admin;
@@ -155,6 +159,39 @@ fn json_response(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
+    secure(shared, response)
+}
+
+/// The longest body [`polled_response`] sends as it is.
+const GZIP_OVER: usize = 1024;
+
+/// A 200 answer the fleet page asks for again and again, gzipped when the request takes it and
+/// that makes it smaller. Not for an answer that holds a secret beside text an outsider can
+/// choose: the length of a compressed answer tells something of what is in it.
+fn polled_response(shared: &Shared, gzip: bool, value: serde_json::Value) -> Response<Body> {
+    let plain = value.to_string();
+    let packed = (gzip && plain.len() > GZIP_OVER)
+        .then(|| {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(plain.as_bytes()).ok()?;
+            encoder.finish().ok()
+        })
+        .flatten()
+        .filter(|packed| packed.len() < plain.len());
+    let compressed = packed.is_some();
+    let mut response = Response::new(match packed {
+        Some(packed) => full(packed),
+        None => full(plain),
+    });
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if compressed {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
     secure(shared, response)
 }
 
@@ -1304,9 +1341,9 @@ async fn fleet(shared: &Arc<Shared>, headers: &HeaderMap) -> Response<Body> {
     } else {
         shared.attach_removed(&mut hosts, Some(&member.id));
     }
-    json_response(
+    polled_response(
         shared,
-        StatusCode::OK,
+        accepts_gzip(headers),
         json!({
             "member": member.name,
             "workspace": fleet.team.workspace(),
@@ -1424,18 +1461,21 @@ async fn resources(shared: Arc<Shared>, request: &Request<Incoming>) -> Response
             }))
         })
         .collect();
-    json_response(
-        &shared,
-        StatusCode::OK,
-        json!({
-            "range": range,
-            "from": from,
-            "to": to,
-            "step": step,
-            "now": now,
-            "hosts": hosts,
-        }),
-    )
+    let value = json!({
+        "range": range,
+        "from": from,
+        "to": to,
+        "step": step,
+        "now": now,
+        "hosts": hosts,
+    });
+    // Days of samples of many Macs are long enough to write and compress off the async threads.
+    let gzip = accepts_gzip(request.headers());
+    let writer = shared.clone();
+    match tokio::task::spawn_blocking(move || polled_response(&writer, gzip, value)).await {
+        Ok(response) => response,
+        Err(failure) => unreadable(format!("writing the load history stopped: {failure}")),
+    }
 }
 
 fn rescan(shared: &Shared, headers: &HeaderMap, id: &str) -> Response<Body> {
