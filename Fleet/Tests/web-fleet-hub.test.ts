@@ -136,11 +136,14 @@ function fakeNode(tag: string): FakeNode {
   };
 }
 
+type Answer = { status: number; body: unknown; headers?: Headers };
+
 /** The fleet page's script with its own `render`, and the parts of the page it writes. */
 function fleetPage(
-  answer: (address: string, body?: unknown) => { status: number; body: unknown; headers?: Headers } = () => ({ status: 401, body: {} }),
+  answer: (address: string, body?: unknown) => Answer | Promise<Answer> = () => ({ status: 401, body: {} }),
   search = '',
   hash = '',
+  hidden = false,
 ) {
   const byId = new Map<string, FakeNode>();
   const asked: string[] = [];
@@ -153,8 +156,19 @@ function fleetPage(
       location.search = query ? `?${query}` : '';
     },
   };
+  // The page's timers and its tab's visibility, both moved only by a test.
+  const tab = { hidden, now: 0 };
+  const intervals: Array<{ run: () => void; every: number; due: number }> = [];
+  const documentListeners: Array<{ type: string; listener: () => void }> = [];
   const context = vm.createContext({
     document: {
+      get hidden() {
+        return tab.hidden;
+      },
+      set hidden(value: boolean) {
+        tab.hidden = value;
+      },
+      addEventListener: (type: string, listener: () => void) => documentListeners.push({ type, listener }),
       getElementById: (id: string) => byId.get(id) ?? byId.set(id, fakeNode(`#${id}`)).get(id),
       createElement: fakeNode,
       createElementNS: (_namespace: string, tag: string) => fakeNode(tag),
@@ -166,7 +180,7 @@ function fleetPage(
     location,
     navigator: { userAgent: 'Chrome/140 Mac OS X' },
     TextEncoder,
-    setInterval: () => 0,
+    setInterval: (run: () => void, every: number) => intervals.push({ run, every, due: tab.now + every }),
     Intl,
     URL,
     URLSearchParams,
@@ -176,15 +190,33 @@ function fleetPage(
       asked.push(address);
       const sent = options?.body ? JSON.parse(options.body) : undefined;
       if (options?.method === 'POST') posted.push({ address, body: sent });
-      const { status, body, headers } = answer(address, sent);
+      const { status, body, headers } = await answer(address, sent);
       return { ok: status >= 200 && status < 300, status, headers, json: async () => body };
     },
   });
   const script = new URL('../../Core/crates/tether-hub/web/fleet.js', import.meta.url);
   vm.runInContext(readFileSync(script, 'utf8'), context);
   const element = (id: string) => context.document.getElementById(id) as FakeNode;
+  /** Runs every timer that falls due in the next `milliseconds`, in order. */
+  const elapse = (milliseconds: number) => {
+    const end = tab.now + milliseconds;
+    for (;;) {
+      const next = intervals.filter((timer) => timer.due <= end).sort((a, b) => a.due - b.due)[0];
+      if (!next) break;
+      tab.now = next.due;
+      next.due += next.every;
+      next.run();
+    }
+    tab.now = end;
+  };
+  const setHidden = (value: boolean) => {
+    tab.hidden = value;
+    for (const { type, listener } of documentListeners) if (type === 'visibilitychange') listener();
+  };
   return {
     context,
+    elapse,
+    setHidden,
     asked,
     posted,
     location,
@@ -4110,4 +4142,95 @@ test('run reviews show expected selectors and valid removal lines without changi
   assert.deepEqual(Array.from(steps[3].checkNotes!), skipped);
   for (const note of skipped) assert.ok(visible.includes(note));
   assert.deepEqual(page.posted, []);
+});
+
+const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** A fleet with one Mac, told apart by the Mac's name. */
+const fleetNamed = (name: string) => ({
+  member: 'Design team',
+  hosts: [{ id: 'studio-mac', name, connected: true, devices: [] }],
+});
+
+/** A fleet page whose requests are answered one at a time, when the test says so. */
+function heldPage() {
+  const held: Array<(answer: Answer) => void> = [];
+  const page = fleetPage(() => new Promise<Answer>((resolve) => held.push(resolve)));
+  return { page, held };
+}
+
+test('a hidden fleet page asks for nothing on its timers, and once when it is shown again', async () => {
+  const page = fleetPage(address => address.startsWith('/api/resources')
+    ? { status: 200, body: resources() } : { status: 200, body: fleetNamed('Studio') }, '', '#resources');
+  await pause();
+  page.asked.length = 0;
+  page.setHidden(true);
+  page.elapse(600_000);
+  await pause();
+  assert.deepEqual(page.asked, []);
+  page.setHidden(false);
+  await pause();
+  assert.deepEqual(page.asked, ['/api/fleet', '/api/resources?range=24h']);
+  page.asked.length = 0;
+  page.elapse(60_000);
+  await pause();
+  assert.equal(page.asked.filter((address) => address === '/api/fleet').length, 12);
+  assert.equal(page.asked.filter((address) => address.startsWith('/api/resources')).length, 1);
+});
+
+test('a fleet page opened in a background tab still loads, and follows an invite link', async () => {
+  const page = fleetPage(() => ({ status: 200, body: fleetNamed('Studio') }), '', '', true);
+  await pause();
+  assert.deepEqual(page.asked, ['/api/fleet']);
+  assert.equal(page.memberName(), 'Joined as Design team');
+});
+
+test('an answer older than the one shown is dropped, whatever it says', async () => {
+  for (const late of [
+    { status: 200, body: fleetNamed('Old') },
+    { status: 401, body: {} },
+    { status: 500, body: { error: 'Old trouble.' } },
+  ]) {
+    const { page, held } = heldPage();
+    await pause();
+    page.elapse(5000);
+    await pause();
+    held[1]({ status: 200, body: fleetNamed('New') });
+    await pause();
+    held[0](late);
+    await pause();
+    assert.equal(texts(page.hosts()[0])[0], 'New');
+    assert.equal(page.member().hidden, false);
+    assert.equal(page.message(), '');
+  }
+});
+
+test('answers slower than the timer are still shown, each in turn', async () => {
+  const { page, held } = heldPage();
+  await pause();
+  for (const [index, name] of ['First', 'Second', 'Third'].entries()) {
+    // The next request has started before this one is answered.
+    page.elapse(5000);
+    await pause();
+    held[index]({ status: 200, body: fleetNamed(name) });
+    await pause();
+    assert.equal(texts(page.hosts()[0])[0], name);
+  }
+});
+
+test('a session that ended while the page was hidden signs the person out on return', async () => {
+  let status = 200;
+  const page = fleetPage(() => status === 200
+    ? { status, body: fleetNamed('Studio') } : { status, body: { error: 'Sign in again.' } });
+  await pause();
+  page.setHidden(true);
+  status = 401;
+  page.elapse(600_000);
+  await pause();
+  assert.equal(page.member().hidden, false);
+  page.setHidden(false);
+  await pause();
+  assert.equal(page.member().hidden, true);
+  assert.deepEqual(page.hosts(), []);
+  assert.equal(page.message(), 'Sign in again.');
 });

@@ -102,6 +102,7 @@ pub const ROUTES: &[(&str, Decision)] = &[
     ("POST /api/v1/bookings/:id/handover", BOOKING),
     ("POST /api/v1/bookings/:id/handover/revoke", BOOKING),
     ("POST /api/v1/bookings/:id/close-run", BOOKING),
+    ("POST /api/account/bookings/:id", BOOKING),
     ("POST /api/account/bookings/:id/cancel", BOOKING),
     ("POST /api/account/bookings/:id/renew", BOOKING),
     ("POST /api/operations/bookings/:id/handover", BOOKING),
@@ -129,6 +130,7 @@ pub const ROUTES: &[(&str, Decision)] = &[
     ("PATCH /api/v1/settings", ACCOUNT),
     // Accounts and the hub.
     ("POST /api/account", ACCOUNT),
+    ("POST /api/account/check-link", CALLER),
     ("POST /api/account/logo", ACCOUNT),
     ("POST /api/account/sign-in-proxy", ACCOUNT),
     ("POST /api/account/cli-logins", ACCOUNT),

@@ -147,7 +147,8 @@ class Selection(unittest.TestCase):
                  "Tools/tether-middleware/src/index.mjs", "Scripts/fixtures/test_flow_simulator.py",
                  "Scripts/fixtures/fleet-listening.test.mjs", ".github/workflows/fleet-image.yml",
                  "Fleet/Tests/hub.mjs", "Core/crates/tether-hub/web/index.html", "Core/README.md",
-                 "Tools/tether-distribution/hub/Dockerfile", "Packages/TetherRemote/Tests/Web/a.test.ts"]
+                 "Tools/tether-distribution/hub/Dockerfile", "Packages/TetherRemote/Tests/Web/a.test.ts",
+                 "Scripts/check-rules.mjs"]
         self.assertEqual(self.targets(*files), [])
         self.assertEqual(self.targets(*files, "App/Sources/Pane.swift"), ["app"])
         self.assertEqual(self.targets(*files, "Packages/TetherCore/Tests/A.swift"), ["packages"])

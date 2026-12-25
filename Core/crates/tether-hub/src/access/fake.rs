@@ -249,6 +249,23 @@ pub(super) fn write(path: &Path, bytes: impl AsRef<[u8]>, mode: u32) -> PathBuf 
     path.to_owned()
 }
 
+/// Writes a program that can be started at once. `cp` makes the file, because Linux refuses to run
+/// one that is open for writing, and a program another test starts meanwhile would inherit it open
+/// from this process.
+pub(crate) fn write_program(path: &Path, text: impl AsRef<[u8]>, mode: u32) {
+    let mut draft = path.as_os_str().to_owned();
+    draft.push(".draft");
+    fs::write(&draft, text).unwrap();
+    fs::set_permissions(&draft, fs::Permissions::from_mode(mode)).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-p")
+        .args([draft.as_os_str(), path.as_os_str()])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    fs::remove_file(draft).unwrap();
+}
+
 /// A certificate for the host from an issuer of this name, and its key.
 pub(super) fn certificate(host: &str, issuer: &str) -> (String, String) {
     let mut params = CertificateParams::new(vec![host.to_owned()]).unwrap();
@@ -337,7 +354,7 @@ impl Fake {
             kind,
             _server: tasks,
         };
-        write(&fake.tool("lego"), CLIENT, 0o700);
+        write_program(&fake.tool("lego"), CLIENT, 0o700);
         write(&fake.tool("token"), TOKEN, 0o600);
         write(&fake.tool("zone"), ZONE_TOKEN, 0o600);
         let (leaf, key) = certificate(HOST, "(STAGING) Test Authority");

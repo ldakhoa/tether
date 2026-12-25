@@ -34,76 +34,6 @@ pub const MAX_LIMIT: usize = 200;
 /// URLs in the list are cut here; `network_request` shows them whole.
 const URL_LIST_LIMIT: usize = 300;
 
-/// Which requests `network_requests` shows. Every given filter must match.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RequestFilter {
-    /// Lowercased, matched against the lowercased URL.
-    pub url_contains: Option<String>,
-    /// Uppercased.
-    pub method: Option<String>,
-    pub status: Option<StatusFilter>,
-    /// Only requests with a greater id.
-    pub after_id: Option<u64>,
-    /// Only requests with a smaller id, to page back through a long list.
-    pub before_id: Option<u64>,
-    /// Only requests that started, got their response headers or ended after this time, to
-    /// follow a capture without reading everything again.
-    pub changed_after: Option<SystemTime>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatusFilter {
-    /// An exact code such as 404.
-    Exact(u16),
-    /// A class such as "4xx", as its first digit.
-    Class(u16),
-    /// Failed, or a status of 400 and above.
-    Error,
-}
-
-impl RequestFilter {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
-    pub fn matches(&self, request: &NetworkRequest) -> bool {
-        if self.after_id.is_some_and(|after| request.id <= after) {
-            return false;
-        }
-        if self.before_id.is_some_and(|before| request.id >= before) {
-            return false;
-        }
-        if let Some(time) = self.changed_after
-            && ![
-                Some(request.started_at),
-                request.responded_at,
-                request.finished_at,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|changed| changed > time)
-        {
-            return false;
-        }
-        if let Some(needle) = &self.url_contains
-            && !request.url.to_lowercase().contains(needle)
-        {
-            return false;
-        }
-        if let Some(method) = &self.method
-            && !request.method.eq_ignore_ascii_case(method)
-        {
-            return false;
-        }
-        match self.status {
-            None => true,
-            Some(StatusFilter::Exact(code)) => request.status == Some(code),
-            Some(StatusFilter::Class(class)) => request.status.is_some_and(|s| s / 100 == class),
-            Some(StatusFilter::Error) => request.is_error(),
-        }
-    }
-}
-
 /// Which bodies `network_request` shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodySelection {
@@ -840,17 +770,15 @@ pub fn request_line(request: &NetworkRequest) -> String {
     line
 }
 
-/// The lines of `network_requests` for `requests` (oldest first) under `filter`: a count line,
-/// then the newest `limit` matches, oldest first.
+/// The lines of `network_requests` for what `filter` selected: a count line, then the selected
+/// requests.
 pub fn request_list(
     device: &str,
-    requests: &[NetworkRequest],
+    selection: &RequestSelection<NetworkRequest>,
     filter: &RequestFilter,
-    limit: usize,
 ) -> String {
-    let matching: Vec<&NetworkRequest> = requests.iter().filter(|r| filter.matches(r)).collect();
-    let recorded = requests.len();
-    if matching.is_empty() {
+    let (recorded, matching) = (selection.recorded, selection.matching);
+    if matching == 0 {
         return if recorded == 0 {
             format!("No requests are recorded on {device}.")
         } else {
@@ -860,26 +788,17 @@ pub fn request_list(
             )
         };
     }
-    let shown = &matching[matching.len().saturating_sub(limit)..];
-    let newest = if shown.len() < matching.len() {
-        "the newest "
-    } else {
-        ""
-    };
+    let shown = selection.requests.len();
+    let newest = if shown < matching { "the newest " } else { "" };
     let header = if filter.is_empty() {
-        format!(
-            "Showing {newest}{} of {recorded} requests recorded on {device}.",
-            shown.len()
-        )
+        format!("Showing {newest}{shown} of {recorded} requests recorded on {device}.")
     } else {
         format!(
-            "Showing {newest}{} of {} matching requests ({recorded} recorded on {device}).",
-            shown.len(),
-            matching.len()
+            "Showing {newest}{shown} of {matching} matching requests ({recorded} recorded on {device})."
         )
     };
     let mut lines = vec![header];
-    lines.extend(shown.iter().map(|r| request_line(r)));
+    lines.extend(selection.requests.iter().map(request_line));
     lines.join("\n")
 }
 
@@ -1104,27 +1023,24 @@ fn request_json(request: &NetworkRequest, url_limit: Option<usize>) -> Value {
     })
 }
 
-/// `network_requests` as JSON: the newest `limit` matches, oldest first. `now` is when the
-/// requests were read, to pass back as `changed_after` (less a little, since a request's times
-/// are set by another task and may land just before the read).
+/// `network_requests` as JSON, for the requests selected. `now` is when they were read, to pass
+/// back as `changed_after` (less a little, since a request's times are set by another task and
+/// may land just before the read).
 pub fn request_list_json(
-    requests: &[NetworkRequest],
-    filter: &RequestFilter,
-    limit: usize,
+    selection: &RequestSelection<NetworkRequest>,
     now: SystemTime,
     status: Option<&NetworkCaptureStatus>,
 ) -> Value {
-    let matching: Vec<&NetworkRequest> = requests.iter().filter(|r| filter.matches(r)).collect();
-    let shown = &matching[matching.len().saturating_sub(limit)..];
     json!({
         "now": utc(now),
-        "recorded": requests.len(),
-        "oldestId": requests.iter().map(|r| r.id).min(),
-        "newestId": requests.iter().map(|r| r.id).max(),
-        "matching": matching.len(),
+        "recorded": selection.recorded,
+        "oldestId": selection.oldest_id,
+        "newestId": selection.newest_id,
+        "matching": selection.matching,
         "capturing": status.map(|s| s.is_capturing),
         "routeResetPending": status.map(|s| s.route_reset_pending),
-        "requests": shown
+        "requests": selection
+            .requests
             .iter()
             .map(|r| request_json(r, Some(URL_JSON_LIST_LIMIT)))
             .collect::<Vec<_>>(),
@@ -1390,20 +1306,18 @@ pub(super) async fn run(
     };
     // What the device recorded that this caller may see.
     let visible = |requests: Vec<NetworkRequest>| -> Vec<NetworkRequest> {
-        match since {
-            Some(since) => requests
-                .into_iter()
-                .filter(|request| request.started_at > since)
-                .collect(),
-            None => requests,
-        }
+        requests
+            .into_iter()
+            .filter(|request| started_since(request.started_at, since))
+            .collect()
     };
+    let everything = RequestQuery::count(since);
     // How many requests the device has recorded, when the host can say.
     let recorded = || async {
         Ok::<_, ToolFailure>(
-            best_effort(network.requests(id))
+            best_effort(network.select_requests(id, &everything))
                 .await?
-                .map(|requests| visible(requests).len()),
+                .map(|selection| selection.recorded),
         )
     };
     match call {
@@ -1482,7 +1396,9 @@ pub(super) async fn run(
         NetworkCall::Status { json } => {
             let status = guarded(network.status(id)).await?;
             remember_capture(&status);
-            let count = visible(guarded(network.requests(id)).await?).len();
+            let count = guarded(network.select_requests(id, &everything))
+                .await?
+                .recorded;
             Ok(ToolOutput::text(if *json {
                 status_json(&device.name, android, &status, count).to_string()
             } else {
@@ -1492,19 +1408,23 @@ pub(super) async fn run(
         NetworkCall::Requests {
             filter,
             limit,
-            json: true,
+            json,
         } => {
+            let query = RequestQuery {
+                since,
+                filter: filter.clone(),
+                limit: *limit,
+            };
             let now = SystemTime::now();
-            let requests = visible(guarded(network.requests(id)).await?);
-            let status = best_effort(network.status(id)).await?;
-            Ok(ToolOutput::text(
-                request_list_json(&requests, filter, *limit, now, status.as_ref()).to_string(),
-            ))
-        }
-        NetworkCall::Requests { filter, limit, .. } => {
-            let requests = visible(guarded(network.requests(id)).await?);
-            let mut text = request_list(&device.name, &requests, filter, *limit);
-            if requests.is_empty()
+            let selection = guarded(network.select_requests(id, &query)).await?;
+            if *json {
+                let status = best_effort(network.status(id)).await?;
+                return Ok(ToolOutput::text(
+                    request_list_json(&selection, now, status.as_ref()).to_string(),
+                ));
+            }
+            let mut text = request_list(&device.name, &selection, filter);
+            if selection.recorded == 0
                 && let Some(status) = best_effort(network.status(id)).await?
             {
                 text.push_str(if status.is_capturing {
@@ -1522,8 +1442,9 @@ pub(super) async fn run(
             curl,
             json,
         } => {
-            let requests = visible(guarded(network.requests(id)).await?);
-            let Some(request) = requests.iter().find(|r| r.id == *request_id) else {
+            let query = RequestQuery::one(*request_id, since);
+            let selection = guarded(network.select_requests(id, &query)).await?;
+            let Some(request) = selection.requests.first() else {
                 return Err(ToolFailure::Failed(format!(
                     "There is no request #{request_id} recorded on {}. network_requests lists the ids that are.",
                     device.name
@@ -1898,11 +1819,11 @@ mod tests {
             changed_after: Some(at(seconds)),
             ..RequestFilter::default()
         };
-        assert!(after(5).matches(&request));
-        assert!(after(25).matches(&request));
-        assert!(!after(30).matches(&request));
+        assert!(after(5).matches(&request.facts()));
+        assert!(after(25).matches(&request.facts()));
+        assert!(!after(30).matches(&request.facts()));
         request.finished_at = None;
-        assert!(!after(25).matches(&request));
+        assert!(!after(25).matches(&request.facts()));
     }
 
     #[test]
@@ -1995,8 +1916,8 @@ mod tests {
             url_contains: Some("items".into()),
             ..Default::default()
         };
-        assert!(filter.matches(&upper));
-        assert!(!filter.matches(&other));
+        assert!(filter.matches(&upper.facts()));
+        assert!(!filter.matches(&other.facts()));
     }
 
     #[test]

@@ -1,8 +1,11 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 import TetherAgent
 import TetherCore
 import TetherCoreTesting
+import TetherTheme
 @testable import Tether
 
 /// Unpair… in the sidebar and `unpair_device` through the window relay, on fake devices. No device
@@ -25,6 +28,7 @@ struct UnpairDeviceTests {
             Self.device("PAD", platform: .iPadOS, state: .unavailable, reason: "Not connected: connect it with a cable."),
             Self.device("STRANGER", state: .unavailable, reason: DeviceDescriptor.notPairedReason),
             Self.device("SIM", kind: .simulator),
+            Self.device("WATCH", platform: .watchOS),
             Self.device("EMU", kind: .emulator, platform: .android),
         ])
         let relay = AgentWindowRelay(mainWindowIsOpen: { true })
@@ -112,6 +116,33 @@ struct UnpairDeviceTests {
         #expect(!model.devices.isTransitioning("PHONE"))
     }
 
+    // MARK: Pairing
+
+    @Test func pairMakesAnUntrustedDeviceUsable() async throws {
+        let (model, _, backend) = await model()
+        #expect(UnavailabilityAdvice.advice(for: try #require(model.devices.device("STRANGER"))).contains("Pair"))
+        model.devices.pair("STRANGER")
+        #expect(model.devices.isTransitioning("STRANGER"))
+        try await eventually { model.devices.device("STRANGER")?.isBooted == true }
+        #expect(model.devices.device("STRANGER")?.isBooted == true)
+        #expect(backend.pairings == ["STRANGER"])
+        #expect(model.devices.errorMessage == nil)
+        // Paired, away from its cable, or no real iPhone or iPad: nothing to pair.
+        for id in ["PHONE", "PAD", "WATCH", "SIM", "EMU"] { model.devices.pair(DeviceID(id)) }
+        #expect(!model.devices.isTransitioning("PHONE"))
+        #expect(backend.pairings == ["STRANGER"])
+    }
+
+    @Test func aFailedPairingSaysWhyAndCanBeTriedAgain() async throws {
+        let (model, _, backend) = await model()
+        backend.failPairing(with: .operationFailed("Could not pair Test STRANGER: it is locked."))
+        model.devices.pair("STRANGER")
+        try await eventually { model.devices.errorMessage != nil && !model.devices.isTransitioning("STRANGER") }
+        #expect(model.devices.errorMessage == "Could not pair Test STRANGER: it is locked.")
+        #expect(model.devices.device("STRANGER")?.canBePaired == true)
+        #expect(!model.devices.isTransitioning("STRANGER"))
+    }
+
     // MARK: unpair_device through the relay
 
     @Test func theRelayUnpairsAndSaysWhatHappened() async throws {
@@ -145,5 +176,64 @@ struct UnpairDeviceTests {
         await #expect(throws: AgentWindowRefusal("Could not unpair Test PHONE: it is not reachable.")) {
             try await relay.perform(.unpairDevice, on: "PHONE")
         }
+    }
+
+    // MARK: The Pair button, drawn for review
+
+    /// What the device's own pane shows before Pair and while it runs. Written only when
+    /// `TETHER_SNAPSHOT_DIR` names a folder (from `xcodebuild`, set `TEST_RUNNER_TETHER_SNAPSHOT_DIR`).
+    @Test func thePairButtonRenders() async throws {
+        let (model, _, _) = await model()
+        let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"].map {
+            URL(filePath: $0, directoryHint: .isDirectory)
+        }
+        var reasons = [("not-paired", DeviceDescriptor.notPairedReason)]
+        reasons.append(("cabled", DeviceDescriptor.cabledButNotReadyReason))
+        for (name, reason) in reasons {
+            let device = Self.device("STRANGER", state: .unavailable, reason: reason)
+            let view = UnavailableDeviceMessage(device: device).environment(model).padding(20)
+            let data = try render(view, scheme: .dark, size: CGSize(width: 340, height: 240))
+            if let folder {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try data.write(to: folder.appending(path: "pair-\(name).png"))
+            }
+        }
+    }
+
+    private func render(_ view: some View, scheme: ColorScheme, size: CGSize) throws -> Data {
+        let themes = ThemeStore(storage: InMemoryThemeStorage())
+        let hosting = NSHostingView(rootView: view
+            .tetherTheme(themes, tintsControls: false)
+            .environment(\.colorScheme, scheme)
+            .frame(width: size.width, height: size.height)
+            .background(scheme == .dark ? Color(white: 0.12) : Color(white: 0.94)))
+        hosting.frame = CGRect(origin: .zero, size: size)
+        hosting.wantsLayer = true
+        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = appearance
+        window.contentView = hosting
+        defer { window.contentView = nil }
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        hosting.layoutSubtreeIfNeeded()
+        hosting.displayIfNeeded()
+        let layer = try #require(hosting.layer)
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap)).cgContext
+        context.scaleBy(x: 2, y: 2)
+        if hosting.isFlipped {
+            context.translateBy(x: 0, y: size.height)
+            context.scaleBy(x: 1, y: -1)
+        }
+        appearance?.performAsCurrentDrawingAppearance { layer.render(in: context) }
+        let data = try #require(bitmap.representation(using: .png, properties: [:]))
+        #expect(data.count > 1000)
+        return data
     }
 }

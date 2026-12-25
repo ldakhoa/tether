@@ -3,6 +3,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -1338,6 +1339,122 @@ async fn batch_can_start_a_capture_and_relaunch() {
         s.h.approvals.asked_titles(),
         ["Record the network traffic of Fake iPhone?"]
     );
+}
+
+/// A host that selects where its records are, and counts what its answers bring to the tools.
+#[derive(Default)]
+struct InPlace {
+    inner: FakeNetworkHost,
+    whole_histories: AtomicUsize,
+    brought: AtomicUsize,
+}
+
+#[async_trait]
+impl NetworkHost for InPlace {
+    async fn status(&self, device: &str) -> NetworkResult<NetworkCaptureStatus> {
+        self.inner.status(device).await
+    }
+    async fn start_capture_reporting(
+        &self,
+        device: &str,
+    ) -> NetworkResult<(NetworkCaptureStatus, bool)> {
+        self.inner.start_capture_reporting(device).await
+    }
+    async fn stop_capture(&self, device: &str) -> NetworkResult<()> {
+        self.inner.stop_capture(device).await
+    }
+    async fn requests(&self, device: &str) -> NetworkResult<Vec<NetworkRequest>> {
+        self.whole_histories.fetch_add(1, Ordering::SeqCst);
+        self.inner.requests(device).await
+    }
+    async fn select_requests(
+        &self,
+        device: &str,
+        query: &RequestQuery,
+    ) -> NetworkResult<RequestSelection<NetworkRequest>> {
+        let selection = query.select_from_all(&self.inner.requests(device).await?);
+        self.brought
+            .fetch_add(selection.requests.len(), Ordering::SeqCst);
+        Ok(selection)
+    }
+    async fn body(&self, id: u64, part: NetworkBodyPart) -> NetworkResult<Option<NetworkBody>> {
+        self.inner.body(id, part).await
+    }
+    async fn clear(&self, device: &str) -> NetworkResult<()> {
+        self.inner.clear(device).await
+    }
+    async fn export_har(&self, device: &str, ids: Option<Vec<u64>>) -> NetworkResult<Vec<u8>> {
+        self.inner.export_har(device, ids).await
+    }
+    async fn curl_command(&self, id: u64) -> NetworkResult<String> {
+        self.inner.curl_command(id).await
+    }
+}
+
+/// However long the history, a call brings only what its answer shows.
+#[tokio::test]
+async fn a_call_brings_only_the_requests_it_shows() {
+    let network = Arc::new(InPlace::default());
+    for id in 1..=2_000 {
+        let url = format!("https://example.com/{id}");
+        let status = if id % 2 == 0 { 200 } else { 404 };
+        network
+            .inner
+            .add_request(http(id, "GET", &url, Some(status), None, 5, Some(10)));
+    }
+    let host = network.clone();
+    let h = Harness::with(vec![Some(ApprovalDecision::AllowOnce)], move |t| {
+        t.network = Some(host);
+    });
+    for (tool, arguments, brought, said) in [
+        ("network_start", json!({}), 0, "2000 requests recorded."),
+        ("network_status", json!({}), 0, "2000 requests recorded."),
+        (
+            "network_status",
+            json!({"format": "json"}),
+            0,
+            "\"recorded\":2000",
+        ),
+        (
+            "network_requests",
+            json!({"limit": 1}),
+            1,
+            "Showing the newest 1 of 2000 requests recorded on Fake iPhone.\n#2000 |",
+        ),
+        (
+            "network_requests",
+            json!({"status": "4xx", "limit": 7}),
+            7,
+            "Showing the newest 7 of 1000 matching requests (2000 recorded on Fake iPhone).\n#1987 |",
+        ),
+        (
+            "network_requests",
+            json!({"status": "5xx", "format": "json"}),
+            0,
+            "\"matching\":0",
+        ),
+        (
+            "network_requests",
+            json!({"format": "json"}),
+            50,
+            "\"oldestId\":1,",
+        ),
+        ("network_request", json!({"id": 3}), 1, "#3 GET"),
+        (
+            "network_stop",
+            json!({}),
+            0,
+            "The 2000 recorded requests are kept",
+        ),
+        ("network_clear", json!({}), 0, "Cleared the 2000 requests"),
+    ] {
+        network.brought.store(0, Ordering::SeqCst);
+        let text = h.text(tool, arguments.clone()).await;
+        assert!(text.contains(said), "{tool} {arguments}: {text}");
+        let crossed = network.brought.load(Ordering::SeqCst);
+        assert_eq!(crossed, brought, "{tool} {arguments}");
+    }
+    assert_eq!(network.whole_histories.load(Ordering::SeqCst), 0);
 }
 
 // MARK: Conditions

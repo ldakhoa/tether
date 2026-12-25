@@ -6,14 +6,33 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use tether_android_host::services::DeviceServices;
-use tether_android_host::{AndroidHost, HostError};
+use tether_android_host::{AndroidHost, ContainerHost, HostError};
 use tether_device_agent::AdbHost;
 use tether_hub_link::lease::adb::AdbDevice;
 use tether_hub_link::lease::scope::Io;
 use tether_hub_link::lease::{AdbAbout, Code};
 
-/// The emulators of one worker.
-pub struct WorkerAdb(pub Arc<AndroidHost>);
+/// Whose adb daemon an agent may reach.
+pub trait Services: Send + Sync + 'static {
+    /// Those of the device `id` while it runs.
+    fn services(&self, id: &str) -> Option<DeviceServices>;
+}
+
+impl Services for AndroidHost {
+    fn services(&self, id: &str) -> Option<DeviceServices> {
+        AndroidHost::services(self, id)
+    }
+}
+
+impl Services for ContainerHost {
+    /// None, whatever the options say: its shell runs on this machine's own kernel.
+    fn services(&self, _: &str) -> Option<DeviceServices> {
+        None
+    }
+}
+
+/// The devices of one worker.
+pub struct WorkerAdb(pub Arc<dyn Services>);
 
 impl AdbHost for WorkerAdb {
     fn emulator(&self, id: String) -> Arc<dyn AdbDevice> {
@@ -28,7 +47,7 @@ impl AdbHost for WorkerAdb {
 /// One hold's way to the emulator, which looks the session up for each request: the device may
 /// restart while it is held.
 struct WorkerDevice {
-    host: Arc<AndroidHost>,
+    host: Arc<dyn Services>,
     id: String,
     /// The hold ended.
     closed: AtomicBool,

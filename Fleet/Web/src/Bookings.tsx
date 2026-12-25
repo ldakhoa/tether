@@ -1,3 +1,6 @@
+import { CopyCommand } from './EmptyDevices.tsx';
+import { NewBooking } from './NewBooking.tsx';
+import { attachCommand, awaitingTerminal, preparation } from './newBooking.ts';
 import { Handover, useHandover } from './BookingHandover.tsx';
 import { DeviceAvailability } from './DeviceAvailability.tsx';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
@@ -172,15 +175,17 @@ function BookingDialog({ row, change, close, done }: {
   </ConfirmChange>;
 }
 
-export function PersonalBookings({ refresh }: { refresh: number }) {
+export function PersonalBookings({ refresh, owner }: { refresh: number; owner: string }) {
   const read = useHubRead<MyBookings>('/api/account/bookings', refresh, 10000);
   const overview = useHubRead<{ waiting: { mine: unknown[]; total: number }; sessions: { mine: number; live: number } }>(
     '/api/account/overview', refresh, 10000);
+  const [changes, changed] = useState(0);
   const [choice, choose] = useState<{ row: MyBooking; change: 'cancel' | 'renew' }>();
   const [notice, done] = useState('');
   useEffect(() => { if (read.result?.error) choose(undefined); }, [read.result?.error]);
   return <>
     <DeviceAvailability refresh={refresh} />
+    <NewBooking owner={owner} refresh={refresh + changes} reload={read.reload} />
     <HubPanel read={overview} label="session counts">{({ sessions, waiting }) =>
       <p className="px-2 py-3 text-xs text-secondary">Your sessions · {sessions.mine} of {sessions.live} live · {waiting.mine.length === 200 && waiting.total > 200 && 'at least '}{waiting.mine.length} of {waiting.total} waiting</p>}
     </HubPanel>
@@ -193,8 +198,12 @@ export function PersonalBookings({ refresh }: { refresh: number }) {
           return <Row key={JSON.stringify([row.token.id, row.kind, booked ? row.requestId : row.sessionId])}
             title={name} detail={[row.token.name, row.agentLabel, booked && row.requestId, booked && row.runId].filter(Boolean).join(' · ')}
             state={[booked ? row.status : 'Direct connection', row.device?.name, row.device?.host, booked && row.queuePosition != null && 'Queue position ' + row.queuePosition].filter(Boolean).join(' · ')}
-            extra={[row.expiresAt && 'Until ' + time(row.expiresAt), booked && row.attachBy && 'Attach by ' + time(row.attachBy),
-              booked && row.handover && 'Handover ' + row.handover, booked && (row.reason || row.code)].filter(Boolean).join(' · ')}
+            extra={<>{[row.expiresAt && 'Until ' + time(row.expiresAt), booked && row.attachBy && 'Attach by ' + new Date(row.attachBy * 1000).toLocaleTimeString(),
+              booked && row.handover && 'Handover ' + row.handover, booked && (row.reason || row.code),
+              booked && preparation(row)].filter(Boolean).join(' · ')}
+              {booked && !row.handover && awaitingTerminal(row.status) && attachCommand(row.requestId) &&
+                <CopyCommand command={attachCommand(row.requestId)!} />}
+            </>}
             actions={booked && <>
               {canRenew(row) && <Button hub variant="outline" aria-haspopup="dialog" aria-label={'Renew ' + name} onClick={() => choose({ row, change: 'renew' })}>Renew…</Button>}
               <Button hub variant="outline" aria-haspopup="dialog" aria-label={'Cancel ' + name} onClick={() => choose({ row, change: 'cancel' })}>Cancel…</Button>
@@ -203,7 +212,7 @@ export function PersonalBookings({ refresh }: { refresh: number }) {
       </Rows>}
     </HubPanel>
     {choice && !read.result?.error && <BookingDialog {...choice} done={done} close={() => {
-      choose(undefined); read.reload(); overview.reload();
+      choose(undefined); changed(n => n + 1); read.reload(); overview.reload();
     }} />}
   </>;
 }

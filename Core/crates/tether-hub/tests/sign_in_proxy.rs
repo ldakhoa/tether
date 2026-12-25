@@ -1055,6 +1055,7 @@ async fn a_hub_with_an_unreadable_settings_file_does_not_start() {
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: None,
         agent_devices: None,
+        upload_window: tether_hub::UPLOAD_RATE_WINDOW,
         settings: Default::default(),
         operations: Default::default(),
     };

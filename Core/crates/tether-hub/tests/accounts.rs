@@ -2270,3 +2270,47 @@ async fn an_invitations_role_is_told_before_joining_and_a_dead_one_says_nothing(
     assert_eq!(used.status, StatusCode::NOT_FOUND);
     assert_eq!(used.text(), unknown.text());
 }
+
+#[tokio::test]
+async fn previewing_a_personal_link_checks_its_purpose_and_does_not_use_it() {
+    let fleet = Fleet::start("account-link-preview").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let link = invite(&fleet, &admin, "qa").await;
+    let check = async |link: &Value, reset: bool| {
+        let body = json!({"secret":accept(link)["secret"],"reset":reset});
+        let answer = fleet
+            .send(
+                "POST",
+                "/api/account/check-link",
+                &[
+                    ("origin", &fleet.origin()),
+                    ("content-type", "application/json"),
+                ],
+                body.to_string(),
+            )
+            .await;
+        assert!(answer.header("set-cookie").is_none());
+        assert!(!answer.text().to_lowercase().contains("tester@"));
+        assert!(!answer.text().contains(body["secret"].as_str().unwrap()));
+        answer
+    };
+    let wrong = check(&link, true).await;
+    assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    let preview = check(&link, false).await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert_eq!(preview.json()["role"], "qa");
+    assert_eq!(check(&link, false).await.json(), preview.json());
+    let tester = cookie(action(&fleet, "", accept(&link)).await);
+    assert_eq!(check(&link, false).await.text(), wrong.text());
+    let id = fleet.get("/api/account", &tester).await.json()["profile"]["id"].clone();
+    let reset = action(&fleet, &admin, json!({"action":"reset","id":id}))
+        .await
+        .json();
+    assert_eq!(check(&reset, false).await.text(), wrong.text());
+    assert_eq!(
+        check(&reset, true).await.json(),
+        json!({"valid":true,"role":null,"workspace":null})
+    );
+    cookie(action(&fleet, "", accept(&reset)).await);
+    assert_eq!(check(&reset, true).await.text(), wrong.text());
+}

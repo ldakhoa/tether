@@ -7,6 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixStream};
 use tokio_rustls::TlsAcceptor;
 
+use crate::access::fake::write_program;
 use crate::{Hub, HubConfig};
 
 const HOST: &str = "fleet.example.test";
@@ -35,9 +36,8 @@ fn fake_ssh(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     fs::create_dir(&bin).unwrap();
     let root = dir.display();
-    write(
-        &bin,
-        "ssh",
+    write_program(
+        &bin.join("ssh"),
         format!(
             r#"#!/bin/sh
 root='{root}'
@@ -60,9 +60,8 @@ esac
         ),
         0o755,
     );
-    write(
-        &bin,
-        "ssh-keygen",
+    write_program(
+        &bin.join("ssh-keygen"),
         format!("#!/bin/sh\nexit \"$(cat '{root}/keygen' 2>/dev/null || echo 0)\"\n"),
         0o755,
     );
@@ -510,6 +509,7 @@ impl Running {
                 session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
                 load_limit: None,
                 agent_devices: None,
+                upload_window: crate::uploads::RATE_WINDOW,
                 settings: Default::default(),
                 operations: Default::default(),
             },

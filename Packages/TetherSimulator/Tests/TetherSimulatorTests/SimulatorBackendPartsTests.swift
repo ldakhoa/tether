@@ -186,6 +186,41 @@ struct CrashReportTests {
         #expect(SimulatorCrashReports.reports(for: udid, in: directory).first?.dateIsEstimated == true)
         #expect(SimulatorCrashReports.reports(for: udid, in: directory).map(\.processName) == ["Mine"])
     }
+
+    /// The bytes are searched before a report is decoded, so whatever `belongs` accepts in the
+    /// decoded text has to be found in the bytes.
+    @Test func looksForTheDeviceInTheBytes() throws {
+        let marker = "com.apple.CoreSimulator.SimDevice.\(udid)"
+        let invalid = Data([0xFF, 0xC3, 0x28, 0xE2, 0x82])
+        let url = URL(filePath: "/reports/x.ips")
+        func found(_ data: Data) -> Bool {
+            SimulatorCrashReports.mentions(udid, in: data)
+                && SimulatorCrashReports.report(name: "x.ips", url: url, prefix: data, udid: udid, modified: .distantPast) != nil
+        }
+        #expect(found(Data(marker.utf8)))
+        #expect(found(invalid + Data(marker.utf8) + invalid))
+        #expect(found(Data("/CoreSimulator/Devices/\(udid)/data".utf8)))
+        #expect(!SimulatorCrashReports.mentions(udid, in: Data()))
+        #expect(!SimulatorCrashReports.mentions(udid, in: Data(marker.lowercased().utf8)))
+        #expect(!SimulatorCrashReports.mentions(udid, in: Data(marker.dropLast().utf8)))
+        // The identifier alone is not enough: `belongs` still decides.
+        #expect(SimulatorCrashReports.mentions(udid, in: Data(udid.utf8)))
+        #expect(!found(Data(udid.utf8)))
+    }
+
+    @Test func readsOnlyTheStartOfAReport() throws {
+        let directory = temporaryDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let marker = "com.apple.CoreSimulator.SimDevice.\(udid)"
+        let header = "{\"bug_type\":\"309\"}\n"
+        func write(_ name: String, markerEndsAt end: Int) throws {
+            let padding = String(repeating: " ", count: end - header.utf8.count - marker.utf8.count)
+            try Data((header + padding + marker).utf8).write(to: directory.appending(path: name))
+        }
+        try write("Within-2026-12-03-215849.ips", markerEndsAt: SimulatorCrashReports.scanLength)
+        try write("Cut-2026-12-03-215849.ips", markerEndsAt: SimulatorCrashReports.scanLength + 1)
+        #expect(SimulatorCrashReports.reports(for: udid, in: directory).map(\.processName) == ["Within"])
+    }
 }
 
 struct SimulatorLogTests {
@@ -211,6 +246,11 @@ struct SimulatorLogTests {
         #expect(SimulatorLog.entry(fromLine: "Filtering the log data using \"x\"") == nil)
         #expect(SimulatorLog.entry(fromLine: #"{"eventType":"activityCreateEvent"}"#) == nil)
         #expect(SimulatorLog.level(fromMessageType: "Default") == .notice)
+    }
+
+    @Test func readsATimestampOfAnotherShape() {
+        #expect(SimulatorLog.parseTimestamp("2026-12-03 21:57:15.642+0800") == SimulatorLog.parseTimestamp("2026-12-03 21:57:15.642000+0800"))
+        #expect(SimulatorLog.parseTimestamp("2026-12-03 21:57:15.642000+08:00") != nil)
     }
 
     @Test func ringBufferKeepsTheNewestInOrder() {

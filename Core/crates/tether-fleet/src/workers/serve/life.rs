@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tether_android_host::avd::GpuMode;
-use tether_android_host::host::{Fill, Made};
-use tether_android_host::{AndroidHost, Isolation, LeaseRequest};
+use tether_android_host::container::USUAL_MEMORY_MB;
+use tether_android_host::host::{Fill, HostState, Made};
+use tether_android_host::{AndroidHost, ContainerHost, Isolation, LeaseRequest};
 use tether_core::device::{DeviceBackend, DeviceRegistry};
 use tether_core::host::NoObserver;
 use tether_core::model::DeviceState;
@@ -67,6 +68,8 @@ pub trait Machine: Guest + 'static {
     /// Deletes the device, waiting for a start under way, and takes no other. An error means it
     /// may still be there.
     async fn retire(&self) -> Result<(), String>;
+    /// Nothing of a device is left.
+    fn is_empty(&self) -> bool;
     fn backend(self: Arc<Self>) -> Arc<dyn DeviceBackend>;
     /// The way to the adb daemon of its device.
     fn adb(self: Arc<Self>) -> Arc<dyn AdbHost>;
@@ -107,6 +110,10 @@ impl Machine for AndroidHost {
         self.shut_down().await.map_err(|error| error.to_string())
     }
 
+    fn is_empty(&self) -> bool {
+        self.state() == HostState::Empty
+    }
+
     fn backend(self: Arc<Self>) -> Arc<dyn DeviceBackend> {
         self
     }
@@ -127,15 +134,77 @@ impl Machine for AndroidHost {
     }
 }
 
+#[async_trait]
+impl Machine for ContainerHost {
+    fn check(&self, request: &LeaseRequest) -> Result<(), String> {
+        ContainerHost::check(self, request).map_err(|error| error.to_string())
+    }
+
+    async fn make(&self, request: &LeaseRequest, fill: Option<Fill>) -> Result<Made, String> {
+        if fill.is_some() {
+            return Err("A saved device cannot start as a container.".into());
+        }
+        self.prepare(request)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn start(&self, id: &str) -> Result<Measured, String> {
+        self.power_on(id).await.map_err(|error| error.to_string())?;
+        let session = self
+            .open_session(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Measured {
+            capabilities: session.capabilities(),
+            gpu: GpuMode::Software,
+            renderer: self.renderer(id).await,
+        })
+    }
+
+    fn crashed(&self, id: &str) -> bool {
+        ContainerHost::crashed(self, id)
+    }
+
+    async fn retire(&self) -> Result<(), String> {
+        self.shut_down().await.map_err(|error| error.to_string())
+    }
+
+    fn is_empty(&self) -> bool {
+        ContainerHost::is_empty(self)
+    }
+
+    fn backend(self: Arc<Self>) -> Arc<dyn DeviceBackend> {
+        self
+    }
+
+    fn adb(self: Arc<Self>) -> Arc<dyn AdbHost> {
+        Arc::new(WorkerAdb(self))
+    }
+
+    /// What it could make is not known before it is made.
+    fn versions(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
 /// What the baseline asks this machine for. Whoever has `adb` can become root in the guest and
 /// take away rules that live there, so a machine that keeps the guest from its loopback with such
 /// rules alone starts it without a network.
 pub fn request(held: &Held, adb: bool) -> LeaseRequest {
     let (profile, image) = held.baseline.model_and_image();
     let hardware = held.baseline.hardware();
-    let usual = LeaseRequest::default();
+    let container = held.baseline.container().is_some();
+    let mut usual = LeaseRequest::default();
+    if container {
+        usual.memory_mb = USUAL_MEMORY_MB;
+    }
     LeaseRequest {
-        image: Some(image.trim_end_matches('/').replace('/', ";")),
+        image: Some(if container {
+            image.to_owned()
+        } else {
+            image.trim_end_matches('/').replace('/', ";")
+        }),
         profile: profile.to_owned(),
         memory_mb: hardware.memory_mb.unwrap_or(usual.memory_mb),
         cores: hardware.cores.map_or(usual.cores, u32::from),

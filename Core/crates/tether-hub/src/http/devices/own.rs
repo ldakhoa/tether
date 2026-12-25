@@ -45,9 +45,34 @@ struct Change {
     token_id: Option<String>,
 }
 
-/// `POST /api/account/bookings/<id>/cancel` and `/renew`. The caller checked the origin.
+/// One receipt or the figures of one of the current member's working device tokens.
+pub(in crate::http) fn report(shared: &Shared, request: &Request<Incoming>) -> Response<Body> {
+    let Some(member) = super::super::member(shared, request.headers()) else {
+        return super::super::not_member(shared);
+    };
+    let Some(id) = request
+        .uri()
+        .query()
+        .and_then(|q| q.strip_prefix("tokenId="))
+    else {
+        return check(shared);
+    };
+    let Some(token) = shared
+        .own_tokens(&member.key)
+        .into_iter()
+        .find(|t| t.id == id)
+    else {
+        return error(shared, StatusCode::NOT_FOUND, "No such device token.");
+    };
+    match request.uri().path().strip_prefix(BOOKINGS) {
+        Some(id) => booking::receipt(shared, token.hash, id),
+        None => booking::stats(shared, &token.hash),
+    }
+}
+
+/// Create, cancel or renew a booking of the member's own token. The caller checked the origin.
 pub(in crate::http) async fn booking(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     request: Request<Incoming>,
 ) -> Response<Body> {
     let headers = request.headers().clone();
@@ -55,14 +80,45 @@ pub(in crate::http) async fn booking(
         return super::super::not_member(shared);
     }
     let path = request.uri().path().to_owned();
-    let Some((id, action @ ("cancel" | "renew"))) =
-        (path.strip_prefix(BOOKINGS)).and_then(|rest| rest.split_once('/'))
-    else {
+    let Some(rest) = path.strip_prefix(BOOKINGS) else {
         return error(shared, StatusCode::NOT_FOUND, "Nothing here.");
     };
     if let Some(refusal) = super::super::not_json(shared, &request) {
         return refusal;
     }
+    if !rest.contains('/') {
+        if request.uri().query().is_some()
+            || tether_hub_link::dial::booking_timestamp(rest).is_none()
+        {
+            return check(shared);
+        }
+        let Some(ask) = super::super::read_typed_json::<booking::PageBooking>(request, 4096).await
+        else {
+            return check(shared);
+        };
+        shared.refresh();
+        let Some(member) = super::super::member(shared, &headers) else {
+            return super::super::not_member(shared);
+        };
+        let Some(token) = shared
+            .own_tokens(&member.key)
+            .into_iter()
+            .find(|t| t.id == ask.token_id)
+        else {
+            return error(shared, StatusCode::NOT_FOUND, "No such device token.");
+        };
+        return ask
+            .reserve(
+                shared.clone(),
+                token.hash,
+                secrets::member_id(&member.key),
+                rest.to_owned(),
+            )
+            .await;
+    }
+    let Some((id, action @ ("cancel" | "renew"))) = rest.split_once('/') else {
+        return error(shared, StatusCode::NOT_FOUND, "Nothing here.");
+    };
     let Some(change) = super::super::read_typed_json::<Change>(request, 1024).await else {
         return check(shared);
     };
@@ -113,6 +169,7 @@ fn check(shared: &Shared) -> Response<Body> {
 /// `GET /api/account/devices/explain`, `/api/account/catalog` and `/api/account/baselines`: what
 /// `/api/v1/devices/explain`, `/api/v1/catalog` and `/api/v1/baselines` answer a device token, for
 /// all device tokens of the person together. A person without one reads what a new one could use.
+/// An explanation can also be limited to one of the member's current device tokens.
 pub(in crate::http) async fn read(
     shared: &Arc<Shared>,
     request: &Request<Incoming>,
@@ -142,16 +199,56 @@ pub(in crate::http) async fn read(
             None,
         );
     }
-    let Some(devices) = visible(shared, viewer, real) else {
-        return error(
+    let Some(mut fields) = explain::fields(request.uri()) else {
+        return error(shared, StatusCode::BAD_REQUEST, "Repeated device filter.");
+    };
+    let missing = || error(shared, StatusCode::NOT_FOUND, "No such device token.");
+    let forbidden = || {
+        error(
             shared,
             StatusCode::FORBIDDEN,
             "Device control is not allowed.",
-        );
+        )
     };
-    let Some(fields) = explain::fields(request.uri()) else {
-        return error(shared, StatusCode::BAD_REQUEST, "Repeated device filter.");
+    let selected = match fields.remove("tokenId") {
+        Some(id) => {
+            if viewer.account(&shared.fleet().team).is_none() {
+                return forbidden();
+            }
+            let Some(own) = shared
+                .own_tokens(&member.key)
+                .into_iter()
+                .find(|token| id == token.id)
+            else {
+                return missing();
+            };
+            Some(own)
+        }
+        None => None,
+    };
+    let viewer = selected
+        .as_ref()
+        .map_or(viewer, |own| Viewer::Token(&own.hash));
+    let Some(devices) = visible(shared, viewer, real) else {
+        return forbidden();
     };
     let owner = secrets::member_id(&member.key);
-    explain::report(shared, devices, fields, viewer, Some(&owner), real).await
+    let result = explain::report(shared, devices, fields, viewer, Some(&owner), real).await;
+    // Reading a build or its connection history can take time. Discard the report if the
+    // token changed hands or the member lost access in the meantime.
+    if let Some(own) = selected {
+        shared.refresh();
+        let Some(current) = super::super::member(shared, request.headers()) else {
+            return super::super::not_member(shared);
+        };
+        if current.key != member.key
+            || !shared
+                .own_tokens(&current.key)
+                .iter()
+                .any(|token| token.id == own.id && token.hash == own.hash)
+        {
+            return missing();
+        }
+    }
+    result
 }

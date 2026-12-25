@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -42,6 +43,8 @@ const NO_CONSOLE: &str = "The emulator's console is not reachable.";
 /// How long a tree read waits after a finger lifts, so the app has answered the touch (the
 /// Swift session waits as long when it has no picture to watch).
 const TOUCH_RESPONSE: Duration = Duration::from_millis(120);
+/// The longest gesture that is left to `input`, below the time a command may take.
+const LONGEST_INPUT: Duration = Duration::from_secs(50);
 /// The longest shell command a request carries, after `shell,v2,raw:`.
 const COMMAND_LIMIT: usize = REQUEST_LIMIT - 16;
 
@@ -56,6 +59,9 @@ pub struct SessionParts {
     pub console_port: Option<u16>,
     /// The console's token, from the emulator's HOME.
     pub console_token: Option<String>,
+    /// Without a gRPC port, send touches with Android's `input` program: one finger, and a
+    /// gesture that Tether paces itself is slower. Otherwise a touch is refused then.
+    pub touch_by_input: bool,
     pub agent_dex: Option<std::path::PathBuf>,
     /// The lease's end, which every request of the session passes.
     pub gate: Arc<Gate>,
@@ -85,6 +91,7 @@ pub struct AndroidSession {
     console_port: Option<u16>,
     token: Option<String>,
     console: tokio::sync::Mutex<Option<Console>>,
+    touch_by_input: bool,
     agent: Agent,
     api_level: u32,
     state: Arc<Mutex<State>>,
@@ -94,6 +101,9 @@ pub struct AndroidSession {
     ui: tokio::sync::Mutex<()>,
     /// How old a key may get before Android drops it.
     stale_after: Duration,
+    /// How many characters the next `input text` is given. The first one types a single character,
+    /// because the keyboard app may only start with it, on a device that is still busy starting.
+    keys_at_once: AtomicUsize,
 }
 
 /// Android's own limit. `input` says nothing of a dropped key and succeeds.
@@ -156,6 +166,7 @@ impl AndroidSession {
             console_port: parts.console_port,
             token: parts.console_token,
             console: tokio::sync::Mutex::new(None),
+            touch_by_input: parts.touch_by_input && parts.grpc_port.is_none(),
             gate: parts.gate,
             ui: tokio::sync::Mutex::new(()),
             agent: Agent::new(parts.agent_dex),
@@ -169,6 +180,7 @@ impl AndroidSession {
                 ..State::default()
             })),
             stale_after: STALE_KEY,
+            keys_at_once: AtomicUsize::new(1),
         })
     }
 
@@ -210,12 +222,14 @@ impl AndroidSession {
     }
 
     /// Runs an `input` command that types. Its keys carry the time it started and are taken one
-    /// after the other, so one that ends within the limit had no key dropped for its age.
-    async fn check_keys(&self, command: &str, operation: &str) -> DeviceResult<()> {
+    /// after the other, so one that ends within the limit had no key dropped for its age. Returns
+    /// how long it took.
+    async fn check_keys(&self, command: &str, operation: &str) -> DeviceResult<Duration> {
         let started = Instant::now();
         self.check(command, operation).await?;
-        if started.elapsed() < self.stale_after {
-            return Ok(());
+        let took = started.elapsed();
+        if took < self.stale_after {
+            return Ok(took);
         }
         Err(DeviceError::TimedOut(format!(
             "Android to take the keys, which it drops when they are {} seconds old",
@@ -255,6 +269,55 @@ impl AndroidSession {
 
     fn dark_mode_is_locked(&self) -> bool {
         self.api_level > 0 && self.api_level <= 29
+    }
+
+    /// Where `input` puts a finger for `at`, which is a place on the upright screen: it counts
+    /// pixels on the screen as it is held.
+    fn input_point(&self, at: Point, orientation: DeviceOrientation) -> (i64, i64) {
+        let state = self.state();
+        let (right, bottom) = (
+            (state.pixel_width as i64 - 1).max(0),
+            (state.pixel_height as i64 - 1).max(0),
+        );
+        let x = ((at.x * state.scale).round() as i64).clamp(0, right);
+        let y = ((at.y * state.scale).round() as i64).clamp(0, bottom);
+        match orientation {
+            DeviceOrientation::Portrait => (x, y),
+            DeviceOrientation::LandscapeLeft => (y, right - x),
+            DeviceOrientation::PortraitUpsideDown => (right - x, bottom - y),
+            DeviceOrientation::LandscapeRight => (bottom - y, x),
+        }
+    }
+
+    /// The touches of one finger through `input motionevent`.
+    async fn input_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
+        if touches.iter().any(|touch| touch.finger != 0) {
+            return Err(DeviceError::Unsupported(
+                "touching with more than one finger".into(),
+            ));
+        }
+        for touch in touches {
+            let orientation = match touch.phase {
+                TouchPhase::Began => self.read_orientation().await?,
+                _ => self.orientation(),
+            };
+            let (x, y) = self.input_point(touch.location, orientation);
+            let event = match touch.phase {
+                TouchPhase::Began => "DOWN",
+                TouchPhase::Moved => "MOVE",
+                TouchPhase::Ended => "UP",
+                TouchPhase::Cancelled => "CANCEL",
+            };
+            self.check(
+                &format!("input motionevent {event} {x} {y}"),
+                "touching the screen",
+            )
+            .await?;
+            if matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                self.state().touch_ended = Some(Instant::now());
+            }
+        }
+        Ok(())
     }
 
     async fn read_orientation(&self) -> DeviceResult<DeviceOrientation> {
@@ -641,7 +704,42 @@ impl DeviceSession for AndroidSession {
         self.send_touches(&[TouchPoint::new(0, phase, at)]).await
     }
 
+    async fn tap(&self, at: Point) -> DeviceResult<()> {
+        self.long_press(at, Duration::from_millis(60)).await
+    }
+
+    async fn long_press(&self, at: Point, duration: Duration) -> DeviceResult<()> {
+        if self.touch_by_input {
+            return self.swipe(at, at, duration).await;
+        }
+        tether_core::device::hold_touch(self, at, duration).await
+    }
+
+    /// With `input` as one command, which keeps its own time and lifts the finger itself, also
+    /// when the caller stops waiting for it.
+    async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
+        if !self.touch_by_input {
+            return tether_core::device::drag_touch(self, from, to, duration).await;
+        }
+        let orientation = self.read_orientation().await?;
+        let ((from_x, from_y), (to_x, to_y)) = (
+            self.input_point(from, orientation),
+            self.input_point(to, orientation),
+        );
+        let time = duration.as_millis().min(LONGEST_INPUT.as_millis());
+        self.check(
+            &format!("input swipe {from_x} {from_y} {to_x} {to_y} {time}"),
+            "touching the screen",
+        )
+        .await?;
+        self.state().touch_ended = Some(Instant::now());
+        Ok(())
+    }
+
     async fn send_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
+        if self.touch_by_input {
+            return self.input_touches(touches).await;
+        }
         let Some(grpc) = &self.grpc else {
             return Err(DeviceError::Unsupported(
                 "streaming multi-touch input without gRPC or the Android mirror agent".into(),
@@ -743,14 +841,19 @@ impl DeviceSession for AndroidSession {
                     .map_err(|error| not_arrived(typed, total, error))?;
                 typed += 1;
             }
-            for (command, piece) in parse::text_commands(line)
-                .into_iter()
-                .zip(text_pieces(line))
-            {
-                self.check_keys(&command, "typing")
+            let line: Vec<char> = line.chars().collect();
+            let mut rest = line.as_slice();
+            while !rest.is_empty() {
+                let (command, length) =
+                    parse::text_command(rest, self.keys_at_once.load(Ordering::Relaxed));
+                let took = self
+                    .check_keys(&command, "typing")
                     .await
                     .map_err(|error| not_arrived(typed, total, error))?;
-                typed += piece;
+                self.keys_at_once
+                    .store(keys_at_once(length, took), Ordering::Relaxed);
+                typed += length;
+                rest = &rest[length..];
             }
         }
         Ok(())
@@ -1665,24 +1768,12 @@ fn is_exact_package(package: &str) -> bool {
         })
 }
 
-/// How many characters each `input text` command of `line` types, in the order of
-/// [`parse::text_commands`].
-fn text_pieces(line: &str) -> Vec<usize> {
-    let chars: Vec<char> = line.chars().collect();
-    let mut pieces = Vec::new();
-    for run in chars.chunks(parse::TEXT_COMMAND_LENGTH) {
-        let run: String = run.iter().collect();
-        let parts: Vec<&str> = run.split("%s").collect();
-        for (index, part) in parts.iter().enumerate() {
-            let length = usize::from(index > 0)
-                + part.chars().count()
-                + usize::from(index < parts.len() - 1);
-            if length > 0 {
-                pieces.push(length);
-            }
-        }
-    }
-    pieces
+/// How many characters the next `input text` is given after one that typed `keys` in `took`: as many
+/// as should take half the time after which Android drops them.
+fn keys_at_once(keys: usize, took: Duration) -> usize {
+    let each = took.as_secs_f64() / keys.max(1) as f64;
+    let fit = STALE_KEY.as_secs_f64() / 2.0 / each.max(0.001);
+    (fit as usize).clamp(1, parse::TEXT_COMMAND_LENGTH)
 }
 
 /// The verdict on text that did not all arrive.
@@ -1833,6 +1924,7 @@ pub(crate) mod tests {
             grpc_token: Some("secret".into()),
             console_port,
             console_token: Some("secret".into()),
+            touch_by_input: false,
             agent_dex: None,
             gate: Gate::new(None),
         }
@@ -2119,6 +2211,66 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_device_without_an_emulator_takes_touches_through_input() {
+        let turned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is_turned = turned.clone();
+        let adb = FakeAdb::start(move |command| {
+            if command.starts_with("wm size;") {
+                Reply::ok(PROBE)
+            } else if command.contains("mCurrentRotation") {
+                let turned = is_turned.load(std::sync::atomic::Ordering::SeqCst);
+                Reply::ok(if turned {
+                    "mCurrentRotation=ROTATION_90"
+                } else {
+                    "mCurrentRotation=ROTATION_0"
+                })
+            } else {
+                Reply::ok("")
+            }
+        })
+        .await;
+        let mut parts = parts(&adb, None, None);
+        parts.touch_by_input = true;
+        let session = AndroidSession::open(parts).await.unwrap();
+        let (scale, width) = {
+            let state = session.state();
+            (state.scale, state.pixel_width as i64)
+        };
+        let pixel = |points: f64| (points * scale).round() as i64;
+        let inputs = || {
+            adb.commands()
+                .into_iter()
+                .filter_map(|command| {
+                    let at = command.find("input ")?;
+                    Some(command[at..].to_owned())
+                })
+                .collect::<Vec<_>>()
+        };
+        let (x, y) = (pixel(100.0), pixel(200.0));
+        session.tap(Point::new(100.0, 200.0)).await.unwrap();
+        assert_eq!(inputs(), [format!("input swipe {x} {y} {x} {y} 60")]);
+        for phase in [TouchPhase::Began, TouchPhase::Moved, TouchPhase::Cancelled] {
+            let at = Point::new(100.0, 200.0);
+            session.send_touch(phase, at).await.unwrap();
+        }
+        assert_eq!(
+            inputs()[1..],
+            ["DOWN", "MOVE", "CANCEL"].map(|event| format!("input motionevent {event} {x} {y}"))
+        );
+        // Android counts from the corner that is on top now.
+        turned.store(true, std::sync::atomic::Ordering::SeqCst);
+        session.tap(Point::new(100.0, 200.0)).await.unwrap();
+        let across = width - 1 - x;
+        assert_eq!(
+            inputs()[4],
+            format!("input swipe {y} {across} {y} {across} 60")
+        );
+        let second = TouchPoint::new(1, TouchPhase::Began, Point::new(1.0, 1.0));
+        assert!(session.send_touches(&[second]).await.is_err());
+        assert!(!session.capabilities().contains(Capabilities::MULTI_TOUCH));
+    }
+
+    #[tokio::test]
     async fn sends_touches_over_grpc_with_one_identifier_per_finger() {
         let (port, calls) = crate::grpc::tests::fake_grpc("secret").await;
         let (session, _adb) = session_with(|_| Reply::ok(""), Some(port), None).await;
@@ -2164,8 +2316,26 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(
             typed,
-            ["input text 'a%sb'", "input keyevent 66", "input text 'c'"]
+            [
+                "input text 'a'",
+                "input text '%sb'",
+                "input keyevent 66",
+                "input text 'c'"
+            ]
         );
+    }
+
+    #[test]
+    fn a_slow_device_is_given_fewer_characters_at_once() {
+        let after = |keys, millis| keys_at_once(keys, Duration::from_millis(millis));
+        assert_eq!(after(1, 0), 10);
+        assert_eq!(after(1, 300), 10);
+        // The keyboard app answers late: Android waits 2.5 seconds for each key.
+        assert_eq!(after(1, 2_500), 2);
+        assert_eq!(after(2, 5_000), 2);
+        assert_eq!(after(1, 9_000), 1);
+        // It has started.
+        assert_eq!(after(2, 400), 10);
     }
 
     #[tokio::test]
@@ -2187,8 +2357,9 @@ pub(crate) mod tests {
         let (session, adb) = session_with(|_| Reply::ok(""), Some(port), None).await;
         session.type_text("someone@example.com").await.unwrap();
         assert!(calls.lock().unwrap().is_empty());
-        assert!(adb.saw("input text 'someone@ex'"));
-        assert!(adb.saw("input text 'ample.com'"));
+        for piece in ["'s'", "'omeone@exa'", "'mple.com'"] {
+            assert!(adb.saw(&format!("input text {piece}")), "{piece}");
+        }
     }
 
     #[tokio::test]

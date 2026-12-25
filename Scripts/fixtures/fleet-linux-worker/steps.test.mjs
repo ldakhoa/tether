@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { commandsInUnit, emulatorHelper, final, firewallTable, Scrubber, Steps, until } from './steps.mjs'
+import { commandsInUnit, emulatorHelper, final, firewallTable, Scrubber, shownWords, Steps, until } from './steps.mjs'
 
 const quiet = options => {
     const lines = []
@@ -63,12 +63,18 @@ test('reads the commands of a unit and leaves the instruction to save it', () =>
 })
 
 test('knows the helpers an emulator leaves for a moment from what a drain has to end', () => {
-    for (const helper of ['/sdk/emulator/emulator -kill 11988 -sleep 20', '[adb] <defunct>', '[emulator]',
+    for (const helper of ['/sdk/emulator/emulator -kill 11988 -sleep 20', '[adb] <defunct>',
         '/sdk/platform-tools/adb -s emulator-5600 shell settings put system screen_off_timeout 2147483647',
-        'adb -L tcp:1 fork-server server --reply-fd 4']) assert.ok(emulatorHelper(helper), helper)
+        'adb -L tcp:1 fork-server server --reply-fd 4', '[emulator]']) assert.ok(emulatorHelper(helper), helper)
     for (const other of ['/sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64-headless -avd Fleet-CI-1 -port 5600',
         '/usr/local/bin/tether-fleet worker serve --allow install_app', '/sdk/emulator/emulator -avd Fleet-CI-1',
         '/sdk/platform-tools/adb -L localfilesystem:/state/adb.sock nodaemon server']) assert.ok(!emulatorHelper(other), other)
+})
+
+test('reads the words of a screen', () => {
+    const screen = JSON.stringify({ elements: [{ label: 'Say "hi"', ref: '@e1', role: 'Group' }, { identifier: 'android:id/aerr_wait', label: 'Wait' }] })
+    assert.deepEqual(shownWords(screen), ['Say \\"hi\\"', 'android:id/aerr_wait', 'Wait'])
+    assert.deepEqual(shownWords('tether-fleet: no device'), [])
 })
 
 test('the firewall table of the guide takes the port of a hub on the same machine', () => {
