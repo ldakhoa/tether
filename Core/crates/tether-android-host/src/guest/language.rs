@@ -4,10 +4,21 @@
 use std::time::Duration;
 
 use tether_core::device::DeviceSession;
-use tether_core::locale::{DeviceLocale, parse_reported};
+use tether_core::locale::{DeviceLocale, parse_language, parse_locale};
 use tether_core::model::{DeviceError, DeviceResult};
 
 use crate::session::AndroidSession;
+
+/// Reads a device's own spelling: `fr-FR`, `fr_FR`, `fr`, `zh-Hans-CN`. Anything that is not a locale
+/// gives `None`.
+fn parse_reported(text: &str) -> Option<DeviceLocale> {
+    let text = text.trim();
+    parse_locale(text).ok().or_else(|| {
+        parse_language(text)
+            .ok()
+            .map(|language| DeviceLocale::new(language, None))
+    })
+}
 
 /// The language and region in the first line of `am get-config`
 /// (`config: mcc310-mnc260-en-rUS-…`). A language with a script is written `b+sr+Latn+RS`.
@@ -85,6 +96,15 @@ mod tests {
         );
         assert_eq!(read("config: mcc310-ldltr-car"), None);
         assert_eq!(read("Exception occurred"), None);
+    }
+
+    #[test]
+    fn a_devices_own_spelling_is_read() {
+        let read = |text| parse_reported(text).map(|locale| locale.language_tag());
+        assert_eq!(read(" en-VN\r").as_deref(), Some("en-VN"));
+        assert_eq!(read("fr_FR").as_deref(), Some("fr-FR"));
+        assert_eq!(read("fr").as_deref(), Some("fr"));
+        assert_eq!(read("???"), None);
     }
 
     #[tokio::test]
