@@ -1,5 +1,5 @@
 use super::*;
-use crate::access::fake::{Fake, Fault, certificate};
+use crate::access::fake::{Fake, Fault, certificate, write_program};
 use crate::access::{self, DAY, MANIFEST};
 use crate::fleet::now;
 use rcgen::{CertificateParams, KeyPair, date_time_ymd};
@@ -18,9 +18,9 @@ fn write(dir: &Path, name: &str, bytes: impl AsRef<[u8]>, mode: u32) -> PathBuf 
 }
 
 fn fixture(dir: &Path, provider: &str, accept: bool) -> PathBuf {
-    let command = write(
-        dir,
-        "fixture.sh",
+    let command = dir.join("fixture.sh");
+    write_program(
+        &command,
         r#"#!/bin/sh
 set -eu
 root=$(dirname "$0")
@@ -147,9 +147,8 @@ async fn rejects_ambiguous_profiles_inline_secrets_and_non_dns_origins() {
         assert_eq!(check(dir, &origin(), &config).await.unwrap_err(), CONFIG);
     }
     let config = fixture(dir, "vercel", true);
-    write(
-        dir,
-        "fixture.sh",
+    write_program(
+        &dir.join("fixture.sh"),
         "#!/bin/sh\necho 'lego version 4.0.0'\n",
         0o700,
     );

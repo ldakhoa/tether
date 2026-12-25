@@ -17,8 +17,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tether_android_host::container::{ContainerHost, ContainerOptions};
 use tether_android_host::emulator::StartOptions;
-use tether_android_host::host::HostState;
+use tether_android_host::world::Recovery;
 use tether_android_host::{AndroidHost, HostError, HostOptions};
 use tether_fleet_client::session::exit;
 use tether_fleet_client::worker::{Held, Platform, hold as hold_baseline};
@@ -30,7 +31,7 @@ use super::child::{MACHINE_VARIABLE, PAST_VARIABLE, TOKEN_VARIABLE};
 use super::recover::{EMULATORS, SEED, SIMULATORS};
 use super::{host, store};
 use events::Output;
-use life::Worker;
+use life::{Machine, Worker};
 use options::Options;
 
 /// The emulator host's folder inside the worker's state. Short: the adb socket in it has a path
@@ -45,6 +46,9 @@ const OTHER_TOKENS: [&str; 3] = [
     "TETHER_HUB_RUN_TOKEN",
     "TETHER_AUTH_TOKEN",
 ];
+/// Why an agent never gets adb on a container.
+pub const NO_ADB: &str = "adb is not offered on Android in a container: its shell would run on this \
+     machine's own kernel. Take adb out of limits.offer, or use an emulator.";
 /// Together shorter than the time a hub gives a start.
 const EMULATOR_START: Duration = Duration::from_secs(60);
 const ANDROID_START: Duration = Duration::from_secs(240);
@@ -159,6 +163,9 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
     let held = android_baseline(&options.pool, &options.baseline).inspect_err(|_| {
         output.refused_root(&options.pool);
     })?;
+    if options.adb && held.baseline.container().is_some() {
+        return Err(NO_ADB.into());
+    }
     let held = Arc::new(held);
     output.emit(
         "supervision",
@@ -177,7 +184,7 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
     } else if !stops.requested() {
         life::forget_files(&options.state)?;
         let state = options.state.clone();
-        let host = Arc::new(open_host(&state, &output).await?);
+        let host = open_machine(&state, held.baseline.container(), &output).await?;
         let outcome = life::live(Worker {
             options,
             token,
@@ -196,17 +203,39 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
         })
         .await;
         // Also after a refusal that came before there was a device: the adb server runs.
-        let closed = host.shut_down().await;
-        if closed.is_ok() && host.state() == HostState::Empty {
+        let closed = host.retire().await;
+        if closed.is_ok() && host.is_empty() {
             // The keys, tokens and logs of this device. A folder that cannot be removed holds no
             // device any more, and the next worker opens it again.
-            let _ = std::fs::remove_dir_all(state.join(WORLD));
+            if let Err(error) = remove_used_folder(&state.join(WORLD), HELPERS_END).await {
+                eprintln!("warning: The files of the last device could not be deleted: {error}");
+            }
         }
         outcome?;
-        closed.map_err(|error| error.to_string())?;
+        closed?;
     }
     output.emit("stopped", "The worker stopped.", &[]);
     Ok(())
+}
+
+/// How long the helpers that Google's emulator program starts may outlive the emulator: its own
+/// watchdog waits 20 seconds.
+const HELPERS_END: Duration = Duration::from_secs(25);
+
+/// Deletes `folder`, again for up to `limit` while a program that is about to end still writes
+/// there: a file made during the deletion makes it fail.
+async fn remove_used_folder(folder: &Path, limit: Duration) -> std::io::Result<()> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        match std::fs::remove_dir_all(folder) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !folder.exists() => {
+                return Ok(());
+            }
+            Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
+            Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    }
 }
 
 /// The sentence that ends the worker, after the typed line when a device folder is not private.
@@ -217,29 +246,66 @@ fn cannot_open(error: &HostError, output: &Output) -> String {
     error.to_string()
 }
 
-async fn open_host(state: &Path, output: &Output) -> Result<AndroidHost, String> {
-    let mut options = HostOptions::new(state.join(WORLD));
-    options.start = StartOptions {
+/// The host of the one device: a container for `image`, or else an emulator.
+async fn open_machine(
+    state: &Path,
+    image: Option<&str>,
+    output: &Output,
+) -> Result<Arc<dyn Machine>, String> {
+    let Some(image) = image else {
+        return Ok(Arc::new(open_host(state, output).await?));
+    };
+    let host = ContainerHost::open(ContainerOptions {
+        root: state.join(WORLD),
+        image: image.to_owned(),
+        agent_dex: None,
+        test_names: test_names(),
+        start: start_options(),
+    })
+    .await
+    .map_err(|error| cannot_open(&error, output))?;
+    if let Err(problem) = nothing_kept(host.recovery()) {
+        let _ = host.shut_down().await;
+        return Err(problem);
+    }
+    Ok(Arc::new(host))
+}
+
+fn start_options() -> StartOptions {
+    StartOptions {
         console_timeout: EMULATOR_START,
         boot_timeout: ANDROID_START,
         ..StartOptions::default()
-    };
-    // Debug builds only: a check on a machine with other people's emulators names its own so
-    // that they can be told apart.
-    #[cfg(debug_assertions)]
-    if std::env::var_os("TETHER_FLEET_TEST_NAMES").is_some() {
-        options.test_names = true;
     }
+}
+
+/// Debug builds only: a check on a machine with other people's emulators names its own so that
+/// they can be told apart.
+fn test_names() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("TETHER_FLEET_TEST_NAMES").is_some()
+}
+
+fn nothing_kept(recovery: &Recovery) -> Result<(), String> {
+    if recovery.kept.is_empty() {
+        return Ok(());
+    }
+    Err(
+        "The device of an earlier worker is still in this worker's folder and could not be \
+         removed. Run tether-fleet worker recover before restarting."
+            .into(),
+    )
+}
+
+async fn open_host(state: &Path, output: &Output) -> Result<AndroidHost, String> {
+    let mut options = HostOptions::new(state.join(WORLD));
+    options.start = start_options();
+    options.test_names = test_names();
     let host = AndroidHost::open(options)
         .await
         .map_err(|error| cannot_open(&error, output))?;
-    if !host.recovery().kept.is_empty() {
+    if let Err(problem) = nothing_kept(host.recovery()) {
         let _ = host.shut_down().await;
-        return Err(
-            "The device of an earlier worker is still in this worker's folder and could not be \
-             removed. Run tether-fleet worker recover before restarting."
-                .into(),
-        );
+        return Err(problem);
     }
     Ok(host)
 }

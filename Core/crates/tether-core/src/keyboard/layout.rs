@@ -18,15 +18,6 @@ pub struct HardwareText {
 impl HardwareText {
     /// Match the backend's submit pause. Let the field take in a run of text before Tab leaves
     /// it or a final Return submits it. The caller sends any separate submit after checking focus.
-    pub async fn send(
-        &self,
-        session: &dyn DeviceSession,
-        submit_follows: bool,
-    ) -> DeviceResult<()> {
-        self.send_checked(session, submit_follows, |_| std::future::ready(Ok(())))
-            .await
-    }
-
     pub(crate) async fn send_checked<E: From<DeviceError>, F: Future<Output = Result<(), E>>>(
         &self,
         session: &dyn DeviceSession,

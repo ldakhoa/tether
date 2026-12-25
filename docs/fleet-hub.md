@@ -424,6 +424,11 @@ since it started. Only lines with nothing in them but IDs, codes and names of se
 computer. One that may name an address, a file or a person stays there, and the command says how
 many did. No browser session can read the log, only an administrator token.
 
+In **Settings → Hub → Status**, open **Hub logs and local checks**. Choose a level, time range
+and line count, then copy the command to a terminal configured for this hub. Keep the token in
+the terminal. This panel also shows how to check a sample admission request on the hub computer
+and inspect a worker pool on its host.
+
 An administrator token reaches nothing else: no people, invitations or passwords, no new tokens, no
 Mac to add or remove and no Mac's token, no version of a pool whose owner did not allow it, no webhooks or their secrets, no builds or recordings, and
 no screen or device. It stops working at once when it is revoked, when its owner is no longer an
@@ -557,6 +562,15 @@ serves, from the root of a checkout:
 
 ```sh
 docker build -f Tools/tether-distribution/hub/Dockerfile -t tether-hub .
+```
+
+For releases after 0.8.0, check whether the maintainer has published the image for x86_64 and
+arm64 at `ghcr.io/ldakhoa/tether-hub`. If available, pull your version and give it the short
+name the commands below use.
+
+```sh
+docker pull ghcr.io/ldakhoa/tether-hub:0.9.0   # the release
+docker tag ghcr.io/ldakhoa/tether-hub:0.9.0 tether-hub
 ```
 
 The image has the hub, the page, their licenses and the C runtime, and no shell or package

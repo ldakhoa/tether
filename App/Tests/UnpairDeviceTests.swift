@@ -127,6 +127,33 @@ struct UnpairDeviceTests {
         #expect(backend.unpairings.isEmpty)
     }
 
+    // MARK: Pairing
+
+    @Test func pairMakesAnUntrustedDeviceUsable() async throws {
+        let (model, _, backend) = await model()
+        #expect(UnavailabilityAdvice.advice(for: try #require(model.devices.device("STRANGER"))).contains("Pair"))
+        model.devices.pair("STRANGER")
+        #expect(model.devices.isTransitioning("STRANGER"))
+        try await eventually { model.devices.device("STRANGER")?.isBooted == true }
+        #expect(model.devices.device("STRANGER")?.isBooted == true)
+        #expect(backend.pairings == ["STRANGER"])
+        #expect(model.devices.errorMessage == nil)
+        // Paired, away from its cable, or no real iPhone or iPad: nothing to pair.
+        for id in ["PHONE", "PAD", "WATCH", "SIM", "EMU"] { model.devices.pair(DeviceID(id)) }
+        #expect(!model.devices.isTransitioning("PHONE"))
+        #expect(backend.pairings == ["STRANGER"])
+    }
+
+    @Test func aFailedPairingSaysWhyAndCanBeTriedAgain() async throws {
+        let (model, _, backend) = await model()
+        backend.failPairing(with: .operationFailed("Could not pair Test STRANGER: it is locked."))
+        model.devices.pair("STRANGER")
+        try await eventually { model.devices.errorMessage != nil && !model.devices.isTransitioning("STRANGER") }
+        #expect(model.devices.errorMessage == "Could not pair Test STRANGER: it is locked.")
+        #expect(model.devices.device("STRANGER")?.canBePaired == true)
+        #expect(!model.devices.isTransitioning("STRANGER"))
+    }
+
     // MARK: unpair_device through the relay
 
     @Test func theRelayUnpairsAndSaysWhatHappened() async throws {
@@ -177,6 +204,25 @@ struct UnpairDeviceTests {
             if let folder {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try data.write(to: folder.appending(path: "unpair-confirmation-\(name).png"))
+            }
+        }
+    }
+
+    /// What the device's own pane shows before Pair and while it runs, written like the dialog above.
+    @Test func thePairButtonRenders() async throws {
+        let (model, _, _) = await model()
+        let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"].map {
+            URL(filePath: $0, directoryHint: .isDirectory)
+        }
+        var reasons = [("not-paired", DeviceDescriptor.notPairedReason)]
+        reasons.append(("cabled", DeviceDescriptor.cabledButNotReadyReason))
+        for (name, reason) in reasons {
+            let device = Self.device("STRANGER", state: .unavailable, reason: reason)
+            let view = UnavailableDeviceMessage(device: device).environment(model).padding(20)
+            let data = try render(view, scheme: .dark, size: CGSize(width: 340, height: 240))
+            if let folder {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try data.write(to: folder.appending(path: "pair-\(name).png"))
             }
         }
     }

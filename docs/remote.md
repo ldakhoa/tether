@@ -448,6 +448,10 @@ canvas shows, which devices are on it and where, separately for each Mac it pair
 - Each canvas device streams at up to 60 frames a second, sized for how large it is drawn.
   Selecting another device keeps the streams running. Leaving the canvas or removing a device
   stops its stream. Several moving screens can use more bandwidth and encoding capacity.
+- A device that has been out of view for ten seconds, or in a hidden tab, stops streaming until it
+  comes back. It keeps its last picture meanwhile, and nothing else changes: you still hold it.
+  The Grid does the same. The selected device goes on while the page shows, and so does one with a
+  recording, a flow, a shared microphone or a touch in progress.
 - The host handles browser input in order on each device. A slow fold or screenshot on
   one device no longer holds up touches or keystrokes on the other devices. The host can
   process input for up to nine devices at once per browser connection.
@@ -842,10 +846,14 @@ backend](devices.md#android-emulator-streaming). This changes the connection bet
 and the Mac, separately from the browser's codec.
 
 If an established connection drops, the page tries to reconnect immediately. Repeated failures
-space out the retries, and coming back online prompts another attempt. A visible page also
-reconnects after eight unanswered one-second pings. During video streaming this drops to four
-if the page has received at least five pongs, the round trip is under 100 ms, no request
-is pending and no data arrives during those probes. Suspended timers do not count.
+space out the retries: a page in view waits at most 3 seconds between tries, so it is back soon
+after Tether or the Mac is, and 10 seconds after 10 minutes without an answer. A hidden page waits
+up to 30 seconds and tries at once when you return to it. The waits also grow to 30 seconds while
+the host answers but each new session is lost again. Coming back online prompts another attempt too.
+
+A visible page also reconnects after eight unanswered one-second pings. During video streaming this
+drops to four if the page has received at least five pongs, the round trip is under 100 ms, no
+request is pending and no data arrives during those probes. Suspended timers do not count.
 
 ## Reaching the page from another machine
 

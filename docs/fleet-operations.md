@@ -234,7 +234,9 @@ scheduled task keeps Windows from ending the distribution.
 
 A user unit cannot limit which devices its programs open. For a machine that only serves the fleet,
 `print --system` shows a system unit for an account of its own, `tether-fleet`, that may open
-`/dev/kvm` and no other device, sees no home folders and writes only to `/var/lib/tether-fleet`:
+`/dev/kvm` and no other device, sees no home folders and writes only to `/var/lib/tether-fleet`. It is
+for emulators: [containers](fleet-disposable-workers.md#android-in-a-container-without-kvm) need the
+user unit.
 
 ```sh
 tether-fleet service print --system /var/lib/tether-fleet/workers.json
@@ -650,6 +652,12 @@ Without a shell there, an administrator reads and follows the events over HTTPS,
 administrator token, `tether-fleet admin logs` also shows
 [the newest lines of the hub's own log](fleet-hub.md#from-another-computer), except those that may
 name an address, a file or a person.
+
+To search an export, open **Settings → Hub → Status → Hub logs and local checks**.
+Choose the period, severity and line limit, then run the displayed command in your
+configured terminal. Save its JSON output to a file and choose **Open log file**.
+The browser reads the file locally. It never needs your administrator token.
+**Clear log** or closing the section removes the lines from the page.
 
 ## Operational history over HTTPS
 

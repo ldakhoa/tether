@@ -392,6 +392,7 @@ mod tests {
             let asking = Arc::new(Asking {
                 requirements: json!({}),
                 metadata: None,
+                owner: None,
             });
             let Step::Answer(answer) = create(
                 shared.clone(),

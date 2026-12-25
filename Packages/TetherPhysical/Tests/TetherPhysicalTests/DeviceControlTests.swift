@@ -1,5 +1,6 @@
 import Foundation
 import TetherCore
+import TetherCoreTesting
 import Testing
 
 @testable import TetherPhysical
@@ -9,18 +10,12 @@ import Testing
 /// `devicectl` answers from fixtures: nothing here starts a process or touches a device.
 @Suite("Device control consent")
 struct DeviceControlTests {
-    private func folder() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appending(path: "DeviceControlTests-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
     private func consent(in folder: URL) -> DeviceControlConsent {
         DeviceControlConsent(storage: DeviceControlFile(url: folder.appending(path: "State/DeviceControl.json")), setupHint: "run tether control on", runnerHint: "add a team")
     }
 
     @Test func aMissingFileMeansNothingWasChosen() throws {
-        let consent = consent(in: try folder())
+        let consent = consent(in: TestFiles.folder())
         #expect(consent.deviceIDs.isEmpty)
         #expect(consent.teamID == nil)
         #expect(consent.customBundlePrefix == nil)
@@ -28,7 +23,7 @@ struct DeviceControlTests {
     }
 
     @Test func choicesAreKeptInTheFileAndReadBackByAnotherConsent() throws {
-        let folder = try folder()
+        let folder = TestFiles.folder()
         let first = consent(in: folder)
         first.teamID = "  ABCDE12345 \n"
         first.customBundlePrefix = "com.example"
@@ -57,7 +52,7 @@ struct DeviceControlTests {
     }
 
     @Test func theChosenTeamWinsOverTheEnvironment() throws {
-        let consent = consent(in: try folder())
+        let consent = consent(in: TestFiles.folder())
         let environment = [DriverConfiguration.teamVariable: "ENVTEAM000"]
         #expect(consent.configuration(projectURL: nil, environment: environment).developmentTeam == "ENVTEAM000")
         consent.teamID = "ABCDE12345"
@@ -66,7 +61,7 @@ struct DeviceControlTests {
     }
 
     @Test func anUnreadableFileMeansNothingWasChosen() throws {
-        let folder = try folder()
+        let folder = TestFiles.folder()
         let url = folder.appending(path: "State/DeviceControl.json")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("not json".utf8).write(to: url)
@@ -87,7 +82,7 @@ struct DeviceControlTests {
     }
 
     @Test func aDeviceThePersonDidNotNameOnlyMirrors() async throws {
-        let consent = consent(in: try folder())
+        let consent = consent(in: TestFiles.folder())
         let backend = backend(consent: consent)
         let phone = DeviceID(Fixture.phoneID)
         let devices = try await backend.devices()
@@ -116,7 +111,7 @@ struct DeviceControlTests {
     }
 
     @Test func onlyTheNamedDevicesAreListed() async throws {
-        let consent = consent(in: try folder())
+        let consent = consent(in: TestFiles.folder())
         let everything = try await backend(consent: consent).devices()
         let udid = try #require(await backend(consent: consent).hardwareUDID(for: DeviceID(Fixture.phoneID)))
         #expect(!everything.isEmpty)

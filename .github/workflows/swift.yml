@@ -41,6 +41,7 @@ jobs:
       - run: python3 -B Scripts/ci/test_bindings.py
       - run: python3 -B Scripts/ci/test_native_rust.py
       - run: python3 -B Scripts/ci/test_retry_mac.py
+      - run: python3 -B Scripts/ci/test_alert_main.py
       - id: plan
         run: python3 -B Scripts/ci/swift_checks.py
 

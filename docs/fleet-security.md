@@ -322,6 +322,12 @@ secrets of your other servers, so treat it like the file.
   the machine, who reach every emulator's ports, up to 30 seconds after a crash of Android's network
   daemon, and an emulator that a person started. See
   [What a leased app can reach](fleet-configuration.md#what-a-leased-app-can-reach).
+- **Android in a container is held in by less.** A Linux worker without KVM can lend a
+  [privileged container](fleet-disposable-workers.md#android-in-a-container-without-kvm), where root
+  in Android is root on the machine and the kernel is shared. The worker closes the known ways to
+  root before it offers the device and never offers adb on it, but one fault in Android or the
+  kernel is enough. Its account may use the container engine, which is as good as root too. Use a
+  machine that holds nothing else.
 - **What a shared device does not isolate.** With Simulator's **Automatically Sync Pasteboard** on,
   every simulator on a Mac shares the Mac's clipboard, so a holder can paste what anyone last copied
   there, and what they copy reaches the Mac. See
