@@ -34,15 +34,12 @@ A=com.example.lakeside
 docker image inspect "$image" --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Env}}'
 run() { docker run --rm --privileged --entrypoint "$1" "$image" "${@:2}" 2>&1 | head -5; }
 docker network create --label $L p1 >/dev/null
-docker create --name files1 "$image" >/dev/null; mkdir "$work/fs"; docker export files1 | tar x -C "$work/fs" --wildcards '*.rc' '*.sh' 'system/bin/netbpfload' 'system/bin/bpfloader' 2>/dev/null; docker rm files1 >/dev/null
-echo "=== who opens"; grep -rnE 'remount|mount .*(proc|sys)|perf_event_paranoid|bpf_disabled|overcommit|proc/sys/(kernel|vm|fs)' "$work/fs" | sed "s#$work/fs##" | cut -c1-200 | head -90; ls -la "$work/fs"; cat "$work/fs"/*.redroid*.rc "$work"/fs/vendor/etc/init/hw/*.rc 2>/dev/null | head -150
 base=(--privileged --network p1 --tmpfs /sys/kernel:ro,size=4k,mode=755)
 snap "$work/a"
-rule() { echo "    mount none $1 $1 bind"; echo "    mount none none $1 remount bind ro"; }
+rule() { echo "    mount none $1 $1 bind"; echo "    mount none none $1 remount bind ro"; echo "    mount none $1 $1 bind"; }
 for way in all; do
-  { echo "on early-init"; for d in kernel vm fs dev debug; do rule /proc/sys/$d; done; rule /proc/sysrq-trigger
-    f=/proc/sys/vm/mmap_rnd_bits; echo "    mount none $f $f bind"; echo "    mount none none $f remount bind rw"
-    for d in /sys/power /sys/module /sys/firmware; do rule $d; done; echo; } > "$work/first.rc"; cat "$work/first.rc"
+  { echo "on early-init"; for d in /proc/sys/{kernel,vm,fs,dev,debug} /proc/sysrq-trigger /sys/power /sys/module /sys/firmware; do rule $d; done
+    for f in kernel/unprivileged_bpf_disabled vm/mmap_rnd_bits; do t=/dev/.${f##*/}; echo "    write $t 24"; echo "    mount none $t /proc/sys/$f bind"; done; echo; } > "$work/first.rc"
   sudo -n dmesg -C; echo "=== $way"
   if begin p1 "${base[@]}" "$image" $boot; then
     snap "$work/b"
