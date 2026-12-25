@@ -137,11 +137,6 @@ impl StatusUpdates {
         self.rx.changed().await.ok()?;
         Some(self.rx.borrow_and_update().clone())
     }
-
-    /// The status now, without waiting.
-    pub fn current(&self) -> CaptureStatus {
-        self.rx.borrow().clone()
-    }
 }
 
 /// Tether's network capture engine: an intercepting HTTP/HTTPS proxy per device and the record

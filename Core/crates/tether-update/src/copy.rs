@@ -6,6 +6,8 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
+use rustix::fs::Access;
+
 use crate::state::Folder;
 use crate::{Reason, Version};
 
@@ -200,15 +202,47 @@ fn remove_all(folder: &Path) -> io::Result<()> {
     }
 }
 
+fn not_backed_up(state: &Path, to: &Path, why: &dyn std::fmt::Display) -> String {
+    format!(
+        "Could not back up {} to {}: {why}",
+        state.display(),
+        to.display()
+    )
+}
+
+/// What already speaks against `back_up` while the hub still runs. A file that goes away
+/// meanwhile says nothing; `back_up` looks again.
+pub fn can_back_up(state: &Path, folder: &Path) -> Result<(), String> {
+    let refused = |why: String| not_backed_up(state, folder, &why);
+    rustix::fs::access(folder, Access::WRITE_OK | Access::EXEC_OK).map_err(|error| {
+        refused(format!(
+            "{error}. Name a folder you may write to with --backup."
+        ))
+    })?;
+    if let (Ok(folder), Ok(state)) = (folder.canonicalize(), state.canonicalize())
+        && folder.starts_with(state)
+    {
+        return Err(refused(
+            "a copy cannot be inside what it copies. Name a folder outside it with --backup."
+                .into(),
+        ));
+    }
+    match walk(state, HUB, &mut |_, _| Ok(())) {
+        Ok(size) => check_room(folder, size.bytes).map_err(|(_, why)| {
+            refused(format!(
+                "{why} Free some space there or name another folder with --backup."
+            ))
+        }),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(refused(format!(
+            "{error}. Put that right in the state folder, then update again."
+        ))),
+        Err(_) => Ok(()),
+    }
+}
+
 /// Copies the state folder of a stopped hub to the new folder `to`.
 pub fn back_up(state: &Path, to: &Path) -> Result<(), String> {
-    let failed = |error: &dyn std::fmt::Display| {
-        format!(
-            "Could not back up {} to {}: {error}",
-            state.display(),
-            to.display()
-        )
-    };
+    let failed = |error: &dyn std::fmt::Display| not_backed_up(state, to, error);
     let parent = to.parent().ok_or_else(|| failed(&"it has no folder"))?;
     let size = walk(state, HUB, &mut |_, _| Ok(())).map_err(|error| failed(&error))?;
     check_room(parent, size.bytes).map_err(|(_, why)| failed(&why))?;
@@ -311,5 +345,87 @@ mod tests {
         assert!(back_up(&state, &to).is_err());
         assert_eq!(fs::read_to_string(to.join("hub.json")).unwrap(), "{}");
         assert!(!place.path().join("backup.partial").exists());
+    }
+
+    /// A hub's state with one build, and an empty folder beside it whose name begins alike.
+    fn state_and_folder(place: &Path) -> (PathBuf, PathBuf) {
+        let state = place.join("hub");
+        fs::create_dir_all(state.join("builds")).unwrap();
+        fs::write(state.join("builds/one"), "build").unwrap();
+        let folder = place.join("hub-backups");
+        fs::create_dir(&folder).unwrap();
+        (state, folder)
+    }
+
+    fn mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_can_take_the_backup_passes_and_is_left_empty() {
+        let place = tempfile::tempdir().unwrap();
+        let (state, folder) = state_and_folder(place.path());
+        let _socket = UnixListener::bind(state.join("hub.sock")).unwrap();
+        can_back_up(&state, &folder).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_folder_that_may_not_be_written_is_refused() {
+        if rustix::process::geteuid().is_root() {
+            eprintln!("Root may write everywhere.");
+            return;
+        }
+        let place = tempfile::tempdir().unwrap();
+        let (state, folder) = state_and_folder(place.path());
+        mode(&folder, 0o500);
+        let why = can_back_up(&state, &folder).unwrap_err();
+        assert!(why.contains("Name a folder you may write to"), "{why}");
+    }
+
+    #[test]
+    fn a_folder_inside_the_state_is_refused() {
+        let place = tempfile::tempdir().unwrap();
+        let (state, _) = state_and_folder(place.path());
+        let link = place.path().join("elsewhere");
+        symlink(state.join("builds"), &link).unwrap();
+        for folder in [state.clone(), state.join("builds"), link] {
+            let why = can_back_up(&state, &folder).unwrap_err();
+            assert!(why.contains("inside what it copies"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_state_that_leads_elsewhere_or_does_not_fit_is_refused() {
+        let place = tempfile::tempdir().unwrap();
+        let (state, folder) = state_and_folder(place.path());
+        symlink("../hub-backups", state.join("out")).unwrap();
+        let why = can_back_up(&state, &folder).unwrap_err();
+        assert!(why.contains("out leads out of it"), "{why}");
+        fs::remove_file(state.join("out")).unwrap();
+
+        // Sparse: it takes no room here, and more than any disk has as a copy.
+        let large = fs::File::create(state.join("builds/large")).unwrap();
+        large.set_len(8 << 40).unwrap();
+        let why = can_back_up(&state, &folder).unwrap_err();
+        assert!(why.contains("MB free"), "{why}");
+        assert!(why.contains("name another folder"), "{why}");
+    }
+
+    #[test]
+    fn a_state_that_cannot_be_read_through_is_left_to_the_backup() {
+        let place = tempfile::tempdir().unwrap();
+        let (state, folder) = state_and_folder(place.path());
+        // Gone by the time it is listed.
+        can_back_up(&place.path().join("gone"), &folder).unwrap();
+        if rustix::process::geteuid().is_root() {
+            eprintln!("Root may read everything.");
+            return;
+        }
+        // Its file is listed, and cannot be looked at.
+        mode(&state.join("builds"), 0o600);
+        let found = can_back_up(&state, &folder);
+        mode(&state.join("builds"), 0o700);
+        found.unwrap();
     }
 }

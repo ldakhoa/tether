@@ -653,6 +653,12 @@ administrator token, `tether-fleet admin logs` also shows
 [the newest lines of the hub's own log](fleet-hub.md#from-another-computer), except those that may
 name an address, a file or a person.
 
+To search an export, open **Settings → Hub → Status → Hub logs and local checks**.
+Choose the period, severity and line limit, then run the displayed command in your
+configured terminal. Save its JSON output to a file and choose **Open log file**.
+The browser reads the file locally. It never needs your administrator token.
+**Clear log** or closing the section removes the lines from the page.
+
 ## Operational history over HTTPS
 
 An administrator signed in to the hub, or an API token made for it, reads the events, the
@@ -777,7 +783,8 @@ the hub updates it, its workers are updated with it.
 
 ### What an update does
 
-1. **checking**: asks the package manager whether it offers the version.
+1. **checking**: asks the package manager whether it offers the version, and for a hub whether the
+   backup folder can take its state.
 2. **copying**: keeps a private copy of the present version, one at most.
 3. **waiting**: the hub gives out none of the Mac's devices to agents (`updating`), and the update
    waits up to an hour for them to finish with theirs. The Mac's

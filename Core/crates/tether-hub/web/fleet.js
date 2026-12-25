@@ -5,8 +5,9 @@
 // is not paired with it yet.
 //
 // The page is left open on a wall or in a tab: it refreshes the Macs every five seconds and the
-// charts every minute, keeps every box the same size whatever the numbers say, and puts keyboard
-// focus back where it was after each refresh. What it is asked to find is kept in its address.
+// charts every minute, and rests while its tab is hidden, asking once more when it is shown again.
+// It keeps every box the same size whatever the numbers say, and puts keyboard focus back where it
+// was after each refresh. What it is asked to find is kept in its address.
 'use strict';
 
 const message = document.getElementById('message');
@@ -35,6 +36,9 @@ let busy = false;
 let joined = false;
 /** The last fleet the hub listed, drawn again when what to find changes. */
 let lastFleet = null;
+/** How many times the fleet was asked for, and which of those requests gave the answer shown. */
+let fleetRequest = 0;
+let fleetShown = 0;
 let initialSessionLink = location.hash.startsWith('#sessions/') ? location.hash : null;
 let buildLibrary = null;
 let runHistory = null;
@@ -1458,21 +1462,30 @@ async function signedOut(response) {
 
 async function refresh() {
   if (busy) return;
+  const request = ++fleetRequest;
+  // Answers can arrive out of order: one is dropped only once a later request's answer is shown.
+  const outdated = () => request < fleetShown;
   try {
     const response = await fetch('/api/fleet', { cache: 'no-store' });
+    if (outdated()) return;
     if (response.status === 401) {
+      fleetShown = request;
       await signedOut(response);
       return;
     }
     if (!response.ok) {
-      say(await errorText(response, 'The hub did not answer.'));
+      const reason = await errorText(response, 'The hub did not answer.');
+      if (!outdated()) say(reason);
       return;
     }
+    const fleet = await response.json();
+    if (outdated()) return;
+    fleetShown = request;
     if (message.textContent.startsWith(NO_ANSWER)) say('');
-    render(await response.json());
+    render(fleet);
   } catch {
     // The dashboard's banner says so, on every page; without it the page says it itself.
-    if (!dashboard) say(NO_ANSWER);
+    if (!dashboard && !outdated()) say(NO_ANSWER);
   }
 }
 
@@ -1570,6 +1583,12 @@ readFinding();
 joinFromLink().finally(() => {
   refresh().finally(() => { document.getElementById('loading').hidden = true; });
   showView();
-  setInterval(refresh, 5000);
-  setInterval(refreshResources, 60000);
+  // Only the timers rest in a hidden tab: a page opened in the background still loads.
+  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+  setInterval(() => { if (!document.hidden) refreshResources(); }, 60000);
+  document.addEventListener?.('visibilitychange', () => {
+    if (document.hidden) return;
+    refresh();
+    refreshResources();
+  });
 });

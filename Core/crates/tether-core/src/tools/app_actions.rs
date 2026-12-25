@@ -38,19 +38,6 @@ pub enum AppActionsCall {
 
 // MARK: Catalog entries
 
-impl Tool {
-    pub fn is_app_actions(self) -> bool {
-        matches!(
-            self,
-            Self::SendPushNotification
-                | Self::SetAppPermission
-                | Self::SetStatusBar
-                | Self::ClearStatusBar
-                | Self::ResetKeychain
-        )
-    }
-}
-
 pub fn name(tool: Tool) -> &'static str {
     match tool {
         Tool::SendPushNotification => "send_push_notification",

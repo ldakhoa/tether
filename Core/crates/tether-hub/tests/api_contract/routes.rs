@@ -1216,6 +1216,11 @@ fn bookings() -> Vec<Route> {
             .call(Admin, "/api/operations/bookings?format=xml", 400)
             .loose(),
     );
+    routes.push(
+        Route::new("GET /api/account/delivery")
+            .member_refusal(403)
+            .call(Admin, "/api/account/delivery", 200),
+    );
     routes.push(Route::new("GET /api/account/overview").calls(
         &PEOPLE,
         "/api/account/overview",
@@ -1300,6 +1305,19 @@ fn bookings() -> Vec<Route> {
     // The administrator owns the token, so they renew and end its bookings on the page. To anybody
     // else such a booking does not exist.
     let mine = |id: &str, action: &str| format!("/api/account/bookings/{id}/{action}");
+    for (action, attached) in [("handover", 409), ("handover/revoke", 200)] {
+        routes.push(
+            Route::new(&format!("POST /api/account/bookings/:id/{action}"))
+                .call(Admin, &mine(&any, action), 200)
+                .json(json!({"tokenId": "{devtoken_admin}"}))
+                .call(Admin, &mine(&first, action), attached)
+                .json(json!({"tokenId": "{devtoken_admin}"}))
+                .call(Admin, &mine(&any, action), 400)
+                .json(json!({}))
+                .call(Developer, &mine(&any, action), 404)
+                .json(json!({"tokenId": "{devtoken_admin}"})),
+        );
+    }
     routes.push(
         Route::new("POST /api/account/bookings/:id/renew")
             .call(Admin, &mine(&first, "renew"), 200)
@@ -1399,6 +1417,19 @@ fn bookings() -> Vec<Route> {
     );
     routes.push(get(route, "/api/v1/bookings/stats", 401).header("cookie", "unrelated=1"));
 
+    let close = mine(&second, "close-run");
+    let confirm = json!({"tokenId":"{devtoken_admin}", "confirmRunId":run});
+    routes.push(
+        Route::new("POST /api/account/bookings/:id/close-run")
+            // page_administration simulates a failed write of the closure marker.
+            .elsewhere(503)
+            .call(Developer, &close, 404)
+            .json(confirm.clone())
+            .call(Admin, &close, 400)
+            .json(json!({"tokenId":"{devtoken_admin}"}))
+            .call(Admin, &close, 200)
+            .json(confirm),
+    );
     let route = Route::new("POST /api/v1/bookings/:id/close-run");
     let route = get(route, &path(&run, "close-run"), 200);
     let route = get(route, &path(&run, "close-run"), 200);

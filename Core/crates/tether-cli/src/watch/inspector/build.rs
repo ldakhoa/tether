@@ -130,7 +130,6 @@ struct Outcome {
 pub struct Built {
     pub started: String,
     pub scheme: String,
-    pub project: Option<String>,
     pub kind: String,
     /// "succeeded", "failed (2 errors)".
     pub result: String,
@@ -189,7 +188,6 @@ pub fn parse_report(text: &str) -> Option<Report> {
             report.recent.push(Built {
                 started: clean(fields[0]),
                 scheme: clean(fields[1]),
-                project: given(fields[2]),
                 kind: clean(fields[4]),
                 result: clean(fields[5]),
                 duration: clean(fields[6]),

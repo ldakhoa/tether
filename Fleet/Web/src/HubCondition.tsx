@@ -1,13 +1,53 @@
 import { useState } from 'react';
 import { Button } from './components/ui/button.tsx';
+import { Input } from './components/ui/input.tsx';
+import { NativeSelect } from './components/ui/native-select.tsx';
+import { CopyCommand } from './EmptyDevices.tsx';
 import { HubPanel, useHubRead } from './HubPanel.tsx';
-import { alertSummary, certificateWarnings, storageRows, uptime, type Access, type Condition } from './hubCondition.ts';
+import { HubLogExport } from './HubLogExport.tsx';
+import { AdmissionSample } from './AdmissionSample.tsx';
+import { MailRelay } from './MailRelay.tsx';
+import { HubAccessPlan } from './HubAccessPlan.tsx';
+import { alertSummary, certificateWarnings, deliveryStatus, levels, logCommand, periods, storageRows, uptime, type Access, type Condition, type Delivery } from './hubCondition.ts';
 
 const time = (seconds?: number) => seconds == null ? 'Unknown' : new Date(seconds * 1000).toLocaleString();
+
+function TerminalChecks() {
+  const [open, setOpen] = useState(false);
+  const [level, setLevel] = useState('warn');
+  const [period, setPeriod] = useState('1h');
+  const [lines, setLines] = useState('100');
+  const command = logCommand(level, period, lines);
+  return <details className="border-t border-separator pt-3" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium">Hub logs and local checks</summary>
+    <div className="mt-3 grid min-w-0 gap-3">
+      <p>Run this command in a terminal configured for this hub with an administrator token.
+        Save the output as a JSON file. Lines with private details stay on the hub computer.</p>
+      <div className="flex flex-wrap items-end gap-2">
+        <label>Level and above<NativeSelect value={level} onChange={event => setLevel(event.target.value)}>
+          {levels.map(value => <option key={value}>{value}</option>)}
+        </NativeSelect></label>
+        <label>Past<NativeSelect value={period} onChange={event => setPeriod(event.target.value)}>
+          {periods.map(value => <option key={value}>{value}</option>)}
+        </NativeSelect></label>
+        <label>Lines<Input className="w-24" type="number" min={1} max={1000} value={lines}
+          onChange={event => setLines(event.target.value)} /></label>
+      </div>
+      {command ? <CopyCommand key={command} command={command + ' --json'} /> : <p role="alert">Enter 1 to 1000 whole lines.</p>}
+      {open && <HubLogExport />}
+      {open && <AdmissionSample />}
+      <h3 className="font-medium">Workers on the host</h3>
+      <p>Check the local supervisor on the computer running the workers. For a pool, use the path to its workers file.</p>
+      <CopyCommand command="tether-fleet service status" />
+      <CopyCommand command="tether-fleet doctor workers workers.json" />
+    </div>
+  </details>;
+}
 
 export function HubCondition() {
   const [refresh, update] = useState(0);
   const status = useHubRead<Condition>('/api/v1/admin/status', refresh, 30000);
+  const delivery = useHubRead<Delivery>('/api/account/delivery', refresh);
   const access = useHubRead<Access>('/api/v1/admin/access', refresh, 30000);
   return <div className="grid min-w-0 gap-3 wrap-anywhere">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -43,6 +83,12 @@ export function HubCondition() {
         </div>)}
       </dl>
     </>}</HubPanel>
+    <h3 className="border-t border-separator pt-3 font-medium">Mail and review webhooks</h3>
+    <HubPanel read={delivery} label="delivery settings">{info => <>
+      <p>{deliveryStatus(info).mail} · <a className="underline" href="#hooks">{deliveryStatus(info).hooks}</a></p>
+      <p className="detail">Configure mail on the hub computer. This check sends no messages.</p>
+      <MailRelay />
+    </>}</HubPanel>
     <h3 className="border-t border-separator pt-3 font-medium">Address and certificate</h3>
     <HubPanel read={access} label="address and certificate">{info => {
       const { certificate, served, tunnel } = info;
@@ -60,8 +106,9 @@ export function HubCondition() {
         {served && (!certificate?.names || !served.expires || served.expires !== certificate.expires) &&
           <p>Active certificate expires {time(served.expires)}</p>}
         <p>{tunnel ? 'Tunnel · ' + tunnel.state + ' since ' + time(tunnel.since) : 'Tunnel off'}</p>
-        <p className="detail">Manage the address and certificates on the hub computer with <code>tether hub access</code>.</p>
+        <HubAccessPlan />
       </>;
     }}</HubPanel>
+    {status.result?.value && <TerminalChecks />}
   </div>;
 }

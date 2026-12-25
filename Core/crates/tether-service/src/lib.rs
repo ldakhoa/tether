@@ -119,14 +119,6 @@ impl Kind {
     pub fn may_be_throttled_for(self, arguments: &[String]) -> bool {
         self.may_be_throttled() && !self.runs_devices(arguments)
     }
-
-    /// The option that names the state folder in the program's arguments, if the kind has one.
-    pub fn state_option(self) -> Option<&'static str> {
-        match self {
-            Self::Hub | Self::Mac => Some("--state-dir"),
-            Self::Workers => None,
-        }
-    }
 }
 
 /// Which build of Tether the service belongs to: Debug builds use other names than the release,

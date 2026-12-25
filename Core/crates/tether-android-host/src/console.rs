@@ -78,12 +78,6 @@ impl Console {
             .await
             .map_err(|_| HostError::TimedOut("the emulator console".into()))?
     }
-
-    /// Says goodbye; the console closes the connection.
-    pub async fn close(&self) {
-        let mut stream = self.stream.lock().await;
-        let _ = stream.get_mut().write_all(b"quit\r\n").await;
-    }
 }
 
 async fn read_reply(stream: &mut BufReader<TcpStream>) -> Result<String, HostError> {

@@ -671,8 +671,9 @@ engine.
 Android takes the machine it finds itself on for its phone. The worker changes, in each container,
 what Android's `init` does, and does not offer a device where that did not work:
 
-- The kernel's settings and its power, module and firmware controls are read-only for Android, which
-  would loosen some of them for the whole machine until it restarts. One still changes:
+- The kernel's settings and what it says of the machine in `/sys` are read-only for Android, which
+  would change some of them for the whole machine until it restarts. It writes to its own loop
+  devices alone. One still changes:
   `kernel.kptr_restrict` becomes 2, which hides more.
 - Android's services cannot set the machine's clock or load modules into its kernel.
 - Android sees no keyboard, sound card, graphics card or USB device of the machine, and none of the

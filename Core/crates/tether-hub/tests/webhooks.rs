@@ -45,6 +45,15 @@ async fn admin(fleet: &Fleet) -> String {
 async fn exact_approval_is_required_and_secrets_stay_private() {
     let mut fleet = Fleet::start("review-hooks").await;
     let admin = admin(&fleet).await;
+    let delivery = "/api/account/delivery";
+    assert_eq!(
+        fleet.get(delivery, "").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        ok(fleet.get(delivery, &admin).await),
+        json!({"approved":[],"email_delivery":false})
+    );
     let input = json!({"url":URL,"secret":"test-signing-key"});
     let denied = send(&fleet, &admin, "POST", HOOKS, input.clone()).await;
     assert_eq!(denied.status, StatusCode::BAD_REQUEST);
@@ -66,6 +75,11 @@ async fn exact_approval_is_required_and_secrets_stay_private() {
     let created = send(&fleet, &admin, "POST", HOOKS, input.clone()).await;
     assert_eq!(created.status, StatusCode::CREATED);
     let item = created.json();
+    let configured = ok(fleet.get(delivery, &admin).await);
+    assert_eq!(
+        configured,
+        json!({"approved":[OTHER, URL],"email_delivery":false})
+    );
     assert_eq!(
         item,
         json!({"id":1,"url":URL,"enabled":true,"has_secret":true,"created_at":item["created_at"].as_i64().unwrap()})
@@ -96,7 +110,9 @@ async fn exact_approval_is_required_and_secrets_stay_private() {
     .await);
     assert_eq!(cleared["has_secret"], false);
     std::fs::remove_file(config).unwrap();
+    assert_eq!(ok(fleet.get(delivery, &admin).await), configured);
     fleet.restart().await;
+    assert_eq!(ok(fleet.get(delivery, &admin).await)["approved"], json!([]));
     assert_eq!(ok(fleet.get(HOOKS, &admin).await)[0]["enabled"], false);
     assert_eq!(
         send(&fleet, &admin, "PATCH", ITEM, json!({"enabled":true}))
