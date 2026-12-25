@@ -2,6 +2,13 @@ import Foundation
 import TetherCore
 internal import TetherCoreFFI
 
+/// A `NetworkCaptureService` that picks a device's requests where they are recorded, so a tool's
+/// question about a long history copies only what the answer shows. Any other service answers
+/// from `requests(for:)`.
+protocol NetworkRequestSelecting: NetworkCaptureService {
+    func selectRequests(for deviceID: DeviceID, query: FfiNetworkQuery) async -> FfiNetworkSelection
+}
+
 /// A `NetworkCaptureService` (normally the app's shared `ProxyNetworkCaptureService`) as the
 /// core's network host, for the `network_*` tools. The registry gives `startCapture` the
 /// device's session, which decides whether the device is routed automatically.
@@ -32,6 +39,11 @@ final class NetworkAdapter: FfiNetworkHost {
 
     func requests(deviceId: String) async throws -> [FfiNetworkRequest] {
         try await network { await service.requests(for: DeviceID(deviceId)).map(FfiNetworkRequest.init) }
+    }
+
+    func selectRequests(deviceId: String, query: FfiNetworkQuery) async throws -> FfiNetworkSelection? {
+        guard let service = service as? any NetworkRequestSelecting else { return nil }
+        return await service.selectRequests(for: DeviceID(deviceId), query: query)
     }
 
     func body(requestId: UInt64, part: FfiNetworkBodyPart) async throws -> FfiNetworkBody? {
