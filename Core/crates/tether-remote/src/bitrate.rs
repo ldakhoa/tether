@@ -96,10 +96,16 @@ impl BitrateController {
 
     /// The client has every frame up to `sequence`. Returns the new target when it changed.
     pub fn acknowledged(&mut self, sequence: u64, now_us: u64) -> Option<u32> {
-        let carried = match self.flight.as_mut()?.acknowledged(sequence, now_us)? {
+        let target = self.current_bps;
+        let finding = self
+            .flight
+            .as_mut()?
+            .acknowledged(sequence, target, now_us)?;
+        let carried = match finding {
             Finding::Carries(bps) => bps,
-            Finding::LongerWay => {
+            Finding::HasRoom => {
                 self.latencies_ms.clear();
+                self.filled_at_bps = None;
                 return None;
             }
         };

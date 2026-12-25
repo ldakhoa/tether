@@ -10,6 +10,10 @@
 //! come in time and shrinks to what the link carries when they do not; while it is full, the host
 //! encodes no picture. And when frames have been late for half a second, the rate at which they
 //! came is the rate of the link.
+//!
+//! Frames are late on an uneven link too, or when only the acknowledgements are held up. Sending
+//! less makes them no quicker there, which is how it shows: such a delay then counts as the link's
+//! own, and the target rises again.
 
 use std::collections::VecDeque;
 
@@ -27,6 +31,8 @@ const FULL_AFTER_US: u64 = 500_000;
 const MIN_PATIENCE_US: u64 = 200_000;
 /// The seconds among which the quickest frame is looked for.
 const QUICKEST_SECONDS: usize = 60;
+/// How long a delay that sending less did not shorten counts as the link's own.
+const OWN_DELAY_US: u64 = 60_000_000;
 
 #[derive(Debug, Clone)]
 struct Sent {
@@ -44,6 +50,8 @@ struct LateRun {
     bytes: u64,
     /// The time the link spent on those bytes.
     busy_us: u64,
+    /// The delay of the quickest of them.
+    quickest_us: u64,
 }
 
 /// What acknowledgements have shown of a link whose frames all came late.
@@ -51,8 +59,9 @@ struct LateRun {
 pub(crate) enum Finding {
     /// It is full, at this many bits a second.
     Carries(u64),
-    /// Its own delay has become longer: what came before says nothing of it.
-    LongerWay,
+    /// It is not full: frames are as late when less is sent. Its way has become longer, or takes
+    /// uneven times.
+    HasRoom,
 }
 
 #[derive(Debug, Clone)]
@@ -67,8 +76,12 @@ pub(crate) struct Flight {
     late: Option<LateRun>,
     /// Frames sent before this say nothing about the target chosen then.
     judged_us: u64,
-    /// The rate last found, while no frame has come in time since.
+    /// The rate last found, until frames come in time again.
     carried_bps: Option<u64>,
+    /// A delay that is the link's own, and until when it counts as that.
+    own_delay_us: Option<(u64, u64)>,
+    /// Since when every frame has been about as quick as the quickest.
+    quick_since_us: Option<u64>,
 }
 
 impl Flight {
@@ -83,6 +96,8 @@ impl Flight {
             late: None,
             judged_us: 0,
             carried_bps: None,
+            own_delay_us: None,
+            quick_since_us: None,
         }
     }
 
@@ -96,8 +111,13 @@ impl Flight {
         });
     }
 
-    /// The client has `sequence` and all before it.
-    pub(crate) fn acknowledged(&mut self, sequence: u64, now_us: u64) -> Option<Finding> {
+    /// The client has `sequence` and all before it, sent at a target of `target_bps`.
+    pub(crate) fn acknowledged(
+        &mut self,
+        sequence: u64,
+        target_bps: u32,
+        now_us: u64,
+    ) -> Option<Finding> {
         if self.sent.back().is_none_or(|last| sequence > last.sequence) {
             return None;
         }
@@ -116,9 +136,16 @@ impl Flight {
         self.note_delay(delay, now_us);
         let last_ack_us = std::mem::replace(&mut self.last_ack_us, now_us);
 
-        if delay - quickest <= LATE_US {
-            self.late = None;
+        if delay - quickest > LATE_US {
+            self.quick_since_us = None;
+        } else if now_us - *self.quick_since_us.get_or_insert(now_us) >= FULL_AFTER_US {
+            // One quick frame among late ones is chance. These are not.
+            self.own_delay_us = None;
             self.carried_bps = None;
+        }
+        let usual = quickest.max(self.own_delay(now_us));
+        if delay.saturating_sub(usual) <= LATE_US {
+            self.late = None;
             // The first one is measured against nothing but itself.
             if known.is_some() {
                 self.window = self.window.max(newest.on_the_way * 2);
@@ -134,30 +161,35 @@ impl Flight {
                 since_us: now_us,
                 bytes: 0,
                 busy_us: 0,
+                quickest_us: delay,
             });
             return None;
         };
         // The link began with these bytes when it was through with the last ones or when they
         // reached it, whichever came later.
         let began_us = last_ack_us.max(first_sent_us + quickest);
+        run.quickest_us = run.quickest_us.min(delay);
         run.bytes += bytes;
         run.busy_us += now_us.saturating_sub(began_us);
         if now_us - run.since_us < FULL_AFTER_US || run.busy_us == 0 {
             return None;
         }
         let bps = run.bytes * 8_000_000 / run.busy_us;
+        let run_quickest_us = run.quickest_us;
         self.late = None;
         self.judged_us = now_us;
-        if self.carried_bps.is_some_and(|before| bps * 10 < before * 9) {
-            // The link seems to carry less because less was sent, and that made nothing quicker:
-            // it is not full, its way has become longer.
-            self.carried_bps = None;
-            self.quickest_us.clear();
-            self.note_delay(delay, now_us);
-            return Some(Finding::LongerWay);
+        if self
+            .carried_bps
+            .take()
+            .is_some_and(|before| u64::from(target_bps) < before || bps * 10 < before * 9)
+        {
+            // Less was sent than the link was found to carry, and that made nothing quicker.
+            // The quickest of these frames has the least of what may still wait from before.
+            self.own_delay_us = Some((run_quickest_us, now_us + OWN_DELAY_US));
+            return Some(Finding::HasRoom);
         }
         self.carried_bps = Some(bps);
-        self.window = (bps * (quickest + LATE_US) / 8_000_000)
+        self.window = (bps * (usual + LATE_US) / 8_000_000)
             .clamp(MIN_WINDOW_BYTES, self.window.max(MIN_WINDOW_BYTES));
         Some(Finding::Carries(bps))
     }
@@ -171,7 +203,8 @@ impl Flight {
         let (Some(oldest), Some(quickest)) = (self.sent.front(), self.quickest()) else {
             return false;
         };
-        now_us.saturating_sub(oldest.at_us) > quickest + quickest.max(MIN_PATIENCE_US)
+        let usual = quickest.max(self.own_delay(now_us));
+        now_us.saturating_sub(oldest.at_us) > usual + usual.max(MIN_PATIENCE_US)
     }
 
     /// Whether a frame came late in the `within_us` before `now_us`.
@@ -183,6 +216,13 @@ impl Flight {
     /// Whether the last frame to arrive, not long ago, came late.
     pub(crate) fn is_late(&self, now_us: u64) -> bool {
         self.last_late_us == Some(self.last_ack_us) && self.was_late(now_us, 1_000_000)
+    }
+
+    /// The delay found to be the link's own, or 0.
+    fn own_delay(&self, now_us: u64) -> u64 {
+        self.own_delay_us
+            .filter(|(_, until_us)| now_us < *until_us)
+            .map_or(0, |(delay, _)| delay)
     }
 
     fn quickest(&self) -> Option<u64> {
@@ -216,9 +256,10 @@ mod tests {
     /// the target, unless the host holds them back.
     struct Link {
         controller: BitrateController,
-        /// Bits a second and one-way delay.
+        /// Bits a second, and the delay of the way there and of the way back.
         carries: Box<dyn Fn(u64) -> u64>,
         way_us: Box<dyn Fn(u64) -> u64>,
+        back_us: Box<dyn Fn(u64) -> u64>,
         now_us: u64,
         sequence: u64,
         /// When the link is through with what it was given.
@@ -239,7 +280,7 @@ mod tests {
     impl Link {
         fn new(
             carries: impl Fn(u64) -> u64 + 'static,
-            way_us: impl Fn(u64) -> u64 + 'static,
+            way_us: impl Fn(u64) -> u64 + Copy + 'static,
             acknowledges: bool,
         ) -> Self {
             let mut controller = BitrateController::new(1206, 2622, 60);
@@ -250,6 +291,7 @@ mod tests {
                 controller,
                 carries: Box::new(carries),
                 way_us: Box::new(way_us),
+                back_us: Box::new(way_us),
                 now_us: 1_000_000,
                 sequence: 0,
                 free_us: 0,
@@ -314,10 +356,13 @@ mod tests {
                 at += 1000;
             }
             self.free_us = at;
-            let way = (self.way_us)(self.now_us);
+            let last = self
+                .shown
+                .last()
+                .map_or(0, |last| last.sent_us + last.delay_us);
+            let arrived = (at + (self.way_us)(self.now_us)).max(last);
             let last = self.acks.back().map_or(0, |(at, _)| *at);
-            let acknowledged = (at + 2 * way).max(last);
-            let arrived = acknowledged - way;
+            let acknowledged = (arrived + (self.back_us)(self.now_us)).max(last);
             self.acks.push_back((acknowledged, self.sequence));
             self.shown.push(Shown {
                 sent_us: self.now_us,
@@ -338,6 +383,13 @@ mod tests {
                 .collect();
             delays.sort_unstable();
             delays
+        }
+
+        fn mean_rate(&self, from_s: u64, to_s: u64) -> u64 {
+            let within = (from_s + 1) * 1_000_000..(to_s + 1) * 1_000_000;
+            let rates = self.rates.iter().filter(|(at, _)| within.contains(at));
+            let rates: Vec<u64> = rates.map(|(_, rate)| u64::from(*rate)).collect();
+            rates.iter().sum::<u64>() / rates.len() as u64
         }
 
         fn lowest_rate(&self, from_s: u64, to_s: u64) -> u32 {
@@ -361,13 +413,7 @@ mod tests {
             let settled = link.delays_ms(4, 30);
             assert!(median(&settled) <= 350, "{megabits}: {}", median(&settled));
             // The link is used: at least two thirds of it on average.
-            let rates: Vec<u64> = link
-                .rates
-                .iter()
-                .skip(240)
-                .map(|(_, r)| u64::from(*r))
-                .collect();
-            let mean = rates.iter().sum::<u64>() / rates.len() as u64;
+            let mean = link.mean_rate(4, 30);
             assert!(mean * 3 >= megabits * 2_000_000, "{megabits}: {mean}");
         }
     }
@@ -431,6 +477,36 @@ mod tests {
         assert!(link.lowest_rate(0, 30) >= start * 9 / 16);
     }
 
+    /// 40 ms and up to 400 more, another time for every picture.
+    fn uneven(at: u64) -> u64 {
+        40_000 + (at / TICK_US).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 400_000
+    }
+
+    #[test]
+    fn a_very_uneven_link_with_room_gets_its_pictures_and_its_rate_back() {
+        let mut both_ways = Link::new(|_| 20_000_000, uneven, true);
+        let mut only_back = Link::new(|_| 20_000_000, |_| 30_000, true);
+        only_back.back_us = Box::new(uneven);
+        for (name, link) in [("both ways", &mut both_ways), ("only back", &mut only_back)] {
+            link.run(40);
+            let pictures = link.delays_ms(5, 40).len();
+            assert!(pictures >= 35 * 57, "{name}: {pictures}");
+            let mean = link.mean_rate(5, 40);
+            assert!(mean >= 5_000_000, "{name}: {mean}");
+        }
+    }
+
+    #[test]
+    fn a_slow_link_that_is_uneven_too_is_still_followed() {
+        let way = |at| 60_000 + uneven(at) / 4;
+        let mut link = Link::new(|_| 1_000_000, way, true);
+        link.run(40);
+        let settled = link.delays_ms(5, 40);
+        assert!(median(&settled) <= 400, "{}", median(&settled));
+        assert!(settled[settled.len() - 1] <= 1200, "{settled:?}");
+        assert!(link.mean_rate(5, 40) >= 600_000);
+    }
+
     #[test]
     fn a_way_that_has_become_longer_is_no_full_link_for_long() {
         let way = |at| if at < 6_000_000 { 20_000 } else { 200_000 };
@@ -450,14 +526,14 @@ mod tests {
     #[test]
     fn acknowledgements_of_unknown_or_old_frames_change_nothing() {
         let mut flight = Flight::new();
-        assert_eq!(flight.acknowledged(3, 1_000), None);
+        assert_eq!(flight.acknowledged(3, 1_000_000, 1_000), None);
         flight.sent(1, 100_000, 1_000);
         assert!(flight.is_full(1_000));
-        assert_eq!(flight.acknowledged(9, 2_000), None);
+        assert_eq!(flight.acknowledged(9, 1_000_000, 2_000), None);
         assert!(flight.is_full(2_000));
-        flight.acknowledged(1, 3_000);
+        flight.acknowledged(1, 1_000_000, 3_000);
         assert!(!flight.is_full(3_000));
-        flight.acknowledged(1, 4_000);
+        flight.acknowledged(1, 1_000_000, 4_000);
         assert_eq!(flight.on_the_way, 0);
     }
 }
