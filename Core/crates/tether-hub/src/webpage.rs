@@ -8,12 +8,14 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 
 /// The most the page's files may hold together, compressed copies included. The built page is
 /// a few MiB; anything near this is not the page.
@@ -67,6 +69,36 @@ pub struct PageFile {
 }
 
 impl PageFile {
+    /// A file built into the hub, which keeps its name across versions and so is revalidated.
+    /// `compress` adds a gzip copy.
+    pub(crate) fn built_in(
+        body: &'static [u8],
+        content_type: &'static str,
+        compress: bool,
+    ) -> Self {
+        let mut variants = vec![Variant {
+            encoding: None,
+            body: Bytes::from_static(body),
+            etag: etag(body, ""),
+        }];
+        if compress {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+            // Writing to memory does not fail; if it did, the file would go out as it is.
+            if let Ok(compressed) = encoder.write_all(body).and_then(|()| encoder.finish()) {
+                variants.push(Variant {
+                    encoding: Some("gzip"),
+                    etag: etag(&compressed, "-gzip"),
+                    body: compressed.into(),
+                });
+            }
+        }
+        Self {
+            content_type,
+            immutable: false,
+            variants,
+        }
+    }
+
     /// The variant to send for a request's `Accept-Encoding`.
     pub fn choose(&self, accept_encoding: &[&str]) -> &Variant {
         let accepted = accepted_encodings(accept_encoding);
