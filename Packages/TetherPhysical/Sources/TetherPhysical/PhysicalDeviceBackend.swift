@@ -203,6 +203,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         var streamProbation: Duration = .seconds(30)
         /// How long a standard stream has to be good before the sharper profile is tried again.
         var streamSteady: Duration = .seconds(10)
+        /// The clock that says how old a video picture is.
+        var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     }
 
     /// Every real device in the last listing, also those the options leave out: their screens must

@@ -429,11 +429,13 @@ struct ConnectionSwitchTests {
 
     private func backend(
         _ deviceCtl: FakeDeviceCtl, capture: FakeCaptureSource, pollInterval: Duration = .seconds(3600),
-        captureRetry: Duration = .seconds(3600), settleWindow: Duration = fastTiming.settleWindow
+        captureRetry: Duration = .seconds(3600), settleWindow: Duration = fastTiming.settleWindow,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) -> PhysicalDeviceBackend {
         var timing = Self.fastTiming
         timing.captureRetry = captureRetry
         timing.settleWindow = settleWindow
+        timing.now = now
         return PhysicalDeviceBackend(
             options: PhysicalBackendOptions(pollInterval: pollInterval),
             deviceCtl: DeviceCtl(runner: deviceCtl.runner),
@@ -555,7 +557,10 @@ struct ConnectionSwitchTests {
     @Test func earlyUSBVideoWaitsForTheMatchingPanel() async throws {
         let fake = FakeDeviceCtl(transport: "wired")
         fake.activePanel.withLock { $0 = "cover" }
-        let backend = backend(fake, capture: FakeCaptureSource())
+        // Only the test moves the clock, so a slow Mac cannot make the early picture too old.
+        let start = ContinuousClock.now
+        let elapsed = Mutex(Duration.zero)
+        let backend = backend(fake, capture: FakeCaptureSource(), now: { start + elapsed.withLock { $0 } })
         _ = try await backend.devices()
         let session = try #require(try await backend.openSession(for: Self.phone) as? PhysicalDeviceSession)
         let cover = try picture(width: 140, height: 203)
@@ -575,7 +580,7 @@ struct ConnectionSwitchTests {
         opened.publish(try picture(width: 201, height: 285), video: true, pending: true)
         #expect(opened.latestFrame?.sequence == first.sequence)
         #expect(!session.routePanelFrame(DisplayFrame(surface: cover, sequence: 1)))
-        try await Task.sleep(for: .milliseconds(450))
+        elapsed.withLock { $0 = .milliseconds(450) }
         fake.activePanel.withLock { $0 = "cover" }
         _ = try await session.screenshot()
         #expect(session.display?.latestFrame?.surface !== cover)

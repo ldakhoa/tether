@@ -364,19 +364,19 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 // a picture, and whenever it stops.
                 return PollingDisplay(info: initialInfo, interval: .milliseconds(50), watch: { [weak self] display in
                     await self?.streamDisplay(display)
-                }, orientedSource: { [weak self] in
+                }, now: timing.now, orientedSource: { [weak self] in
                     guard let self else { throw CancellationError() }
                     return (try await self.mirrorImage(), .portrait)
                 })
             }
-            return PollingDisplay(info: initialInfo, interval: .milliseconds(50)) { [weak self] in
+            return PollingDisplay(info: initialInfo, interval: .milliseconds(50), now: timing.now, orientedSource: { [weak self] in
                 guard let self else { throw CancellationError() }
-                return try await self.mirrorImage()
-            }
+                return (try await self.mirrorImage(), .portrait)
+            })
         }
         return PollingDisplay(info: panel.info, interval: .milliseconds(50), watch: { [weak self] display in
             await self?.watchPanel(panel, display: display)
-        }, orientedSource: { [weak self] in
+        }, now: timing.now, orientedSource: { [weak self] in
             guard let self else { throw CancellationError() }
             return try await self.panelScreenshot(watching: panel)
         })
@@ -451,7 +451,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             guard !mirror.invalidated, mirror.device.connection == .usb, mirror.panel != nil, let display = mirror.polling else { return nil }
             if let selectedPanel, selectedPanel !== display { return nil }
             guard PanelVideo.matches(width: surface.width, height: surface.height, info: display.info) else {
-                mirror.pendingPanelFrame = (frame, .now)
+                mirror.pendingPanelFrame = (frame, timing.now())
                 return nil
             }
             mirror.pendingPanelFrame = nil
@@ -905,7 +905,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             return old
         }
         if let old {
-            if let pending, ContinuousClock.now - pending.received < .milliseconds(400),
+            if let pending, timing.now() - pending.received < .milliseconds(400),
                 let native = PanelVideo.nativeSurface(pending.frame.surface, for: panel.info, orientation: orientation) {
                 display.publish(native, video: true, pending: true, from: pending.frame)
             }
