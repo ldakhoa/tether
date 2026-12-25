@@ -29,8 +29,20 @@ impl Setup {
             fs::write(&path, text).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         };
-        write(
-            bin.join("ssh"),
+        // Made by `cp`, because Linux refuses to run a file that is open for writing, and a program
+        // another test starts meanwhile would inherit it open from this process.
+        let script = |name: &str, text: String| {
+            let draft = bin.join(format!("{name}.draft"));
+            write(draft.clone(), text, 0o755);
+            let copied = Command::new("cp")
+                .arg("-p")
+                .args([&draft, &bin.join(name)])
+                .status()
+                .unwrap();
+            assert!(copied.success());
+        };
+        script(
+            "ssh",
             format!(
                 r#"#!/bin/sh
 if [ "$1" = "-G" ]; then
@@ -41,9 +53,8 @@ echo $$ >> '{root}/pids'
 exec sleep 600
 "#
             ),
-            0o755,
         );
-        write(bin.join("ssh-keygen"), "#!/bin/sh\nexit 0\n".into(), 0o755);
+        script("ssh-keygen", "#!/bin/sh\nexit 0\n".into());
         write(dir.path().join("id"), "key\n".into(), 0o600);
         write(
             dir.path().join("known"),

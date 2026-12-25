@@ -19,6 +19,19 @@ fn write(dir: &Path, name: &str, bytes: impl AsRef<[u8]>, mode: u32) -> PathBuf 
     file
 }
 
+/// Writes a script that can be started at once. `cp` makes the file, because Linux refuses to run
+/// one that is open for writing, and a program another test starts meanwhile would inherit it open
+/// from this process.
+fn script(dir: &Path, name: &str, text: String) {
+    let draft = write(dir, &format!("{name}.draft"), text, 0o755);
+    let copied = std::process::Command::new("cp")
+        .arg("-p")
+        .args([&draft, &dir.join(name)])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+}
+
 /// A private folder with a short path, for the hub's sockets.
 fn folder() -> tempfile::TempDir {
     let dir = tempfile::Builder::new()
@@ -35,7 +48,7 @@ fn fake_ssh(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     fs::create_dir(&bin).unwrap();
     let root = dir.display();
-    write(
+    script(
         &bin,
         "ssh",
         format!(
@@ -58,13 +71,11 @@ case "$(cat "$root/mode")" in
 esac
 "#
         ),
-        0o755,
     );
-    write(
+    script(
         &bin,
         "ssh-keygen",
         format!("#!/bin/sh\nexit \"$(cat '{root}/keygen' 2>/dev/null || echo 0)\"\n"),
-        0o755,
     );
     fs::write(dir.join("mode"), "run").unwrap();
     bin.join("ssh")
