@@ -27,7 +27,7 @@ pub(super) struct Glass {
 }
 
 impl Glass {
-    fn write(&self, line: String) {
+    pub(super) fn write(&self, line: String) {
         self.log.lock().unwrap().push(line);
     }
 
@@ -255,6 +255,55 @@ async fn pictures_and_touches_cross_the_hub_for_whoever_attached_the_booking() {
         }
     }
     assert_eq!(glass.log()[1..], ["Begin 0", "End 0"]);
+}
+
+#[tokio::test]
+async fn text_buttons_scrolls_and_rotations_from_the_socket_reach_the_device() {
+    let (hub, token, glass, _mac, _folder) = started("screen-inputs", vec![Feature::Screen]).await;
+    let (path, attach) = hub.book(&token).await;
+    let _held = hub.attach(&attach, &token).await;
+    let mut socket = open(&hub, &format!("{path}/screen"), &token).await;
+    assert_eq!(said(&mut socket).await["type"], "hello");
+
+    for (seq, message) in [
+        json!({"type": "text", "text": "Lakeside"}),
+        json!({"type": "key", "key": "return"}),
+        json!({"type": "button", "button": "home"}),
+        json!({"type": "scroll", "direction": "down", "distance": 0.5}),
+        json!({"type": "orientation", "orientation": "landscape_left"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut message = message;
+        message["seq"] = json!(seq + 1);
+        tell(&mut socket, message).await;
+        let accepted = json!({"type": "accepted", "seq": seq + 1});
+        assert_eq!(said(&mut socket).await, accepted);
+    }
+    let reached = [
+        r#"type_text {"text":"Lakeside"}"#,
+        r#"press_key {"key":"return"}"#,
+        r#"press_button {"button":"home"}"#,
+        r#"scroll {"direction":"down","distance":0.5}"#,
+        r#"rotate {"orientation":"landscape_left"}"#,
+    ];
+    assert_eq!(glass.log()[1..], reached);
+
+    // What names no button does not reach the device, and neither does anything typed while a
+    // finger is down.
+    tell(&mut socket, json!({"type": "button", "seq": 6})).await;
+    assert_eq!(said(&mut socket).await["code"], "invalid_request");
+    tell(&mut socket, finger(7, "begin")).await;
+    assert_eq!(said(&mut socket).await["type"], "accepted");
+    tell(
+        &mut socket,
+        json!({"type": "text", "seq": 8, "text": "late"}),
+    )
+    .await;
+    let refused = said(&mut socket).await;
+    assert_eq!(refused["code"], "finger_down", "{refused}");
+    assert_eq!(glass.log()[1 + reached.len()..], ["Begin 0"]);
 }
 
 #[tokio::test]

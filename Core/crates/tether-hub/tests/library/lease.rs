@@ -168,6 +168,11 @@ impl DeviceAgent for LeaseMac {
     }
 
     async fn call(&self, request: Request, _: CancellationToken) -> Reply {
+        let typed = ["type_text", "press_key", "press_button", "scroll", "rotate"];
+        if typed.contains(&request.tool.as_str()) {
+            let arguments = json!(request.arguments);
+            self.glass.write(format!("{} {arguments}", request.tool));
+        }
         Reply::Done {
             text: format!("{} done.", request.tool),
         }

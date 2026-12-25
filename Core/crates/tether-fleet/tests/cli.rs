@@ -3570,3 +3570,77 @@ fn admin_does_not_wait_for_a_stream_that_was_never_there() {
         server.join().unwrap();
     }
 }
+
+/// The ids in the first column of the "Doctor checks" table of the troubleshooting guide.
+fn checks_in_the_guide() -> Vec<String> {
+    let guide = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/fleet-troubleshooting.md"),
+    )
+    .unwrap()
+    .replace("\r\n", "\n");
+    let section = guide.split_once("\n## Doctor checks\n").unwrap().1;
+    // The table comes before the section's first subsection.
+    let section = section.split("\n#").next().unwrap();
+    section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .flat_map(|line| {
+            let ids = line.split('|').nth(1).unwrap();
+            ids.split('`').skip(1).step_by(2).map(str::to_owned)
+        })
+        .collect()
+}
+
+#[test]
+fn every_doctor_check_a_person_can_fail_is_in_the_troubleshooting_guide() {
+    let listed = checks_in_the_guide();
+    let home = tempdir().unwrap();
+    let absent = home.path().join("absent");
+    let mut printed = Vec::new();
+    for (words, code) in [
+        (vec!["doctor", "android", "--listen", "0", "--json"], 1),
+        (vec!["doctor", "android", "--serve", "--json"], 1),
+        (
+            vec!["doctor", "workers", absent.to_str().unwrap(), "--json"],
+            1,
+        ),
+    ] {
+        let report = invoke(
+            cli(home.path()).env("ANDROID_HOME", &absent).args(&words),
+            code,
+        );
+        let report: Value = serde_json::from_str(&report).unwrap();
+        for group in ["common", "ios", "android"] {
+            for check in report[group].as_array().into_iter().flatten() {
+                printed.push(check["id"].as_str().unwrap().to_owned());
+            }
+        }
+    }
+    assert!(printed.len() > 10, "{printed:?}");
+    for id in printed {
+        assert!(listed.contains(&id), "`{id}` is not in the guide's table");
+    }
+    // And the table names no check that the programs do not have.
+    let mut sources = String::new();
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut folders = vec![
+        crates.join("tether-fleet/src"),
+        crates.join("tether-android-host/src"),
+    ];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                sources += &fs::read_to_string(path).unwrap();
+            }
+        }
+    }
+    for id in listed {
+        assert!(
+            sources.contains(&format!("\"{id}\"")),
+            "the guide lists `{id}`, which no program prints"
+        );
+    }
+}
