@@ -222,6 +222,90 @@ async fn dashboard_retains_the_builtin_page_without_a_complete_bundle() {
 }
 
 #[tokio::test]
+async fn revalidates_its_own_scripts_style_and_icon_and_compresses_the_text() {
+    use std::io::Read as _;
+
+    let fleet = Fleet::start_without_page("built-in-files").await;
+    for (path, compressed) in [
+        ("/fleet.js", true),
+        ("/account.js", true),
+        ("/library.js", true),
+        ("/runs.js", true),
+        ("/watch.js", true),
+        ("/fleet.css", true),
+        ("/fleet-icon.png", false),
+    ] {
+        let plain = fleet.send("GET", path, &[], Bytes::new()).await;
+        let zipped = fleet
+            .send("GET", path, &[("accept-encoding", "gzip")], Bytes::new())
+            .await;
+        let refused = fleet
+            .send(
+                "GET",
+                path,
+                &[("accept-encoding", "gzip;q=0")],
+                Bytes::new(),
+            )
+            .await;
+        for answer in [&plain, &zipped, &refused] {
+            assert_eq!(answer.status, StatusCode::OK, "{path}");
+            only_hub_headers(answer, &[]);
+            assert_eq!(answer.header("cache-control").unwrap(), "no-cache");
+            assert_eq!(
+                answer.header("vary").as_deref(),
+                compressed.then_some("Accept-Encoding"),
+                "{path}"
+            );
+        }
+        assert_eq!(plain.header("content-encoding"), None, "{path}");
+        assert_eq!(refused.header("content-encoding"), None, "{path}");
+        assert_eq!(refused.body, plain.body, "{path}");
+        if compressed {
+            assert_eq!(zipped.header("content-encoding").unwrap(), "gzip");
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(zipped.body.as_ref())
+                .read_to_end(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, plain.body, "{path}");
+            assert_ne!(zipped.header("etag"), plain.header("etag"), "{path}");
+        } else {
+            assert_eq!(zipped.header("content-encoding"), None, "{path}");
+            assert_eq!(zipped.body, plain.body, "{path}");
+        }
+        for (encoding, answer) in [("identity", &plain), ("gzip", &zipped)] {
+            let etag = answer.header("etag").unwrap();
+            let unchanged = fleet
+                .send(
+                    "GET",
+                    path,
+                    &[("accept-encoding", encoding), ("if-none-match", &etag)],
+                    Bytes::new(),
+                )
+                .await;
+            assert_eq!(unchanged.status, StatusCode::NOT_MODIFIED, "{path}");
+            assert!(unchanged.body.is_empty(), "{path}");
+            only_hub_headers(&unchanged, &[]);
+            for name in [
+                "etag",
+                "vary",
+                "cache-control",
+                "content-security-policy",
+                "x-content-type-options",
+                "referrer-policy",
+                "x-frame-options",
+                "cross-origin-opener-policy",
+                "cross-origin-resource-policy",
+            ] {
+                assert_eq!(unchanged.header(name), answer.header(name), "{path} {name}");
+            }
+        }
+    }
+    let html = fleet.send("GET", "/", &[], Bytes::new()).await;
+    assert_eq!(html.header("cache-control").unwrap(), "no-store");
+    assert_eq!(html.header("etag"), None);
+}
+
+#[tokio::test]
 async fn a_browser_without_a_sign_in_that_opens_a_device_link_gets_a_page_to_join() {
     let fleet = Fleet::start("device-link-join").await;
     let browser = [("accept", "text/html")];

@@ -630,11 +630,23 @@ async fn route(
             Some(file) => secure(&shared, static_file(request.headers(), file)),
             None => missing(&shared, &method, request.headers(), page::Missing::Page),
         },
-        (Method::GET | Method::HEAD, "/account.js") => secure(&shared, page::account_script()),
-        (Method::GET | Method::HEAD, "/fleet.js") => secure(&shared, page::script()),
-        (Method::GET | Method::HEAD, "/library.js") => secure(&shared, page::library_script()),
-        (Method::GET | Method::HEAD, "/runs.js") => secure(&shared, page::runs_script()),
-        (Method::GET | Method::HEAD, "/watch.js") => secure(&shared, page::watch_script()),
+        (Method::GET | Method::HEAD, "/account.js") => secure(
+            &shared,
+            static_file(request.headers(), &page::ACCOUNT_SCRIPT),
+        ),
+        (Method::GET | Method::HEAD, "/fleet.js") => {
+            secure(&shared, static_file(request.headers(), &page::SCRIPT))
+        }
+        (Method::GET | Method::HEAD, "/library.js") => secure(
+            &shared,
+            static_file(request.headers(), &page::LIBRARY_SCRIPT),
+        ),
+        (Method::GET | Method::HEAD, "/runs.js") => {
+            secure(&shared, static_file(request.headers(), &page::RUNS_SCRIPT))
+        }
+        (Method::GET | Method::HEAD, "/watch.js") => {
+            secure(&shared, static_file(request.headers(), &page::WATCH_SCRIPT))
+        }
         (Method::GET | Method::HEAD, "/watch") => {
             let mut response = page::watch(shared.page.as_ref());
             if let Some(host) = header_text(request.headers(), &header::HOST)
@@ -650,8 +662,12 @@ async fn route(
             }
             secure(&shared, response)
         }
-        (Method::GET | Method::HEAD, "/fleet.css") => secure(&shared, page::style()),
-        (Method::GET | Method::HEAD, "/fleet-icon.png") => secure(&shared, page::icon()),
+        (Method::GET | Method::HEAD, "/fleet.css") => {
+            secure(&shared, static_file(request.headers(), &page::STYLE))
+        }
+        (Method::GET | Method::HEAD, "/fleet-icon.png") => {
+            secure(&shared, static_file(request.headers(), &page::ICON))
+        }
         (Method::GET | Method::HEAD, "/favicon.ico") => {
             let mut response = Response::new(full(Bytes::new()));
             *response.status_mut() = StatusCode::NO_CONTENT;
