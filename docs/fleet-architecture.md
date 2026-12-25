@@ -187,8 +187,9 @@ in a diagnostic fixture or log. Use synthetic data. See [Security][security] and
 
 ### From a host report to a row
 
-`web/fleet.js` polls `/api/fleet` about every five seconds, builds the view model
-and publishes it through `connectFleetDashboard`. `Fleet/Web/src/main.tsx` connects
+`web/fleet.js` polls `/api/fleet` about every five seconds while its tab is visible
+and once more when a hidden tab is shown again, builds the view model and publishes
+it through `connectFleetDashboard`. `Fleet/Web/src/main.tsx` connects
 a `LiveStore` to React. `dashboard.ts` types rows, actions and session links.
 `DeviceViews.tsx`, `Sessions.tsx` and `TestBuild.tsx` present related views of the
 same inventory. `account.js`, `library.js` and `runs.js` handle their own data.

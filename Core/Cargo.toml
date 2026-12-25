@@ -18,6 +18,7 @@ members = [
     "crates/tether-remote",
     "crates/tether-remote-ffi",
     "crates/tether-remote-wasm",
+    "crates/tether-scratch",
     "crates/tether-service",
     "crates/tether-update",
     "crates/uniffi-bindgen-swift",

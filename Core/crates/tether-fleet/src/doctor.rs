@@ -31,7 +31,8 @@ On a busy loopback port, check /healthz without credentials. Only --hub contacts
 Use --hub to check /healthz via HTTPS (HTTP only on loopback). No credentials or redirects.
 Use android --serve on a machine that will serve Android emulators to a hub: it checks the SDK, adb
 and emulator, the image a lease gets, hardware acceleration (/dev/kvm on Linux), disk space in the
-home folder, memory and whether the machine is itself virtual.
+home folder, memory and whether the machine is itself virtual. In WSL on a Windows PC it also checks
+the distribution.
 Default: Android, plus iOS on macOS. Use net-filter to require only the iOS network filter.
 Warnings do not change the exit status. Failed checks exit 1.";
 
@@ -447,7 +448,8 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                 WORKERS_USAGE,
             ));
         }
-        let checks = compare::checks(Path::new(file));
+        let mut checks = crate::workers::wsl_checks(Path::new(file));
+        checks.extend(compare::checks(Path::new(file)));
         return Ok(report(
             [("common", Some(checks)), ("ios", None), ("android", None)],
             as_json,

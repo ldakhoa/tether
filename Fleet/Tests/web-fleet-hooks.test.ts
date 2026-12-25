@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { filterHooks, hookChanges, hookError } from '../Web/src/hookSettings.ts';
+import { filterHooks, hookChanges, hookError, reviewEntry } from '../Web/src/hookSettings.ts';
 
 const signed = { id: 1, url: 'https://hooks.example.com/Reviews', enabled: true, has_secret: true, created_at: 100 };
 const paused = { ...signed, id: 2, url: 'https://qa.example.com/alerts', enabled: false, has_secret: false };
@@ -32,6 +32,31 @@ test('destination checks reject credentials, non-HTTPS and ambiguous paths witho
     assert.match(error, /HTTPS/);
     assert.doesNotMatch(error, /private/);
   }
+});
+
+test('a local approval draft only prepares a new public destination and preserves the existing list', () => {
+  assert.deepEqual(reviewEntry(' ', []), { error: '' });
+  assert.deepEqual(JSON.parse(reviewEntry(' ' + signed.url + ' ', []).json!), [signed.url]);
+  const list = [paused.url];
+  assert.equal(JSON.parse(reviewEntry(signed.url, list).json!), signed.url);
+  assert.deepEqual(list, [paused.url]);
+  assert.match(reviewEntry(paused.url, list).error!, /already approved/);
+  assert.match(reviewEntry(signed.url, Array.from({ length: 32 }, (_, n) => paused.url + n)).error!, /32/);
+});
+
+test('the draft and registration agree on DNS names and never include rejected input in the reply', () => {
+  const label = 'a'.repeat(63);
+  for (const host of ['a..org', '-a.org', 'a-.org', 'a.local', 'a.localhost', 'a.internal', 'a.arpa',
+    label + 'a.org', [label, label, label, label].join('.')]) {
+    const url = 'https://' + host + '/confidential';
+    const result = reviewEntry(url, []);
+    assert.equal(result.json, undefined);
+    assert.match(result.error!, /HTTPS/);
+    assert.equal(result.error, hookError({ url }));
+    assert.doesNotMatch(result.error!, /confidential/);
+  }
+  const host = [label, label, label, 'a'.repeat(61)].join('.');
+  assert.equal(hookError({ url: 'https://' + host + '/A-z_0.1/~/' }), '');
 });
 
 test('destination search intersects delivery and signing filters without mutating the list', () => {

@@ -173,6 +173,8 @@ impl Installed {
     fn build(&self, platform: Platform, image: &str) -> Option<Option<String>> {
         match platform {
             Platform::Ios => Some(self.ios.as_ref()?.get(image).map(|r| r.build.clone())),
+            // The engine has it or not, and the worker asks before it starts.
+            Platform::Android if image.starts_with(super::CONTAINER) => None,
             Platform::Android => Some(revision(self.sdk.as_deref()?, image)),
         }
     }

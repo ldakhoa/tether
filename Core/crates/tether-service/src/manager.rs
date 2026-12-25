@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::Platform;
+use crate::wsl::Machine;
 
 /// What a program printed and whether it succeeded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,6 +25,10 @@ pub trait System: Sync {
     fn uid(&self) -> u32;
     /// Whether a process with this id still exists.
     fn alive(&self, pid: u32) -> bool;
+    /// Whether this is a distribution inside Windows, and whether systemd runs. Asked on Linux.
+    fn machine(&self) -> Machine {
+        Machine::read(Path::new("/"))
+    }
 }
 
 /// The real machine.
@@ -455,6 +460,7 @@ pub mod fake {
     use std::time::Duration;
 
     use super::{Ran, System};
+    use crate::wsl::Machine;
 
     #[derive(Clone, Debug, Default)]
     pub struct Job {
@@ -479,6 +485,8 @@ pub mod fake {
         pub calls: Mutex<Vec<String>>,
         /// No user session: every call fails as it does with nobody logged in.
         pub no_session: bool,
+        /// A Linux machine that systemd runs, unless a test says otherwise.
+        pub machine: Machine,
         pub starter: Mutex<Starter>,
         /// How many sleeps a stop takes before the process is gone: a long cleanup.
         pub stop_sleeps: Mutex<u32>,
@@ -500,6 +508,10 @@ pub mod fake {
                 jobs: Mutex::default(),
                 calls: Mutex::default(),
                 no_session: false,
+                machine: Machine {
+                    wsl: None,
+                    systemd: true,
+                },
                 starter: Mutex::new(Box::new(|_| Some(0))),
                 stop_sleeps: Mutex::new(0),
                 slept: Mutex::default(),
@@ -820,6 +832,10 @@ pub mod fake {
 
         fn uid(&self) -> u32 {
             501
+        }
+
+        fn machine(&self) -> Machine {
+            self.machine
         }
 
         fn alive(&self, pid: u32) -> bool {

@@ -31,7 +31,7 @@ struct Stub {
 /// named Notes, records its arguments, and fails, hangs or builds for over a second when asked to
 /// by marker files.
 fn stub() -> Stub {
-    let folder = scratch_dir("build");
+    let folder = tether_scratch::folder("build");
     let project = folder.join("Notes");
     std::fs::create_dir_all(project.join("Notes.xcodeproj")).unwrap();
     let products = folder.join("Products");
@@ -413,6 +413,327 @@ async fn cancelling_kills_the_build() {
     assert!(steps.contains(&compile));
 }
 
+// MARK: What runs beside a repeated build
+
+/// A fake `xcodebuild` for a project that has been built before. Every call writes `<call>.pid`
+/// when it starts, then runs the shell file `on-<call>` when a test wrote one. `product` names
+/// the app that reading the settings answers with.
+struct Repeated {
+    folder: PathBuf,
+    builder: XcodeBuilder,
+    request: BuildRequest,
+    device: tether_core::model::DeviceDescriptor,
+}
+
+const PROJECT: &str = "Notes.xcodeproj/project.pbxproj";
+const SCHEME: &str = "Notes.xcodeproj/xcshareddata/xcschemes/Notes.xcscheme";
+
+/// Waits, for five seconds at most, until the file `$1` exists.
+const WAIT_FOR: &str = r#"wait_for() { n=0; while [ ! -s "$1" ]; do n=$((n+1)); [ $n -gt 500 ] && return 1; sleep 0.01; done; }"#;
+
+impl Repeated {
+    fn new() -> Self {
+        let folder = tether_scratch::folder("build-again");
+        let project = folder.join("Notes");
+        for name in ["Old", "New"] {
+            let app = folder.join(format!("{name}.app"));
+            std::fs::create_dir_all(&app).unwrap();
+            std::fs::write(
+                app.join("Info.plist"),
+                format!(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.{name}</string></dict></plist>"#
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::write(folder.join("product"), "Old").unwrap();
+        let scheme = project.join(SCHEME);
+        std::fs::create_dir_all(scheme.parent().unwrap()).unwrap();
+        std::fs::write(scheme, "<Scheme><BuildAction/></Scheme>").unwrap();
+        std::fs::write(project.join(PROJECT), "// !$*UTF8*$!").unwrap();
+        let xcodebuild = folder.join("xcodebuild");
+        let script = format!(
+            r#"#!/bin/sh
+cd '{folder}'
+{WAIT_FOR}
+case " $* " in
+  *" -list "*) call=list ;;
+  *" -showBuildSettings "*) call=settings ;;
+  *) call=build ;;
+esac
+echo "$call" >> calls
+echo $$ > $call.pid
+if [ -f on-$call ]; then . ./on-$call; fi
+case $call in
+  list) echo '{{"project":{{"name":"Notes","schemes":["Notes","NotesTests"]}}}}' ;;
+  settings) echo '[{{"target":"Notes","buildSettings":{{"WRAPPER_EXTENSION":"app","TARGET_BUILD_DIR":"{folder}","FULL_PRODUCT_NAME":"'$(cat product)'.app"}}}}]' ;;
+  build) echo "** BUILD SUCCEEDED **" ;;
+esac
+"#,
+            folder = folder.display(),
+        );
+        std::fs::write(&xcodebuild, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&xcodebuild, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let again = Self {
+            builder: XcodeBuilder {
+                xcodebuild,
+                derived_data_root: folder.join("Derived"),
+            },
+            request: BuildRequest {
+                project: project.clone(),
+                scheme: Some("Notes".into()),
+                configuration: "Debug".into(),
+            },
+            device: sample_devices("fake").remove(0),
+            folder,
+        };
+        std::fs::create_dir_all(again.derived().join("Build/Products")).unwrap();
+        std::fs::write(again.derived().join("tether-build.log"), "the last build\n").unwrap();
+        again
+    }
+
+    fn derived(&self) -> PathBuf {
+        self.folder
+            .join("Derived")
+            .join(tether_core::build::derived_data_folder(
+                &self.request.project.join("Notes.xcodeproj"),
+            ))
+    }
+
+    fn on(&self, call: &str, shell: &str) {
+        std::fs::write(self.folder.join(format!("on-{call}")), shell).unwrap();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.folder.join("calls"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    async fn build(
+        &self,
+    ) -> (
+        Result<tether_core::build::BuiltProduct, tether_core::build::BuildFailure>,
+        Vec<BuildEvent>,
+    ) {
+        let events = Mutex::new(Vec::new());
+        let result = self
+            .builder
+            .build(&self.request, &self.device, &|event: BuildEvent| {
+                events.lock().unwrap().push(event)
+            })
+            .await;
+        (result, events.into_inner().unwrap())
+    }
+
+    /// Waits until the process that wrote `<name>.pid` is gone.
+    async fn gone(&self, name: &str) {
+        let pid: i32 = std::fs::read_to_string(self.folder.join(format!("{name}.pid")))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 only asks whether the process exists.
+        eventually(|| unsafe { libc::kill(pid, 0) } != 0).await;
+    }
+}
+
+fn whole_run() -> Vec<BuildEvent> {
+    vec![
+        BuildEvent::Step(BuildStep::OpeningProject),
+        BuildEvent::Step(BuildStep::Building),
+        BuildEvent::Log("** BUILD SUCCEEDED **".into()),
+    ]
+}
+
+/// Each call waits for the others to have started, so running them one after another fails here.
+#[tokio::test]
+async fn a_repeated_build_does_everything_at_once() {
+    let again = Repeated::new();
+    again.on("list", "wait_for build.pid || exit 1");
+    again.on("build", "wait_for settings.pid || exit 1");
+    let (result, events) = again.build().await;
+    assert_eq!(result.unwrap().bundle_id, "com.example.Old");
+    assert_eq!(events, whole_run());
+    let mut calls = again.calls();
+    calls.sort();
+    assert_eq!(calls, ["build", "list", "settings"]);
+    assert_eq!(
+        std::fs::read_to_string(again.derived().join("tether-build.log")).unwrap(),
+        "** BUILD SUCCEEDED **\n"
+    );
+}
+
+/// Without a scheme the list has to come first, but the settings still need not wait.
+#[tokio::test]
+async fn without_a_scheme_the_settings_are_read_beside_the_build() {
+    let mut again = Repeated::new();
+    again.request.scheme = None;
+    again.on("build", "wait_for settings.pid || exit 1");
+    let (result, events) = again.build().await;
+    assert_eq!(result.unwrap().scheme, "Notes");
+    assert_eq!(events, whole_run());
+    assert_eq!(again.calls()[0], "list");
+    assert_eq!(again.calls().len(), 3);
+}
+
+/// Two calls that both check out a changed package into one folder make the build fail.
+#[tokio::test]
+async fn the_settings_of_a_project_with_packages_are_read_after_the_build() {
+    let again = Repeated::new();
+    std::fs::write(
+        again.request.project.join(PROJECT),
+        "isa = XCRemoteSwiftPackageReference;",
+    )
+    .unwrap();
+    again.on("list", "wait_for build.pid || exit 1");
+    again.on("build", "sleep 0.3; touch built");
+    again.on("settings", "[ -f built ] || exit 1");
+    let (result, events) = again.build().await;
+    result.unwrap();
+    assert_eq!(events, whole_run());
+    assert_eq!(again.calls().len(), 3);
+    assert_eq!(again.calls()[2], "settings");
+}
+
+#[tokio::test]
+async fn a_first_build_runs_alone() {
+    let again = Repeated::new();
+    std::fs::remove_dir_all(again.derived()).unwrap();
+    let (result, events) = again.build().await;
+    result.unwrap();
+    assert_eq!(events, whole_run());
+    assert_eq!(again.calls(), ["list", "build", "settings"]);
+}
+
+/// A build whose scheme can run a script first, or whose scheme cannot be read, may name its
+/// product only as it builds. The app named before that is an outdated one that still exists.
+#[tokio::test]
+async fn a_build_that_renames_its_product_never_leads_to_the_old_one() {
+    for scheme in [
+        Some("<Scheme><BuildAction><PreActions/></BuildAction></Scheme>"),
+        None,
+    ] {
+        let again = Repeated::new();
+        let file = again.request.project.join(SCHEME);
+        match scheme {
+            Some(text) => std::fs::write(file, text).unwrap(),
+            None => std::fs::remove_file(file).unwrap(),
+        }
+        again.on("build", "sleep 0.3; echo New > product");
+        let (result, _) = again.build().await;
+        let product = result.unwrap();
+        assert_eq!(product.app, again.folder.join("New.app"), "{scheme:?}");
+        assert_eq!(product.bundle_id, "com.example.New");
+    }
+}
+
+/// Settings that could not be read beside the build, or that lead to no app, are read again.
+#[tokio::test]
+async fn settings_are_read_again_when_the_first_answer_is_no_use() {
+    for early in ["exit 1", "echo Gone > product"] {
+        let again = Repeated::new();
+        again.on(
+            "settings",
+            &format!("if [ ! -f built ]; then {early}; touch read; else echo New > product; fi"),
+        );
+        again.on("build", "wait_for settings.pid; sleep 0.3; touch built");
+        let (result, _) = again.build().await;
+        assert_eq!(result.unwrap().bundle_id, "com.example.New", "{early}");
+        assert_eq!(again.calls().len(), 4);
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_scheme_is_named_and_leaves_no_build_behind() {
+    let mut again = Repeated::new();
+    again.request.scheme = Some("Nope".into());
+    again.on(
+        "build",
+        "echo building; sleep 30 & echo $! > sleep.pid; wait",
+    );
+    again.on("list", "wait_for sleep.pid");
+    let (result, events) = again.build().await;
+    let failure = result.unwrap_err();
+    assert_eq!(
+        failure.report(),
+        "Build and run failed while opening the project. Notes has no scheme named \"Nope\". Its schemes are: Notes, NotesTests."
+    );
+    assert_eq!(events, [BuildEvent::Step(BuildStep::OpeningProject)]);
+    assert_eq!(
+        std::fs::read_to_string(again.derived().join("tether-build.log")).unwrap(),
+        "the last build\n"
+    );
+    again.gone("build").await;
+    again.gone("sleep").await;
+}
+
+/// The build under the name that was asked for must have ended before the right one starts.
+#[tokio::test]
+async fn a_scheme_in_another_case_is_built_once_under_its_own_name() {
+    let mut again = Repeated::new();
+    again.request.scheme = Some("notes".into());
+    again.on(
+        "build",
+        r#"case " $* " in
+  *" notes "*) echo $$ > first.pid; exec sleep 30 ;;
+  *) ! kill -0 $(cat first.pid) 2>/dev/null || { echo "error: two builds at once"; exit 1; } ;;
+esac"#,
+    );
+    again.on("list", "wait_for first.pid");
+    let (result, events) = again.build().await;
+    assert_eq!(result.unwrap().scheme, "Notes");
+    assert_eq!(events, whole_run());
+}
+
+#[tokio::test]
+async fn a_failed_build_does_not_wait_for_the_settings_or_leave_them_running() {
+    let again = Repeated::new();
+    again.on("settings", "sleep 30 & echo $! > sleep.pid; wait");
+    again.on(
+        "build",
+        "wait_for sleep.pid; echo 'a.swift:1:1: error: broken'; exit 65",
+    );
+    let (result, _) = tokio::time::timeout(Duration::from_secs(20), again.build())
+        .await
+        .expect("the failure waited for the settings");
+    let failure = result.unwrap_err();
+    assert_eq!(failure.message, "The build of Notes failed with 1 error:");
+    assert_eq!(failure.details, ["a.swift:1:1: error: broken"]);
+    again.gone("settings").await;
+    again.gone("sleep").await;
+}
+
+#[tokio::test]
+async fn cancelling_a_repeated_build_kills_every_call() {
+    // Before and after the list has answered.
+    for list in ["sleep 30", ""] {
+        let again = Repeated::new();
+        again.on("list", list);
+        again.on("settings", "sleep 30 & echo $! > settings-sleep.pid; wait");
+        again.on("build", "sleep 30 & echo $! > build-sleep.pid; wait");
+        let started = || {
+            ["list", "settings-sleep", "build-sleep"]
+                .iter()
+                .all(|name| {
+                    std::fs::read_to_string(again.folder.join(format!("{name}.pid")))
+                        .is_ok_and(|pid| pid.ends_with('\n'))
+                })
+        };
+        tokio::select! {
+            (result, _) = again.build() => panic!("{result:?}"),
+            () = eventually(started) => {}
+        }
+        for name in ["list", "settings", "settings-sleep", "build", "build-sleep"] {
+            again.gone(name).await;
+        }
+    }
+}
+
 /// Builds a real fixture app for the simulator. Opt in with `TETHER_BUILD_TESTS=1`; it needs
 /// Xcode and tuist, and takes a minute. Nothing is installed or launched on a real simulator.
 #[tokio::test]
@@ -420,7 +741,7 @@ async fn builds_a_real_fixture_app() {
     if std::env::var("TETHER_BUILD_TESTS").as_deref() != Ok("1") {
         return;
     }
-    let folder = scratch_dir("fixture");
+    let folder = tether_scratch::folder("fixture");
     write_fixture(&folder);
     let tuist = std::env::var("TUIST").unwrap_or_else(|_| "/usr/local/bin/tuist".into());
     let generated = std::process::Command::new(&tuist)

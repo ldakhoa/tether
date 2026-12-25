@@ -7,7 +7,7 @@
 //! so two workers that check at the same moment never pick the same pair.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::ops::RangeInclusive;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -20,13 +20,6 @@ use crate::HostError;
 pub const CONSOLE_PORTS: RangeInclusive<u16> = 5600..=5680;
 /// The ports the emulator and adb scan by default; never used for gRPC.
 const USUAL_PORTS: RangeInclusive<u16> = 5554..=5585;
-
-/// A port nothing listens on right now, for a test server. Another program could take it before
-/// the caller does.
-pub fn free_loopback_port() -> Result<u16, HostError> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    Ok(listener.local_addr()?.port())
-}
 
 /// Whether something answers on `port` of the loopback interface, over IPv4 or IPv6.
 pub fn answers(port: u16) -> bool {
@@ -167,6 +160,7 @@ fn take(folder: &Path, port: u16) -> Result<Option<File>, HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     fn folder() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();

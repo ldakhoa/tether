@@ -80,6 +80,9 @@ The play icon on other steps opens their frames. **Play Video** plays from the b
 Use **Previous** and **Next** or **J** and **K** inside the player to move between steps.
 Single-key shortcuts respect the dashboard setting and leave the slider and menus alone.
 Press **Esc** to return to the report. The browser fetches the video only when you open it.
+It keeps the last clip in memory, so opening it again from the same run does not download it a
+second time. Each open still asks the hub first, and the clip is dropped when you leave the run or
+the page, sign out or change accounts, or when the hub no longer offers that same video.
 
 For a flow with retries, the report lists the first attempt's steps. Select the play icon
 beside an attempt to inspect its start. The step menu includes later attempts when the

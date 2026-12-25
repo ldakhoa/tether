@@ -1,0 +1,121 @@
+# Fleet workers whose Android is a container, on hosted Linux machines with an Intel and an ARM
+# processor: a hub, the supervisor and the client. The check itself is
+# Scripts/fixtures/fleet-android-containers/run.sh. Such a container runs privileged, so this runs
+# only on machines that are thrown away afterwards.
+name: Fleet Android containers
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Core/crates/tether-android-host/**"
+      - "Core/crates/tether-fleet/src/workers/**"
+      - "Scripts/fixtures/fleet-android-containers/**"
+      - "Scripts/fixtures/fleet-linux-worker/*.mjs"
+      - ".github/workflows/fleet-android-containers.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-android-containers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Android 15 for 64-bit processors, tag 15.0.0_64only-250627. Only this check uses it: Tether
+  # neither ships nor suggests an image.
+  CHECK_IMAGE: redroid/redroid@sha256:b51bde9cef80f7bd7581148192f2b2f4d41f23c6344cfe88eceeb8ddd67490ee
+
+jobs:
+  apps:
+    name: Build the sample app and the screen reader
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build both, which hold no native code
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}" PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          mkdir "$RUNNER_TEMP/apps"
+          Tools/LakesideDemo/build-android.sh "$RUNNER_TEMP/lakeside"
+          Scripts/build-android-agent.sh
+          cp "$RUNNER_TEMP/lakeside/LakesideDemo.apk" Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex "$RUNNER_TEMP/apps"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fleet-android-containers-apps
+          path: ${{ runner.temp }}/apps
+          if-no-files-found: error
+          retention-days: 1
+
+  worker:
+    name: Workers on ${{ matrix.machine }}
+    needs: apps
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      JOBS: "4"
+    steps:
+      - name: Require a hosted runner
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: test "$FLEET_RUNNER" = github-hosted
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Get adb, binder and the image
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends adb jq | tail -n 1
+          modinfo -F filename binder_linux ||
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" | tail -n 1
+          sudo modprobe binder_linux
+          # Android would change who may use this one.
+          modinfo -F filename zram ||
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" | tail -n 1
+          sudo modprobe zram
+          sudo loginctl enable-linger "$(id -un)"
+          docker pull --quiet "$CHECK_IMAGE"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: fleet-android-containers-${{ matrix.machine }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          restore-keys: |
+            fleet-android-containers-${{ matrix.machine }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - uses: actions/download-artifact@v7
+        with:
+          name: fleet-android-containers-apps
+          path: ${{ runner.temp }}/apps
+      - name: Check the workers
+        env:
+          CHECK_APK: ${{ runner.temp }}/apps/LakesideDemo.apk
+          CHECK_DEX: ${{ runner.temp }}/apps/TetherAndroidAgent.dex
+          CHECK_OUT: ${{ runner.temp }}/fleet-android-containers
+        run: Scripts/fixtures/fleet-android-containers/run.sh
+      - name: Keep the logs, without tokens
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fleet-android-containers-${{ matrix.machine }}
+          path: ${{ runner.temp }}/fleet-android-containers
+          if-no-files-found: warn
+          retention-days: 7

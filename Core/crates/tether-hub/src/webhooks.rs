@@ -104,6 +104,14 @@ pub(crate) fn destination(url: &str) -> Option<(&str, &str)> {
     Some((host, path))
 }
 
+/// Read the approvals loaded at startup, including destinations without a registration.
+pub(crate) fn approved(database: &Connection) -> rusqlite::Result<Vec<String>> {
+    database
+        .prepare("SELECT url FROM approved_hooks ORDER BY url")?
+        .query_map([], |row| row.get(0))?
+        .collect()
+}
+
 const SUMMARY: &str = "SELECT id,url,enabled,secret IS NOT NULL,created_at FROM webhooks";
 
 fn summary(row: &Row) -> rusqlite::Result<Value> {

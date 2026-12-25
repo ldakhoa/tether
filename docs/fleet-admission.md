@@ -234,8 +234,15 @@ number, so use `max_held` below when a limit must be exact.
 
 ## Try it by hand
 
-Save a request like the one above in a file and ask the program about it. This runs the configured
-program once, as the user you are, and books nothing. The hub need not be running:
+To prepare an example in the dashboard, open **Settings → Hub → Status → Hub logs and
+local checks → Try an admission rule**. Pick a job, change the queue and hold counts,
+and choose **Download sample**. The name reflects your choices, for example
+`admission-nightly-ci-2-1-3.json`. The file uses fictional IDs and stays on your computer.
+If the hub is on another computer, copy the file there. Run the command shown on the page
+from the folder containing that file.
+
+You can also save your own example as `request.json` and run the command below. Either way,
+the configured program runs once as the current user and books nothing. The hub can be stopped.
 
 ```sh
 tether-hub admission test --request request.json

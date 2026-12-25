@@ -37,11 +37,11 @@ pub struct Seen {
     pub retry_after: bool,
 }
 
-/// The metadata `job` of a booking says what the program answers.
+/// The metadata `job` or one of two waits on a member booking chooses the answer.
 const RULE: &str = r#"read -r line
 case "$line" in
-*'"job":"nightly"'*) echo '{"deny": "Nightly jobs start at 20:00."}' ;;
-*'"job":"broken"'*) exit 1 ;;
+*'"job":"nightly"'*|*'"waitSeconds":141'*) echo '{"deny": "Nightly jobs start at 20:00."}' ;;
+*'"job":"broken"'*|*'"waitSeconds":142'*) exit 1 ;;
 *) echo '{}' ;;
 esac
 "#;
