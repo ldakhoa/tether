@@ -6,6 +6,8 @@ scripts="$(cd "$(dirname "$0")" && pwd)"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 export CARGO_TARGET_DIR="$scratch/shared target"
+# These copies have no Scripts/trim-cargo-cache.py, and this test has no use for it.
+export TETHER_HEAVY_FREE_GB=0
 for tree in a b; do
     mkdir -p "$scratch/$tree/Scripts" "$scratch/$tree/Core/src"
     cp -R "$scripts/lib" "$scratch/$tree/Scripts/"

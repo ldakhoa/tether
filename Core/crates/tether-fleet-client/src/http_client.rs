@@ -52,6 +52,8 @@ pub const SESSION_HEADER: &str = "mcp-session-id";
 pub const MAX_RESPONSE: usize = 32 * 1024 * 1024;
 const EVENT_STREAM: &str = "text/event-stream";
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
+/// The largest JSON request the hub takes, except for one flow's result.
+const REQUEST_LIMIT: usize = 1024 * 1024;
 pub(crate) const SCREENSHOT_LIMIT: usize = 5 * 1024 * 1024;
 /// How long a screenshot, a video chunk or another small upload to the hub may take.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -167,7 +169,7 @@ pub fn probe_hub_health(
                 .connect(url.host(), url.port())
                 .await
                 .map_err(|error| format!("Cannot reach the hub: {error}."))?,
-            None => TcpStream::connect((url.host(), url.port()))
+            None => direct(url.host(), url.port())
                 .await
                 .map_err(|_| "Cannot reach the hub. Check DNS, port and network access.")?,
         };
@@ -381,7 +383,7 @@ impl HttpClient {
         body: Vec<u8>,
         expected: StatusCode,
     ) -> Result<Bytes, Problem> {
-        if body.len() > 1_048_576 {
+        if body.len() > REQUEST_LIMIT {
             return Err("request exceeds 1 MiB".into());
         }
         self.request_hub(
@@ -962,7 +964,7 @@ impl HttpClient {
         let proxy = forward_proxy::for_host(host, port, self.url.tls()).map_err(through)?;
         let stream = match proxy {
             Some(proxy) => proxy.connect(host, port).await.map_err(through)?,
-            None => TcpStream::connect((host, port)).await.map_err(|error| {
+            None => direct(host, port).await.map_err(|error| {
                 RpcError::Unreachable(format!(
                     "Cannot reach {}: {error}. Check the address, the port and the network.",
                     self.url.authority()
@@ -981,6 +983,16 @@ impl HttpClient {
         }
         Ok(Box::new(stream))
     }
+}
+
+/// A connection to the server itself, without a proxy. Small writes go out at once: with TLS the
+/// end of the handshake and the request are two of them, and Nagle's algorithm would hold the
+/// second until the first is acknowledged.
+async fn direct(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect((host, port)).await?;
+    // It affects speed only, so a socket that refuses it is still used.
+    let _ = stream.set_nodelay(true);
+    Ok(stream)
 }
 
 impl Drop for HttpClient {
@@ -1374,6 +1386,14 @@ mod tests {
         ] {
             assert_eq!(decision(body), None);
         }
+    }
+
+    #[tokio::test]
+    async fn a_direct_connection_sends_small_writes_at_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = direct("127.0.0.1", port).await.unwrap();
+        assert!(stream.nodelay().unwrap());
     }
 
     const TOKEN: &str = "test-only-private-token";

@@ -394,7 +394,7 @@ shows what the service printed. See [Start at login](fleet-operations.md#start-a
 | "The hub service on this Mac runs with --join …" or "A mac service is installed on this Mac …" | A hub with `--join` and a Mac service would both offer this Mac's devices. | Remove one of them first, as the message says. |
 | `install mac` ends with "Link: not joined to … yet" | The Mac runs, but the hub has not taken it within 30 seconds, usually because the hub cannot be reached yet. The Mac keeps trying. | `tether service logs mac --follow` shows when it joins, or why not. |
 | "A service cannot run with --http-port: …" (or `--auth-token`, `--url`, `--save-script`, `--log-file`) | The option would put a secret or a one-off file in the unit. | Leave it out; the message says what to use instead. |
-| "Give the Mac's token in a file with --hub-token-file <path> (mode 600) …" or "The token file … is open to others" | A Mac service reads its token from a private file only. | Save the token in a file and `chmod 600` it. |
+| "Give the Mac's token in a file with --hub-token-file \<path> (mode 600) …" or "The token file … is open to others" | A Mac service reads its token from a private file only. | Save the token in a file and `chmod 600` it. |
 | "… was not written by Tether, so Tether does not replace it." | A unit of the same name is someone else's. | Move it away yourself, or keep using it. |
 | "… was edited since Tether wrote it. Run the command again with --force …" | Someone changed the unit. | `--force` replaces it and keeps the edited file beside it. |
 | `status` says `broken: … is gone` | The program moved, usually with an upgrade that installs each version in its own folder. | `tether-fleet doctor --fix program`, or run `install` again from the program's path on `PATH`. |
@@ -425,7 +425,7 @@ stages. Unless the answer says otherwise, the version from before still runs.
 | `update_busy` | Another update runs on the Mac. | Wait for it: `tether update --check`. |
 | `older_version`, `version_unavailable` | The version is older than the one that runs, or the package manager does not offer it. | Name another version, or none. Homebrew offers only its newest. |
 | `lookup_failed` | The package manager did not answer. | Check that the machine reaches the internet. |
-| `backup_needed`, `backup_failed` | A hub needs a folder for its backup, or the copy did not succeed. | Name a folder with enough space with `--backup`. |
+| `backup_needed`, `backup_failed` | A hub needs a folder for its backup, or its state cannot be copied there. | Name a folder with enough space, one you may write to, with `--backup`. The lines below the message say more. |
 | `unit_edited`, `service_down`, `restart_due` | A service is not as Tether installed it, does not run, or runs another version than the installed one. | Put it right first; see [A service does not run](#a-service-does-not-run). |
 | `cannot_pause` | The Mac's Tether or its hub is too old to keep devices back during the update. | Run `tether hub host drain-agents` for the Mac, wait until its slots are free, and update with `--now`. |
 | `holds_remain`, `workers_remain` | Agents or workers did not finish in time. | Try later, or with `--now`, which ends the agents' holds. |

@@ -1913,6 +1913,14 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     public func recentLogs(matching filter: LogFilter, last interval: Duration, limit: Int) async throws -> [LogEntry] {
         try checkOpen()
         let seconds = Int((Double(interval.components.seconds) + Double(interval.components.attoseconds) / 1e18).rounded(.up))
+        return try await SimulatorLog.newest(matching: filter, seconds: seconds, limit: limit) {
+            try await showLog(matching: filter, seconds: $0, limit: limit)
+        }
+    }
+
+    /// One `log show` of the last `seconds`.
+    private func showLog(matching filter: LogFilter, seconds: Int, limit: Int) async throws -> [LogEntry] {
+        try checkOpen()
         let collected = Mutex(RingBuffer<LogEntry>(limit: limit))
         let children = logChildren
         let running = Locked<LineProcess?>(nil)
