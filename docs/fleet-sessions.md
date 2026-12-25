@@ -58,10 +58,16 @@ a group and optionally give the booking holders a reason. Only the listed holds 
 released. If one ended in the meantime, refresh the list and review it again.
 A Mac that could not be reached has not confirmed cleanup.
 
-An administrator can choose **Hand over** beside a booking before anyone connects.
+Before anyone connects, choose **Hand over** beside your request in **My bookings**.
+An administrator can also do this from **Bookings** for another member.
 Check the owner, booking and device. Pass the one-time secret privately to the intended
 recipient. Creating a new secret invalidates the earlier one. **Revoke handover**
-stops the recipient and ends the booking if they already connected.
+stops the recipient and ends the booking if they already connected. The dashboard
+grants no extra permissions for files, ports or screen streaming.
+
+For a CI run, **Close run** shows the bookings with the same run ID and token.
+Confirming stops all of them and prevents new bookings for that pair. Another
+token using the same run ID keeps its bookings.
 
 ## Manual QA capture
 
