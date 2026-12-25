@@ -2314,7 +2314,7 @@ async fn without_an_app_host_a_browser_is_told_the_settings_are_not_here() {
 
 /// A file a browser uploaded, kept under its own name as the host keeps it.
 fn uploaded(name: &str) -> String {
-    let path = scratch_dir("upload").join(name);
+    let path = tether_scratch::folder("upload").join(name);
     std::fs::write(&path, b"PK\x03\x04").unwrap();
     path.to_string_lossy().into_owned()
 }

@@ -54,6 +54,7 @@ let package = Package(
                 "TetherPhysical",
                 "TetherPhysicalBridge",
                 .product(name: "TetherCore", package: "TetherCore"),
+                .product(name: "TetherCoreTesting", package: "TetherCore"),
             ],
             resources: [.copy("Fixtures")]
         ),

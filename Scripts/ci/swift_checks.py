@@ -17,6 +17,51 @@ BESIDE_APP = {
     "TetherWebInspector",
 }
 
+# The Rust crates each Swift package links, or runs as WebAssembly in the page it serves.
+RUST_ROOTS = {
+    "TetherAgent": ("tether-ffi", "uniffi-bindgen-swift"),
+    "TetherRemote": ("tether-remote-ffi", "tether-remote-wasm", "tether-h264-wasm", "uniffi-bindgen-swift"),
+}
+# The commands the Mac app bundles. No Swift package links them.
+APP_COMMANDS = {"tether-cli", "tether-mcp"}
+# Package tests that read a file from outside the packages.
+READ_BY_TESTS = {
+    "Core/crates/tether-hub-link/src/agent.rs": "TetherCore",
+    "Packages/TetherRemote/Web/src/lib/themes.generated.ts": "TetherTheme",
+}
+# What no Swift test reaches: other workflows check it, most of them on Linux.
+NO_SWIFT = re.compile(r"""
+    docs/ | \.claude/ | \.github/ISSUE_TEMPLATE/ | \.github/actions/fleet-flow/
+    | \.github/workflows/(?!swift\.yml$|fleet-host\.yml$)
+    | Fleet/(?!Web/) | Scripts/fixtures/ | Tools/(tether-middleware|tether-distribution|fleet-docs)/
+    | Packages/TetherRemote/Tests/Web/
+    | Core/crates/[^/]+/(tests|web)/
+    | [^/]+\.md$ | (Core|Fleet|Packages/[^/]+|Core/crates/[^/]+|Tools/[^/]+)/README\.md$
+""", re.VERBOSE)
+
+
+def rust_consumers():
+    """Which Swift packages each crate of the Core workspace reaches, by the crates' manifests."""
+    import tomllib  # Only the Linux job that picks the Macs gets here. A Mac's Python may be older.
+
+    links = {}
+    for path in Path("Core/crates").glob("*/Cargo.toml"):
+        with path.open("rb") as file:
+            data = tomllib.load(file)
+        tables = [data, *data.get("target", {}).values()]
+        links[path.parent.name] = {name for table in tables for kind in ("dependencies", "build-dependencies")
+                                   for name in table.get(kind, {})}
+    reached = {crate: set() for crate in links}
+    for package, roots in RUST_ROOTS.items():
+        pending = set(roots)
+        seen = set()
+        while pending:
+            crate = pending.pop()
+            seen.add(crate)
+            reached[crate].add(package)
+            pending |= (links[crate] & links.keys()) - seen
+    return reached
+
 
 def changed_files():
     # Compare the synthetic merge with its base parent, including deletions and
@@ -38,28 +83,25 @@ def select(files):
     if not files:
         return full
     for path in files:
+        if path in READ_BY_TESTS:
+            tests.add(READ_BY_TESTS[path])
         if path.startswith(("App/", "Design/", "Tools/panel-preview/")) or path in (
             "Project.swift", "Tuist.swift", "mise.toml", ".package.resolved"
         ):
             app = True
-        elif fleet_checks.fixture_test(path):
-            continue  # Fleet host exercises these tests.
-        elif path.startswith(("docs/", ".github/ISSUE_TEMPLATE/", ".claude/")) or (
-            "/" not in path and path.endswith(".md")
-        ):
-            continue
-        elif path == ".github/workflows/core.yml" or path.startswith((
-            ".github/actions/fleet-flow/", "Tools/tether-middleware/",
-        )):
-            continue  # The Core workflow checks these without building Swift.
-        elif re.fullmatch(r"Core/crates/[^/]+/tests/.+", path):
-            continue  # Rust integration tests run in Core and, for the Fleet CLI, on its Mac.
         elif path.startswith("Core/crates/tether-cli/skill/"):
             app = True  # The app bundles the agent guide.
-        elif re.fullmatch(r"Core/crates/[^/]+/src/.+", path):
-            # Both Rust libraries enter Swift through these packages.
-            app = True
-            sources.update(("TetherAgent", "TetherRemote"))
+        elif NO_SWIFT.match(path):
+            continue
+        elif path.startswith(("Fleet/Web/", "Packages/TetherWebShared/", "Packages/TetherRemote/Web/")):
+            tests.add("TetherRemote")  # It bundles and serves the built pages. The app only links it.
+        elif match := re.fullmatch(r"Core/crates/([^/]+)/(?:src/.+|Cargo\.toml)", path):
+            # A crate that reaches no Swift code, such as the hub, is built on a Mac after the merge.
+            packages = rust_consumers().get(match[1])
+            if packages is None:
+                return full
+            app = app or bool(packages) or match[1] in APP_COMMANDS
+            sources.update(packages)
         elif match := re.fullmatch(r"Packages/(Tether[A-Za-z0-9]+)/(Sources|Tests)/.+", path):
             name, kind = match.groups()
             if not Path("Packages", name, "Tests").is_dir():
@@ -70,7 +112,7 @@ def select(files):
                 app = True
                 sources.add(name)
         else:
-            # Manifests, shared tools, bundled web content and new inputs can affect both.
+            # Manifests, shared tools and new inputs can affect both.
             return full
     return app, sources, tests
 

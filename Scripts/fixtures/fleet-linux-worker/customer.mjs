@@ -12,6 +12,10 @@ const TYPED = 'someone@example.com'
 const flow = (name, ...steps) => `version: 1\nname: ${name}\nsteps:\n${steps.map(step => `  - ${step}\n`).join('')}`
 export const SIGN_IN = flow('Fill in the form', `launch: ${APP}`, 'visible: {label: Sign in, within: 60}',
     'tap: {label: Email}', `type: ${TYPED}`)
+/// What Android says about its keyboard and about programs that do not answer.
+const KEYBOARD = 'uptime; settings get secure default_input_method; ' +
+    'dumpsys input_method | grep -m6 -E "mCurFocusedWindow=|mInputShown=|mBoundToMethod|mCurMethodId=|mVisibleBound"; ' +
+    'logcat -d -t 6000 | grep -iE "Timeout waiting for IME|ANR in|not responding|am_kill|Killing|Force stopping|has died|installPackage|inputmethod.*(Start proc|died)|Fatal signal|FATAL" | cut -c1-200 | tail -n 14'
 const MISSING = flow('Look for a button that is not there', `launch: ${APP}`,
     'visible: {label: Sign in, within: 60}', 'visible: {label: Not in this app, within: 3}')
 
@@ -75,6 +79,20 @@ export async function flows(fleet, steps, { apk }) {
     })
 }
 
+/// Runs a flow on a leased device. When it fails, the error says what the device shows and what
+/// Android wrote about its keyboard, because the worker tells a customer only that a step failed.
+export async function runFlow(fleet, name, file) {
+    try {
+        return await fleet.device(name, ['flow', file])
+    } catch (error) {
+        const { text } = await fleet.device(name, ['elements'], { status: null })
+        await fleet.device(name, ['screenshot', join(fleet.logs, `${name}-failed.png`), '--force'], { status: null })
+        const android = await fleet.slotOf(name).then(held => fleet.shell(held, KEYBOARD), other => other.message)
+            .catch(other => other.message)
+        throw new Error(`${error.message.slice(0, 900)}\non the screen:\n${text.slice(0, 700)}\nin Android:\n${android.slice(-2200)}`)
+    }
+}
+
 /// A lease by hand: what the device holds, what it takes, and what it refuses.
 export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one', needs = ['ready', 'login'] }) {
     await steps.run('clean', 'a new lease finds a device without the app of the jobs before it', { needs }, async () => {
@@ -90,13 +108,7 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         assert.ok(fleet.build, 'no build in the library')
         const file = join(fleet.folder, 'sign-in.yaml')
         await fleet.device(name, ['install', fleet.build])
-        try {
-            await fleet.device(name, ['flow', file])
-        } catch (error) {
-            const { text } = await fleet.device(name, ['elements'], { status: null })
-            await fleet.device(name, ['screenshot', join(fleet.logs, 'typed-failed.png'), '--force'], { status: null })
-            throw new Error(`${error.message}\non the screen:\n${text.slice(0, 1500)}`)
-        }
+        await runFlow(fleet, name, file)
         const { text } = await fleet.device(name, ['elements'])
         assert.ok(text.includes(TYPED), `the text is not on the screen:\n${text.slice(0, 1500)}`)
         const picture = join(fleet.logs, 'typed.png')
