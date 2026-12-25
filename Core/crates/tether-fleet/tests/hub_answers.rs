@@ -353,3 +353,52 @@ fn a_replaced_token_file_works_while_the_mcp_server_runs() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+/// A hub that is reached through the proxy the environment names: requests and the health check
+/// ask the proxy for the hub's name, and its refusal is told without its password.
+#[test]
+fn a_proxy_in_the_environment_is_asked_for_the_hub_and_its_refusal_is_told() {
+    let root = tempdir().unwrap();
+    let origin = "https://fleet.example.invalid";
+    for (arguments, no_proxy) in [
+        (&["devices", "list", "--hub", origin][..], ""),
+        (&["doctor", "hub", "--hub", origin], ""),
+        (&["devices", "list", "--hub", origin], "example.invalid"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let proxy = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            while !request.ends_with("\r\n\r\n") && reader.read_line(&mut request).unwrap() > 0 {}
+            socket
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                .ok();
+            request
+        });
+        let (code, text) = run(cli(root.path())
+            .args(arguments)
+            .env("HTTPS_PROXY", format!("http://someone:hidden@{address}"))
+            .env("NO_PROXY", no_proxy));
+        assert_ne!(code, Some(0), "{text}");
+        assert!(!text.contains("hidden"), "{text}");
+        let refusal = format!(
+            "the proxy at {address} refused to connect to fleet.example.invalid:443 (HTTP 403)"
+        );
+        if !no_proxy.is_empty() {
+            assert!(!text.contains("proxy"), "{text}");
+            // Nobody asked the proxy; let it go.
+            drop(std::net::TcpStream::connect(address).unwrap());
+            assert_eq!(proxy.join().unwrap(), "");
+            continue;
+        }
+        assert!(text.contains(&refusal), "{text}");
+        let request = proxy.join().unwrap();
+        assert!(
+            request.starts_with("CONNECT fleet.example.invalid:443 HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(!request.contains(TOKEN), "{request}");
+    }
+}
