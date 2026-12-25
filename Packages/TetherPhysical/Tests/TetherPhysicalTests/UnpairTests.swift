@@ -96,6 +96,25 @@ struct UnpairTests {
         #expect(runner.unpairs == [["manage", "unpair", "--device", Fixture.phoneID]])
     }
 
+    @Test func pairingAgainListsTheDeviceAtOnce() async throws {
+        let runner = FakeRunner(listing: try listing())
+        let backend = backend(runner)
+        try await backend.unpairDevice(DeviceID(Fixture.phoneID))
+        let unpaired = try #require(try await backend.devices().first { $0.id == DeviceID(Fixture.phoneID) })
+        #expect(unpaired.canBePaired)
+
+        try await backend.pairDevice(DeviceID(Fixture.phoneID))
+
+        #expect(runner.commands.contains(["manage", "pair", "--device", Fixture.phoneID]))
+        // The minute in which an unpaired device is held as not paired has ended with it.
+        let paired = try #require(try await backend.devices().first { $0.id == DeviceID(Fixture.phoneID) })
+        #expect(paired.state == .booted)
+        #expect(!paired.canBePaired)
+        // There is nothing left to pair, so devicectl is not asked again.
+        await #expect(throws: DeviceError.self) { try await backend.pairDevice(DeviceID(Fixture.phoneID)) }
+        #expect(runner.commands.filter { $0.starts(with: ["manage", "pair"]) }.count == 1)
+    }
+
     @Test func theDeviceListsAsNotPairedAfterwards() async throws {
         let runner = FakeRunner(listing: try listing())
         let backend = backend(runner)

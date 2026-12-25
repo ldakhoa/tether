@@ -62,18 +62,30 @@ struct UnavailableDeviceMessage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let pairing = device.canBePaired && model.devices.isTransitioning(device.id)
         VStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.title2)
                 .foregroundStyle(.orange)
             Text(device.unavailabilityReason.flatMap { $0.isEmpty ? nil : $0 } ?? "Unavailable")
                 .font(.headline)
-            Text(UnavailabilityAdvice.advice(for: device))
+                .multilineTextAlignment(.center)
+            Text(pairing ? UnavailabilityAdvice.whilePairing : UnavailabilityAdvice.advice(for: device))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button("Check Again") { Task { await model.devices.reload() } }
-                .padding(.top, 4)
+            HStack {
+                if pairing {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    if device.canBePaired {
+                        Button("Pair") { model.devices.pair(device.id) }
+                    }
+                    Button("Check Again") { Task { await model.devices.reload() } }
+                }
+            }
+            .padding(.top, 4)
         }
     }
 }

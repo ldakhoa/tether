@@ -126,6 +126,7 @@ Actions, which use the browser's clipboard, and the clipboard of the computer it
 ## Real iPhones and iPads
 
 A real iPhone or iPad must be paired with the Mac, have Developer Mode on and be unlocked.
+To pair one, connect it with a cable, select it in the sidebar, choose **Pair** and tap Trust on it.
 Controlling one (touch, typing, buttons, reading its screen as text) starts with Set Up Control….
 Touches and hardware buttons (Home, lock, Siri, volume, the App Switcher) then go to the device's
 own input service, over the connection CoreDevice keeps to it on USB or Wi-Fi, and nothing is

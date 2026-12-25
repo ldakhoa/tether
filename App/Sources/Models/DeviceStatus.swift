@@ -117,7 +117,16 @@ enum DeviceFilter {
 
 /// What a person can do about a device being unavailable.
 enum UnavailabilityAdvice {
+    /// Shown from Pair until the device trusts this Mac.
+    static let whilePairing = "Pairing… Unlock the device, and tap Trust when it asks."
+
     static func advice(for device: DeviceDescriptor) -> String {
+        if device.unavailabilityReason == DeviceDescriptor.cabledButNotReadyReason {
+            return "If it stays here once unlocked, choose Pair, and tap Trust when the device asks."
+        }
+        if device.canBePaired {
+            return "Connect the device with a cable, unlock it and choose Pair. Tap Trust when the device asks."
+        }
         let reason = device.unavailabilityReason?.lowercased() ?? ""
         let isPhysical = device.kind == .physical
         if reason.contains("usb debugging") || reason.contains("unauthorized") {

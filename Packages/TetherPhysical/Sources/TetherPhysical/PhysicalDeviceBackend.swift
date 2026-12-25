@@ -252,6 +252,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     /// HID and accessibility share the device's service directory.
     private let hidLocator: RemoteHIDLocator
     private let connectAX: @Sendable (RemoteHIDEndpoint) throws -> any AccessibilityChannel
+    /// The serial numbers of the Apple devices on USB now (`USBDeviceMonitor.attachedSerialNumbers`).
+    private let attachedSerialNumbers: @Sendable () -> Set<String>
 
     /// Opens the HID service of the device a session is for.
     typealias RemoteHIDOpener = @Sendable (_ id: DeviceID, _ deviceName: String) async throws -> any RemoteHIDChannel
@@ -283,6 +285,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.remoteHIDOpener = nil
         self.hidLocator = RemoteHIDLocator()
         self.connectAX = RemoteAXReader.connect
+        self.attachedSerialNumbers = { USBDeviceMonitor.attachedSerialNumbers() }
     }
 
     /// For tests: the same backend with devicectl, the timing and the live stream replaced.
@@ -298,7 +301,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         hidLocator: RemoteHIDLocator = RemoteHIDLocator(readConnections: { "" }),
         connectAX: @escaping @Sendable (RemoteHIDEndpoint) throws -> any AccessibilityChannel = { _ in
             throw DeviceError.unsupported("accessibility in this test")
-        }
+        },
+        attachedSerialNumbers: @escaping @Sendable () -> Set<String> = { [] }
     ) {
         self.options = options
         self.deviceCtl = deviceCtl
@@ -310,6 +314,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.remoteHIDOpener = remoteHIDOpener
         self.hidLocator = hidLocator
         self.connectAX = connectAX
+        self.attachedSerialNumbers = attachedSerialNumbers
     }
 
     private static var streamLedgers: URL { Tether.identity.cachesDirectory().appending(path: "DisplayStreams") }
@@ -385,8 +390,11 @@ public final class PhysicalDeviceBackend: DeviceBackend {
                 udid: $0.udid, coreDeviceID: $0.descriptor.id.rawValue, name: $0.descriptor.name, transport: $0.transportType)
         })
         var listed: [(device: DCDevice, record: PhysicalMapping.DeviceRecord)] = []
+        let attached = attachedSerialNumbers()
         for device in list.devices {
-            guard let record = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators) else { continue }
+            let isCabled = device.hardware?.udid.map { attached.contains(USBDeviceMonitor.serialNumber(forUDID: $0)) } ?? false
+            guard let record = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators, isCabled: isCabled)
+            else { continue }
             if let only, !only.contains(record.udid?.uppercased() ?? "") { continue }
             let id = record.descriptor.id
             state.withLock { state in
@@ -766,6 +774,27 @@ public final class PhysicalDeviceBackend: DeviceBackend {
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
         broadcaster.send(devices)
+    }
+
+    /// Asks a real iPhone or iPad to trust this Mac (`devicectl manage pair`). A device that was
+    /// unpaired does not ask by itself when it is plugged in again. The timeout leaves time to
+    /// unlock the device, tap Trust and enter its passcode.
+    public func pairDevice(_ id: DeviceID) async throws {
+        let record = try await record(for: id)
+        let name = record.descriptor.name
+        guard record.descriptor.canBePaired else {
+            throw DeviceError.operationFailed("\(name) is not an iPhone or iPad waiting to be paired with this Mac.")
+        }
+        try await deviceCtl.check(
+            ["manage", "pair", "--device", id.rawValue],
+            operation: "pair \(name)", deviceName: name, timeout: .seconds(120)
+        )
+        state.withLock { state in
+            state.recentlyUnpaired[id] = nil
+            state.forgetLockState(of: id)
+        }
+        // CoreDevice takes a moment to connect a device it has just paired.
+        requestRefresh()
     }
 
     /// Whether the device is locked right now; nil when that cannot be read.
