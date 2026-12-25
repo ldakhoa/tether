@@ -52,6 +52,7 @@ async fn world(device: &'static str, watching: bool) -> World {
     let glass = Arc::new(Glass::default());
     let agent = crate::open(crate::Opening {
         watching,
+        unattended: false,
         screens: Some(glass.clone()),
         ..mac.opening(None, None)
     })

@@ -1,0 +1,193 @@
+// What a customer's job does with the fleet: flows, a lease by hand, a wait in the queue, and
+// what it notices when a worker, its own client or its token goes away.
+import assert from 'node:assert/strict'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { APP } from './fleet.mjs'
+import { until } from './steps.mjs'
+
+const REPOSITORY = new URL('../../../', import.meta.url).pathname
+const TYPED = 'someone@example.com'
+
+const flow = (name, ...steps) => `version: 1\nname: ${name}\nsteps:\n${steps.map(step => `  - ${step}\n`).join('')}`
+export const SIGN_IN = flow('Fill in the form', `launch: ${APP}`, 'visible: {label: Sign in, within: 60}',
+    'tap: {label: Email}', `type: ${TYPED}`)
+const MISSING = flow('Look for a button that is not there', `launch: ${APP}`,
+    'visible: {label: Sign in, within: 60}', 'visible: {label: Not in this app, within: 3}')
+
+/// The flow action's own script, with what a job gives it. Returns its exit status, the JUnit
+/// report and the other outputs.
+async function action(fleet, name, inputs) {
+    const folder = join(fleet.folder, 'client', name)
+    mkdirSync(folder, { mode: 0o700 })
+    const [output, summary] = ['output', 'summary.md'].map(file => join(folder, file))
+    for (const file of [output, summary]) writeFileSync(file, '')
+    const done = await fleet.run(['bash', join(REPOSITORY, '.github/actions/fleet-flow/run.sh')], {
+        status: null, seconds: 900, cwd: folder,
+        env: {
+            ...fleet.clientEnv, CLIENT: fleet.programs.fleet, FLEET_ORIGIN: fleet.origin,
+            CONTROL_TOKEN: fleet.control, WRITER_TOKEN: fleet.writer, UPLOAD: '', BUILD: '', APP_ID: '',
+            PLATFORM: '', LABEL: '', PARALLEL: '1', WORKER_POLICY: 'single_use', QUEUE_SECONDS: '300',
+            RETRIES: '0', DASHBOARD_ORIGIN: '', LINK_WORKFLOW: 'false', REQUIRE_REPORT: 'true',
+            RUNNER_TEMP: folder, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary,
+            GITHUB_SHA: '0123456789abcdef0123456789abcdef01234567', ...inputs,
+        },
+    })
+    const outputs = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => line.split(/=(.*)/s, 2)))
+    const junit = outputs.junit ? readFileSync(outputs.junit, 'utf8') : ''
+    if (junit) writeFileSync(join(fleet.logs, `${name}.junit.xml`), fleet.scrubber.clean(junit))
+    if (outputs.results) writeFileSync(join(fleet.logs, `${name}.results.json`), fleet.scrubber.clean(readFileSync(outputs.results, 'utf8')))
+    return { status: done.status, text: done.text, outputs, junit }
+}
+
+const attribute = (junit, name) => Number(new RegExp(`<testsuites?[^>]*\\b${name}="(\\d+)"`).exec(junit)?.[1])
+
+export async function flows(fleet, steps, { apk }) {
+    writeFileSync(join(fleet.folder, 'sign-in.yaml'), SIGN_IN)
+    writeFileSync(join(fleet.folder, 'missing.yaml'), MISSING)
+
+    await steps.run('login', 'a customer signs in with a token from the environment, and it is not stored', { needs: ['tokens'] }, async () => {
+        await fleet.client(['login', fleet.origin])
+        const saved = readFileSync(join(fleet.clientEnv.XDG_CONFIG_HOME, 'tether/fleet-origin'), 'utf8')
+        assert.ok(!saved.includes(fleet.control), 'the token was written to the file')
+        assert.equal(saved.trim(), fleet.origin)
+        return (await fleet.client(['whoami'])).text
+    })
+
+    await steps.run('ci-pass', 'a CI job uploads its build, runs a flow and gets a JUnit report', { needs: ['ready', 'login'] }, async () => {
+        const job = await action(fleet, 'ci-pass', { FLOWS: join(fleet.folder, 'sign-in.yaml'), UPLOAD: apk })
+        fleet.build = job.outputs['build-id']
+        assert.equal(job.status, 0, job.text)
+        assert.ok(job.outputs['run-id'], 'the hub recorded the run')
+        assert.deepEqual([attribute(job.junit, 'tests'), attribute(job.junit, 'failures')], [1, 0], job.junit)
+        return `build ${fleet.build}, exit 0, JUnit: 1 test, 0 failures`
+    })
+
+    await steps.run('ci-fail', 'a second CI job whose expectation fails ends with 1 and says which', { needs: ['ready', 'login'] }, async () => {
+        const job = await action(fleet, 'ci-fail', {
+            FLOWS: join(fleet.folder, 'missing.yaml'), ...fleet.build ? { BUILD: fleet.build } : { UPLOAD: apk },
+        })
+        fleet.build ??= job.outputs['build-id']
+        assert.equal(job.status, 1, job.text)
+        assert.equal(attribute(job.junit, 'failures'), 1, job.junit)
+        assert.match(job.junit, /step 3 \(visible\)/)
+        return 'exit 1, JUnit: 1 failure that names the step'
+    })
+}
+
+/// A lease by hand: what the device holds, what it takes, and what it refuses.
+export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one', needs = ['ready', 'login'] }) {
+    await steps.run('clean', 'a new lease finds a device without the app of the jobs before it', { needs }, async () => {
+        // A slot that is starting its next device is not listed yet, and a connect does not wait for it.
+        await fleet.ready(1)
+        await fleet.connect(name)
+        const held = await fleet.slotOf(name)
+        const { status } = await fleet.device(name, ['launch', APP], { status: null })
+        assert.notEqual(status, 0, 'the app of an earlier job is still there')
+        return held.device
+    })
+    await steps.run('typed', 'install from the library, a flow, its text on the screen and a picture', { needs: ['clean'] }, async () => {
+        assert.ok(fleet.build, 'no build in the library')
+        const file = join(fleet.folder, 'sign-in.yaml')
+        await fleet.device(name, ['install', fleet.build])
+        try {
+            await fleet.device(name, ['flow', file])
+        } catch (error) {
+            const { text } = await fleet.device(name, ['elements'], { status: null })
+            await fleet.device(name, ['screenshot', join(fleet.logs, 'typed-failed.png'), '--force'], { status: null })
+            throw new Error(`${error.message}\non the screen:\n${text.slice(0, 1500)}`)
+        }
+        const { text } = await fleet.device(name, ['elements'])
+        assert.ok(text.includes(TYPED), `the text is not on the screen:\n${text.slice(0, 1500)}`)
+        const picture = join(fleet.logs, 'typed.png')
+        await fleet.device(name, ['screenshot', picture, '--force'])
+        const bytes = readFileSync(picture)
+        assert.equal(bytes.subarray(1, 4).toString(), 'PNG')
+        assert.ok(bytes.length > 10_000, 'the picture is empty')
+        return `picture of ${Math.round(bytes.length / 1024)} KB`
+    })
+    await steps.run('wrong-abi', `a build for ${foreignAbi} alone is refused before the install`, { needs: ['clean'] }, async () => {
+        const { id } = await fleet.json(fleet.client(['builds', 'upload', foreignApk, '--json'], { token: fleet.writer }))
+        const refused = await fleet.device(name, ['install', String(id)], { status: null })
+        assert.notEqual(refused.status, 0, 'the build was installed')
+        const sentence = `native code for ${foreignAbi} only, and this device needs ${await fleet.abis()}.`
+        assert.ok(refused.text.includes(sentence), `the refusal does not say "${sentence}": ${refused.text}`)
+        return `exit ${refused.status}: ${refused.text.trim()}`
+    })
+    await steps.run('not-allowed', 'an action the operator did not allow is refused with a sentence', { needs: ['clean'] }, async () => {
+        const refused = await fleet.device(name, ['open', 'https://example.com'], { status: 7 })
+        assert.match(refused.text, /`limits\.approve` of the workers file/)
+        return refused.text
+    })
+}
+
+/// Every device is held and somebody else asks: the request waits, and when any of them is released
+/// it gets the device that follows in that slot. `fleet.held` is then that request's hold, which
+/// has just been used: one that is left alone for five minutes ends by itself.
+export async function queue(fleet, steps, { more }) {
+    await steps.run('queue', 'with every device held, the next request waits in the queue', { needs: ['clean'] }, async () => {
+        for (const name of more) {
+            await fleet.ready(1)
+            await fleet.connect(name)
+        }
+        fleet.waiting = fleet.connect('three', { wait: 1200, status: null })
+        await until('the request in the queue', 60, async () =>
+            (await fleet.holds()).some(hold => hold.state === 'waiting'))
+        return (await fleet.holds()).map(hold => `${hold.state} ${hold.kind}`).join(', ')
+    })
+    await steps.run('queue-served', 'one device is released: the request gets the next one, without the app', { needs: ['queue'] }, async () => {
+        const released = await fleet.slotOf('one')
+        const began = Date.now()
+        await fleet.client(['device', 'disconnect', 'one'])
+        const done = await fleet.waiting
+        assert.equal(done.status, 0, done.text)
+        const seconds = Math.round((Date.now() - began) / 1000)
+        const next = await fleet.slotOf('three')
+        // The other devices are still held, so only the slot that was freed can serve it.
+        assert.equal(next.slot, released.slot, 'it got the device of another hold')
+        assert.notEqual(next.device, released.device, 'it got the released device')
+        const { status } = await fleet.device('three', ['launch', APP], { status: null })
+        assert.notEqual(status, 0, 'the app of an earlier lease is still there')
+        for (const name of more) await fleet.client(['device', 'disconnect', name])
+        fleet.held = 'three'
+        return `held again ${seconds} s after the release`
+    })
+}
+
+export async function revoked(fleet, steps) {
+    await steps.run('revoked', 'revoking the token during a hold ends the hold, and the token books nothing more', { needs: ['ready', 'login'] }, async () => {
+        await fleet.client(['device', 'disconnect', '--all'], { status: null })
+        const token = await fleet.createToken('Revoked', { write: false, devices: true })
+        await fleet.ready(1)
+        await fleet.connect('revoked', { token })
+        await fleet.device('revoked', ['elements'], { token })
+        const { tokens } = await fleet.json(fleet.hub(['token', 'list', '--json']))
+        const { id } = tokens.find(entry => entry.label === 'Revoked')
+        await fleet.hub(['token', 'revoke', '--yes', '--', id])
+        const ended = await until('the hold to end', 60, async () => {
+            const tried = await fleet.device('revoked', ['elements'], { token, status: null })
+            return tried.status !== 0 && tried
+        })
+        assert.equal(ended.status, 8, ended.text)
+        await fleet.client(['devices', 'list'], { token, status: null })
+            .then(({ status }) => assert.notEqual(status, 0, 'the token still lists devices'))
+        return ended.text
+    })
+}
+
+export async function abandoned(fleet, steps) {
+    await steps.run('abandoned', 'the hold of a killed client ends by its time at the latest, and its device goes', { needs: ['ready', 'login'] }, async () => {
+        await fleet.ready(1)
+        const seconds = 90
+        await fleet.connect('killed', { seconds })
+        const { slot, generation } = await fleet.slotOf('killed')
+        const { pid } = await fleet.json(fleet.client(['device', 'status', 'killed', '--json']))
+        const began = Date.now()
+        process.kill(pid, 'SIGKILL')
+        const after = () => Math.round((Date.now() - began) / 1000)
+        await until('the hub to end the hold', seconds + 60, async () => !(await fleet.holds()).length)
+        const ended = after()
+        await until('its worker to end', 120, async () => (await fleet.record(slot)).generation !== generation)
+        return `lease of ${seconds} s; hold gone after ${ended} s, worker after ${after()} s`
+    })
+}

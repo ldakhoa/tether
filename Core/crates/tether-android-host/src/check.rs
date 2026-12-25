@@ -27,7 +27,7 @@ pub struct CheckLine {
 }
 
 impl CheckLine {
-    fn new(id: &'static str, status: Status, message: impl Into<String>) -> Self {
+    pub(crate) fn new(id: &'static str, status: Status, message: impl Into<String>) -> Self {
         Self {
             id,
             status,
@@ -106,7 +106,7 @@ fn image_line(root: Option<&Path>, request: Option<&str>) -> CheckLine {
 
 /// Hardware acceleration: `/dev/kvm` opened for reading and writing on Linux, the hypervisor on
 /// macOS.
-fn acceleration_line(kvm: &Path) -> CheckLine {
+pub(crate) fn acceleration_line(kvm: &Path) -> CheckLine {
     let line = |status, message: &str| CheckLine::new("serve_acceleration", status, message);
     if cfg!(target_os = "macos") {
         return match sysctl_u64("kern.hv_support") {

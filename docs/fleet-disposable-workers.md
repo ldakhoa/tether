@@ -542,6 +542,12 @@ local file system for the pool that keeps extended attributes of users (ext4, XF
 `tmpfs` only on newer kernels). It needs no JDK, no command-line tools and no display. Nothing is
 downloaded.
 
+Give the account `/dev/kvm` through the group (`sudo usermod -aG kvm <account>`, then log in again) or
+through a udev rule. An access list set with `setfacl` does not last: each time a virtual machine
+starts, the kernel announces the device again and udev resets the list, so the first emulator starts
+and the next ones are refused. A start that fails this way says that this user cannot open
+`/dev/kvm`.
+
 Add the machine on the hub once for each slot with `tether-hub host add`, and save each token as
 for a Mac. Name only Android baselines, and keep approvals in the file, because nobody is there to
 answer (`create` targets need a Mac):
@@ -585,6 +591,35 @@ What differs from a Mac:
   it, the slot is parked and `worker recover` removes it.
 - An agent that asks to shut the device down while it is still starting is refused, and can release
   the lease instead.
+
+### An Intel or AMD Linux machine
+
+On an x86_64 processor the emulators run x86_64 images, so the baseline names
+`system-images/android-35/google_apis/x86_64/`. Everything else is as above.
+
+- **Your app needs native code the image runs, or none.** The device list names it in `traits.abi`.
+  Google's images for API 35 run `x86_64` and also translate `arm64-v8a`; an image that translates
+  nothing is marked `abi_x86_64`. A build that holds none of them is refused before it is sent:
+  "This APK has native code for armeabi-v7a only, and this device needs x86_64 or arm64-v8a."
+  Translated code runs slower, so build the libraries for both, or book such a build a device on a
+  Mac or an ARM machine with `--capabilities single_use,abi_arm64`.
+- **Virtualization has to be on.** `tether-fleet doctor android --serve` says whether `/dev/kvm` opens.
+  On your own hardware switch on VT-x or AMD-V in the firmware. A rented virtual machine needs nested
+  virtualization, which many plans leave out.
+- **Emulators draw in software.** The list says so in `traits.gpu`, and a booking with
+  `--require gpu=hardware` does not get one. That needs no graphics card and costs processor time
+  instead: count two processor threads for each slot, and leave some for the rest.
+- **Plan memory and disk by the slot.** An emulator is given 2 GB for Android and takes more for
+  itself, about 3.4 GB in all once it runs, with 1 to 1.5 GB on disk before an app is installed.
+  `android_gb`, 4 by default, is what the supervisor counts for it. Set `reserve_gb` to what the
+  machine's other work needs, and `free_disk_gb`, 30 by default, to what has to stay free. The
+  supervisor starts nothing that would cross them, and `worker status` says why.
+- **Let one start at a time** (`"boots": 1`). A start uses every processor thread it gets, and two at
+  once take longer than one after the other. With four threads each takes about 40 seconds.
+
+In a checkout of Tether, `Scripts/fixtures/fleet-linux-worker/run.sh` tries all of it on a machine you
+can spare: a hub, two slots, a CI job, a killed worker and, with `system`, the hardened units and the
+firewall table. Its first lines say what it needs and what it changes.
 
 ## Limit simultaneous disposable workers
 
@@ -1261,7 +1296,8 @@ port 8081, for a Metro bundler on the Mac, port 53 and two ports of the
 emulator's own (its console port + 4000 and + 4001) stay open. A rule in Android
 closes its adb daemon to the apps on it. The worker sets the rule before it
 offers the device and looks for it every 30 seconds; without it the device is
-not offered, or is stopped. See
+not offered, or is stopped, as is one that does not answer five looks in a row.
+See
 [What a leased app can reach](fleet-configuration.md#what-a-leased-app-can-reach).
 What follows from this:
 
