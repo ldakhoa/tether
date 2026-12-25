@@ -492,12 +492,6 @@ pub struct Held {
     _lock: OwnedFd,
 }
 
-impl Held {
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-}
-
 fn lock_target(root: &Path, baseline: &Baseline) -> Result<OwnedFd, &'static str> {
     match baseline.kind() {
         Kind::Image => image::folder(root, baseline.id())?.ok_or(MISSING),

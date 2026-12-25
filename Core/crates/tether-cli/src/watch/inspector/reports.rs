@@ -145,8 +145,6 @@ pub struct Log {
     pub entries: VecDeque<Entry>,
     /// The entry at the bottom of the view; `None` follows the newest.
     pub anchor: Option<usize>,
-    /// Lines let go from the top to keep at most [`MOST_KEPT`].
-    pub dropped: usize,
 }
 
 impl Log {
@@ -191,7 +189,6 @@ impl Log {
         }
         while self.entries.len() > MOST_KEPT {
             self.entries.pop_front();
-            self.dropped += 1;
             self.anchor = self.anchor.map(|anchor| anchor.saturating_sub(1));
         }
         added
@@ -215,7 +212,6 @@ impl Log {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.anchor = None;
-        self.dropped = 0;
     }
 
     fn bottom(&self) -> usize {
@@ -1160,7 +1156,6 @@ mod tests {
             .collect();
         log.merge(batch(&many));
         assert_eq!(log.entries.len(), MOST_KEPT);
-        assert_eq!(log.dropped, 61);
     }
 
     #[test]
