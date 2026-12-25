@@ -833,11 +833,11 @@ struct RemoteMemberCodeTests {
 
     @Test func aMemberWhoKeepsAskingCannotTakeTheCodeTheSheetIsWaitingFor() async throws {
         let fake = FakeRemoteControl()
-        // Longer than the sheet's wait, and not a whole number of waits: a sheet that only
-        // looked, and did not ask, would leave the next code free for half a wait before it
-        // asked.
-        fake.freshPairingCode = .milliseconds(1000)
-        let model = RemoteModel(service: fake, store: nil, sheetRetryInterval: .milliseconds(400))
+        // Longer than the sheet's one-second wait, and not a whole number of seconds: a sheet
+        // that only looked, and did not ask, would leave the next code free for half a second
+        // before it asked.
+        fake.freshPairingCode = .milliseconds(2500)
+        let model = RemoteModel(service: fake, store: nil)
         model.setEnabled(true)
         model.beginPairing()
         #expect(await eventually { Self.code(model.pairing) == FakeRemoteControl.demoCode })

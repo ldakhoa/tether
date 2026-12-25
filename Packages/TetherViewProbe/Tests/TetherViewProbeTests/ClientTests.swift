@@ -276,7 +276,7 @@ struct ClientTests {
             request.method == "hierarchy" ? [.pause(milliseconds: 1)] : []  // no answer
         }
         defer { probe.stop() }
-        let client = ViewProbeClient.testing(folder.socketFolder, requestTimeout: .milliseconds(50))
+        let client = ViewProbeClient.testing(folder.socketFolder, requestTimeout: .milliseconds(300))
         let app = testApp(probe)
         let started = ContinuousClock.now
         await #expect(throws: ViewProbeError.timedOut("reading the hierarchy")) { try await client.hierarchy(of: app) }

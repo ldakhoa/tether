@@ -22,7 +22,7 @@ struct QuitChildrenTests {
 
     @Test func theRestOfQuittingDoesNotWaitForAChild() async throws {
         let child = try await startSlowChild()
-        await LiveServices.stopChildren(children, grace: .milliseconds(500)) {
+        await LiveServices.stopChildren(children) {
             // Simulators come off the proxy here.
             #expect(child.isRunning)
         }

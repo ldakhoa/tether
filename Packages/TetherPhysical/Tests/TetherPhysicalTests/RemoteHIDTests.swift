@@ -955,7 +955,7 @@ struct LiveInputSessionTests {
         let (unlock, store, registry) = await unlocker(setup)
         try await store.save(try #require(Passcode("0123")), for: setup.phone, name: "Test iPhone", requiringTouchID: false)
         let isAllowed = Mutex(true)
-        setup.deviceCtl.lockDelay.withLock { $0 = .milliseconds(200) }
+        setup.deviceCtl.lockDelay.withLock { $0 = .milliseconds(500) }
         let queries = setup.deviceCtl.lockQueries.withLock { $0 }
         let waiting = Task {
             await unlock.useSavedPasscode(on: setup.phone, for: "Page", allowingWithoutTouchID: { isAllowed.withLock { $0 } })

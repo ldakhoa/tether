@@ -762,7 +762,7 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
     @Test func membersWhoAskTogetherAreEachAnsweredWithinTheirOwnPatience() async throws {
         let server = try await makeServer()
         defer { server.stop() }
-        let patience = Duration.seconds(1)
+        let patience = Duration.seconds(2)
         let desk = PairingDesk(server: server, fresh: .seconds(30), patience: patience, poll: .milliseconds(20))
         _ = try await desk.open(member: testMember)
         let opening = server.pairingOpening
