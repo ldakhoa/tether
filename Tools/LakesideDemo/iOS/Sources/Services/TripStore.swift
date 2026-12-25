@@ -23,7 +23,6 @@ enum TripStore {
     }
 
     /// Appends a booking and returns how many the file now holds.
-    @discardableResult
     static func append(code: String) -> Int {
         var trips = read()
         trips.append(

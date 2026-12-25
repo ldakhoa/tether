@@ -49,14 +49,6 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         case .review: "pencil.and.outline"
         }
     }
-
-    /// The tab comes from TetherInspector, shows one device's session and needs it running.
-    var needsSession: Bool {
-        switch self {
-        case .settings, .apps, .reports, .network, .build, .actions, .accessibility: true
-        case .info, .agent, .review: false
-        }
-    }
 }
 
 enum WindowID {

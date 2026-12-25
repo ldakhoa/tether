@@ -43,13 +43,6 @@ struct DeviceCanvasLayoutTests {
         #expect(huge.scale == DeviceCanvasLayout.maximumScale)
     }
 
-    @Test func findsTheTopmostDeviceUnderAPoint() {
-        let frames = [CGRect(x: 0, y: 0, width: 100, height: 100), CGRect(x: 50, y: 50, width: 100, height: 100)]
-        #expect(DeviceCanvasLayout.index(at: CGPoint(x: 75, y: 75), in: frames) == 1)
-        #expect(DeviceCanvasLayout.index(at: CGPoint(x: 10, y: 10), in: frames) == 0)
-        #expect(DeviceCanvasLayout.index(at: CGPoint(x: 500, y: 10), in: frames) == nil)
-    }
-
     @Test func fittingCentresTheContentAsLargeAsTheAreaAllows() {
         let content = CGRect(x: 0, y: 0, width: 200, height: 100)
         let area = CGRect(x: 0, y: 40, width: 1000, height: 600)

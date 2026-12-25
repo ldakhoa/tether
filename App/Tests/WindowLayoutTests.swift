@@ -5,14 +5,10 @@ import TetherCore
 @testable import Tether
 
 struct WindowLayoutTests {
-    @Test func panesKeepTheirWidthsAndTheCanvasTakesTheRest() {
+    @Test func panesKeepTheirWidthsInTheNarrowestWindow() {
         #expect(WindowLayout.minimumWindowWidth(showsSidebar: true, showsInspector: true) == 592)
         #expect(WindowLayout.minimumWindowWidth(showsSidebar: false, showsInspector: true) == 344)
         #expect(WindowLayout.minimumWindowWidth(showsSidebar: false, showsInspector: false) == 64)
-        #expect(WindowLayout.canvasWidth(windowWidth: 1400, showsSidebar: true, showsInspector: true) == 872)
-        #expect(WindowLayout.canvasWidth(windowWidth: 900, showsSidebar: false, showsInspector: true) == 620)
-        // Never below the narrowest canvas.
-        #expect(WindowLayout.canvasWidth(windowWidth: 400, showsSidebar: true, showsInspector: true) == 64)
     }
 
     @Test @MainActor func theNarrowestCanvasStillHoldsTheOverflowButton() {
@@ -26,10 +22,8 @@ struct WindowLayoutTests {
     @Test func canvasControlsOverflowInTheMeasuredOrder() {
         // Zoom, the frame toggle, compact and More Actions leave together, before Capture Keyboard.
         #expect(CanvasToolbarGroup.zoom.overflowRank == CanvasToolbarGroup.window.overflowRank)
-        #expect(CanvasToolbarGroup.zoom < .input)
-        #expect(CanvasToolbarGroup.input < .inspector)
-        #expect(CanvasToolbarGroup.input.overflowsAfter == [.zoom, .window])
-        #expect(CanvasToolbarGroup.zoom.overflowsAfter.isEmpty)
+        #expect(CanvasToolbarGroup.zoom.overflowRank < CanvasToolbarGroup.input.overflowRank)
+        #expect(CanvasToolbarGroup.input.overflowRank < CanvasToolbarGroup.inspector.overflowRank)
     }
 
     @Test func aSliverOfCanvasStillShowsTheDevice() {

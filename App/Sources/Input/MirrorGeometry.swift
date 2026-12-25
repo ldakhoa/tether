@@ -51,10 +51,6 @@ struct MirrorGeometry: Equatable, Sendable {
     /// shape's hinge crease axis, or `.horizontal`) through the screen's middle; leave it nil for
     /// anything but an open foldable.
     ///
-    /// `fitCanvas` is the upright drawing, in device points, that zooming to fit fits into
-    /// `bounds` instead of this one: a closed foldable fits its open self, so it is drawn at the
-    /// same scale either way and folding does not zoom.
-    ///
     /// `viewport` defaults to `bounds`.
     init(
         displaySize: CGSize,
@@ -64,7 +60,6 @@ struct MirrorGeometry: Equatable, Sendable {
         zoom: ZoomMode = .fit,
         hingeAngle: Double? = nil,
         foldAxis: FoldAxis? = nil,
-        fitCanvas: CGSize? = nil,
         pan: CGPoint = .zero,
         viewport: CGRect? = nil
     ) {
@@ -86,7 +81,7 @@ struct MirrorGeometry: Equatable, Sendable {
         let upright = orientation.uprightSize(for: layout.canvas)
         let scale: CGFloat =
             switch zoom {
-            case .fit: Self.fitScale(uprightCanvas: fitCanvas ?? upright, in: viewport.size)
+            case .fit: Self.fitScale(uprightCanvas: upright, in: viewport.size)
             case .scale(let requested): requested
             }
         guard !bounds.isEmpty, !viewport.isEmpty, displaySize.width > 0, displaySize.height > 0,

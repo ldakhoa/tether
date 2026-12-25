@@ -23,12 +23,6 @@ extension MirrorGeometry {
         let screen = screenViewRect
         return CGPoint(x: (point.x - screen.minX) / scale, y: (point.y - screen.minY) / scale)
     }
-
-    /// Where a rectangle of the upright screen appears in the view.
-    func viewRect(forUpright rect: CGRect) -> CGRect {
-        let origin = viewPoint(forUpright: rect.origin)
-        return CGRect(x: origin.x, y: origin.y, width: rect.width * scale, height: rect.height * scale)
-    }
 }
 
 /// Where the lines of a grid with a given spacing fall along one side of the screen.
@@ -153,14 +147,5 @@ enum DesignImageFit {
         let image = imageSize.width / imageSize.height
         let screen = screenSize.width / screenSize.height
         return abs(image - screen) / screen <= aspectTolerance
-    }
-
-    /// The design's size as a whole multiple of the screen's (2 for a 2× export), when it is one.
-    static func resolutionMultiple(imageSize: CGSize, screenSize: CGSize) -> Int? {
-        guard screenSize.width > 0, aspectMatches(imageSize: imageSize, screenSize: screenSize) else { return nil }
-        let multiple = imageSize.width / screenSize.width
-        let whole = multiple.rounded()
-        guard whole >= 1, abs(multiple - whole) < 0.02 else { return nil }
-        return Int(whole)
     }
 }

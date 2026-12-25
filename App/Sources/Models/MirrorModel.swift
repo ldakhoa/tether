@@ -121,10 +121,6 @@ final class MirrorModel {
     var isConnected: Bool { session != nil }
     var isShown: Bool { viewerCount > 0 }
 
-    var connectionError: String? {
-        if case .failed(let message) = phase { message } else { nil }
-    }
-
     func update(_ device: DeviceDescriptor) {
         let replaced = !matchesGuest(device) || registrationIsCurrent?() == false
         if device != self.device { self.device = device }

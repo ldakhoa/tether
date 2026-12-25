@@ -128,21 +128,6 @@ struct DraftReviewNote: Identifiable, Equatable {
     var primaryColor: String {
         shapes.first?.color ?? ReviewAnnotationShape.defaultColor
     }
-
-    /// Bounding rectangle in upright device points covering all shapes and anchored elements.
-    var boundingBox: CGRect? {
-        var result: CGRect?
-        for shape in shapes {
-            guard let bounds = shape.bounds else { continue }
-            result = result.map { $0.union(bounds) } ?? bounds
-        }
-        for element in elements {
-            let rect = element.frame.cgRect
-            guard rect.width > 0, rect.height > 0 else { continue }
-            result = result.map { $0.union(rect) } ?? rect
-        }
-        return result
-    }
 }
 
 /// In-progress visual review state for one device's mirror: frozen screens, drawn annotations,
@@ -195,13 +180,6 @@ final class ReviewSessionModel {
         didSet { if isSubmitting { canvasTool.cancelDrawing() } }
     }
     var errorMessage: String?
-
-    /// Anchor rectangle of the currently editing note in upright device points (for popover placement).
-    var editingAnchorRect: CGRect? {
-        guard let editingNoteID, let note = notes.first(where: { $0.id == editingNoteID }),
-              note.screenIndex == activeScreenIndex else { return nil }
-        return note.boundingBox
-    }
 
     /// Incremented whenever shapes/notes/hover change so the canvas tool redraws immediately.
     private(set) var drawRevision = 0
@@ -685,11 +663,7 @@ final class ReviewSessionModel {
     }
 
     /// Converts the active session into a `ReviewDraft` ready for `ReviewService.saveReview`.
-    func buildDraft(
-        outcome: ReviewOutcome = .submitted,
-        networkSummary: String? = nil,
-        logsSummary: String? = nil
-    ) -> ReviewDraft {
+    func buildDraft(outcome: ReviewOutcome = .submitted) -> ReviewDraft {
         let screenDrafts = screens.map { screen in
             ReviewScreenDraft(
                 title: screen.title,
@@ -723,9 +697,7 @@ final class ReviewSessionModel {
             outcome: outcome,
             context: context,
             screens: screenDrafts,
-            notes: noteDrafts,
-            networkSummary: context.includeNetwork ? networkSummary : nil,
-            logsSummary: context.includeLogs ? logsSummary : nil
+            notes: noteDrafts
         )
     }
 

@@ -192,10 +192,6 @@ struct LiveCompositionTests {
         #expect(physical?.contains("Set Up Control…") == true)
         #expect(MirrorModel.inputUnavailableReason(kind: .simulator, capabilities: [.display]) == "This device doesn’t accept input.")
     }
-
-    @Test func deviceTabsNeedASession() {
-        #expect(InspectorTab.allCases.filter(\.needsSession) == [.settings, .apps, .reports, .network, .build, .actions, .accessibility])
-    }
 }
 
 @MainActor

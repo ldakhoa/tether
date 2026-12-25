@@ -27,7 +27,6 @@ enum SessionStore {
         return String(data: data, encoding: .utf8)
     }
 
-    @discardableResult
     static func store(_ email: String) -> Bool {
         let data = Data(email.utf8)
         let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
@@ -39,7 +38,6 @@ enum SessionStore {
     }
 
     /// Removes the session; true when there was one.
-    @discardableResult
     static func remove() -> Bool {
         SecItemDelete(query as CFDictionary) == errSecSuccess
     }

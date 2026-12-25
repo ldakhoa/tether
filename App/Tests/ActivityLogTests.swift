@@ -41,8 +41,8 @@ struct ActivityLogTests {
 
         call.outcome = .succeeded
         log.apply(call, receivedAt: start.addingTimeInterval(1))
-        #expect(log.isRecentlyActive("A", now: start.addingTimeInterval(2)))
-        #expect(!log.isRecentlyActive("A", now: start.addingTimeInterval(1 + ActivityLog.recentWindow + 0.1)))
+        #expect(log.currentActivity(on: "A", now: start.addingTimeInterval(2)) != nil)
+        #expect(log.currentActivity(on: "A", now: start.addingTimeInterval(1 + ActivityLog.recentWindow + 0.1)) == nil)
     }
 }
 

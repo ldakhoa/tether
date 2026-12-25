@@ -40,7 +40,6 @@ struct PostureBarState: Equatable {
         return presets.first { $0.presetAngle == angle }
     }
 
-    var symbol: String { Self.symbol(posture, foldAxis: foldAxis) }
     var title: String { Self.title(posture) }
 
     /// "130°"
@@ -71,10 +70,6 @@ struct PostureBarState: Equatable {
 
     static func angleText(_ degrees: Double) -> String {
         "\(Int(degrees.rounded()))°"
-    }
-
-    nonisolated static func symbol(_ posture: DevicePosture) -> String {
-        symbol(posture, foldAxis: .vertical)
     }
 
     nonisolated static func symbol(_ posture: DevicePosture, foldAxis: FoldAxis) -> String {

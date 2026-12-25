@@ -382,7 +382,6 @@ struct ModelEntry {
     let pixelHeight: Int
     let scale: Double
     let ppi: Double
-    let wideColor: Bool
     let screenCornerRadius: Double
     let bodyCornerRadius: Double
     let insetTop: Double
@@ -425,8 +424,6 @@ for item in deviceTypePaths {
           pxW > 0, pxH > 0, sc > 0 else { continue }
 
     let ppi = (d0["hdpi"] as? NSNumber)?.doubleValue ?? (sc == 3 ? 460 : 264)
-    let colorSpace = (d0["colorspace"] as? String) ?? (caps["displayGamut"] as? String) ?? "sRGB"
-    let wideColor = colorSpace.uppercased() == "P3"
 
     let hasMask = prof["framebufferMask"] != nil
     let rawCorner = (d0["cornerRadiusUL"] as? NSNumber)?.doubleValue ?? 0
@@ -626,7 +623,6 @@ for item in deviceTypePaths {
         pixelHeight: pxH,
         scale: sc,
         ppi: ppi,
-        wideColor: wideColor,
         screenCornerRadius: screenCornerR,
         bodyCornerRadius: bodyCornerR,
         insetTop: insetT,
@@ -699,7 +695,6 @@ struct DeviceCatalogEntry: Equatable, Sendable {
     let pixelHeight: Int
     let scale: CGFloat
     let ppi: CGFloat
-    let wideColor: Bool
     let screenCornerRadius: CGFloat
     let bodyCornerRadius: CGFloat
     let insetTop: CGFloat
@@ -748,7 +743,7 @@ for e in entries {
         DeviceCatalogEntry(
             primaryIdentifier: "\(e.primaryID)", identifiers: [\(ids)], marketingName: "\(e.name)",
             platform: .\(e.platform), family: .\(e.family),
-            pixelWidth: \(e.pixelWidth), pixelHeight: \(e.pixelHeight), scale: \(fmt(e.scale)), ppi: \(fmt(e.ppi)), wideColor: \(e.wideColor),
+            pixelWidth: \(e.pixelWidth), pixelHeight: \(e.pixelHeight), scale: \(fmt(e.scale)), ppi: \(fmt(e.ppi)),
             screenCornerRadius: \(fmt(e.screenCornerRadius)), bodyCornerRadius: \(fmt(e.bodyCornerRadius)),
             insetTop: \(fmt(e.insetTop)), insetLeft: \(fmt(e.insetLeft)), insetBottom: \(fmt(e.insetBottom)), insetRight: \(fmt(e.insetRight)),
             bandWidth: \(fmt(e.bandWidth)), cutout: \(cutoutStr), homeButtonDiameter: \(homeStr),

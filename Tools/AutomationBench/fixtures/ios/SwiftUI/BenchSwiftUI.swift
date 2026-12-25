@@ -23,8 +23,6 @@ final class Model: ObservableObject {
     @Published var dupStatus = "No edit"
     @Published var orderStatus = "Not picked"
     @Published var order = Bench.names
-    private var laterCount = 0
-    private var movedCount = 0
 
     func applyNow() {
         let n = BenchLog.tap("btn_now")
@@ -34,7 +32,6 @@ final class Model: ObservableObject {
 
     func applyLater() {
         let n = BenchLog.tap("btn_later")
-        laterCount = n
         DispatchQueue.main.asyncAfter(deadline: .now() + Bench.delayedUpdate) { [self] in
             status = Bench.later(n)
             BenchLog.state("btn_later", ["status": status])
@@ -49,7 +46,6 @@ final class Model: ObservableObject {
 
     func slide() {
         let n = BenchLog.tap("btn_moving")
-        movedCount = n
         withAnimation(.easeInOut(duration: 0.3)) { slideRight.toggle() }
         status = Bench.moved(n)
         BenchLog.state("btn_moving", ["status": status, "right": slideRight])

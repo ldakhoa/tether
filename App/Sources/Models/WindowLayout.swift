@@ -17,19 +17,13 @@ enum WindowLayout {
     static func minimumWindowWidth(showsSidebar: Bool, showsInspector: Bool) -> CGFloat {
         minimumCanvasWidth + (showsSidebar ? sidebarWidth : 0) + (showsInspector ? inspectorWidth : 0)
     }
-
-    /// The canvas width in a window of `windowWidth`.
-    static func canvasWidth(windowWidth: CGFloat, showsSidebar: Bool, showsInspector: Bool) -> CGFloat {
-        let panes = (showsSidebar ? sidebarWidth : 0) + (showsInspector ? inspectorWidth : 0)
-        return max(minimumCanvasWidth, windowWidth - panes)
-    }
 }
 
 /// The canvas's controls in the title bar, in the order they leave for the overflow (») menu as
 /// the canvas narrows: the zoom control, the frame toggle, the compact-window button and More
 /// Actions first, then Capture Keyboard. The sidebar's buttons and the inspector's tabs never
 /// overflow.
-enum CanvasToolbarGroup: Int, CaseIterable, Comparable {
+enum CanvasToolbarGroup: Int {
     /// Zoom Out, Zoom to Fit, Physical Size, Zoom In.
     case zoom
     /// Device frame, switch to compact window, More Actions.
@@ -48,12 +42,5 @@ enum CanvasToolbarGroup: Int, CaseIterable, Comparable {
         case .input, .deviceCanvas: 1
         case .inspector: 2
         }
-    }
-
-    static func < (lhs: Self, rhs: Self) -> Bool { lhs.overflowRank < rhs.overflowRank }
-
-    /// The groups that overflow before this one does.
-    var overflowsAfter: [CanvasToolbarGroup] {
-        Self.allCases.filter { $0.overflowRank < overflowRank }
     }
 }

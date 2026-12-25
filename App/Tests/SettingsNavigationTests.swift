@@ -199,12 +199,6 @@ struct MenuBarSettingTests {
         #expect(!MenuBarSetting(store: defaults, shown: true).isShown)
     }
 
-    @Test func tetherKeepsRunningWhenItsLastWindowCloses() {
-        // In the menu bar with the item shown, in the Dock without it, as before the setting.
-        #expect(!MenuBarSetting.terminatesAfterLastWindowClosed(menuBarShown: true))
-        #expect(!MenuBarSetting.terminatesAfterLastWindowClosed(menuBarShown: false))
-    }
-
     @Test func theTestHostHasNoMenuBarItem() {
         #expect(!AppModel(environment: .demo()).menuBar.isShown)
     }

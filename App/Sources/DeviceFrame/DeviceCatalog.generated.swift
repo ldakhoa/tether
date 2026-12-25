@@ -36,7 +36,6 @@ struct DeviceCatalogEntry: Equatable, Sendable {
     let pixelHeight: Int
     let scale: CGFloat
     let ppi: CGFloat
-    let wideColor: Bool
     let screenCornerRadius: CGFloat
     let bodyCornerRadius: CGFloat
     let insetTop: CGFloat
@@ -63,7 +62,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone8,1", identifiers: ["iPhone8,1"], marketingName: "iPhone 6s",
         platform: .iOS, family: .phoneWithHomeButton,
-        pixelWidth: 750, pixelHeight: 1334, scale: 2, ppi: 326, wideColor: false,
+        pixelWidth: 750, pixelHeight: 1334, scale: 2, ppi: 326,
         screenCornerRadius: 0, bodyCornerRadius: 61,
         insetTop: 110.3, insetLeft: 27.8, insetBottom: 110.3, insetRight: 27.8,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 67,
@@ -74,7 +73,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone8,2", identifiers: ["iPhone8,2"], marketingName: "iPhone 6s Plus",
         platform: .iOS, family: .phoneWithHomeButton,
-        pixelWidth: 1242, pixelHeight: 2208, scale: 3, ppi: 461, wideColor: false,
+        pixelWidth: 1242, pixelHeight: 2208, scale: 3, ppi: 461,
         screenCornerRadius: 0, bodyCornerRadius: 61,
         insetTop: 110.5, insetLeft: 28.6, insetBottom: 110.5, insetRight: 28.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 67,
@@ -85,7 +84,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone9,1", identifiers: ["iPhone9,1", "iPhone9,3"], marketingName: "iPhone 7",
         platform: .iOS, family: .phoneWithHomeButton,
-        pixelWidth: 750, pixelHeight: 1334, scale: 2, ppi: 326, wideColor: true,
+        pixelWidth: 750, pixelHeight: 1334, scale: 2, ppi: 326,
         screenCornerRadius: 0, bodyCornerRadius: 61,
         insetTop: 110.3, insetLeft: 27.8, insetBottom: 110.3, insetRight: 27.8,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 67,
@@ -96,7 +95,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone9,2", identifiers: ["iPhone9,2", "iPhone9,4"], marketingName: "iPhone 7 Plus",
         platform: .iOS, family: .phoneWithHomeButton,
-        pixelWidth: 1242, pixelHeight: 2208, scale: 3, ppi: 461, wideColor: true,
+        pixelWidth: 1242, pixelHeight: 2208, scale: 3, ppi: 461,
         screenCornerRadius: 0, bodyCornerRadius: 61,
         insetTop: 110.5, insetLeft: 28.6, insetBottom: 110.5, insetRight: 28.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 67,
@@ -107,7 +106,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone10,4", identifiers: ["iPhone10,1", "iPhone10,4"], marketingName: "iPhone 8",
         platform: .iOS, family: .phoneWithHomeButton,
-        pixelWidth: 750, pixelHeight: 1334, scale: 2, ppi: 326, wideColor: true,
+        pixelWidth: 750, pixelHeight: 1334, scale: 2, ppi: 326,
         screenCornerRadius: 0, bodyCornerRadius: 61,
         insetTop: 110.6, insetLeft: 28.4, insetBottom: 110.6, insetRight: 28.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 67,
@@ -118,7 +117,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone10,5", identifiers: ["iPhone10,2", "iPhone10,5"], marketingName: "iPhone 8 Plus",
         platform: .iOS, family: .phoneWithHomeButton,
-        pixelWidth: 1242, pixelHeight: 2208, scale: 3, ppi: 461, wideColor: true,
+        pixelWidth: 1242, pixelHeight: 2208, scale: 3, ppi: 461,
         screenCornerRadius: 0, bodyCornerRadius: 61,
         insetTop: 111.1, insetLeft: 29.2, insetBottom: 111.1, insetRight: 29.2,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 67,
@@ -129,7 +128,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone12,1", identifiers: ["iPhone12,1"], marketingName: "iPhone 11",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 828, pixelHeight: 1792, scale: 2, ppi: 326, wideColor: true,
+        pixelWidth: 828, pixelHeight: 1792, scale: 2, ppi: 326,
         screenCornerRadius: 41.5, bodyCornerRadius: 77.6,
         insetTop: 36.1, insetLeft: 36.1, insetBottom: 36.1, insetRight: 36.1,
         bandWidth: 4.5, cutout: .notch(width: 228.5, height: 33), homeButtonDiameter: nil,
@@ -140,7 +139,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone12,3", identifiers: ["iPhone12,3"], marketingName: "iPhone 11 Pro",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1125, pixelHeight: 2436, scale: 3, ppi: 458, wideColor: true,
+        pixelWidth: 1125, pixelHeight: 2436, scale: 3, ppi: 458,
         screenCornerRadius: 39, bodyCornerRadius: 66,
         insetTop: 27, insetLeft: 27, insetBottom: 27, insetRight: 27,
         bandWidth: 4.5, cutout: .notch(width: 208, height: 30), homeButtonDiameter: nil,
@@ -151,7 +150,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone12,5", identifiers: ["iPhone12,5"], marketingName: "iPhone 11 Pro Max",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1242, pixelHeight: 2688, scale: 3, ppi: 458, wideColor: true,
+        pixelWidth: 1242, pixelHeight: 2688, scale: 3, ppi: 458,
         screenCornerRadius: 39, bodyCornerRadius: 65.8,
         insetTop: 26.8, insetLeft: 26.8, insetBottom: 26.8, insetRight: 26.8,
         bandWidth: 4.5, cutout: .notch(width: 208, height: 30), homeButtonDiameter: nil,
@@ -162,7 +161,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone13,2", identifiers: ["iPhone13,2"], marketingName: "iPhone 12",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460,
         screenCornerRadius: 47, bodyCornerRadius: 67.8,
         insetTop: 20.8, insetLeft: 20.8, insetBottom: 20.8, insetRight: 20.8,
         bandWidth: 4.5, cutout: .notch(width: 206.5, height: 31.5), homeButtonDiameter: nil,
@@ -173,7 +172,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone13,1", identifiers: ["iPhone13,1"], marketingName: "iPhone 12 mini",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1080, pixelHeight: 2340, scale: 3, ppi: 476, wideColor: true,
+        pixelWidth: 1080, pixelHeight: 2340, scale: 3, ppi: 476,
         screenCornerRadius: 44, bodyCornerRadius: 64.6,
         insetTop: 20.6, insetLeft: 20.6, insetBottom: 20.6, insetRight: 20.6,
         bandWidth: 4.5, cutout: .notch(width: 225.5, height: 34), homeButtonDiameter: nil,
@@ -184,7 +183,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone13,3", identifiers: ["iPhone13,3"], marketingName: "iPhone 12 Pro",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460,
         screenCornerRadius: 47, bodyCornerRadius: 67.8,
         insetTop: 20.8, insetLeft: 20.8, insetBottom: 20.8, insetRight: 20.8,
         bandWidth: 4.5, cutout: .notch(width: 206.5, height: 31.5), homeButtonDiameter: nil,
@@ -195,7 +194,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone13,4", identifiers: ["iPhone13,4"], marketingName: "iPhone 12 Pro Max",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1284, pixelHeight: 2778, scale: 3, ppi: 458, wideColor: true,
+        pixelWidth: 1284, pixelHeight: 2778, scale: 3, ppi: 458,
         screenCornerRadius: 53, bodyCornerRadius: 73.5,
         insetTop: 20.5, insetLeft: 20.5, insetBottom: 20.5, insetRight: 20.5,
         bandWidth: 4.5, cutout: .notch(width: 205.5, height: 31.5), homeButtonDiameter: nil,
@@ -206,7 +205,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone14,5", identifiers: ["iPhone14,5"], marketingName: "iPhone 13",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460,
         screenCornerRadius: 47.3, bodyCornerRadius: 68.1,
         insetTop: 20.8, insetLeft: 20.8, insetBottom: 20.8, insetRight: 20.8,
         bandWidth: 4.5, cutout: .notch(width: 160, height: 34), homeButtonDiameter: nil,
@@ -217,7 +216,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone14,4", identifiers: ["iPhone14,4"], marketingName: "iPhone 13 mini",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1080, pixelHeight: 2340, scale: 3, ppi: 476, wideColor: true,
+        pixelWidth: 1080, pixelHeight: 2340, scale: 3, ppi: 476,
         screenCornerRadius: 44, bodyCornerRadius: 64.6,
         insetTop: 20.6, insetLeft: 20.6, insetBottom: 20.6, insetRight: 20.6,
         bandWidth: 4.5, cutout: .notch(width: 173, height: 37.5), homeButtonDiameter: nil,
@@ -228,7 +227,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone14,2", identifiers: ["iPhone14,2"], marketingName: "iPhone 13 Pro",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460,
         screenCornerRadius: 47.3, bodyCornerRadius: 68.1,
         insetTop: 20.8, insetLeft: 20.8, insetBottom: 20.8, insetRight: 20.8,
         bandWidth: 4.5, cutout: .notch(width: 160, height: 34), homeButtonDiameter: nil,
@@ -239,7 +238,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone14,3", identifiers: ["iPhone14,3"], marketingName: "iPhone 13 Pro Max",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1284, pixelHeight: 2778, scale: 3, ppi: 458, wideColor: true,
+        pixelWidth: 1284, pixelHeight: 2778, scale: 3, ppi: 458,
         screenCornerRadius: 53.3, bodyCornerRadius: 73.8,
         insetTop: 20.5, insetLeft: 20.5, insetBottom: 20.5, insetRight: 20.5,
         bandWidth: 4.5, cutout: .notch(width: 160, height: 34), homeButtonDiameter: nil,
@@ -250,7 +249,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone14,7", identifiers: ["iPhone14,7"], marketingName: "iPhone 14",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460,
         screenCornerRadius: 47.3, bodyCornerRadius: 68.1,
         insetTop: 20.8, insetLeft: 20.8, insetBottom: 20.8, insetRight: 20.8,
         bandWidth: 4.5, cutout: .notch(width: 160, height: 34), homeButtonDiameter: nil,
@@ -261,7 +260,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone14,8", identifiers: ["iPhone14,8"], marketingName: "iPhone 14 Plus",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1284, pixelHeight: 2778, scale: 3, ppi: 458, wideColor: true,
+        pixelWidth: 1284, pixelHeight: 2778, scale: 3, ppi: 458,
         screenCornerRadius: 53.3, bodyCornerRadius: 73.8,
         insetTop: 20.5, insetLeft: 20.5, insetBottom: 20.5, insetRight: 20.5,
         bandWidth: 4.5, cutout: .notch(width: 160, height: 34), homeButtonDiameter: nil,
@@ -272,7 +271,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone15,2", identifiers: ["iPhone15,2"], marketingName: "iPhone 14 Pro",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1179, pixelHeight: 2556, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1179, pixelHeight: 2556, scale: 3, ppi: 460,
         screenCornerRadius: 55, bodyCornerRadius: 74.3,
         insetTop: 19.3, insetLeft: 19.3, insetBottom: 19.3, insetRight: 19.3,
         bandWidth: 4.5, cutout: .island(width: 125, height: 36.7, top: 11), homeButtonDiameter: nil,
@@ -283,7 +282,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone15,3", identifiers: ["iPhone15,3"], marketingName: "iPhone 14 Pro Max",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1290, pixelHeight: 2796, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1290, pixelHeight: 2796, scale: 3, ppi: 460,
         screenCornerRadius: 55, bodyCornerRadius: 74.2,
         insetTop: 19.2, insetLeft: 19.2, insetBottom: 19.2, insetRight: 19.2,
         bandWidth: 4.5, cutout: .island(width: 125, height: 36.7, top: 11), homeButtonDiameter: nil,
@@ -294,7 +293,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone15,4", identifiers: ["iPhone15,4"], marketingName: "iPhone 15",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1179, pixelHeight: 2556, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1179, pixelHeight: 2556, scale: 3, ppi: 460,
         screenCornerRadius: 55, bodyCornerRadius: 74.6,
         insetTop: 19.6, insetLeft: 19.6, insetBottom: 19.6, insetRight: 19.6,
         bandWidth: 4.5, cutout: .island(width: 125, height: 36.7, top: 11), homeButtonDiameter: nil,
@@ -305,7 +304,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone15,5", identifiers: ["iPhone15,5"], marketingName: "iPhone 15 Plus",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1290, pixelHeight: 2796, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1290, pixelHeight: 2796, scale: 3, ppi: 460,
         screenCornerRadius: 55, bodyCornerRadius: 74.8,
         insetTop: 19.8, insetLeft: 19.8, insetBottom: 19.8, insetRight: 19.8,
         bandWidth: 4.5, cutout: .island(width: 125, height: 36.7, top: 11), homeButtonDiameter: nil,
@@ -316,7 +315,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone16,1", identifiers: ["iPhone16,1"], marketingName: "iPhone 15 Pro",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1179, pixelHeight: 2556, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1179, pixelHeight: 2556, scale: 3, ppi: 460,
         screenCornerRadius: 55, bodyCornerRadius: 71.6,
         insetTop: 16.6, insetLeft: 16.6, insetBottom: 16.6, insetRight: 16.6,
         bandWidth: 4, cutout: .island(width: 125, height: 36.7, top: 11), homeButtonDiameter: nil,
@@ -327,7 +326,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone16,2", identifiers: ["iPhone16,2"], marketingName: "iPhone 15 Pro Max",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1290, pixelHeight: 2796, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1290, pixelHeight: 2796, scale: 3, ppi: 460,
         screenCornerRadius: 55, bodyCornerRadius: 71.6,
         insetTop: 16.6, insetLeft: 16.6, insetBottom: 16.6, insetRight: 16.6,
         bandWidth: 4, cutout: .island(width: 125, height: 36.7, top: 11), homeButtonDiameter: nil,
@@ -338,7 +337,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone17,3", identifiers: ["iPhone17,3"], marketingName: "iPhone 16",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1179, pixelHeight: 2556, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1179, pixelHeight: 2556, scale: 3, ppi: 460,
         screenCornerRadius: 55, bodyCornerRadius: 74.6,
         insetTop: 19.6, insetLeft: 19.6, insetBottom: 19.6, insetRight: 19.6,
         bandWidth: 4.5, cutout: .island(width: 125, height: 36.7, top: 11), homeButtonDiameter: nil,
@@ -349,7 +348,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone17,4", identifiers: ["iPhone17,4"], marketingName: "iPhone 16 Plus",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1290, pixelHeight: 2796, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1290, pixelHeight: 2796, scale: 3, ppi: 460,
         screenCornerRadius: 55, bodyCornerRadius: 74.8,
         insetTop: 19.8, insetLeft: 19.8, insetBottom: 19.8, insetRight: 19.8,
         bandWidth: 4.5, cutout: .island(width: 125, height: 36.7, top: 11), homeButtonDiameter: nil,
@@ -360,7 +359,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone17,1", identifiers: ["iPhone17,1"], marketingName: "iPhone 16 Pro",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1206, pixelHeight: 2622, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1206, pixelHeight: 2622, scale: 3, ppi: 460,
         screenCornerRadius: 62, bodyCornerRadius: 76.7,
         insetTop: 14.7, insetLeft: 14.7, insetBottom: 14.7, insetRight: 14.7,
         bandWidth: 3.5, cutout: .island(width: 125, height: 36.7, top: 14), homeButtonDiameter: nil,
@@ -371,7 +370,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone17,2", identifiers: ["iPhone17,2"], marketingName: "iPhone 16 Pro Max",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1320, pixelHeight: 2868, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1320, pixelHeight: 2868, scale: 3, ppi: 460,
         screenCornerRadius: 62, bodyCornerRadius: 76.1,
         insetTop: 14.1, insetLeft: 14.1, insetBottom: 14.1, insetRight: 14.1,
         bandWidth: 3.5, cutout: .island(width: 125, height: 36.7, top: 14), homeButtonDiameter: nil,
@@ -382,7 +381,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone17,5", identifiers: ["iPhone17,5"], marketingName: "iPhone 16e",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460,
         screenCornerRadius: 47.3, bodyCornerRadius: 68.1,
         insetTop: 20.8, insetLeft: 20.8, insetBottom: 20.8, insetRight: 20.8,
         bandWidth: 4.5, cutout: .notch(width: 160, height: 34), homeButtonDiameter: nil,
@@ -393,7 +392,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone18,3", identifiers: ["iPhone18,3"], marketingName: "iPhone 17",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1206, pixelHeight: 2622, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1206, pixelHeight: 2622, scale: 3, ppi: 460,
         screenCornerRadius: 62, bodyCornerRadius: 76.7,
         insetTop: 14.7, insetLeft: 14.7, insetBottom: 14.7, insetRight: 14.7,
         bandWidth: 3.5, cutout: .island(width: 125, height: 36.7, top: 14), homeButtonDiameter: nil,
@@ -404,7 +403,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone18,1", identifiers: ["iPhone18,1"], marketingName: "iPhone 17 Pro",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1206, pixelHeight: 2622, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1206, pixelHeight: 2622, scale: 3, ppi: 460,
         screenCornerRadius: 62, bodyCornerRadius: 77.9,
         insetTop: 15.9, insetLeft: 15.9, insetBottom: 15.9, insetRight: 15.9,
         bandWidth: 3.8, cutout: .island(width: 125, height: 36.7, top: 14), homeButtonDiameter: nil,
@@ -415,7 +414,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone18,2", identifiers: ["iPhone18,2"], marketingName: "iPhone 17 Pro Max",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1320, pixelHeight: 2868, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1320, pixelHeight: 2868, scale: 3, ppi: 460,
         screenCornerRadius: 62, bodyCornerRadius: 77.3,
         insetTop: 15.3, insetLeft: 15.3, insetBottom: 15.3, insetRight: 15.3,
         bandWidth: 3.7, cutout: .island(width: 125, height: 36.7, top: 14), homeButtonDiameter: nil,
@@ -426,7 +425,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone18,5", identifiers: ["iPhone18,5"], marketingName: "iPhone 17e",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1170, pixelHeight: 2532, scale: 3, ppi: 460,
         screenCornerRadius: 47.3, bodyCornerRadius: 68.1,
         insetTop: 20.8, insetLeft: 20.8, insetBottom: 20.8, insetRight: 20.8,
         bandWidth: 4.5, cutout: .notch(width: 160, height: 34), homeButtonDiameter: nil,
@@ -437,7 +436,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone19,2", identifiers: ["iPhone19,2"], marketingName: "iPhone 18 Pro",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1206, pixelHeight: 2622, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1206, pixelHeight: 2622, scale: 3, ppi: 460,
         screenCornerRadius: 62, bodyCornerRadius: 80,
         insetTop: 18, insetLeft: 18, insetBottom: 18, insetRight: 18,
         bandWidth: 4.3, cutout: .island(width: 94.7, height: 36.7, top: 14), homeButtonDiameter: nil,
@@ -448,7 +447,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone19,3", identifiers: ["iPhone19,3", "iPhone19,7"], marketingName: "iPhone 18 Pro Max",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1320, pixelHeight: 2868, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1320, pixelHeight: 2868, scale: 3, ppi: 460,
         screenCornerRadius: 62, bodyCornerRadius: 80,
         insetTop: 18, insetLeft: 18, insetBottom: 18, insetRight: 18,
         bandWidth: 4.3, cutout: .island(width: 94.7, height: 36.7, top: 14), homeButtonDiameter: nil,
@@ -459,7 +458,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone18,4", identifiers: ["iPhone18,4"], marketingName: "iPhone Air",
         platform: .iOS, family: .phoneWithIsland,
-        pixelWidth: 1260, pixelHeight: 2736, scale: 3, ppi: 460, wideColor: true,
+        pixelWidth: 1260, pixelHeight: 2736, scale: 3, ppi: 460,
         screenCornerRadius: 62, bodyCornerRadius: 77.5,
         insetTop: 15.5, insetLeft: 15.5, insetBottom: 15.5, insetRight: 15.5,
         bandWidth: 3.7, cutout: .island(width: 125, height: 36.7, top: 20), homeButtonDiameter: nil,
@@ -470,7 +469,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone8,4", identifiers: ["iPhone8,4"], marketingName: "iPhone SE (1st generation)",
         platform: .iOS, family: .phoneWithHomeButton,
-        pixelWidth: 640, pixelHeight: 1136, scale: 2, ppi: 326, wideColor: false,
+        pixelWidth: 640, pixelHeight: 1136, scale: 2, ppi: 326,
         screenCornerRadius: 0, bodyCornerRadius: 61,
         insetTop: 113.2, insetLeft: 28, insetBottom: 113.2, insetRight: 28,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 67,
@@ -481,7 +480,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone12,8", identifiers: ["iPhone12,8"], marketingName: "iPhone SE (2nd generation)",
         platform: .iOS, family: .phoneWithHomeButton,
-        pixelWidth: 750, pixelHeight: 1334, scale: 2, ppi: 326, wideColor: true,
+        pixelWidth: 750, pixelHeight: 1334, scale: 2, ppi: 326,
         screenCornerRadius: 0, bodyCornerRadius: 61,
         insetTop: 110.6, insetLeft: 28.4, insetBottom: 110.6, insetRight: 28.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 67,
@@ -492,7 +491,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone14,6", identifiers: ["iPhone14,6"], marketingName: "iPhone SE (3rd generation)",
         platform: .iOS, family: .phoneWithHomeButton,
-        pixelWidth: 750, pixelHeight: 1334, scale: 2, ppi: 326, wideColor: true,
+        pixelWidth: 750, pixelHeight: 1334, scale: 2, ppi: 326,
         screenCornerRadius: 0, bodyCornerRadius: 61,
         insetTop: 110.6, insetLeft: 28.4, insetBottom: 110.6, insetRight: 28.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 67,
@@ -503,7 +502,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone10,6", identifiers: ["iPhone10,3", "iPhone10,6"], marketingName: "iPhone X",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1125, pixelHeight: 2436, scale: 3, ppi: 458, wideColor: true,
+        pixelWidth: 1125, pixelHeight: 2436, scale: 3, ppi: 458,
         screenCornerRadius: 39, bodyCornerRadius: 64.6,
         insetTop: 25.6, insetLeft: 25.6, insetBottom: 25.6, insetRight: 25.6,
         bandWidth: 4.5, cutout: .notch(width: 208, height: 30), homeButtonDiameter: nil,
@@ -514,7 +513,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone11,8", identifiers: ["iPhone11,8"], marketingName: "iPhone Xʀ",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 828, pixelHeight: 1792, scale: 2, ppi: 326, wideColor: true,
+        pixelWidth: 828, pixelHeight: 1792, scale: 2, ppi: 326,
         screenCornerRadius: 41.5, bodyCornerRadius: 77.6,
         insetTop: 36.1, insetLeft: 36.1, insetBottom: 36.1, insetRight: 36.1,
         bandWidth: 4.5, cutout: .notch(width: 228.5, height: 33), homeButtonDiameter: nil,
@@ -525,7 +524,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone11,2", identifiers: ["iPhone11,2"], marketingName: "iPhone Xs",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1125, pixelHeight: 2436, scale: 3, ppi: 458, wideColor: true,
+        pixelWidth: 1125, pixelHeight: 2436, scale: 3, ppi: 458,
         screenCornerRadius: 39, bodyCornerRadius: 64.6,
         insetTop: 25.6, insetLeft: 25.6, insetBottom: 25.6, insetRight: 25.6,
         bandWidth: 4.5, cutout: .notch(width: 208, height: 30), homeButtonDiameter: nil,
@@ -536,7 +535,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPhone11,4", identifiers: ["iPhone11,4", "iPhone11,6"], marketingName: "iPhone Xs Max",
         platform: .iOS, family: .phoneWithNotch,
-        pixelWidth: 1242, pixelHeight: 2688, scale: 3, ppi: 458, wideColor: true,
+        pixelWidth: 1242, pixelHeight: 2688, scale: 3, ppi: 458,
         screenCornerRadius: 39, bodyCornerRadius: 64.5,
         insetTop: 25.5, insetLeft: 25.5, insetBottom: 25.5, insetRight: 25.5,
         bandWidth: 4.5, cutout: .notch(width: 208, height: 30), homeButtonDiameter: nil,
@@ -547,7 +546,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad6,12", identifiers: ["iPad6,11", "iPad6,12"], marketingName: "iPad (5th generation)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 264, wideColor: false,
+        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 111.6, insetLeft: 56.4, insetBottom: 111.6, insetRight: 56.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -558,7 +557,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad7,6", identifiers: ["iPad7,5", "iPad7,6"], marketingName: "iPad (6th generation)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 264, wideColor: false,
+        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 111.6, insetLeft: 56.4, insetBottom: 111.6, insetRight: 56.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -569,7 +568,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad7,12", identifiers: ["iPad7,11", "iPad7,12"], marketingName: "iPad (7th generation)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1620, pixelHeight: 2160, scale: 2, ppi: 264, wideColor: false,
+        pixelWidth: 1620, pixelHeight: 2160, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 111.2, insetLeft: 47.4, insetBottom: 111.2, insetRight: 47.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -580,7 +579,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad11,7", identifiers: ["iPad11,6", "iPad11,7"], marketingName: "iPad (8th generation)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1620, pixelHeight: 2160, scale: 2, ppi: 264, wideColor: false,
+        pixelWidth: 1620, pixelHeight: 2160, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 111.2, insetLeft: 47.4, insetBottom: 111.2, insetRight: 47.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -591,7 +590,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad12,2", identifiers: ["iPad12,1", "iPad12,2"], marketingName: "iPad (9th generation)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1620, pixelHeight: 2160, scale: 2, ppi: 264, wideColor: false,
+        pixelWidth: 1620, pixelHeight: 2160, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 111.2, insetLeft: 47.4, insetBottom: 111.2, insetRight: 47.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -602,7 +601,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad13,18", identifiers: ["iPad13,18", "iPad13,19"], marketingName: "iPad (10th generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264, wideColor: false,
+        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264,
         screenCornerRadius: 25, bodyCornerRadius: 81.2,
         insetTop: 56.2, insetLeft: 56.2, insetBottom: 56.2, insetRight: 56.2,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -613,7 +612,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad15,7", identifiers: ["iPad15,7", "iPad15,8"], marketingName: "iPad (A16)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264, wideColor: false,
+        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264,
         screenCornerRadius: 25, bodyCornerRadius: 81.2,
         insetTop: 56.2, insetLeft: 56.2, insetBottom: 56.2, insetRight: 56.2,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -624,7 +623,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad11,3", identifiers: ["iPad11,3", "iPad11,4"], marketingName: "iPad Air (3rd generation)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1668, pixelHeight: 2224, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1668, pixelHeight: 2224, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 95.2, insetLeft: 35.4, insetBottom: 95.2, insetRight: 35.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -635,7 +634,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad13,2", identifiers: ["iPad13,1", "iPad13,2"], marketingName: "iPad Air (4th generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 71.6,
         insetTop: 53.6, insetLeft: 53.6, insetBottom: 53.6, insetRight: 53.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -646,7 +645,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad13,17", identifiers: ["iPad13,16", "iPad13,17"], marketingName: "iPad Air (5th generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 71.6,
         insetTop: 53.6, insetLeft: 53.6, insetBottom: 53.6, insetRight: 53.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -657,7 +656,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad5,4", identifiers: ["iPad5,3", "iPad5,4"], marketingName: "iPad Air 2",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 264, wideColor: false,
+        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 111.6, insetLeft: 56.4, insetBottom: 111.6, insetRight: 56.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -668,7 +667,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad14,9", identifiers: ["iPad14,8", "iPad14,9"], marketingName: "iPad Air 11-inch (M2)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 71.6,
         insetTop: 53.6, insetLeft: 53.6, insetBottom: 53.6, insetRight: 53.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -679,7 +678,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad15,3", identifiers: ["iPad15,3", "iPad15,4"], marketingName: "iPad Air 11-inch (M3)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 71.6,
         insetTop: 53.6, insetLeft: 53.6, insetBottom: 53.6, insetRight: 53.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -690,7 +689,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad16,9", identifiers: ["iPad16,8", "iPad16,9"], marketingName: "iPad Air 11-inch (M4)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1640, pixelHeight: 2360, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 71.6,
         insetTop: 53.6, insetLeft: 53.6, insetBottom: 53.6, insetRight: 53.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -701,7 +700,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad14,11", identifiers: ["iPad14,10", "iPad14,11"], marketingName: "iPad Air 13-inch (M2)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.3,
         insetTop: 46.3, insetLeft: 46.3, insetBottom: 46.3, insetRight: 46.3,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -712,7 +711,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad15,5", identifiers: ["iPad15,5", "iPad15,6"], marketingName: "iPad Air 13-inch (M3)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.3,
         insetTop: 46.3, insetLeft: 46.3, insetBottom: 46.3, insetRight: 46.3,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -723,7 +722,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad16,11", identifiers: ["iPad16,10", "iPad16,11"], marketingName: "iPad Air 13-inch (M4)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.3,
         insetTop: 46.3, insetLeft: 46.3, insetBottom: 46.3, insetRight: 46.3,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -734,7 +733,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad11,1", identifiers: ["iPad11,1", "iPad11,2"], marketingName: "iPad mini (5th generation)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 326, wideColor: true,
+        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 326,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 140, insetLeft: 48.5, insetBottom: 140, insetRight: 48.5,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -745,7 +744,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad14,1", identifiers: ["iPad14,1", "iPad14,2"], marketingName: "iPad mini (6th generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1488, pixelHeight: 2266, scale: 2, ppi: 326, wideColor: true,
+        pixelWidth: 1488, pixelHeight: 2266, scale: 2, ppi: 326,
         screenCornerRadius: 21.5, bodyCornerRadius: 82,
         insetTop: 60.5, insetLeft: 60.5, insetBottom: 60.5, insetRight: 60.5,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -756,7 +755,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad16,2", identifiers: ["iPad16,1", "iPad16,2"], marketingName: "iPad mini (A17 Pro)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1488, pixelHeight: 2266, scale: 2, ppi: 326, wideColor: true,
+        pixelWidth: 1488, pixelHeight: 2266, scale: 2, ppi: 326,
         screenCornerRadius: 21.5, bodyCornerRadius: 82,
         insetTop: 60.5, insetLeft: 60.5, insetBottom: 60.5, insetRight: 60.5,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -767,7 +766,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad19,2", identifiers: ["iPad19,1", "iPad19,2"], marketingName: "iPad mini (A20 Pro)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1512, pixelHeight: 2316, scale: 2, ppi: 326, wideColor: true,
+        pixelWidth: 1512, pixelHeight: 2316, scale: 2, ppi: 326,
         screenCornerRadius: 47, bodyCornerRadius: 92,
         insetTop: 45, insetLeft: 45, insetBottom: 45, insetRight: 45,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -778,7 +777,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad5,1", identifiers: ["iPad5,1", "iPad5,2"], marketingName: "iPad mini 4",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 326, wideColor: false,
+        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 326,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 140, insetLeft: 48.5, insetBottom: 140, insetRight: 48.5,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -789,7 +788,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad6,4", identifiers: ["iPad6,3", "iPad6,4"], marketingName: "iPad Pro (9.7-inch)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1536, pixelHeight: 2048, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 111.6, insetLeft: 56.4, insetBottom: 111.6, insetRight: 56.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -800,7 +799,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad7,3", identifiers: ["iPad7,3", "iPad7,4"], marketingName: "iPad Pro (10.5-inch)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 1668, pixelHeight: 2224, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1668, pixelHeight: 2224, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 95.2, insetLeft: 35.4, insetBottom: 95.2, insetRight: 35.4,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -811,7 +810,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad8,1", identifiers: ["iPad8,1", "iPad8,2", "iPad8,3", "iPad8,4"], marketingName: "iPad Pro (11-inch) (1st generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1668, pixelHeight: 2388, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1668, pixelHeight: 2388, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.6,
         insetTop: 46.6, insetLeft: 46.6, insetBottom: 46.6, insetRight: 46.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -822,7 +821,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad8,9", identifiers: ["iPad8,10", "iPad8,9"], marketingName: "iPad Pro (11-inch) (2nd generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1668, pixelHeight: 2388, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1668, pixelHeight: 2388, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.6,
         insetTop: 46.6, insetLeft: 46.6, insetBottom: 46.6, insetRight: 46.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -833,7 +832,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad13,5", identifiers: ["iPad13,4", "iPad13,5", "iPad13,6", "iPad13,7"], marketingName: "iPad Pro (11-inch) (3rd generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1668, pixelHeight: 2388, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1668, pixelHeight: 2388, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.6,
         insetTop: 46.6, insetLeft: 46.6, insetBottom: 46.6, insetRight: 46.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -844,7 +843,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad14,3", identifiers: ["iPad14,3", "iPad14,4"], marketingName: "iPad Pro (11-inch) (4th generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1668, pixelHeight: 2388, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1668, pixelHeight: 2388, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.6,
         insetTop: 46.6, insetLeft: 46.6, insetBottom: 46.6, insetRight: 46.6,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -855,7 +854,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad6,8", identifiers: ["iPad6,7", "iPad6,8"], marketingName: "iPad Pro (12.9-inch) (1st generation)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264, wideColor: false,
+        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 111.3, insetLeft: 61.2, insetBottom: 111.3, insetRight: 61.2,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -866,7 +865,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad7,1", identifiers: ["iPad7,1", "iPad7,2"], marketingName: "iPad Pro (12.9-inch) (2nd generation)",
         platform: .iPadOS, family: .tabletWithHomeButton,
-        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264,
         screenCornerRadius: 0, bodyCornerRadius: 48,
         insetTop: 111.3, insetLeft: 61.2, insetBottom: 111.3, insetRight: 61.2,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: 52,
@@ -877,7 +876,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad8,5", identifiers: ["iPad8,5", "iPad8,6", "iPad8,7", "iPad8,8"], marketingName: "iPad Pro (12.9-inch) (3rd generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.3,
         insetTop: 46.3, insetLeft: 46.3, insetBottom: 46.3, insetRight: 46.3,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -888,7 +887,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad8,12", identifiers: ["iPad8,11", "iPad8,12"], marketingName: "iPad Pro (12.9-inch) (4th generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.3,
         insetTop: 46.3, insetLeft: 46.3, insetBottom: 46.3, insetRight: 46.3,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -899,7 +898,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad13,10", identifiers: ["iPad13,10", "iPad13,11", "iPad13,8", "iPad13,9"], marketingName: "iPad Pro (12.9-inch) (5th generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.3,
         insetTop: 46.3, insetLeft: 46.3, insetBottom: 46.3, insetRight: 46.3,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -910,7 +909,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad14,5", identifiers: ["iPad14,5", "iPad14,6"], marketingName: "iPad Pro (12.9-inch) (6th generation)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 2048, pixelHeight: 2732, scale: 2, ppi: 264,
         screenCornerRadius: 18, bodyCornerRadius: 64.3,
         insetTop: 46.3, insetLeft: 46.3, insetBottom: 46.3, insetRight: 46.3,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -921,7 +920,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad16,4", identifiers: ["iPad16,3", "iPad16,4"], marketingName: "iPad Pro 11-inch (M4)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1668, pixelHeight: 2420, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1668, pixelHeight: 2420, scale: 2, ppi: 264,
         screenCornerRadius: 30, bodyCornerRadius: 74,
         insetTop: 44, insetLeft: 44, insetBottom: 44, insetRight: 44,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -932,7 +931,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad17,2", identifiers: ["iPad17,1", "iPad17,2"], marketingName: "iPad Pro 11-inch (M5)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 1668, pixelHeight: 2420, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 1668, pixelHeight: 2420, scale: 2, ppi: 264,
         screenCornerRadius: 30, bodyCornerRadius: 74,
         insetTop: 44, insetLeft: 44, insetBottom: 44, insetRight: 44,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -943,7 +942,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad16,6", identifiers: ["iPad16,5", "iPad16,6"], marketingName: "iPad Pro 13-inch (M4)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 2064, pixelHeight: 2752, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 2064, pixelHeight: 2752, scale: 2, ppi: 264,
         screenCornerRadius: 30, bodyCornerRadius: 73.9,
         insetTop: 43.9, insetLeft: 43.9, insetBottom: 43.9, insetRight: 43.9,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,
@@ -954,7 +953,7 @@ enum DeviceCatalogData {
     DeviceCatalogEntry(
         primaryIdentifier: "iPad17,4", identifiers: ["iPad17,3", "iPad17,4"], marketingName: "iPad Pro 13-inch (M5)",
         platform: .iPadOS, family: .tablet,
-        pixelWidth: 2064, pixelHeight: 2752, scale: 2, ppi: 264, wideColor: true,
+        pixelWidth: 2064, pixelHeight: 2752, scale: 2, ppi: 264,
         screenCornerRadius: 30, bodyCornerRadius: 73.9,
         insetTop: 43.9, insetLeft: 43.9, insetBottom: 43.9, insetRight: 43.9,
         bandWidth: 4.5, cutout: .none, homeButtonDiameter: nil,

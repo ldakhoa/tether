@@ -119,8 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // The MCP server and remote control outlive the window, in the menu bar or the Dock.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         // Headless there is no window to close; the run ends with quit, Control-C or `tether app quit`.
-        if LaunchOptions.current.headless != nil { return false }
-        return MenuBarSetting.terminatesAfterLastWindowClosed(menuBarShown: Self.model?.menuBar.isShown ?? false)
+        false
     }
 
     /// Lets `prepareToQuit` run first, for at most three seconds.
