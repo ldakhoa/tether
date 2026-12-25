@@ -546,6 +546,10 @@ impl AndroidHost {
         if let Some(server) = self.adb.lock().await.take() {
             server.stop(&self.inner.world).await;
         }
+        if result.is_ok() {
+            let inner = self.inner.clone();
+            let _ = tokio::task::spawn_blocking(move || inner.world.stop_leftovers()).await;
+        }
         result
     }
 }

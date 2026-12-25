@@ -37,8 +37,6 @@ use options::Options;
 /// The emulator host's folder inside the worker's state. Short: the adb socket in it has a path
 /// limit.
 pub const WORLD: &str = "FleetWorld";
-/// How long the processes of a deleted device may still write into its folder.
-const LAST_WRITES: Duration = Duration::from_secs(5);
 /// Set by a program that starts the worker and stays its parent, to its own process ID.
 const SUPERVISOR_VARIABLE: &str = "TETHER_SUPERVISOR_PID";
 /// Tokens of other parts of Tether. The worker has no use for them, and its emulator must not
@@ -203,36 +201,13 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
         if closed.is_ok() && host.state() == HostState::Empty {
             // The keys, tokens and logs of this device. A folder that cannot be removed holds no
             // device any more, and the next worker opens it again.
-            if let Err(error) = forget_world(&state.join(WORLD), LAST_WRITES).await {
-                output.emit(
-                    "files_left",
-                    "Files of the deleted device could not be removed.",
-                    &[("problem", &error.to_string())],
-                );
-            }
+            let _ = std::fs::remove_dir_all(state.join(WORLD));
         }
         outcome?;
         closed.map_err(|error| error.to_string())?;
     }
     output.emit("stopped", "The worker stopped.", &[]);
     Ok(())
-}
-
-/// Removes the private folder of a device that is gone. What the emulator started may outlive it
-/// by a moment and write another file while the folder is emptied, so this tries until `limit`.
-async fn forget_world(world: &Path, limit: Duration) -> std::io::Result<()> {
-    let deadline = tokio::time::Instant::now() + limit;
-    loop {
-        match std::fs::remove_dir_all(world) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !world.exists() => {
-                return Ok(());
-            }
-            Err(_) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            result => return result,
-        }
-    }
 }
 
 /// The sentence that ends the worker, after the typed line when a device folder is not private.

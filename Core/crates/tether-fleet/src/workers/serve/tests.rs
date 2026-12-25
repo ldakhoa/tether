@@ -734,23 +734,3 @@ fn a_device_folder_that_is_open_to_others_is_refused_with_one_typed_line() {
     cannot_open(&error, &output);
     assert_eq!(*events.lock().unwrap(), ["sandbox_rejected"]);
 }
-
-#[tokio::test]
-async fn the_folder_of_a_deleted_device_goes_although_something_still_writes_into_it() {
-    let folder = tempfile::tempdir().unwrap();
-    let world = folder.path().join(WORLD);
-    let logs = world.join("logs");
-    std::fs::create_dir_all(&logs).unwrap();
-    let writer = std::thread::spawn(move || {
-        for number in 0..2_000 {
-            let _ = std::fs::create_dir_all(&logs);
-            let _ = std::fs::write(logs.join(number.to_string()), "last words");
-        }
-    });
-    let mut left = super::forget_world(&world, Duration::from_secs(30)).await;
-    while !writer.is_finished() || world.exists() {
-        left = super::forget_world(&world, Duration::from_secs(30)).await;
-    }
-    left.unwrap();
-    super::forget_world(&world, Duration::ZERO).await.unwrap();
-}
