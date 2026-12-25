@@ -37,6 +37,7 @@ import Testing
             let word = state["starting"] as? Bool == true ? "starting" : state["server"] as? String == "on" ? "listening" : "off"
             if seen.last != word { seen.append(word) }
         }
+        // real-time: reads a file that another process writes
         try await Task.sleep(for: .milliseconds(1))
     }
     #expect(seen == ["starting", "listening"])

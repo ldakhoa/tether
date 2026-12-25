@@ -784,7 +784,7 @@ async fn a_host_that_is_getting_ready_says_so_until_it_listens_or_gives_up() {
         );
         AgentServer::starting(host, path.to_path_buf(), "1")
     };
-    let path = scratch_socket_path("server");
+    let path = tether_scratch::socket_path("server");
     let server = starting(&path);
     assert_eq!(host_state(&path), HostState::Preparing);
     assert!(!path.exists());
@@ -817,7 +817,7 @@ async fn a_host_that_is_getting_ready_says_so_until_it_listens_or_gives_up() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_leaves_the_state_of_another_that_is_getting_ready() {
-    let path = scratch_socket_path("server");
+    let path = tether_scratch::socket_path("server");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut other = std::process::Command::new("/bin/sleep")
         .arg("60")

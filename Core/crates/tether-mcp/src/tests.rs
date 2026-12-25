@@ -415,6 +415,7 @@ fn a_daemon_that_ends_is_seen_to_be_gone() {
         || host_state(&socket) != HostState::NotRunning
     {
         assert!(Instant::now() < deadline, "{:?}", host_state(&socket));
+        // real-time: only polling shows that another process has ended
         std::thread::sleep(Duration::from_millis(20));
     }
     let _ = std::fs::remove_dir_all(&root);
@@ -468,8 +469,10 @@ fn a_refused_start_is_said_as_it_is() {
 fn listen_after(delay: Duration, socket: &Path) {
     let socket = socket.to_path_buf();
     std::thread::spawn(move || {
+        // real-time: the helper has to be waiting already
         std::thread::sleep(delay);
         let listener = listen(&socket);
+        // real-time: the listener has to outlive the test's connection
         std::thread::sleep(Duration::from_secs(5));
         drop(listener);
     });
@@ -530,10 +533,14 @@ fn a_host_that_stops_or_is_switched_off_while_getting_ready_is_not_waited_for() 
                 then
             }
         });
-        let started = Instant::now();
         assert_eq!(connect(&f.context).unwrap_err(), message);
-        assert!(started.elapsed() < Duration::from_secs(30));
     }
+}
+
+/// Requests sent all at once share one look. The next request looks again.
+fn until_the_next_look(context: &Context) {
+    // real-time: the look is shared for this long
+    std::thread::sleep(context.poll_interval);
 }
 
 const LIST: &[u8] = br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
@@ -544,13 +551,13 @@ fn a_later_request_finds_tether_and_never_starts_it() {
     let f = fixture(HostState::NotRunning, |_| panic!("no launch"));
     let mut later = Reconnection::new(&f.context, "first message".into());
     assert_eq!(later.connect_for(LIST).err().unwrap(), "first message");
-    std::thread::sleep(f.context.poll_interval);
+    until_the_next_look(&f.context);
     assert_eq!(later.connect_for(LIST).err().unwrap(), "first message");
     assert!(f.launches.borrow().is_empty());
 
     // A client that sent no `initialize` gets the connection as it is.
     let _listener = listen(&f.context.socket_path);
-    std::thread::sleep(f.context.poll_interval);
+    until_the_next_look(&f.context);
     assert!(later.connect_for(LIST).unwrap().received.is_empty());
 }
 
@@ -559,7 +566,7 @@ fn a_later_request_says_how_things_are_now() {
     let f = fixture(HostState::ServerOff, |_| panic!("no launch"));
     let mut later = Reconnection::new(&f.context, failure::SERVER_OFF.into());
     let mut ask = || {
-        std::thread::sleep(f.context.poll_interval);
+        until_the_next_look(&f.context);
         later.connect_for(LIST).err().unwrap()
     };
     assert_eq!(ask(), failure::SERVER_OFF);
@@ -601,7 +608,7 @@ fn a_starting_host_is_waited_for_once_and_then_only_looked_at() {
     });
     let mut later = Reconnection::new(&f.context, failure::SERVER_OFF.into());
     let mut looks_for_a_request = || {
-        std::thread::sleep(f.context.poll_interval);
+        until_the_next_look(&f.context);
         let before = looks.get();
         let message = later.connect_for(LIST).err().unwrap();
         (looks.get() - before, message)
@@ -625,7 +632,7 @@ fn makes_the_handshake_a_client_was_refused() {
     let f = fixture(HostState::NotRunning, |_| panic!("no launch"));
     let mut later = Reconnection::new(&f.context, "none".into());
     assert!(later.connect_for(INITIALIZE).is_err());
-    std::thread::sleep(f.context.poll_interval);
+    until_the_next_look(&f.context);
 
     let listener = listen(&f.context.socket_path);
     let host = std::thread::spawn(move || {

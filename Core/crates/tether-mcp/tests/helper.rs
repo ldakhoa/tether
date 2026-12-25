@@ -194,7 +194,7 @@ fn a_failed_launch_is_reported() {
 /// to a server that is off.
 #[test]
 fn agents_wait_for_a_host_that_is_getting_ready() {
-    let socket = scratch_socket_path("helper");
+    let socket = tether_scratch::socket_path("helper");
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = AgentServer::starting(tool_host(), socket.clone(), "0.1.0");
     let agents = [(); 2].map(|()| {
@@ -205,6 +205,7 @@ fn agents_wait_for_a_host_that_is_getting_ready() {
             replies
         })
     });
+    // real-time: longer than the second given to a server that is off
     std::thread::sleep(Duration::from_millis(1800));
     runtime.block_on(server.start()).unwrap();
     for agent in agents {
@@ -221,7 +222,7 @@ fn agents_wait_for_a_host_that_is_getting_ready() {
 fn a_refused_agent_works_once_the_server_is_on() {
     let tap = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tap", "arguments": {"label": "Sign In"}}});
     for next in [vec![tap.clone()], vec![initialize(), tap]] {
-        let socket = scratch_socket_path("helper");
+        let socket = tether_scratch::socket_path("helper");
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let server = server(socket.clone());
         let mut child = helper(&socket, &[]);
@@ -242,6 +243,7 @@ fn a_refused_agent_works_once_the_server_is_on() {
             "{refused}"
         );
         runtime.block_on(server.start()).unwrap();
+        // real-time: requests sent all at once share one look, for 50 ms
         std::thread::sleep(Duration::from_millis(100));
         let mut last = Value::Null;
         for request in &next {

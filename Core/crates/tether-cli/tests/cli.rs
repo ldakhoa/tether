@@ -872,7 +872,7 @@ fn status_with_the_server_off() {
 
 #[test]
 fn a_command_waits_for_a_host_that_is_getting_ready() {
-    let socket = scratch_socket_path("cli");
+    let socket = tether_scratch::socket_path("cli");
     let registry = DeviceRegistry::new(vec![Arc::new(FakeBackend::new())]);
     let host = ToolHost::new(
         registry,
@@ -887,6 +887,7 @@ fn a_command_waits_for_a_host_that_is_getting_ready() {
     let path = socket.clone();
     let command =
         std::thread::spawn(move || run(&path, &["devices"], &[("TETHER_MCP_NO_LAUNCH", "")]));
+    // real-time: longer than the second given to a server that is off
     std::thread::sleep(Duration::from_millis(1800));
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(server.start()).unwrap();
