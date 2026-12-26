@@ -138,9 +138,6 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly, copy) NSString *callbackKind;
 
 /// Registers for frame and surface-replacement callbacks. Handlers run on a private serial queue.
-- (BOOL)startWithFrameHandler:(void (NS_SWIFT_SENDABLE ^)(void))frameHandler
-               surfaceHandler:(void (NS_SWIFT_SENDABLE ^)(IOSurface *_Nullable surface))surfaceHandler
-                        error:(NSError **)error;
 /// `propertiesHandler` runs when the screen's properties change.
 - (BOOL)startWithFrameHandler:(void (NS_SWIFT_SENDABLE ^)(void))frameHandler
                surfaceHandler:(void (NS_SWIFT_SENDABLE ^)(IOSurface *_Nullable surface))surfaceHandler
