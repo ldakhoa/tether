@@ -283,7 +283,7 @@ Names, labels and version numbers take up to 100 characters on one line.
 
 ### `POST /api/v1/builds`
 
-Uploads a build. For iOS send a simulator app, or an app signed for real devices, in a `.app.zip`,
+Uploads a build. For iOS send a simulator app, or an app signed for real devices, in a `.zip`,
 `.tar.gz` or `.tgz`, or an `.ipa`; for Android an `.apk`. The hub reads from the executable which of
 the two an iOS app is and answers it in `target`. It never signs an app. The hub finds the app by
 its bundle id for the platform, or adds it. The size limit is `TETHER_MAX_BUILD_BYTES` (500 MiB
@@ -6735,10 +6735,10 @@ and never described.
 | macs.connected | integer | Connected now. |
 | macs.total | integer | In the fleet. |
 | load | object | The load of the Macs that reported in the last 20 seconds. |
-| load.cpu | number\|null | Their mean processor use in percent. |
+| load.cpu | number\|null | Their mean processor use in percent. A computer connected several times counts once here. |
 | load.memory | number\|null | Their mean memory use in percent. |
 | load.level | "unknown"\|"calm"\|"busy"\|"overloaded" | The load of the busiest one in a word. |
-| load.macs | integer | How many reported. |
+| load.macs | integer | How many computers reported. |
 | waiting | object | Bookings that wait for a device. |
 | waiting.total | integer | Everyone's. |
 | waiting.mine | [object] | Your own, oldest first, at most 200. |
@@ -7134,6 +7134,7 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | runtimes.missing | [string] | Platforms it has none for. |
 | rescan_after | integer? | For administrators in `GET /api/fleet`, when the Mac can look for runtimes again: seconds until it takes the next request. |
 | events_url | string? | For administrators in `GET /api/fleet`: where the Mac's [events](#get-apioperationsevents) are. |
+| computer | string? | For administrators in `GET /api/fleet`, when one computer is connected several times: the id of the first of those Macs, the same on each. Their `load` is that one computer's. |
 | devices | [Device] | Its devices. |
 
 `GET /api/fleet` adds two lists when there is something to say:

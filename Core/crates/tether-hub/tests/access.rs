@@ -388,6 +388,7 @@ async fn live_https_and_wss_share_admission_and_survive_certificate_rotation() {
         protocol: PROTOCOL_VERSION,
         tether_version: "0.0.0".into(),
         features: Vec::new(),
+        machine: None,
     };
     control
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

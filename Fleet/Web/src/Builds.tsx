@@ -4,7 +4,7 @@ import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Choice, SearchField } from './Filters.tsx';
 import { AppsResize } from './SidebarResize.tsx';
 import { Badge } from './components/ui/badge.tsx';
-import { ArrowLeft, Box, Boxes, ChevronRight, Eye, Image, ListChecks, MonitorSmartphone, Timer } from 'lucide-react';
+import { ArrowLeft, Box, Boxes, ChevronRight, Eye, Image, ListChecks, MonitorSmartphone, Timer, Upload } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FleetReview } from '../../../Packages/TetherWebShared/FleetReview.tsx';
@@ -168,9 +168,11 @@ export const Builds = memo(function Builds({ library }: { library: BuildLibrary 
       <div className="grid size-11 place-items-center rounded-xl border border-border bg-muted text-muted-foreground"><Box size={22} strokeWidth={1.6} aria-hidden /></div>
       <div>
         <h3 className="text-sm font-semibold">No builds yet</h3>
-        <p className="mt-1 text-[13px] text-muted-foreground">Shared builds appear here for testing and review. You can already explore the fleet without a build.</p>
+        <p className="mt-1 text-[13px] text-muted-foreground">{library.upload
+          ? 'Drop an iOS app or an APK anywhere on this page, or choose a file. Its app is added automatically.'
+          : 'Shared builds appear here for testing and review. You can already explore the fleet without a build.'}</p>
       </div>
-      <a className={buttonVariants()} href="#macs"><MonitorSmartphone size={14} aria-hidden />Browse Devices</a>
+      {library.upload ? <Button onClick={library.upload}><Upload size={14} aria-hidden />Upload Build…</Button> : <a className={buttonVariants()} href="#macs"><MonitorSmartphone size={14} aria-hidden />Browse Devices</a>}
     </div>, waiting,
   );
   if ('review' in library) return createPortal(<>

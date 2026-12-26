@@ -11,7 +11,7 @@ import { Switch } from './components/ui/switch.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { ChevronRight, Ellipsis, Eye, Laptop, ListFilter, Monitor, RefreshCw, SlidersHorizontal, Star } from 'lucide-react';
 import { useCallback, useId, useState, type ReactNode } from 'react';
-import { hasDeviceFilters, toggleFavoritesOnly, type DeviceRow, type FleetView, type MacRow } from './dashboard.ts';
+import { byComputer, hasDeviceFilters, sharedReading, toggleFavoritesOnly, type DeviceRow, type FleetView, type MacRow } from './dashboard.ts';
 import { SessionList } from './Sessions.tsx';
 import { EmptyDevices } from './EmptyDevices.tsx';
 import { emptyDevicesState } from './emptyDevices.ts';
@@ -94,55 +94,113 @@ export function WaitingSessions({ fleet }: { fleet: FleetView }) {
   </div>;
 }
 
+function MacHeading({ name, state, connected, children }: {
+  name: string; state: string; connected: boolean; children?: ReactNode;
+}) {
+  return <div className="flex items-center gap-3">
+    <Monitor className="text-secondary" size={22} aria-hidden />
+    <div className="min-w-0 flex-1 wrap-anywhere">
+      <h3 className="text-sm font-semibold">{name}</h3>
+      <MacState state={state} connected={connected} />
+    </div>
+    {children}
+  </div>;
+}
+
+function MacState({ state, connected }: { state: string; connected: boolean }) {
+  return <div className="flex items-start gap-1.5 text-xs text-secondary" data-tone={connected ? 'free' : ''}>
+    <span className="fleet-dot" aria-hidden />{state}
+  </div>;
+}
+
+/** A Mac's readings, the first of them its load. */
+function MacReadings({ mac, more, noteId }: { mac: Omit<MacRow, 'open'>; more: string[][]; noteId?: string }) {
+  const measurements = [['Load', mac.levelText], ['Processor', mac.cpu], ['Memory', mac.memory], ...more];
+  return <>
+    <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-separator pt-3 sm:grid-cols-4">
+      {measurements.map(([label, value], index) => (
+        <div key={label} className="min-w-0">
+          <dt className="text-xs text-secondary">{label}</dt>
+          <dd className="mt-0.5 truncate font-medium tabular-nums" title={value}>
+            {index === 0 && <span className={`mark ${mac.level}`} aria-hidden />}{value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+    {mac.note && <p id={noteId} className={`mt-2 text-xs ${mac.over ? 'text-error' : 'text-secondary'}`}>{mac.note}</p>}
+  </>;
+}
+
+function MacRescan({ mac }: { mac: Omit<MacRow, 'open'> }) {
+  return mac.rescan && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-separator pt-2 text-xs text-secondary">
+    <span role="status" className="min-w-28 flex-1">{mac.rescan.pending ? 'Requesting rescan…'
+      : mac.rescan.wait ? `Rescan requested · retry in ${mac.rescan.wait}s` : 'Devices, runtimes and images'}</span>
+    <Button hub variant="ghost" size="sm" aria-label={`Rescan devices and runtimes on ${mac.name}`}
+      disabled={!mac.rescan.request} focusableWhenDisabled onClick={mac.rescan.request ?? undefined}>
+      <RefreshCw className={mac.rescan.pending ? 'motion-safe:animate-spin' : ''} size={13} aria-hidden />Rescan
+    </Button>
+  </div>;
+}
+
+function MacInventory({ inventory }: { inventory: MacRow['inventory'] }) {
+  return inventory && <details className="group mt-3 border-t border-separator pt-2 text-xs">
+    <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 font-medium text-secondary hover:text-foreground">
+      <ChevronRight size={14} className="group-open:rotate-90" aria-hidden />
+      {inventory.label}
+    </summary>
+    <div className="space-y-1.5 pt-1 pl-5 wrap-anywhere">
+      {inventory.available.length ? <ul className="space-y-1.5">
+        {inventory.available.map(name => <li key={name}>{name}</li>)}
+      </ul> : <p>No compatible runtimes or images.</p>}
+      {inventory.missing.map(message => <p className="text-secondary" key={message}>{message}</p>)}
+    </div>
+  </details>;
+}
+
+const freeLabel = (mac: Omit<MacRow, 'open'>) => mac.browserDisabled ? 'Free for automation' : 'Free devices';
+
 export function MacCard({ mac, children, noteId, availability, management }: {
   mac: Omit<MacRow, 'open'>; children: ReactNode; noteId?: string; availability?: string; management?: ReactNode;
 }) {
-  const measurements = [['Load', mac.levelText], ['Processor', mac.cpu], ['Memory', mac.memory],
-    availability ? ['For this build', availability] : [mac.browserDisabled ? 'Free for automation' : 'Free devices', mac.free]];
   return (
     <div className="fleet-card px-4 py-3">
-      <div className="flex items-center gap-3">
-        <Monitor className="text-secondary" size={22} aria-hidden />
-        <div className="min-w-0 flex-1 wrap-anywhere">
-          <h3 className="text-sm font-semibold">{mac.name}</h3>
-          <div className="flex items-start gap-1.5 text-xs text-secondary" data-tone={mac.connected ? 'free' : ''}>
-            <span className="fleet-dot" aria-hidden />{mac.state}
-          </div>
-        </div>
-        {children}
-      </div>
-      <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-separator pt-3 sm:grid-cols-4">
-        {measurements.map(([label, value], index) => (
-          <div key={label} className="min-w-0">
-            <dt className="text-xs text-secondary">{label}</dt>
-            <dd className="mt-0.5 truncate font-medium tabular-nums" title={value}>
-              {index === 0 && <span className={`mark ${mac.level}`} aria-hidden />}{value}
-            </dd>
-          </div>
-        ))}
-      </dl>
-      {mac.note && <p id={noteId} className={`mt-2 text-xs ${mac.over ? 'text-error' : 'text-secondary'}`}>{mac.note}</p>}
-      {mac.rescan && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-separator pt-2 text-xs text-secondary">
-        <span role="status" className="min-w-28 flex-1">{mac.rescan.pending ? 'Requesting rescan…'
-          : mac.rescan.wait ? `Rescan requested · retry in ${mac.rescan.wait}s` : 'Devices, runtimes and images'}</span>
-        <Button hub variant="ghost" size="sm" aria-label={`Rescan devices and runtimes on ${mac.name}`}
-          disabled={!mac.rescan.request} focusableWhenDisabled onClick={mac.rescan.request ?? undefined}>
-          <RefreshCw className={mac.rescan.pending ? 'motion-safe:animate-spin' : ''} size={13} aria-hidden />Rescan
-        </Button>
-      </div>}
+      <MacHeading name={mac.name} state={mac.state} connected={mac.connected}>{children}</MacHeading>
+      <MacReadings mac={mac} noteId={noteId} more={[availability ? ['For this build', availability] : [freeLabel(mac), mac.free]]} />
+      <MacRescan mac={mac} />
       {management}
-      {mac.inventory && <details className="group mt-3 border-t border-separator pt-2 text-xs">
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 font-medium text-secondary hover:text-foreground">
-          <ChevronRight size={14} className="group-open:rotate-90" aria-hidden />
-          {mac.inventory.label}
-        </summary>
-        <div className="space-y-1.5 pt-1 pl-5 wrap-anywhere">
-          {mac.inventory.available.length ? <ul className="space-y-1.5">
-            {mac.inventory.available.map(name => <li key={name}>{name}</li>)}
-          </ul> : <p>No compatible runtimes or images.</p>}
-          {mac.inventory.missing.map(message => <p className="text-secondary" key={message}>{message}</p>)}
-        </div>
-      </details>}
+      <MacInventory inventory={mac.inventory} />
+    </div>
+  );
+}
+
+/** One computer that is connected several times: its load once, then what each connection offers. */
+export function ComputerCard({ macs, open, management }: {
+  macs: MacRow[]; open: (mac: MacRow) => ReactNode; management?: (id: string) => ReactNode;
+}) {
+  const { reading, inventory } = sharedReading(macs);
+  const connected = macs.filter(mac => mac.connected);
+  const lead = connected.find(mac => !mac.browserDisabled) ?? macs[0];
+  return (
+    <div className="fleet-card px-4 py-3">
+      <MacHeading name={lead.name} state={`One Mac · ${connected.length} of ${macs.length} connections active`}
+        connected={connected.length > 0} />
+      <MacReadings mac={reading} more={[]} />
+      <div className="mt-3 grid gap-3">
+        {macs.map(mac => <div key={mac.id} role="group" aria-label={mac.name} className="rounded-lg border border-separator px-3 py-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="min-w-0 flex-1 basis-44 wrap-anywhere">
+              <h4 className="text-sm font-medium">{mac.name}</h4>
+              <MacState state={mac.state} connected={mac.connected} />
+              <p className="text-xs text-secondary tabular-nums">{freeLabel(mac)}: {mac.free}</p>
+            </div>
+            {open(mac)}
+          </div>
+          <MacRescan mac={mac} />
+          {management?.(mac.id)}
+          {!inventory && <MacInventory inventory={mac.inventory} />}
+        </div>)}
+      </div>
+      <MacInventory inventory={inventory} />
     </div>
   );
 }
@@ -278,12 +336,15 @@ function FleetAvailability() {
 }
 
 export function MacResources({ fleet }: { fleet: FleetView }) {
-  const connected = fleet.hosts.filter(host => host.connected).length;
+  const computers = byComputer(fleet.hosts);
+  const connected = computers.filter(macs => macs.some(mac => mac.connected)).length;
+  const open = (mac: MacRow) => <Button hub variant="outline" size="sm" aria-label={`Open Mac ${mac.name}`}
+    disabled={!fleet.canOpen || !mac.connected || mac.browserDisabled} onClick={mac.open}>Open Mac</Button>;
   const cards = (control?: (id: string) => ReactNode) => (
       <div className="grid gap-3">
-        {fleet.hosts.map(mac => <MacCard key={mac.id} mac={mac} management={control?.(mac.id)}>
-          <Button hub variant="outline" size="sm" disabled={!fleet.canOpen || !mac.connected || mac.browserDisabled} onClick={mac.open}>Open Mac</Button>
-        </MacCard>)}
+        {computers.map(macs => macs.length > 1
+          ? <ComputerCard key={macs[0].id} macs={macs} open={open} management={control} />
+          : <MacCard key={macs[0].id} mac={macs[0]} management={control?.(macs[0].id)}>{open(macs[0])}</MacCard>)}
         {!fleet.hosts.length && <p className="text-secondary">{fleet.role === 'admin' ? 'No Macs have been added to this fleet yet. Add one as shown under Devices.' : 'No Macs have been added to this fleet yet. Ask an administrator to add one.'}</p>}
       </div>
   );
@@ -291,7 +352,7 @@ export function MacResources({ fleet }: { fleet: FleetView }) {
     <div className="mb-3 w-full">
       <div className="fleet-page-header justify-between">
         <h2 className="text-lg font-semibold tracking-tight">Mac resources</h2>
-        <span className="text-xs text-secondary">{connected} of {fleet.hosts.length} connected</span>
+        <span className="text-xs text-secondary">{connected} of {computers.length} connected</span>
       </div>
       {fleet.accounts && <FleetAvailability key={fleet.memberId} />}
       {fleet.accounts && fleet.role === 'admin'

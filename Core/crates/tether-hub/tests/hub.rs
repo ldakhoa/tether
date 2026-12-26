@@ -1233,6 +1233,7 @@ impl HandMac {
             protocol: PROTOCOL_VERSION,
             tether_version: "0.0.0".into(),
             features: Vec::new(),
+            machine: None,
         };
         control
             .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -1367,6 +1368,7 @@ async fn only_shared_session_hosts_can_negotiate_member_confirmations() {
             protocol: PROTOCOL_VERSION,
             tether_version: "test".into(),
             features: features.into_iter().map(str::to_owned).collect(),
+            machine: None,
         };
         mac.control
             .send(Message::text(serde_json::to_string(&hello).unwrap()))

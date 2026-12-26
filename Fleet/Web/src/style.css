@@ -206,7 +206,19 @@ progress {
 progress::-webkit-progress-bar { background: var(--selection); }
 progress::-webkit-progress-value { border-radius: inherit; background: var(--ring); }
 progress::-moz-progress-bar { border-radius: inherit; background: var(--ring); }
-progress:indeterminate { appearance: auto; }
+/* Styled, a bar of unknown length is an empty, still track in some browsers, so its movement is drawn here. */
+progress:indeterminate {
+  background: linear-gradient(var(--ring), var(--ring)) 0 0 / 35% 100% no-repeat, var(--selection);
+  animation: progress-working 1.1s ease-in-out infinite alternate;
+}
+progress:indeterminate::-webkit-progress-bar { background: transparent; }
+progress:indeterminate::-moz-progress-bar { background: transparent; }
+@media (prefers-reduced-motion: reduce) {
+  progress:indeterminate { background: var(--ring); animation: progress-waiting 1.5s ease-in-out infinite alternate; }
+}
+@keyframes progress-working { to { background-position: 100% 0, 0 0; } }
+@keyframes progress-waiting { to { opacity: 0.4; } }
+#builds #library-message.success { margin-bottom: 10px; color: var(--online); font-weight: 500; }
 body.account[data-dashboard] #capture-detail { max-width: 60ch; margin: 6px 0 12px; }
 body.account[data-dashboard] #capture-feedback { grid-column: 1 / -1; margin-top: 6px; color: var(--overloaded); }
 body.account[data-dashboard] #capture-feedback:empty { display: none; }

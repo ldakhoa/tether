@@ -1095,7 +1095,7 @@ function publishDashboard() {
     })),
     waiting: overview || view === 'builds' ? waitingSessions(sessions.rows) : [],
     hosts: overview || view === 'resources' ? fleet.hosts.map(host => ({
-      ...cardModel(host, now), id: host.id, name: host.name, connected: host.connected, open: () => open(host, null),
+      ...cardModel(host, now), id: host.id, name: host.name, connected: host.connected, computer: host.computer, open: () => open(host, null),
       create: manage(host, null), rescan: rescanControl(fleet, host),
     })) : [],
     range, ranges: RANGES.map(option => ({ value: option.id, label: option.label })),
@@ -1357,6 +1357,35 @@ function chart(host, data, boxWidth) {
   return figure;
 }
 
+/**
+ * The hosts to chart, with the connections of one computer (`computer` in the fleet's list) as
+ * one: they report the same processor and memory, so only their devices add up.
+ */
+function chartHosts(hosts) {
+  const computers = new Map((lastFleet?.hosts ?? []).map((host) => [host.id, host.computer]));
+  const groups = new Map();
+  for (const host of hosts) {
+    const key = computers.get(host.id) ?? host.id;
+    groups.set(key, [...groups.get(key) ?? [], host]);
+  }
+  return [...groups.values()].map((group) => {
+    if (group.length === 1) return group[0];
+    const samples = new Map();
+    for (const sample of group.flatMap((host) => host.samples)) {
+      const same = samples.get(sample.t);
+      samples.set(sample.t, !same ? sample : {
+        ...same,
+        cpu_max: Math.max(same.cpu_max, sample.cpu_max), memory_max: Math.max(same.memory_max, sample.memory_max),
+        free: same.free + sample.free, devices: same.devices + sample.devices, starting: same.starting || sample.starting,
+      });
+    }
+    return {
+      ...group[0], name: group.map((host) => host.name).join(', '), connected: group.some((host) => host.connected),
+      samples: [...samples.values()].sort((first, second) => first.t - second.t),
+    };
+  });
+}
+
 function setRange(next) {
   if (range === next || !RANGES.some(option => option.id === next)) return;
   range = next;
@@ -1384,7 +1413,7 @@ function renderResources(data) {
       chartsView.append(element('p', 'detail', 'No Mac is connected or has reported its load in the last 30 days.'));
     }
     const width = chartWidth();
-    for (const host of data.hosts) chartsView.append(chart(host, data, width));
+    for (const host of chartHosts(data.hosts)) chartsView.append(chart(host, data, width));
   });
 }
 

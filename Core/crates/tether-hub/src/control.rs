@@ -76,11 +76,12 @@ pub async fn run(
         Ok(Some(HostMessage::Hello { features, .. }))
             if features.iter().any(|f| f == tether_hub_link::protocol::FEATURE_EVENTS)
     );
-    let (tether_version, features) = match hello {
+    let (tether_version, machine, features) = match hello {
         Ok(Some(HostMessage::Hello {
             protocol,
             tether_version,
             features,
+            machine,
         })) => {
             if protocol != PROTOCOL_VERSION {
                 let reason = format!(
@@ -100,6 +101,7 @@ pub async fn run(
             let lists = |name: &str| features.iter().any(|feature| feature == name);
             (
                 version,
+                machine,
                 HostFeatures {
                     disconnect_grace: lists(FEATURE_DISCONNECT_GRACE),
                     runtimes: lists(FEATURE_RUNTIMES),
@@ -193,6 +195,7 @@ pub async fn run(
         .await;
         return;
     };
+    shared.set_machine(&record.id, connection, machine);
     crate::log_open(
         crate::LogLevel::Info,
         &format!("Mac {} connected", record.id),
