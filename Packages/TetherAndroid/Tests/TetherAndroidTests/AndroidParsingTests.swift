@@ -441,6 +441,26 @@ struct DisplayParsingTests {
         #expect(AndroidParsing.orientation(rotation: 1) == .landscapeLeft)
     }
 
+    @Test func rotationFollowsTheDeviceWhenALiveScreenAddsADisplay() {
+        let device = "  Display: mDisplayId=0 (organized)\n    mRotation=1\n    mCurrentRotation=ROTATION_90\n"
+        let mirror = "  Display: mDisplayId=12\n    mRotation=0\n"
+        let fixed = mirror + "    mCurrentRotation=ROTATION_0\n"
+        #expect(AndroidParsing.displayRotation(mirror + device) == 1)
+        #expect(AndroidParsing.displayRotation(fixed + device) == 1)
+        #expect(AndroidParsing.displayRotation(device + fixed) == 1)
+        let legacy = "Display: mDisplayId=0\n    mRotation=3 mAltOrientation=false\n"
+        #expect(AndroidParsing.displayRotation(legacy + fixed) == 3)
+        #expect(AndroidParsing.displayRotation(mirror + legacy) == 3)
+        #expect(AndroidParsing.displayRotation(legacy + "    mCurrentRotation=ROTATION_180\n") == 2)
+    }
+
+    @Test func missingDeviceRotationDoesNotFallBackToAnotherDisplay() {
+        let other = "Display: mDisplayId=10\n    mCurrentRotation=ROTATION_0\n"
+        #expect(AndroidParsing.displayRotation(other) == nil)
+        #expect(AndroidParsing.displayRotation("Display: mDisplayId=0\n" + other) == nil)
+        #expect(AndroidParsing.displayRotation(other + "Display: mDisplayId=0\n    mRotation=4") == nil)
+    }
+
     @Test func framesAreTurnedBackToNative() {
         #expect(AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: 0) == 0)
         #expect(AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: 2) == 2)
