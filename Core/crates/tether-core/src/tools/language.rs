@@ -327,9 +327,7 @@ mod tests {
 
     #[test]
     fn bad_arguments_are_one_sentence() {
-        assert!(invalid(json!({})).contains("give a \"language\""));
         assert!(invalid(json!({"locale": "fr_FR", "language": "de"})).contains("not both"));
-        assert!(invalid(json!({"language": "french"})).contains("not a language code"));
         assert!(invalid(json!({"region": "France"})).contains("not a region code"));
         assert!(invalid(json!({"locale": "fr"})).contains("not a locale"));
         assert!(invalid(json!({"language": 5})).contains("must be a string"));

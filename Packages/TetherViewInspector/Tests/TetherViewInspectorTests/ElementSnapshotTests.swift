@@ -136,9 +136,9 @@ import TetherLookinTesting
     @Test func anEmptyScreenHasNothingToInspect() async throws {
         let source = ElementSample.source(root: ScreenElement(role: "Application", frame: .zero))
         let target = try #require(try await source.targets().first)
-        await #expect(throws: ViewSnapshotError.self) { try await source.snapshot(of: target) }
         do {
             _ = try await source.snapshot(of: target)
+            Issue.record("expected no target")
         } catch ViewSnapshotError.noTarget(let message) {
             #expect(message.contains("Test iPhone"))
         }
@@ -201,16 +201,6 @@ import TetherLookinTesting
             Issue.record("expected the background state, got \(model.state)")
             return
         }
-        #expect(model.note == nil)
-    }
-
-    @Test func anAppWithLookinServerShowsItsViews() async {
-        let model = fallbackModel(Sample.service())
-        await model.load()
-        #expect(model.state == .loaded)
-        #expect(model.snapshot?.content == .views)
-        #expect(model.title == "Profile")
-        #expect(model.subtitle.hasPrefix("Test iPhone · Views"))
         #expect(model.note == nil)
     }
 

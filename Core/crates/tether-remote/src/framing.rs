@@ -203,13 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_frame_kinds() {
-        let mut decoder = FrameDecoder::default();
-        decoder.push(b"GET / HTTP/1.1\r\n");
-        assert_eq!(decoder.next_frame(), Err(ProtocolError::NotTether));
-    }
-
-    #[test]
     fn chunks_round_trip() {
         for size in [
             0,

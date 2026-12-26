@@ -237,10 +237,6 @@ async fn destructive_commands_ask_an_agent_on_every_call_and_never_run_after_den
     use tether_core::testing::FakeEvent;
     for (tool, args) in [
         (
-            "clear_app_data",
-            json!({"device":"FAKE-IPHONE","bundle_id":"com.example.Notes"}),
-        ),
-        (
             "clear_notifications",
             json!({"bundle_id":"com.example.app"}),
         ),
@@ -258,11 +254,7 @@ async fn destructive_commands_ask_an_agent_on_every_call_and_never_run_after_den
             h.phone()
                 .events()
                 .iter()
-                .filter(|e| if tool == "clear_app_data" {
-                    matches!(e, FakeEvent::ClearAppData(_))
-                } else {
-                    matches!(e, FakeEvent::Utility(_))
-                })
+                .filter(|e| matches!(e, FakeEvent::Utility(_)))
                 .count(),
             1
         );

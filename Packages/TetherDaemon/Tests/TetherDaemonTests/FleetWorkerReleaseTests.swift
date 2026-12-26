@@ -21,7 +21,7 @@ struct FleetWorkerReleaseTests {
         let monitor = FleetWorkerCapacity.monitorWorker(worker, device: "one", pool: nil, stopped: {
             readings.withLock { $0 += 1 }
             return true
-        }) { Issue.record("A stopped guest needs no claim check") }
+        }, every: .milliseconds(5)) { Issue.record("A stopped guest needs no claim check") }
         let retirement = await monitor.value
         #expect(retirement?.cause == .crashed)
         #expect(readings.withLock { $0 } == 2)
@@ -39,8 +39,12 @@ struct FleetWorkerReleaseTests {
                 count += 1
                 return count % 2 == 1
             }
-        }) {}
-        try await Task.sleep(for: .seconds(7))
+        }, every: .milliseconds(5)) {}
+        let deadline = ContinuousClock.now + .seconds(10)
+        while flips.withLock({ $0 }) < 4, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(flips.withLock { $0 } >= 4)
         monitor.cancel()
         #expect(await monitor.value == nil)
         #expect(await !worker.fleetInventory().retiring)
@@ -63,7 +67,9 @@ struct FleetWorkerReleaseTests {
     @Test func aReleaseRequestRetiresOnlyAnUnclaimedDevice() async throws {
         FleetWorkerRelease.install(output: DaemonOutput(json: false))
         let idle = await startedWorker("idle")
-        let monitor = FleetWorkerCapacity.monitorWorker(idle, device: "idle", pool: nil) {}
+        let monitor = FleetWorkerCapacity.monitorWorker(
+            idle, device: "idle", pool: nil, every: .milliseconds(5)
+        ) {}
         let before = FleetWorkerRelease.requests
         try await Task.sleep(for: .milliseconds(200))
         raise(SIGUSR1)
@@ -108,14 +114,24 @@ struct FleetWorkerReleaseTests {
         }
         await worker.update(devices: [])
         let releasesBefore = FleetWorkerRelease.requests
-        let monitor = FleetWorkerCapacity.monitorWorker(
-            worker, device: "late", pool: nil, releasesBefore: releasesBefore
-        ) {}
         raise(SIGUSR1)
         for _ in 0..<50 where FleetWorkerRelease.requests == releasesBefore {
             try await Task.sleep(for: .milliseconds(20))
         }
-        try await Task.sleep(for: .milliseconds(500))
+        try #require(FleetWorkerRelease.requests > releasesBefore)
+        // Asked right after a refused release, so a first reading means one was refused.
+        let refusals = Mutex(0)
+        let monitor = FleetWorkerCapacity.monitorWorker(
+            worker, device: "late", pool: nil, releasesBefore: releasesBefore, stopped: {
+                refusals.withLock { $0 += 1 }
+                return false
+            }, every: .milliseconds(20)
+        ) {}
+        let deadline = ContinuousClock.now + .seconds(10)
+        while refusals.withLock({ $0 }) == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(refusals.withLock { $0 } > 0)
         #expect(await !worker.fleetInventory().retiring)
         await worker.update(devices: [SessionDevice(id: "late", name: "late", isRunning: true, isReal: false)])
         let timeout = Task {

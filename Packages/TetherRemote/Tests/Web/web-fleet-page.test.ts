@@ -97,12 +97,16 @@ test('a signed-out page says so once and does not keep asking the hub', async co
   });
   const connection = connectionFor();
   context.after(() => connection.leave());
+  // A retry, were one scheduled, would land on this clock.
+  context.mock.timers.enable({ apis: ['setTimeout'] });
   connection.start();
-  await new Promise(resolve => setTimeout(resolve, 50));
+  for (let turn = 0; turn < 100 && connection.state.name !== 'signedOut'; turn++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
   assert.equal(connection.state.name, 'signedOut');
   assert.match(connection.state.message, /signed out/i);
   assert.doesNotMatch(connection.state.message, /failed to fetch|HTTP 401/i);
-  await new Promise(resolve => setTimeout(resolve, 1_500));
+  context.mock.timers.tick(1_500);
   assert.equal(asked, 1, 'no retry while signed out');
 });
 

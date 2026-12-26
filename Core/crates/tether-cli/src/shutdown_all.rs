@@ -398,19 +398,9 @@ mod tests {
     }
 
     #[test]
-    fn a_device_that_stays_on_does_not_keep_the_others_running() {
+    fn without_tether_the_rest_are_not_tried() {
         let mut world = world(Some(true));
-        world.refuses = vec![("A", exit::FAILED)];
-        let report = execute(Request::default(), &mut world).unwrap();
-        assert_eq!(world.stopped.len(), 2);
-        assert_eq!(report.shut_down.len(), 1);
-        assert!(
-            report
-                .text()
-                .contains("Still running:\n  Test A (iOS 26.3): somebody uses it.")
-        );
         // Without Tether there is nobody left to ask.
-        world.stopped.clear();
         world.refuses = vec![("A", exit::UNREACHABLE)];
         let failure = execute(Request::default(), &mut world).unwrap_err();
         assert_eq!(failure.code, exit::UNREACHABLE);

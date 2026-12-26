@@ -38,8 +38,8 @@ final class WebInspectorAdapter: FfiWebInspectorHost {
     }
 
     /// Reads each device's session from the registry.
-    convenience init(_ service: any WebInspectorService, registry: DeviceRegistry) {
-        self.init(service) { try await registry.session(for: $0) }
+    convenience init(_ service: any WebInspectorService, consoleSettle: Duration, registry: DeviceRegistry) {
+        self.init(service, consoleSettle: consoleSettle) { try await registry.session(for: $0) }
     }
 
     // MARK: FfiWebInspectorHost

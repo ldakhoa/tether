@@ -768,7 +768,7 @@ impl SessionsGate for Gate {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cleanup_waits_until_the_device_sessions_let_the_phone_go() {
     let lab = Lab::new(vec![android("SERIAL-A")]);
     let phone = lab.enroll("SERIAL-A").await.unwrap();
@@ -836,7 +836,7 @@ impl Operation {
 
 const LATE: &str = "com.example.late";
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_app_whose_install_ends_after_its_hold_is_removed_before_the_phone_is_offered() {
     let lab = Lab::new(vec![android("SERIAL-A")]);
     let phone = lab.enroll("SERIAL-A").await.unwrap();

@@ -16,7 +16,7 @@ import { DemoHost, AGENT_PAUSE_MS, FOLD_MS, MIRROR_MAX_WIDTH, POSTURE_ANGLES, TR
 import { DemoClient, percentile } from '../../Web/src/demo/client.ts';
 import type { View } from '../../Web/src/demo/renderer.ts';
 import { FIRST_CALL_MS } from '../../Web/src/demo/agent.ts';
-import { RESERVE_MS, TEST_EMAIL, TEST_PASSWORD } from '../../Web/src/demo/lakeside.ts';
+import { RESERVE_MS, SIGN_IN_MS, TEST_EMAIL, TEST_PASSWORD } from '../../Web/src/demo/lakeside.ts';
 import { DEVICES, DUO_ID, FLOW, IPHONE_ID, PICTURE_SCALE, PIXEL_ID, SCREEN_NAMES, type Box, type Layout, type ScreenName } from '../../Web/src/demo/screens.ts';
 import { applyLandingMessage, frameMessage } from '../../Web/src/demo/start.ts';
 import { requestedAppearance, requestedTab, requestedTheme, seededStorage } from '../../Web/src/demo/storage.ts';
@@ -155,7 +155,8 @@ test('a missed tap briefly reveals targets only on the tapped device and a hit c
   assert.equal(phone.app.state.favorite, true);
 });
 
-test('books Lakeside from touch messages: reserving, booked, the trip, back to Stays and the listing', async () => {
+test('books Lakeside from touch messages: reserving, booked, the trip, back to Stays and the listing', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_765_000_000_000 });
   const host = makeHost();
   const client = connect(host);
   const screens: ScreenName[] = [];
@@ -170,7 +171,7 @@ test('books Lakeside from touch messages: reserving, booked, the trip, back to S
 
   tap(client, IPHONE_ID, iphonePlace('reserve'));
   assert.equal(iphone.app.state.screen, 'reserving');
-  await wait(RESERVE_MS + 150);
+  t.mock.timers.tick(RESERVE_MS + 150);
   assert.equal(iphone.app.state.screen, 'booked');
 
   // The booking is in the network capture, as Lakeside sent it.
@@ -213,7 +214,8 @@ test('a drag is not a tap, and a cancelled touch does nothing', () => {
   assert.equal(host.iphone.view().hintOpacity, undefined);
 });
 
-test('signs in with the test account typed on the page’s keyboard, and refuses a wrong password', async () => {
+test('signs in with the test account typed on the page’s keyboard, and refuses a wrong password', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_765_000_000_000 });
   const host = makeHost();
   const client = connect(host);
   const iphone = host.iphone;
@@ -239,7 +241,7 @@ test('signs in with the test account typed on the page’s keyboard, and refuses
   assert.equal(iphone.app.state.password, TEST_PASSWORD);
   client.send({ type: 'key', deviceId: IPHONE_ID, usage: 0x28, modifiers: 0 });
   assert.equal(iphone.app.state.screen, 'signing-in');
-  await wait(900);
+  t.mock.timers.tick(900);
   assert.equal(iphone.app.state.screen, 'listing');
 });
 
@@ -492,7 +494,9 @@ test('a change of screen fades in at the display’s rate, while the new screen 
   assert.deepEqual(screens, ['stays']);
   await wait(40);
   assert.ok(drawn.some((frame) => frame.screen === 'stays' && frame.from === 'listing'), JSON.stringify(drawn));
-  await wait(TRANSITION_MS + 120);
+  for (const started = Date.now(); drawn.at(-1)!.from !== undefined; await wait(5)) {
+    assert.ok(Date.now() - started < 5000, `the fade ends: ${JSON.stringify(drawn.at(-1))}`);
+  }
   const fade = drawn.filter((frame) => frame.from === 'listing');
   // About one frame every 16 ms for the fade, its progress rising, and a last frame without it.
   assert.ok(fade.length >= 6, `${fade.length} frames in the fade`);
@@ -502,7 +506,7 @@ test('a change of screen fades in at the display’s rate, while the new screen 
   tap(client, IPHONE_ID, centre(DEVICES[0].portrait.places.stay!));
   tap(client, IPHONE_ID, iphonePlace('back'));
   assert.deepEqual(screens, ['stays', 'listing', 'stays'], 'taps during a fade reach the new screen');
-  await wait(TRANSITION_MS + 120);
+  host.setRunning(false);
   host.agent.dispose();
 });
 
@@ -858,20 +862,21 @@ function callTool(client: ReturnType<typeof connect>, deviceId: string, tool: st
 }
 
 /** Takes the iPhone from the listing to Your trip, booking on the way. */
-async function openTrip(client: ReturnType<typeof connect>) {
+function openTrip(client: ReturnType<typeof connect>, t: TestContext) {
   tap(client, IPHONE_ID, iphonePlace('reserve'));
-  await wait(RESERVE_MS + 150);
+  t.mock.timers.tick(RESERVE_MS);
   tap(client, IPHONE_ID, iphonePlace('viewTrip'));
 }
 
-test('Your trip’s rows act at once and each on its own: Reminder set, then 20 km away', async () => {
+test('Your trip’s rows act at once and each on its own: Reminder set, then 20 km away', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_765_000_000_000 });
   const host = makeHost();
   const client = connect(host);
   const iphone = host.iphone;
   const layout = DEVICES[0].portrait;
   const screens: ScreenName[] = [];
   host.onScreen(({ device, screen }) => { if (device.id === IPHONE_ID) screens.push(screen); });
-  await openTrip(client);
+  openTrip(client, t);
   assert.equal(iphone.app.state.screen, 'trip');
   let found = elements(client, IPHONE_ID);
   assert.equal(found.get('trip_reminder')?.label, 'Remind me');
@@ -911,12 +916,13 @@ test('Your trip’s rows act at once and each on its own: Reminder set, then 20 
   for (const device of host.devices) device.app.dispose();
 });
 
-test('a pressed row lasts as Lakeside’s does: the reminder until a relaunch, the distance across it', async () => {
+test('a pressed row lasts as Lakeside’s does: the reminder until a relaunch, the distance across it', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_765_000_000_000 });
   const host = makeHost();
   const client = connect(host);
   const iphone = host.iphone;
   const layout = DEVICES[0].portrait;
-  await openTrip(client);
+  openTrip(client, t);
   tap(client, IPHONE_ID, centre(layout.places.remindMe!));
   const rows = () => {
     const found = elements(client, IPHONE_ID);
@@ -926,7 +932,7 @@ test('a pressed row lasts as Lakeside’s does: the reminder until a relaunch, t
   // Leaving Your trip and coming back keeps the reminder.
   tap(client, IPHONE_ID, iphonePlace('done'));
   assert.equal(iphone.app.state.screen, 'listing');
-  await openTrip(client);
+  openTrip(client, t);
   assert.deepEqual(rows(), ['Reminder set', 'Show distance']);
 
   // So does signing out and in again.
@@ -935,9 +941,9 @@ test('a pressed row lasts as Lakeside’s does: the reminder until a relaunch, t
   assert.equal(iphone.app.state.screen, 'signin');
   iphone.app.state = { ...iphone.app.state, email: TEST_EMAIL, password: TEST_PASSWORD };
   tap(client, IPHONE_ID, iphonePlace('signIn'));
-  await wait(900);
+  t.mock.timers.tick(SIGN_IN_MS);
   assert.equal(iphone.app.state.screen, 'listing');
-  await openTrip(client);
+  openTrip(client, t);
   assert.deepEqual(rows(), ['Reminder set', 'Show distance']);
 
   // Location, once allowed, stays allowed: Your trip shows the distance whenever it opens.
@@ -945,7 +951,7 @@ test('a pressed row lasts as Lakeside’s does: the reminder until a relaunch, t
   callTool(client, IPHONE_ID, 'launch_app', { bundle_id: DEVICES[0].bundleId });
   assert.equal(iphone.app.state.screen, 'listing');
   const logged = iphone.logs.length;
-  await openTrip(client);
+  openTrip(client, t);
   assert.deepEqual(rows(), ['Remind me', '20 km away']);
   assert.ok(iphone.logs.slice(logged).some((line) => line.message === 'distance km=20'), 'Your trip finds the distance by itself');
   for (const device of host.devices) device.app.dispose();

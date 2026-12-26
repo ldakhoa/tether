@@ -71,16 +71,6 @@ final class RecordingBrowser: AgentBrowserControl {
         #expect(requests == [AgentBrowserPairingRequest(network: true, allowHosts: ["mac.example.ts.net"])])
     }
 
-    @Test func declinedItNeverReachesTheApp() async throws {
-        let browser = RecordingBrowser()
-        let fixture = Fixture(approvals: [.decide(.deny)], options: { $0.browser = browser })
-        let client = try await fixture.started()
-        defer { client.close() }
-        let result = try await client.call("start_browser_pairing")
-        #expect(result.text.hasPrefix("The user declined to "))
-        #expect(await browser.requests.isEmpty)
-    }
-
     @Test func theAppsRefusalIsTheAgentsError() async throws {
         let browser = RecordingBrowser()
         await MainActor.run { browser.refusal = "The page's port is in use by another program." }

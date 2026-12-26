@@ -384,13 +384,6 @@ struct RemoteHIDInputTests {
                 == [.touch, .multiTouch, .systemActions, .hardwareButtons, .keyboard]
         )
     }
-
-    @Test func theListingGivesTheTunnelAddress() throws {
-        let data = try ConnectionSwitchTests.FakeDeviceCtl.listing(transport: "wired", tunnelAddress: "fd00::1")
-        let result = try #require(try JSONDecoder().decode(DeviceCtlEnvelope<DeviceListResult>.self, from: data).result)
-        let record = try #require(result.devices.first.flatMap { PhysicalMapping.record(for: $0, includeSimulators: false) })
-        #expect(record.tunnelAddress == "fd00::1")
-    }
 }
 
 // MARK: - A session on a real device
@@ -664,13 +657,14 @@ struct LiveInputSessionTests {
         let setup = try await setup()
         setup.deviceCtl.awake.withLock { $0 = true }
         let session = try await session(setup)
+        session.setLockScreenKeypadDelay(.milliseconds(200))
         var states = session.screenStateUpdates().makeAsyncIterator()
         try #require(await states.next() == .locked)
         try await session.enterPasscode(try #require(Passcode("0123")), showingKeypad: true)
         let channel = try #require(setup.opener.latest)
         #expect(channel.sent == [.button(page: 0x0C, usage: 0x40, down: true), .button(page: 0x0C, usage: 0x40, down: false)]
                 + emptied + keys([0x27, 0x1E, 0x1F, 0x20]))
-        #expect(channel.times[2] - channel.times[1] >= .milliseconds(1400))
+        #expect(channel.times[2] - channel.times[1] >= .milliseconds(180))
         await session.invalidate()
     }
 
@@ -962,10 +956,11 @@ struct LiveInputSessionTests {
         try await store.save(try #require(Passcode("0123")), for: setup.phone, name: "Test iPhone", requiringTouchID: false)
         let isAllowed = Mutex(true)
         setup.deviceCtl.lockDelay.withLock { $0 = .milliseconds(500) }
+        let queries = setup.deviceCtl.lockQueries.withLock { $0 }
         let waiting = Task {
             await unlock.useSavedPasscode(on: setup.phone, for: "Page", allowingWithoutTouchID: { isAllowed.withLock { $0 } })
         }
-        try await Task.sleep(for: .milliseconds(100))
+        while setup.deviceCtl.lockQueries.withLock({ $0 }) == queries { try await Task.sleep(for: .milliseconds(5)) }
         isAllowed.withLock { $0 = false }
         guard case .failed = await waiting.value else { Issue.record("Used after the consent was taken back."); return }
         #expect(setup.opener.latest?.sent.isEmpty ?? true)

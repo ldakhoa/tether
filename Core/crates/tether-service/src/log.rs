@@ -644,9 +644,11 @@ mod tests {
         Command::new("/bin/sh")
             .args([
                 "-c",
-                "sleep 0.5; /bin/echo late; echo \"done $?\" > \"$MARKER\"",
+                "while kill -0 \"$READER\" 2>/dev/null; do sleep 0.02; done; \
+                 /bin/echo late; echo \"done $?\" > \"$MARKER\"",
             ])
             .env("MARKER", marker)
+            .env("READER", std::process::id().to_string())
             .spawn()
             .unwrap();
         // Killed, in effect: the reader goes without closing anything.

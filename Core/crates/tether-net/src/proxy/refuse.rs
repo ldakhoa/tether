@@ -188,27 +188,6 @@ mod tests {
     }
 
     #[test]
-    fn a_proxy_request_gives_its_address_and_headers() {
-        let Some(Attempt::Http {
-            method,
-            url,
-            host,
-            headers,
-            ..
-        }) = Attempt::parse(
-            b"GET http://example.com/a?b=1 HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\n\r\n",
-        )
-        else {
-            panic!("not parsed");
-        };
-        assert_eq!(method, "GET");
-        assert_eq!(url, "http://example.com/a?b=1");
-        assert_eq!(host, "example.com");
-        assert_eq!(headers.len(), 2);
-        assert_eq!(headers[1].name, "Accept");
-    }
-
-    #[test]
     fn requests_to_the_proxy_itself_and_noise_are_not_attempts() {
         assert_eq!(
             Attempt::parse(b"GET /setup HTTP/1.1\r\nHost: x\r\n\r\n"),

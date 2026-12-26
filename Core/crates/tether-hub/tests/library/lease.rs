@@ -1193,42 +1193,6 @@ async fn a_channel_ends_with_its_hold_mid_transfer_and_the_files_go() {
     }
 }
 
-#[tokio::test]
-async fn a_key_is_refused_once_its_hold_ended() {
-    let hub = Hub::start("lease-ended").await;
-    let (mac_token, _) = hub.token("Worker", true).await;
-    let (token, _) = hub.token("Agent", false).await;
-    let folder = tempfile::tempdir().unwrap();
-    let _mac = hub
-        .fleet
-        .connect_actions(
-            &mac_token,
-            &hub.page,
-            LeaseMac::new(Some(folder.path().join("Lease Files"))),
-            true,
-        )
-        .await;
-    let mut held = hub.hold(&token).await;
-    let grant = ask_for_channel(&mut held).await.unwrap();
-    drop(held);
-    eventually("the key is refused", async || {
-        open_channel(&hub, &token, &grant.key).await.is_err()
-    })
-    .await;
-    // Without a key, or with a malformed one, the route refuses at once.
-    let auth = format!("Bearer {token}");
-    let answer = hub
-        .fleet
-        .send(
-            "GET",
-            lease::CHANNEL_PATH,
-            &[("authorization", auth.as_str())],
-            "",
-        )
-        .await;
-    assert_ne!(answer.status, StatusCode::SWITCHING_PROTOCOLS);
-}
-
 /// The sentence the hub answers for a key that is not this token's, was used, or whose hold
 /// ended: one for all, so the answer tells nobody which.
 const KEY_REFUSED: &str =

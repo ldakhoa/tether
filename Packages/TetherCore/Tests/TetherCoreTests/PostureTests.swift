@@ -54,7 +54,7 @@ import TetherCoreTesting
     }
 
     @Test func aFakeIPhoneDuoChangesScreensAsItFolds() async throws {
-        let backend = FakeBackend(id: "fake", devices: [FakeBackend.sampleFoldable()])
+        let backend = FakeBackend(id: "fake", devices: [FakeBackend.sampleFoldable()], foldDuration: .zero)
         let session = try #require(try await backend.openSession(for: "FAKE-IPHONE-DUO") as? FakeSession)
         #expect(session.capabilities.contains(.foldable))
         let cover = session.fakeDisplay
@@ -89,7 +89,7 @@ import TetherCoreTesting
     }
 
     @Test func turningAnOpenDuoKeepsTheInnerScreensQuarterTurn() async throws {
-        let session = FakeSession.iPhoneDuo(device: FakeBackend.sampleFoldable())
+        let session = FakeSession.iPhoneDuo(device: FakeBackend.sampleFoldable(), foldDuration: .zero)
         try await session.fold(.posture(.open))
         // Asked to show its picture upright, the device is held a quarter turn anticlockwise.
         try await session.setOrientation(.portrait)

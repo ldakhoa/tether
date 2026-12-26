@@ -22,6 +22,10 @@ extension AndroidSession: AndroidUtilities {
 struct AndroidUtilityRunner {
     let adb: any AdbTransport
     let connection: DeviceConnection?
+    /// How long the location providers get to stop once the switch is off.
+    var locationSettle: Duration = .milliseconds(500)
+    /// The pause between reads of a radio setting that has not changed yet.
+    var radioPollInterval: Duration = .milliseconds(250)
 
     private func locationEnabled() async throws -> Bool {
         let state = try await execute("cmd location is-location-enabled", operation: "reading the location switch")
@@ -70,7 +74,7 @@ struct AndroidUtilityRunner {
         // themselves, checked below, establish that the caches are ready.
         do {
             if enabled { try await setLocationEnabled(false) }
-            try await Task.sleep(for: .milliseconds(500))
+            try await Task.sleep(for: locationSettle)
         } catch {
             try? await setLocationEnabled(true)
             throw error
@@ -170,7 +174,7 @@ struct AndroidUtilityRunner {
         }
         let value = enabled ? "on" : "off"
         for attempt in 0..<12 {
-            if attempt > 0 { try await Task.sleep(for: .milliseconds(250)) }
+            if attempt > 0 { try await Task.sleep(for: radioPollInterval) }
             let state = try await setting(key)
             if radio.isEnabled(state) == enabled { return "\(radio.name) is \(value)." }
             if state == "null" { throw DeviceError.unsupported("reading the \(radio.name) setting") }

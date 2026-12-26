@@ -50,7 +50,7 @@ extension EncoderHookTests {
             client.send(.stopStream(streamId: stream.id))
             try await Task.sleep(for: .milliseconds(300))
             let atStop = given()
-            try await Task.sleep(for: .milliseconds(2000))
+            try await Task.sleep(for: .milliseconds(1200))
             #expect(given() == atStop)
         }
         /// A keyframe the client asked for is dropped by an encoder that has encoded before: unlike

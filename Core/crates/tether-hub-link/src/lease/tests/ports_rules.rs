@@ -284,7 +284,7 @@ async fn a_device_without_ports_says_so() {
     assert_eq!(answer.code, Code::Unsupported);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_slow_reader_holds_back_only_its_own_connection() {
     let mut rig = rig(ports()).await;
     let _rule = rig.open(Head::Reverse { port: 8081 }).await;
@@ -315,7 +315,7 @@ async fn a_slow_reader_holds_back_only_its_own_connection() {
     assert_eq!(&read, b"pong");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_connection_may_be_quiet_and_ends_with_its_rule() {
     let mut rig = rig(ports()).await;
     let reverse = rig.open(Head::Reverse { port: 8081 }).await;

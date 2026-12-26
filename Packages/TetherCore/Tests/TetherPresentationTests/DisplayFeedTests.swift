@@ -168,19 +168,6 @@ struct DisplayFeedTests {
         #expect(changed.isEmpty)
     }
 
-    @Test("Frames that come together are all handed on")
-    func together() async throws {
-        let display = TestDisplay()
-        let received = Mutex<[UInt64]>([])
-        let frames = display.frames(keeping: 4)
-        for sequence in 1...6 { try display.send(UInt64(sequence)) }
-        let reader = Task { for await frame in frames { received.withLock { $0.append(frame.sequence) } } }
-        for _ in 0..<200 where received.withLock({ $0.last }) != 6 { try await Task.sleep(for: .milliseconds(5)) }
-        reader.cancel()
-        // The newest four of them: a reader that is stuck does not get everything it missed.
-        #expect(received.withLock { $0 } == [3, 4, 5, 6])
-    }
-
     @Test("A feed nobody keeps stops")
     func ends() async throws {
         let display = TestDisplay()

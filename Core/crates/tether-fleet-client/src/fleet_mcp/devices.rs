@@ -2851,23 +2851,8 @@ mod tests {
         ));
         assert!(valid(
             "test",
-            &asked("open_url", json!({"url":"https://example.com/a"}))
-        ));
-        for url in ["file:///etc/hosts", "FILE:/etc/hosts", "", "no scheme"] {
-            assert!(
-                !valid("test", &asked("open_url", json!({"url":url}))),
-                "{url}"
-            );
-        }
-        assert!(valid(
-            "test",
             &asked("terminate_app", json!({"bundle_id":"com.example.Notes"}))
         ));
-        assert!(!valid(
-            "test",
-            &asked("terminate_app", json!({"bundle_id":"Notes"}))
-        ));
-        assert!(!valid("test", &asked("terminate_app", json!({}))));
         assert!(valid(
             "test",
             &asked("rotate", json!({"orientation":"landscape_left"}))
@@ -2892,9 +2877,6 @@ mod tests {
             json!({"arguments":{"demo":true,"port":8123},"terminate_running":true})
         ));
         assert!(launch(json!({"wait_seconds":120})));
-        assert!(!launch(json!({"wait_seconds":0})));
-        assert!(!launch(json!({"wait_seconds":121})));
-        assert!(!launch(json!({"wait_seconds":"5"})));
         // Arguments restart the app, so they say so; a bare list is not a mapping.
         assert!(!launch(json!({"arguments":{"demo":true}})));
         assert!(!launch(

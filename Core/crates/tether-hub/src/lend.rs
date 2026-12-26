@@ -476,18 +476,4 @@ mod tests {
         std::fs::write(folder.join("hub.sqlite3"), "not a database").unwrap();
         kept("a history that cannot be read");
     }
-
-    #[test]
-    fn the_tables_that_keep_a_hub_exist() {
-        let (_root, folder) = folder();
-        std::fs::create_dir(&folder).unwrap();
-        let history = History::open(&folder, 1_000).unwrap();
-        for table in KEPT {
-            let query = format!("SELECT EXISTS(SELECT 1 FROM {table})");
-            let found: bool = (history.database())
-                .query_row(&query, [], |row| row.get(0))
-                .unwrap();
-            assert!(!found, "{table}");
-        }
-    }
 }

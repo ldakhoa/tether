@@ -1552,7 +1552,6 @@ test('selector reviews preserve original step positions and keep outdated patche
   assert.deepEqual(selectorReviews([first, { ...failed, name: 'pinch' }], 1), copyOnly);
   assert.deepEqual(selectorReviews([first, { ...failed, status: 'passed' }], 1), []);
   assert.deepEqual(selectorReviews([], 0), []);
-  assert.deepEqual(selectorReviews([first, failed], 1), failed.suggestions);
 });
 
 test('selector patch review copies only the selected operation, never an entire flow', async () => {

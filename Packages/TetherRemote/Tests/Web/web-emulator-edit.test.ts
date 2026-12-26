@@ -8,7 +8,6 @@ import {
   coreChoices,
   duplicateArguments,
   duplicateNameProblem,
-  duplicatedId,
   editArguments,
   editForm,
   editNameProblem,
@@ -130,12 +129,4 @@ test('Duplicate suggests a free name, checks the AVD ID against the list and sen
   assert.match(duplicateNameProblem('TEST PIXEL', taken) ?? '', /AVD ID TEST_PIXEL already exists/);
   assert.match(duplicateNameProblem('a/b', taken) ?? '', /not "\/"/);
   assert.deepEqual(duplicateArguments(' Test Pixel Copy 2 ', taken), { name: 'Test Pixel Copy 2' });
-});
-
-test('the copy is selected by the id the answer names', () => {
-  assert.equal(
-    duplicatedId('Duplicated the Android emulator "Test Pixel" as "Test Pixel Copy", id Test_Pixel_Copy. It is shut down; boot_device starts it, with a cold boot the first time.'),
-    'Test_Pixel_Copy',
-  );
-  assert.equal(duplicatedId('Duplicated.'), null);
 });

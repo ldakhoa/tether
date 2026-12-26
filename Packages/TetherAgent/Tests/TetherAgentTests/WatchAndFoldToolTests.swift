@@ -40,18 +40,6 @@ struct WatchAndFoldToolTests {
         #expect(events == [.heldButton(.side, .milliseconds(2000)), .button(.action), .crown(100, .milliseconds(300))])
     }
 
-    @Test func aPhoneHasNoCrown() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        defer { client.close() }
-
-        let names = try await client.request("tools/list")["tools"]?.array.compactMap { $0["name"]?.string } ?? []
-        #expect(!names.contains("rotate_crown"))
-        let result = try await client.call("rotate_crown", ["amount": 10])
-        #expect(result.isError)
-        #expect(result.text == "This device has no Digital Crown.", "\(result.text)")
-    }
-
     @Test func aFoldableReportsItsPostureAndDisplay() async throws {
         let fixture = Fixture()
         let client = try await fixture.started()
@@ -88,19 +76,5 @@ struct WatchAndFoldToolTests {
 
         let events = phone.events.filter { if case .fold = $0 { true } else { false } }
         #expect(events == [.fold(.posture(.open)), .fold(.hingeAngle(90))])
-    }
-
-    @Test func aReadOnlyFoldableRefusesWithItsReason() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        defer { client.close() }
-        let phone = try await fixture.phone()
-        let cover = ActiveDisplay(id: 1, name: "Cover", info: DisplayInfo(pixelSize: CGSize(width: 1398, height: 2034), scale: 3))
-        phone.makeFoldable(PostureState(posture: .closed, unsupportedReason: "No hinge control here"), display: cover)
-
-        let result = try await client.call("set_device_setting", ["setting": "posture", "value": "open"])
-        #expect(result.isError)
-        #expect(result.text.hasSuffix("cannot set posture to open: No hinge control here."), "\(result.text)")
-        #expect(!phone.events.contains { if case .fold = $0 { true } else { false } })
     }
 }

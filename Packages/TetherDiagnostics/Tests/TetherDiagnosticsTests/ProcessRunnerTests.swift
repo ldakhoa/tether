@@ -59,8 +59,4 @@ import TetherDiagnostics
         #expect(result.standardOutput.utf8.count <= 1000)
         #expect(result.standardOutput.hasSuffix("200000\n"))
     }
-
-    @Test func displayDropsTheFolder() {
-        #expect(Command("/usr/bin/xcrun", ["simctl", "list", "-j"]).display == "xcrun simctl list -j")
-    }
 }

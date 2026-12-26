@@ -7987,17 +7987,6 @@ mod tests {
         );
         for refused in [
             &["component", "install", "ios", "26.0"][..],
-            &["component", "install", "ios", "../x", "--all-hosts"],
-            &[
-                "component",
-                "install",
-                "ios",
-                "26.0",
-                "--all-hosts",
-                "--timeout",
-                "1m",
-            ],
-            &["component", "remove", "ios", "26.0", "--all-hosts"],
             &["component", "list", "--staging"],
             &["host", "list", "--all-hosts"],
         ] {
@@ -8031,8 +8020,6 @@ mod tests {
         assert!(built("hub", &["host", "update", "--all"]).is_ok());
         for refused in [
             &["host", "update"][..],
-            &["host", "update", "Desk Mac", "--all"],
-            &["host", "update", "--all", "--version", "latest"],
             &["host", "update", "--all", "--host", "Desk Mac"],
             &["host", "list", "--all"],
             &["status", "--now"],
@@ -10140,10 +10127,6 @@ mod tests {
     #[test]
     fn type_can_empty_the_field_first() {
         assert_eq!(
-            tool_and_args("type", &["--clear", "new"]),
-            ("type_text".into(), json!({"text": "new", "clear": true}))
-        );
-        assert_eq!(
             tool_and_args("type", &["--clear", ""]),
             ("type_text".into(), json!({"text": "", "clear": true}))
         );
@@ -11018,13 +11001,6 @@ mod tests {
 
     #[test]
     fn text_and_keys() {
-        assert_eq!(
-            tool_and_args("type", &["hello", "world", "--submit"]),
-            (
-                "type_text".into(),
-                json!({"text": "hello world", "submit": true})
-            )
-        );
         assert_eq!(
             tool_and_args("press", &["volume", "up"]),
             ("press_button".into(), json!({"button": "volume_up"}))

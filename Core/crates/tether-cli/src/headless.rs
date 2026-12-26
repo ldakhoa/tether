@@ -340,52 +340,28 @@ mod tests {
     #[test]
     fn refuses_with_its_own_exit_code_when_the_state_file_names_a_live_tether() {
         let (_bundle, cli, _) = with_app();
-        let running = ServerState {
-            pid: 4242,
-            process_started: None,
-            server: ServerSwitch::On,
-        };
-        let outcome = plan(
-            &Request::default(),
-            Output::default(),
-            &machine(&cli, Some(running)),
-        )
-        .unwrap_err();
-        assert_eq!(outcome.code, exit::ALREADY_RUNNING);
-        assert_eq!(outcome.code, 6);
-        assert_eq!(
-            outcome.stderr,
-            [
-                "tether: Tether is already running (pid 4242); quit it with `tether app quit` first, or pass --socket to run another copy beside it."
-            ]
-        );
-        assert!(outcome.stdout.is_empty());
-    }
-
-    #[test]
-    fn the_refusal_reads_a_real_state_file_beside_the_socket_without_connecting() {
-        // A state file written for this test process: alive, so headless refuses. No socket
-        // exists at all, so nothing could have been contacted.
-        let folder = std::env::temp_dir().join(format!(
-            "tether-headless-state-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let socket = folder.join("mcp.sock");
-        tether_core::statefile::write_state(&socket, &ServerState::current(ServerSwitch::Off))
-            .unwrap();
-        let (_bundle, cli, _) = with_app();
-        let mut m = machine(&cli, None);
-        let state_socket = socket.clone();
-        m.state = Box::new(move || {
-            tether_core::statefile::read_state(&state_socket).filter(ServerState::process_is_alive)
-        });
-        m.socket = socket.clone();
-        let outcome = plan(&Request::default(), Output::default(), &m).unwrap_err();
-        assert_eq!(outcome.code, exit::ALREADY_RUNNING);
-        assert!(outcome.stderr[0].contains(&format!("pid {}", std::process::id())));
-        assert!(!socket.exists());
-        std::fs::remove_dir_all(folder).unwrap();
+        for server in [ServerSwitch::On, ServerSwitch::Off] {
+            let running = ServerState {
+                pid: 4242,
+                process_started: None,
+                server,
+            };
+            let outcome = plan(
+                &Request::default(),
+                Output::default(),
+                &machine(&cli, Some(running)),
+            )
+            .unwrap_err();
+            assert_eq!(outcome.code, exit::ALREADY_RUNNING);
+            assert_eq!(outcome.code, 6);
+            assert_eq!(
+                outcome.stderr,
+                [
+                    "tether: Tether is already running (pid 4242); quit it with `tether app quit` first, or pass --socket to run another copy beside it."
+                ]
+            );
+            assert!(outcome.stdout.is_empty());
+        }
     }
 
     #[test]

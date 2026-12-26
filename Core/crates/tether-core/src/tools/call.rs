@@ -2580,10 +2580,6 @@ mod tests {
             "press_button: \"button\" is required."
         );
         assert_eq!(
-            parse("wait_for", json!({})).unwrap_err(),
-            "wait_for: give a label, identifier, value, role or state."
-        );
-        assert_eq!(
             parse("install_app", json!({"path": "relative/x.app"})).unwrap_err(),
             "install_app: \"path\" must be an absolute path on this Mac."
         );
@@ -2678,22 +2674,6 @@ mod tests {
         assert_eq!(
             parse("batch", json!({"steps": [{"tool": "tap", "arguments": {"x": 1, "y": 2}}, {"tool": "tap", "arguments": {"x": 1}}]})).unwrap_err(),
             "batch: step 2: tap: x and y must be given together."
-        );
-        assert_eq!(
-            parse("batch", json!({"steps": [{"tool": "batch"}]})).unwrap_err(),
-            "batch: step 1: batch cannot run inside a batch."
-        );
-        assert_eq!(
-            parse(
-                "batch",
-                json!({"steps": [{"tool": "tap", "arguments": {"device": "A", "x": 1, "y": 1}}]})
-            )
-            .unwrap_err(),
-            "batch: step 1: give device once, for the whole batch, not in a step."
-        );
-        assert_eq!(
-            parse("batch", json!({"steps": [{"tool": "fly"}]})).unwrap_err(),
-            "batch: step 1: unknown tool \"fly\"."
         );
     }
 

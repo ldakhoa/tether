@@ -48,13 +48,21 @@ struct AndroidTouchLiveTests {
     private func checkCoveredRow(_ session: AndroidSession, _ row: UIElement) async throws {
         _ = try await session.adb.shell("cmd statusbar expand-notifications", timeout: .seconds(5))
         defer { Task { _ = try? await session.adb.shell("cmd statusbar collapse", timeout: .seconds(5)) } }
-        try await Task.sleep(for: .seconds(1.5))
-        _ = try await session.uiTree()
-        let hit = try #require(try await session.accessibilityHit(at: row.center))
+        func isRow(_ element: UIElement?) -> Bool { element?.label == row.label && element?.frame == row.frame }
+        func hitRow(until done: (UIElement?) -> Bool) async throws -> UIElement? {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while true {
+                _ = try await session.uiTree()
+                let hit = try await session.accessibilityHit(at: row.center)
+                if done(hit) || ContinuousClock.now >= deadline { return hit }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        let hit = try #require(try await hitRow(until: { $0 != nil && !isRow($0) }))
         #expect(hit.frame.contains(row.center))
         #expect(hit.label != row.label || hit.frame != row.frame)
         _ = try await session.adb.shell("cmd statusbar collapse", timeout: .seconds(5))
-        try await Task.sleep(for: .seconds(1))
+        _ = try await hitRow(until: isRow)
     }
 
     private func checkSettings(_ session: AndroidSession) async throws {

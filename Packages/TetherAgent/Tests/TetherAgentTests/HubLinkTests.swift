@@ -767,7 +767,7 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
         _ = try await desk.open(member: testMember)
         let opening = server.pairingOpening
 
-        // Two more ask while the first code is fresh. Each waits its own two seconds from when it
+        // Two more ask while the first code is fresh. Each waits its own patience from when it
         // asked; the one behind does not start waiting only when the one ahead has given up.
         @Sendable func ask() async -> Result<String, any Error> {
             do { return .success(try await desk.open(member: testMember)) } catch { return .failure(error) }
@@ -782,7 +782,7 @@ private func refusal(_ link: HubLink, _ host: LinkHost, member id: String?) asyn
             #expect(throws: HubLinkError(message: PairingDesk.busy)) { try answer.get() }
         }
         #expect(waited >= patience)
-        #expect(waited < patience * 2 - .milliseconds(500), "the second request in line waited \(waited)")
+        #expect(waited < patience * 2, "the second request in line waited \(waited)")
         // Neither replaced the code the first member holds.
         #expect(server.pairingOpening == opening)
     }

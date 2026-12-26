@@ -117,6 +117,7 @@ pub(crate) struct Capture {
     bytes: usize,
     attempts: usize,
     failures: HashSet<usize>,
+    windows: effects::Windows,
 }
 
 impl Capture {

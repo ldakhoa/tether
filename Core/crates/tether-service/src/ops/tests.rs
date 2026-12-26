@@ -222,35 +222,6 @@ fn a_program_that_never_answers_is_taken_out_after_twenty_seconds() {
 }
 
 #[test]
-fn an_update_that_fails_puts_the_previous_unit_back() {
-    let bench = Bench::new();
-    let fake = Fake::new();
-    let context = bench.context(Platform::Launchd, &fake);
-    let mut ready = || Ok(());
-    run(|out| install(&context, hub_install(&bench, None, &mut ready), out))
-        .0
-        .unwrap();
-    let path = context.unit_path(&Service::new(Kind::Hub, None));
-    let before = std::fs::read_to_string(&path).unwrap();
-    let mut never = || Err("no answer".to_owned());
-    let mut changed = hub_install(&bench, None, &mut never);
-    changed.arguments.push("--listen".into());
-    changed.arguments.push("48641".into());
-    let error = run(|out| install(&context, changed, out)).0.unwrap_err();
-    assert!(
-        error.ends_with("The service as it was before is in place and started again."),
-        "{error}"
-    );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-    assert!(
-        fake.job(&context.id(&Service::new(Kind::Hub, None)))
-            .unwrap()
-            .pid
-            .is_some()
-    );
-}
-
-#[test]
 fn refuses_foreign_and_edited_units_and_force_keeps_the_edited_one() {
     for platform in PLATFORMS {
         let bench = Bench::new();

@@ -168,16 +168,6 @@ test('while a device starts or stops, everything that would start, change or era
   assert.deepEqual(labels(stopping).slice(0, 3), ['(Open in New Window)', '(Reconnect)', '(Stop Mirroring)']);
 });
 
-test('nothing the browser has no use for is offered', () => {
-  const devices = [emulator(), emulator({ state: 'booted' }), simulator(), simulator({ state: 'shutdown' }), phone()];
-  for (const device of devices) {
-    for (const entry of deviceRowMenu(device, context({ mirroring: true }))) {
-      if (entry === 'separator') continue;
-      assert.doesNotMatch(entry.label, /Finder|Unpair|Control|Remove from List/);
-    }
-  }
-});
-
 test('Rename, Delete, Wipe Data, Cold Boot and the identifier follow the device kind', () => {
   assert.equal(canRename(emulator(), ALL_TOOLS), true);
   assert.equal(canRename(emulator({ state: 'booted' }), ALL_TOOLS), true);

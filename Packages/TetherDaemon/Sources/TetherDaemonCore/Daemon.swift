@@ -1242,6 +1242,7 @@ final class DaemonShutdown: Sendable {
     /// a worker that may have shared the Mac's clipboard.
     func monitorPasteboard(
         stop: AsyncStream<Void>.Continuation,
+        every interval: Duration = .seconds(1),
         syncs: @escaping @Sendable () -> Bool = { SimulatorPasteboardSync.isOn() }
     ) -> Task<Bool, Never> {
         Task {
@@ -1251,7 +1252,7 @@ final class DaemonShutdown: Sendable {
                     stop.finish()
                     return true
                 }
-                do { try await Task.sleep(for: .seconds(1)) } catch { break }
+                do { try await Task.sleep(for: interval) } catch { break }
             }
             return false
         }

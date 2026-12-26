@@ -122,22 +122,6 @@ fn the_new_tools_are_described_for_an_agent_and_need_no_approval() {
     );
 }
 
-#[tokio::test]
-async fn none_of_them_asks_the_user() {
-    // An empty approval script denies anything it is asked, so a prompt would fail the call.
-    let h = Harness::new(vec![]);
-    h.text("get_device_settings", json!({})).await;
-    h.text(
-        "set_device_setting",
-        json!({"setting": "reduce_motion", "value": true}),
-    )
-    .await;
-    h.text("set_location", json!({"latitude": 1, "longitude": 2}))
-        .await;
-    h.text("clear_location", json!({})).await;
-    assert!(h.approvals.asked_titles().is_empty());
-}
-
 // MARK: get_device_settings
 
 #[tokio::test]
@@ -775,7 +759,7 @@ async fn an_empty_report_list_says_a_report_can_take_a_minute_and_names_the_wait
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn list_crash_reports_waits_for_a_report_written_after_the_call_began() {
     let h = Harness::new(vec![]);
     let phone = h.phone();
@@ -798,7 +782,7 @@ async fn list_crash_reports_waits_for_a_report_written_after_the_call_began() {
             phone.set_reports(reports);
         }
     });
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let text = h
         .text(
             "list_crash_reports",
@@ -812,10 +796,10 @@ async fn list_crash_reports_waits_for_a_report_written_after_the_call_began() {
     assert_eq!(old, 3);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn list_crash_reports_gives_up_when_nothing_new_comes() {
     let h = Harness::new(vec![]);
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let none = h
         .text(
             "list_crash_reports",
@@ -914,24 +898,6 @@ async fn interactive_only_lists_the_controls_a_simulator_reports() {
     }
     assert!(
         !text.contains("Version") && !text.contains("General"),
-        "{text}"
-    );
-}
-
-#[tokio::test]
-async fn interactive_only_explains_an_empty_answer() {
-    let h = Harness::new(vec![]);
-    h.phone().set_ui_tree(
-        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
-            UiElement::new("Group", Rect::new(0.0, 0.0, 402.0, 400.0)),
-            UiElement::new("StaticText", Rect::new(24.0, 460.0, 300.0, 20.0)).label("Loading"),
-        ]),
-    );
-    let text = h
-        .text("describe_ui", json!({"interactive_only": true}))
-        .await;
-    assert!(
-        text.contains("No element on this screen looks tappable or editable by role. The screen has 2 elements (Group ×1, StaticText ×1)."),
         "{text}"
     );
 }

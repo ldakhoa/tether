@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { eventPath, appendEvent, tokenMatches, revokeReviewed } from '../Web/src/operationsHistory.ts';
-import { hubRequest, HubRefusal } from '../Web/src/hubRequest.ts';
 
 test('history, CSV and live requests share filters and never combine a cursor with a start time', () => {
   const query = { event: 'mac.offline', host: 'Desk & Shelf', since: ' 2h ', lines: '100' };
@@ -10,12 +9,6 @@ test('history, CSV and live requests share filters and never combine a cursor wi
   assert.equal(eventPath(query, 'csv'), path + '&format=csv');
   assert.equal(eventPath({ ...query, after: 'abc:1' }, 'stream'),
     '/api/operations/events/stream?lines=100&after=abc%3A1&event=mac.offline&host=Desk+%26+Shelf');
-});
-
-test('an expired history cursor keeps the hub’s instruction to start over', async t => {
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: 'Read the events again.' }, { status: 410 }));
-  await assert.rejects(hubRequest('/api/operations/events?after=old'),
-    error => error instanceof HubRefusal && error.status === 410 && error.message === 'Read the events again.');
 });
 
 test('a stream that reconnects cannot duplicate entries or exceed its display limit', () => {

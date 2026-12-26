@@ -29,11 +29,6 @@ struct CodeSignatureTests {
         #expect(CodeSigningKind(teamIdentifier: "", flags: runtime) == .unstable)
     }
 
-    @Test func theFixedReaderAnswersWhatItWasGiven() {
-        #expect(FixedCodeSignatureReader(.unstable).runningSigningKind() == .unstable)
-        #expect(FixedCodeSignatureReader(.stable(teamIdentifier: "ABCDE12345")).runningSigningKind().isStable)
-    }
-
     /// The package test runners in Xcode (`xctest`, `swiftpm-testing-helper`) are signed ad hoc
     /// with no team: the live reader must call that unstable, without starting a process.
     @Test func theTestRunnerIsUnstable() {

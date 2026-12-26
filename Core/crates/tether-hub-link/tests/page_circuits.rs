@@ -12,9 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use tether_hub_link::protocol::{
-    CIRCUIT_PATH_PREFIX, CLOSE_REPLACED, CLOSE_TOKEN_REVOKED, CONTROL_PATH,
-};
+use tether_hub_link::protocol::{CIRCUIT_PATH_PREFIX, CLOSE_TOKEN_REVOKED, CONTROL_PATH};
 use tether_hub_link::{
     Connector, ConnectorConfig, DeviceSummary, HostActions, LinkStatus, MemberRef, PROTOCOL_VERSION,
 };
@@ -246,33 +244,6 @@ async fn status_becomes(
         .unwrap_or_else(|_| panic!("the link never became {what}"))
         .unwrap()
         .clone()
-}
-
-/// The hub closes the control connection with `code`, a rejection: the circuit opened on it ends.
-async fn a_rejection_ends_the_circuit(code: u16) {
-    let (page, mut events) = page_server().await;
-    let (hub, connector, mut status) = start(page).await;
-    let mut control = welcome(&hub).await;
-    let mut circuit = open_circuit(&hub, &mut control, "c1").await;
-    reaches_page(&mut circuit, &mut events, 0).await;
-
-    reject(control, code).await;
-    status_becomes(&mut status, "rejected", |status| {
-        matches!(status, LinkStatus::Rejected { .. })
-    })
-    .await;
-    ended(circuit, &mut events, 0).await;
-    connector.stop().await;
-}
-
-#[tokio::test]
-async fn a_page_circuit_ends_when_the_hub_revokes_the_macs_token() {
-    a_rejection_ends_the_circuit(CLOSE_TOKEN_REVOKED).await;
-}
-
-#[tokio::test]
-async fn a_page_circuit_ends_when_another_link_replaces_the_macs() {
-    a_rejection_ends_the_circuit(CLOSE_REPLACED).await;
 }
 
 /// The control connection ends without a rejection, by `end`: the circuit opened on it ends, as

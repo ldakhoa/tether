@@ -9,8 +9,12 @@ struct PasteField: Equatable, Sendable {
     let frame: CGRect
     let value: String
 
+    /// How long to wait before each new look at a field that has not changed yet.
+    static let confirmationDelays: [Duration] = [.milliseconds(150), .milliseconds(350)]
+
     static func checkTyping(
         _ text: String, focusedField: @Sendable () async -> PasteField?,
+        delays: [Duration] = confirmationDelays,
         send: @Sendable () async throws -> Void
     ) async throws {
         try Task.checkCancellation()
@@ -21,13 +25,16 @@ struct PasteField: Equatable, Sendable {
         try Task.checkCancellation()
         try await send()
         try await before?.confirmChange(after: text, focusedField: focusedField,
-            warning: typingWarning)
+            warning: typingWarning, delays: delays)
     }
 
-    func confirmChange(after text: String, focusedField: @Sendable () async -> PasteField?, warning: String) async throws {
+    func confirmChange(
+        after text: String, focusedField: @Sendable () async -> PasteField?, warning: String,
+        delays: [Duration]
+    ) async throws {
         guard !value.contains(text) else { return }
-        for delay in [150, 350] {
-            try await Task.sleep(for: .milliseconds(delay))
+        for delay in delays {
+            try await Task.sleep(for: delay)
             let after = await focusedField()
             try Task.checkCancellation()
             guard self == after else { return }
@@ -82,6 +89,7 @@ struct SimulatorPasteboard: Sendable {
 
     func paste(
         _ text: String, insert: Bool, focusedField: @Sendable () async -> PasteField? = { nil },
+        delays: [Duration] = PasteField.confirmationDelays,
         press: @Sendable (Keystroke) async throws -> Void
     ) async throws {
         guard text.utf8.count <= Self.maximumBytes else {
@@ -106,7 +114,7 @@ struct SimulatorPasteboard: Sendable {
             return field
         }
         try await before?.confirmChange(after: text, focusedField: focusedField,
-            warning: "The focused field did not change after Paste. Check the field before trying again.")
+            warning: "The focused field did not change after Paste. Check the field before trying again.", delays: delays)
     }
 
     /// The pasteboard's text. Reading writes nothing.

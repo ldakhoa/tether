@@ -73,7 +73,8 @@ final class LiveMirrorTests: XCTestCase {
         app.launchArguments = ["-TetherResetPairings", "-TetherShowStats", "-TetherDevice", device]
         app.launch()
         acceptLocalNetworkPrompt()
-        sleep(3)
+        // A link without addresses needs the Mac to have been found before Pair is tapped.
+        _ = element(app, identifierPrefix: "mac-").waitForExistence(timeout: 3)
         print("TETHER-LINK-WAIT")
         fflush(stdout)
         let pair = app.buttons["Pair"]

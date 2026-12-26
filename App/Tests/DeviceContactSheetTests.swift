@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 /// layers: each model's family shape (as drawn before the catalogue) beside its catalogue shape,
 /// at 1x and 2x, light and dark. The sheets are written only when `TETHER_SNAPSHOT_DIR` names a
 /// folder (from `xcodebuild`, set `TEST_RUNNER_TETHER_SNAPSHOT_DIR`); otherwise a few models are
-/// drawn to check that drawing works.
+/// drawn in their catalogue shapes to check that drawing works.
 @MainActor
 struct DeviceContactSheetTests {
     private static let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"].map {
@@ -32,21 +32,22 @@ struct DeviceContactSheetTests {
             for entry in models {
                 let device = DeviceFidelityTests.makeDevice(entry.marketingName, entry.primaryIdentifier, platform: platform)
                 let after = DeviceShapeCatalog.shape(for: device, screenSize: entry.pointSize)
+                #expect(after.displayScale == entry.scale, "\(entry.marketingName) uses its catalogue entry")
+                let drawn = try Self.render(shape: after, display: entry.pointSize, backingScale: backingScale, dark: dark)
+                guard Self.folder != nil else { continue }
                 let family = DeviceShapeCatalog.family(for: device, screenSize: entry.pointSize)
                 let before = DeviceShape.make(family, screenSize: entry.pointSize)
-                #expect(after.displayScale == entry.scale, "\(entry.marketingName) uses its catalogue entry")
                 cells.append((
                     entry.marketingName,
                     try Self.render(shape: before, display: entry.pointSize, backingScale: backingScale, dark: dark),
-                    try Self.render(shape: after, display: entry.pointSize, backingScale: backingScale, dark: dark)
+                    drawn
                 ))
             }
+            guard let folder = Self.folder else { continue }
             let sheet = try #require(Self.sheet(cells, columns: platform == .iOS ? 5 : 3, backingScale: backingScale, dark: dark))
-            if let folder = Self.folder {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let name = "DeviceSheet-\(platform == .iOS ? "iPhone" : "iPad")-\(Int(backingScale))x-\(dark ? "dark" : "light").png"
-                try Self.writePNG(sheet, to: folder.appending(path: name))
-            }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let name = "DeviceSheet-\(platform == .iOS ? "iPhone" : "iPad")-\(Int(backingScale))x-\(dark ? "dark" : "light").png"
+            try Self.writePNG(sheet, to: folder.appending(path: name))
         }
     }
 

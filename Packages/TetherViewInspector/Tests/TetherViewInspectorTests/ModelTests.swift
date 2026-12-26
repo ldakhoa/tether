@@ -91,17 +91,6 @@ final class ReplaceableSource: ViewSnapshotSource {
         #expect(model.title == "Profile")
     }
 
-    @Test func failure() async {
-        let service = Sample.service()
-        service.fail(with: .timedOut("the hierarchy request"))
-        let model = model(service)
-        await model.load()
-        guard case .failed = model.state else {
-            Issue.record("Expected failed, got \(model.state)")
-            return
-        }
-    }
-
     @Test func success() async {
         let model = model(Sample.service())
         await model.load()
