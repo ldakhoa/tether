@@ -42,7 +42,7 @@ struct MirrorPasscodeRecordTests {
         #expect(await store.status(phone) == .missing)
         #expect(plain.passcode(for: phone) == nil)
         #expect(forgotten.withLock { $0 } == [phone])
-        for wrong in ["12345", "12a4"] {
+        for wrong in ["pässword", String(repeating: "4", count: 129)] {
             let value = try #require(Passcode(wrong))
             await #expect(throws: MirrorPasscode.Failure.invalid) {
                 try await store.save(value, for: phone, name: "Test iPhone", requiringTouchID: false)
@@ -57,7 +57,7 @@ struct MirrorPasscodeRecordTests {
         let forgotten = Mutex(0)
         await store.setOnForgotten { _ in forgotten.withLock { $0 += 1 } }
         // The same one again takes no one's place.
-        for (text, times) in [("012345", 1), ("012345", 1), ("0246", 2)] {
+        for (text, times) in [("012345", 1), ("012345", 1), ("0246", 2), ("0123456789", 3), ("Lake side-7!", 4)] {
             let code = try #require(Passcode(text))
             try await store.save(code, for: phone, name: "Test iPhone", requiringTouchID: false)
             #expect(try await store.load(phone, name: "Test iPhone") == code)

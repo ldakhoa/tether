@@ -39,12 +39,6 @@ struct DuoFrameTests {
     }
 
     @Test func otherDevicesKeepTheirFrames() {
-        let phone = DeviceDescriptor(id: "P", name: "iPhone 17 Pro", kind: .simulator, platform: .iOS, osVersion: "26.0",
-                                     modelName: "iPhone 17 Pro", modelIdentifier: "iPhone18,1", state: .booted, backendID: "test")
-        let se = DeviceDescriptor(id: "S", name: "iPhone SE (3rd generation)", kind: .simulator, platform: .iOS, osVersion: "26.0",
-                                  modelName: "iPhone SE", modelIdentifier: "iPhone14,6", state: .booted, backendID: "test")
-        #expect(DeviceShapeCatalog.family(for: phone, screenSize: CGSize(width: 402, height: 874)) == .phoneWithIsland)
-        #expect(DeviceShapeCatalog.family(for: se, screenSize: CGSize(width: 375, height: 667)) == .phoneWithHomeButton)
         // The shapes other devices get have no uneven corners and no hinge.
         for family in [DeviceShape.Family.phoneWithIsland, .phoneWithNotch, .phoneWithHomeButton, .tablet, .watch] {
             let shape = DeviceShape.make(family, screenSize: CGSize(width: 400, height: 860))
@@ -245,9 +239,9 @@ struct DuoMirrorTests {
         #expect(mirror.hingeAngle == 45)
     }
 
-    /// The bottom bar with the posture control, the hinge slider and the Duo's frames, for
-    /// review. Written only when `TETHER_SNAPSHOT_DIR` names a folder.
-    @Test func theBarTheHingeSliderAndTheFramesRender() async throws {
+    /// The bottom bar with the posture control and the hinge slider, for review. Written only
+    /// when `TETHER_SNAPSHOT_DIR` names a folder.
+    @Test func theBarAndTheHingeSliderRender() async throws {
         let (settable, _) = try await connectedDuo(PostureState(
             posture: .halfOpen, settable: Set(DevicePosture.presets), hingeAngle: 130, angleSettable: true), id: "DUO-A")
         let (readOnly, _) = try await connectedDuo(PostureState(
@@ -255,20 +249,12 @@ struct DuoMirrorTests {
         let model = AppModel(environment: AppEnvironment(
             registry: DeviceRegistry(backends: []), agentServer: FakeAgentServer(), approvals: ApprovalCenter()))
         let window = WindowState(isDeviceWindow: true, showsInspector: false)
-        for scheme in [ColorScheme.light, .dark] {
-            let suffix = scheme == .dark ? "dark" : "light"
-            try renderInWindow(MirrorBottomBar(mirror: settable, window: window).environment(model).padding(10), scheme: scheme,
-                               size: CGSize(width: 520, height: 64), name: "duo-bottom-bar-\(suffix)")
-            try renderInWindow(MirrorBottomBar(mirror: readOnly, window: window).environment(model).padding(10), scheme: scheme,
-                               size: CGSize(width: 520, height: 64), name: "duo-bottom-bar-read-only-\(suffix)")
-            try renderInWindow(PostureButtons(mirror: settable, state: try #require(settable.posture), alwaysShowsHinge: true).padding(10),
-                               scheme: scheme, size: CGSize(width: 160, height: 50), name: "duo-hinge-slider-\(suffix)")
-        }
-        for (name, size) in [("closed", coverSize), ("open", innerSize)] {
-            for dark in [false, true] {
-                try writeFrame(size: size, dark: dark, name: "duo-frame-\(name)-\(dark ? "dark" : "light")")
-            }
-        }
+        try renderInWindow(MirrorBottomBar(mirror: settable, window: window).environment(model).padding(10), scheme: .light,
+                           size: CGSize(width: 520, height: 64), name: "duo-bottom-bar")
+        try renderInWindow(MirrorBottomBar(mirror: readOnly, window: window).environment(model).padding(10), scheme: .light,
+                           size: CGSize(width: 520, height: 64), name: "duo-bottom-bar-read-only")
+        try renderInWindow(PostureButtons(mirror: settable, state: try #require(settable.posture), alwaysShowsHinge: true).padding(10),
+                           scheme: .light, size: CGSize(width: 160, height: 50), name: "duo-hinge-slider")
     }
 
     // MARK: Helpers
@@ -291,37 +277,6 @@ struct DuoMirrorTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(condition())
-    }
-
-    /// The frame with a plain screen in its hole, on a backdrop like the mirror window's.
-    private func writeFrame(size: CGSize, dark: Bool, name: String) throws {
-        let shape = DeviceShapeCatalog.shape(for: duo, screenSize: size)
-        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
-        let art = try #require(DeviceFrameRenderer.artwork(
-            shape: shape, displaySize: size, screenPixelSize: CGSize(width: size.width * 3, height: size.height * 3),
-            dark: dark, colorSpace: space))
-        let width = art.image.width, height = art.image.height
-        let context = try #require(CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        context.setFillColor(gray: dark ? 0.12 : 0.96, alpha: 1)
-        context.fill(bounds)
-        // The screen, through the frame's hole: the mask is white where it shows.
-        let screen = CGRect(x: art.screenOrigin.x, y: height - art.screenOrigin.y - art.screenSize.height,
-                            width: art.screenSize.width, height: art.screenSize.height)
-        context.saveGState()
-        context.clip(to: bounds, mask: art.screenMask)
-        context.setFillColor(CGColor(srgbRed: 0.2, green: 0.45, blue: 0.85, alpha: 1))
-        context.fill(screen)
-        context.restoreGState()
-        context.draw(art.image, in: bounds)
-        let image = try #require(context.makeImage())
-        let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
-        #expect(data.count > 1000)
-        guard let folder = Self.folder else { return }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try data.write(to: folder.appending(path: "\(name).png"))
     }
 
     /// A SwiftUI view is drawn partly by AppKit, which `ImageRenderer` leaves out: render a

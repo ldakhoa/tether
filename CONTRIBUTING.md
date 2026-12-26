@@ -152,6 +152,7 @@ Each check cleans up only the simulator or emulator it creates.
   event log, and `TapTiming` does one confirmed tap;
   `MirrorBench` measures how evenly and how soon a mirror's frames reach the display;
   `SimulatorCapacity` counts how many simulators fit in this Mac's memory, full or slim;
+  `SimulatorSandbox` shows what an app in a simulator reaches on the Mac, with and without a sandbox;
   `BaselineTiming` compares how fast a lease gets a device from a recipe and from a saved device;
   `fleet-docs` builds the VitePress documentation site for Tether Fleet;
   `panel-preview` builds the optional helper that starts and stops CoreDevice display streams

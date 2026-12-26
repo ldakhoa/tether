@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 import TetherCore
@@ -18,16 +19,6 @@ struct SimulatorSlimBootTests {
         }
         for version in [nil, "", "27", "bad", "27..0", "27.0.1.2", "27.+1"] {
             #expect(!SimulatorSlimBoot.supports(platform: "iOS", runtimeVersion: version), "\(version ?? "nil")")
-        }
-    }
-
-    @Test func slimBootsUseTheServiceTierGate() {
-        for platform in DevicePlatform.allCases {
-            for version in ["17.5", "18.4", "18.5", "26.3", "27.1"] {
-                #expect(
-                    SimulatorSlimBoot.supports(platform: platform.rawValue, runtimeVersion: version)
-                        == SimulatorServiceTier.supports(platform: platform, version: version))
-            }
         }
     }
 
@@ -76,18 +67,6 @@ struct SimulatorSlimBootTests {
         SimulatorSlimBoot.recoverInterruptedBoots(pending: pending, storeRoot: root)
         #expect(try Data(contentsOf: store) == original)
         #expect(try FileManager.default.contentsOfDirectory(atPath: pending.path).isEmpty)
-    }
-
-    @Test func aSecondPrepareKeepsTheFirstBackup() throws {
-        let root = temporaryDirectory(), pending = temporaryDirectory()
-        let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
-        try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let original = Data("<plist><dict/></plist>".utf8)
-        try original.write(to: store)
-        try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending)
-        try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending)  // an interrupted boot, retried
-        SimulatorSlimBoot.restore(udid: "U", storeRoot: root, pending: pending)
-        #expect(FileManager.default.contents(atPath: store.path) == original)
     }
 
     @Test func readsTheCanaryFromPrintDisabled() {
@@ -192,6 +171,105 @@ struct SimulatorSlimBootTests {
         #expect(throws: (any Error).self) { try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending) }
         #expect(try Data(contentsOf: store).isEmpty)
         #expect(try FileManager.default.contentsOfDirectory(atPath: pending.path).isEmpty)
+    }
+
+    @Test func aBootAcceptsOnlyOnePrivateRegularStore() throws {
+        let root = temporaryDirectory(), pending = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: pending) }
+        let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
+        let folder = store.deletingLastPathComponent()
+        let other = root.appending(path: "other.plist")
+        let initial = try SimulatorSlimBoot.slimmed(nil, services: ["example"])
+        let files = FileManager.default
+        try initial.write(to: other)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        func refuse() throws {
+            #expect(throws: (any Error).self) { try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending) }
+            #expect(try files.contentsOfDirectory(atPath: pending.path).isEmpty)
+            #expect(try Data(contentsOf: other) == initial)
+            try files.removeItem(at: store)
+        }
+        try files.createSymbolicLink(at: store, withDestinationURL: other)
+        try refuse()
+        try files.linkItem(at: other, to: store)
+        try refuse()
+        try #require(mkfifo(store.path, 0o600) == 0)
+        try refuse()
+        try Data(count: SimulatorStateFile.maximumSize + 1).write(to: store)
+        try refuse()
+        try files.removeItem(at: folder)
+        try files.createSymbolicLink(at: folder, withDestinationURL: pending)
+        #expect(throws: (any Error).self) { try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending) }
+        #expect(try files.contentsOfDirectory(atPath: pending.path).isEmpty)
+    }
+
+    @Test func recoveryReplacesADamagedRegularFileWithoutReadingIt() throws {
+        let root = temporaryDirectory(), pending = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: pending) }
+        let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
+        let files = FileManager.default
+        try files.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: false)
+        for saved in [false, true] {
+            let original = try SimulatorSlimBoot.slimmed(nil, services: ["example"])
+            if saved { try original.write(to: store) }
+            for size in [0, SimulatorStateFile.maximumSize + 1] {
+                try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending)
+                try Data(count: size).write(to: store)
+                #expect(SimulatorSlimBoot.restore(udid: "U", storeRoot: root, pending: pending))
+                if saved {
+                    #expect(try Data(contentsOf: store) == original)
+                } else {
+                    #expect(!files.fileExists(atPath: store.path))
+                }
+                #expect(try files.contentsOfDirectory(atPath: pending.path).isEmpty)
+            }
+        }
+    }
+
+    @Test func recoveryLeavesARemovedFolderAloneWhenNoStoreExisted() throws {
+        let root = temporaryDirectory(), pending = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: pending) }
+        let folder = SimulatorSlimBoot.storeURL(udid: "U", root: root).deletingLastPathComponent()
+        try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending)
+        try FileManager.default.removeItem(at: folder)
+        #expect(SimulatorSlimBoot.restore(udid: "U", storeRoot: root, pending: pending))
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: pending.path).isEmpty)
+    }
+
+    @Test func aPendingBootRestoresOnlyIntoTheOriginalFolderWithoutLinks() throws {
+        let root = temporaryDirectory(), pending = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: pending) }
+        let files = FileManager.default
+        let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
+        let original = try SimulatorSlimBoot.slimmed(nil, services: ["example"])
+        try files.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: false)
+        try original.write(to: store)
+        try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending)
+        try files.removeItem(at: store)
+        let other = root.appending(path: "other")
+        try Data([1, 2, 3]).write(to: other)
+        try files.createSymbolicLink(at: store, withDestinationURL: other)
+        #expect(!SimulatorSlimBoot.restore(udid: "U", storeRoot: root, pending: pending))
+        #expect(try Data(contentsOf: other) == Data([1, 2, 3]))
+        #expect(try Data(contentsOf: pending.appending(path: "U.plist")) == original)
+        try files.removeItem(at: store)
+        try files.linkItem(at: other, to: store)
+        #expect(!SimulatorSlimBoot.restore(udid: "U", storeRoot: root, pending: pending))
+        try files.removeItem(at: store)
+        try #require(mkfifo(store.path, 0o600) == 0)
+        #expect(!SimulatorSlimBoot.restore(udid: "U", storeRoot: root, pending: pending))
+        try files.removeItem(at: store)
+        let folder = store.deletingLastPathComponent()
+        try files.removeItem(at: folder)
+        try files.createSymbolicLink(at: folder, withDestinationURL: pending)
+        #expect(!SimulatorSlimBoot.restore(udid: "U", storeRoot: root, pending: pending))
+        #expect(try files.contentsOfDirectory(atPath: pending.path) == ["U.plist"])
+        try files.removeItem(at: folder)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        SimulatorSlimBoot.recoverInterruptedBoots(pending: pending, storeRoot: root)
+        #expect(try Data(contentsOf: store) == original)
+        #expect(try files.contentsOfDirectory(atPath: pending.path).isEmpty)
     }
 
     @Test func failedRestorationKeepsTheBackupForRecovery() throws {

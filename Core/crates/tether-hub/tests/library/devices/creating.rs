@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use tether_hub_link::Connector;
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::creation::{Entry, Failure, Installed, Loadable, MOST, Offer, Rules};
+use tether_hub_link::mac::Tiers;
 use tether_hub_link::protocol::DeviceSummary;
 use tokio::sync::Notify;
 
@@ -65,6 +66,8 @@ pub(super) struct Worker {
     device: Mutex<Option<DeviceSummary>>,
     asked: AtomicUsize,
     discarded: AtomicBool,
+    /// The service tier the made device was started with.
+    booted_with: Mutex<Option<String>>,
 }
 
 /// The places of one Mac's pool. The first ones are for simulators alone.
@@ -310,7 +313,8 @@ impl HostActions for Worker {
         *self.device.lock().unwrap() = Some(device(&entry, MADE, "shutdown"));
         Ok(MADE.into())
     }
-    async fn boot_created(&self, _: Option<ServiceTier>) -> Result<(), Failure> {
+    async fn boot_created(&self, tier: Option<ServiceTier>) -> Result<(), Failure> {
+        *self.booted_with.lock().unwrap() = tier.map(|tier| tier.name().to_owned());
         if let Some(reason) = self.fails {
             return Err(reason);
         }
@@ -754,6 +758,58 @@ async fn a_device_that_could_not_be_made_ends_the_booking_with_a_code() {
         })
         .await;
     }
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_device_starts_with_the_bookings_tier_unless_its_mac_refuses_that_tier() {
+    let (setup, page, token) = hub("create-tier").await;
+    let mut asked = new_phone(true);
+    asked["serviceTier"] = json!({"name": "lean"});
+    asked["waitSeconds"] = 0.into();
+
+    let worker = Arc::new(Worker::new(pro()));
+    let mac = open(&setup, &page, &token, &worker).await;
+    let id = booking();
+    ok(setup.ask(&id, asked.clone()).await);
+    let receipt = setup.reserved(&id).await;
+    assert_eq!(receipt["creation"]["stage"], "ready", "{receipt}");
+    assert_eq!(receipt["serviceTier"]["asked"]["name"], "lean", "{receipt}");
+    assert_eq!(worker.booted_with.lock().unwrap().as_deref(), Some("lean"));
+    ok(setup
+        .call("POST", &format!("/api/v1/bookings/{id}/cancel"), json!({}))
+        .await);
+    worker.takes_it_away().await;
+    mac.stop().await;
+    eventually("the worker left", async || {
+        catalog(&setup, "").await["items"] == json!([])
+    })
+    .await;
+
+    // This Mac's owner starts stock simulators only, so a booking for another tier is refused.
+    let worker = Arc::new(Worker::new(pro()));
+    let mac = setup
+        .fleet
+        .connect_configured(&token, &page, worker.clone(), |config| {
+            config.sessions = true;
+            config.reports_events = true;
+            config.creation = Some(Rules::parse(PHONES).unwrap());
+            config.tiers = Tiers::parse("stock", "--service-tier").unwrap();
+        })
+        .await;
+    eventually("its slot", async || slots(&setup).await == 1).await;
+    let refused = setup.ask(&booking(), asked.clone()).await;
+    assert_eq!(refused.status, 409, "{}", refused.text());
+    assert_eq!(refused.json()["code"], "requirements", "{}", refused.text());
+    assert_eq!(worker.asked(), 0);
+    // The same booking for the tier it takes has its device made.
+    asked["serviceTier"] = json!({"name": "stock"});
+    let id = booking();
+    ok(setup.ask(&id, asked).await);
+    let receipt = setup.reserved(&id).await;
+    assert_eq!(receipt["creation"]["stage"], "ready", "{receipt}");
+    assert_eq!(worker.asked(), 1);
+    mac.stop().await;
     setup.stop().await;
 }
 

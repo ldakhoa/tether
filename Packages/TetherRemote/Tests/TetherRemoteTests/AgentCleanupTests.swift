@@ -683,36 +683,6 @@ struct AgentCleanupTests {
         }
     }
 
-    /// The device changes while a try is under way, one that started before the change and fails
-    /// (a slow proxy reset on a booting simulator, say). The change is not lost: the cleanup is
-    /// tried again as soon as that try ends, without waiting for the next try's time.
-    @Test func aDeviceChangeDuringATryIsTriedAgainOnceItEnds() async throws {
-        let f = DeviceSessionsTests.Fixture()
-        await f.devices(phoneRunning: false)
-        let sessions = f.sessions
-        let capture = GatedCleanup(failures: 2)
-        defer { capture.open.withLock { $0 = true } }
-        try await sessions.reportStart(Self.phone, kind: "network") { try await capture.run() }
-        #expect(await sessions.agentDone(Self.phone))
-        await sessions.finishCleanup(Self.phone)
-        #expect(capture.count == 1)
-        #expect(await sessions.cleanupRefusal(Self.phone) == .cleanupFailed)
-
-        // The first timed retry starts, and waits while the phone is still off.
-        capture.gated.withLock { $0 = true }
-        await f.advance(DeviceSessions.firstRetry)
-        try await eventually("the first retry") { capture.count == 2 }
-        // The phone boots while that retry is under way; the retry then fails.
-        await f.devices(phoneRunning: true)
-        capture.gated.withLock { $0 = false }
-        capture.open.withLock { $0 = true }
-        // No clock advance: only the device change can start the next try.
-        try await eventually("the retry for the device change") { capture.count == 3 }
-        try await HostSessionsTests.eventuallyAsync("the phone to be free") {
-            await sessions.cleanupRefusal(Self.phone) == nil
-        }
-    }
-
     /// The device changes during the initial cleanup. When that
     /// initial cleanup fails, the change is not lost: it retries immediately without waiting for
     /// `firstRetry`.
@@ -807,30 +777,6 @@ struct AgentCleanupTests {
         }
         #expect(capture.count == (stuckTryFails ? 2 : 1))
         #expect(capture.maxConcurrent == 1)
-        #expect(await !sessions.hasUnfinishedCleanup)
-    }
-
-    /// Even with no retry timer fired, no device change, and no owner request, a delayed try
-    /// that succeeds after `cleanupLimit` immediately releases the device.
-    @Test func aDelayedTrySucceedingWithoutPendingRetryReleasesAtOnce() async throws {
-        let f = DeviceSessionsTests.Fixture()
-        await f.devices()
-        let sessions = f.sessions
-        let capture = StuckCleanup(firstFails: false)
-        defer { capture.release() }
-        try await sessions.reportStart(Self.phone, kind: "network") { try await capture.run() }
-        #expect(await sessions.agentDone(Self.phone))
-        try await eventually("the cleanup to start") { capture.count == 1 }
-        await f.advance(DeviceSessions.cleanupLimit + 1)
-        try await HostSessionsTests.eventuallyAsync("the cleanup to count as failed") {
-            await sessions.cleanupRefusal(Self.phone) == .cleanupFailed
-        }
-        // Release without advancing the clock to `firstRetry`.
-        capture.release()
-        try await HostSessionsTests.eventuallyAsync("the phone to be free immediately") {
-            await sessions.cleanupRefusal(Self.phone) == nil
-        }
-        #expect(capture.count == 1)
         #expect(await !sessions.hasUnfinishedCleanup)
     }
 

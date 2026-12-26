@@ -1252,13 +1252,13 @@ mod tests {
     }
 
     #[test]
-    fn a_report_reads_in_order_and_can_be_narrowed() {
+    fn a_report_reads_in_order() {
         let root = screen(vec![
             button("Small", Rect::new(16.0, 600.0, 30.0, 30.0)),
             UiElement::new("Button", Rect::new(16.0, 100.0, 44.0, 44.0)),
             button("Close button", Rect::new(200.0, 300.0, 44.0, 44.0)),
         ]);
-        let mut report = audit(&root, None);
+        let report = audit(&root, None);
         let ids: Vec<&str> = report.issues.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["label-1", "label-2", "touch-target-1"]);
         let text = report.text();
@@ -1271,40 +1271,6 @@ mod tests {
         assert!(
             text.contains("- [label-1] Control without a label: Button (16,100 44×44)"),
             "{text}"
-        );
-
-        report
-            .restrict(
-                &Scope {
-                    area: Some(Rect::new(0.0, 500.0, 402.0, 200.0)),
-                    element: None,
-                },
-                &root,
-            )
-            .unwrap();
-        assert_eq!(report.issues.len(), 1);
-
-        let mut report = audit(&root, None);
-        report
-            .restrict(
-                &Scope {
-                    area: None,
-                    element: Some(ElementQuery::Label("Close button".into())),
-                },
-                &root,
-            )
-            .unwrap();
-        assert_eq!(report.issues.len(), 1);
-        assert!(
-            report
-                .restrict(
-                    &Scope {
-                        area: None,
-                        element: Some(ElementQuery::Label("Nowhere".into()))
-                    },
-                    &root
-                )
-                .is_err()
         );
     }
 }

@@ -109,6 +109,12 @@ impl Agent {
         Ok(())
     }
 
+    /// Looks at the device again before the next use: the file is where the lease's programs can
+    /// delete it.
+    pub fn forget(&self) {
+        self.installed.store(false, Ordering::Release);
+    }
+
     /// Types `text` (any Unicode) into the focused field by putting it on the clipboard and
     /// pasting, through the helper.
     pub async fn paste_text(&self, adb: &Adb, serial: &str, text: &str) -> Result<(), DeviceError> {
@@ -311,7 +317,8 @@ pub async fn dump(adb: &Adb, serial: &str) -> Result<(String, u8), DeviceError> 
             .shell(
                 serial,
                 &format!(
-                    "dumpsys window displays | grep mCurrentRotation; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}"
+                    "{}; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}",
+                    crate::parse::ROTATIONS
                 ),
                 remaining,
             )

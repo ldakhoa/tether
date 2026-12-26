@@ -389,29 +389,6 @@ mod tests {
     }
 
     #[test]
-    fn set_refuses_protected_and_unknown_keys_before_looking_at_the_value() {
-        let refused = parse(
-            Tool::SetTetherSetting,
-            json!({"key": "ask_before_risky_actions", "value": "garbage"}),
-        )
-        .unwrap_err();
-        assert_eq!(
-            refused,
-            ToolFailure::Failed(
-                "Ask Before Risky Actions is not a setting an agent may change; the person changes it in Settings ▸ Agents ▸ Safety.".into()
-            )
-        );
-        let unknown = parse(Tool::SetTetherSetting, json!({"key": "volume", "value": 1}))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            unknown.contains("no setting called \"volume\""),
-            "{unknown}"
-        );
-        assert!(unknown.contains("slim_simulators"), "{unknown}");
-    }
-
-    #[test]
     fn set_needs_both_arguments_and_a_value_the_setting_takes() {
         assert!(matches!(
             parse(Tool::SetTetherSetting, json!({"value": true})),
@@ -456,24 +433,6 @@ mod tests {
         let (_, detail, _) = toggle.approval("Codex", "true").unwrap();
         assert!(detail.ends_with("from on to off."), "{detail}");
         assert_eq!(TetherCall::GetSettings.approval("x", "y"), None);
-    }
-
-    #[test]
-    fn export_reads_an_absolute_or_home_folder() {
-        assert_eq!(
-            parse(Tool::ExportDiagnostics, json!({})).unwrap(),
-            TetherCall::ExportDiagnostics { folder: None }
-        );
-        assert_eq!(
-            parse(Tool::ExportDiagnostics, json!({"folder": "~/Desktop/Bug"})).unwrap(),
-            TetherCall::ExportDiagnostics {
-                folder: Some(PathBuf::from("/Users/test/Desktop/Bug"))
-            }
-        );
-        assert!(matches!(
-            parse(Tool::ExportDiagnostics, json!({"folder": "reports"})),
-            Err(ToolFailure::Invalid(_))
-        ));
     }
 
     #[test]

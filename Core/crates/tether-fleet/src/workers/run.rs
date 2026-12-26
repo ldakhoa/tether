@@ -34,7 +34,7 @@ use super::slots::{
 use super::store::{self, DirLock};
 use super::told::{Level, Shortfalls, Told};
 use super::updating::{self, Updating};
-use super::{foreign, host, marker, named, now_ms, paths, tell};
+use super::{foreign, host, marker, named, now_ms, paths, sandbox, tell};
 
 const SLOT_RECORD_LIMIT: u64 = 64 << 10;
 /// How long a slot in `unknown` rests before it is settled: a worker whose start was never
@@ -49,6 +49,21 @@ const STALE_EVERY_MS: u64 = 60 * 60_000;
 const LOOK_EVERY_MS: u64 = 5_000;
 /// `worker run` exits with this when a drain left slots parked or workers running.
 pub const NOT_DRAINED: i32 = 13;
+
+/// Debug builds only: the end-to-end tests read a refused file again sooner. Release builds
+/// always wait [`FILE_AGAIN_MS`].
+#[cfg(debug_assertions)]
+fn file_again_ms() -> u64 {
+    std::env::var("TETHER_FLEET_TEST_FILE_AGAIN_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(FILE_AGAIN_MS)
+}
+
+#[cfg(not(debug_assertions))]
+fn file_again_ms() -> u64 {
+    FILE_AGAIN_MS
+}
 
 static SIGNALS: AtomicUsize = AtomicUsize::new(0);
 
@@ -173,6 +188,7 @@ fn stamp(path: &Path) -> Option<Stamp> {
 fn baselines(file: &WorkersFile) -> Result<(Vec<Option<Platform>>, Vec<Held>), String> {
     file.saves()?;
     file.learns()?;
+    file.sandboxes()?;
     let mut platforms = Vec::new();
     let mut baselines = Vec::new();
     for target in &file.targets {
@@ -186,6 +202,7 @@ fn baselines(file: &WorkersFile) -> Result<(Vec<Option<Platform>>, Vec<Held>), S
             .map_err(|error| format!("Baseline {}: {error}", target.id()))?;
         let platform = held.baseline.platform();
         file.serves(platform).map_err(refused)?;
+        target.sandboxes(platform).map_err(refused)?;
         platforms.push(Some(platform));
         baselines.push(held);
     }
@@ -873,7 +890,7 @@ impl Supervisor {
         let current = stamp(&self.path);
         let changed = current != self.stamp;
         let again = self.file_problem == Some(FILE_INVALID)
-            && now.abs_diff(self.file_read) >= FILE_AGAIN_MS;
+            && now.abs_diff(self.file_read) >= file_again_ms();
         if !changed && !again {
             return;
         }
@@ -1157,6 +1174,7 @@ impl Supervisor {
                     self.learned.record_time(&baseline, phase, ms);
                     self.learned_dirty = true;
                 }
+                Some(Note::SandboxChecked(at)) => self.report_sandbox(index, now, at),
                 Some(Note::Hub(link)) => self.say_hub(index, link),
                 None => {}
             }
@@ -1246,7 +1264,9 @@ impl Supervisor {
         let mut lines = Vec::new();
         let _ = self.readers[index].read(&path, |line| lines.push(line.map(<[u8]>::to_vec)));
         for line in lines.into_iter().flatten() {
-            self.slots[index].apply(&line, now);
+            if let Some(Note::SandboxChecked(at)) = self.slots[index].apply(&line, now) {
+                self.report_sandbox(index, now, at);
+            }
         }
         self.slots[index].offset = self.readers[index].offset;
         let marker_left = marker::left_for_state(&self.file.pool, &self.file.daemon_state(slot));
@@ -1311,6 +1331,45 @@ impl Supervisor {
                 &format!("{id} failed three times in a row. No new devices for it until the workers file changes or the supervisor restarts."),
                 json!({"baseline": id}),
             );
+        }
+    }
+
+    /// Report the check when its event arrives. Waiting for the worker to finish retiring
+    /// could put an old failure after a later pass on another slot of the same target.
+    fn report_sandbox(&mut self, index: usize, now: u64, reported: Option<u64>) {
+        let record = &self.slots[index];
+        let Some(id) = record.baseline.clone() else {
+            return;
+        };
+        let Some(target) = self.targets.get_mut(&id) else {
+            return;
+        };
+        if !target.accept_check(reported, record.sandbox.is_some()) {
+            return;
+        }
+        let Some(reason) = record.sandbox.clone() else {
+            return self.in_sandbox(&id, now);
+        };
+        if target.sandbox.as_ref() == Some(&reason) {
+            return;
+        }
+        target.sandbox = Some(reason.clone());
+        let kind = HostEventKind::SimulatorProblem;
+        self.teller.tell(tell::on_target(kind, now, &id, &reason));
+        self.say(
+            "sandbox_failed",
+            &format!("{id}: {}", sandbox::sentence(&reason)),
+            json!({"slot": index + 1, "baseline": id, "reason": reason}),
+        );
+    }
+
+    /// A simulator of this target explicitly passed the sandbox check for its boot.
+    fn in_sandbox(&mut self, id: &str, now: u64) {
+        if let Some(target) = self.targets.get_mut(id)
+            && target.sandbox_passed()
+        {
+            let kind = HostEventKind::SimulatorRecovered;
+            self.teller.tell(tell::on_target(kind, now, id, "sandbox"));
         }
     }
 
@@ -1544,7 +1603,7 @@ impl Supervisor {
         }
         let platform = self.platforms[target];
         let wanted = &self.file.targets[target];
-        let recipe = wanted.recipe().to_owned();
+        let recipe = wanted.recipe().into_owned();
         let id = wanted.id().to_owned();
         let creates = wanted.create.is_some();
         // The record comes first: a supervisor stopped right after the start still finds the
@@ -1565,8 +1624,14 @@ impl Supervisor {
             skipping: false,
         };
         let idle = self.timing.idle.as_secs();
-        let source = self.file.targets[target].source();
-        let arguments = child::arguments(&self.file, slot, source, platform, warm, idle);
+        let arguments = child::arguments(
+            &self.file,
+            slot,
+            &self.file.targets[target],
+            platform,
+            warm,
+            idle,
+        );
         let started = self
             .persist_slot(index)
             .and_then(|()| store::ensure_dir(&self.file.daemon_state(slot)).map(drop))

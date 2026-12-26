@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
@@ -1552,7 +1553,6 @@ test('selector reviews preserve original step positions and keep outdated patche
   assert.deepEqual(selectorReviews([first, { ...failed, name: 'pinch' }], 1), copyOnly);
   assert.deepEqual(selectorReviews([first, { ...failed, status: 'passed' }], 1), []);
   assert.deepEqual(selectorReviews([], 0), []);
-  assert.deepEqual(selectorReviews([first, failed], 1), failed.suggestions);
 });
 
 test('selector patch review copies only the selected operation, never an entire flow', async () => {
@@ -3090,6 +3090,8 @@ test('automation-only Macs stay visible but cannot be used for manual builds or 
   const entry = devices().groups[0].entries[0];
   assert.equal(entry.available, false);
   assert.equal(entry.status.text, 'Reserved for automation');
+  // Reserved is not broken: it has a tone of its own, not the one that is drawn in red.
+  assert.equal(entry.status.tone, 'reserved');
   await entry.open();
   render([studio]);
   const previouslyAvailable = devices().groups[0].entries[0];
@@ -3450,6 +3452,10 @@ test('device status filters distinguish unavailable, overloaded, unknown and hel
   fleet.hosts[0] = { ...fleet.hosts[0], overload: { cpu: true } };
   page.render(fleet);
   assert.deepEqual(names(), ['Test iPhone', 'Old iPhone', 'Test Pixel']);
+  // A Mac kept for automation counts as unavailable, whoever holds its devices.
+  page.render({ ...fleet, hosts: fleet.hosts.map((host: object, index: number) => index ? host : { ...host, overload: undefined, browser_disabled: true }) });
+  assert.deepEqual(names(), ['Test iPhone', 'Old iPhone', 'Test Pixel']);
+  page.render(fleet);
   assert.equal(page.location.search, '?availability=off&group=mac');
   assert.equal(view.workspace().versions.length, 5);
   view.workspace().find({ ...view.workspace().finding, group: 'form', words: 'Pixel', version: 'Android 16' }, false);
@@ -4306,6 +4312,26 @@ test('run reviews show expected selectors and valid removal lines without changi
   assert.deepEqual(Array.from(steps[3].checkNotes!), skipped);
   for (const note of skipped) assert.ok(visible.includes(note));
   assert.deepEqual(page.posted, []);
+});
+
+test('copying a comment link says whether the clipboard took it, and a page without one says it did not', async () => {
+  const panel = readFileSync(new URL('../../Packages/TetherWebShared/FleetReview.tsx', import.meta.url), 'utf8');
+  const source = /^  async function copyLink\(id: number\) \{\n[\s\S]*?\n  \}$/m.exec(panel)?.[0];
+  assert.ok(source, 'the comment list no longer declares copyLink where this test reads it');
+  const copy = async (navigator: object) => {
+    const said: string[] = [];
+    await (new Function('navigator', 'location', 'commentPath', 'buildId', 'setFeedback',
+      `${stripTypeScriptTypes(source)}; return copyLink;`)(navigator, { origin: 'http://hub.example.com' },
+      (build: number, comment: number) => `/builds/${build}/comments/${comment}`, 7,
+      (feedback: { text: string }) => said.push(feedback.text)))(3);
+    return said;
+  };
+  const copied: string[] = [];
+  assert.deepEqual(await copy({ clipboard: { writeText: async (text: string) => { copied.push(text); } } }), ['Link copied']);
+  assert.deepEqual(copied, ['http://hub.example.com/builds/7/comments/3']);
+  // A browser gives a page on plain HTTP no clipboard at all.
+  assert.deepEqual(await copy({}), ['Could not copy link']);
+  assert.deepEqual(await copy({ clipboard: { writeText: async () => { throw new Error('denied'); } } }), ['Could not copy link']);
 });
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 0));

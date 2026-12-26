@@ -29,6 +29,7 @@ make standalone DEBUG=1   # faster debug build
 | `tether-recording-inspect` | Offline recording frame/diff/change analyzer (`tether record frame\|diff\|changes`) |
 | `tether-panel-preview` | Optional helper that starts CoreDevice display streams for real iPhones and iPads (live video over USB or Wi-Fi) and Duo panels |
 | `TetherSimCamera.dylib` | Simulator camera injection helper |
+| `TetherSimSandbox.dylib` | Puts the simulators of a Fleet worker [in a sandbox](../TetherSimulator/SimSandbox/README.md) |
 | `TetherViewProbe.dylib` | [Direct Unicode typing](../../docs/remote.md#direct-unicode-typing) for explicitly enabled simulator apps |
 | `TetherDuoAngleWatcher` | iPhone Duo hinge-angle watcher helper |
 | `TetherAndroidAgent.dex` | Android H.264 mirroring, multi-touch, keyboard input and emulator [touch checks](../../docs/flows.md#touch-checks) when built with the Android SDK and a JDK |

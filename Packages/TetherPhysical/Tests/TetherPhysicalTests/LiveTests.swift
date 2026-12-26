@@ -42,7 +42,10 @@ struct LiveTests {
         let display = try #require(session.display as? PollingDisplay)
         let consumer = Task { for await _ in display.frames() {} }
         defer { consumer.cancel() }
-        try await Task.sleep(for: .seconds(12))
+        let deadline = ContinuousClock.now + .seconds(12)
+        while !(display.receivingVideo && display.latestFrame != nil), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
         let frame = try #require(display.latestFrame)
         var updates = session.activeDisplayUpdates().makeAsyncIterator()
         let panel = try #require(await updates.next())

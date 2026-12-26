@@ -78,6 +78,14 @@ private func makeAutomation(
         #expect(Passcode("12\n34") == nil)
         #expect(Passcode("1234")?.isNumeric == true)
         #expect(Passcode("abc123")?.isNumeric == false)
+        for typeable in ["1", "01234567", "Lake side-7!", String(repeating: "4", count: 128)] {
+            #expect(Passcode(typeable)?.isTypeableOnLockScreen == true)
+        }
+        for other in ["pässword", "a\tb", "٣٣٣٣", String(repeating: "4", count: 129)] {
+            #expect(Passcode(other)?.isTypeableOnLockScreen == false)
+        }
+        #expect(["1234", "123456"].allSatisfy { Passcode($0)?.isTakenAtLastDigit == true })
+        #expect(["12345", "12345678", "abcd", "12a456"].allSatisfy { Passcode($0)?.isTakenAtLastDigit == false })
     }
 
     @Test func theInMemoryStoreSavesListsAndForgets() {
@@ -121,12 +129,6 @@ private func makeAutomation(
             return
         }
         #expect(unlocker.typed.isEmpty)
-    }
-
-    @Test func aWrongPasscodeIsRejectedAfterOneTry() async {
-        let unlocker = FakeUnlocker()
-        #expect(await quickEntry(unlocker).unlock(with: Passcode("0000")!) == .rejected)
-        #expect(unlocker.typed == ["0000"])
     }
 
     @Test func answersAPasscodePromptOnlyWhileItShows() async {

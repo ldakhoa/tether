@@ -121,6 +121,11 @@ public struct DaemonOptions: Sendable {
     /// `--fleet-create`: start without a device, and make one these rules allow when a booking
     /// asks for it.
     public private(set) var fleetCreate: (rules: String, platforms: HubLink.Creation.Platforms)?
+    /// `--fleet-simulator-sandbox`: the simulator this worker makes runs in a sandbox of macOS.
+    public private(set) var fleetSimulatorSandbox = false
+    /// `--fleet-simulator-sandbox-ports`: the ports of this Mac's `localhost` that its apps reach,
+    /// as numbers and ranges; nil is none.
+    public private(set) var fleetSimulatorSandboxPorts: String?
     /// Whether this daemon serves the one device it makes itself.
     var makesItsDevice: Bool { fleetSimulator != nil || fleetEmulator != nil || fleetCreate != nil }
     /// Whether that device is, or may become, an iOS simulator.
@@ -295,6 +300,13 @@ public struct DaemonOptions: Sendable {
           --fleet-simulator <device-type-id>@<runtime-id>
                                With --fleet-agents-only, serve one new iOS simulator.
                                Retire it after the first lease and exit. Disable pasteboard sync first.
+          --fleet-simulator-sandbox
+                               With --fleet-simulator or --fleet-create, run that simulator in a sandbox
+                               that keeps its apps from your files, your programs and this Mac's own
+                               ports. A simulator that is not in it is not offered.
+          --fleet-simulator-sandbox-ports <list>
+                               Let the apps reach these ports of this Mac's localhost all the same,
+                               such as 8081,3000-3010.
           --fleet-emulator <profile>@<system-image>
                                With --fleet-agents-only, serve a new private Android emulator.
                                Retire it after the first lease and exit.
@@ -533,7 +545,7 @@ public struct DaemonOptions: Sendable {
         "session-pair", "web-root", "web-api-only", "web-if-available", "session-web-if-available",
         "physical-simulator", "fleet-prepare", "fleet-simulator", "fleet-emulator", "fleet-emulator-hardware",
         "fleet-baseline-pin", "fleet-worker-pool", "fleet-worker-limit", "fleet-worker-warm", "fleet-worker-idle",
-        "fleet-create",
+        "fleet-create", "fleet-simulator-sandbox", "fleet-simulator-sandbox-ports",
     ]
     /// The settings that are read from a variable when no option gives them.
     private static let variableNames = [
@@ -786,6 +798,16 @@ public struct DaemonOptions: Sendable {
                 } catch {
                     throw DaemonOptionError(message: "--fleet-create: \(error.localizedDescription)")
                 }
+            case "--fleet-simulator-sandbox": options.fleetSimulatorSandbox = true
+            case "--fleet-simulator-sandbox-ports":
+                let list = try value()
+                if let problem = HubLink.portListProblem(list) {
+                    throw DaemonOptionError(message: "--fleet-simulator-sandbox-ports: \(problem)")
+                }
+                guard SimulatorSandbox.ports(from: list).map(SimulatorSandbox.takes) == true else {
+                    throw DaemonOptionError(message: "--fleet-simulator-sandbox-ports takes at most \(SimulatorSandbox.maximumPorts) ports together.")
+                }
+                options.fleetSimulatorSandboxPorts = list
             case "--fleet-emulator-hardware":
                 guard options.fleetEmulatorHardware == nil,
                       let hardware = AndroidWorkerHardware(argument: try value()) else {
@@ -964,6 +986,12 @@ public struct DaemonOptions: Sendable {
                 throw DaemonOptionError(message: "--fleet-prepare needs --fleet-baseline-pin, --detached and --state-dir, and keeps its device on this Mac: no hub, browser page, sessions or warm worker.")
             }
             options.realDevices = false
+        }
+        if options.fleetSimulatorSandbox, !options.makesSimulator || options.fleetPrepare {
+            throw DaemonOptionError(message: "--fleet-simulator-sandbox needs --fleet-simulator or a --fleet-create that allows iOS, and is not for --fleet-prepare.")
+        }
+        if options.fleetSimulatorSandboxPorts != nil, !options.fleetSimulatorSandbox {
+            throw DaemonOptionError(message: "--fleet-simulator-sandbox-ports needs --fleet-simulator-sandbox.")
         }
         if options.fleetEmulatorHardware != nil, options.fleetEmulator == nil {
             throw DaemonOptionError(message: "--fleet-emulator-hardware requires --fleet-emulator.")

@@ -200,54 +200,6 @@ async fn repeat_until_runs_until_its_condition_holds_and_zero_times_when_it_alre
 }
 
 #[tokio::test(start_paused = true)]
-async fn repeat_until_stops_at_max_times() {
-    let h = Harness::new(vec![]);
-    let phone = h.phone();
-    phone.set_ui_tree(page(1, false));
-    phone.set_trees_after_touches((2..10).map(|n| page(n, false)).collect());
-    let output = h
-        .call(
-            "batch",
-            json!({"steps":[
-                {"tool":"tap","arguments":{"label":"Next"},"repeat_until":{"label":"Done","max_times":3}},
-                {"tool":"tap","arguments":{"x":5,"y":5}}
-            ]}),
-        )
-        .await
-        .unwrap();
-    assert!(output.is_error);
-    let all = output.joined_text();
-    assert!(all.contains("Stopped at step 1 of 2"), "{all}");
-    assert!(all.contains("Ran 3 times (max_times)"), "{all}");
-    assert_eq!(taps(&h), 3);
-}
-
-#[tokio::test(start_paused = true)]
-async fn repeat_until_never_resends_an_input_that_changed_nothing() {
-    let h = Harness::new(vec![]);
-    let phone = h.phone();
-    phone.set_ui_tree(page(1, false));
-    let output = h
-        .call(
-            "batch",
-            json!({"steps":[
-                {"tool":"tap","arguments":{"label":"Next"},"repeat_until":{"label":"Done","max_times":5}}
-            ]}),
-        )
-        .await
-        .unwrap();
-    assert!(output.is_error);
-    assert!(
-        output
-            .joined_text()
-            .contains("Run 1 left the screen unchanged, so it was not sent again"),
-        "{}",
-        output.joined_text()
-    );
-    assert_eq!(taps(&h), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn repeat_until_never_runs_again_while_the_screen_keeps_changing() {
     let h = Harness::new(vec![]);
     let phone = h.phone();

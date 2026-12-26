@@ -30,6 +30,11 @@ pub const ARM64_ONLY: &str = "abi_arm64";
 /// an x86_64 machine whose system image translates no ARM code.
 pub const X86_ONLY: &str = "abi_x86_64";
 
+/// The screen socket of this device gives H.264 and not only JPEG. A machine that is not a Mac
+/// says it of its device; every device of a Mac has it, so the hub adds it there. Either way only
+/// where the socket itself (`screen` in [`LEASE_CAPABILITIES`]) is offered.
+pub const SCREEN_H264: &str = "screen_h264";
+
 /// The ABIs whose native code a virtual device runs. The capability for a single ABI comes before
 /// the measured list, because an older image also lists 32-bit code that its processor does not
 /// run.
@@ -63,8 +68,10 @@ pub const DEVICE_CAPABILITIES: &[&str] = &[
     "digital_crown",
     "action_button",
     "emulator_events",
+    "sandboxed",
     ARM64_ONLY,
     X86_ONLY,
+    SCREEN_H264,
 ];
 
 /// A stable, bounded set even when a newer adapter announces unknown values.

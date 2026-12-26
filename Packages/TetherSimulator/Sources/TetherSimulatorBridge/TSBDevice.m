@@ -73,6 +73,11 @@ static NSUInteger TSBIntegratedScreenCount(id value) {
             if ([dataPath isKindOfClass:NSURL.class]) _dataPath = [[(NSURL *)dataPath path] copy];
             else if ([dataPath isKindOfClass:NSString.class]) _dataPath = [dataPath copy];
         }
+        if ([device respondsToSelector:@selector(logPath)]) {
+            id logPath = device.logPath;
+            if ([logPath isKindOfClass:NSURL.class]) _logPath = [[(NSURL *)logPath path] copy];
+            else if ([logPath isKindOfClass:NSString.class]) _logPath = [logPath copy];
+        }
         id<TSBSimDeviceType> type = [device respondsToSelector:@selector(deviceType)] ? device.deviceType : nil;
         if (type) {
             if ([type respondsToSelector:@selector(identifier)]) _deviceTypeIdentifier = [TSBStringOrNil(type.identifier) copy];
@@ -130,6 +135,10 @@ static dispatch_queue_t TSBLifecycleQueue(void) {
 }
 
 - (void)bootWithCompletion:(void (^)(NSError *))completion {
+    [self bootWithEnvironment:@{} completion:completion];
+}
+
+- (void)bootWithEnvironment:(NSDictionary<NSString *, NSString *> *)environment completion:(void (^)(NSError *))completion {
     NSError *error = nil;
     if (!TSBRequireObjectResponds(_simDevice, @[ @"bootAsyncWithOptions:completionQueue:completionHandler:" ], @"SimDevice", &error)) {
         completion(error);
@@ -137,7 +146,9 @@ static dispatch_queue_t TSBLifecycleQueue(void) {
     }
     @try {
         // "persist": the simulator keeps running after this process exits, like `simctl boot`.
-        [(id<TSBSimDevice>)_simDevice bootAsyncWithOptions:@{ @"persist" : @YES }
+        NSMutableDictionary *options = [@{ @"persist" : @YES } mutableCopy];
+        if (environment.count > 0) options[@"env"] = environment;
+        [(id<TSBSimDevice>)_simDevice bootAsyncWithOptions:options
                                            completionQueue:TSBLifecycleQueue()
                                          completionHandler:^(NSError *bootError) {
                                              completion(bootError ? TSBMakeError(TSBErrorOperationFailed, bootError.localizedDescription ?: @"Boot failed.", bootError) : nil);

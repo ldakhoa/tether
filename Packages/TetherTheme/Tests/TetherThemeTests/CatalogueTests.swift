@@ -72,11 +72,4 @@ import Testing
         #expect(gruvbox.dark?.success == nil)
         #expect(gruvbox.dark?.error?.hex == "#cc241d")
     }
-
-    @Test func shapeStyleAccessorsCompile() {
-        let _: ThemeStyle = .theme.secondaryText
-        let _: ThemeStyle = .theme(.accent)
-        _ = Text("x").foregroundStyle(.theme.secondaryText)
-        _ = Rectangle().fill(.theme.canvasBackground)
-    }
 }

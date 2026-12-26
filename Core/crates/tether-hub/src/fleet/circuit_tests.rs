@@ -392,6 +392,36 @@ async fn saturated_transport_redirects_flexible_requests_and_wakes_pins() {
 }
 
 #[tokio::test]
+async fn a_sandboxed_lease_survives_startup_but_ends_on_actual_capability_loss() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, _) = agent_host(&shared, "one");
+    let (connection, mut rows) = {
+        let hosts = lock(&shared.hosts);
+        (hosts["one"].connection, hosts["one"].devices.clone())
+    };
+    rows[0].state = "shutdown".into();
+    rows[0].capabilities = vec!["sandboxed".into(), "ui_tree".into()].into();
+    shared.set_devices("one", connection, rows.clone());
+    let revision = lock(&shared.hosts)["one"].agent_revisions["a"].clone();
+    let lease = shared.reserve_agent("one", "a", &revision).unwrap();
+    for state in [
+        "booting",
+        "booted",
+        "shuttingDown",
+        "shutdown",
+        "booting",
+        "booted",
+    ] {
+        rows[0].state = state.into();
+        shared.set_devices("one", connection, rows.clone());
+        assert!(!lease.disconnected.is_cancelled(), "{state}");
+    }
+    rows[0].capabilities = vec!["ui_tree".into()].into();
+    shared.set_devices("one", connection, rows);
+    assert!(lease.disconnected.is_cancelled());
+}
+
+#[tokio::test]
 async fn capability_withdrawal_invalidates_pre_dispatch_pins_and_leaves_siblings_available() {
     let (_folder, shared) = agent_hub();
     let (mut receiver, _) = agent_host(&shared, "one");

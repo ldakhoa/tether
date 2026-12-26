@@ -97,6 +97,51 @@ struct AppIconTests {
             .write(to: app.appending(path: "Info.plist"))
         #expect(AppIcon.png(forBundleAt: app) == nil)
     }
+
+    @Test func anIconIsReadFromTheBundleAndNeverThroughALinkInIt() throws {
+        let folder = temporaryDirectory()
+        let app = folder.appending(path: "Real.app"), outside = folder.appending(path: "outside")
+        for one in [app, outside] { try FileManager.default.createDirectory(at: one, withIntermediateDirectories: true) }
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIconFiles": ["AppIcon"]], format: .xml, options: 0)
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+        try plist.write(to: outside.appending(path: "Info.plist"))
+        try png.write(to: outside.appending(path: "secret.png"))
+        let info = app.appending(path: "Info.plist"), icon = app.appending(path: "AppIcon.png")
+
+        try plist.write(to: info)
+        try png.write(to: icon)
+        #expect(AppIcon.png(forBundleAt: app) != nil)
+        // A device set on another disk is reached through a link, and that is fine.
+        let alias = folder.appending(path: "Alias.app")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: app)
+        #expect(AppIcon.png(forBundleAt: alias) != nil)
+
+        try FileManager.default.removeItem(at: icon)
+        try FileManager.default.createSymbolicLink(at: icon, withDestinationURL: outside.appending(path: "secret.png"))
+        #expect(AppIcon.png(forBundleAt: app) == nil)
+        try FileManager.default.removeItem(at: icon)
+        try png.write(to: icon)
+        try FileManager.default.removeItem(at: info)
+        try FileManager.default.createSymbolicLink(at: info, withDestinationURL: outside.appending(path: "Info.plist"))
+        #expect(AppIcon.png(forBundleAt: app) == nil)
+        // A pipe would keep the reader waiting for a writer.
+        try FileManager.default.removeItem(at: info)
+        try #require(mkfifo(info.path, 0o600) == 0)
+        #expect(AppIcon.png(forBundleAt: app) == nil)
+    }
+
+    @Test func whetherAnAppIsHiddenIsNeverReadThroughALink() throws {
+        let folder = temporaryDirectory().resolvingSymlinksInPath()
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["SBAppTags": ["hidden"]], format: .xml, options: 0)
+        for (name, linked) in [("Plain.app", false), ("Linked.app", true)] {
+            let app = folder.appending(path: name), info = app.appending(path: "Info.plist")
+            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+            let file = linked ? folder.appending(path: "outside.plist") : info
+            try plist.write(to: file)
+            if linked { try FileManager.default.createSymbolicLink(at: info, withDestinationURL: file) }
+            #expect(SimulatorSession.isHiddenApplication(executable: app.path + "/App") == !linked)
+        }
+    }
 }
 
 struct AppDataPackageTests {

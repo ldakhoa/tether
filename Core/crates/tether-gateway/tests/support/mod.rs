@@ -1,6 +1,9 @@
 //! A real hub with a stand-in for a Mac, whose devices show one fixed screen, and the gateway in
 //! front of it.
 
+#[path = "../../../tether-hub/tests/library/archives.rs"]
+mod archives;
+
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -97,7 +100,7 @@ impl HostActions for TestMac {
 
     async fn devices(&self) -> Vec<DeviceSummary> {
         vec![
-            device("ipad", "Test iPad", "simulator", "iOS", "shutdown"),
+            device("ipad", "Test iPad", "simulator", "iPadOS", "shutdown"),
             device("iphone", "Test iPhone", "simulator", "iOS", "booted"),
             device("pixel", "Test Pixel", "emulator", "Android", "booted"),
         ]
@@ -198,9 +201,26 @@ impl DeviceAgent for TestDevice {
         }
     }
 
-    async fn install(&self, _: &agent::build::Staged, _: CancellationToken) -> Reply {
-        Reply::Failed {
-            message: "This stand-in installs nothing.".into(),
+    async fn install(&self, build: &agent::build::Staged, _: CancellationToken) -> Reply {
+        self.asked.note(&self.id, "install_app");
+        assert_eq!(build.target(), agent::build::Target::Virtual);
+        assert!(self.claimed.load(Relaxed));
+        // The hub repacks the simulator archive before transferring it to the Mac.
+        let bytes = std::fs::read(build.path()).unwrap();
+        let archive = rawzip::ZipArchive::from_slice(&bytes).unwrap();
+        assert!(
+            archive
+                .entries()
+                .any(|file| file.unwrap().file_path().as_bytes() == b"Payload/Notes.app/Notes")
+        );
+        if self.id == "iphone" {
+            Reply::Done {
+                text: "Installed.".into(),
+            }
+        } else {
+            Reply::Failed {
+                message: agent::INSTALL_DECLINED.into(),
+            }
         }
     }
 
@@ -231,8 +251,9 @@ pub async fn send(
     method: &str,
     path: &str,
     headers: &[(&str, &str)],
-    body: &str,
+    body: impl AsRef<[u8]>,
 ) -> Answer {
+    let body = body.as_ref();
     let mut request = format!(
         "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nconnection: close\r\ncontent-length: {}\r\n",
         address.port(),
@@ -245,7 +266,7 @@ pub async fn send(
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     // The server may answer and close before it has read a body it refuses.
-    let _ = stream.write_all(body.as_bytes()).await;
+    let _ = stream.write_all(body).await;
     let mut reply = Vec::new();
     let _ = stream.read_to_end(&mut reply).await;
     let split = (reply.windows(4))
@@ -277,6 +298,8 @@ pub struct Fleet {
     _connector: Connector,
     _page: TcpListener,
     _hub: Hub,
+    address: SocketAddr,
+    cookie: String,
 }
 
 impl Fleet {
@@ -368,9 +391,30 @@ impl Fleet {
             _connector: connector,
             _page: page,
             _hub: hub,
+            address,
+            cookie,
         };
         fleet.wait_for_devices().await;
         fleet
+    }
+
+    /// Upload as a member, independently of the device token the gateway sees.
+    pub async fn add_build(&self) -> i64 {
+        let bytes = archives::simulator_bundle();
+        let answer = send(
+            self.address,
+            "POST",
+            "/api/v1/builds",
+            &[
+                ("origin", &format!("http://{}", self.address)),
+                ("cookie", &self.cookie),
+                ("content-type", archives::FORM),
+            ],
+            archives::multipart("Notes.app.zip", &bytes, &[]),
+        )
+        .await;
+        assert_eq!(answer.status / 100, 2);
+        answer.json()["id"].as_i64().unwrap()
     }
 
     /// Waits until the Mac's devices are listed and can be read.

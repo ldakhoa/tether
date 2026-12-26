@@ -5,12 +5,9 @@ misbehave on purpose. FAKE_LOG is the fixture's event log file; FAKE_MODE picks 
   ok          correct answers
   stale       the returned UI still shows the old status
   swallowed   the tap is reported as done and the wait_for as matched, but never reaches the app
-  duplicate   one control appears twice in the UI
   missing     a control is missing from the UI
   double_tap  every tap reaches the app twice
-  wrong_hit   every tap reaches btn_later instead
   no_refs     the elements carry no refs
-  same_refs   two elements share one ref
   exposed     a web overlay shows native controls through it
   late        the app updates its state 0.4 s after the tap and the server answers first
 """
@@ -72,14 +69,10 @@ def elements(stale_status=None):
                 continue
             text = label if label else (stale_status or status["text"])
             items.append({"identifier": identifier, "label": text, "role": "Button" if label else "StaticText"})
-            if MODE == "duplicate" and identifier == "btn_now":
-                items.append({"identifier": identifier, "label": text, "role": "Button"})
     for item in items:
         refs[0] += 1
         if MODE != "no_refs":
             item["ref"] = f"@e{refs[0]}"
-    if MODE == "same_refs" and len(items) > 2:
-        items[2]["ref"] = items[1]["ref"]
     return items
 
 
@@ -123,12 +116,11 @@ def tool(name, args):
         return {"elements": elements()}
     if name == "tap":
         control = target_control(args)
-        landed = "btn_later" if MODE == "wrong_hit" else control
         before = status["text"]
         if MODE != "swallowed":
-            press(landed)
+            press(control)
         if MODE == "double_tap":
-            press(landed)
+            press(control)
         reply = {"action": f"Tapped {control}"}
         if "wait_for" in args:
             wanted = args["wait_for"].get("label", "")

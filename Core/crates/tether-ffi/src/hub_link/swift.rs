@@ -11,6 +11,7 @@ use tether_device_agent::{
     AgentHost, DevicePorts, DeviceScreens, HoldAnswer, HoldRequest, HoldRestore, NetworkRequest,
     NetworkState, StartAnswer, VideoAnswer, VideoRequest,
 };
+use tether_hub_link::lease::port_list::PortList;
 use tether_hub_link::lease::ports::broker::{Family, Socket};
 use tether_hub_link::lease::screen::{Code, Codec, Feed, Format, Options, Pictures};
 
@@ -197,10 +198,14 @@ pub(super) fn hand_over_leftovers(
 pub(super) struct Sessions(pub Arc<dyn FfiHubLinkHost>, pub Option<Arc<Saving>>);
 
 /// What the Mac knows of its devices' ports.
-struct Ports(Arc<dyn FfiDevicePorts>);
+struct Ports(Arc<dyn FfiDevicePorts>, Option<PortList>);
 
-pub(super) fn ports(ports: Arc<dyn FfiDevicePorts>) -> Arc<dyn DevicePorts> {
-    Arc::new(Ports(ports))
+/// With `sandbox`, the only ports a simulator's apps reach on the Mac.
+pub(super) fn ports(
+    ports: Arc<dyn FfiDevicePorts>,
+    sandbox: Option<PortList>,
+) -> Arc<dyn DevicePorts> {
+    Arc::new(Ports(ports, sandbox))
 }
 
 /// The Mac's live pictures of its devices.
@@ -370,6 +375,10 @@ impl DevicePorts for Ports {
 
     fn reserves_port(&self, port: u16) -> bool {
         self.0.reserves_port(port)
+    }
+
+    fn sandbox_ports(&self) -> Option<PortList> {
+        self.1.clone()
     }
 
     async fn adb_port(&self, device: String) -> Option<u16> {

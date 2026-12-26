@@ -53,7 +53,7 @@ async fn two_live_hits_confirm_only_the_wait_and_do_not_publish_a_tree() {
     assert!(diff["diff"].to_string().contains("Done"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_transient_value_a_moved_element_or_another_recipient_cannot_confirm() {
     let mut wrong = status("Done");
     wrong.identifier = Some("other".into());
@@ -247,7 +247,7 @@ async fn a_submit_must_not_return_the_field_check_from_before_return() {
     assert_eq!(data["ui"]["elements"][1]["label"], "Submitted");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn labels_read_the_whole_screen_and_stay_put_while_something_else_draws() {
     for (label, tokens, hit, rechecks) in [
         ("Send", [11, 11, 11], Some(button(180.)), 0),

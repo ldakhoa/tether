@@ -1458,7 +1458,7 @@ pub(super) mod tests {
         refused(&w, &fake, "unexpected");
         std::fs::remove_file(set.join("note")).unwrap();
         recover(&w.file, 1, true, &fake).unwrap();
-        assert!(fake.deleted.borrow().iter().any(|id| id == device));
+        assert_eq!(*fake.deleted.borrow(), [UDID, device]);
         assert!(!seed.exists());
         assert!(left_nothing(&w.file, 1, &fake));
     }
@@ -1624,7 +1624,7 @@ pub(super) mod tests {
         // Record the action in the caller. On a busy Mac a newly written script can
         // spend the whole timeout waiting to start, before it writes a marker.
         let mut actions = Vec::new();
-        let limit = Duration::from_millis(500);
+        let limit = Duration::from_millis(100);
         let began = Instant::now();
         let error = delete_using(limit, |action| {
             actions.push(action.to_owned());

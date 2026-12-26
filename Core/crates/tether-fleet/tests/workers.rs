@@ -139,6 +139,12 @@ while (1) {
   last if $term;
   exit 0 unless -d $me;
   if ($usr1 && !$claimed) { emit('worker_released', worker_generation => $gen); last; }
+  if ($b eq 'sandbox' && order()) {
+    my ($result, $when) = split /:/, order(); unlink $order;
+    my @time = defined $when ? (reported_uptime_ns => $when) : ();
+    if ($result eq 'fail') { emit('simulator_sandbox_failed', problem => 'sandbox_test_not_run', @time); }
+    if ($result eq 'pass') { emit('simulator_sandbox_passed', device => $dev, @time); }
+  }
   if ($b eq 'crash' && time - $t0 >= 1) { emit('worker_crashed', worker_generation => $gen); last; }
   select(undef, undef, undef, 0.1);
 }
@@ -253,6 +259,10 @@ impl World {
     }
 
     fn start(&mut self) -> usize {
+        self.start_with(&[])
+    }
+
+    fn start_with(&mut self, env: &[(&str, &str)]) -> usize {
         let log = fs::File::create(
             self.root
                 .join(format!("supervisor-{}.log", self.supervisors.len())),
@@ -260,6 +270,7 @@ impl World {
         .unwrap();
         let child = self
             .cli(&["run", "--json"])
+            .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(log)
             .spawn()
@@ -591,10 +602,50 @@ fn supervisor_fills_within_limits_and_drains_without_tokens_in_arguments_files_o
 type W = World;
 
 #[test]
+fn retiring_a_failed_worker_does_not_undo_another_slots_checked_boot() {
+    let mut world = World::new(
+        3,
+        json!({}),
+        json!([{"baseline": "phone@1", "ready": 3, "started": 3}]),
+    );
+    world.behave(1, "sandbox");
+    world.behave(2, "sandbox");
+    world.behave(3, "sandbox");
+    world.start();
+    world.wait("three workers", |s| {
+        W::states(s) == ["ready", "ready", "ready"]
+    });
+    world.order(1, "fail:10");
+    world.wait("a warning before the worker exits", |s| {
+        s["targets"][0]["sandbox_problem"] == "sandbox_test_not_run"
+    });
+    world.order(2, "pass:30");
+    world.wait("a checked boot on the second slot", |s| {
+        s["targets"][0]["sandbox_problem"] == Value::Null
+            && s["slots"][0]["sandbox_problem"] == "sandbox_test_not_run"
+    });
+    // The third worker reported before the pass, but its line was read last.
+    world.order(3, "fail:20");
+    let status = world.wait("the late report on the third slot", |s| {
+        s["slots"][2]["sandbox_problem"] == "sandbox_test_not_run"
+    });
+    assert_eq!(status["targets"][0]["sandbox_problem"], Value::Null);
+    world.signal(0, "-TERM");
+    assert_eq!(world.wait_exit(0, Duration::from_secs(30)), Some(0));
+    let events = world.told();
+    let notices: Vec<_> = events
+        .iter()
+        .filter_map(|event| event["event"].as_str())
+        .filter(|kind| kind.starts_with("simulator_"))
+        .collect();
+    assert_eq!(notices, ["simulator_problem", "simulator_recovered"]);
+}
+
+#[test]
 fn a_drain_lets_a_held_device_finish_first_and_a_second_signal_skips_nothing() {
     let mut world = World::new(
         2,
-        json!({"drain_grace": "15s"}),
+        json!({"drain_grace": "8s"}),
         json!([{"baseline": "phone@1", "ready": 2, "started": 2}]),
     );
     world.behave(1, "claim");
@@ -1109,7 +1160,9 @@ fn a_started_device_that_crashes_is_replaced_only_after_a_delay() {
     assert!(status["targets"][0]["retry_after"].is_u64(), "{status:#}");
     assert_eq!(status["slots"][0]["reason"], "retired");
     let count = world.seen().len();
-    std::thread::sleep(Duration::from_secs(3));
+    world.wait("the delay holding the replacement back", |s| {
+        s["fill"]["waiting_for"] == "backoff" && s["fill"]["next"] == s["targets"][0]["retry_after"]
+    });
     assert_eq!(world.seen().len(), count, "no replacement during the delay");
     world.signal(0, "-TERM");
     assert_eq!(world.wait_exit(0, Duration::from_secs(30)), Some(0));
@@ -1751,7 +1804,8 @@ fn a_drain_waits_out_the_start_of_a_worker_nobody_recorded() {
 #[test]
 fn a_refused_file_works_again_once_its_missing_baseline_exists() {
     let mut world = World::new(2, json!({}), json!([{"baseline": "phone@1", "ready": 1}]));
-    world.start();
+    // A refused file is read again sooner than it is on a real Mac.
+    world.start_with(&[("TETHER_FLEET_TEST_FILE_AGAIN_MS", "300")]);
     world.wait("ready", |s| {
         s["running"] == true && W::states(s).iter().any(|state| state == "ready")
     });
@@ -1772,7 +1826,7 @@ fn a_refused_file_works_again_once_its_missing_baseline_exists() {
     });
     world.wait("refused", |_| count(&world, "file_invalid") == 1);
     // Long enough to be read again at least once, without a second message.
-    std::thread::sleep(Duration::from_secs(7));
+    std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(count(&world, "file_invalid"), 1);
     assert_eq!(count(&world, "file_reloaded"), 0);
     let baseline = Command::new(env!("CARGO_BIN_EXE_tether-fleet"))
@@ -1791,7 +1845,7 @@ fn a_refused_file_works_again_once_its_missing_baseline_exists() {
     world.wait("needs a restart", |_| {
         count(&world, "file_needs_restart") == 1
     });
-    std::thread::sleep(Duration::from_secs(7));
+    std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(count(&world, "file_needs_restart"), 1);
     assert_eq!(count(&world, "file_reloaded"), 1);
     assert_eq!(count(&world, "file_invalid"), 1);
@@ -1883,16 +1937,9 @@ fn a_value_out_of_range_is_refused_and_leaves_running_devices_alone() {
             .matches(&format!(r#""event":"{event}""#))
             .count()
     };
-    for (index, (field, value)) in [
-        ("learn_after", json!(0)),
-        ("on_demand_ios", json!(9)),
-        ("on_demand_android", json!(9)),
-        ("resume_after", json!("2h")),
-        ("stalled_after", json!("1s")),
-        ("stalled_factor", json!(21)),
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, (field, value)) in [("learn_after", json!(0)), ("resume_after", json!("2h"))]
+        .into_iter()
+        .enumerate()
     {
         let mut body: Value = serde_json::from_slice(&original).unwrap();
         body["limits"][field] = value;

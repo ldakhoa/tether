@@ -3928,7 +3928,9 @@ once that connection said `ready`, and keep the attach connection open beside it
 [screen.mjs](../Fleet/Client/examples/screen.mjs) is a small program that uses it.
 
 The device offers it when its row lists `screen` in `capabilities`: the Mac's owner turned it on with
-[`--fleet-agent-screen`](fleet-configuration.md#a-mac-that-joins-the-hub), and the pool allows it.
+[`--fleet-agent-screen`](fleet-configuration.md#a-mac-that-joins-the-hub), or a workers file has
+`"screen"` in [`limits.offer`](fleet-configuration.md#the-workers-file), and the pool allows it. A row
+that also lists `screen_h264` gives H.264; every one gives JPEG.
 Otherwise the hub answers `403`, with a sentence that says who can change that. So it does for a lab
 phone, for the owner of a booking somebody else attached, and for a booking secret made without
 `screen`. A device taken without a booking has no such address. The hub answers `504` when the Mac
@@ -4033,6 +4035,7 @@ anything else gets the device. A key or button is always released in the step th
 | `action_failed` | refused | The step failed; `message` is what the tool says. |
 | `hold_ended` | refused, ended | The hold is over. |
 | `watching_off` | ended | The Mac's owner lets nobody watch its devices. |
+| `h264_not_offered` | ended | This device cannot encode H.264. Open the socket again with `codec=jpeg`. |
 | `not_booted` | refused, ended | The device does not run. |
 | `screen_lost` | ended | The screen or the Mac went away, as when the device restarts. Open the socket again. |
 | `stalled` | ended | The pictures were not read for 10 seconds. |
@@ -4939,10 +4942,13 @@ ask, from the conditions behind the [alerts](fleet-alerts.md#alerts), and works 
 (`device.lost` after an hour). `pool.below-target` and `device.foreign` stay until the pool's
 supervisor says that they are over.
 
-`kind` is the name of an alert, or one of four that raise none: `mac.drained` (`count` bookings wait
+`kind` is the name of an alert, or one of five that raise none: `mac.drained` (`count` bookings wait
 on the paused Mac), `device.unavailable`, `alert.failed` (`label` is the destination's name) and
 `host.refused`, [something a Mac does not trust](fleet-troubleshooting.md#what-a-host-refuses-to-trust)
-(`reason` is `adb-server`, `folder-open` or `device-set`).
+(`reason` is `adb-server`, `folder-open` or `device-set`), and `simulator.sandbox-failed`, a
+simulator that was not [in its sandbox](fleet-disposable-workers.md#simulators-in-a-sandbox) and is
+not offered. The `reason` field explains the failure. A successful check clears the warning for
+that pool target or for the individual worker that reported it. Both expire after a day.
 
 **Callers:** admin, operations token.
 
@@ -4967,7 +4973,7 @@ on the paused Mac), `device.unavailable`, `alert.failed` (`label` is the destina
 | items[].file | string\|null | The settings file that was refused. |
 | items[].pool | string\|null | The random id of the worker pool it is about. `host_id` is then the worker that said so. |
 | items[].slot | integer\|null | The slot in that pool. |
-| items[].baseline | string\|null | The baseline whose started devices are missing, or the `create` target whose open slots are, for `pool.below-target`. |
+| items[].baseline | string\|null | The baseline whose started devices are missing, or the `create` target whose open slots are, for `pool.below-target`; the target whose simulator failed for `simulator.sandbox-failed`. |
 | items[].count | integer\|null | Bookings, GiB free, days left or missing devices, by `kind`. |
 | items[].reason | string\|null | Why, as the Mac or the hub says it. |
 | items[].since | integer\|null | Since when, in seconds since 1970; `null` when the hub does not know. |

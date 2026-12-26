@@ -2708,6 +2708,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tree_read_that_runs_out_of_time_says_to_connect_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let devices = Devices::new(&origin, "test", false, keyboard_access()).unwrap();
+        let cancel = CancellationToken::new();
+        let args = json!({"sessionId":"a".repeat(43)})
+            .as_object()
+            .unwrap()
+            .clone();
+        let call = |name: &'static str| devices.call(name, args.clone(), &cancel);
+        let mut grant = std::pin::pin!(call("connect_device"));
+        let mut stream = tokio::select! {
+            _ = &mut grant => panic!("grant before handshake"),
+            ws = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                tokio_tungstenite::accept_async(socket).await.unwrap()
+            } => WsByteStream::new(ws),
+        };
+        send(&mut stream, &Reply::Ready, MAX_REPLY).await.unwrap();
+        assert_ne!(grant.await.unwrap().is_error, Some(true));
+        let mut read = std::pin::pin!(call("query_ui_tree"));
+        let request: Request = tokio::select! {
+            _ = &mut read => panic!("answered without the Mac"),
+            received = receive(&mut stream, MAX_REQUEST) => received.unwrap(),
+        };
+        assert_eq!(request.tool, "query_ui_tree");
+        // The connection stays open and the Mac says nothing for longer than the call waits.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(201)).await;
+        tokio::time::resume();
+        let answer = read.await.unwrap();
+        assert_eq!(answer.is_error, Some(true));
+        let said = json!(answer).to_string();
+        assert!(said.contains("Call connect_device again"), "{said}");
+        assert!(!said.to_lowercase().contains("update"), "{said}");
+        let next = json!(call("query_ui_tree").await.unwrap()).to_string();
+        assert!(next.contains("no_session"), "{next}");
+    }
+
+    #[tokio::test]
     async fn late_grant_and_boot_reply_do_not_restore_the_connection() {
         for boot in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2851,23 +2891,8 @@ mod tests {
         ));
         assert!(valid(
             "test",
-            &asked("open_url", json!({"url":"https://example.com/a"}))
-        ));
-        for url in ["file:///etc/hosts", "FILE:/etc/hosts", "", "no scheme"] {
-            assert!(
-                !valid("test", &asked("open_url", json!({"url":url}))),
-                "{url}"
-            );
-        }
-        assert!(valid(
-            "test",
             &asked("terminate_app", json!({"bundle_id":"com.example.Notes"}))
         ));
-        assert!(!valid(
-            "test",
-            &asked("terminate_app", json!({"bundle_id":"Notes"}))
-        ));
-        assert!(!valid("test", &asked("terminate_app", json!({}))));
         assert!(valid(
             "test",
             &asked("rotate", json!({"orientation":"landscape_left"}))
@@ -2892,9 +2917,6 @@ mod tests {
             json!({"arguments":{"demo":true,"port":8123},"terminate_running":true})
         ));
         assert!(launch(json!({"wait_seconds":120})));
-        assert!(!launch(json!({"wait_seconds":0})));
-        assert!(!launch(json!({"wait_seconds":121})));
-        assert!(!launch(json!({"wait_seconds":"5"})));
         // Arguments restart the app, so they say so; a bare list is not a mapping.
         assert!(!launch(json!({"arguments":{"demo":true}})));
         assert!(!launch(

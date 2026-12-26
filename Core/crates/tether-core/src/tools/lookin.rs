@@ -746,9 +746,7 @@ async fn read_text(
                 LookinProperty::Placeholder => entry.placeholder = Some(value),
                 LookinProperty::AccessibilityIdentifier => entry.identifier = Some(value),
                 LookinProperty::AccessibilityLabel => entry.label = Some(value),
-                LookinProperty::IsSecureTextEntry => {
-                    entry.secure = matches!(value.as_str(), "YES" | "1" | "true")
-                }
+                LookinProperty::IsSecureTextEntry => entry.secure = is_yes(&value),
             }
         }
     };
@@ -775,6 +773,26 @@ async fn read_text(
         store(&mut result, &fields, values);
     }
     Ok(result)
+}
+
+/// Whether the text field hides what is typed into it.
+async fn is_secure_field(
+    executor: &Executor<'_>,
+    lookin: &dyn LookinHost,
+    app: &LookinApp,
+    oid: u64,
+) -> Result<bool, ToolFailure> {
+    executor.before_input(&app.device_id).await?;
+    let request = LookinPropertyRequest {
+        oid,
+        property: LookinProperty::IsSecureTextEntry,
+    };
+    let values = guarded(lookin.read(app, vec![request])).await?;
+    Ok(values.into_iter().flatten().any(|value| is_yes(&value)))
+}
+
+fn is_yes(value: &str) -> bool {
+    matches!(value, "YES" | "1" | "true")
 }
 
 // MARK: Formatting
@@ -1315,7 +1333,12 @@ pub async fn run(
                 value: value.clone(),
             };
             let identifier = current.identifier.clone();
-            let previous = current.value.clone();
+            let secure = identifier == SECURE_TEXT
+                && is_secure_field(executor, lookin, &app, target_oid).await?;
+            let shown = |a: &LookinAttribute| {
+                shown_value(a, secure).map_or_else(|| "(secure)".into(), describe)
+            };
+            let previous = shown(current);
             executor.before_input(&device.id).await?;
             let mut after = guarded(lookin.modify(&app, change)).await?;
             executor.report.sent_on_success(Tool::LookinModifyView);
@@ -1323,22 +1346,27 @@ pub async fn run(
                 executor.before_input(&device.id).await?;
                 after = guarded(lookin.attributes(&app, target.node.layer_oid)).await?;
             }
-            let now = after
-                .iter()
-                .find(|a| a.identifier == identifier)
-                .map(|a| describe(&a.value));
+            let now = after.iter().find(|a| a.identifier == identifier);
             let mut text = format!(
                 "Set {} of #{} {} from {} to {}.",
                 attribute.name,
                 target.node.id(),
                 target.node.class_name,
-                describe(&previous),
+                previous,
                 describe(value)
             );
             match now {
-                Some(now) if now != describe(value) => text.push_str(&format!(
-                    " LookinServer now reports {now}; the app may have adjusted the value."
-                )),
+                Some(now) if describe(&now.value) != describe(value) => {
+                    text.push_str(&if secure {
+                        " LookinServer now reports a different value; the app may have adjusted it."
+                            .into()
+                    } else {
+                        format!(
+                            " LookinServer now reports {}; the app may have adjusted the value.",
+                            shown(now)
+                        )
+                    });
+                }
                 Some(_) => {}
                 None => text.push_str(" LookinServer did not report the new value."),
             }

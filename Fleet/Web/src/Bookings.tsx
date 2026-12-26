@@ -1,6 +1,6 @@
 import { CopyCommand } from './EmptyDevices.tsx';
 import { NewBooking } from './NewBooking.tsx';
-import { attachCommand, awaitingTerminal, preparation } from './newBooking.ts';
+import { attachCommand, awaitingTerminal, connectBy, preparation } from './newBooking.ts';
 import { Handover, useHandover } from './BookingHandover.tsx';
 import { DeviceAvailability } from './DeviceAvailability.tsx';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
@@ -253,7 +253,7 @@ export function PersonalBookings({ refresh, owner }: { refresh: number; owner: s
           return <Row key={JSON.stringify([row.token.id, row.kind, booked ? row.requestId : row.sessionId])}
             title={name} detail={[row.token.name, row.agentLabel, booked && row.requestId, booked && row.runId].filter(Boolean).join(' · ')}
             state={[booked ? row.status : 'Direct connection', row.device?.name, row.device?.host, booked && row.queuePosition != null && 'Queue position ' + row.queuePosition].filter(Boolean).join(' · ')}
-            extra={<>{[row.expiresAt && 'Until ' + time(row.expiresAt), booked && row.attachBy && 'Attach by ' + new Date(row.attachBy * 1000).toLocaleTimeString(),
+            extra={<>{[row.expiresAt && 'Until ' + time(row.expiresAt), booked && connectBy(row),
               booked && (row.reason || row.code),
               booked && preparation(row)].filter(Boolean).join(' · ')}
               {booked && !row.handover && awaitingTerminal(row.status) && attachCommand(row.requestId) &&

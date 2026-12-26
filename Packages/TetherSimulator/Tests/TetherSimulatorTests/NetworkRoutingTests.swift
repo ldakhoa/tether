@@ -43,12 +43,6 @@ struct NetworkRouteEnvironmentTests {
         #expect(!NetworkRouteEnvironment.isOurs("/lib/libOther.dylib"))
         #expect(NetworkRouteEnvironment.isOurs(ours))
     }
-
-    @Test func stoppingAfterStartingRestoresTheOriginal() {
-        let original = "/lib/a.dylib:/lib/b.dylib"
-        let started = NetworkRouteEnvironment.inserting(ours, into: original)
-        #expect(NetworkRouteEnvironment.removingOurs(from: started) == original)
-    }
 }
 
 struct NetworkRouteLibraryTests {

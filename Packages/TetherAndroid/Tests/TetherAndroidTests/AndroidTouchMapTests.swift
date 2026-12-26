@@ -217,6 +217,23 @@ struct AndroidTouchMapTests {
         #expect(throws: DeviceError.self) { try AndroidTouchMap(data: Data("bad".utf8), geometry: portrait) }
     }
 
+    @Test func theDumpUsesTheDeviceRotationBeforeTheHierarchy() async throws {
+        let xml = #"<hierarchy rotation="3"><node text="mCurrentRotation=ROTATION_90"/></hierarchy>"#
+        let output = """
+              Display: mDisplayId=2
+                mCurrentRotation=ROTATION_0
+              Display: mDisplayId=0
+                mRotation=3
+            \(xml)
+            """
+        let adb = TouchTransport([.init(standardOutput: Data(output.utf8), standardError: Data(), exitStatus: 0)])
+        let dump = try await AndroidAccessibility.dump(over: adb)
+        #expect(dump.xml == Data(xml.utf8))
+        #expect(dump.rotation == 3)
+        let command = try #require(adb.commands.first)
+        #expect(command.contains("Display: mDisplayId="))
+    }
+
     @Test func aTransientMissingRootRereadsIntoADifferentFile() async throws {
         let xml = "<hierarchy rotation=\"1\"></hierarchy>"
         let adb = TouchTransport([.noRoot, .init(standardOutput: Data("mCurrentRotation=ROTATION_90\n\(xml)".utf8),

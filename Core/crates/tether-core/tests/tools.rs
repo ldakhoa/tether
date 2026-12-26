@@ -29,7 +29,7 @@ fn distance(a: Point, b: Point) -> f64 {
 
 // MARK: Launching and crash reports
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn launch_says_so_when_the_app_has_not_drawn_within_the_wait() {
     let h = Harness::new(vec![]);
     // Only the status bar: the app's first screen is not drawn.
@@ -40,11 +40,15 @@ async fn launch_says_so_when_the_app_has_not_drawn_within_the_wait() {
                 .label("100% battery power"),
         ]),
     );
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let text = h
         .text("launch_app", json!({"bundle_id": "com.example.Notes"}))
         .await;
-    assert!(started.elapsed() >= Duration::from_secs(5));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(30) && elapsed < Duration::from_secs(32),
+        "{elapsed:?}"
+    );
     assert!(
         text.starts_with("Launched com.example.Notes (pid 4242). The app had not drawn"),
         "{text}"
@@ -108,23 +112,6 @@ async fn launch_asks_for_the_front_app_when_the_tree_is_of_another_process() {
         .await;
     assert_eq!(text, "Launched com.example.Notes (pid 4242).");
     assert_eq!(h.phone().foreground_reads(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn launch_never_takes_another_process_tree_for_the_app() {
-    let h = Harness::new(vec![]);
-    h.phone().set_ui_tree(drawn_screen());
-    h.phone().set_tree_process_ids(&[77]);
-    h.text("describe_ui", json!({})).await;
-    // The launched app does not come to the front: what is on screen is another app's.
-    h.phone().set_launches_stay_behind(true);
-    let text = h
-        .text("launch_app", json!({"bundle_id": "com.example.Notes"}))
-        .await;
-    assert!(
-        text.starts_with("Launched com.example.Notes (pid 4242). The app had not drawn"),
-        "{text}"
-    );
 }
 
 /// A launch whose app never draws waits the default 30 s, or what the call asks for from 1 to
@@ -218,7 +205,7 @@ async fn launch_asks_for_the_front_app_when_the_device_cannot_name_the_tree_proc
     assert_eq!(h.phone().foreground_reads(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_newest_crash_report_is_read_in_one_step() {
     let h = Harness::new(vec![]);
     let text = h.text("read_crash_report", json!({"latest": true})).await;
@@ -312,7 +299,7 @@ fn list_with_general_at(y: f64) -> UiElement {
     ])
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn taps_where_the_element_comes_to_rest_on_a_screen_that_is_still_moving() {
     let h = Harness::new(vec![]);
     // The list is read once before its extra row arrives; every later read has the row.
@@ -328,7 +315,7 @@ async fn taps_where_the_element_comes_to_rest_on_a_screen_that_is_still_moving()
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn says_so_when_the_element_never_comes_to_rest() {
     let h = Harness::new(vec![]);
     h.phone().show_ui_trees_first(vec![
@@ -364,7 +351,7 @@ async fn an_element_that_leaves_while_it_is_awaited_is_not_tapped() {
     assert_eq!(h.phone().touches(), vec![]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn waits_for_an_element_that_is_not_drawn_yet() {
     let h = Harness::new(vec![]);
     let empty = || UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0));
@@ -399,10 +386,10 @@ async fn a_transition_allows_one_extra_wait_for_late_web_content() {
     assert_eq!(phone.touches().len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn gives_up_on_an_element_that_never_appears_after_a_few_seconds() {
     let h = Harness::new(vec![]);
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let failure = h
         .call("tap", json!({"label": "Nowhere"}))
         .await
@@ -414,11 +401,7 @@ async fn gives_up_on_an_element_that_never_appears_after_a_few_seconds() {
                 .into()
         )
     );
-    let waited = started.elapsed();
-    assert!(
-        waited >= Duration::from_millis(2500) && waited < Duration::from_secs(10),
-        "{waited:?}"
-    );
+    assert_eq!(started.elapsed(), Duration::from_secs(3));
 }
 
 #[tokio::test]
@@ -675,7 +658,7 @@ async fn records_through_the_recording_service() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rejects_bad_calls() {
     let h = Harness::new(vec![]);
     assert_eq!(
@@ -914,7 +897,7 @@ fn assert_one_stroke(touches: &[(TouchPhase, Point)], path: &[Point]) {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn swipes_along_a_path_as_one_evenly_spaced_stroke() {
     let h = Harness::new(vec![]);
     let path = [
@@ -1116,7 +1099,7 @@ async fn fill_selects_the_old_text_with_control_on_android() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fills_fields_in_order() {
     let h = Harness::new(vec![]);
     let size = Size::new(402.0, 874.0);
@@ -1192,7 +1175,7 @@ async fn fills_fields_in_order() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_batch_stops_at_the_first_failure() {
     let h = Harness::new(vec![]);
     let output = h

@@ -6,8 +6,14 @@
 //! the rate that last filled the link, which would only fill it again. A second in which no frame
 //! came says nothing of the link, so it neither raises the target past that rate nor forgets it. The
 //! starting point scales with the picture size and frame rate.
+//!
+//! A client that acknowledges frames says much more (`flight.rs`): how much is on its way,
+//! which bounds what the host adds to it, and the rate the link carries once it is full, which the
+//! target then drops to at once. Its frames, not the host's send queue, tell of the link then.
 
 use std::collections::VecDeque;
+
+use crate::flight::{Finding, Flight};
 
 #[derive(Debug, Clone)]
 pub struct BitrateController {
@@ -20,6 +26,8 @@ pub struct BitrateController {
     last_congested_us: u64,
     /// The client's last reported latencies, oldest first.
     latencies_ms: VecDeque<f32>,
+    /// What is on its way to a client that acknowledges frames.
+    flight: Option<Flight>,
 }
 
 /// What the host observed since the last call.
@@ -49,6 +57,11 @@ const LATENCY_REPORTS: usize = 60;
 /// Congestion this soon after the last is still the same: the link was full at the lowest of the
 /// rates tried.
 const SAME_CONGESTION_US: u64 = 3_000_000;
+/// The part of what the link carries that a full link's target drops to, which leaves room for
+/// what waits to drain.
+const PART_OF_CARRIED: f64 = 0.85;
+/// The client's reports, one a second, speak of frames this old at most.
+const REPORTED_US: u64 = 2_000_000;
 
 impl BitrateController {
     pub fn new(width: u32, height: u32, fps: u32) -> Self {
@@ -65,7 +78,53 @@ impl BitrateController {
             filled_at_bps: None,
             last_congested_us: 0,
             latencies_ms: VecDeque::new(),
+            flight: None,
         }
+    }
+
+    /// Follows the frames on their way to a client that acknowledges them.
+    pub fn follow_acknowledgements(&mut self) {
+        self.flight = Some(Flight::new());
+    }
+
+    /// A frame of `bytes` goes to the client now.
+    pub fn sent(&mut self, sequence: u64, bytes: u64, now_us: u64) {
+        if let Some(flight) = &mut self.flight {
+            flight.sent(sequence, bytes, now_us);
+        }
+    }
+
+    /// The client has every frame up to `sequence`. Returns the new target when it changed.
+    pub fn acknowledged(&mut self, sequence: u64, now_us: u64) -> Option<u32> {
+        let target = self.current_bps;
+        let finding = self
+            .flight
+            .as_mut()?
+            .acknowledged(sequence, target, now_us)?;
+        let carried = match finding {
+            Finding::Carries(bps) => bps,
+            Finding::HasRoom => {
+                self.latencies_ms.clear();
+                self.filled_at_bps = None;
+                return None;
+            }
+        };
+        self.filled_at_bps = Some(carried.min(u64::from(self.max_bps)) as u32);
+        self.last_congested_us = now_us;
+        self.last_change_us = now_us;
+        let next = ((carried as f64 * PART_OF_CARRIED) as u32)
+            .clamp(self.min_bps, self.current_bps.max(self.min_bps));
+        (next != self.current_bps).then(|| {
+            self.current_bps = next;
+            next
+        })
+    }
+
+    /// Whether another frame would only wait behind those on their way to the client.
+    pub fn holds_frames(&self, now_us: u64) -> bool {
+        self.flight
+            .as_ref()
+            .is_some_and(|flight| flight.is_full(now_us))
     }
 
     pub fn bitrate_bps(&self) -> u32 {
@@ -92,10 +151,18 @@ impl BitrateController {
 
     /// Returns the new target when it changed.
     pub fn observe(&mut self, now_us: u64, observation: LinkObservation) -> Option<u32> {
-        let congested = observation.send_queue_bytes > self.queue_limit_bytes()
+        // A send queue and late frames are the link's doing. Acknowledgements tell those apart from
+        // a stall that has passed and answer with the right rate; frames that came in time by them
+        // and are late at the client all the same are the client's own.
+        let link_told = self
+            .flight
+            .as_ref()
+            .is_some_and(|flight| flight.was_late(now_us, REPORTED_US));
+        let queued = observation.send_queue_bytes > self.queue_limit_bytes();
+        let congested = (queued && self.flight.is_none())
             || observation.client_backlog_bytes > self.queue_limit_bytes()
             || observation.client_dropped_frames > 0
-            || self.is_late(observation.client_latency_ms);
+            || (self.is_late(observation.client_latency_ms) && !link_told);
         let since = now_us.saturating_sub(self.last_change_us);
         let next = if congested && since >= DECREASE_INTERVAL_US {
             self.note_congestion(now_us);
@@ -103,7 +170,13 @@ impl BitrateController {
         } else if observation.client_idle && self.filled_at_bps.is_some() {
             // A still screen loads no link: only frames can show that it carries more by now.
             return None;
-        } else if !congested && since >= INCREASE_INTERVAL_US {
+        } else if !congested
+            && since >= INCREASE_INTERVAL_US
+            && !self
+                .flight
+                .as_ref()
+                .is_some_and(|flight| flight.is_late(now_us) || flight.is_full(now_us))
+        {
             self.raised()
         } else {
             return None;

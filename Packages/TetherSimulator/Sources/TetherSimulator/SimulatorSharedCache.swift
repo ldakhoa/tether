@@ -103,10 +103,10 @@ public enum SimulatorSharedCache {
 
     /// When the simulator whose data folder is `dataPath` last started: launchd_sim writes
     /// `var/run/launchd_bootstrap.plist` as it boots.
-    static func bootDate(dataPath: String?, fileManager: FileManager = .default) -> Date? {
+    static func bootDate(dataPath: String?) -> Date? {
         guard let dataPath else { return nil }
-        let path = URL(filePath: dataPath, directoryHint: .isDirectory).appending(path: "var/run/launchd_bootstrap.plist").path
-        return (try? fileManager.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        let file = SimulatorStateFile.dataDirectory(dataPath).appending(path: "var/run/launchd_bootstrap.plist")
+        return SimulatorStateFile.modified(file)
     }
 
     /// This Mac's macOS build, such as "26B131".

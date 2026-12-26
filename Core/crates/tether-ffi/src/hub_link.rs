@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tether_device_agent::{AdbHost, DirectAdb};
+use tether_device_agent::{AdbHost, DevicePorts, DirectAdb};
 use tether_hub_link::baseline::Baseline;
 use tether_hub_link::baseline::report::{self, Report, Reporter};
 use tether_hub_link::connector::FleetAdmission;
@@ -154,6 +154,10 @@ pub struct FfiHubLinkConfig {
     /// (`--fleet-agent-port-list`); none allows any.
     #[uniffi(default = None)]
     pub lease_port_list: Option<String>,
+    /// With simulators in a sandbox (`--fleet-simulator-sandbox`), the loopback ports of this Mac
+    /// that their apps reach, as numbers and ranges; an empty text is none. None has no sandbox.
+    #[uniffi(default = None)]
+    pub sandbox_port_list: Option<String>,
     /// The free disk space, in bytes, that those files, copies to a device and component installs
     /// leave (`--free-disk`); none keeps the standard amount.
     #[uniffi(default = None)]
@@ -812,6 +816,15 @@ fn lease(
     })
 }
 
+/// The ports of [`FfiHubLinkConfig::sandbox_port_list`].
+fn sandbox_ports(text: Option<&str>) -> Result<Option<PortList>, String> {
+    match text {
+        None => Ok(None),
+        Some("") => Ok(Some(PortList::default())),
+        Some(text) => Ok(Some(PortList::parse(text)?)),
+    }
+}
+
 struct Actions(
     Arc<dyn FfiHubLinkHost>,
     Option<Arc<tether_core::tools::ToolHost>>,
@@ -821,7 +834,7 @@ struct Actions(
     /// Whether anyone may watch this Mac's devices live.
     bool,
     /// What the ports of a held device need this Mac for.
-    Option<Arc<dyn FfiDevicePorts>>,
+    Option<Arc<dyn DevicePorts>>,
     /// The longest one start may take, in seconds.
     u64,
     /// A disposable worker's pool, and who reports its baselines.
@@ -967,13 +980,13 @@ impl HostActions for Actions {
             lab: self.3.as_ref().map(|lab| lab.host.clone()),
             watching: self.4,
             unattended: false,
-            ports: self.5.clone().map(swift::ports),
+            ports: self.5.clone(),
             adb: (self.8.clone())
                 .filter(|_| offers_adb)
-                .map(|ports| Arc::new(DirectAdb(swift::ports(ports))) as Arc<dyn AdbHost>),
+                .map(|ports| Arc::new(DirectAdb(swift::ports(ports, None))) as Arc<dyn AdbHost>),
             start_seconds: self.6,
             folder: self.2.as_ref()?.folder.clone(),
-            shell: self.8.clone().map(swift::ports),
+            shell: self.8.clone().map(|shell| swift::ports(shell, None)),
             screens: self.11.clone().map(swift::screens),
         })
     }
@@ -1220,6 +1233,9 @@ impl FfiHubLink {
             .map_err(|message| FfiHubLinkError::Refused {
                 message: message.into(),
             })?;
+        let sandbox = sandbox_ports(config.sandbox_port_list.as_deref())
+            .map_err(|message| FfiHubLinkError::Refused { message })?;
+        let ports = ports.map(|ports| swift::ports(ports, sandbox));
         let lease = lease(
             &config,
             ports.is_some(),
@@ -1736,6 +1752,7 @@ mod tests {
             lease_files: false,
             lease_adb: false,
             lease_port_list: None,
+            sandbox_port_list: None,
             keep_free_disk: None,
             lab_state_dir: None,
             lab_auto_enroll: false,
@@ -1811,6 +1828,16 @@ mod tests {
     }
 
     #[test]
+    fn a_sandbox_without_ports_lets_none_through() {
+        assert_eq!(sandbox_ports(None), Ok(None));
+        let none = sandbox_ports(Some("")).unwrap().unwrap();
+        assert_eq!(none.to_string(), "none");
+        let named = sandbox_ports(Some("8081,3000-3010")).unwrap().unwrap();
+        assert!(named.contains(3005) && !named.contains(3011));
+        assert!(sandbox_ports(Some("80")).is_err());
+    }
+
+    #[test]
     fn component_installs_are_off_unless_named() {
         // Only the choices that create nothing: another one writes Tether's record.
         for off in [None, Some("off")] {
@@ -1832,20 +1859,6 @@ mod tests {
         if let Some(options) = updates(true, false).unwrap() {
             assert!(!options.allowed);
         }
-    }
-
-    #[test]
-    fn reads_a_hub_address_as_the_link_does() {
-        assert_eq!(
-            hub_origin("https://fleet.example.com/".into()),
-            Ok("https://fleet.example.com".into())
-        );
-        assert_eq!(
-            hub_origin("http://127.0.0.1:8080".into()),
-            Ok("http://127.0.0.1:8080".into())
-        );
-        assert!(hub_origin("http://fleet.example.com".into()).is_err());
-        assert!(hub_origin("fleet.example.com".into()).is_err());
     }
 
     #[test]

@@ -23,6 +23,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+rawzip = "=0.5.3"
 tether-hub = { path = "../tether-hub" }
 tether-scratch = { path = "../tether-scratch" }
 tokio-util.workspace = true

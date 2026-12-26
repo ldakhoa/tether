@@ -8,7 +8,7 @@ use crate::hub::Hub;
 use crate::screen;
 use crate::sessions::{Caller, Session, Sessions};
 
-const COMMANDS: &str = "This gateway knows `devices`, `open`, `snapshot`, `screenshot`, `press`, `click`, `fill` and `close`. Nothing was sent to the device.";
+const COMMANDS: &str = "This gateway knows `devices`, `open`, `install`, `snapshot`, `screenshot`, `press`, `click`, `fill` and `close`. Nothing was sent to the device.";
 
 /// One command as the tool sent it.
 pub struct Call<'a> {
@@ -135,7 +135,7 @@ pub async fn run(hub: &Hub, sessions: &Sessions, call: &Call<'_>) -> Result<Valu
                 .collect();
             return Ok(json!({"devices": devices}));
         }
-        "open" | "snapshot" | "screenshot" | "press" | "click" | "fill" => {}
+        "open" | "install" | "snapshot" | "screenshot" | "press" | "click" | "fill" => {}
         "close" if call.positionals.is_empty() => {}
         other => {
             return Err(Refusal::new(
@@ -180,6 +180,7 @@ async fn in_session(
 ) -> Result<Value, Refusal> {
     match call.command {
         "open" => act::open(hub, session, call).await,
+        "install" => act::install(hub, session, call).await,
         "press" | "click" | "fill" => act::touch(session, call).await,
         "snapshot" => {
             call.takes(&["snapshotInteractiveOnly", "snapshotForceFull"])?;

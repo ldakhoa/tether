@@ -212,6 +212,7 @@ own in front of this, as `tether-fleet device adb` does, needs it for `adb devic
 | `not_a_file` | A file was needed and the entry is a folder. |
 | `not_a_folder` | A folder was needed and a file is in the way. |
 | `unknown_app` | The app is not installed. |
+| `sandbox_media` | Media import is unavailable in the simulator sandbox. The file stays in the lease and the copy does not count against its limit. |
 | `device_limit` | More than the device takes: 64 MiB for a file of an Android emulator, 512 MiB for an app. |
 | `copy_limit` | The hold has copied 8 GiB to its device. |
 | `port_in_use` | Something else has the port. |

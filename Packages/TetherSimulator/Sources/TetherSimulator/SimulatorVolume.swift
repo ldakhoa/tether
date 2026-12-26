@@ -36,12 +36,12 @@ enum SimulatorVolume {
 
     /// The audio settings file CoreSimulator shares with the simulator's apps.
     static func settingsFile(dataPath: String) -> URL {
-        URL(filePath: dataPath, directoryHint: .isDirectory).appending(path: "var/run/simulatoraudio/audiosettings.plist")
+        SimulatorStateFile.dataDirectory(dataPath).appending(path: "var/run/simulatoraudio/audiosettings.plist")
     }
 
     /// `sim_volume` from the audio settings file, as 0 to 1.
     static func level(settingsFile: URL) -> Double? {
-        guard let data = FileManager.default.contents(atPath: settingsFile.path) else { return nil }
+        guard let data = SimulatorStateFile.contents(of: settingsFile) else { return nil }
         return level(fromSettings: data)
     }
 

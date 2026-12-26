@@ -429,11 +429,13 @@ struct ConnectionSwitchTests {
 
     private func backend(
         _ deviceCtl: FakeDeviceCtl, capture: FakeCaptureSource, pollInterval: Duration = .seconds(3600),
-        captureRetry: Duration = .seconds(3600), settleWindow: Duration = fastTiming.settleWindow
+        captureRetry: Duration = .seconds(3600), settleWindow: Duration = fastTiming.settleWindow,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) -> PhysicalDeviceBackend {
         var timing = Self.fastTiming
         timing.captureRetry = captureRetry
         timing.settleWindow = settleWindow
+        timing.now = now
         return PhysicalDeviceBackend(
             options: PhysicalBackendOptions(pollInterval: pollInterval),
             deviceCtl: DeviceCtl(runner: deviceCtl.runner),
@@ -555,7 +557,10 @@ struct ConnectionSwitchTests {
     @Test func earlyUSBVideoWaitsForTheMatchingPanel() async throws {
         let fake = FakeDeviceCtl(transport: "wired")
         fake.activePanel.withLock { $0 = "cover" }
-        let backend = backend(fake, capture: FakeCaptureSource())
+        // Only the test moves the clock, so a slow Mac cannot make the early picture too old.
+        let start = ContinuousClock.now
+        let elapsed = Mutex(Duration.zero)
+        let backend = backend(fake, capture: FakeCaptureSource(), now: { start + elapsed.withLock { $0 } })
         _ = try await backend.devices()
         let session = try #require(try await backend.openSession(for: Self.phone) as? PhysicalDeviceSession)
         let cover = try picture(width: 140, height: 203)
@@ -575,7 +580,7 @@ struct ConnectionSwitchTests {
         opened.publish(try picture(width: 201, height: 285), video: true, pending: true)
         #expect(opened.latestFrame?.sequence == first.sequence)
         #expect(!session.routePanelFrame(DisplayFrame(surface: cover, sequence: 1)))
-        try await Task.sleep(for: .milliseconds(450))
+        elapsed.withLock { $0 = .milliseconds(450) }
         fake.activePanel.withLock { $0 = "cover" }
         _ = try await session.screenshot()
         #expect(session.display?.latestFrame?.surface !== cover)
@@ -831,21 +836,24 @@ struct ConnectionSwitchTests {
 
     @Test func listingStopsWhenNothingChangesWithinTheWindow() async throws {
         let deviceCtl = FakeDeviceCtl(transport: "localNetwork")
-        let window = Duration.seconds(1)
-        let backend = backend(deviceCtl, capture: FakeCaptureSource(), settleWindow: window)
+        let backend = backend(deviceCtl, capture: FakeCaptureSource())
         let changes = backend.deviceChanges()
         var iterator = changes.makeAsyncIterator()
         _ = await iterator.next()
 
         backend.requestRefresh()
-        // The notification always brings one more listing. How many follow within the window depends on
-        // how busy the Mac is.
-        try #require(try await Self.reaches { deviceCtl.listCount >= 2 })
-        // The window began before now. The rest is for a busy Mac to finish the last listing it allowed.
-        try await Task.sleep(for: window + .seconds(3))
-        let afterWindow = deviceCtl.listCount
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(deviceCtl.listCount == afterWindow)
+        #expect(try await Self.reaches { deviceCtl.listCount >= 2 })
+        // Listings within the window follow each other closely, so a count that holds still means they stopped.
+        var count = deviceCtl.listCount
+        var changed = ContinuousClock.now
+        let stopped = try await Self.reaches {
+            if deviceCtl.listCount != count {
+                count = deviceCtl.listCount
+                changed = .now
+            }
+            return ContinuousClock.now - changed >= .milliseconds(300)
+        }
+        #expect(stopped)
     }
 
     /// The cable went in as Tether opened, and the first list there is still has the phone on Wi-Fi.
@@ -1185,7 +1193,7 @@ struct ConnectionSwitchTests {
         try await Task.sleep(for: .milliseconds(1200))
         #expect(phone.capture === capture)
         capture.video.send(DisplayFrame(surface: try picture(width: 660, height: 1434), sequence: 1))
-        try await Task.sleep(for: .milliseconds(2500))
+        try await Task.sleep(for: .milliseconds(1500))
         #expect(phone.capture === capture)
         #expect(capture.previewsAudio)
         await phone.close()
@@ -1273,7 +1281,7 @@ struct ConnectionSwitchTests {
         phone.session.setAudioPreviewEnabled(true, preferred: true)
         #expect(try await phone.reaches { captures.last?.previewsAudio == true })
         let capture = try #require(captures.last)
-        try await Task.sleep(for: .milliseconds(1500))
+        try await Task.sleep(for: .milliseconds(700))
         #expect(captures.openCount == 1)
         #expect(capture.previewsAudio)
 
@@ -1356,7 +1364,7 @@ struct ConnectionSwitchTests {
         // One that was under way for the display before the capture.
         try await Task.sleep(for: .milliseconds(300))
         let before = phone.deviceCtl.captures.withLock { $0.count }
-        try await Task.sleep(for: .milliseconds(2500))
+        try await Task.sleep(for: .milliseconds(1500))
         #expect(phone.deviceCtl.captures.withLock { $0.count } == before)
         #expect(phone.capture === capture)
 
@@ -1516,13 +1524,13 @@ struct ConnectionSwitchTests {
     @Test func theSharperProfileComesBackAtAStillMoment() async throws {
         let stream = FakeStreamSource([.loses(0.2)])
         let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) {
-            $0.streamRetry = .seconds(3)
-            $0.streamSteady = .seconds(1)
+            $0.streamRetry = .seconds(1)
+            $0.streamSteady = .milliseconds(500)
         }
         #expect(try await phone.reaches { phone.session.mirrorDescription.contains("of packets lost") && stream.startCount == 2 && phone.streams })
         #expect(stream.profiles == [.remoteDesktop, .standard])
         // After this the pause is over, and the picture still moves: changing over would be seen.
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .milliseconds(2500))
         #expect(stream.profiles == [.remoteDesktop, .standard])
         #expect(phone.streams)
 

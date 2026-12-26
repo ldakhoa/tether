@@ -267,7 +267,10 @@ struct BuildAndRunLiveTests {
         #expect(!second.isError, "\(second.text)")
         let secondPID = try #require(pid(in: second.text), "the result names no process id")
         #expect(secondPID != firstPID, "the first copy (pid \(firstPID)) was not replaced")
-        try await Task.sleep(for: .seconds(1))
+        let exitDeadline = ContinuousClock.now + .seconds(15)
+        while isRunning(firstPID), ContinuousClock.now < exitDeadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
         #expect(!isRunning(firstPID), "the first copy (pid \(firstPID)) is still running")
         #expect(isRunning(secondPID))
         let after = try await call("list_apps", ["running_only": true])

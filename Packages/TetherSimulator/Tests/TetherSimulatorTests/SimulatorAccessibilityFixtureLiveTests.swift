@@ -26,7 +26,7 @@ struct SimulatorAccessibilityFixtureLiveTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let app = try await AccessibilityFixtureApp.build(in: directory)
 
-        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        let session = try await LiveSimulator.backend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
         func remove() async {
             try? await session.terminateApp(bundleID: AccessibilityFixtureApp.bundleID)
             try? await session.uninstallApp(bundleID: AccessibilityFixtureApp.bundleID)

@@ -1,7 +1,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use tether_components::testing::{ABI, StandIns};
@@ -139,6 +139,7 @@ fn a_component_is_installed_listed_as_tethers_and_removed() {
 fn two_requests_for_one_component_make_one_run() {
     let mac = Mac::new();
     mac.tools.mode("slow");
+    let (joining, joined) = mpsc::channel();
     std::thread::scope(|scope| {
         let first = scope.spawn(|| mac.install(&ios("26.0")));
         mac.tools.wait_for_call("xcodebuild");
@@ -151,12 +152,15 @@ fn two_requests_for_one_component_make_one_run() {
                 cancel: &cancel,
                 for_booking: false,
             };
-            let done = mac
-                .other()
-                .install(&ios("26"), None, &options, &mut |p| phases.push(p.phase));
+            let done = mac.other().install(&ios("26"), None, &options, &mut |p| {
+                phases.push(p.phase);
+                if p.phase == Phase::Joined {
+                    joining.send(()).unwrap();
+                }
+            });
             (done, phases)
         });
-        std::thread::sleep(Duration::from_millis(500));
+        joined.recv_timeout(Duration::from_secs(20)).unwrap();
         mac.tools.go();
         let first = first.join().unwrap().unwrap();
         assert_eq!((first.outcome, first.joined), (Outcome::Installed, false));
@@ -175,7 +179,7 @@ fn another_component_waits_and_is_busy_at_its_limit() {
     std::thread::scope(|scope| {
         let first = scope.spawn(|| mac.install(&ios("26.0")));
         mac.tools.wait_for_call("xcodebuild");
-        let short = Duration::from_millis(600);
+        let short = Duration::from_millis(50);
         let second = mac.install_with(&ios("18.5"), short, None);
         assert_eq!(Mac::reason(second), Reason::ComponentBusy);
         // A dry run does not wait, and the other platform is not affected.
@@ -191,7 +195,7 @@ fn another_component_waits_and_is_busy_at_its_limit() {
 }
 
 // The deadline includes inventory and process startup. Give the stand-ins time to
-// start their child or write the partial image even on a busy test runner.
+// start their child even on a busy test runner.
 const INSTALLER_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn assert_child_stopped(mac: &Mac) {
@@ -231,8 +235,29 @@ fn a_timeout_and_a_stop_end_the_installer_and_everything_it_started() {
 fn a_killed_android_installer_leaves_nothing_that_counts_as_installed() {
     let mac = Mac::new();
     mac.tools.mode("slow");
-    let timeout = mac.install_with(&android("35"), INSTALLER_TIMEOUT, None);
-    assert_eq!(Mac::reason(timeout), Reason::InstallTimeout);
+    let properties = mac.tools.folder().join(format!(
+        "sdk/system-images/android-35/google_apis/{ABI}/source.properties"
+    ));
+    let stop = Cancel::default();
+    let options = Install {
+        limit: Duration::from_secs(60),
+        accept_licences: None,
+        cancel: &stop,
+        for_booking: false,
+    };
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            mac.manager
+                .install(&android("35"), None, &options, &mut |_| ())
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !fs::read_to_string(&properties).is_ok_and(|text| text.ends_with('\n')) {
+            assert!(Instant::now() < deadline, "no partial image");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop.set();
+        assert_eq!(Mac::reason(running.join().unwrap()), Reason::Stopped);
+    });
     let row = &mac.list(Platform::Android).unwrap()[0];
     assert_eq!((row.state, row.installed_at), (RowState::Incomplete, None));
     assert_eq!(
@@ -278,12 +303,25 @@ fn an_installer_left_behind_keeps_its_turn_until_it_ends() {
     mac.tools.wait_for_download();
     tether.kill().unwrap();
     tether.wait().unwrap();
-    let short = Duration::from_millis(600);
+    let short = Duration::from_millis(100);
     let busy = mac.install_with(&ios("18.5"), short, None);
     assert_eq!(Mac::reason(busy), Reason::ComponentBusy);
+    let (joining, waits) = mpsc::channel();
     std::thread::scope(|scope| {
-        let joined = scope.spawn(|| mac.install(&ios("26.0")));
-        std::thread::sleep(Duration::from_millis(400));
+        let joined = scope.spawn(|| {
+            let options = Install {
+                limit: Duration::from_secs(60),
+                accept_licences: None,
+                cancel: &mac.cancel,
+                for_booking: false,
+            };
+            mac.manager.install(&ios("26.0"), None, &options, &mut |p| {
+                if p.phase == Phase::Joined {
+                    joining.send(()).unwrap();
+                }
+            })
+        });
+        waits.recv_timeout(Duration::from_secs(20)).unwrap();
         mac.tools.go();
         // Nobody recorded a result, so the request looked for itself.
         let done = joined.join().unwrap().unwrap();
@@ -543,7 +581,7 @@ fn a_joining_request_gives_up_at_its_own_limit() {
         let first = scope.spawn(|| mac.install(&ios("26.0")));
         mac.tools.wait_for_call("xcodebuild");
         let started = Instant::now();
-        let short = Duration::from_millis(500);
+        let short = Duration::from_millis(100);
         let second = mac.install_with(&ios("26.0"), short, None).unwrap_err();
         assert_eq!(second.reason, Reason::InstallTimeout);
         assert!(second.started && second.joined);
@@ -643,20 +681,4 @@ fn a_stopped_removal_is_left_to_finish_and_keeps_its_turn() {
     let done = next.remove(&ios("26.0"), None, false, &cancel, &mut |_| ());
     assert_eq!(done.unwrap().outcome, Outcome::NotInstalled);
     assert!(!mac.operation().exists());
-}
-
-#[test]
-fn a_hanging_owner_of_the_places_holds_nobody_up() {
-    let mac = Mac::new();
-    let folder = mac.root.path().join("workers");
-    fs::create_dir(&folder).unwrap();
-    note_place(&mac.state(), &folder, None).unwrap();
-    let held = fs::File::open(mac.state().join("places.lock")).unwrap();
-    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
-    let started = Instant::now();
-    let refusal = note_place(&mac.state(), &folder, Some(1)).unwrap_err();
-    assert_eq!(refusal.reason, Reason::StateUnusable);
-    assert!(started.elapsed() < Duration::from_secs(10));
-    drop(held);
-    note_place(&mac.state(), &folder, Some(1)).unwrap();
 }

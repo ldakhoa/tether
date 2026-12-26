@@ -62,6 +62,19 @@ impl ProcessIdentity {
         platform::boot()
     }
 
+    /// The variable `name` of the environment it was started with, or `None` when it has none or
+    /// the environment cannot be read.
+    pub fn variable(&self, name: &str) -> Option<String> {
+        let entries = platform::environment(self.pid)?;
+        let value = entries.split(|&byte| byte == 0).find_map(|entry| {
+            let rest = entry.strip_prefix(name.as_bytes())?;
+            rest.strip_prefix(b"=")
+        })?;
+        let value = String::from_utf8_lossy(value).into_owned();
+        // Read by process id: it has to be the same process still.
+        self.is_alive().then_some(value)
+    }
+
     /// The TCP ports this process listens on, or `None` when they cannot be read.
     pub fn listening_ports(&self) -> Option<std::collections::BTreeSet<u16>> {
         if !self.is_alive() {
@@ -137,8 +150,18 @@ mod platform {
         Some((started, arguments(pid)?))
     }
 
-    /// `KERN_PROCARGS2`: the argument count, the executable path, padding, then the arguments.
     fn arguments(pid: i32) -> Option<Vec<String>> {
+        split(&started_with(pid)?).map(|(arguments, _)| arguments)
+    }
+
+    /// The environment, each entry ended by a zero.
+    pub fn environment(pid: i32) -> Option<Vec<u8>> {
+        split(&started_with(pid)?).map(|(_, environment)| environment)
+    }
+
+    /// `KERN_PROCARGS2`: the argument count, the executable path, padding, the arguments, then
+    /// the environment.
+    fn started_with(pid: i32) -> Option<Vec<u8>> {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
         let mut size: libc::size_t = 0;
         // SAFETY: asking for the size only; no buffer is written.
@@ -171,6 +194,11 @@ mod platform {
             return None;
         }
         buffer.truncate(size);
+        Some(buffer)
+    }
+
+    /// The arguments and the environment in what [`started_with`] read.
+    fn split(buffer: &[u8]) -> Option<(Vec<String>, Vec<u8>)> {
         let count = i32::from_ne_bytes(buffer[..4].try_into().ok()?).max(0) as usize;
         let mut rest = &buffer[4..];
         // Skip the executable path and the zeros after it.
@@ -182,10 +210,16 @@ mod platform {
             .unwrap_or(rest.len());
         rest = &rest[start..];
         let mut arguments = Vec::with_capacity(count);
-        for piece in rest.split(|&byte| byte == 0).take(count) {
-            arguments.push(String::from_utf8_lossy(piece).into_owned());
+        for _ in 0..count {
+            if rest.is_empty() {
+                return None;
+            }
+            let end = rest.iter().position(|&byte| byte == 0);
+            let end = end.unwrap_or(rest.len());
+            arguments.push(String::from_utf8_lossy(&rest[..end]).into_owned());
+            rest = rest.get(end + 1..).unwrap_or_default();
         }
-        (arguments.len() == count).then_some(arguments)
+        Some((arguments, rest.to_vec()))
     }
 
     /// From `lsof`, which comes with macOS: the structures behind it have no stable layout in
@@ -278,6 +312,11 @@ mod platform {
         Some((started, command))
     }
 
+    /// The environment, each entry ended by a zero.
+    pub fn environment(pid: i32) -> Option<Vec<u8>> {
+        std::fs::read(format!("/proc/{pid}/environ")).ok()
+    }
+
     /// Field 22 of `/proc/<pid>/stat`, counted after the command name, which may hold spaces
     /// and parentheses of its own.
     pub(super) fn start_ticks(stat: &str) -> Option<u64> {
@@ -338,6 +377,10 @@ mod platform {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
     pub fn read(_pid: i32) -> Option<(u64, Vec<String>)> {
+        None
+    }
+
+    pub fn environment(_pid: i32) -> Option<Vec<u8>> {
         None
     }
 
@@ -420,6 +463,35 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![5600]
         );
+    }
+
+    #[test]
+    fn reads_the_environment_a_process_was_started_with() {
+        let mut child = std::process::Command::new("/bin/bash")
+            .args(["-c", "read line"])
+            .env("TETHER_TEST_HOME", "/Users/someone/a b")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Until it runs its program, a child still has the environment of this process.
+        let process = loop {
+            match ProcessIdentity::of(child.id() as i32) {
+                Some(process) if process.command.first().is_some_and(|it| it == "/bin/bash") => {
+                    break process;
+                }
+                _ => std::thread::yield_now(),
+            }
+        };
+        let home = process.variable("TETHER_TEST_HOME");
+        let part = process.variable("TETHER_TEST");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(part, None, "a part of a name is not the name");
+        // macOS hides the environment of its own programs.
+        if cfg!(target_os = "linux") {
+            assert_eq!(home.as_deref(), Some("/Users/someone/a b"));
+        }
+        assert_eq!(process.variable("TETHER_TEST_HOME"), None, "it has ended");
     }
 
     #[test]

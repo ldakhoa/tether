@@ -2,6 +2,7 @@
 // control) or hears it (a screen reader) gets the same words as a person who reads the page.
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { failureLinkLabel, navigationNames } from '../Web/src/dashboard.ts';
 
@@ -15,4 +16,9 @@ test('a failure-count link keeps the text it shows whole', () => {
   assert.ok(failureLinkLabel(link).includes(`${link.label} ${link.count}`));
   assert.equal(failureLinkLabel(link), 'Product 1 failure. Open first affected flow');
   assert.equal(failureLinkLabel({ label: 'Flaky', count: 3 }), 'Flaky 3 failures. Open first affected flow');
+});
+
+test('the history range buttons of the Resources page are a group named Time range', () => {
+  const page = readFileSync(new URL('../Web/src/main.tsx', import.meta.url), 'utf8');
+  assert.match(page, /<div role="group" aria-label="Time range"[^>]*>\s*\{fleet\.ranges\.map\(/);
 });

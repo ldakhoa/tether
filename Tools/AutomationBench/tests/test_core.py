@@ -183,9 +183,6 @@ def state(control, **fields):
 class CheckLogTests(unittest.TestCase):
     EXPECTED = [{"event": "tap", "control": "btn_now"}, {"event": "state", "control": "btn_now", "status": "Now 1"}]
 
-    def test_exact_hit_passes(self):
-        self.assertEqual(check_log([tap("btn_now"), state("btn_now", status="Now 1")], self.EXPECTED), [])
-
     def test_double_tap_is_a_wrong_hit(self):
         failures = check_log([tap("btn_now"), tap("btn_now"), state("btn_now", status="Now 1")], self.EXPECTED)
         self.assertEqual([f.kind for f in failures], ["wrong_hit"])

@@ -435,7 +435,7 @@ buildLibrary = (() => {
       session.until <= (fleet.now ?? sessionReportTime / 1000) + (Date.now() - sessionReportTime) / 1000;
     return {
       status: expired ? { text: 'Session expiry pending', tone: 'off' } : status,
-      available: !expired && !['held', 'off'].includes(status.tone),
+      available: !expired && !['held', 'off'].includes(availabilityOf(status)),
       sessionId: session?.id,
     };
   }

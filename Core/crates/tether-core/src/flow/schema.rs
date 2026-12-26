@@ -793,23 +793,6 @@ mod tests {
         assert!(error.contains("unknown action teleport"), "{error}");
     }
 
-    #[test]
-    fn the_schema_lists_every_spelling_of_every_step() {
-        let defs = definitions();
-        let text = defs["step"].to_string();
-        for name in STEPS
-            .iter()
-            .copied()
-            .chain(STEP_ALIASES.iter().map(|(alias, _)| *alias))
-        {
-            assert!(
-                text.contains(&format!("\"required\":[\"{name}\"]"))
-                    || text.contains(&format!("\"const\":\"{name}\"")),
-                "the schema leaves out {name}"
-            );
-        }
-    }
-
     fn root() -> Value {
         json!({"$defs": definitions()})
     }

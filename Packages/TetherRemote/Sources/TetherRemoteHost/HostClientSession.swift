@@ -326,6 +326,8 @@ actor HostClientSession {
             await streams[streamID]?.requestKeyframe()
         case .feedback(let feedback):
             await streams[feedback.streamId]?.feedback(feedback)
+        case .videoAck(let streamID, let sequence):
+            streams[streamID]?.acknowledged(sequence)
         case .ping(let nonce, let clientTime):
             link.send(.pong(nonce: nonce, clientTimeUs: clientTime, hostTimeUs: RemoteClock.nowMicros()))
         case .goodbye:
@@ -1233,6 +1235,7 @@ actor HostClientSession {
                 maxFPS: Int(request.maxFps), maxLongSide: Int(request.maxLongSide),
                 preferredCodec: preferredCodec, allowsMjpeg: codecs.contains(.mjpeg),
                 reportsPosture: version >= 3,
+                acknowledgesFrames: version >= 18,
                 reportsFoldableModel: reportsFoldableModel,
                 startBitrate: startBitrate,
                 videoSettings: isBrowser ? videoSettings : nil,

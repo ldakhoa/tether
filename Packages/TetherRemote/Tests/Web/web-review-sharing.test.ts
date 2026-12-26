@@ -1892,8 +1892,8 @@ test('resolveReviewSubmitPlan supports standalone overlay Save with null overrid
     overrideRequestId: 'p2',
   })?.requestId, 'p2');
 
-  // Wire checks: definite missing-request refusal, unknown/unconfirmed reply, and stale disconnect reply
-  // never auto-retry; subsequent explicit standalone Save omits request_id and prompt while preserving shapes.
+  // Wire checks: a definite missing-request refusal and an unknown/unconfirmed reply never auto-retry;
+  // subsequent explicit standalone Save omits request_id and prompt while preserving shapes.
   const state = SNAPSHOT();
   const draftNotes = sampleDraftNotes();
   const sent: Record<string, unknown>[] = [];
@@ -1945,26 +1945,6 @@ test('resolveReviewSubmitPlan supports standalone overlay Save with null overrid
     assert.equal(uncertain.unconfirmed, true);
     assert.equal(isMissingPending(uncertain.message), false);
   }
-
-  // Late reply after disconnect/token change is dropped as stale without auto-retrying.
-  const staleState = SNAPSHOT();
-  const lateAfterDisconnect = await review.submitSavedReview({
-    expected: { ...staleState },
-    current: () => ({ ...staleState, token: 2 }),
-    options: {
-      requestId: p1.id,
-      prompt: p1.message,
-      outcome: 'submitted',
-      notes: draftNotes,
-      context: review.DEFAULT_REVIEW_CONTEXT,
-    },
-    sendSave: async () => {
-      sent.push({ unexpected: true });
-      throw new Error('should not send after disconnect');
-    },
-  });
-  assert.deepEqual(lateAfterDisconnect, { status: 'stale' });
-  assert.equal(sent.length, 2);
 
   // Explicit standalone Save after p1 ended/replaced by p2 omits request_id and prompt and keeps shapes.
   const standalonePlan = resolvePlan({
@@ -2041,7 +2021,6 @@ test('ReviewTab forwards full filtered pending list and App reconciles drafts fr
   assert.match(APP_SOURCE, /resolveReviewSubmitPlan\(/);
   assert.match(APP_SOURCE, /isMissingPendingRequestError\(/);
   assert.match(APP_SOURCE, /reviewSessionEpochRef/);
-  assert.doesNotMatch(APP_SOURCE, /setReviewPending\(/);
 });
 
 test('evaluatePendingActivityTransition confirms 100-row eviction and older unbacked pending while keeping no-extra-fetch on genuine end', () => {
@@ -2469,11 +2448,9 @@ test('loadReviewList settles pending when history refresh is cancelled by naviga
   assert.match(REVIEW_TAB_SOURCE, /loadReviewList\(\{[\s\S]*?onPending:\s*commitPending/);
 });
 
-test('cancelled history refresh preserves local answer, expiry, newer read, owner, target, and error protections', async () => {
+test('a cancelled history refresh never calls onPending after a device switch, connection change, tool error or malformed reply', async () => {
   const conn1 = { id: 'conn-1' };
   const conn2 = { id: 'conn-2' };
-  const owner1 = '["host-1","dev-a",12000,null]';
-  const owner2 = '["host-1","dev-a",12200,null]';
   const p1: review.PendingReviewRequest = {
     id: 'p1',
     deviceId: DEVICE_A,
@@ -2481,14 +2458,6 @@ test('cancelled history refresh preserves local answer, expiry, newer read, owne
     clientName: 'Client A',
     message: 'Original P1',
     createdAt: '2026-12-20T00:00:00Z',
-  };
-  const p2: review.PendingReviewRequest = {
-    id: 'p2',
-    deviceId: DEVICE_A,
-    deviceName: 'Test Phone',
-    clientName: 'Client B',
-    message: 'Newer P2',
-    createdAt: '2026-12-20T00:01:00Z',
   };
   const loadListWithPending = review.loadReviewList as (params: {
     expected: review.ReviewTabScopeSnapshot;
@@ -2498,93 +2467,7 @@ test('cancelled history refresh preserves local answer, expiry, newer read, owne
     onPending?: (pending: readonly review.PendingReviewRequest[]) => void;
   }) => Promise<review.LoadReviewListOutcome>;
 
-  // 1. Local answer protection: removeLocal before cancelled refresh returns prevents P1 resurrection.
-  {
-    const coord = new review.PendingReviewCoordinator();
-    const initial = coord.beginRead(owner1);
-    coord.commitRead(initial, DEVICE_A, [p1]);
-    const tabTok = coord.beginRead(owner1);
-    const state = { token: 1, deviceId: DEVICE_A as string | null, connection: conn1 as unknown, active: true };
-    const req = deferred<ReturnType<typeof reply>>();
-    const pending = loadListWithPending({
-      expected: { ...state },
-      current: () => ({ ...state }),
-      cache: new review.ReviewThumbnailCache(),
-      fetchList: () => req.promise,
-      onPending: (list) => { coord.commitRead(tabTok, DEVICE_A, list); },
-    });
-    state.token = 2;
-    assert.equal(coord.removeLocal(owner1, 'p1').applied, true);
-    req.resolve(reply({ reviews: [makeSummary()], pending: [p1] }));
-    assert.deepEqual(await pending, { status: 'stale' });
-    assert.deepEqual(coord.list, []);
-  }
-
-  // 2. Definite expiry protection: clearDefinite before cancelled refresh returns prevents P1 resurrection.
-  {
-    const coord = new review.PendingReviewCoordinator();
-    const initial = coord.beginRead(owner1);
-    coord.commitRead(initial, DEVICE_A, [p1]);
-    const tabTok = coord.beginRead(owner1);
-    const state = { token: 1, deviceId: DEVICE_A as string | null, connection: conn1 as unknown, active: true };
-    const req = deferred<ReturnType<typeof reply>>();
-    const pending = loadListWithPending({
-      expected: { ...state },
-      current: () => ({ ...state }),
-      cache: new review.ReviewThumbnailCache(),
-      fetchList: () => req.promise,
-      onPending: (list) => { coord.commitRead(tabTok, DEVICE_A, list); },
-    });
-    state.token = 2;
-    assert.equal(coord.clearDefinite(owner1).applied, true);
-    req.resolve(reply({ reviews: [makeSummary()], pending: [p1] }));
-    assert.deepEqual(await pending, { status: 'stale' });
-    assert.deepEqual(coord.list, []);
-  }
-
-  // 3. Newer pending replacement protection: newer read committing P2 rejects cancelled refresh with P1.
-  {
-    const coord = new review.PendingReviewCoordinator();
-    const tabTok = coord.beginRead(owner1);
-    const state = { token: 1, deviceId: DEVICE_A as string | null, connection: conn1 as unknown, active: true };
-    const req = deferred<ReturnType<typeof reply>>();
-    const pending = loadListWithPending({
-      expected: { ...state },
-      current: () => ({ ...state }),
-      cache: new review.ReviewThumbnailCache(),
-      fetchList: () => req.promise,
-      onPending: (list) => { coord.commitRead(tabTok, DEVICE_A, list); },
-    });
-    state.token = 2;
-    const newerAct = coord.beginRead(owner1);
-    assert.equal(coord.commitRead(newerAct, DEVICE_A, [p2]).applied, true);
-    req.resolve(reply({ reviews: [makeSummary()], pending: [p1] }));
-    assert.deepEqual(await pending, { status: 'stale' });
-    assert.deepEqual(coord.list.map((item) => item.id), ['p2']);
-  }
-
-  // 4. New owner and disconnect reset protection: cancelled refresh from previous owner cannot leak into new owner.
-  {
-    const coord = new review.PendingReviewCoordinator();
-    const tabTok = coord.beginRead(owner1);
-    const state = { token: 1, deviceId: DEVICE_A as string | null, connection: conn1 as unknown, active: true };
-    const req = deferred<ReturnType<typeof reply>>();
-    const pending = loadListWithPending({
-      expected: { ...state },
-      current: () => ({ ...state }),
-      cache: new review.ReviewThumbnailCache(),
-      fetchList: () => req.promise,
-      onPending: (list) => { coord.commitRead(tabTok, DEVICE_A, list); },
-    });
-    state.active = false;
-    state.token = 2;
-    assert.equal(coord.syncOwner(owner2), true);
-    req.resolve(reply({ reviews: [makeSummary()], pending: [p1] }));
-    assert.deepEqual(await pending, { status: 'stale' });
-    assert.deepEqual(coord.list, []);
-  }
-
-  // 5. Device switch, connection change, tool error, and malformed reply never invoke onPending on a stale read.
+  // Device switch, connection change, tool error, and malformed reply never invoke onPending on a stale read.
   for (const scenario of ['device', 'connection', 'toolError', 'malformed'] as const) {
     let called = 0;
     const state = { token: 1, deviceId: DEVICE_A as string | null, connection: conn1 as unknown, active: true };

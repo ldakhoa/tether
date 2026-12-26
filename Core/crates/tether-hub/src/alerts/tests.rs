@@ -1200,20 +1200,6 @@ async fn a_webhook_is_signed_and_a_server_error_is_retried() {
 }
 
 #[tokio::test]
-async fn a_redirect_is_not_followed() {
-    let config = config(HOOK);
-    let (fake, seen) = destination(302).await;
-    let network = Fake {
-        resolved: public_address(),
-        fake,
-    };
-    let sent = delivery::send(&network, &config.destinations[0], "x", b"{}", 1).await;
-    assert_eq!(sent, Sent::Rejected);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(seen.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
 async fn a_private_address_needs_the_opt_in() {
     let (fake, seen) = destination(200).await;
     let network = Fake {

@@ -278,14 +278,15 @@ async fn a_standing_link_names_only_a_device_shared_with_the_team() {
         json!({"state":"waiting"})
     );
     // A private watch is not announced, nor a person's session.
-    let quiet = async |socket: &mut _| {
-        timeout(Duration::from_millis(1200), watch_message(socket))
-            .await
-            .is_err()
-    };
     let mut stream = hold(&fleet, &key).await;
     let private = share(&mut stream, false).await;
-    assert!(quiet(&mut standing).await);
+    // A link opened now says what holds at this moment.
+    let mut during = fleet.socket(&link, Some(&qa), None).await.unwrap();
+    assert_eq!(
+        state(watch_message(&mut during).await),
+        json!({"state":"waiting"})
+    );
+    drop(during);
     drop(stream);
     let mut stream = hold(&fleet, &key).await;
     share(&mut stream, true).await;
@@ -350,13 +351,20 @@ async fn a_standing_link_names_only_a_device_shared_with_the_team() {
     );
     // A person's session is not watchable, on a link or in the grid.
     *actions.person.lock().unwrap() = Some("m_someone".into());
+    eventually("the hub to know", async || {
+        let hosts = ok(fleet.get("/api/fleet", &admin).await)["hosts"].clone();
+        let devices = hosts[0]["devices"].as_array().unwrap();
+        devices
+            .iter()
+            .any(|device| device["id"] == "test-emulator" && device["session"].is_object())
+    })
+    .await;
     let link = format!("/api/watch/device/{host}/test-emulator");
     let mut standing = fleet.socket(&link, Some(&admin), None).await.unwrap();
     assert_eq!(
         state(watch_message(&mut standing).await),
         json!({"state":"waiting"})
     );
-    assert!(quiet(&mut standing).await);
     let cards = ok(fleet.get("/api/account/live", &admin).await);
     assert_eq!(cards["items"], json!([]));
     mac.stop().await;

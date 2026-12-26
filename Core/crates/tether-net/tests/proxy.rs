@@ -831,9 +831,7 @@ async fn subscriptions_start_with_a_snapshot_and_clear_resends_it() {
         .wait_for("second", |r| r.id != first.id && completed(r))
         .await;
     let mut seen = Vec::new();
-    while let Ok(Some(event)) =
-        tokio::time::timeout(Duration::from_millis(400), events.next()).await
-    {
+    while let Some(event) = events.try_next() {
         match event {
             Event::Request(r) => {
                 assert_eq!(r.id, second.id);

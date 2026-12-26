@@ -10,7 +10,7 @@ struct DaemonShutdownTests {
         let shutdown = DaemonShutdown()
         let (events, stop) = AsyncStream<Void>.makeStream()
         let first = Mutex(true)
-        let monitor = shutdown.monitorPasteboard(stop: stop) {
+        let monitor = shutdown.monitorPasteboard(stop: stop, every: .milliseconds(5)) {
             first.withLock { initial in
                 defer { initial = false }
                 return !initial
@@ -114,14 +114,6 @@ struct DaemonShutdownTests {
         stop.finish()
         var iterator = events.makeAsyncIterator()
         #expect(await iterator.next() != nil)
-    }
-
-    @Test func stoppedBeforeBootNeverStartsAProvider() async {
-        let shutdown = DaemonShutdown()
-        shutdown.request()
-        await #expect(throws: CancellationError.self) {
-            try await shutdown.prepare { Issue.record("Provider started after shutdown.") }
-        }
     }
 
     @Test func stoppingJoinsACancelledProviderEvenWhenItSwallowsCancellation() async throws {

@@ -639,6 +639,7 @@ async fn copy_to_device(
         | Code::Declined
         | Code::NeedsApproval
         | Code::DeviceLimit
+        | Code::SandboxMedia
         | Code::NotAFile
         | Code::NotAFolder
         | Code::UnknownApp,

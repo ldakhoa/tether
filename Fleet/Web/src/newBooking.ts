@@ -137,6 +137,10 @@ export function nextRead(row: Receipt) {
   return awaitingTerminal(row.status) || ['attaching', 'cancelling'].includes(row.status) ? 2000 : 0;
 }
 
+export function connectBy({ status, attachBy }: Pick<Receipt, 'status' | 'attachBy'>) {
+  return status === 'reserved' && attachBy ? 'Connect by ' + new Date(attachBy * 1000).toLocaleTimeString() : '';
+}
+
 export function receiptMessage(row: Receipt) {
   const expiry = row.code === 'attach_expired' ? 'Expired · No terminal connected within 15 seconds.'
     : row.code === 'queue_expired' ? 'Expired · The wait for a device ended.' : '';
@@ -144,7 +148,7 @@ export function receiptMessage(row: Receipt) {
     row.release?.state === 'pending' && (row.retention === 'none' ? 'Confirming deletion…' : 'Confirming release…'),
     row.release?.state === 'unconfirmed' && !row.deviceDeleted && 'Release unconfirmed',
     row.queuePosition != null && 'Queue position ' + row.queuePosition,
-    row.status === 'reserved' && row.attachBy && 'Connect by ' + new Date(row.attachBy * 1000).toLocaleTimeString(),
+    connectBy(row),
   ].filter(Boolean).join(' · ');
 }
 

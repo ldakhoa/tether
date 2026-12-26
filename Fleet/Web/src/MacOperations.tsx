@@ -3,7 +3,7 @@ import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { SearchField } from './Filters.tsx';
 import { ConfirmChange, HubPanel, useHubRead } from './HubPanel.tsx';
-import { agentStatus, guideLink, issueTitle, parseTags, pauseAgents, saveTags,
+import { agentStatus, guideLink, issueReason, issueTitle, parseTags, pauseAgents, saveTags,
   type AgentHost, type Issue, type TaggedDevice } from './macOperations.ts';
 
 export function MacOperations({ children }: {
@@ -39,7 +39,7 @@ export function MacOperations({ children }: {
                   {issue.severity === 'problem' ? 'Problem' : 'Warning'}
                 </span> · {issueTitle(issue)}
                 <p className="text-secondary">{[issue.label ?? issue.host_id, issue.device ?? issue.device_id,
-                  issue.file, issue.pool, issue.slot != null && 'Slot ' + issue.slot, issue.baseline, issue.reason,
+                  issue.file, issue.pool, issue.slot != null && 'Slot ' + issue.slot, issue.baseline, issueReason(issue),
                   issue.since != null && 'Since ' + new Date(issue.since * 1000).toLocaleString()].filter(Boolean).join(' · ')}</p>
               </div>
               {guide && <a className="fleet-inline-link text-accent-text hover:underline" href={guide}

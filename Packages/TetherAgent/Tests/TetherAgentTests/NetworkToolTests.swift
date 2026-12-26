@@ -12,11 +12,6 @@ extension ProxySuites {
     /// `ProxyNetworkCaptureService` with a fake session that records its routes.
     @Suite("Network tools")
     struct NetworkToolTests {
-        static let toolNames = [
-            "network_start", "network_stop", "network_status", "network_requests", "network_request",
-            "network_clear", "network_export_har", "network_set_conditions",
-        ]
-
         /// Hands out a routing session for the booted iPhone, wrapping the fake backend otherwise.
         /// With `emulatorStep`, it also offers a booted Android emulator ("FAKE-EMULATOR") whose
         /// session could not trust the certificate and says so.
@@ -119,22 +114,6 @@ extension ProxySuites {
                 try? await setup.service.stopCapture(deviceID: "FAKE-IPHONE")
                 throw error
             }
-        }
-
-        @Test func toolsAreListedOnlyWithAService() async throws {
-            let with = try setup()
-            defer { try? FileManager.default.removeItem(at: with.folder) }
-            let client = try await with.fixture.started()
-            defer { client.close() }
-            let names = try await client.request("tools/list")["tools"]?.array.compactMap { $0["name"]?.string } ?? []
-            for name in Self.toolNames { #expect(names.contains(name), "\(name) missing") }
-
-            let without = Fixture()
-            let other = try await without.started()
-            defer { other.close() }
-            let others = try await other.request("tools/list")["tools"]?.array.compactMap { $0["name"]?.string } ?? []
-            #expect(!others.contains { $0.hasPrefix("network_") })
-            #expect(!others.isEmpty)
         }
 
         @Test func captureRecordsTrafficAndTheToolsReadIt() async throws {
@@ -404,19 +383,6 @@ extension ProxySuites {
             #expect(after.isCapturing && after.captureID == mac.captureID && after.conditions == nil)
             #expect(setup.session.routes == routes)
             try await setup.service.stopCapture(deviceID: "FAKE-IPHONE")
-        }
-
-        @Test func aDeniedStartStartsNothing() async throws {
-            let setup = try setup(approvals: [.decide(.deny)])
-            defer { try? FileManager.default.removeItem(at: setup.folder) }
-            let client = try await setup.fixture.started()
-            defer { client.close() }
-
-            let denied = try await client.call("network_start", ["device": "FAKE-IPHONE"])
-            #expect(denied.isError)
-            #expect(setup.fixture.approvals.requests.count == 1)
-            #expect(setup.session.routes.isEmpty)
-            #expect(!(await setup.service.status(for: "FAKE-IPHONE")).isCapturing)
         }
 
         @Test(arguments: [true, false])

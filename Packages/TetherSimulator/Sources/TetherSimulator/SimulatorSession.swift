@@ -75,6 +75,12 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     let crashReportsDirectory: URL
     /// Where the simulator proxy helper and fallback library are built.
     let networkRouteDirectory: URL
+    /// Where an app or a file is copied for a device in a sandbox, which reads nothing else of this
+    /// Mac; nil for any other device.
+    let stagingDirectory: URL?
+    /// Where a device in a sandbox can reach a capture proxy; nil for any other device, which
+    /// reaches every port.
+    public let networkProxyPort: UInt16?
     /// Answers accessibility requests from inside the simulator, once it is running there.
     private let sharedAccessibilityReader: SimulatorAccessibilityReader?
     private let readsThroughReader = Mutex(true)
@@ -84,8 +90,11 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     init(
         device: DeviceDescriptor, bridgeDevice: TSBDevice, display: SimulatorDisplay?, hid: TSBHIDClient?, orientation: OrientationMonitor?, simctl: Simctl,
         crashReportsDirectory: URL = SimulatorCrashReports.defaultDirectory, displayScale: Double = 0, isFoldable: Bool = false,
-        networkRouteDirectory: URL = NetworkRouteLibrary.defaultDirectory
+        networkRouteDirectory: URL = NetworkRouteLibrary.defaultDirectory, stagingDirectory: URL? = nil,
+        networkProxyPort: UInt16? = nil
     ) {
+        self.networkProxyPort = networkProxyPort
+        self.stagingDirectory = stagingDirectory
         self.device = device
         self.orientationMonitor = orientation
         self.bridgeDevice = bridgeDevice
@@ -120,6 +129,9 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             }
         }
         if isFoldable && display != nil { capabilities.insert(.foldable) }
+        if stagingDirectory != nil || device.inventoryCapabilities?.contains(.sandboxed) == true {
+            capabilities = SimulatorSandbox.capabilities(capabilities)
+        }
         self.capabilities = capabilities
         if let display {
             hid?.touchScreenID = Self.touchScreenID(screenName: display.screenName, screenID: display.screenID)
@@ -1541,7 +1553,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     static func isHiddenApplication(executable: String) -> Bool {
         let bundle = (executable as NSString).deletingLastPathComponent
         if let known = hiddenApplications.withLock({ $0[bundle] }) { return known }
-        let plist = (try? Data(contentsOf: URL(fileURLWithPath: bundle + "/Info.plist")))
+        // The kernel gave the real path, so a link in it is one the app put there since.
+        let plist = SimulatorStateFile.contents(of: URL(fileURLWithPath: bundle + "/Info.plist"))
             .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
         let hidden = isHidden(info: plist ?? [:])
         hiddenApplications.withLock { $0[bundle] = hidden }
@@ -1737,9 +1750,19 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             environment = try SimulatorTextInput.launchEnvironment(
                 simulator: device.id.rawValue, bundleID: bundleID, library: library, merging: environment)
         }
-        let asked = Date.now.timeIntervalSince1970
-        let output = try await simctl.check(
-            arguments, environment: SimulatorMapping.launchEnvironment(environment), operation: "to launch \(bundleID)")
+        var asked = 0.0
+        let output = try await SimulatorSandbox.launch(bundleID, sandboxed: capabilities.contains(.sandboxed)) {
+            try checkOpen()
+            asked = Date.now.timeIntervalSince1970
+            return try await simctl.check(
+                arguments, environment: SimulatorMapping.launchEnvironment(environment), operation: "to launch \(bundleID)")
+        } installed: {
+            try await rawInstalledApps()[bundleID] != nil
+        } refresh: {
+            try checkSandboxBoot()
+            try await restartSpringBoard()
+            try checkSandboxBoot()
+        }
         let pid = SimulatorMapping.processID(fromLaunchOutput: output.standardOutput)
         lastLaunch.withLock { $0 = pid.map { ($0, asked) } }
         return pid
@@ -1757,10 +1780,39 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     /// Installs an `.app` or `.ipa` built for the simulator, then checks CoreSimulator lists it.
     public func installApp(at url: URL) async throws {
+        try await installApp(at: url, restoring: nil)
+    }
+
+    /// Updating a saved app should move both registrations to the running copy.
+    /// Never check existence at a location from the old preparation.
+    public func restoreApp(at url: URL, bundleID: String) async throws {
+        try await installApp(at: url, restoring: bundleID)
+    }
+
+    private func installApp(at url: URL, restoring: String?) async throws {
         try checkOpen()
-        let bundle = try await AppBundleInfo.read(at: url)
+        let (bundle, staged) = try await SimulatorStaging(directory: stagingDirectory).installation(of: url)
+        defer { staged.remove() }
+        if let restoring, bundle.bundleID != restoring {
+            throw DeviceError.operationFailed("The saved app's identifier changed.")
+        }
         if let mismatch = bundle.simulatorMismatch { throw DeviceError.operationFailed(mismatch) }
-        try await simctl.check(["install", device.id.rawValue, url.path], timeout: .seconds(300), operation: "to install \(url.lastPathComponent)")
+        try Task.checkCancellation()
+        try await simctl.check(
+            ["install", device.id.rawValue] + staged.paths, timeout: .seconds(300), operation: "to install \(url.lastPathComponent)")
+        if let restoring {
+            guard let root = bridgeDevice.info().dataPath else { throw DeviceError.operationFailed("Simulator data unavailable.") }
+            for kind in ["app", "data"] {
+                try Task.checkCancellation()
+                let result = try await simctl.check(
+                    ["get_app_container", device.id.rawValue, restoring, kind], timeout: .seconds(30), operation: "to verify the saved app")
+                let path = result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !SimulatorDeviceLinks.lead(path, outOf: root), FileManager.default.fileExists(atPath: path) else {
+                    throw DeviceError.operationFailed("The saved app is not registered on this simulator copy.")
+                }
+            }
+            return
+        }
         guard let installed = try await rawInstalledApps()[bundle.bundleID],
             let path = SimulatorMapping.bundleURL(fromProperties: installed), FileManager.default.fileExists(atPath: path.path)
         else {
@@ -1799,6 +1851,9 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         guard let properties = try await rawInstalledApps()[bundleID],
             let bundle = SimulatorMapping.bundleURL(fromProperties: properties)
         else { return nil }
+        // An app of the runtime is not in the device's folder, and nothing on the device can change it.
+        let runtime = bridgeDevice.info().runtimeRoot
+        if runtime.map({ bundle.path.hasPrefix($0 + "/") }) != true { try refuseLinks(bundle.path) }
         return try await runBlocking(on: .global(qos: .utility)) { AppIcon.png(forBundleAt: bundle) }
     }
 
@@ -1833,6 +1888,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
             throw DeviceError.operationFailed("\(bundleID) has no data container on \(device.name).")
         }
+        try refuseLinks(path)
         return URL(filePath: path, directoryHint: .isDirectory)
     }
 
@@ -1884,6 +1940,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         let (stream, continuation) = AsyncThrowingStream<LogEntry, any Error>.makeStream(bufferingPolicy: .bufferingNewest(10_000))
         do {
             try checkOpen()
+            try requireLogAccess()
             let children = logChildren
             let child = try spawnLines(SimulatorLog.streamArguments(for: filter)) { line in
                 if let entry = SimulatorLog.entry(fromLine: line), filter.matches(entry) { continuation.yield(entry) }
@@ -1912,6 +1969,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     /// The guest's `log show` for the last `interval`, keeping the newest `limit` matching lines.
     public func recentLogs(matching filter: LogFilter, last interval: Duration, limit: Int) async throws -> [LogEntry] {
         try checkOpen()
+        try requireLogAccess()
         let seconds = Int((Double(interval.components.seconds) + Double(interval.components.attoseconds) / 1e18).rounded(.up))
         return try await SimulatorLog.newest(matching: filter, seconds: seconds, limit: limit) {
             try await showLog(matching: filter, seconds: $0, limit: limit)
@@ -1948,6 +2006,11 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         } onCancel: {
             running.withLock { $0 }?.terminate()
         }
+    }
+
+    private func requireLogAccess() throws {
+        // The runtime's log command refuses to run inside a sandbox.
+        guard !capabilities.contains(.sandboxed) else { throw DeviceError.unsupported("reading logs in the simulator sandbox") }
     }
 
     /// Runs a command in the guest with `simctl spawn`, line by line.

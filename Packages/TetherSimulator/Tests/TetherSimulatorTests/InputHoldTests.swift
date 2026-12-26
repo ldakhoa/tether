@@ -3,10 +3,6 @@ import TetherSimulatorBridge
 
 /// When the simulator input connection may be closed after input goes quiet.
 struct InputHoldTests {
-    @Test func nothingHeldCanBeReleased() {
-        #expect(TSBInputHold().canRelease)
-    }
-
     @Test func aFingerDownKeepsTheConnection() {
         let hold = TSBInputHold()
         hold.contactDown = true

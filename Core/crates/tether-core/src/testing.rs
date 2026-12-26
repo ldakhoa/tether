@@ -608,6 +608,7 @@ struct Finger {
 const FLING_SPEED: f64 = 250.0;
 
 pub struct FakeSession {
+    base_capabilities: Capabilities,
     device: DeviceDescriptor,
     display: DisplayInfo,
     state: Mutex<SessionState>,
@@ -637,9 +638,15 @@ impl FakeSession {
         )
     }
 
+    pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
+        self.base_capabilities = capabilities;
+        self
+    }
+
     pub fn with_display(device: DeviceDescriptor, display: DisplayInfo) -> Self {
         let tree = sample_tree(display.point_size());
         Self {
+            base_capabilities: Capabilities(0x7FFF),
             device,
             display,
             state: Mutex::new(SessionState {
@@ -1215,7 +1222,7 @@ impl DeviceSession for FakeSession {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let mut capabilities = Capabilities(0x7FFF);
+        let mut capabilities = self.base_capabilities;
         if self.device.platform == DevicePlatform::WatchOs {
             capabilities = capabilities | Capabilities::DIGITAL_CROWN | Capabilities::ACTION_BUTTON;
         }

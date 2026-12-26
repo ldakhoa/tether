@@ -1,11 +1,12 @@
 //! The emulator's gRPC control service (`android.emulation.control.EmulatorController`) over
-//! plain HTTP/2 on loopback, with the token of the emulator's announcement as bearer. Only unary calls, and only the
-//! messages the session sends: touches, keys, text, location and status. The encodings follow
-//! the Swift `EmulatorController`.
+//! plain HTTP/2 on loopback, with the token of the emulator's announcement as bearer. Only the
+//! messages the session sends: touches, keys, text, location and status, and the stream of
+//! screenshots, which has a connection of its own ([`Grpc::stream`]). The encodings follow the
+//! Swift `EmulatorController`.
 
 use std::time::Duration;
 
-use bytes::{Buf, Bytes};
+use bytes::{Buf, Bytes, BytesMut};
 use h2::client::SendRequest;
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
@@ -16,6 +17,8 @@ use crate::HostError;
 const SERVICE: &str = "android.emulation.control.EmulatorController";
 /// The largest reply the host reads; `getStatus` is a few kilobytes.
 const MAX_REPLY: usize = 4 * 1024 * 1024;
+/// The largest message of a stream: a screen of 2048 by 4096 pixels, four bytes each.
+const MAX_STREAMED: usize = 33 * 1024 * 1024;
 
 // MARK: Protobuf
 
@@ -243,6 +246,13 @@ impl Grpc {
         if let Some(sender) = slot.as_ref() {
             return Ok(sender.clone());
         }
+        let sender = self.connect(None).await?;
+        *slot = Some(sender.clone());
+        Ok(sender)
+    }
+
+    /// Opens a connection. `window` is how many bytes the emulator may send ahead of the reader.
+    async fn connect(&self, window: Option<u32>) -> Result<SendRequest<Bytes>, HostError> {
         let stream = timeout(
             Duration::from_secs(5),
             TcpStream::connect(("127.0.0.1", self.port)),
@@ -251,16 +261,79 @@ impl Grpc {
         .map_err(|_| HostError::Grpc("it did not answer.".into()))?
         .map_err(|error| HostError::Grpc(error.to_string()))?;
         stream.set_nodelay(true).ok();
-        let (sender, connection) = h2::client::Builder::new()
-            .max_frame_size(16 * 1024)
+        let mut builder = h2::client::Builder::new();
+        builder.max_frame_size(16 * 1024);
+        if let Some(window) = window {
+            builder
+                .initial_window_size(window)
+                .initial_connection_window_size(window);
+        }
+        let (sender, connection) = builder
             .handshake::<_, Bytes>(stream)
             .await
             .map_err(|error| HostError::Grpc(error.to_string()))?;
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        *slot = Some(sender.clone());
         Ok(sender)
+    }
+
+    /// Calls `method` with `request` on `sender` and returns the head of the answer.
+    async fn begin(
+        &self,
+        sender: SendRequest<Bytes>,
+        method: &str,
+        request: &[u8],
+    ) -> Result<http::Response<h2::RecvStream>, HostError> {
+        let failed = |error: h2::Error| HostError::Grpc(error.to_string());
+        let mut sender = sender.ready().await.map_err(failed)?;
+        let mut builder = http::Request::builder()
+            .method("POST")
+            .uri(format!("http://127.0.0.1:{}/{SERVICE}/{method}", self.port))
+            .header("content-type", "application/grpc")
+            .header("te", "trailers");
+        if let Some(token) = &self.token {
+            builder = builder.header("authorization", format!("Bearer {token}"));
+        }
+        let head = builder
+            .body(())
+            .map_err(|error| HostError::Grpc(error.to_string()))?;
+        let (response, mut body) = sender.send_request(head, false).map_err(failed)?;
+        let mut message = Vec::with_capacity(5 + request.len());
+        message.push(0);
+        message.extend_from_slice(&(request.len() as u32).to_be_bytes());
+        message.extend_from_slice(request);
+        body.send_data(Bytes::from(message), true).map_err(failed)?;
+        let response = response.await.map_err(failed)?;
+        if response.status() != http::StatusCode::OK {
+            return Err(HostError::Grpc(format!(
+                "HTTP status {}",
+                response.status()
+            )));
+        }
+        Ok(response)
+    }
+
+    /// Calls a method that answers with one message after the other, over a connection of its
+    /// own, so that what a slow reader leaves there never holds up a touch. The caller runs this,
+    /// and reads the messages, under its gate.
+    pub(crate) async fn stream(
+        &self,
+        method: &str,
+        request: &[u8],
+        window: u32,
+    ) -> Result<Messages, HostError> {
+        let begin = async {
+            let sender = self.connect(Some(window)).await?;
+            self.begin(sender, method, request).await
+        };
+        let response = timeout(Duration::from_secs(10), begin)
+            .await
+            .map_err(|_| HostError::TimedOut(format!("the emulator to answer {method}")))??;
+        Ok(Messages {
+            body: response.into_body(),
+            read: BytesMut::new(),
+        })
     }
 
     /// Calls `method` with `request` and returns the reply message.
@@ -289,29 +362,8 @@ impl Grpc {
     async fn call(&self, method: &str, request: &[u8]) -> Result<Vec<u8>, HostError> {
         let failed = |error: h2::Error| HostError::Grpc(error.to_string());
         let sender = self.sender().await?;
-        let mut sender = sender.ready().await.map_err(failed)?;
-        let mut builder = http::Request::builder()
-            .method("POST")
-            .uri(format!("http://127.0.0.1:{}/{SERVICE}/{method}", self.port))
-            .header("content-type", "application/grpc")
-            .header("te", "trailers");
-        if let Some(token) = &self.token {
-            builder = builder.header("authorization", format!("Bearer {token}"));
-        }
-        let head = builder
-            .body(())
-            .map_err(|error| HostError::Grpc(error.to_string()))?;
-        let (response, mut body) = sender.send_request(head, false).map_err(failed)?;
-        let mut message = Vec::with_capacity(5 + request.len());
-        message.push(0);
-        message.extend_from_slice(&(request.len() as u32).to_be_bytes());
-        message.extend_from_slice(request);
-        body.send_data(Bytes::from(message), true).map_err(failed)?;
-        let response = response.await.map_err(failed)?;
+        let response = self.begin(sender, method, request).await?;
         let (parts, mut stream) = response.into_parts();
-        if parts.status != http::StatusCode::OK {
-            return Err(HostError::Grpc(format!("HTTP status {}", parts.status)));
-        }
         let mut data = Vec::new();
         while let Some(chunk) = stream.data().await {
             let chunk = chunk.map_err(failed)?;
@@ -383,6 +435,37 @@ impl Grpc {
     /// Asks for the emulator's status, to learn whether it answers this client.
     pub async fn status(&self) -> Result<(), HostError> {
         self.unary("getStatus", &[]).await.map(drop)
+    }
+}
+
+/// The messages of an answer that goes on. Dropping it closes its connection.
+pub(crate) struct Messages {
+    body: h2::RecvStream,
+    read: BytesMut,
+}
+
+impl Messages {
+    /// The next message; `None` when the emulator ended the answer. Nothing is lost when the
+    /// future is dropped halfway: what was read stays here.
+    pub(crate) async fn next(&mut self) -> Result<Option<Bytes>, HostError> {
+        loop {
+            if let Some(length) = self.read.get(1..5) {
+                let length = u32::from_be_bytes(length.try_into().unwrap_or_default()) as usize;
+                if length > MAX_STREAMED {
+                    return Err(HostError::OutputTooLarge(MAX_STREAMED));
+                }
+                if self.read.len() >= 5 + length {
+                    self.read.advance(5);
+                    return Ok(Some(self.read.split_to(length).freeze()));
+                }
+            }
+            let Some(chunk) = self.body.data().await else {
+                return Ok(None);
+            };
+            let chunk = chunk.map_err(|error| HostError::Grpc(error.to_string()))?;
+            let _ = self.body.flow_control().release_capacity(chunk.len());
+            self.read.extend_from_slice(&chunk);
+        }
     }
 }
 

@@ -245,7 +245,7 @@ public final class Main {
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 131072));
         while (running.get()) {
             DisplayMetricsInfo current = queryDisplayInfo(displayId);
-            int[] encodedDims = computeVideoSize(current.logicalWidth, current.logicalHeight);
+            int[] encodedDims = computeVideoSize(current.logicalWidth, current.logicalHeight, MAX_DIMENSION);
             int videoW = encodedDims[0];
             int videoH = encodedDims[1];
 
@@ -266,7 +266,7 @@ public final class Main {
             Surface inputSurface = null;
             MirrorSession mirror = null;
             try {
-                codec = createEncoder(videoW, videoH);
+                codec = createEncoder(videoW, videoH, DEFAULT_BITRATE);
                 inputSurface = codec.createInputSurface();
                 codec.start();
                 mirror = startMirror(current, videoW, videoH, inputSurface);
@@ -347,12 +347,12 @@ public final class Main {
         }
     }
 
-    private static int[] computeVideoSize(int width, int height) {
+    static int[] computeVideoSize(int width, int height, int limit) {
         int w = width;
         int h = height;
         int longest = Math.max(w, h);
-        if (longest > MAX_DIMENSION) {
-            double ratio = (double) MAX_DIMENSION / (double) longest;
+        if (longest > limit) {
+            double ratio = (double) limit / (double) longest;
             w = (int) Math.round(w * ratio);
             h = (int) Math.round(h * ratio);
         }
@@ -363,10 +363,10 @@ public final class Main {
         return new int[]{w, h};
     }
 
-    private static MediaFormat buildEncoderFormat(int width, int height, boolean lowLatencyExtras) {
+    private static MediaFormat buildEncoderFormat(int width, int height, int bitrate, boolean lowLatencyExtras) {
         MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, DEFAULT_BITRATE);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, DEFAULT_FPS);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
@@ -385,18 +385,18 @@ public final class Main {
         return format;
     }
 
-    private static MediaCodec createEncoder(int width, int height) throws IOException {
+    static MediaCodec createEncoder(int width, int height, int bitrate) throws IOException {
         // 1. Hardware AVC encoder with realtime low-latency hints.
         try {
             MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             try {
-                codec.configure(buildEncoderFormat(width, height, true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                codec.configure(buildEncoderFormat(width, height, bitrate, true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 return codec;
             } catch (Throwable ignored) {
                 // Retry without optional vendor low-latency keys (some OEM drivers reject KEY_LATENCY).
                 try {
                     codec.reset();
-                    codec.configure(buildEncoderFormat(width, height, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    codec.configure(buildEncoderFormat(width, height, bitrate, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                     return codec;
                 } catch (Throwable retryFailed) {
                     codec.release();
@@ -409,7 +409,7 @@ public final class Main {
         for (String name : new String[]{"c2.android.avc.encoder", "OMX.google.h264.encoder"}) {
             try {
                 MediaCodec sw = MediaCodec.createByCodecName(name);
-                sw.configure(buildEncoderFormat(width, height, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                sw.configure(buildEncoderFormat(width, height, bitrate, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 return sw;
             } catch (Throwable ignored) {
             }
@@ -419,11 +419,11 @@ public final class Main {
 
     // MARK: Virtual display mirroring (API 29..36)
 
-    private interface MirrorSession {
+    interface MirrorSession {
         void close();
     }
 
-    private static MirrorSession startMirror(DisplayMetricsInfo info, int videoW, int videoH, Surface surface) throws Exception {
+    static MirrorSession startMirror(DisplayMetricsInfo info, int videoW, int videoH, Surface surface) throws Exception {
         // Android 14+ (API 34+): try DisplayManager.createVirtualDisplay(name, w, h, displayIdToMirror, surface).
         if (Build.VERSION.SDK_INT >= 34) {
             try {

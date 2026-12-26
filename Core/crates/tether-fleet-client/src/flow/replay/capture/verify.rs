@@ -580,7 +580,8 @@ impl Capture {
                     } else if outcome == Some(true)
                         && let Some(initial) = before.take()
                     {
-                        let changes = effects::observe(initial, call, cancel, &self.private)?;
+                        let changes =
+                            effects::observe(initial, call, cancel, &self.private, self.windows)?;
                         if pass == 0 {
                             if !changes.is_null() {
                                 improved["steps"][index]["expect"] = changes.clone();

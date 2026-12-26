@@ -449,7 +449,7 @@ extension SimulatorSession: AppActionsSession {
         default:
             break
         }
-        if let store = permissionStore, let simulatorService = SimulatorPermissionService(rawValue: service.rawValue),
+        if permissionStore != nil, let simulatorService = SimulatorPermissionService(rawValue: service.rawValue),
             simulatorService.tccService != nil || (simulatorService == .all && change == .reset)
         {
             let simulatorChange: SimulatorPermissionChange = switch change {
@@ -457,7 +457,7 @@ extension SimulatorSession: AppActionsSession {
             case .revoke: .revoke
             case .reset: .reset
             }
-            try await store.change(simulatorChange, of: simulatorService, for: bundleID)
+            try await requirePermissionStore().change(simulatorChange, of: simulatorService, for: bundleID)
             return
         }
         try await perform(arguments, failure: "Could not \(change.rawValue) access to \(service.rawValue) on \(device.name)")
@@ -516,6 +516,9 @@ extension SimulatorSession: AppActionsSession {
         guard let permissionStore else {
             throw DeviceError.operationFailed("CoreSimulator did not report a data directory for \(device.name).")
         }
+        try refuseLinks(
+            "Library/TCC/TCC.db", "Library/BulletinBoard/VersionedSectionInfo.plist", "var/root/Library/Caches/locationd/clients.plist",
+            "Library/Caches/locationd/clients.plist", "Library/locationd/clients.plist")
         return permissionStore
     }
 

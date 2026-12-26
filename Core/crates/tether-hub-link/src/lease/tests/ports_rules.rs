@@ -22,6 +22,8 @@ struct Ported {
     kept: Mutex<Vec<u16>>,
     /// The port its system proxy names. None in a device that has no such setting to change.
     proxy: Mutex<Option<Option<u16>>>,
+    /// The ports its apps reach, in a sandbox.
+    sandbox: Mutex<Option<PortList>>,
 }
 
 #[async_trait::async_trait]
@@ -50,6 +52,10 @@ impl PortDevice for Ported {
         assert!(!self.reversed.lock().unwrap().is_empty());
         *self.proxy.lock().unwrap() = Some(None);
         Ok(())
+    }
+
+    async fn reachable(&self) -> Result<Option<PortList>, Code> {
+        Ok(self.sandbox.lock().unwrap().clone())
     }
 
     async fn check_forward(&self, port: u16) -> Result<(), Code> {
@@ -284,7 +290,7 @@ async fn a_device_without_ports_says_so() {
     assert_eq!(answer.code, Code::Unsupported);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_slow_reader_holds_back_only_its_own_connection() {
     let mut rig = rig(ports()).await;
     let _rule = rig.open(Head::Reverse { port: 8081 }).await;
@@ -315,7 +321,7 @@ async fn a_slow_reader_holds_back_only_its_own_connection() {
     assert_eq!(&read, b"pong");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_connection_may_be_quiet_and_ends_with_its_rule() {
     let mut rig = rig(ports()).await;
     let reverse = rig.open(Head::Reverse { port: 8081 }).await;
@@ -558,6 +564,36 @@ async fn a_mac_that_does_not_offer_ports_has_none() {
     assert_eq!(answer.message, NO_PORTS);
     agent.release().await;
     assert_eq!(*holder.open_at_release.lock().unwrap(), Some(0));
+}
+
+#[tokio::test]
+async fn a_sandboxed_simulator_hands_over_only_the_ports_named_for_it() {
+    let rig = rig(vec![Feature::Ports, Feature::Egress]).await;
+    *rig.device.sandbox.lock().unwrap() = Some(PortList::parse("8081").unwrap());
+    *rig.device.proxy.lock().unwrap() = Some(None);
+    let (_, answer) = rig.ask(Head::Egress { port: 8081 }).await;
+    assert_eq!(answer.code, Code::NotAllowed);
+    assert_eq!(answer.message, crate::lease::NO_EGRESS);
+    assert_eq!(*rig.device.proxy.lock().unwrap(), Some(None));
+    assert_eq!(rig.device.open_ports(), 0);
+    let (_, answer) = rig.ask(Head::Reverse { port: 3000 }).await;
+    assert_eq!(answer.code, Code::PortNotAllowed);
+    assert_eq!(
+        answer.message,
+        "Port rules may not use port 3000 here. The sandbox of this simulator allows: 8081."
+    );
+    assert_eq!(rig.device.open_ports(), 0);
+    // What listens on the device is reached from outside, which the sandbox leaves alone.
+    let _forward = rig.open(Head::Forward { port: 3000 }).await;
+    let _reverse = rig.open(Head::Reverse { port: 8081 }).await;
+    // Without a port named for it, it hands over none.
+    *rig.device.sandbox.lock().unwrap() = Some(PortList::default());
+    let (_, answer) = rig.ask(Head::Reverse { port: 8082 }).await;
+    assert!(
+        answer.message.ends_with("allows: none."),
+        "{}",
+        answer.message
+    );
 }
 
 #[tokio::test]

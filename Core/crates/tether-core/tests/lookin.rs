@@ -401,18 +401,23 @@ async fn attributes_as_json_in_groups() {
     );
 }
 
-#[tokio::test]
-async fn a_secure_fields_text_attribute_is_never_shown() {
-    let s = setup(vec![]);
-    let attribute = LookinAttribute {
+/// The text of a `UITextField`.
+fn field_text_attribute(text: &str) -> LookinAttribute {
+    LookinAttribute {
         group: "tf".into(),
         section: "tf_t".into(),
         identifier: "tf_t_t".into(),
         title: None,
         attr_type: 24,
-        value: LookinValue::Text("hunter2".into()),
-    };
-    s.lookin.set_attributes(31, vec![attribute]);
+        value: LookinValue::Text(text.into()),
+    }
+}
+
+#[tokio::test]
+async fn a_secure_fields_text_attribute_is_never_shown() {
+    let s = setup(vec![]);
+    s.lookin
+        .set_attributes(31, vec![field_text_attribute("hunter2")]);
     let text =
         s.h.text("lookin_view_attributes", json!({"id": "#30"}))
             .await;
@@ -429,6 +434,31 @@ async fn a_secure_fields_text_attribute_is_never_shown() {
     assert_eq!(
         value["groups"][0]["attributes"][0]["value"],
         json!({"type": "secure"})
+    );
+}
+
+#[tokio::test]
+async fn changing_a_secure_fields_text_does_not_show_the_old_text() {
+    let s = setup(vec![Some(ApprovalDecision::AllowForSession)]);
+    let change = json!({"id": "#30", "attribute": "text", "value": "opensesame"});
+    s.lookin
+        .set_attributes(31, vec![field_text_attribute("hunter2")]);
+    let text = s.h.text("lookin_modify_view", change.clone()).await;
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(
+        text.starts_with("Set text of #30 UITextField from (secure) to \"opensesame\"."),
+        "{text}"
+    );
+
+    // A field that shows what is typed into it still reports its old text.
+    s.lookin
+        .set_property(30, LookinProperty::IsSecureTextEntry, "NO");
+    s.lookin
+        .set_attributes(31, vec![field_text_attribute("Groceries")]);
+    let text = s.h.text("lookin_modify_view", change).await;
+    assert!(
+        text.starts_with("Set text of #30 UITextField from \"Groceries\""),
+        "{text}"
     );
 }
 

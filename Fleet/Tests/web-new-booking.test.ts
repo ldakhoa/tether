@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  attachCommand, awaitingTerminal, bookingID, bookingRole, checkedBookings, nextRead, receiptMessage, reservation,
+  attachCommand, awaitingTerminal, bookingID, bookingRole, checkedBookings, connectBy, nextRead, receiptMessage, reservation,
   reserve, submission, submitBooking, subscribeBookings, tierFeatures, usableTokens,
 } from '../Web/src/newBooking.ts';
 
@@ -181,6 +181,20 @@ test('a receipt stays current while waiting and explains an expiry after it leav
   assert.match(receiptMessage({ status: 'expired', code: 'attach_expired' }), /15 seconds/);
   assert.match(receiptMessage({ status: 'expired', code: 'queue_expired' }), /wait for a device/);
   assert.match(receiptMessage({ status: 'unavailable', code: 'install_failed' }), /install failed/);
+});
+
+test('the connection deadline disappears once a terminal takes the reservation', () => {
+  const attachBy = 12345;
+  const reserved = { status: 'reserved', attachBy };
+  const deadline = 'Connect by ' + new Date(attachBy * 1000).toLocaleTimeString();
+  assert.equal(connectBy(reserved), deadline);
+  assert.ok(receiptMessage(reserved).includes(deadline));
+  assert.equal(connectBy({ status: 'reserved', attachBy: null }), '');
+  for (const status of ['pending', 'preparing', 'attaching', 'attached', 'cancelling', 'ended']) {
+    const row = { status, attachBy };
+    assert.equal(connectBy(row), '');
+    assert.doesNotMatch(receiptMessage(row), /Connect by/);
+  }
 });
 
 test('a finished booking keeps checking for confirmation only while release is pending', () => {

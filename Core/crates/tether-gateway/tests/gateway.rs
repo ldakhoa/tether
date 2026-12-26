@@ -88,7 +88,6 @@ async fn what_the_gateway_does_not_know_never_reaches_the_mac() {
         "swipe",
         "scroll",
         "boot",
-        "install",
         "reinstall",
         "push",
         "clipboard",
@@ -124,6 +123,156 @@ async fn what_the_gateway_does_not_know_never_reaches_the_mac() {
 
 fn code(reply: &Value) -> &str {
     reply["error"]["data"]["code"].as_str().unwrap_or("none")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn install_only_sends_a_library_build_to_the_simulator_this_caller_holds() {
+    let fleet = Fleet::start(IDLE).await;
+    let token = &fleet.token;
+    let id = fleet.add_build().await.to_string();
+    let install = ["install", id.as_str()];
+    let ios = json!({"device": "Test iPhone"});
+
+    // Reading a screen takes a device only for the duration of the read.
+    let photo = fleet.act(token, &["snapshot"], ios.clone()).await;
+    assert_eq!(photo["result"]["ok"], true);
+    let read = fleet.asked.with_holds();
+    assert_eq!(fleet.asked.all(), ["iphone query_ui_tree"]);
+    let early = fleet.act(token, &install, ios.clone()).await;
+    assert_eq!(code(&early), "SESSION_NOT_FOUND");
+    assert_eq!(fleet.asked.with_holds(), read);
+    let opened = fleet.act(token, &["open"], ios.clone()).await;
+    assert_eq!(opened["result"]["data"]["device"], "Test iPhone");
+    let other = fleet.act(&fleet.second, &install, ios.clone()).await;
+    assert_eq!(code(&other), "SESSION_NOT_FOUND");
+    let other_session = body(token, "install", &[&id], ios.clone(), "another");
+    let missed = fleet
+        .request("POST", "/rpc", token, &other_session.to_string())
+        .await
+        .json();
+    assert_eq!(code(&missed), "SESSION_NOT_FOUND");
+    let wrong = fleet
+        .act(token, &install, json!({"device": "Test iPad"}))
+        .await;
+    assert_eq!(code(&wrong), "INVALID_ARGS");
+
+    let absent = fleet.act(token, &["install", "999"], json!({})).await;
+    assert_eq!(code(&absent), "COMMAND_FAILED");
+    assert_eq!(absent["error"]["data"]["details"]["dispatched"], "no");
+    assert_eq!(&fleet.asked.with_holds()[read.len()..], ["iphone take"]);
+    let installed = fleet
+        .act(
+            token,
+            &install,
+            json!({"device": "Test iPhone", "session": "default"}),
+        )
+        .await;
+    assert_eq!(installed["result"]["ok"], true);
+    assert_eq!(
+        installed["result"]["data"]["buildId"],
+        id.parse::<i64>().unwrap()
+    );
+    assert_eq!(installed["result"]["data"]["device"], "Test iPhone");
+    fleet.act(token, &["close"], json!({})).await;
+    assert_eq!(
+        &fleet.asked.with_holds()[read.len()..],
+        ["iphone take", "iphone install_app", "iphone free"]
+    );
+    let late = fleet.act(token, &install, json!({})).await;
+    assert_eq!(code(&late), "SESSION_NOT_FOUND");
+    assert_eq!(
+        fleet.asked.all(),
+        ["iphone query_ui_tree", "iphone install_app"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn install_refuses_other_sources_options_and_emulators_before_dispatch() {
+    let fleet = Fleet::start(IDLE).await;
+    let token = &fleet.token;
+    let ios = json!({"device": "Test iPhone"});
+    fleet.act(token, &["open"], ios).await;
+    for words in [
+        &["install"][..],
+        &["install", "123", "456"],
+        &["install", "0"],
+        &["install", "-4"],
+        &["install", "1.5"],
+        &["install", "9223372036854775808"],
+        &["install", "/tmp/Notes.app.zip"],
+        &["install", "https://example.com/Notes.app.zip"],
+    ] {
+        let bad = fleet.act(token, words, json!({})).await;
+        assert_eq!(code(&bad), "INVALID_ARGS");
+        assert_eq!(bad["error"]["data"]["details"]["dispatched"], "no");
+    }
+    let install = ["install", "1"];
+    for (key, value) in [
+        ("session", json!(1)),
+        ("flags", json!(["--device", "Test iPad"])),
+        ("flags", json!({"session": "another"})),
+        ("positionals", json!([{"path": "Notes.app.zip"}])),
+        ("positionals", json!([true])),
+        ("positionals", json!([1.25])),
+    ] {
+        let mut message = body(token, "install", &["1"], json!({}), "default");
+        message["params"][key] = value;
+        let refused = fleet
+            .request("POST", "/rpc", token, &message.to_string())
+            .await
+            .json();
+        assert_eq!(code(&refused), "INVALID_ARGS");
+        assert_eq!(refused["error"]["data"]["details"]["dispatched"], "no");
+    }
+    let flag = fleet.act(token, &install, json!({"reinstall": true})).await;
+    assert_eq!(code(&flag), "UNSUPPORTED_OPERATION");
+    let bad_target = fleet.act(token, &install, json!({"udid": 23})).await;
+    assert_eq!(code(&bad_target), "INVALID_ARGS");
+    assert_eq!(fleet.asked.with_holds(), ["iphone take"]);
+    fleet.act(token, &["close"], json!({})).await;
+
+    let android = json!({"platform": "android"});
+    let opened = fleet.act(token, &["open"], android).await;
+    assert_eq!(opened["result"]["data"]["kind"], "emulator");
+    let refused = fleet.act(token, &install, json!({})).await;
+    assert_eq!(code(&refused), "UNSUPPORTED_OPERATION");
+    assert_eq!(refused["error"]["data"]["details"]["dispatched"], "no");
+    assert!(fleet.asked.all().is_empty());
+    fleet.act(token, &["close"], json!({})).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declined_install_is_not_retried_and_the_session_keeps_its_device() {
+    let fleet = Fleet::start(IDLE).await;
+    let token = &fleet.token;
+    let build = fleet.add_build().await;
+    let ipad = json!({"device": "Test iPad"});
+    fleet.act(token, &["open"], ipad).await;
+    let mut message = body(token, "install", &[], json!({}), "default");
+    message["params"]["positionals"] = json!([build]);
+    let reply = fleet
+        .request("POST", "/rpc", token, &message.to_string())
+        .await
+        .json();
+    assert_eq!(code(&reply), "COMMAND_FAILED");
+    assert_eq!(
+        reply["error"]["data"]["message"],
+        tether_hub_link::agent::INSTALL_DECLINED
+    );
+    assert_eq!(reply["error"]["data"]["details"]["dispatched"], "unknown");
+    let snapshot = fleet.act(token, &["snapshot"], json!({})).await;
+    assert_eq!(snapshot["result"]["ok"], true);
+    fleet.act(token, &["close"], json!({})).await;
+    assert_eq!(
+        fleet.asked.with_holds(),
+        [
+            "ipad take",
+            "ipad boot_device",
+            "ipad install_app",
+            "ipad query_ui_tree",
+            "ipad free",
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

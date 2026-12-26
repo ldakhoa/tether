@@ -16,6 +16,8 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     private let source: @Sendable () async throws -> (CGImage, DeviceOrientation)
     private let watch: (@Sendable (PollingDisplay) async -> Void)?
     private let interval: Duration
+    /// The clock that says how old the last video picture is.
+    private let now: @Sendable () -> ContinuousClock.Instant
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
 
     private struct State {
@@ -43,8 +45,10 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     }
 
     init(info: DisplayInfo, interval: Duration, watch: (@Sendable (PollingDisplay) async -> Void)? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         orientedSource: @escaping @Sendable () async throws -> (CGImage, DeviceOrientation)) {
         self.watch = watch
+        self.now = now
         state = Mutex(State(info: info))
         self.interval = interval
         self.source = orientedSource
@@ -72,7 +76,7 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     public var lastError: String? { state.withLock { $0.lastError } }
 
     var receivingVideo: Bool {
-        state.withLock { $0.liveStream || ($0.lastVideo.map { ContinuousClock.now - $0 < .seconds(1) } ?? false) }
+        state.withLock { $0.liveStream || ($0.lastVideo.map { now() - $0 < .seconds(1) } ?? false) }
     }
 
     func setLiveStream(_ active: Bool) {
@@ -121,9 +125,9 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     func publish(_ surface: IOSurface, video: Bool, pending: Bool = false, from source: DisplayFrame? = nil) -> DisplayFrame {
         publishing.withLock { _ in
             let (frame, isNew) = state.withLock { state -> (DisplayFrame, Bool) in
-                if let last = state.lastVideo, state.liveStream || ContinuousClock.now - last < .seconds(1),
+                if let last = state.lastVideo, state.liveStream || now() - last < .seconds(1),
                     !video || pending, let latestFrame { return (latestFrame, false) }
-                if video { state.lastVideo = .now }
+                if video { state.lastVideo = now() }
                 state.sequence += 1
                 state.lastError = nil
                 // Neither a decoder's pictures nor the ones drawn here say it themselves.

@@ -10,13 +10,16 @@ inputs:
   web:
     description: Prepare wasm-bindgen for jobs that build the browser client
     default: 'true'
+  revision:
+    description: Digest of the sources the caller builds. Without a cache of it, the newest one is restored.
+    default: ''
   save:
     description: Save the Cargo cache when the job ends. Otherwise the caller saves it under key.
     default: 'true'
 outputs:
   key:
     description: Cache key of the Cargo registry and Core/target
-    value: cargo-v2-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}
+    value: cargo-v3-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}-${{ inputs.revision }}
   cache-hit:
     description: Whether that cache was restored
     value: ${{ steps.restore.outputs.cache-hit }}
@@ -64,7 +67,8 @@ runs:
             Scripts/lib/cargo-target.sh Scripts/lib/rust-bindings.sh Scripts/lib/workspace-rustc.sh
           printf '%s\0' "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
             "${CARGO_INCREMENTAL:-}" "${CARGO_PROFILE_DEV_DEBUG:-}" "${CARGO_PROFILE_RELEASE_DEBUG:-}" \
-            "${CARGO_PROFILE_RELEASE_LTO:-}" "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-}"
+            "${CARGO_PROFILE_RELEASE_LTO:-}" "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-}" \
+            "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
         } | shasum -a 256 | cut -d ' ' -f 1)
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
@@ -90,7 +94,8 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           Core/target
-        key: cargo-v2-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}
+        key: cargo-v3-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}-${{ inputs.revision }}
+        restore-keys: cargo-v3-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}-
 
     - uses: actions/cache@v6
       if: inputs.fleet == 'true'

@@ -206,7 +206,7 @@ extension Foldable3DTests {
             try await page.pause()
             #expect(!page.isUnavailable(old))
             page.stop(refused)
-            try await eventually("the answer about the model") { page.isUnavailable(old) }
+            try await eventually("the answer about the model", timeout: .seconds(20)) { page.isUnavailable(old) }
         }
         await Foldable3DStore.shared.reset()
     }

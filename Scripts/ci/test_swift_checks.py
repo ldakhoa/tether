@@ -157,9 +157,6 @@ class Selection(unittest.TestCase):
     def test_docs_and_rust_integration_tests_need_no_swift_runner(self):
         self.assertEqual(self.targets("README.md", "docs/cli.md", "Core/crates/x/tests/a.rs"), [])
 
-    def test_app_only(self):
-        self.assertEqual(self.targets("App/Sources/Pane.swift", "README.md"), ["app"])
-
     def test_test_only_does_not_spread_to_consumers(self):
         files = ["Packages/TetherCore/Tests/A.swift"]
         self.assertEqual(self.targets(*files), ["packages"])

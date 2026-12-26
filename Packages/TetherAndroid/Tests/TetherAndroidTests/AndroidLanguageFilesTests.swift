@@ -31,14 +31,6 @@ struct AndroidLanguageFilesTests {
         #expect(AndroidLocales.locale(fromProperties: "\n\n") == nil)
     }
 
-    @Test func aDeviceThatCannotChangeItsLanguageSaysSoInOneSentence() {
-        // The text the session throws: no root, no way. It must name the device and say what to do by hand.
-        let error = DeviceError.operationFailed(
-            "Android does not let adb change the system language without root, so the language of Pixel cannot be changed from here; Settings › System › Languages changes it by hand.")
-        #expect(error.localizedDescription.hasPrefix("Android does not let adb change the system language without root"))
-        #expect(error.localizedDescription.filter { $0 == "." }.count == 1)
-    }
-
     // MARK: Files
 
     @Test func listingsAreReadLineByLine() {

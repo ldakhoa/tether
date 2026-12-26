@@ -6,6 +6,7 @@ use tether_fleet_client::worker::Platform;
 use tether_hub_link::device_events::{REFUSED_DEVICE_SET, REFUSED_FOLDER};
 
 use super::learn::Phase;
+use super::sandbox;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -154,6 +155,10 @@ pub struct SlotRecord {
     pub past: Vec<Past>,
     /// Whether the started device became quiet: `None` until its worker says.
     pub quiet: Option<bool>,
+    /// Why this worker's simulator was not offered, or not any more, when that was about its
+    /// sandbox (see [`super::sandbox::reason`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
     /// What a worker of this slot did not trust and no later one has found in order, as the
     /// hub's reason for it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -294,6 +299,8 @@ pub fn may_be_starting(record: &SlotRecord, draining: bool, now: u64) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Note {
     Claimed,
+    /// A checked boot or the first failure, with the Mac's uptime when reported, if known.
+    SandboxChecked(Option<u64>),
     Took(Phase, u64),
     /// The hub link changed to this.
     Hub(HubLink),
@@ -367,6 +374,7 @@ impl SlotRecord {
     }
 
     fn event(&mut self, event: &str, fields: &Map<String, Value>, now: u64) -> Option<Note> {
+        let reported = || fields.get("reported_uptime_ns")?.as_str()?.parse().ok();
         let settled = matches!(self.state, State::Held | State::Retiring);
         match event {
             "supervision" => self.seen.supervision = true,
@@ -485,6 +493,19 @@ impl SlotRecord {
                     _ => None,
                 }
             }
+            "simulator_sandbox_passed"
+                if self.platform == Some(Platform::Ios)
+                    && self.sandbox.is_none()
+                    && self.device.is_some()
+                    && self.device.as_deref() == fields.get("device").and_then(Value::as_str) =>
+            {
+                return Some(Note::SandboxChecked(reported()));
+            }
+            "simulator_sandbox_failed" if self.sandbox.is_none() => {
+                let reason = sandbox::reason(fields.get("problem").and_then(Value::as_str))?;
+                self.sandbox = Some(reason);
+                return Some(Note::SandboxChecked(reported()));
+            }
             "root_rejected" => self.refused = Some(REFUSED_FOLDER.into()),
             "sandbox_rejected" => self.refused = Some(REFUSED_DEVICE_SET.into()),
             // Nothing was made, or what was begun is gone and the pool slot is given back.
@@ -550,9 +571,12 @@ impl SlotRecord {
             Outcome::Parked("exited_without_retirement")
         };
         self.pid = None;
+        let sandbox = self.sandbox.clone();
         match &outcome {
             Outcome::Freed { failed, .. } => {
-                let reason = if *failed {
+                let reason = if let Some(reason) = &sandbox {
+                    reason
+                } else if *failed {
                     "worker_failed"
                 } else if self.seen.retired {
                     "retired"
@@ -604,6 +628,78 @@ mod tests {
         // With a link the worker tells the hub itself.
         rec.apply(br#"{"event":"boot_stalled","stage":"state"}"#, 400_000);
         assert_eq!(rec.past_text(), None);
+    }
+
+    #[test]
+    fn only_the_slots_own_checked_simulator_reports_a_sandbox_pass() {
+        let mut rec = record();
+        let passed = br#"{"event":"simulator_sandbox_passed","device":"test"}"#;
+        assert_eq!(rec.apply(passed, 1_500), None);
+        rec.apply(br#"{"event":"provisioned","device":"test"}"#, 2_000);
+        let starting = Some(Note::Took(Phase::Starting, 1_000));
+        assert_eq!(rec.apply(br#"{"event":"started"}"#, 3_000), starting);
+        rec.creates = true;
+        rec.platform = Some(Platform::Android);
+        assert_eq!(rec.apply(br#"{"event":"warmed"}"#, 3_000), starting);
+        assert_eq!(rec.apply(passed, 3_100), None);
+        rec.platform = Some(Platform::Ios);
+        let other = br#"{"event":"simulator_sandbox_passed","device":"other"}"#;
+        assert_eq!(rec.apply(other, 3_200), None);
+        assert_eq!(rec.apply(passed, 3_300), Some(Note::SandboxChecked(None)));
+        let timed =
+            br#"{"event":"simulator_sandbox_passed","device":"test","reported_uptime_ns":"123"}"#;
+        assert_eq!(
+            rec.apply(timed, 3_350),
+            Some(Note::SandboxChecked(Some(123)))
+        );
+        rec.apply(
+            br#"{"event":"simulator_sandbox_failed","problem":"sandbox_test_reached"}"#,
+            3_400,
+        );
+        assert_eq!(rec.apply(passed, 3_500), None);
+    }
+
+    #[test]
+    fn a_slot_says_that_its_simulator_was_not_in_its_sandbox() {
+        let failed = br#"{"event":"simulator_sandbox_failed","problem":"sandbox_test_reached","reported_uptime_ns":"456"}"#;
+        let mut rec = record();
+        assert!(!serde_json::to_string(&rec).unwrap().contains("sandbox"));
+        assert_eq!(
+            rec.apply(failed, 2_000),
+            Some(Note::SandboxChecked(Some(456)))
+        );
+        assert_eq!(rec.apply(failed, 2_050), None);
+        rec.apply(br#"{"event":"error","message":"x"}"#, 2_100);
+        assert_eq!(rec.reason.as_deref(), Some("worker_error"));
+        rec.apply(br#"{"event":"retired"}"#, 2_200);
+        let outcome = rec.finish(Some(1), false, false, 2_300);
+        assert!(matches!(outcome, Outcome::Freed { failed: true, .. }));
+        assert_eq!(rec.state, State::Free);
+        assert_eq!(rec.reason.as_deref(), Some("sandbox_test_reached"));
+        // A device that has to be looked at says that first, and keeps the other.
+        let mut left = record();
+        left.apply(failed, 2_000);
+        left.finish(Some(1), true, false, 2_300);
+        assert_eq!(left.reason.as_deref(), Some("occupancy_record_left"));
+        assert_eq!(left.sandbox.as_deref(), Some("sandbox_test_reached"));
+        // The next worker of the slot starts without it, and nothing else a worker writes stays.
+        left.spawn(
+            Start {
+                id: "phone@1",
+                recipe: "phone@1",
+                platform: Some(Platform::Ios),
+                warm: true,
+                creates: false,
+                boot: None,
+            },
+            3_000,
+        );
+        assert_eq!(left.sandbox, None);
+        left.apply(
+            br#"{"event":"simulator_sandbox_failed","problem":"/Users/someone"}"#,
+            3_100,
+        );
+        assert_eq!(left.sandbox, None);
     }
 
     #[test]

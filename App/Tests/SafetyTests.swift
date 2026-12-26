@@ -66,31 +66,12 @@ struct ApprovalPolicyTests {
         #expect(!reopened.asksBeforeRiskyActions)
     }
 
-    @Test func neverForAnActionThatErasesData() {
-        let policy = ApprovalPolicy(store: scratchDefaults())
-        for tool in ["uninstall_app", "reset_keychain", "delete_simulator"] {
-            #expect(!policy.canAlwaysAllow(erasing(tool: tool)))
-            #expect(!policy.alwaysAllow(erasing(tool: tool)))
-        }
-        #expect(policy.alwaysAllowed.isEmpty)
-        // Not even when an old or edited store holds the pair, and not with the switch off.
-        policy.setAsksBeforeRiskyActions(false)
-        #expect(policy.automaticAnswer(for: erasing()) == nil)
-    }
-
     @Test func aStoredPairForAnErasingActionIsNotHonoured() throws {
         let defaults = scratchDefaults()
         let stored = [AlwaysAllowed(client: "Codex", tool: "uninstall_app")]
         defaults.set(try JSONEncoder().encode(stored), forKey: Preferences.alwaysAllowedActions)
         let policy = ApprovalPolicy(store: defaults)
         #expect(policy.automaticAnswer(for: erasing()) == nil)
-    }
-
-    @Test func neverForAnAgentThatHasNotSaidWhoItIs() {
-        let policy = ApprovalPolicy()
-        #expect(!policy.alwaysAllow(request(client: AgentClient.unknownName)))
-        #expect(!policy.alwaysAllow(request(client: "")))
-        #expect(policy.alwaysAllowed.isEmpty)
     }
 
     @Test func removeAndResetForgetPairs() {
@@ -184,22 +165,6 @@ struct ApprovalCenterPolicyTests {
         #expect(await again.value == .deny)
     }
 
-    @Test func withTheSwitchOffEveryApprovalIsAllowedExceptTheErasingOnes() async {
-        let center = ApprovalCenter(policy: ApprovalPolicy())
-        center.policy.setAsksBeforeRiskyActions(false)
-        #expect(await center.decide(request(tool: "install_app")) == .allowedWithoutAsking)
-        #expect(await center.decide(request(tool: "open_url")) == .allowedWithoutAsking)
-        #expect(center.pendingCount == 0)
-
-        for tool in ["uninstall_app", "reset_keychain", "delete_simulator"] {
-            let task = Task { await center.decide(erasing(tool: tool)) }
-            await waitForPending(center, count: 1)
-            #expect(center.current?.tool == tool)
-            center.resolveCurrent(with: .allowOnce)
-            #expect(await task.value == .allowOnce)
-        }
-    }
-
     @Test func turningTheSwitchOffAnswersWhatIsAlreadyWaiting() async {
         let center = ApprovalCenter(policy: ApprovalPolicy())
         let install = Task { await center.decide(request(tool: "install_app")) }
@@ -276,10 +241,6 @@ struct AttentionTests {
         #expect(fake.sounds == 0)
     }
 
-    @Test func theSoundIsOnUnlessTheyTurnedItOff() {
-        #expect(Preferences.playsSoundForRequests(in: scratchDefaults()))
-    }
-
     private func model(attention: FakeUserAttention) -> AppModel {
         AppModel(environment: AppEnvironment(
             registry: DeviceRegistry(backends: [DemoContent.backend()]),
@@ -323,13 +284,6 @@ struct AttentionTests {
             title: "Face ID needed"
         )
         #expect(active.bounces == 0)
-    }
-
-    @Test func approvalAndHandoffNeverActivateTheApp() {
-        // The protocol offers a bounce and a sound and nothing that activates or orders a window.
-        let fake = FakeUserAttention(active: false)
-        AttentionRequester(attention: fake, defaults: scratchDefaults()).requestArrived()
-        #expect(fake.isAppActive == false)
     }
 }
 

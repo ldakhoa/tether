@@ -18,6 +18,7 @@ let package = Package(
         .target(
             name: "TetherSimulatorBridge",
             linkerSettings: [
+                .linkedLibrary("archive"),
                 .linkedFramework("Foundation"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("IOSurface"),
