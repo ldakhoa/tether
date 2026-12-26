@@ -12,7 +12,8 @@ The hub finds the app by the identifier in the build, or adds it. Choose an **Ap
 add the first build for another platform to an app that has none for it yet. The choice does not
 move a build whose identifier already belongs to another app. You can also set a review status and
 a label. To override the version or build number shown in the library, expand **Version and build
-number**. Choose **Upload** to send the file.
+number**. Choose **Upload** to send the file. The bar shows how much has been sent, then keeps moving
+while the hub checks the build. The page opens the build and says which app it was added to.
 
 To import a build from a link, choose **From URL**, paste a direct HTTPS download
 link, and choose **Import**. The hub fetches the file without your browser’s cookies.

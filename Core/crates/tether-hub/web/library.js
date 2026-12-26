@@ -153,9 +153,9 @@ buildLibrary = (() => {
         if (request !== transfer || sent) return;
         sent = true;
         progress.removeAttribute('value');
-        percent.textContent = 'Sent';
+        percent.textContent = '';
         cancel.textContent = 'Stop waiting';
-        feedback('Checking the build on the hub. Stopping now won’t cancel processing.', false, 'library-feedback');
+        feedback('Uploaded. The hub is checking the build. It may still be added if you stop waiting.', false, 'library-feedback');
       };
       request.upload.onprogress = event => {
         if (request !== transfer || sent || !event.lengthComputable || !event.total) return;
@@ -239,8 +239,14 @@ buildLibrary = (() => {
           get('app-title').tabIndex = -1;
           get('app-title').focus();
         }
-      } else if (result?.build) navigate(result.build);
-      else if (result?.review) await load();
+      } else if (result?.build) {
+        const { id } = result.build;
+        void navigate(result.build).then(() => {
+          if (current?.id !== id || get('builds').hidden) return;
+          feedback(`Build added to ${current.name}.`);
+          get('library-message').className = 'detail success';
+        });
+      } else if (result?.review) await load();
       else {
         selected = result?.app ?? selected;
         page = 0;
@@ -277,6 +283,9 @@ buildLibrary = (() => {
       if (packing) {
         caption.textContent = packing.name;
         info.textContent = 'Preparing the app for upload…';
+        const working = element('progress');
+        working.setAttribute('aria-label', 'Preparing the app');
+        info.append(working);
       } else if (selected) {
         path.setAttribute('d', 'M6 3h8l4 4v14H6z M14 3v5h4 M9 14l2 2 4-5');
         caption.textContent = selected.name;
@@ -879,7 +888,7 @@ buildLibrary = (() => {
 
   function navigate(build) {
     history.pushState(null, '', build ? address(build) : '/#builds');
-    load();
+    return load();
   }
 
   function loadResults() {

@@ -995,7 +995,8 @@ test('build upload checks the hub limit, cancels once and waits for a confirmed 
   assert.equal(control('build-percent').textContent, '');
   requests[1].upload.onload();
   assert.equal(cancel.textContent, 'Stop waiting');
-  assert.match(feedback.textContent, /Checking the build/);
+  assert.match(feedback.textContent, /Uploaded. The hub is checking the build/);
+  assert.equal(control('build-progress').getAttribute('value'), null);
   assert.deepEqual(links, []);
   requests[1].onload();
   await retry;
