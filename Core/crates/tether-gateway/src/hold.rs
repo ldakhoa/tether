@@ -12,6 +12,8 @@ use crate::answer::Refusal;
 
 /// How long one step may take, longer than a Mac gives itself for any but a slow start.
 const STEP: Duration = Duration::from_secs(180);
+/// The hub may take 120 seconds to transfer a build before waiting for the Mac's reply.
+const INSTALL: Duration = Duration::from_secs(325);
 const RELEASE: Duration = Duration::from_secs(15);
 
 pub struct Held(WsByteStream<HubStream>);
@@ -83,7 +85,8 @@ impl Held {
             send(&mut self.0, &request, MAX_REQUEST).await.ok()?;
             receive(&mut self.0, MAX_REPLY).await.ok()
         };
-        tokio::time::timeout(STEP, step).await.ok().flatten()
+        let limit = if tool == "install_app" { INSTALL } else { STEP };
+        tokio::time::timeout(limit, step).await.ok().flatten()
     }
 
     /// Gives the device back and waits until the Mac has it.
