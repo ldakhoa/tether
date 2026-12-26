@@ -56,6 +56,36 @@ fn a_name_and_a_system_are_enough_and_return_gives_the_device_back() {
 }
 
 #[test]
+fn one_terminal_borrows_installs_launches_looks_and_returns() {
+    let (origin, hub) = lending();
+    let machine = Machine::new(&origin);
+    let allowed = ["--allow-installs", "--allow-screenshots"];
+    machine.expect(&["borrow", "iPhone 17 Pro", allowed[0], allowed[1]], 0);
+    machine.expect(&["device", "install", "7"], 0);
+    machine.expect(&["device", "launch", "com.example.Lakeside"], 0);
+    let shot = machine.root.path().join("screen.png");
+    machine.expect(&["device", "screenshot", shot.to_str().unwrap()], 0);
+    assert!(std::fs::read(&shot).unwrap().starts_with(b"\x89PNG"));
+    machine.expect(&["return"], 0);
+    cancelled(&hub, 1);
+    let asked = |hub: &Shared| hub.lock().unwrap().tools.clone();
+    let tools = asked(&hub);
+    let mut left = tools.iter();
+    for tool in [
+        "install_app",
+        "launch_app",
+        "screenshot",
+        "disconnect_device",
+    ] {
+        assert!(left.any(|seen| seen == tool), "{tool}: {tools:?}");
+    }
+    // The device has gone back, so nothing is left to act on.
+    let (code, stdout, stderr) = machine.run(&["device", "launch", "com.example.Lakeside"]);
+    assert_ne!(code, 0, "{stdout}{stderr}");
+    assert_eq!(asked(&hub), tools);
+}
+
+#[test]
 fn the_defaults_and_the_shared_options_reach_the_hub() {
     let (origin, hub) = lending();
     hub.lock().unwrap().row = json!({"idleTimeoutSeconds":90});

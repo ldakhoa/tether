@@ -24,7 +24,9 @@ struct BrowserLoopback {
         store: any RemoteSecureStore = MemorySecureStore(), toolRunner: (any RemoteToolRunner)? = nil,
         agents: AgentActivityFeed? = nil, allowsTailscale: Bool = false, tailnet: TailnetNameResolver? = nil,
         devices: [DeviceDescriptor]? = nil, deviceSessions: DeviceSessions? = nil, allowsSimulatorNetwork: Bool = false,
-        backend: (any DeviceBackend)? = nil, disk: DiskFloor? = nil
+        backend: (any DeviceBackend)? = nil, disk: DiskFloor? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        log: @escaping @Sendable (String) -> Void = { _ in }, logsStreamStatistics: Bool = false
     ) async throws {
         registry = DeviceRegistry(backends: [backend ?? FakeBackend(devices: devices)], disk: disk)
         await registry.start()
@@ -58,7 +60,8 @@ struct BrowserLoopback {
             registry: registry, store: store, hostName: "Test Mac", advertises: false, browserPort: browserPort, webRoot: webRoot,
             browserAllowedHosts: allowedHosts, allowsBrowserNetwork: allowsBrowserNetwork, browserNetworkPort: browserNetworkPort,
             allowsTailscale: allowsTailscale, localHostName: localHostName ?? { "test-mac.local" }, toolRunner: toolRunner,
-            agents: agents, deviceSessions: deviceSessions, allowsSimulatorNetwork: allowsSimulatorNetwork
+            agents: agents, deviceSessions: deviceSessions, allowsSimulatorNetwork: allowsSimulatorNetwork,
+            log: log, logsStreamStatistics: logsStreamStatistics, environment: environment
         )
         server.useTailnetResolver(tailnet ?? .fake(addresses: []))
         try await server.start()

@@ -220,7 +220,7 @@ public final class RemoteControlServer: Sendable {
     /// The device sound sent to clients that ask (protocol version 11); off unless switched on.
     public let deviceSound: DeviceSoundHub
     let microphones: BrowserMicrophones
-    let browserVideo = BrowserVideoSettings(environment: ProcessInfo.processInfo.environment)
+    let browserVideo: BrowserVideoSettings
     private let networkController = BrowserSimulatorNetwork()
     private let soundTasks: [Task<Void, Never>]
     private let soundStop = Mutex<Task<Void, Never>?>(nil)
@@ -439,6 +439,8 @@ public final class RemoteControlServer: Sendable {
     ///   - logsStreamStatistics: whether `log` also gets a line per running stream once a second
     ///     (frames from the display, encoded, held, sent; encode time; bytes queued). Off by
     ///     default.
+    ///   - environment: where the stream settings for browsers are read from (`TETHER_MAX_SIZE`
+    ///     and the like, `docs/remote.md`); this process's environment by default.
     public init(
         registry: DeviceRegistry,
         store: any RemoteSecureStore = KeychainSecureStore(service: RemoteControlServer.keychainService),
@@ -462,8 +464,10 @@ public final class RemoteControlServer: Sendable {
         browserMicrophone: Bool = false,
         allowsLiveView: Bool = true,
         log: @escaping @Sendable (String) -> Void = { _ in },
-        logsStreamStatistics: Bool = false
+        logsStreamStatistics: Bool = false,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws {
+        browserVideo = BrowserVideoSettings(environment: environment)
         self.toolRunner = toolRunner
         self.allowsLiveView = allowsLiveView
         self.agentFeed = agents
