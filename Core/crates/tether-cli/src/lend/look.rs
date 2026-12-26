@@ -30,7 +30,7 @@ pub fn facts(folder: &Path) -> Facts {
 
 /// Simulator's "Automatically Sync Pasteboard". It is on until somebody turns it off, and it is
 /// the person's own setting: this only reads it.
-fn syncs_pasteboard() -> bool {
+pub(crate) fn syncs_pasteboard() -> bool {
     let read = Command::new("/usr/bin/defaults")
         .args([
             "read",

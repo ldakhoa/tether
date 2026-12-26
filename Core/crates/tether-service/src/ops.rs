@@ -142,6 +142,8 @@ pub struct Goal {
     pub reached_by: &'static str,
     /// Lines that say it was refused, and will not reach the goal by waiting.
     pub refused_by: &'static [&'static str],
+    /// A line that says it lost the goal after it had reached it, and tries again.
+    pub lost_by: &'static str,
     /// How long to wait for either after the service answers.
     pub within: Duration,
 }
@@ -1420,7 +1422,7 @@ pub fn bring_back(
 }
 
 /// Whether the process that runs the service now said it reached `goal`, and has not said since
-/// that it was refused.
+/// that it was refused or lost it.
 pub fn has_reached(context: &Context, service: &Service, goal: &Goal) -> bool {
     let Some(pid) = context.manager().query(&context.id(service)).running() else {
         return false;
@@ -1442,10 +1444,9 @@ pub fn has_reached(context: &Context, service: &Service, goal: &Goal) -> bool {
             if line.contains(goal.reached_by) {
                 return Some(true);
             }
-            goal.refused_by
-                .iter()
-                .any(|refused| line.contains(refused))
-                .then_some(false)
+            let ended = line.contains(goal.lost_by)
+                || goal.refused_by.iter().any(|refused| line.contains(refused));
+            ended.then_some(false)
         })
         .unwrap_or(false)
 }

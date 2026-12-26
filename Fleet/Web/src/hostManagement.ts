@@ -20,6 +20,7 @@ export interface JoinInstructions {
   token: string;
   command: string;
   grants: string;
+  join: { command: string; expires_in: number };
 }
 
 export function addHost(name: string, confirm: string) {

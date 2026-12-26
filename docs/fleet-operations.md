@@ -140,7 +140,8 @@ finish its cleanup, then starts the new one. When the update does not come up, t
 back and started again, or left stopped if you had stopped it. `start` and `restart` wait for the
 same answer, and a `restart` that finds the options no longer work leaves the service running.
 
-For a Mac that only serves devices:
+For a Mac that only serves devices, [`tether join`](fleet-macs.md#join-with-one-command) asks what to
+offer and installs the service itself. With options of your own:
 
 ```sh
 tether service install mac --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token --detached

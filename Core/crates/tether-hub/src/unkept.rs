@@ -146,6 +146,7 @@ pub const ROUTES: &[(&str, Decision)] = &[
     ("PUT /api/v1/profile/picture", ACCOUNT),
     ("DELETE /api/v1/profile/picture", ACCOUNT),
     ("POST /api/join", ACCOUNT),
+    ("POST /api/v1/hosts/join", ACCOUNT),
     ("POST /api/leave", ACCOUNT),
     ("POST /api/v1/admin/tokens", ACCOUNT),
     ("POST /api/v1/admin/tokens/revoke", ACCOUNT),

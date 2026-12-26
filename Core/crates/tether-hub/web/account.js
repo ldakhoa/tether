@@ -141,9 +141,20 @@ function showSecret(result, action) {
   }
   byId('secret-value').value = token ? result.token : new URL(result.link, location.origin).href;
   byId('copy').textContent = 'Copy';
+  uncover(false);
   byId('secret').showModal();
-  byId('secret-value').select();
+  byId('copy').focus();
 }
+
+// The value stays covered until someone asks to see it. Copy works without showing it.
+function uncover(shown) {
+  const label = shown ? 'Hide' : 'Show';
+  byId('secret-value').type = shown ? 'text' : 'password';
+  byId('secret-show').title = label;
+  byId('secret-show').setAttribute('aria-label', label);
+  byId('secret-show').setAttribute('aria-pressed', String(shown));
+}
+byId('secret-show').addEventListener('click', () => uncover(byId('secret-value').type === 'password'));
 
 // The close event arrives on a later task. Clear the link immediately on
 // Done or Escape and leave any newly opened dialog alone.
@@ -166,6 +177,7 @@ byId('copy').addEventListener('click', async () => {
     await navigator.clipboard.writeText(value.value);
     byId('copy').textContent = 'Copied';
   } catch {
+    uncover(true);
     value.select();
     byId('copy').textContent = 'Use Copy in the Edit menu';
   }

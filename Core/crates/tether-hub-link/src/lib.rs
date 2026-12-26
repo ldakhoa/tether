@@ -36,6 +36,7 @@ pub mod launch_defaults;
 pub mod lease;
 pub mod load;
 pub mod mac;
+pub mod mac_join;
 pub mod machine;
 pub mod memory;
 pub mod metadata;

@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './components/ui/button.tsx';
-import { Input } from './components/ui/input.tsx';
 import { ConfirmChange } from './HubPanel.tsx';
 import { HubRefusal, message } from './hubRequest.ts';
+import { SecretField } from './SecretField.tsx';
 import { canHandOver, handOver, reviewedBooking, type Booking, type MyBooking, type MyBookings, type Orders } from './bookingActions.ts';
 
 type Receipt = { secret: string; trigger: HTMLElement };
@@ -25,8 +25,7 @@ function HandoverResult({ secret, trigger, close }: Receipt & { close: () => voi
     <h2 id="handover-result" className="font-semibold">Booking handover</h2>
     <p className="my-3">Give this secret privately to the intended recipient. Anyone with it can take the booking.
       You will only see it here once.</p>
-    <Input readOnly aria-label="Booking secret" value={secret} autoComplete="off" className="font-mono"
-      onFocus={event => event.target.select()} />
+    <SecretField label="Booking secret" value={secret} />
     <div className="mt-4 flex justify-end"><Button onClick={finish}>Done</Button></div>
   </dialog>;
 }

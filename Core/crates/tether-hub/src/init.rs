@@ -1054,7 +1054,7 @@ impl Plan {
             ));
         }
         steps.push(format!(
-            "Add a Mac. This prints its token once, and what to run on that Mac:\n     {program} host add <name>{named}"
+            "Add a Mac. This prints the command to run on that Mac, once:\n     {program} host add <name>{named}"
         ));
         let person = match &self.administrator {
             Some(administrator) => format!(" as {}", administrator.email),

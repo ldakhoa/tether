@@ -230,7 +230,12 @@
   <dialog id="secret" aria-labelledby="secret-title" aria-describedby="secret-hint">
     <h2 id="secret-title"></h2>
     <p class="detail" id="secret-hint"></p>
-    <input readonly id="secret-value" aria-labelledby="secret-title" autocomplete="off" spellcheck="false">
+    <div class="secret-field">
+      <input readonly type="password" id="secret-value" aria-labelledby="secret-title" autocomplete="off" spellcheck="false">
+      <button type="button" id="secret-show" aria-label="Show" title="Show" aria-pressed="false" aria-controls="secret-value">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="struck" d="m3 3 18 18"/></svg>
+      </button>
+    </div>
     <div class="actions"><button type="button" id="copy">Copy</button><button class="primary" type="button" id="done">Done</button></div>
   </dialog>
 </main>

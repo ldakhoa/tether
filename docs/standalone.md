@@ -160,7 +160,8 @@ tether remote browser
 tether remote browser --tunnel
 ```
 
-To put this Mac behind a team's fleet hub, start it with `--hub` and the host token the hub's
+To put this Mac's simulators in a team's fleet, run [`tether join`](fleet-macs.md#join-with-one-command)
+and pick them from a list. To put this whole host behind the hub instead, start it with `--hub` and the host token the hub's
 owner gave you, kept in a file only you can read (or in `TETHER_HUB_TOKEN`):
 
 ```sh

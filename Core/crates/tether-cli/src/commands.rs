@@ -381,6 +381,25 @@ fn lab(p: &Parsed) -> Built {
     )?)))
 }
 
+fn join(p: &Parsed) -> Built {
+    use crate::join::{Request, Verb};
+    let (verb, link) = match p.positionals.first().map(String::as_str) {
+        None => (Verb::Join, None),
+        Some("status") => (Verb::Status, None),
+        Some("leave") => (Verb::Leave, None),
+        Some(link) => (Verb::Join, Some(link.to_owned())),
+    };
+    let request = Request {
+        verb,
+        link,
+        devices: p.value("devices").map(str::to_owned),
+        allow: p.value("allow").map(str::to_owned),
+        foreground: p.has("foreground"),
+        yes: p.has("yes"),
+    };
+    Ok(Plan::of(Action::Join(request.checked()?)))
+}
+
 fn lend(p: &Parsed) -> Built {
     use crate::lend::{Request, Verb};
     let verb = match p.positionals.first().map(String::as_str) {
@@ -4612,6 +4631,60 @@ pub static COMMANDS: &[Cmd] = &[
         build: |_| Err("tether service is handled before the command table; run tether service --help.".into()),
     },
     Cmd {
+        name: "join",
+        group: Group::Control,
+        summary: "Put this Mac's own simulators and emulators in a fleet: choose them from a list.",
+        usage: "[<link>] [--devices <names>|all] [--allow <words>|none] [--foreground] [--yes] | status | leave [--yes] [--json]",
+        options: &[
+            Opt::value(
+                "devices",
+                "names",
+                "Offer these, by name or ID, separated by commas, or all, later ones included.",
+            ),
+            Opt::value(
+                "allow",
+                "words",
+                "What else the fleet may do, separated by commas, instead of what was allowed before: agents, files, ports, screen, installs, screenshots, sound, updates; or none, as for a new Mac.",
+            ),
+            Opt::flag(
+                "foreground",
+                "Run it in this terminal until Control-C instead of as a service.",
+            ),
+            Opt::flag("yes", "Show no list and do not ask. Needed without a terminal."),
+        ],
+        max_positionals: 1,
+        notes: "\
+Takes the link that Add Mac on the fleet page shows, or tether hub host add on the hub's computer. It
+works once, within an hour. Then it lists this Mac's simulators and emulators: tick the ones the
+fleet gets. Everyone in the fleet can use those without asking you. Real devices are never offered.
+The token and the settings are kept for you, and it runs beside the Tether app.
+
+Switches on the next screen allow more. All are off for a new Mac, and --allow names them in a script:
+
+  agents       Agents with a device token control the devices.
+  files        They keep files for a device on this Mac until they are done. Needs agents.
+  ports        They connect localhost ports of a device with their machine. Needs agents.
+  screen       Their own programs watch and touch a device live. Needs agents.
+  installs     People and agents install apps. One in an iOS simulator runs as you and can read
+               your files.
+  screenshots  The fleet page shows small stills of devices nobody has taken.
+  sound        Whoever has a device hears it. For simulators, macOS has to allow recording it.
+  updates      The hub's administrators update Tether on this Mac.
+
+Run it again without a link to change the list. It stays the same Mac in the fleet.
+
+  status   What this Mac offers, and whether it is joined now.
+  leave    Stop, and forget the token. An administrator then removes the Mac from the hub.
+
+tether lend is the other way: it makes a new device for each borrower and never touches yours.
+See docs/fleet-macs.md.",
+        example: "tether join 'https://fleet.example.com/join-mac#SECRET'
+  tether join
+  tether join --devices 'Test iPhone,Test Pixel' --allow agents --yes
+  tether join leave",
+        build: join,
+    },
+    Cmd {
         name: "lend",
         group: Group::Control,
         summary: "Lend this Mac's simulators and emulators to your agents and your team.",
@@ -7207,6 +7280,34 @@ mod tests {
     use super::*;
     use crate::spec::{COMMON, parse};
 
+    /// Every option in the example of a command's help is one that command takes.
+    #[test]
+    fn the_examples_name_options_that_exist() {
+        let mut unknown = Vec::new();
+        // Some commands list none, as another program or `tether serve` reads their words.
+        let listing = |command: &&Cmd| !command.options.is_empty() && command.name != "service";
+        for command in COMMANDS.iter().filter(listing) {
+            let start = format!("tether {} ", command.name);
+            for line in command.example.lines().map(str::trim) {
+                let Some(words) = line.strip_prefix(&start) else {
+                    continue;
+                };
+                // What follows is another program's.
+                for word in words.split_whitespace().take_while(|word| *word != "--") {
+                    let Some(name) = word.strip_prefix("--") else {
+                        continue;
+                    };
+                    let name = name.split('=').next().unwrap();
+                    let mut known = command.options.iter().chain(COMMON.iter());
+                    if !known.any(|option| option.long == name) {
+                        unknown.push(line);
+                    }
+                }
+            }
+        }
+        assert!(unknown.is_empty(), "{unknown:#?}");
+    }
+
     fn plan_for(command: &str, args: &[&str]) -> Result<(String, Value), String> {
         let cmd = find(command).unwrap();
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
@@ -7231,6 +7332,20 @@ mod tests {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
         let options: Vec<&Opt> = cmd.options.iter().chain(COMMON.iter()).collect();
         (cmd.build)(&parse(&args, &options)?)
+    }
+
+    #[test]
+    fn tether_serve_takes_everything_tether_join_can_allow() {
+        use crate::join::allowed;
+        let words: Vec<String> = allowed::ALL.map(|allowed| allowed.word.to_owned()).into();
+        let help = find("join").unwrap();
+        for word in &words {
+            assert!(help.notes.contains(&format!("  {word} ")), "{word}");
+        }
+        let options: Vec<String> = allowed::options(&words).collect();
+        let mut args = vec!["--hub", "https://fleet.example.com"];
+        args.extend(options.iter().map(String::as_str));
+        built("serve", &args).unwrap();
     }
 
     /// Every option whose help states a default, held to the value the code applies. An option

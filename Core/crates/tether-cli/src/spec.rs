@@ -131,6 +131,8 @@ pub enum Action {
     Lab(crate::lab::Request),
     /// `tether lend`: this Mac's devices for the people and agents of a hub, without the socket.
     Lend(crate::lend::Request),
+    /// `tether join`: offer this Mac's own devices to a fleet.
+    Join(crate::join::Request),
     /// `tether tools`: the list, or one tool in full.
     Tools(Option<String>),
     /// `tether replay`: run the tool calls in a local script.

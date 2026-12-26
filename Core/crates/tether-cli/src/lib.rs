@@ -13,6 +13,7 @@ pub mod headless;
 pub mod help;
 pub mod http_bridge;
 pub mod hub;
+pub mod join;
 pub mod lab;
 pub mod lend;
 mod mac_capacity;
@@ -457,6 +458,9 @@ fn execute(
     if let Action::Lab(request) = &plan.action {
         return lab::run(request, globals.json);
     }
+    if let Action::Join(request) = &plan.action {
+        return join::run(request, globals.json);
+    }
     if let Action::Lend(request) = &plan.action {
         return lend::run(request, globals.json);
     }
@@ -534,6 +538,7 @@ fn execute(
         | Action::ServeConfig(..)
         | Action::Hub(_)
         | Action::Lab(_)
+        | Action::Join(_)
         | Action::Lend(_)
         | Action::RemoteBrowser(_)
         | Action::ShutdownAll(_)

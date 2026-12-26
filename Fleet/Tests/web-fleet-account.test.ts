@@ -301,6 +301,7 @@ test('administrator token creation uses the dedicated route, keeps the secret in
     assert.deepEqual(page.paths, ['/api/v1/admin/tokens']);
     assert.deepEqual(page.posted, [{ name: 'Test', days: 7 }]);
     assert.equal(page.byId('secret-value').value, status === 200 ? 'one-time-value' : '');
+    if (status === 200) assert.equal(page.byId('secret-value').type, 'password', 'covered until asked for');
     if (status === 409) assert.match(page.byId('message').textContent, /Administrator tokens are off/);
   }
 });

@@ -939,6 +939,7 @@ fn joined_goal() -> Goal {
         pending: "not joined to https://fleet.example.com yet".into(),
         reached_by: "Joined the fleet hub at",
         refused_by: &["refused this Mac:", "Cannot join the fleet hub"],
+        lost_by: "Lost the fleet hub at",
         within: Duration::from_secs(10),
     }
 }
@@ -999,6 +1000,33 @@ fn install_mac_printing(
         run(|out| install(&context, mac, out))
     };
     (fake, result, text)
+}
+
+/// Whether a Mac is joined now is what it said last: a lost hub counts until it is back.
+#[test]
+fn a_mac_that_lost_the_hub_is_not_joined_until_it_is_back() {
+    const JOINED: &str = "Joined the fleet hub at https://fleet.example.com as Test Mac.";
+    const LOST: &str = "Lost the fleet hub at https://fleet.example.com: timed out. Trying again.";
+    const BACK: &str = "Joined the fleet hub at https://fleet.example.com again, as Test Mac.";
+    for platform in PLATFORMS {
+        for (lines, joined) in [
+            (&[JOINED] as &[&str], true),
+            (&[JOINED, LOST], false),
+            (&[JOINED, LOST, BACK], true),
+        ] {
+            let bench = Bench::new();
+            let (fake, result, text) =
+                install_mac_printing(&bench, platform, lines, None, &mut || Ok(()));
+            result.unwrap_or_else(|error| panic!("{error}\n{text}"));
+            let context = bench.context(platform, &fake);
+            let mac = Service::new(Kind::Mac, None);
+            assert_eq!(
+                has_reached(&context, &mac, &joined_goal()),
+                joined,
+                "{platform:?} {lines:?}"
+            );
+        }
+    }
 }
 
 /// A Mac for agents only opens no socket: it comes up by the line the daemon prints, and
