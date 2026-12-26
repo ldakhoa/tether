@@ -360,25 +360,33 @@ struct UnlockButton: View {
     @State private var showsKeypad = false
     /// Read before the keypad opens, so that it opens with the saved passcode's button in place.
     @State private var status: MirrorPasscode.Status?
+    /// A build signed ad hoc has no Keychain items of its own, and remembers no passcode here.
+    @State private var isAdHocBuild = false
 
     var body: some View {
         Button("Unlock…", systemImage: "lock.open") { showsKeypad = true }
             .buttonStyle(.themeProminent)
             .popover(isPresented: $showsKeypad) {
-                UnlockKeypad(mirror: mirror, session: session, status: $status, onUnlocked: onUnlocked)
+                UnlockKeypad(mirror: mirror, session: session, status: $status, isAdHocBuild: isAdHocBuild, onUnlocked: onUnlocked)
+                    .windowColorScheme()
             }
             .task(id: showsKeypad) {
-                guard SecretStorage.choose(for: .current, signature: SecurityCodeSignatureReader().runningSigningKind()) == .keychain
-                else { return }
+                let storage = SecretStorage.choose(for: .current, signature: SecurityCodeSignatureReader().runningSigningKind())
+                isAdHocBuild = storage == .adHocBuild
+                guard storage == .keychain else { return }
                 status = await MirrorPasscode.shared.status(session.device.id)
             }
     }
 }
 
 private struct UnlockKeypad: View {
+    /// How the passcode is entered.
+    private enum Entry { case keypad, keyboard }
+
     let mirror: MirrorModel
     let session: PhysicalDeviceSession
     @Binding var status: MirrorPasscode.Status?
+    let isAdHocBuild: Bool
     let onUnlocked: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var keys = LockScreenKeys()
@@ -389,16 +397,33 @@ private struct UnlockKeypad: View {
     @State private var touchIDAvailable = MirrorPasscode.isTouchIDAvailable
     @State private var draft = MirrorPasscode.Draft()
     @State private var notice: String?
+    @State private var entry = Entry.keypad
+    /// The passcode in the keyboard's field, until it is sent.
+    @State private var typed = ""
+    @FocusState private var isFieldFocused: Bool
 
     var body: some View {
         VStack(spacing: 12) {
-            Text("Unlock \(session.device.name)").font(.headline)
-            keypad
+            Text("Unlock \(session.device.name)")
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .overlay(alignment: .topTrailing) { closeButton }
+            CapsulePicker("Enter with", selection: $entry, options: [(.keypad, "Keypad"), (.keyboard, "Keyboard")])
+                .disabled(working != nil || failed)
+                .onChange(of: entry) {
+                    typed = ""
+                    notice = nil
+                    // Drops the digits collected so far.
+                    draft.length = draft.length
+                    isFieldFocused = entry == .keyboard
+                }
+            controls
             if let notice = notice ?? keys.refusal {
                 Text(notice).font(.callout).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
-            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
         }
         .padding(16)
         .frame(width: 252)
@@ -409,7 +434,23 @@ private struct UnlockKeypad: View {
         .onDisappear {
             keys.isOnScreen = false
             draft = MirrorPasscode.Draft()
+            typed = ""
         }
+    }
+
+    /// The same as the one on a request's card.
+    private var closeButton: some View {
+        Button("Close", systemImage: "xmark") { dismiss() }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.theme.secondaryText)
+            // A larger target than the symbol, without making the title's line taller.
+            .padding(8)
+            .contentShape(.circle)
+            .padding(-8)
+            .keyboardShortcut(.cancelAction)
+            .help("Close")
     }
 
     private var failed: Bool { codeFailed || keys.failed }
@@ -425,42 +466,29 @@ private struct UnlockKeypad: View {
 
     private var keypadHint: String {
         if failed { return "Couldn’t send the key. Unlock the device itself." }
-        if draft.enabled { return "The code is sent once it’s complete, and saved on this Mac only after unlock." }
+        if entry == .keyboard {
+            return draft.enabled
+                ? "For a passcode with letters or of any length. It is saved on this Mac only after unlock."
+                : "For a passcode with letters or of any length."
+        }
+        if draft.enabled {
+            return draft.length == nil
+                ? "Press Return when the code is complete. It is saved on this Mac only after unlock."
+                : "The code is sent once it’s complete, and saved on this Mac only after unlock."
+        }
         return "Only the device can confirm your passcode."
     }
 
-    @ViewBuilder private var keypad: some View {
+    @ViewBuilder private var controls: some View {
         Text(keypadHint)
             .font(.callout)
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-        Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-            ForEach(0..<3, id: \.self) { row in
-                GridRow {
-                    ForEach(1...3, id: \.self) { column in
-                        digit(row * 3 + column)
-                    }
-                }
-            }
-            GridRow {
-                Button { send(.delete) } label: {
-                    Image(systemName: "delete.backward").frame(width: 36, height: 24)
-                }
-                .accessibilityLabel("Delete")
-                digit(0)
-                Button { send(.submit) } label: {
-                    Image(systemName: "return").frame(width: 36, height: 24)
-                }
-                .accessibilityLabel("Return")
-                .disabled(draft.enabled)
-            }
+        switch entry {
+        case .keypad: keypad
+        case .keyboard: field
         }
-        .buttonStyle(.bordered)
-        .disabled(working != nil || failed)
-        Text(working != nil ? "Working…" : "Digits entered: \(draft.enabled ? draft.count : keys.refusal == nil ? digitsEntered : 0)")
-            .font(.callout.monospacedDigit())
-            .foregroundStyle(.secondary)
         Group {
             switch status {
             case .saved, .savedWithoutTouchID:
@@ -474,13 +502,41 @@ private struct UnlockKeypad: View {
                     }
                 }
             case .missing:
-                RememberPasscodeControls(draft: $draft, touchIDAvailable: touchIDAvailable)
+                RememberPasscodeControls(draft: $draft, touchIDAvailable: touchIDAvailable, asksForLength: entry == .keypad)
                     .disabled(failed)
             case .unavailable, nil:
-                EmptyView()
+                if isAdHocBuild {
+                    Text("This build is signed ad hoc, so it can’t remember a passcode.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .disabled(working != nil)
+    }
+
+    private var field: some View {
+        HStack(spacing: 8) {
+            SecureField("Passcode", text: $typed)
+                .textFieldStyle(.roundedBorder)
+                .focused($isFieldFocused)
+                .onSubmit(sendTyped)
+            Button("Unlock", action: sendTyped)
+                .buttonStyle(.themeProminent)
+                .disabled(typed.isEmpty)
+        }
+        .controlSize(.large)
+        .disabled(working != nil || failed)
+    }
+
+    @ViewBuilder private var keypad: some View {
+        PasscodeKeys(isReturnDisabled: draft.enabled && (draft.length != nil || draft.count == 0)) { send($0) }
+            .disabled(working != nil || failed)
+        Text(working != nil ? "Working…" : "Digits entered: \(draft.enabled ? draft.count : keys.refusal == nil ? digitsEntered : 0)")
+            .font(.callout.monospacedDigit())
+            .foregroundStyle(.secondary)
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {
@@ -501,22 +557,41 @@ private struct UnlockKeypad: View {
         let device = session.device
         perform {
             let value = try await MirrorPasscode.shared.load(device.id, name: device.name)
-            await enter(value, deviceID: device.id, remember: .no)
+            await enter(value, deviceID: device.id, as: .saved)
         }
     }
 
-    private enum Remember { case no, withTouchID, withoutTouchID }
+    /// Sends what was typed in the keyboard's field, once.
+    private func sendTyped() {
+        guard working == nil, !failed, !typed.isEmpty else { return }
+        guard let value = Passcode(typed), value.isTypeableOnLockScreen else {
+            notice = "Tether can type only the letters, digits and symbols of a US keyboard, up to \(Passcode.longestOnLockScreen)."
+            return
+        }
+        typed = ""
+        enterTyped(value)
+    }
 
-    private func enter(_ value: Passcode, deviceID: DeviceID, remember: Remember) async {
+    private func enterTyped(_ value: Passcode) {
+        let id = session.device.id
+        let needsTouchID = draft.requiresTouchID && touchIDAvailable
+        let source: Source = if !draft.enabled { .typed } else if needsTouchID { .rememberedWithTouchID } else { .rememberedWithoutTouchID }
+        perform { await enter(value, deviceID: id, as: source) }
+    }
+
+    /// Where a whole passcode comes from, and whether to save it once it has unlocked the device.
+    private enum Source { case saved, typed, rememberedWithTouchID, rememberedWithoutTouchID }
+
+    private func enter(_ value: Passcode, deviceID: DeviceID, as source: Source) async {
         do {
             guard !keys.failed, mirror.unlockSession === session, session.device.id == deviceID else {
                 throw CancellationError()
             }
             digitsEntered = 0
-            if try await send(value, deviceID: deviceID, remember: remember) {
+            if try await send(value, deviceID: deviceID, as: source) {
                 onUnlocked()
             } else {
-                report(remember == .no
+                report(source == .saved
                     ? "Still locked. If the device’s passcode has changed, forget the saved one and save it again."
                     : "Still locked. Check the passcode, then enter it again.")
             }
@@ -549,27 +624,21 @@ private struct UnlockKeypad: View {
         }
     }
 
-    private func send(_ value: Passcode, deviceID: DeviceID, remember: Remember) async throws -> Bool {
+    private func send(_ value: Passcode, deviceID: DeviceID, as source: Source) async throws -> Bool {
         try await MirrorPasscode.rememberAfterUnlock(value) {
-            let confirmed = try await unlocks(value, deviceID: deviceID, isSaved: remember == .no)
+            let confirmed = try await unlocks(value, deviceID: deviceID, isSaved: source == .saved)
             guard mirror.session === session, mirror.isShown, session.device.id == deviceID else {
                 throw CancellationError()
             }
             return confirmed
         } save: { code in
-            guard remember != .no else { return }
+            guard source == .rememberedWithTouchID || source == .rememberedWithoutTouchID else { return }
             do {
-                try await MirrorPasscode.shared.save(code, for: deviceID, name: session.device.name, requiringTouchID: remember == .withTouchID)
+                try await MirrorPasscode.shared.save(code, for: deviceID, name: session.device.name, requiringTouchID: source == .rememberedWithTouchID)
                 mirror.show(.init(title: "Passcode Saved"))
             } catch {
                 mirror.show(.init(title: "Couldn’t Save Passcode", isError: true))
             }
-        }
-    }
-
-    private func digit(_ value: Int) -> some View {
-        Button { send(.digit(value)) } label: {
-            Text(String(value)).font(.title3.monospacedDigit()).frame(width: 36, height: 24)
         }
     }
 
@@ -579,19 +648,18 @@ private struct UnlockKeypad: View {
         if draft.enabled {
             switch input {
             case .digit(let digit):
-                if let value = draft.append(digit) {
-                    let id = session.device.id
-                    let touchID = draft.requiresTouchID && touchIDAvailable
-                    perform { await enter(value, deviceID: id, remember: touchID ? .withTouchID : .withoutTouchID) }
-                }
+                if let value = draft.append(digit) { enterTyped(value) }
+                return
+            case .submit:
+                if let value = draft.submit() { enterTyped(value) }
                 return
             case .delete: return draft.delete()
-            case .submit, .showKeypad, .clear: return
+            case .showKeypad, .clear, .character: return
             }
         } else {
             if keys.refusal != nil { digitsEntered = 0 }
             switch input {
-            case .digit: digitsEntered += 1
+            case .digit, .character: digitsEntered += 1
             case .delete: digitsEntered = max(0, digitsEntered - 1)
             case .showKeypad, .submit, .clear: digitsEntered = 0
             }
@@ -600,22 +668,120 @@ private struct UnlockKeypad: View {
     }
 }
 
+/// The keypad's keys. Each fills its column, so that all of it takes the click.
+struct PasscodeKeys: View {
+    var isReturnDisabled = false
+    let press: (PhysicalDeviceSession.LockScreenInput) -> Void
+
+    var body: some View {
+        Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+            ForEach(0..<3, id: \.self) { row in
+                GridRow {
+                    ForEach(1...3, id: \.self) { column in
+                        digit(row * 3 + column)
+                    }
+                }
+            }
+            GridRow {
+                key(.delete) { Image(systemName: "delete.backward") }
+                    .accessibilityLabel("Delete")
+                digit(0)
+                key(.submit) { Image(systemName: "return") }
+                    .accessibilityLabel("Return")
+                    .disabled(isReturnDisabled)
+            }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.roundedRectangle(radius: 8))
+    }
+
+    private func digit(_ value: Int) -> some View {
+        key(.digit(value)) { Text(String(value)) }
+    }
+
+    private func key(_ input: PhysicalDeviceSession.LockScreenInput, @ViewBuilder label: () -> some View) -> some View {
+        let label = label()
+        return Button { press(input) } label: {
+            label
+                .font(.title2.monospacedDigit())
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .contentShape(.rect)
+        }
+    }
+}
+
+/// A choice between a few words, with the inspector's neutral pill on the chosen one. The system's
+/// segmented control fills it with the Mac's accent colour instead, which clashes with the theme's
+/// on the button below it.
+struct CapsulePicker<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let options: [(value: Value, label: String)]
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ title: String, selection: Binding<Value>, options: [(value: Value, label: String)]) {
+        self.title = title
+        _selection = selection
+        self.options = options
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.value) { option in
+                let isSelected = option.value == selection
+                Button { selection = option.value } label: {
+                    Text(option.label)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .background { if isSelected { Capsule().fill(fill(dark: 0.18, light: 0.12)) } }
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(fill(dark: 0.08, light: 0.05), in: .capsule)
+        .opacity(isEnabled ? 1 : 0.5)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    private func fill(dark: Double, light: Double) -> Color {
+        colorScheme == .dark ? .white.opacity(dark) : .black.opacity(light)
+    }
+}
+
+extension View {
+    /// Draws a popover in its window's appearance when the button that opens it sits on a device's
+    /// screen, where everything is drawn for a dark background. With the screen's colours the text
+    /// would be white on a light popover.
+    func windowColorScheme() -> some View { modifier(WindowColorScheme()) }
+}
+
+private struct WindowColorScheme: ViewModifier {
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View { content.environment(\.colorScheme, theme.colorScheme) }
+}
+
 struct RememberPasscodeControls: View {
     @Binding var draft: MirrorPasscode.Draft
     /// Without Touch ID on this Mac the passcode can only be kept in the Keychain alone.
     var touchIDAvailable = true
+    /// The keypad collects digits up to a length; a text field knows when it is complete.
+    var asksForLength = true
 
     var body: some View {
         VStack(spacing: 8) {
             Toggle("Remember Passcode", isOn: $draft.enabled).toggleStyle(.checkbox)
             if draft.enabled {
-                Picker("Passcode length", selection: $draft.length) {
-                    Text("4 digits").tag(4)
-                    Text("6 digits").tag(6)
+                if asksForLength {
+                    CapsulePicker("Passcode length", selection: $draft.length,
+                                  options: [(4, "4 digits"), (6, "6 digits"), (nil, "Other")])
+                    .disabled(draft.count > 0)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .disabled(draft.count > 0)
                 if touchIDAvailable {
                     Toggle("Require Touch ID", isOn: $draft.requiresTouchID).toggleStyle(.checkbox)
                 }

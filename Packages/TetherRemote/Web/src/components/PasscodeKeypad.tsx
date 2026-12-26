@@ -1,14 +1,16 @@
 // The Unlock button, on a locked device's screen and in a request's card, and its keypad, as on the
 // Mac: the digits go to the keypad on the device's own lock screen, or are kept on the Mac when the
-// person asks for that. Nothing here is an input field, so no password manager offers to save it,
-// and the digits themselves are never rendered or kept in React state (`lib/passcodeKeypad.ts`).
+// person asks for that. Its keys are no input field, so no password manager offers to save them, and
+// the digits themselves are never rendered or kept in React state (`lib/passcodeKeypad.ts`). A
+// passcode with letters is typed into a field that React does not control, and is cleared as it is
+// sent.
 
 import { Popover } from '@base-ui/react/popover';
 import { CornerDownLeft, Delete, Fingerprint, KeyRound, LockKeyholeOpen } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { ReactNode } from 'react';
-import { KeypadSession, keypadControls, keypadKeyFor, screenButtonPlace } from '../lib/passcodeKeypad.ts';
-import type { KeypadKey, KeypadRequest } from '../lib/passcodeKeypad.ts';
+import type { FormEvent, ReactNode } from 'react';
+import { KeypadSession, LONGEST_PASSCODE, keypadControls, keypadKeyFor, screenButtonPlace } from '../lib/passcodeKeypad.ts';
+import type { KeypadEntry, KeypadKey, KeypadRequest } from '../lib/passcodeKeypad.ts';
 import { watchPasscodeTyping } from '../lib/passcodeTyping.ts';
 import type { Rect, RemoteResult, Size } from '../types.ts';
 import { MacSegmentedControl } from '../ui/MacControls.tsx';
@@ -150,34 +152,55 @@ function Keypad({ session, open, deviceName, onClose, onAskAtMac, asking }: {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const controls = keypadControls(state);
   const popup = useRef<HTMLDivElement | null>(null);
+  const field = useRef<HTMLInputElement | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  const keyboard = state.entry === 'keyboard';
+
+  // Empties the field as it goes away, and gives it the focus as it comes or can be used again.
+  useLayoutEffect(() => {
+    const input = field.current;
+    return () => { if (input) input.value = ''; };
+  }, [keyboard]);
+  useLayoutEffect(() => {
+    if (keyboard && !controls.keysDisabled) field.current?.focus({ preventScroll: true });
+  }, [keyboard, controls.keysDisabled]);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const input = field.current;
+    if (!input || controls.keysDisabled) return;
+    const code = input.value;
+    input.value = '';
+    session.enter(code);
+  };
 
   useLayoutEffect(() => {
     if (!open) return undefined;
     const listener = (event: KeyboardEvent) => {
       const target = event.target instanceof Element && popup.current?.contains(event.target) ? event.target : null;
+      if (target === field.current && target && event.key !== 'Escape') return;
       const key = keypadKeyFor(event, Boolean(target?.closest('button:not([data-keypad-key]), [role="switch"]')));
       if (key === 'pass') return;
       event.stopImmediatePropagation();
       if (key === 'swallow') return;
       event.preventDefault();
       if (key === 'close') close.current();
-      else if (!event.repeat || key === 'delete') {
+      else if (!keyboard && (!event.repeat || key === 'delete')) {
         typing.typed(() => openKeypad === listener);
         session.press(key);
       }
     };
     openKeypad = listener;
     return () => { if (openKeypad === listener) openKeypad = null; };
-  }, [open, session]);
+  }, [open, session, keyboard]);
 
   const button = (key: KeypadKey, label: string, content: ReactNode, disabled = controls.keysDisabled) => (
     <button
       key={key}
       type="button"
       data-keypad-key=""
-      className="push-button min-w-0! w-full px-0! text-[15px]! tabular-nums"
+      className="push-button min-w-0! w-full h-10! px-0! rounded-[10px]! text-[18px]! tabular-nums"
       aria-label={label}
       disabled={disabled}
       // A click leaves the focus where it was, so Return after it is still the device's Return.
@@ -203,14 +226,41 @@ function Keypad({ session, open, deviceName, onClose, onAskAtMac, asking }: {
         <Popover.Description className="text-[12px] text-secondary">{controls.hint}</Popover.Description>
       </div>
 
-      <div role="group" aria-label="Keypad" className="grid grid-cols-3 gap-2">
-        {DIGITS.map((digit) => button(digit, digit, digit))}
-        {button('delete', 'Delete', <Delete className="w-4 h-4" strokeWidth={1.75} aria-hidden />)}
-        {button('0', '0', '0')}
-        {button('return', 'Return', <CornerDownLeft className="w-4 h-4" strokeWidth={1.75} aria-hidden />, controls.returnDisabled)}
-      </div>
-      <p role="status" aria-live="polite" className="text-[12px] text-secondary tabular-nums">
-        {state.working ? 'Working…' : `Digits entered: ${state.count}`}
+      <MacSegmentedControl<KeypadEntry>
+        ariaLabel="Enter with"
+        value={state.entry}
+        options={[{ value: 'keypad', label: 'Keypad' }, { value: 'keyboard', label: 'Keyboard' }]}
+        disabled={controls.keysDisabled}
+        onChange={(entry) => session.setEntry(entry)}
+      />
+
+      {keyboard ? (
+        <form className="flex gap-2" autoComplete="off" onSubmit={submit}>
+          <input
+            ref={field}
+            type="password"
+            className="mac-input min-w-0 flex-1"
+            aria-label="Passcode"
+            placeholder="Passcode"
+            autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={LONGEST_PASSCODE}
+            disabled={controls.keysDisabled}
+          />
+          <button type="submit" className="push-button primary" disabled={controls.keysDisabled}>Unlock</button>
+        </form>
+      ) : (
+        <div role="group" aria-label="Keypad" className="grid grid-cols-3 gap-2">
+          {DIGITS.map((digit) => button(digit, digit, digit))}
+          {button('delete', 'Delete', <Delete className="w-4 h-4" strokeWidth={1.75} aria-hidden />)}
+          {button('0', '0', '0')}
+          {button('return', 'Return', <CornerDownLeft className="w-4 h-4" strokeWidth={1.75} aria-hidden />, controls.returnDisabled)}
+        </div>
+      )}
+      <p role="status" aria-live="polite" className="text-[12px] text-secondary tabular-nums empty:sr-only">
+        {state.working ? 'Working…' : keyboard ? '' : `Digits entered: ${state.count}`}
       </p>
 
       {controls.saved && (
@@ -234,14 +284,14 @@ function Keypad({ session, open, deviceName, onClose, onAskAtMac, asking }: {
           <div className="mac-card px-2.5 divide-y divide-separator text-left">
             <Row label="Remember Passcode" checked={state.remember} disabled={controls.keysDisabled}
               onChange={(remember) => session.setRemember(remember)} />
-            {state.remember && (
+            {state.remember && !keyboard && (
               <div className="py-2">
                 <MacSegmentedControl
                   ariaLabel="Passcode length"
-                  value={String(state.length) as '4' | '6'}
-                  options={[{ value: '4', label: '4 digits' }, { value: '6', label: '6 digits' }]}
+                  value={state.length === null ? 'other' : state.length === 4 ? '4' : '6'}
+                  options={[{ value: '4', label: '4 digits' }, { value: '6', label: '6 digits' }, { value: 'other', label: 'Other' }]}
                   disabled={controls.keysDisabled || state.count > 0}
-                  onChange={(length) => session.setLength(length === '4' ? 4 : 6)}
+                  onChange={(length) => session.setLength(length === 'other' ? null : length === '4' ? 4 : 6)}
                 />
               </div>
             )}

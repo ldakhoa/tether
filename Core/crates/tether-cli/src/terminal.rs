@@ -219,14 +219,17 @@ pub fn ask_passcode(
         "\n{client} asks for the passcode of {device}, to unlock it once. Nothing is shown while you type, and it goes only to Tether on this Mac.\nPasscode, or Return alone to decline: "
     ));
     let line = console.read_hidden()?;
-    let line = line.trim();
-    if line.is_empty() {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
         return Some(PasscodeReply::Declined);
     }
+    // Spaces around digits are a slip; a passcode with letters may contain them.
+    let is_digits = trimmed.bytes().all(|byte| byte.is_ascii_digit());
+    let line = if is_digits { trimmed } else { line.as_str() };
     Some(match Passcode::new(line) {
         Some(passcode) => PasscodeReply::Typed(passcode),
         None => {
-            console.show("That is not 4 or 6 digits, so nothing was sent to the device.\n");
+            console.show("A passcode has 1 to 128 letters, digits and symbols of a US keyboard, so nothing was sent to the device.\n");
             PasscodeReply::Declined
         }
     })
@@ -364,9 +367,14 @@ pub mod tests {
 
     #[test]
     fn a_passcode_is_asked_once_and_never_shown() {
-        for digits in ["4829", "482913", " 482913 "] {
-            let mut console = FakeConsole::typing_hidden(digits);
-            let typed = Passcode::new(digits.trim()).unwrap();
+        for (line, passcode) in [
+            ("4829", "4829"),
+            (" 482913 ", "482913"),
+            ("4829137", "4829137"),
+            (" 4829 lake", " 4829 lake"),
+        ] {
+            let mut console = FakeConsole::typing_hidden(line);
+            let typed = Passcode::new(passcode).unwrap();
             assert_eq!(
                 ask_passcode("tether-cli", "Test iPhone", &mut console),
                 Some(PasscodeReply::Typed(typed))
@@ -375,7 +383,7 @@ pub mod tests {
             assert!(!console.shown.contains("4829"), "{}", console.shown);
         }
         // Return alone declines; so does what is not a passcode, without a second try.
-        for wrong in ["", "48291", "abcdef", "4829137"] {
+        for wrong in ["", "  ", "48291é"] {
             let mut console = FakeConsole::typing_hidden(wrong);
             console.hidden.push_back("482913".into());
             assert_eq!(
@@ -383,7 +391,7 @@ pub mod tests {
                 Some(PasscodeReply::Declined)
             );
             assert_eq!(console.hidden.len(), 1);
-            assert!(wrong.is_empty() || !console.shown.contains(wrong));
+            assert!(wrong.trim().is_empty() || !console.shown.contains(wrong));
         }
         // The terminal closed, or cannot hide what is typed: nobody. A visible line is not read.
         let mut console = FakeConsole::typing(&["482913"]);

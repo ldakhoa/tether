@@ -659,11 +659,15 @@ async fn it_is_not_offered_to_browsers_and_is_not_a_step() {
 }
 
 #[test]
-fn a_passcode_is_4_or_6_digits_and_its_debug_text_hides_them() {
-    for wrong in ["", "48291", "4829131", "48291a", "４８２９"] {
+fn a_passcode_is_what_a_us_keyboard_types_and_its_debug_text_hides_it() {
+    let longest = "4".repeat(Passcode::LONGEST);
+    let too_long = format!("{longest}4");
+    for wrong in ["", "４８２９", "pässword", "48\t29", "48\n29", &too_long] {
         assert_eq!(Passcode::new(wrong), None, "{wrong}");
     }
-    assert!(Passcode::new("4829").is_some());
+    for right in ["4829", "4829131", "Lake side-7!", &longest] {
+        assert!(Passcode::new(right).is_some(), "{right}");
+    }
     let passcode = Passcode::new(CODE).unwrap();
     assert_eq!(passcode.reveal(), CODE);
     assert!(!format!("{passcode:?} {:?}", Some(&passcode)).contains(CODE));

@@ -168,23 +168,24 @@ impl HandoffProvider for FixedHandoff {
 
 /// The passcode of a real iPhone or iPad, on its way from a person to the device's lock screen.
 /// It has no `Display`, its `Debug` shows a placeholder, and [`Passcode::reveal`] is the one way to
-/// the digits, so it cannot end up in a log, an error or the activity list by accident.
+/// its text, so it cannot end up in a log, an error or the activity list by accident.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Passcode(String);
 
 impl Passcode {
-    /// The lengths the iPhone's keypad sends by itself.
-    pub const LENGTHS: [usize; 2] = [4, 6];
+    /// The most characters Tether types on a lock screen.
+    pub const LONGEST: usize = 128;
 
-    /// `digits` when they are 4 or 6 ASCII digits. The caller says what is wrong without repeating
-    /// them.
-    pub fn new(digits: impl Into<String>) -> Option<Self> {
-        let digits = digits.into();
-        (Self::LENGTHS.contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()))
-            .then_some(Self(digits))
+    /// `text` when a US keyboard can type it: digits, letters, symbols and spaces, 1 to
+    /// [`Self::LONGEST`] of them. The caller says what is wrong without repeating it.
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let text = text.into();
+        ((1..=Self::LONGEST).contains(&text.len())
+            && text.bytes().all(|b| b == b' ' || b.is_ascii_graphic()))
+        .then_some(Self(text))
     }
 
-    /// The digits, for the device and nothing else.
+    /// The text, for the device and nothing else.
     pub fn reveal(&self) -> &str {
         &self.0
     }

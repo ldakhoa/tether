@@ -93,7 +93,7 @@ struct BrowserUnlockTests {
         ))
         // The device just said so, whatever its last reading was.
         #expect(entered["result"] as? String == "unlocked" && entered["locked"] as? Bool == false)
-        _ = try await unlock.pressKeypad(Self.call(#"{"action":"enter","code":"012345"}"#, on: phone))
+        _ = try await unlock.pressKeypad(Self.call(#"{"action":"enter","code":"Lake side-7!"}"#, on: phone))
         _ = try await unlock.pressKeypad(Self.call(#"{"action":"forget"}"#, on: phone))
         lock.state.withLock { $0.status.saved = .touchID }
         _ = try await unlock.pressKeypad(Self.call(#"{"action":"saved"}"#, on: phone))
@@ -186,7 +186,7 @@ struct BrowserUnlockTests {
         "", "[]", "{}", #"{"action":"peek"}"#, #"{"action":"status","code":"0123"}"#, #"{"action":"press"}"#,
         #"{"action":"press","keys":[]}"#, #"{"action":"press","keys":["12"]}"#, #"{"action":"press","keys":["٣"]}"#,
         #"{"action":"press","keys":["a"]}"#, #"{"action":"press","keys":[1]}"#, #"{"action":"press","keys":["1"],"device":"other"}"#,
-        #"{"action":"enter"}"#, #"{"action":"enter","code":"01234"}"#, #"{"action":"enter","code":"01a3"}"#,
+        #"{"action":"enter"}"#, #"{"action":"enter","code":""}"#, #"{"action":"enter","code":"pässword"}"#, #"{"action":"enter","code":"01\n23"}"#,
         #"{"action":"enter","code":123456}"#, #"{"action":"enter","code":"0123","remember":"no"}"#,
         #"{"action":"enter","code":"0123","remember":true}"#, #"{"action":"enter","code":"0123","reason":"x"}"#,
     ])

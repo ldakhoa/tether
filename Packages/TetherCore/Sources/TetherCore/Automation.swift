@@ -22,6 +22,19 @@ public struct Passcode: Sendable, Hashable, CustomStringConvertible, CustomDebug
     /// Digits only: typed on a keypad.
     public var isNumeric: Bool { text.allSatisfy { $0.isASCII && $0.isNumber } }
 
+    /// The most characters Tether types on a lock screen.
+    public static let longestOnLockScreen = 128
+
+    /// Whether a real iPhone or iPad can get it from a keyboard: digits, letters and symbols of the
+    /// US layout, in any length up to `longestOnLockScreen`.
+    public var isTypeableOnLockScreen: Bool {
+        text.count <= Self.longestOnLockScreen && text.allSatisfy { $0 != "\t" && USKeyboardLayout.keystroke(for: $0) != nil }
+    }
+
+    /// Whether the lock screen of an iPhone or iPad takes it at its last digit. It waits for Return
+    /// after a passcode of another length or one with letters.
+    public var isTakenAtLastDigit: Bool { isNumeric && [4, 6].contains(text.count) }
+
     /// The passcode's text, for the code that types it.
     public func withText<Result>(_ body: (String) throws -> Result) rethrows -> Result {
         try body(text)

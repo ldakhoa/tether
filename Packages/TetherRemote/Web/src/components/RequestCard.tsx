@@ -8,7 +8,7 @@ import type { LucideIcon } from 'lucide-react';
 import { createContext, useContext, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, PointerEvent, ReactNode } from 'react';
 import type { DeviceRequest } from '../lib/deviceRequests.ts';
-import { SAVED_ELSEWHERE } from '../lib/passcodeKeypad.ts';
+import { LONGEST_PASSCODE, SAVED_ELSEWHERE } from '../lib/passcodeKeypad.ts';
 
 const ICONS: Record<DeviceRequest['kind'], LucideIcon> = {
   passcode: LockKeyhole, unlock: LockKeyhole, biometric: Fingerprint, account: UserRound, purchase: CreditCard, turn: Hand,
@@ -163,7 +163,7 @@ export function RequestCard({
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
-              maxLength={64}
+              maxLength={LONGEST_PASSCODE}
               disabled={working}
             />
             <button type="submit" className="push-button primary" disabled={working}>Enter</button>
