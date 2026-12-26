@@ -194,6 +194,16 @@ pub fn confirm(text: &str, question: &str) -> Option<bool> {
     confirm_on(&mut TtyConsole::open()?, text, question)
 }
 
+/// Asks the person at this terminal for one line. `None` when nobody is here.
+pub fn line(question: &str) -> Option<String> {
+    if !available() {
+        return None;
+    }
+    let mut console = TtyConsole::open()?;
+    console.show(question);
+    console.read_line()
+}
+
 /// Only "y" or "yes" is a yes; Return alone is a no.
 fn confirm_on(console: &mut dyn Console, text: &str, question: &str) -> Option<bool> {
     console.show(&format!("{text}\n"));

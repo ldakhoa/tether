@@ -458,7 +458,7 @@ fn without_own(
 
 /// What `install mac` waits for once the socket answers: the hub taking this Mac, as the daemon
 /// says it in its log (`DaemonHub.swift`). A refusal ends the wait: waiting will not fix it.
-fn joined(hub: &str) -> tether_service::ops::Goal {
+pub(crate) fn joined(hub: &str) -> tether_service::ops::Goal {
     tether_service::ops::Goal {
         reached: format!("joined to {hub}"),
         pending: format!("not joined to {hub} yet"),

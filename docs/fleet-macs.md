@@ -5,20 +5,93 @@ one is.
 
 ## Adding Macs
 
-In **Settings → Hub → Macs & links**, an administrator can add a Mac by typing its name
-twice. Save the token on that Mac in a file only you can read before closing the dialog.
-The command shown there joins it to the fleet. Removing a Mac ends its sessions and
-revokes its token.
+### Join with one command
+
+In **Settings → Hub → Macs & links**, an administrator types a name for the Mac twice and gets a
+command to run on it. `tether hub host add "Studio Mac"` on the hub's computer prints the same one:
+
+```sh
+tether join 'https://fleet.example.com/join-mac#SECRET'
+```
+
+It lists the Mac's simulators and emulators. Tick the ones the fleet gets, and below them what else
+you allow:
+
+```text
+Which devices should the fleet get?
+❯ [x] iPhone 17 Pro   iOS 27.1
+  [ ] iPad Air        iOS 27.1
+  [ ] Pixel 9         Android
+
+What else is allowed?
+  [ ] Agents can control them
+    [ ] Agents can keep files for them on this Mac   (deleted when they are done)
+    [ ] Agents can connect localhost ports
+    [ ] Agents' own programs can watch and touch them live
+  [ ] Install apps   (an app in a simulator can read your files)
+  [ ] Show screenshots on the fleet page   (of devices nobody has taken)
+  [ ] Hear their sound   (for simulators, macOS has to allow recording it)
+  [ ] Fleet administrators can update Tether on this Mac
+  [x] Start by itself when I log in
+
+↑↓ move   Space choose   a all devices   Return go on   q cancel
+```
+
+Everything you can allow is off until you turn it on. A script names it with `--allow`:
+
+| Switch | `--allow` | Same as `tether serve` with |
+| --- | --- | --- |
+| Agents can control them | `agents` | `--fleet-agent-access` |
+| Keep files, connect ports | `files`, `ports` | [`--fleet-agent-files`, `--fleet-agent-ports`](fleet-files-and-ports.md) |
+| Agents' own programs | `screen` | [`--fleet-agent-screen`](fleet-device-control.md#show-a-held-device-in-your-own-program) |
+| Install apps | `installs` | `--allow install_app`; see [what an installed app can reach](fleet-security.md#what-an-installed-build-can-reach) |
+| Show screenshots | `screenshots` | [`--screen-previews`](fleet-sessions.md#previews) |
+| Hear their sound | `sound` | [`--device-sound`](fleet-sessions.md#device-sound) |
+| Update Tether | `updates` | [`--hub-updates`](fleet-operations.md#update-tether) |
+
+- **A simulator's sound needs a permission.** macOS asks for it on behalf of the terminal, so turn on
+  `sound` with `--foreground` and allow it there. Emulators need none.
+- **The link works once, within an hour.** `tether join` uses it only after you have chosen, and
+  exchanges it for a token of the Mac's own, which it keeps in a file only you can read. If the link
+  ran out, remove the Mac and add it again.
+- **Everyone in the fleet can use what you tick, without asking you.** Everything else on the Mac
+  stays out of sight ([Offering part of a Mac](#offering-part-of-a-mac)). Real devices are never
+  offered this way.
+- **Run `tether join` again to change the list.** Without a link it changes this Mac and adds no
+  second one. Your answers from last time are ticked. `--allow` replaces what was allowed before.
+- **It runs beside the Tether app** and beside a `tether serve` of your own, with a folder, a port
+  and a socket of its own. Do not offer a simulator here that another of them offers to the same
+  hub.
+- `tether join status` says what the Mac offers and whether it is joined now. `tether join leave`
+  stops it and deletes the token; an administrator then removes the Mac from the hub.
+- With "Start by itself" off, or `--foreground`, it runs in the terminal until Control-C.
+
+A script names everything in options:
+
+```sh
+tether join 'https://fleet.example.com/join-mac#SECRET' --devices 'Test iPhone,Test Pixel' --allow agents,screenshots --yes
+```
+
+`--devices all` offers every simulator and emulator, later ones included. Behind an [access
+proxy](fleet-proxy.md), set the headers file in both `TETHER_FLEET_HEADERS_FILE`, for the link, and
+`TETHER_HUB_HEADERS_FILE`, for the Mac.
+
+To lend devices that are made for each borrower instead of your own, use
+[`tether lend`](fleet-lend-and-borrow.md). For any other option of `tether serve`, join [with a
+token](#join-with-a-token).
+
+### After joining
+
+Removing a Mac ends its sessions and revokes its token.
 
 The same page previews updates for selected Macs. Check which workers update together
 before starting. By default each Mac waits until its agents finish. Use **Latest update**
 to check progress after reopening the page.
 
-```sh
-tether-hub host add "Studio Mac"
-```
+### Join with a token
 
-prints the Mac's token once. Give it privately to the person operating that Mac. In Tether's
+The dialog that shows the command, and `tether hub host add`, also show a token, once. The command
+ends it, so use one or the other. Give the token privately to the person operating that Mac. In Tether's
 **Settings ▸ Remote**, enable **Allow Remote Control**, choose **Join Fleet…**, and enter the
 hub address and that host token. Neither LAN nor Tailscale access is required. Use **Allow Fleet
 Access** to pause or resume. See [Joining a fleet](remote.md#joining-a-fleet) for pairing changes,

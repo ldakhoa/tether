@@ -1190,6 +1190,8 @@ tether-fleet borrow "Pixel 9" -- npm run e2e
 - On a Mac whose owner ran `tether lend` no token or address is needed, and `tether lend status` says
   what is open and why no device can be made now. Setting it up, changing or removing it is the
   owner's decision: run it only when asked.
+- Running `tether join LINK` puts simulators the owner already has in a fleet, and
+  `tether join status` says which and what is allowed. It opens them to everyone in that fleet, so join, change or leave only when asked.
 
 For limits, filters and reservations of your own, `tether-fleet device connect NAME` books one Fleet device and holds it in a background process, so
 each later command is one action. It reads the hub from `TETHER_HUB_URL` or `--hub`, and the device

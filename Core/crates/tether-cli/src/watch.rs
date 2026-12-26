@@ -24,7 +24,7 @@ mod panel;
 pub(crate) mod sidebar;
 mod spool;
 mod toolbar;
-mod tty;
+pub(crate) mod tty;
 mod zoom;
 
 use std::io::{self, IsTerminal, Write};
@@ -91,7 +91,7 @@ enum End {
 
 /// What ended a wait.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Event {
+pub(crate) enum Event {
     /// Quit with this exit status.
     Stop(i32),
     Resized,
@@ -102,7 +102,7 @@ enum Event {
 }
 
 /// The terminal the view is drawn on.
-trait Screen {
+pub(crate) trait Screen {
     fn window(&mut self) -> Window;
     fn write(&mut self, bytes: &[u8]) -> io::Result<()>;
     fn wait(&mut self, timeout: Duration) -> Event;

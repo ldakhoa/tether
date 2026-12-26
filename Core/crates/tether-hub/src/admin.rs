@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::accounts::Team;
 use crate::fleet::now;
 use crate::secrets;
-use crate::store::{Fleet, HostRecord, InviteRecord, StateDir, failed, slug};
+use crate::store::{Fleet, HostRecord, InviteRecord, JoinRecord, StateDir, failed, slug};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdminError {
@@ -21,6 +21,14 @@ pub enum AdminError {
     Taken(String),
     #[error("There is no {kind} “{name}”.")]
     Missing { kind: &'static str, name: String },
+    #[error(
+        "This link does not work any more. A link adds one Mac, within an hour. Ask an administrator of the fleet for a new one."
+    )]
+    Link,
+    #[error(
+        "A Mac is connected as “{0}” already. Add this one under a name of its own, or remove that entry first."
+    )]
+    Connected(String),
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -48,6 +56,15 @@ pub(crate) fn add_host_if<E: From<AdminError> + From<io::Error>>(
     name: &str,
     may: impl FnOnce(&Team) -> Result<(), E>,
 ) -> Result<(HostRecord, String), E> {
+    add_entry(state, name, None, may)
+}
+
+fn add_entry<E: From<AdminError> + From<io::Error>>(
+    state: &StateDir,
+    name: &str,
+    link: Option<&str>,
+    may: impl FnOnce(&Team) -> Result<(), E>,
+) -> Result<(HostRecord, String), E> {
     let id = named(name)?;
     let token = secrets::host_token();
     let record = HostRecord {
@@ -64,9 +81,81 @@ pub(crate) fn add_host_if<E: From<AdminError> + From<io::Error>>(
             return Err(AdminError::Taken(id.clone()).into());
         }
         fleet.hosts.push(record.clone());
+        if let Some(secret) = link {
+            let time = now();
+            let Fleet { hosts, joins, .. } = fleet;
+            joins.retain(|join| {
+                join.expires_at > time && hosts.iter().any(|host| host.token_hash == join.host)
+            });
+            joins.push(JoinRecord {
+                host: record.token_hash.clone(),
+                secret_hash: secrets::hash(secret),
+                expires_at: time + tether_hub_link::mac_join::LIFETIME,
+            });
+        }
         Ok(())
     })?;
     Ok((record, token))
+}
+
+/// Adds a Mac as [`add_host`] does, and a link with which `tether join` fetches a token of its
+/// own instead. Returns the record, the token and the link's secret.
+pub fn add_host_with_link(
+    state: &StateDir,
+    name: &str,
+) -> Result<(HostRecord, String, String), AdminError> {
+    add_host_with_link_if(state, name, |_| Ok(()))
+}
+
+/// The same when `may` agrees to it.
+pub(crate) fn add_host_with_link_if<E: From<AdminError> + From<io::Error>>(
+    state: &StateDir,
+    name: &str,
+    may: impl FnOnce(&Team) -> Result<(), E>,
+) -> Result<(HostRecord, String, String), E> {
+    let secret = secrets::random_secret();
+    let (record, token) = add_entry(state, name, Some(&secret), may)?;
+    Ok((record, token, secret))
+}
+
+/// Exchanges a link's secret for the Mac's token, once. The token its entry was made with stops
+/// working, so that only the Mac that used the link has one. `connected` says whether a Mac runs
+/// under an id now: that Mac joined with the first token, and is not thrown out.
+pub(crate) fn join_with_link(
+    state: &StateDir,
+    secret: &str,
+    connected: impl FnOnce(&str) -> bool,
+) -> Result<(HostRecord, String), AdminError> {
+    if !secrets::well_formed(secret) {
+        return Err(AdminError::Link);
+    }
+    let token = secrets::host_token();
+    state.update(|fleet| {
+        let (join, host) = pending(fleet, secret).ok_or(AdminError::Link)?;
+        let record = &mut fleet.hosts[host];
+        if connected(&record.id) {
+            return Err(AdminError::Connected(record.name.clone()));
+        }
+        let before = std::mem::replace(&mut record.token_hash, secrets::hash(&token));
+        let record = record.clone();
+        fleet.joins.remove(join);
+        fleet.team.forget_host(&before);
+        Ok((record, token))
+    })
+}
+
+/// Whether a link with this secret can be used now, from a fleet that was read before.
+pub(crate) fn has_link(fleet: &Fleet, secret: &str) -> bool {
+    secrets::well_formed(secret) && pending(fleet, secret).is_some()
+}
+
+/// Where the link with this secret and its Mac's entry are.
+fn pending(fleet: &Fleet, secret: &str) -> Option<(usize, usize)> {
+    let time = now();
+    let join = (fleet.joins.iter())
+        .position(|join| secrets::matches(&join.secret_hash, secret) && join.expires_at > time)?;
+    let host = (fleet.hosts.iter()).position(|host| host.token_hash == fleet.joins[join].host)?;
+    Some((join, host))
 }
 
 /// Pause admissions for this host registration. Removing and adding a
@@ -270,4 +359,65 @@ fn find<T>(items: &[T], wanted: &str, key: impl Fn(&T) -> (&String, &String)) ->
         .iter()
         .position(|item| key(item).0 == wanted)
         .or_else(|| items.iter().position(|item| key(item).1 == wanted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> (tempfile::TempDir, StateDir) {
+        let root = tempfile::tempdir().unwrap();
+        let state = StateDir::open(root.path().join("hub")).unwrap();
+        (root, state)
+    }
+
+    #[test]
+    fn a_link_gives_one_mac_a_token_and_ends_the_first_one() {
+        let (_root, state) = state();
+        let (record, first, secret) = add_host_with_link(&state, "Studio Mac").unwrap();
+        let text = fs::read_to_string(state.path().join("hub.json")).unwrap();
+        assert!(!text.contains(&secret) && !text.contains(&first));
+        assert!(has_link(&state.load().unwrap(), &secret));
+
+        // Refusals use nothing up.
+        for wrong in ["", "wrong", &secrets::random_secret()] {
+            let refused = join_with_link(&state, wrong, |_| false).unwrap_err();
+            assert!(matches!(refused, AdminError::Link), "{refused}");
+        }
+        let refused = join_with_link(&state, &secret, |id| id == "studio-mac").unwrap_err();
+        assert!(matches!(refused, AdminError::Connected(_)), "{refused}");
+
+        let (joined, token) = join_with_link(&state, &secret, |_| false).unwrap();
+        assert_eq!((&joined.id, &joined.name), (&record.id, &record.name));
+        let fleet = state.load().unwrap();
+        assert_eq!(fleet.hosts.len(), 1);
+        assert!(secrets::matches(&fleet.hosts[0].token_hash, &token));
+        assert!(!secrets::matches(&fleet.hosts[0].token_hash, &first));
+        assert!(fleet.joins.is_empty());
+        assert!(!has_link(&fleet, &secret));
+        let refused = join_with_link(&state, &secret, |_| false).unwrap_err();
+        assert!(matches!(refused, AdminError::Link), "{refused}");
+    }
+
+    #[test]
+    fn a_link_ends_with_its_hour_and_with_its_mac() {
+        let (_root, state) = state();
+        let (_, _, late) = add_host_with_link(&state, "Late Mac").unwrap();
+        state
+            .update(|fleet| {
+                fleet.joins[0].expires_at = now();
+                Ok::<_, io::Error>(())
+            })
+            .unwrap();
+        assert!(join_with_link(&state, &late, |_| false).is_err());
+
+        let (_, _, gone) = add_host_with_link(&state, "Gone Mac").unwrap();
+        remove_host(&state, "Gone Mac").unwrap();
+        // The same name again is another entry, which the old link does not open.
+        let (_, _, again) = add_host_with_link(&state, "Gone Mac").unwrap();
+        assert!(join_with_link(&state, &gone, |_| false).is_err());
+        // Adding threw away what could not be used any more.
+        assert_eq!(state.load().unwrap().joins.len(), 1);
+        assert!(join_with_link(&state, &again, |_| false).is_ok());
+    }
 }

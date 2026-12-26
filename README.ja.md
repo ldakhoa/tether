@@ -91,7 +91,9 @@ tether return
 
 空きがなければ、余裕のある Mac が新しく作ります。どの Mac もいっぱいなら順番待ちになります。新しく作られたデバイスは返却すると削除されます。`tether lend` が手持ちのシミュレータを貸し出すことはありません。
 
-`lend`、`borrow`、`return` は 0.8.0 の次のリリースから使えます。それまでは [Tether をソースからビルド](#ソースからビルド)してください。[貸し出しと借用について詳しく](docs/fleet-lend-and-borrow.md)
+すでにあるシミュレータを共有するには、`tether join` を実行して一覧から選びます。
+
+`join`、`lend`、`borrow`、`return` は 0.8.0 の次のリリースから使えます。それまでは [Tether をソースからビルド](#ソースからビルド)してください。[貸し出しと借用について詳しく](docs/fleet-lend-and-borrow.md)
 
 iOS シミュレータには Mac が必要です。Android エミュレータは [Linux マシン](docs/fleet-disposable-workers.md#workers-on-a-linux-machine)でも動きます。セルフホストするには、[ハブをセットアップ](docs/team-simulators.md)して[エージェントと CI を接続](docs/fleet-agents.md)します。
 

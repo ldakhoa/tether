@@ -2554,6 +2554,41 @@ and sets a session cookie. An invitation is open in up to 100 browsers; more get
 | --- | --- | --- |
 | member | string | The invitation's name. |
 
+### `POST /api/v1/hosts/join`
+
+Exchanges the link of a new Mac for the token it joins with, which is what
+[`tether join`](fleet-macs.md#join-with-one-command) does. The link comes from
+`POST /api/v1/admin/hosts` or `tether hub host add`, and its secret stands after the `#`. It works
+once, within an hour. The token that was shown beside the link stops working. When the answer is
+lost, so is the token: remove the Mac and add it again.
+
+**Callers:** anyone.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Exchanged. |
+| 400 | The body is not the one field. |
+| 403 | The secret is wrong, used or expired, or the Mac was removed. The answer does not say which. |
+| 409 | A Mac joined under this name with the first token and is connected now. |
+| 429 | Too many requests from strangers wait. |
+
+**Body**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| secret | string | The secret of the link. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| host | object | The Mac. |
+| host.id | string | Its id. |
+| host.name | string | Its name in the fleet. |
+| token | string | The token it joins with, only in this answer. |
+
 ### `GET /api/v1/invitations/verify`
 
 Says what an invitation is for before anyone uses it: an invitation to an account, or a shared
@@ -5894,8 +5929,8 @@ now, like [the reply of `GET`](#get-apiv1adminsettings).
 
 ### `POST /api/v1/admin/hosts`
 
-Adds a Mac, as `tether hub host add` does, and answers with the token it joins with. The token is shown
-only this once. Whoever has it can offer the fleet a computer, which is why the name is sent twice.
+Adds a Mac, as `tether hub host add` does, and answers with a command and a token, either of which
+joins it. Both are shown only this once. Whoever has it can offer the fleet a computer, which is why the name is sent twice.
 An administrator adds at most ten Macs in an hour.
 
 **Callers:** admin.
@@ -5926,6 +5961,9 @@ An administrator adds at most ten Macs in an hour.
 | token | string | The token it joins with, shown only here. |
 | command | string | The command that joins it to this hub, which reads the token from a file. |
 | grants | string | What the token lets its holder do, in a sentence. |
+| join | object | A link to use instead of the token. |
+| join.command | string | The command that joins the Mac with the link, shown only here. |
+| join.expires_in | integer | How many seconds the link works: 3600. It works once, and ends `token`. |
 
 ### `POST /api/v1/admin/hosts/update`
 

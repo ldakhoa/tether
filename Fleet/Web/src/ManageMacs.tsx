@@ -11,6 +11,7 @@ import {
 
 function JoinToken({ receipt, close }: { receipt: JoinInstructions; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [copied, say] = useState('');
   useLayoutEffect(() => {
     const sheet = dialog.current!;
     sheet.showModal();
@@ -24,12 +25,26 @@ function JoinToken({ receipt, close }: { receipt: JoinInstructions; close: () =>
     className="max-h-[85dvh] w-[min(460px,92vw)] overflow-y-auto border border-border p-5 text-foreground wrap-anywhere">
     <h2 id="joined-name">Join {receipt.host.name}</h2>
     <p className="my-3">{receipt.grants}</p>
-    <p>Save this token on the Mac in a file only you can read. It won’t be shown again.</p>
-    <Input className="my-3 font-mono" readOnly aria-label="Mac token" autoComplete="off"
-      value={receipt.token} onFocus={event => event.target.select()} />
-    <p>Replace the file placeholder with that file’s path.</p>
-    <code className="my-3 block">{receipt.command}</code>
-    <Button onClick={close}>I saved the token</Button>
+    <p>Run this command in Terminal on that Mac. It asks which simulators and emulators to share.</p>
+    <Input className="my-3 font-mono" readOnly aria-label="Join command" autoComplete="off"
+      value={receipt.join.command} onFocus={event => event.target.select()} />
+    <div className="flex flex-wrap items-center gap-2">
+      <Button onClick={async () => {
+        try { await navigator.clipboard.writeText(receipt.join.command); say('Copied.'); }
+        catch { say('Select the command and copy it.'); }
+      }}>Copy command</Button>
+      <span role="status">{copied}</span>
+    </div>
+    <p className="my-3 text-xs text-secondary">It works once, within {Math.round(receipt.join.expires_in / 60)} minutes, and won’t be shown again.</p>
+    <details className="my-3">
+      <summary>Use the Tether app or a script instead</summary>
+      <p className="mt-3">Enter this token in the app under Settings ▸ Remote ▸ Join Fleet. The command above ends it.</p>
+      <Input className="my-3 font-mono" readOnly aria-label="Mac token" autoComplete="off"
+        value={receipt.token} onFocus={event => event.target.select()} />
+      <p>For a script, save it on the Mac in a file only you can read, and replace the file placeholder with that file’s path.</p>
+      <code className="my-3 block">{receipt.command}</code>
+    </details>
+    <Button variant="outline" onClick={close}>Done</Button>
   </dialog>;
 }
 
@@ -186,7 +201,7 @@ export function ManageMacs({ allowed }: { allowed: boolean }) {
       </div>)}
       <Updates hosts={hosts} allowed={allowed} refresh={read.reload} />
     </>}</HubPanel>
-    {adding && <ConfirmChange title={'Add ' + name.trim() + '?'} action="Create Mac token" destructive={false}
+    {adding && <ConfirmChange title={'Add ' + name.trim() + '?'} action="Add Mac" destructive={false}
       disabled={!allowed || confirm !== name.trim()} close={() => add(false)} confirm={async () => {
         show(await addHost(name, confirm));
         write('');

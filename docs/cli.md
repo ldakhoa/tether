@@ -54,6 +54,7 @@ tether serve --device-sessions                # keep each device for one person 
 tether serve --device-sound                   # let paired browsers hear simulators and emulators
 tether release "iPhone 17"                    # the agents are done with a device
 tether control on "Test iPhone" --team ABCDE12345  # let the standalone host control a real iPhone
+tether join                                   # put this Mac's own simulators in a fleet (docs/fleet-macs.md)
 tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
                                               # join a team's fleet hub (docs/fleet-macs.md)
 tether lab enroll <id> --tags ci              # lend a real phone to the fleet's agents (docs/fleet-lab-phones.md)

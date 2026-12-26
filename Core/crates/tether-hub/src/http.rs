@@ -6,6 +6,7 @@
 //! | `GET /`, `GET /join` | anyone | the fleet page (the join link is `/join#<secret>`) |
 //! | `GET /fleet.js`, `GET /fleet.css` | anyone | the fleet page's script and style |
 //! | `POST /api/join` | anyone with an invite | `{"secret"}` → a session cookie |
+//! | `POST /api/v1/hosts/join` | a Mac with its link | `{"secret"}` → its host token, once |
 //! | `POST /api/account/check-link` | anyone | preview a personal invitation or check a password reset |
 //! | `POST /api/leave` | a member | ends the session |
 //! | `POST /api/account/sign-in-proxy` | through the sign-in proxy | sign in again, link or unlink |
@@ -82,6 +83,7 @@ mod hosts;
 mod library;
 pub(crate) mod listening;
 mod logo;
+mod mac_join;
 mod operations;
 mod overview;
 mod picture;
@@ -628,6 +630,9 @@ async fn route(
         && matches!(path.as_str(), cli_login::START | cli_login::TOKEN)
     {
         return Ok(cli_logins::command_line(&shared, request, &peer).await);
+    }
+    if request.method() == Method::POST && path == tether_hub_link::mac_join::PATH {
+        return Ok(mac_join::join(&shared, request, &peer).await);
     }
     if request.method() == Method::POST
         && !same_origin(&shared, request.headers())

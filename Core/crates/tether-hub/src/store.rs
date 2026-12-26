@@ -30,6 +30,9 @@ pub struct Fleet {
     pub hosts: Vec<HostRecord>,
     #[serde(default)]
     pub invites: Vec<InviteRecord>,
+    /// The links that wait for a Mac to join with them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) joins: Vec<JoinRecord>,
     /// The origin the hub last served under, for links the commands print.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_origin: Option<String>,
@@ -65,6 +68,7 @@ impl Fleet {
             team,
             hosts,
             invites,
+            joins,
             public_origin,
         } = self;
         let mut changed = team.changed_keys(&other.team);
@@ -72,6 +76,7 @@ impl Fleet {
             [
                 ("hosts", *hosts != other.hosts),
                 ("invites", *invites != other.invites),
+                ("joins", *joins != other.joins),
                 ("public_origin", *public_origin != other.public_origin),
             ]
             .into_iter()
@@ -115,6 +120,19 @@ pub struct InviteRecord {
     /// SHA-256 of the invite secret.
     pub secret_hash: String,
     pub created_at: i64,
+}
+
+/// A link that a Mac exchanges for the token of its entry, once
+/// ([`tether_hub_link::mac_join`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct JoinRecord {
+    /// The token hash of the entry it was made for. An entry that was removed, or added again
+    /// under the same name, has another.
+    pub(crate) host: String,
+    /// SHA-256 of the link's secret.
+    pub(crate) secret_hash: String,
+    /// Seconds since 1970.
+    pub(crate) expires_at: i64,
 }
 
 /// A member's browser session, as kept across restarts.

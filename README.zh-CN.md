@@ -91,7 +91,9 @@ tether return
 
 如果没有空闲设备，有余量的 Mac 会新建一台。如果所有 Mac 都已满载，你会进入排队。为你新建的设备在归还后会被删除，`tether lend` 也不会借出你已有的模拟器。
 
-`lend`、`borrow` 和 `return` 将随 0.8.0 之后的第一个版本发布。在此之前，请[从源码构建 Tether](#从源码构建)。[进一步了解借出和借用](docs/fleet-lend-and-borrow.md)
+要共享已有的模拟器，运行 `tether join` 并从列表中选择。
+
+`join`、`lend`、`borrow` 和 `return` 将随 0.8.0 之后的第一个版本发布。在此之前，请[从源码构建 Tether](#从源码构建)。[进一步了解借出和借用](docs/fleet-lend-and-borrow.md)
 
 iOS 模拟器需要 Mac，Android 模拟器也可以运行在 [Linux 机器](docs/fleet-disposable-workers.md#workers-on-a-linux-machine)上。要自行部署 Fleet，请先[设置中心服务器](docs/team-simulators.md)，再[接入智能体和 CI](docs/fleet-agents.md)。
 

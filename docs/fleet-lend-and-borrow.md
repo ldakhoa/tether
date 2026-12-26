@@ -13,6 +13,9 @@ A device is made when somebody asks for it and deleted when it comes back. Your 
 scripts and your team each get one of their own, and none of them touches yours. This works on a
 single Mac, and the same three commands work for a [fleet](fleet.md) of many.
 
+To share simulators you already have instead, [`tether join`](fleet-macs.md#join-with-one-command)
+puts the ones you choose in a fleet.
+
 ## Lend a Mac's devices
 
 You need a Mac with `tether` and something to make devices from: an iOS runtime of Xcode, a system

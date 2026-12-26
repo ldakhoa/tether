@@ -17,6 +17,7 @@ use crate::command::{grants, opened_origin};
 use crate::fleet::Shared;
 use crate::journal::Detail;
 use crate::store::{Fleet, HostRecord, InviteRecord};
+use tether_hub_link::mac_join::Link;
 use tether_hub_link::refusal::Code;
 
 /// How many Macs, or invitations, one administrator adds in an hour.
@@ -51,7 +52,10 @@ impl From<Refused> for Answer {
         let status = match error {
             AdminError::Name => StatusCode::BAD_REQUEST,
             AdminError::Missing { .. } => StatusCode::NOT_FOUND,
-            AdminError::Accounts | AdminError::Taken(_) => StatusCode::CONFLICT,
+            AdminError::Accounts | AdminError::Taken(_) | AdminError::Connected(_) => {
+                StatusCode::CONFLICT
+            }
+            AdminError::Link => StatusCode::FORBIDDEN,
             AdminError::Io(error) => return not_saved(&error),
         };
         refusal(status, &error.to_string())
@@ -78,27 +82,47 @@ fn name_of(body: &Value) -> Result<String, Answer> {
     }
 }
 
-/// The command that joins a Mac to the hub opened at `origin`.
+/// The command that joins a Mac with its link.
+fn link_command(origin: &str, secret: &str) -> String {
+    Link {
+        origin: origin.to_owned(),
+        secret: secret.to_owned(),
+    }
+    .command()
+}
+
+/// The command that joins a Mac to the hub opened at `origin` with a token in a file.
 fn join_command(origin: &str) -> String {
     format!("tether serve --hub {origin} --hub-token-file <file>")
 }
 
-/// What `host add` prints: the only time the token is shown.
+/// What `host add` prints: the only time the link and the token are shown.
 pub(crate) fn write_host(
     record: &HostRecord,
     token: &str,
+    secret: &str,
     origin: &str,
     out: &mut impl Write,
 ) -> io::Result<()> {
     writeln!(out, "Added the Mac “{}” as {}.", record.name, record.id)?;
     writeln!(out)?;
-    writeln!(out, "Its token, shown only this once:")?;
+    writeln!(
+        out,
+        "Run this on that Mac. It works once, within an hour, and is shown only now:"
+    )?;
+    writeln!(out)?;
+    writeln!(out, "  {}", link_command(origin, secret))?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "For the Tether app, or a script, use this token instead. The command above ends it:"
+    )?;
     writeln!(out)?;
     writeln!(out, "  {token}")?;
     writeln!(out)?;
     writeln!(
         out,
-        "Keep it in a file only you can read on that Mac (chmod 600), then join:"
+        "A script keeps it in a file only you can read (chmod 600) and runs:"
     )?;
     writeln!(out)?;
     writeln!(out, "  {}", join_command(origin))?;
@@ -164,8 +188,9 @@ pub(super) async fn add_host(shared: &Arc<Shared>, by: &By, body: Value, text: b
         if !shared.pace.may(by, "host-add", AN_HOUR, HOUR) {
             return Err(too_many("Macs"));
         }
-        let (record, token) =
-            admin::add_host_if(&shared.state, &name, may(shared, by)).map_err(Answer::from)?;
+        let (record, token, secret) =
+            admin::add_host_with_link_if(&shared.state, &name, may(shared, by))
+                .map_err(Answer::from)?;
         shared.refresh();
         let origin = opened_origin(&shared.state);
         changed(
@@ -178,9 +203,13 @@ pub(super) async fn add_host(shared: &Arc<Shared>, by: &By, body: Value, text: b
         let answer = json!({
             "host": {"id": record.id, "name": record.name},
             "token": token, "command": join_command(&origin), "grants": grants("that Mac"),
+            "join": {
+                "command": link_command(&origin, &secret),
+                "expires_in": tether_hub_link::mac_join::LIFETIME,
+            },
         });
         Ok(ok(answer, text, |_, out| {
-            write_host(&record, &token, &origin, out)
+            write_host(&record, &token, &secret, &origin, out)
         }))
     })
     .await

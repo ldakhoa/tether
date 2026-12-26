@@ -26,6 +26,7 @@ use tether_service::{Home, Identity, Platform, files};
 use crate::render::print_json;
 use crate::session::{Failure, exit};
 use crate::terminal;
+pub(crate) use look::syncs_pasteboard;
 use plan::{Facts, Plan, devices};
 use record::{Folder, Record};
 use setup::{Checked, Hub, World};

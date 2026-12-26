@@ -1877,6 +1877,17 @@ fn page_administration() -> Vec<Route> {
     let route = send(route, "hosts", 409, json!({"name": "Attic Mac"}));
     let route = send(route, "hosts", 200, attic.clone());
     routes.push(send(route, "hosts", 409, attic));
+    // `tests/mac_join.rs` uses a link and shows the 400 and the 409; the 429 is that of every stranger's request.
+    routes.push(
+        Route::new("POST /api/v1/hosts/join")
+            .probe("/api/v1/hosts/join", json!({"secret": "wrong"}))
+            .open(403)
+            .call(Nobody, "/api/v1/hosts/join", 403)
+            .json(json!({"secret": "wrong"})),
+    );
+    for status in [200, 400, 409, 429] {
+        routes.push(Route::new("POST /api/v1/hosts/join").elsewhere(status));
+    }
     // `page_administration.rs` in `tests/library/devices` and the unit tests of the
     // administration show what comes after ten in an hour, and a second update beside a first.
     routes.push(Route::new("POST /api/v1/admin/hosts").elsewhere(429));

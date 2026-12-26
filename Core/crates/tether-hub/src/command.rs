@@ -130,7 +130,7 @@ Usage:
              --host <mac>… | --all-hosts --yes | --dry-run [--json]
                                     iOS runtimes and Android images on the Macs of a running
                                     hub; each Mac's own settings decide too
-  {program} host add <name>         Add a Mac and print its token (shown once)
+  {program} host add <name>         Add a Mac and print the command that joins it (shown once)
   {program} host list
   {program} host drain-agents <name>   Pause new agent and inspection grants
   {program} host resume-agents <name>  Allow new agent and inspection grants
@@ -992,9 +992,9 @@ fn admin_command(
             unreachable!("run handles the commands that do not open the state themselves")
         }
         Command::HostAdd(name) => {
-            let (record, token) = admin::add_host(state, name)?;
+            let (record, token, secret) = admin::add_host_with_link(state, name)?;
             let origin = opened_origin(state);
-            joining::write_host(&record, &token, &origin, out)?;
+            joining::write_host(&record, &token, &secret, &origin, out)?;
         }
         Command::HostList => {
             let fleet = admin::fleet(state)?;

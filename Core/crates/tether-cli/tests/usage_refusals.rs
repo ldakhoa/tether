@@ -170,7 +170,16 @@ fn lend_refuses_words_and_options_that_do_not_go_together() {
     let home = std::env::temp_dir().join(format!("fleet-lend-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     for (args, code, says) in [
-        (&["lend", "everything"][..], 2, "status, stop or remove"),
+        (&["join", "https://example.com"][..], 2, "not a link"),
+        (&["join", "--allow", "everything"], 2, "or none"),
+        (&["join", "status", "--yes"], 2, "takes --json only"),
+        (
+            &["join", "leave", "--allow", "agents"],
+            2,
+            "--yes and --json",
+        ),
+        (&["join", "--help"], 0, "tether join leave"),
+        (&["lend", "everything"], 2, "status, stop or remove"),
         (&["lend", "--devices", "0"], 2, "from 1 through 16"),
         (&["lend", "--devices", "17"], 2, "from 1 through 16"),
         (&["lend", "--port", "0"], 2, "from 1 through 65535"),
