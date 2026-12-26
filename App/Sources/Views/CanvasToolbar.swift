@@ -296,7 +296,6 @@ struct InspectorTabPicker: View {
     @Namespace private var pill
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
     var body: some View {
         let tabs = InspectorTab.allCases
@@ -337,7 +336,7 @@ struct InspectorTabPicker: View {
         }
         .padding(.horizontal, Self.endInset)
         .frame(width: Self.width, height: Self.height)
-        .animation(reducesMotion ? nil : .snappy(duration: 0.2), value: window.inspectorTab)
+        .motion(.snappy(duration: 0.2), value: window.inspectorTab)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Inspector")
     }
