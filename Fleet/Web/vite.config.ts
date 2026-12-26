@@ -19,7 +19,7 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     lib: { entry: 'src/main.tsx', formats: ['es'], fileName: () => 'ui.js', cssFileName: 'ui' },
-    rolldownOptions: { output: { chunkFileNames: '[name].js' } },
+    rolldownOptions: { output: { chunkFileNames: '[name].js', minify: true, comments: false } },
     license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
     reportCompressedSize: false,
   },
