@@ -654,7 +654,7 @@ async fn a_batch_returns_no_screen_once_a_person_takes_the_device_after_its_last
         .call(
             "batch",
             json!({"device": DEVICE, "return_ui": true, "steps": [
-                {"tool": "tap", "label": "One"},
+                {"tool": "tap", "label": "One", "format": "json"},
             ]}),
         )
         .await
@@ -683,6 +683,28 @@ async fn a_batch_returns_no_screen_once_a_person_takes_the_device_after_its_last
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_batch_whose_screen_would_be_text_withholds_it_in_text() {
+    let holder = Holder::taken_after_asks(3);
+    let h = agent(&holder);
+    let output = h
+        .call(
+            "batch",
+            json!({"device": DEVICE, "return_ui": true, "steps": [
+                {"tool": "tap", "label": "One"},
+            ]}),
+        )
+        .await
+        .unwrap();
+    assert!(output.is_error);
+    assert_eq!(
+        output.joined_text(),
+        format!("Stopped at step 1 of 1 (tap): Tapped \"One\" at (100, 220).\n{WITHHELD}")
+    );
+    assert_eq!(began(&h.phone()), 1);
+    holder.assert_nothing_after_refusal();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_last_step_whose_wait_ran_out_returns_no_screen_once_a_person_takes_the_device() {
     let holder = Holder::taken_after_touches(1);
     let h = agent(&holder);
@@ -690,7 +712,7 @@ async fn a_last_step_whose_wait_ran_out_returns_no_screen_once_a_person_takes_th
         .call(
             "batch",
             json!({"device": DEVICE, "return_ui": true, "steps": [
-                {"tool": "tap", "label": "One", "wait_for": {"label": "Later", "timeout_ms": 1000}},
+                {"tool": "tap", "label": "One", "wait_for": {"label": "Later", "timeout_ms": 1000}, "format": "json"},
             ]}),
         )
         .await
@@ -796,7 +818,7 @@ async fn a_repeated_last_step_returns_no_screen_once_a_person_takes_the_device()
         .call(
             "batch",
             json!({"device": DEVICE, "return_ui": true, "steps": [
-                {"tool": "tap", "label": "Next", "repeat_until": {"label": "Done", "max_times": 5}},
+                {"tool": "tap", "format": "json", "label": "Next", "repeat_until": {"label": "Done", "max_times": 5}},
             ]}),
         )
         .await
@@ -830,7 +852,7 @@ async fn a_step_that_ran_out_of_runs_returns_no_screen_once_a_person_takes_the_d
         .call(
             "batch",
             json!({"device": DEVICE, "return_ui": true, "steps": [
-                {"tool": "tap", "label": "Next", "repeat_until": {"label": "Done", "max_times": 2}},
+                {"tool": "tap", "format": "json", "label": "Next", "repeat_until": {"label": "Done", "max_times": 2}},
             ]}),
         )
         .await
@@ -993,7 +1015,7 @@ async fn a_middle_step_returns_no_screen_its_wait_read_after_a_person_took_the_d
         h.call(
             "batch",
             json!({"device": DEVICE, "steps": [
-                {"tool": "tap", "label": "One", "return_ui": true,
+                {"tool": "tap", "label": "One", "return_ui": true, "format": "json",
                  "wait_for": {"label": "Wanted", "timeout_ms": 600000}},
                 {"tool": "tap", "label": "Two"},
             ]}),
@@ -1149,7 +1171,7 @@ async fn a_tap_returns_no_screen_its_wait_read_after_a_person_took_the_device() 
     let (output, ()) = tokio::join!(
         h.call(
             "tap",
-            json!({"device": DEVICE, "label": "One", "return_ui": true,
+            json!({"device": DEVICE, "label": "One", "return_ui": true, "format": "json",
                    "wait_for": {"label": "Wanted", "timeout_ms": 600000}}),
         ),
         person,
@@ -1186,7 +1208,7 @@ async fn wait_for_returns_no_screen_read_after_a_person_took_the_device() {
     let (output, ()) = tokio::join!(
         h.call(
             "wait_for",
-            json!({"device": DEVICE, "label": "Wanted", "timeout_ms": 600000, "return_ui": true}),
+            json!({"device": DEVICE, "label": "Wanted", "timeout_ms": 600000, "return_ui": true, "format": "json"}),
         ),
         person,
     );
@@ -1219,7 +1241,7 @@ async fn a_session_pinned_to_the_device_returns_no_screen_read_after_a_person_to
         sleep(Duration::from_secs(60)).await;
         phone.set_ui_tree(persons_screen());
     };
-    let arguments = json!({"device": DEVICE, "label": "One", "return_ui": true,
+    let arguments = json!({"device": DEVICE, "label": "One", "return_ui": true, "format": "json",
                            "wait_for": {"label": "Wanted", "timeout_ms": 600000}});
     let (output, ()) = tokio::join!(pinned.call("tap", arguments.as_object().unwrap()), person,);
     let output = output.unwrap();
@@ -1259,7 +1281,7 @@ async fn a_tap_that_settles_returns_no_screen_read_after_a_person_took_the_devic
     let (output, ()) = tokio::join!(
         h.call(
             "tap",
-            json!({"device": DEVICE, "label": "One", "settle": true, "return_ui": true,
+            json!({"device": DEVICE, "label": "One", "settle": true, "return_ui": true, "format": "json",
                    "timeout_ms": 3000}),
         ),
         restless_person(&holder, &phone, 1, Duration::ZERO),
@@ -2062,7 +2084,7 @@ async fn a_middle_wait_for_step_that_ran_out_with_its_own_screen_returns_no_scre
         h.call(
             "batch",
             json!({"device": DEVICE, "steps": [
-                {"tool": "wait_for", "label": "Never", "timeout_ms": 3000, "return_ui": true},
+                {"tool": "wait_for", "label": "Never", "timeout_ms": 3000, "return_ui": true, "format": "json"},
                 {"tool": "tap", "label": "Two"},
             ]}),
         ),
@@ -3063,7 +3085,7 @@ async fn a_repetition_that_needs_no_input_has_no_receipt() {
         .call(
             "batch",
             json!({"device":DEVICE,"return_ui":true,"steps":[
-                {"tool":"tap","label":"Two","repeat_until":{"label":"One","max_times":1}}
+                {"tool":"tap","format":"json","label":"Two","repeat_until":{"label":"One","max_times":1}}
             ]}),
         )
         .await
@@ -3094,11 +3116,16 @@ async fn a_late_batch_result_keeps_the_swipe_but_not_how_the_repetition_ended() 
                     button(SECRET, 460.),
                 ]));
             };
+            let mut step = json!({"tool":"swipe","from_x":80,"from_y":350,"to_x":80,"to_y":170,
+                "duration_ms":1500,"repeat_until":{"label":"Done","max_times":1}});
+            if return_ui {
+                step["format"] = json!("json");
+            }
             let (output, ()) = tokio::join!(
-                h.call("batch", json!({"device":DEVICE,"return_ui":return_ui, "steps":[
-                    {"tool":"swipe","from_x":80,"from_y":350,"to_x":80,"to_y":170,"duration_ms":1500,
-                    "repeat_until":{"label":"Done","max_times":1}}
-                ]})),
+                h.call(
+                    "batch",
+                    json!({"device":DEVICE,"return_ui":return_ui, "steps":[step]})
+                ),
                 person,
             );
             let output = output.unwrap();
@@ -3154,7 +3181,7 @@ async fn a_repetition_withheld_between_runs_keeps_one_receipt_and_no_count_or_ma
             .call(
                 "batch",
                 json!({"device":DEVICE, "return_ui":true, "steps":[
-                    {"tool":"tap","label":"Next","repeat_until":{"label":"Done","max_times":5}}
+                    {"tool":"tap","format":"json","label":"Next","repeat_until":{"label":"Done","max_times":5}}
                 ]}),
             )
             .await

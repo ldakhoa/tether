@@ -70,7 +70,7 @@ async fn settle_with_return_ui_settles_then_returns_the_screen_in_place_of_the_d
         let output = h
             .call(
                 tool,
-                json!({"x":40,"y":120,"settle":true,"return_ui":true,"interactive_only":true}),
+                json!({"x":40,"y":120,"settle":true,"return_ui":true,"interactive_only":true,"format":"json"}),
             )
             .await
             .unwrap();
@@ -94,7 +94,7 @@ async fn the_refs_after_settle_with_return_ui_are_usable() {
     let answer = first_json(
         &h.call(
             "tap",
-            json!({"x":40,"y":120,"settle":true,"return_ui":true}),
+            json!({"x":40,"y":120,"settle":true,"return_ui":true,"format":"json"}),
         )
         .await
         .unwrap(),
@@ -117,7 +117,7 @@ async fn settle_with_return_ui_in_text_format() {
         )
         .await;
     assert!(text.starts_with("Tapped"), "{text}");
-    assert!(text.contains("Settled"), "{text}");
+    assert!(text.contains("settle={\"reason\": "), "{text}");
     assert!(text.contains("Done") && text.contains("@e"), "{text}");
 }
 
@@ -165,7 +165,7 @@ async fn a_batch_ending_on_a_settled_tap_returns_the_settled_screen() {
         .call(
             "batch",
             json!({"return_ui":true,"steps":[
-                {"tool":"tap","arguments":{"x":40,"y":120,"settle":true}}
+                {"tool":"tap","arguments":{"x":40,"y":120,"settle":true,"format":"json"}}
             ]}),
         )
         .await
@@ -259,7 +259,7 @@ async fn a_top_level_timeout_is_the_waits_when_wait_for_has_none() {
     let output = h
         .call(
             "tap",
-            json!({"x":40,"y":120,"wait_for":{"label":"Done"},"timeout_ms":400,"return_ui":true}),
+            json!({"x":40,"y":120,"wait_for":{"label":"Done"},"timeout_ms":400,"return_ui":true,"format":"json"}),
         )
         .await
         .unwrap();
@@ -284,7 +284,7 @@ async fn a_top_level_timeout_is_the_waits_when_wait_for_has_none() {
     let output = h
         .call(
             "tap",
-            json!({"x":40,"y":120,"wait_for":{"label":"Done"},"return_ui":true}),
+            json!({"x":40,"y":120,"wait_for":{"label":"Done"},"return_ui":true,"format":"json"}),
         )
         .await
         .unwrap();
@@ -403,7 +403,7 @@ async fn a_screen_at_rest_does_not_wait_for_the_timeout() {
 // MARK: A batch whose last step says format text
 
 #[tokio::test(start_paused = true)]
-async fn a_batch_returns_its_screen_in_json_whatever_the_last_step_says() {
+async fn a_batch_returns_its_screen_as_text_when_the_last_step_says_so() {
     let h = Harness::new(vec![]);
     let phone = h.phone();
     phone.set_ui_tree(dialog());
@@ -418,7 +418,8 @@ async fn a_batch_returns_its_screen_in_json_whatever_the_last_step_says() {
         .await
         .unwrap();
     assert!(!output.is_error);
-    assert_eq!(labels(&first_json(&output)), ["Done"]);
+    let text = output.joined_text();
+    assert!(text.contains("Button \"Done\""), "{text}");
     assert_eq!(taps(&h), 1);
 }
 

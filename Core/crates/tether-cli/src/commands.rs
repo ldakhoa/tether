@@ -2776,6 +2776,7 @@ fn picker(p: &Parsed) -> Built {
     if p.has("return-ui") {
         args.insert("return_ui".into(), json!(true));
     }
+    json_format(p, &mut args);
     plan("set_picker_value", args)
 }
 
@@ -2816,6 +2817,7 @@ fn wait_for(p: &Parsed) -> Built {
     set_flag(&mut args, "gone", p.has("gone"));
     set_flag(&mut args, "return_ui", p.has("return-ui"));
     set_flag(&mut args, "interactive_only", p.has("interactive-only"));
+    json_format(p, &mut args);
     plan("wait_for", args)
 }
 
@@ -3526,7 +3528,7 @@ fn review(p: &Parsed) -> Built {
 /// The steps of a batch from a file or stdin: the list itself, or an object holding `steps`.
 fn batch(p: &Parsed) -> Built {
     let source = positional(p, 0, "file of steps (JSON), or - for stdin")?;
-    let args = match serde_json::from_str::<Value>(&read_source(source)?) {
+    let mut args = match serde_json::from_str::<Value>(&read_source(source)?) {
         Ok(Value::Array(steps)) => Map::from_iter([("steps".into(), Value::Array(steps))]),
         Ok(Value::Object(args)) if args.contains_key("steps") => args,
         Ok(_) => {
@@ -3534,7 +3536,42 @@ fn batch(p: &Parsed) -> Built {
         }
         Err(e) => return Err(format!("{source} is not valid JSON: {e}")),
     };
+    if p.has("json") {
+        json_screens(&mut args);
+    }
     plan("batch", args)
+}
+
+/// With `--json`, ask for the screens a batch returns as JSON too. They are answers of its steps,
+/// so each such step has to say so; a step that names a format keeps it.
+fn json_screens(args: &mut Map<String, Value>) {
+    let returns_screen = args.get("return_ui") == Some(&Value::Bool(true));
+    let Some(steps) = args.get_mut("steps").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let count = steps.len();
+    for (index, step) in steps.iter_mut().enumerate() {
+        let Some(step) = step.as_object_mut() else {
+            continue;
+        };
+        let given = |key: &str| {
+            step.get(key).or_else(|| {
+                step.get("arguments")
+                    .and_then(|arguments| arguments.get(key))
+            })
+        };
+        let screen = (returns_screen && index + 1 == count)
+            || given("return_ui") == Some(&Value::Bool(true));
+        if screen
+            && given("format").is_none()
+            && let Some(arguments) = step
+                .entry("arguments")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+        {
+            arguments.insert("format".into(), json!("json"));
+        }
+    }
 }
 
 /// Text commands for `run_steps`: from a file, from stdin with `-`, or given with `--text`.
@@ -10876,6 +10913,27 @@ mod tests {
         let steps = json!([{"tool": "tap", "arguments": {"label": "OK"}}]);
         std::fs::write(&file, steps.to_string()).unwrap();
         maps(&["batch", path], "batch", json!({"steps": steps}));
+        // With --json the screens a batch returns are asked for as JSON.
+        std::fs::write(
+            &file,
+            json!({"steps": [
+                {"tool": "tap", "label": "OK"},
+                {"tool": "tap", "label": "OK", "return_ui": true, "format": "text"},
+                {"tool": "tap", "label": "OK"},
+            ], "return_ui": true})
+            .to_string(),
+        )
+        .unwrap();
+        maps(
+            &["batch", path, "--json"],
+            "batch",
+            json!({"steps": [
+                {"tool": "tap", "label": "OK"},
+                {"tool": "tap", "label": "OK", "return_ui": true, "format": "text"},
+                {"tool": "tap", "label": "OK", "arguments": {"format": "json"}},
+            ], "return_ui": true}),
+        );
+        std::fs::write(&file, steps.to_string()).unwrap();
         std::fs::write(&file, json!({"steps": steps, "device": "A"}).to_string()).unwrap();
         maps(
             &["batch", path],
@@ -11088,6 +11146,13 @@ mod tests {
             (
                 "wait_for".into(),
                 json!({"label": "Welcome", "return_ui": true, "interactive_only": true})
+            )
+        );
+        assert_eq!(
+            tool_and_args("wait-for", &["Welcome", "--return-ui", "--json"]),
+            (
+                "wait_for".into(),
+                json!({"label": "Welcome", "return_ui": true, "format": "json"})
             )
         );
         assert!(plan_for("wait-for", &[]).is_err());

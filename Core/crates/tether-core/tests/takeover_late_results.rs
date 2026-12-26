@@ -711,6 +711,7 @@ async fn an_observed_edit_reports_only_the_input_already_sent() {
             args["submit"] = json!(submit);
             args["wait_for"] = json!({"label":"Wanted","timeout_ms":3000});
             args["return_ui"] = json!(true);
+            args["format"] = json!("json");
             let take = async {
                 sleep(Duration::from_millis(800)).await;
                 assert!(

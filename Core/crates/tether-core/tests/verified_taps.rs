@@ -177,6 +177,7 @@ async fn actions_publish_the_matching_tree_without_an_extra_read() {
         phone.show_ui_trees_first(reads);
         arguments["wait_for"] = json!({"identifier":"receipt","label":"Ready","timeout_ms":0});
         arguments["return_ui"] = json!(true);
+        arguments["format"] = json!("json");
         let answer: Value = serde_json::from_str(&h.text(name, arguments).await).unwrap();
         assert_eq!(answer["ui"]["elements"][1]["label"], "Ready", "{name}");
         assert!(answer["wait_for"].as_str().unwrap().contains("Ready"));
@@ -240,7 +241,7 @@ async fn a_submit_must_not_return_the_field_check_from_before_return() {
     let result = h
         .text(
             "type_text",
-            json!({"text":"a","submit":true,"return_ui":true}),
+            json!({"text":"a","submit":true,"return_ui":true,"format":"json"}),
         )
         .await;
     let data: Value = serde_json::from_str(&result).unwrap();
@@ -293,7 +294,7 @@ async fn batch_returns_the_verified_last_tree_and_preserves_prior_results() {
     phone.set_tree_after_tap(screen("Done"));
     let result = h.call("batch",json!({"return_ui":true,"steps":[
         {"tool":"tap","arguments":{"x":30,"y":170},"wait_for":{"identifier":"receipt","label":"Done"}},
-        {"tool":"tap","arguments":{"x":30,"y":180},"wait_for":{"label":"Done"}}
+        {"tool":"tap","arguments":{"x":30,"y":180,"format":"json"},"wait_for":{"label":"Done"}}
     ]})).await.unwrap();
     assert!(!result.is_error);
     let tether_core::tools::Content::Text(text) = &result.content[0] else {
@@ -526,7 +527,7 @@ async fn receipt_after(moving: u64, sliding: Vec<UiElement>) -> (Value, Duration
     let text = h
         .text(
             "tap",
-            json!({"x":110,"y":202,"wait_for":{"label":"Done"},"return_ui":true}),
+            json!({"x":110,"y":202,"wait_for":{"label":"Done"},"return_ui":true,"format":"json"}),
         )
         .await;
     let mut answer: Value = serde_json::from_str(&text).unwrap();

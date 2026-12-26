@@ -1631,11 +1631,18 @@ impl Executor<'_> {
             match waited {
                 Waited::Met(message, tree) => (message, tree),
                 Waited::TimedOut { message, tree } => {
-                    if !(shown.snapshot || shown.diff || request.screen_on_timeout) {
-                        return Err(ToolFailure::Failed(message));
+                    if !(shown.snapshot || shown.diff) {
+                        // The batch may have asked for the screen in case a wait runs out.
+                        let Some(screen) = request.screen_on_timeout else {
+                            return Err(ToolFailure::Failed(message));
+                        };
+                        shown = Shown {
+                            snapshot: true,
+                            diff: false,
+                            interactive_only: screen.interactive_only,
+                            json: screen.json,
+                        };
                     }
-                    // The batch asked for the screen in case a wait runs out.
-                    shown.snapshot |= !shown.diff;
                     timed_out = true;
                     (message, tree)
                 }

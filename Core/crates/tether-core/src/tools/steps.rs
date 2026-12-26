@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::ToolFailure;
 use super::ToolHost;
-use super::call::WaitCondition;
+use super::call::{ScreenRequest, WaitCondition};
 use super::session::unless_cancelled;
 use crate::ax_refs::{self, SnapshotFilter};
 use crate::device::{DeviceSession, pause};
@@ -131,15 +131,15 @@ pub(super) async fn after_run(
     }
 }
 
-/// The JSON a batch with `return_ui` returns when its last step did not produce the screen
-/// itself (it was skipped, or repeated): `action` says what happened, `ui` is a fresh ref
-/// snapshot of `tree`, the live read that decided it.
+/// What a batch with `return_ui` returns when its last step did not produce the screen
+/// itself (it was skipped, or repeated, or stopped the batch): what happened, `action`, and a
+/// fresh ref snapshot of `tree`, the live read that decided it.
 pub(super) fn final_screen(
     host: &ToolHost,
     refs: &ax_refs::RefOwner,
     device_id: &str,
     tree: UiElement,
-    interactive_only: bool,
+    screen: ScreenRequest,
     action: &str,
     skipped: bool,
 ) -> String {
@@ -147,10 +147,14 @@ pub(super) fn final_screen(
         device_id,
         tree,
         SnapshotFilter {
-            interactive_only,
+            interactive_only: screen.interactive_only,
             include_offscreen: false,
         },
     );
+    if !screen.json {
+        let skipped = if skipped { "skipped=true\n" } else { "" };
+        return format!("{action}\n{skipped}{}", snapshot.text());
+    }
     let mut result = json!({"action": action, "ui": snapshot});
     if skipped {
         result["skipped"] = json!(true);

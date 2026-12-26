@@ -3085,7 +3085,7 @@ impl ToolSession {
                             &self.refs,
                             &device.id,
                             tree,
-                            steps.iter().last().is_some_and(|s| s.ui_interactive_only),
+                            steps[total - 1].ui,
                             &message,
                             false,
                         )),
@@ -3118,7 +3118,7 @@ impl ToolSession {
                 StepOutcome::Ran(output) => {
                     recorder.finish(ActivityOutcome::Succeeded, output.summary.clone());
                     // The last action already acquired the matching tree under the
-                    // device lock. Forward its JSON unchanged, without a second read.
+                    // device lock. Forward its result unchanged, without a second read.
                     if return_ui && last {
                         if let Err(sentence) = context.check(device).await? {
                             return Ok(Self::withheld(
@@ -3145,13 +3145,7 @@ impl ToolSession {
                         let device = device.expect("a step with when has a device");
                         let action = format!("Step {number} ({name}) skipped: {reason}.");
                         let mut screen = vec![Content::Text(steps::final_screen(
-                            &self.host,
-                            &self.refs,
-                            &device.id,
-                            tree,
-                            step.ui_interactive_only,
-                            &action,
-                            true,
+                            &self.host, &self.refs, &device.id, tree, step.ui, &action, true,
                         ))];
                         screen.extend(content);
                         return Ok(ToolOutput {
@@ -3179,13 +3173,7 @@ impl ToolSession {
                         }
                         let device = device.expect("a repeated step has a device");
                         let mut screen = vec![Content::Text(steps::final_screen(
-                            &self.host,
-                            &self.refs,
-                            &device.id,
-                            tree,
-                            step.ui_interactive_only,
-                            &text,
-                            false,
+                            &self.host, &self.refs, &device.id, tree, step.ui, &text, false,
                         ))];
                         screen.extend(content);
                         return Ok(ToolOutput {
@@ -3247,9 +3235,9 @@ impl ToolSession {
     }
 
     /// The result of a batch that stopped at step `number` of `total`: `detail` is what the step
-    /// said. A JSON object (the step's result, or the screen it was left at) gets the stop
-    /// stated in a `stopped` key and comes first, as the final screen does; any other text
-    /// follows the earlier steps.
+    /// said. The step's result, or the screen it was left at, gets the stop stated in a
+    /// `stopped` field and comes first, as the final screen does; any other text follows the
+    /// earlier steps.
     fn stopped_at(
         mut content: Vec<Content>,
         (number, total, name): (usize, usize, &str),
@@ -3262,15 +3250,13 @@ impl ToolSession {
             _ => format!(" Steps {}–{total} did not run.", number + 1),
         };
         let summary = Some(format!("Batch stopped at step {number} of {total}"));
+        let stopped = format!("Stopped at step {number} of {total} ({name}).{not_run}");
         if has_screen && let Ok(Value::Object(mut result)) = serde_json::from_str::<Value>(&detail)
         {
-            result.insert(
-                "stopped".into(),
-                Value::String(format!(
-                    "Stopped at step {number} of {total} ({name}).{not_run}"
-                )),
-            );
+            result.insert("stopped".into(), Value::String(stopped));
             content.insert(0, Content::Text(Value::Object(result).to_string()));
+        } else if has_screen && let Some(screen) = stopped_screen(&detail, stopped) {
+            content.insert(0, Content::Text(screen));
         } else {
             content.push(Content::Text(format!(
                 "Stopped at step {number} of {total} ({name}): {detail}{not_run}"
@@ -3560,6 +3546,18 @@ impl DeviceHolds for ForgetsOnRefusal {
     }
 }
 
+/// A screen in its text form with `stopped` stated above it, as one more field of the reply.
+/// `None` when `detail` holds no screen. The last line that starts with "Screen " is the one
+/// above the elements, which each start with their ref.
+fn stopped_screen(detail: &str, stopped: String) -> Option<String> {
+    let at = detail.rfind("\nScreen ")?;
+    let (said, screen) = detail.split_at(at);
+    Some(format!(
+        "{said}\nstopped={}{screen}",
+        Value::String(stopped)
+    ))
+}
+
 /// A touch's text without the first line a verified touch puts there for programs to read
 /// (where it landed): the sentence after it says the same.
 fn without_receipt(text: &str) -> &str {
@@ -3573,9 +3571,9 @@ fn without_receipt(text: &str) -> &str {
 /// [`ToolSession::withheld`]), and whether its result would have been JSON. Both follow from
 /// what the step asked for, never from how it ended.
 fn withholds(step: &BatchStep, return_ui: bool, last: bool) -> (exec::Withheld, bool) {
-    // With `return_ui`, the batch hands back the screen its last step left, as JSON.
+    // With `return_ui`, the batch hands back the screen its last step left.
     if return_ui && last {
-        return (exec::Withheld::Screen, true);
+        return (exec::Withheld::Screen, step.ui.json);
     }
     withholds_call(&step.parsed)
 }

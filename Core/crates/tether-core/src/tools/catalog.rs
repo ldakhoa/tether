@@ -2044,7 +2044,7 @@ impl Tool {
                     ("interactive_only", boolean("Limit return_ui to controls.")),
                     (
                         "format",
-                        choice("Format with return_ui. Default json.", &["text", "json"]),
+                        choice("Format with return_ui. Default text.", &["text", "json"]),
                     ),
                 ])),
                 &[],
@@ -2705,7 +2705,10 @@ impl Tool {
             );
             properties.insert(
                 "format".into(),
-                choice("Observation format. Default json.", &["text", "json"]),
+                choice(
+                    "Observation format. Default text with return_ui; json for diffs.",
+                    &["text", "json"],
+                ),
             );
         }
         schema

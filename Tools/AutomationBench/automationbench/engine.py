@@ -151,6 +151,10 @@ class McpBackend:
                 key, value = self.selectors.key(control)
                 wait[key] = value
             args["wait_for"] = wait
+        # A returned screen is text unless asked otherwise, and the checks read its elements.
+        if args.get("return_ui"):
+            asks = args["steps"][-1].setdefault("arguments", {}) if step["tool"] == "batch" else args
+            asks.setdefault("format", "json")
         return args, problems
 
     def run(self, steps, ctx, timed=True):

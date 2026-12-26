@@ -88,9 +88,11 @@ impl Settled {
         if json {
             return json!({"action": action, "settle": self.status, "ui": snapshot}).to_string();
         }
+        // Beside a screen the status is one more field of the reply, named as in the JSON.
         format!(
-            "{action}\n{} after {} ms.\n{}",
-            self.status.reason.text(),
+            "{action}\nsettle={{\"reason\": {}, \"settled\": {}, \"waited_ms\": {}}}\n{}",
+            json!(self.status.reason),
+            self.status.settled,
             self.status.waited_ms,
             snapshot.text()
         )

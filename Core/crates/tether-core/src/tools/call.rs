@@ -122,7 +122,7 @@ impl WaitCondition {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScreenRequest {
     pub interactive_only: bool,
-    /// JSON (the default) or text.
+    /// Text (the default) or JSON.
     pub json: bool,
 }
 
@@ -133,6 +133,8 @@ pub struct ActionObservation {
     pub snapshot: bool,
     pub diff: bool,
     pub interactive_only: bool,
+    /// A returned screen is text unless the call says json; anything else is JSON unless it
+    /// says text.
     pub json: bool,
     /// For a call without `wait_for` or `settle`: the longest time to wait for the screen to
     /// come to rest before reading it (the top-level `timeout_ms`). `None` is the default.
@@ -141,8 +143,8 @@ pub struct ActionObservation {
     /// quiet screen itself, so no further read follows it.
     pub settle: bool,
     /// A batch with `return_ui` sets this on a step whose `wait_for` did not ask for the
-    /// screen: when the wait runs out, the step fails with the current screen, in `ui`.
-    pub screen_on_timeout: bool,
+    /// screen: when the wait runs out, the step fails with the current screen, shown this way.
+    pub screen_on_timeout: Option<ScreenRequest>,
 }
 
 impl ActionObservation {
@@ -217,9 +219,12 @@ impl ActionObservation {
             snapshot,
             diff,
             interactive_only,
-            json: args.choice("format", &["text", "json"])? != Some("text"),
+            json: match args.choice("format", &["text", "json"])? {
+                Some(format) => format == "json",
+                None => !snapshot,
+            },
             settle,
-            screen_on_timeout: false,
+            screen_on_timeout: None,
         })))
     }
 }
@@ -271,8 +276,8 @@ pub struct BatchStep {
     pub when: Option<WaitCondition>,
     /// Run the step again until this holds, judged on live reads (`timeout_ms` unused).
     pub repeat_until: Option<RepeatUntil>,
-    /// For the last step of a batch with `return_ui`: limit the returned screen to controls.
-    pub ui_interactive_only: bool,
+    /// For the last step of a batch with `return_ui`: how the returned screen is shown.
+    pub ui: ScreenRequest,
 }
 
 /// `repeat_until` on a batch step: the condition and the most times the step may run.
@@ -1066,7 +1071,8 @@ impl ToolCall {
                 args.choice("format", &["text", "json"])?;
                 return Ok(None);
             }
-            settle_options(true).map(Some)
+            // With `return_ui` the settled screen is returned, which is text like any other.
+            settle_options(!args.bool("return_ui")?.unwrap_or(false)).map(Some)
         };
         let motion = || -> Result<Motion, ToolFailure> {
             let endpoints = ["from_x", "from_y", "to_x", "to_y"];
@@ -1545,7 +1551,7 @@ impl ToolCall {
                     gone,
                 } = WaitCondition::parse(args, false)?;
                 let interactive_only = args.bool("interactive_only")?.unwrap_or(false);
-                let json = args.choice("format", &["text", "json"])? != Some("text");
+                let json = args.choice("format", &["text", "json"])? == Some("json");
                 let return_ui = args.bool("return_ui")?.unwrap_or(false);
                 if interactive_only && !return_ui {
                     return Err(invalid(
@@ -1949,17 +1955,17 @@ impl ToolCall {
                                 "the final action has return_ui false, but the batch returns its screen. Remove return_ui from the final action, or from the batch.".into(),
                             ));
                         }
-                        // The batch hands its screen back in JSON, whatever format the step
-                        // would have used for its own answer.
-                        arguments.insert("format".into(), Value::String("json".into()));
                         arguments.insert("return_ui".into(), Value::Bool(true));
                     }
                     let mut parsed = ParsedCall::parse(step_tool, &arguments, home)
                         .map_err(|e| step_error(e.to_string()))?;
-                    let ui_interactive_only = parsed
-                        .observation
-                        .as_ref()
-                        .is_some_and(|o| o.interactive_only);
+                    let ui = ScreenRequest {
+                        interactive_only: parsed
+                            .observation
+                            .as_ref()
+                            .is_some_and(|o| o.interactive_only),
+                        json: parsed.observation.as_ref().is_some_and(|o| o.json),
+                    };
                     if repeat_until.is_some() {
                         // Each run is judged by the batch on its own reads, and the screen it
                         // returns for return_ui is the read that met the condition.
@@ -1973,21 +1979,19 @@ impl ToolCall {
                         include_image: include_image.unwrap_or(index + 1 == items.len()),
                         when,
                         repeat_until,
-                        ui_interactive_only,
+                        ui,
                     });
                 }
-                if return_ui {
+                if return_ui && let Some(ui) = steps.last().map(|s| s.ui) {
                     // A wait that runs out in the middle of the batch stops it, and the agent
                     // gets the screen it was left at, as the final action's return_ui would.
-                    let interactive_only = steps.last().is_some_and(|s| s.ui_interactive_only);
                     for step in &mut steps {
                         if let Some(o) = step.parsed.observation.as_deref_mut()
                             && o.wait.is_some()
                             && !o.snapshot
                             && !o.diff
                         {
-                            o.screen_on_timeout = true;
-                            o.interactive_only = interactive_only;
+                            o.screen_on_timeout = Some(ui);
                         }
                     }
                 }
