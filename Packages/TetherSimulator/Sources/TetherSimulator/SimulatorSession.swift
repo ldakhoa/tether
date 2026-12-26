@@ -1791,13 +1791,13 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     private func installApp(at url: URL, restoring: String?) async throws {
         try checkOpen()
-        let bundle = try await AppBundleInfo.read(at: url)
+        let (bundle, staged) = try await SimulatorStaging(directory: stagingDirectory).installation(of: url)
+        defer { staged.remove() }
         if let restoring, bundle.bundleID != restoring {
             throw DeviceError.operationFailed("The saved app's identifier changed.")
         }
         if let mismatch = bundle.simulatorMismatch { throw DeviceError.operationFailed(mismatch) }
-        let staged = try await SimulatorStaging(directory: stagingDirectory).copies(of: [url])
-        defer { staged.remove() }
+        try Task.checkCancellation()
         try await simctl.check(
             ["install", device.id.rawValue] + staged.paths, timeout: .seconds(300), operation: "to install \(url.lastPathComponent)")
         if let restoring {
