@@ -17,7 +17,8 @@ import TetherSimulatorBridge
 /// Accessibility Inspector does. It stays on: Tether does not turn it off when the session
 /// ends, and the device keeps it across reboots until the device is erased. Apps on that
 /// simulator load their accessibility support at launch, as they do when Accessibility
-/// Inspector or VoiceOver has been used on the device.
+/// Inspector or VoiceOver has been used on the device. A sandboxed worker sets the same
+/// preference before boot so SpringBoard can answer the first accessibility request.
 ///
 /// Other persistent changes are only the ones a caller asks for: settings, the network route,
 /// installed apps and their data. A simulated location is tied to the boot and forgotten at the
@@ -26,7 +27,7 @@ public final class SimulatorBackend: DeviceBackend {
     public let id = SimulatorMapping.backendID
     public let displayName = "Simulators"
 
-    private struct Connection: Sendable {
+    struct Connection: Sendable {
         let access: SharedSimulatorSet?
         let deviceSet: TSBDeviceSet
         let simctl: Simctl
@@ -42,7 +43,7 @@ public final class SimulatorBackend: DeviceBackend {
     private let developerDirectoryOverride: URL?
     private let deviceSetPathOverride: URL?
     private let dedicatedSet: (any DedicatedSimulatorSet)?
-    private let networkRouteDirectory: URL?
+    let networkRouteDirectory: URL?
     private let reportBootStage: @Sendable (SimulatorBootStage) -> Void
     private let bootStalled: @Sendable (DeviceID, SimulatorBootStage) -> Void
     private let started: @Sendable (DeviceID) -> Void
@@ -50,6 +51,7 @@ public final class SimulatorBackend: DeviceBackend {
     private let slimChoices: SimulatorSlimChoices
     let serviceRecovery: SimulatorServiceRecovery?
     let createTimeout: Duration
+    let sandbox: SimulatorSandbox?
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
     /// Coalesces bursts of CoreSimulator notifications into one snapshot.
@@ -80,6 +82,9 @@ public final class SimulatorBackend: DeviceBackend {
     ///   a device whose data or runtime is missing as unavailable, and may end a broken service
     ///   (see `SimulatorServiceRecovery`). A headless host passes one; nil keeps the errors as
     ///   CoreSimulator gave them.
+    /// - Parameter sandbox: Boots every simulator in this sandbox, and fails a boot whose device is
+    ///   not in it. For a Fleet worker's own device set: a device that someone else booted in the
+    ///   set is shut down.
     public init(
         developerDirectory: URL? = nil, deviceSetPath: URL? = nil, networkRouteDirectory: URL? = nil,
         dedicatedSet: (any DedicatedSimulatorSet)? = nil,
@@ -89,8 +94,10 @@ public final class SimulatorBackend: DeviceBackend {
         bootsSlim: @escaping @Sendable () -> Bool = { false },
         slimChoices: SimulatorSlimChoices = .standard,
         serviceRecovery: SimulatorServiceRecovery? = nil,
-        createTimeout: Duration = .seconds(120)
+        createTimeout: Duration = .seconds(120),
+        sandbox: SimulatorSandbox? = nil
     ) {
+        self.sandbox = sandbox
         self.createTimeout = createTimeout
         self.developerDirectoryOverride = developerDirectory
         self.deviceSetPathOverride = dedicatedSet?.directory ?? deviceSetPath
@@ -144,7 +151,7 @@ public final class SimulatorBackend: DeviceBackend {
     /// The devices as CoreSimulator lists them, without the problems `serviceRecovery` noted.
     func listedDevices() async throws -> [DeviceDescriptor] {
         let connection = try await connectionOrThrow()
-        return try await runBlocking { Self.snapshot(of: connection.deviceSet) }
+        return try await runBlocking { self.snapshot(of: connection.deviceSet) }
     }
 
     /// Shows a shut-down device whose data or runtime is missing as unavailable, with the sentence
@@ -282,6 +289,10 @@ public final class SimulatorBackend: DeviceBackend {
         let allowed = options.timeouts?.limit(for: .simulator, slim: slim || (tier.map { $0.name != .stock } ?? false))
         let deadline = allowed.map { began + .seconds($0) }
         func time(_ standard: Duration) -> Duration { deadline.map { max(.zero, $0 - .now) } ?? standard }
+        let isRunning = [.booted, .booting].contains(SimulatorMapping.state(raw: info.state))
+        if isRunning { try sandbox?.requireVerifiedBoot(Self.bootRecord(info)) }
+        if !isRunning, sandbox != nil { SimulatorBootState.shared.forget(info.udid) }
+        let environment = try sandbox?.prepare(info, tools: sandboxTools, starts: !isRunning) ?? [:]
         var startedSlim = false
         var startsHere = true
         switch SimulatorMapping.state(raw: info.state) {
@@ -289,9 +300,11 @@ public final class SimulatorBackend: DeviceBackend {
             startsHere = false
         case .shuttingDown:
             try await waitForState(of: device, timeout: time(.seconds(120))) { $0 == .shutdown }
-            startedSlim = try await startBoot(device, services: services, required: tier != nil, timeout: time(.seconds(300)))
+            startedSlim = try await startBoot(
+                device, services: services, required: tier != nil, environment: environment, timeout: time(.seconds(300)))
         default:
-            startedSlim = try await startBoot(device, services: services, required: tier != nil, timeout: time(.seconds(300)))
+            startedSlim = try await startBoot(
+                device, services: services, required: tier != nil, environment: environment, timeout: time(.seconds(300)))
         }
         reportBootStage(.state)
         try await waitForState(of: device, timeout: time(.seconds(300))) { $0 == .booted }
@@ -323,6 +336,9 @@ public final class SimulatorBackend: DeviceBackend {
         // logo is still up; SpringBoard answering accessibility means the UI can take input.
         reportBootStage(.interface)
         try await waitForUserInterface(of: device, scale: info.mainScreenScale, until: screen.interface(at: .now))
+        if sandbox != nil {
+            try await confirmSandbox(of: device, environment: environment, simctl: connection.simctl)
+        }
         reportBootStage(.ready)
         scheduleSnapshot(connection.deviceSet)
         if startsHere { started(id) }
@@ -359,6 +375,7 @@ public final class SimulatorBackend: DeviceBackend {
             throw DeviceError.deviceNotFound(id.rawValue)
         }
         guard descriptor.state == .booted else { throw DeviceError.notBooted(descriptor.name) }
+        try await requireRunningSandbox(device)
 
         let display = try? await openDisplay(of: device, scale: info.mainScreenScale)
         let hid = try? await runBlocking { try TSBHIDClient(device: device) }
@@ -375,7 +392,8 @@ public final class SimulatorBackend: DeviceBackend {
         return SimulatorSession(
             device: descriptor, bridgeDevice: device, display: display, hid: hid, orientation: orientation, simctl: connection.simctl,
             displayScale: info.mainScreenScale, isFoldable: integrated.count > 1,
-            networkRouteDirectory: networkRouteDirectory ?? NetworkRouteLibrary.defaultDirectory)
+            networkRouteDirectory: networkRouteDirectory ?? NetworkRouteLibrary.defaultDirectory,
+            stagingDirectory: sandbox?.stagingDirectory(info.udid), networkProxyPort: sandbox?.proxyPort(info.udid))
     }
 
     // MARK: Connecting
@@ -471,7 +489,7 @@ public final class SimulatorBackend: DeviceBackend {
         try? await bridgeDevice(id).1.info().dataPath
     }
 
-    private func bridgeDevice(_ id: DeviceID) async throws -> (Connection, TSBDevice) {
+    func bridgeDevice(_ id: DeviceID) async throws -> (Connection, TSBDevice) {
         let connection = try await connectionOrThrow()
         let device = try await runBlocking { connection.deviceSet.device(withUDID: id.rawValue) }
         guard let device else { throw DeviceError.deviceNotFound(id.rawValue) }
@@ -497,7 +515,7 @@ public final class SimulatorBackend: DeviceBackend {
                 self.state.withLock { $0.isObserving = false }
                 return
             }
-            self.changes.send(self.marked((try? await runBlocking { Self.snapshot(of: connection.deviceSet) }) ?? []))
+            self.changes.send(self.marked((try? await runBlocking { self.snapshot(of: connection.deviceSet) }) ?? []))
             let deviceSet = connection.deviceSet
             self.watchSharedCaches(deviceSet)
             do {
@@ -546,17 +564,21 @@ public final class SimulatorBackend: DeviceBackend {
         snapshotQueue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
             guard let self else { return }
             self.snapshotPending.withLock { $0 = false }
-            let devices = self.marked(Self.snapshot(of: deviceSet))
+            let devices = self.marked(self.snapshot(of: deviceSet))
             if devices != self.changes.latest {
                 self.changes.send(devices)
             }
         }
     }
 
-    private static func snapshot(of deviceSet: TSBDeviceSet) -> [DeviceDescriptor] {
+    private func snapshot(of deviceSet: TSBDeviceSet) -> [DeviceDescriptor] {
         // One read of the record for the whole list.
         let temporary = TemporarySimulatorRecord.standard.ids
-        return SimulatorMapping.descriptors(for: deviceSet.deviceInfos().map { record(from: $0, temporary: temporary) })
+        let devices = SimulatorMapping.descriptors(for: deviceSet.deviceInfos().map { Self.record(from: $0, temporary: temporary) })
+        guard sandbox != nil else { return devices }
+        // A device that is off will start in the sandbox or not at all. One that runs says so
+        // itself, once it was checked.
+        return devices.map(SimulatorSandbox.offer)
     }
 
     /// Asked once: a Mac's graphics processor does not come and go.
@@ -583,6 +605,7 @@ public final class SimulatorBackend: DeviceBackend {
             hasMetal: hasMetal,
             isSlim: boot?.slim ?? false,
             serviceTier: boot?.serviceTier,
+            isSandboxed: boot?.sandboxPorts != nil,
             isTemporary: (temporary ?? TemporarySimulatorRecord.standard.ids).contains(info.udid),
             sharedCache: sharedCache(of: info),
             sharedCacheBuilding: info.runtimeIdentifier.map(SharedCacheBuilds.shared.isBuilding) ?? false
@@ -601,7 +624,7 @@ public final class SimulatorBackend: DeviceBackend {
 
     /// Whether the device's current boot was a slim one, from the record `boot(_:options:)`
     /// left; only booting and booted devices have a current boot.
-    private static func bootRecord(_ info: TSBDeviceInfo) -> SimulatorBootState.Record? {
+    static func bootRecord(_ info: TSBDeviceInfo) -> SimulatorBootState.Record? {
         let state = SimulatorMapping.state(raw: info.state)
         guard state == .booted || state == .booting else { return nil }
         return SimulatorBootState.shared.record(udid: info.udid, bootTime: SimulatorBootState.bootTime(dataPath: info.dataPath))
@@ -611,9 +634,21 @@ public final class SimulatorBackend: DeviceBackend {
 
     /// Starts the boot; with `slim`, through `SimulatorSlimBoot`'s launchd override store.
     /// Returns whether this call started a slim boot.
-    private func startBoot(_ device: TSBDevice, services: [String], required: Bool, timeout: Duration) async throws -> Bool {
-        let udid = device.info().udid
-        let restoreError = DeviceError.operationFailed("Could not restore the simulator’s service settings.")
+    private func startBoot(
+        _ device: TSBDevice, services: [String], required: Bool, environment: [String: String], timeout: Duration
+    ) async throws -> Bool {
+        let info = device.info()
+        let udid = info.udid
+        if sandbox != nil {
+            guard SimulatorMapping.state(raw: info.state) == .shutdown, let path = info.dataPath
+            else { throw SimulatorSandboxFailure.unusableFolder }
+            try SimulatorSandbox.prepareAccessibility(dataPath: path, udid: udid)
+        }
+        let restoreError: any Error = if sandbox != nil {
+            SimulatorSandboxFailure.unusableFolder
+        } else {
+            DeviceError.operationFailed("Could not restore the simulator’s service settings.")
+        }
         // A slim boot that a dead process left half done would otherwise make this boot (and
         // Xcode's next one) slim.
         guard SimulatorSlimBoot.restore(udid: udid) else { throw restoreError }
@@ -624,13 +659,14 @@ public final class SimulatorBackend: DeviceBackend {
                 slimmed = true
             } catch {
                 guard SimulatorSlimBoot.restore(udid: udid) else { throw restoreError }
+                if sandbox != nil { throw SimulatorSandboxFailure.unusableFolder }
                 if required { throw DeviceError.operationFailed("Could not prepare the requested service tier.") }
             }
         }
         // launchd_sim has read the store by the time the boot call returns.
         do {
             try await awaitBridge(timeout: timeout, operation: "booting") { resume in
-                device.boot { error in resume(error.map { .failure($0) } ?? .success(())) }
+                device.boot(environment: environment) { error in resume(error.map { .failure($0) } ?? .success(())) }
             }
         } catch {
             guard !slimmed || SimulatorSlimBoot.restore(udid: udid) else { throw restoreError }

@@ -415,6 +415,23 @@ runs the simulator, and it can read and write that user's files outside the simu
 code, keys, the Tether state folder. An Android emulator is a virtual machine, and an app in it
 does not see the Mac's files.
 
+An app in a simulator can also open the Mac's `localhost` ports and that user's Unix sockets, start
+the Mac's own programs, end that user's processes, and read the arguments and environment they were
+started with, tokens included. The data of every other simulator of that user is open to it too, so
+an app one person installs can read what another person's app stored on a different simulator of the
+same Mac.
+
+A macOS account made for the fleet limits this to what that account has. The files of the other
+accounts are closed to it when their home folders are: other accounts can often list a home folder,
+so set it to its owner only (`chmod 700 ~`). macOS does not let it end processes of other accounts
+or read their environment. What the account does not change: every `localhost` port of the Mac stays
+open to it, whichever account listens there, and simulators in the same account can still read each
+other's data. Do not make it an administrator, because administrators can change what is in
+`/Applications`.
+
+A single-use worker can keep its simulators [in a sandbox](#simulators-in-a-sandbox), which closes
+most of this.
+
 Unless told otherwise, a Mac asks the person at it before an install. Once it installs without
 asking (the host was started with `--allow install_app` or `--allow all`, or the person at the Mac
 answered **Always**), those the answer covers can run code as that user: members who hold one of
@@ -437,6 +454,51 @@ An installed build also receives what the hub's
 app on a device, from the hub's builds or another way, can install one with that ID that shows or
 sends the values, so keep them to what those people may know. That holds for arguments as much as
 for variables, and arguments do not make a flow run private.
+
+### Simulators in a sandbox
+
+With [`"sandbox"`](fleet-disposable-workers.md#simulators-in-a-sandbox) a single-use worker runs its
+simulators in a sandbox of macOS. The kernel then refuses their apps, and everything else on the
+device:
+
+- reading and writing files outside the device's own folders, except the runtime and the parts of
+  macOS every program reads. That includes the data of other simulators and the Tether state folder;
+- starting the Mac's own programs;
+- ending processes outside the device, reading their memory and listing them;
+- outbound connections to the Mac's `localhost`, except the ports the target names and one port
+  per device for Tether's capture proxy. The proxy refuses loopback destinations.
+- outbound connections over IPv6 and multipath TCP to anywhere but those ports. The sandbox cannot
+  tell every IPv6 way to write the Mac's own address from other addresses. An app that needs a
+  server with nothing but IPv6 does not reach it.
+- outbound connections to Unix sockets outside the device's own folders, except the system
+  sockets for `mDNSResponder` and `syslog`.
+
+**What it does not cover:**
+
+- **The arguments and environment of the user's other processes can be read** by an app that guesses
+  a process number. macOS does not ask the sandbox about it. A token that a program was started with
+  is open to the app. Only a macOS account of its own closes this.
+- **The local network and the internet stay open over IPv4.** Apps may be able to reach services on
+  the Mac's network addresses. They can also bind ports and accept incoming connections on the Mac's addresses.
+- **An allowed loopback port can change hands.** The sandbox checks port numbers. It cannot tell
+  which service is listening. The capture proxy's port is chosen at boot and is free between
+  captures. Keep sensitive services off the declared ports and the proxy range (30000–39999).
+- **Apps can read the user's global preferences.**
+- **Shared memory of the user's other programs** can be opened by an app that knows its name.
+- **The Mac's process manager answers.** The device needs the system service `runningboard` to install
+  apps, so an app can talk to it. An app can also ask for a task name port, which tells who a process
+  is and gives no control over it.
+- **The kernel, the graphics card and the simulator service are shared.** The sandbox is not a
+  virtual machine, and `isolation=vm` does not match such a device.
+- **It rests on functions of macOS that Apple does not document.** A new macOS or Xcode can stop it.
+  Tether checks each device after every boot and while it runs, and then offers none.
+- Between two checks, ten seconds apart, a device that got out of its sandbox would not be noticed.
+- Tether itself is outside the sandbox. It refuses to follow a symbolic link in a device's folder,
+  but an app that swaps a folder for a link in the instant after that look could redirect one of its
+  reads or writes.
+
+So use it together with an account made for the fleet, not in place of one: the account protects
+what the sandbox leaves open, and the sandbox keeps the simulators of one account apart.
 
 ## What an admission program can reach
 

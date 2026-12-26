@@ -266,13 +266,16 @@ one token.
 
 A host writes one line when it does not trust something of its own machine: an event in
 `tether serve --json` and in the log of a worker's slot, or the sentence in a terminal. The line
-names no folder. A worker ends with an `error` after the first two; a host goes on after the third.
+names no folder. A worker ends with an `error` after the first two and the last; a host goes on after
+the third.
 
 | Event | Why | What to do |
 | --- | --- | --- |
 | `root_rejected` | A disposable worker's state folder or its pool belongs to another account, can be opened by others, is a link, or was replaced while the worker ran. | Look at who owns the folder and why it changed. Then give it back to the account that runs the worker, with `chmod 700`, or use a new folder. [`tether-fleet doctor worker`](fleet-cli.md#check-a-host-locally) checks both. |
 | `sandbox_rejected` | The private storage that keeps the worker's device apart from every other one failed its check: it is open to others, was changed or replaced, or holds something else. | Do not start the worker again in this folder. Inspect it, then see [Verify retirement](fleet-disposable-workers.md#verify-retirement). |
 | `adb_server_rejected` | A program that is not an adb server answers on adb's port, 5037 or `ANDROID_ADB_SERVER_PORT`, so the Mac lists no real Android devices. | Find it with `lsof -nP -iTCP:5037 -sTCP:LISTEN` and stop it. The Mac finds adb again by itself and writes `adb_server_accepted`. An adb server is used whoever on this Mac started it. |
+| `simulator_sandbox_failed` | A simulator that has to run [in a sandbox](fleet-disposable-workers.md#simulators-in-a-sandbox) was not in it, or this Mac lacks what that needs. `problem` says which. No simulator is offered. | Look `problem` up in the [table](fleet-disposable-workers.md#simulators-in-a-sandbox). |
+| `simulator_sandbox_passed` | The named simulator passed the sandbox check for this boot. | A pass clears the pool warning for the target. A warning from an individual worker clears when that worker passes. Starting a worker alone does not clear either warning. |
 
 A Mac joined to a hub also tells the hub, once until it is over: `host.refused` and
 `host.refusal_ended` in the [recent events](fleet-hub.md#recent-hub-events), with the reason

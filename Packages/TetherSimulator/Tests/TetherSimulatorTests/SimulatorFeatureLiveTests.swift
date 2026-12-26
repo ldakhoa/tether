@@ -27,7 +27,7 @@ struct SimulatorFeatureLiveTests {
     }
 
     func withSession(_ body: (SimulatorSession) async throws -> Void) async throws {
-        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        let session = try await LiveSimulator.backend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
         do {
             try await body(session)
         } catch {
@@ -158,6 +158,14 @@ struct SimulatorFeatureLiveTests {
 
     @Test func streamsAndReadsBackTheFixturesLog() async throws {
         try await withSession { session in
+            if LiveSimulator.sandbox != nil {
+                #expect(!session.capabilities.contains(.logs))
+                await #expect(throws: DeviceError.unsupported("reading logs in the simulator sandbox")) {
+                    try await session.recentLogs(matching: .everything, last: .seconds(120), limit: 50)
+                }
+                #expect(session.runningLogChildren == 0)
+                return
+            }
             try await ensureFixture(session)
             let filter = LogFilter(subsystem: FixtureApp.subsystem, messageContains: "fixture launched")
             let reader = Task { () -> LogEntry? in
@@ -191,7 +199,15 @@ struct SimulatorFeatureLiveTests {
     }
 
     @Test func invalidatingTheSessionEndsItsLogStreams() async throws {
-        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        let session = try await LiveSimulator.backend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        if LiveSimulator.sandbox != nil {
+            await #expect(throws: DeviceError.unsupported("reading logs in the simulator sandbox")) {
+                for try await _ in session.logStream(matching: .everything) { Issue.record("Unexpected log in a sandbox") }
+            }
+            #expect(session.runningLogChildren == 0)
+            await session.invalidate()
+            return
+        }
         let (entries, arrived) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let reader = Task {
             defer { arrived.finish() }
@@ -324,7 +340,7 @@ struct SimulatorFeatureLiveTests {
             let fresh = SimulatedLocations(store: SimulatorBootState(directory: SimulatorBootState.defaultDirectory))
             #expect(session.bootTime != nil)
             #expect(fresh.location(for: udid, bootTime: session.bootTime)?.latitude == 10.5)
-            let other = try await SimulatorBackend().openSimulatorSession(for: DeviceID(udid))
+            let other = try await LiveSimulator.backend().openSimulatorSession(for: DeviceID(udid))
             #expect(try await other.settings().simulatedLocation?.longitude == 20.25)
             await other.invalidate()
 

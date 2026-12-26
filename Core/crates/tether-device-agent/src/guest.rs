@@ -396,6 +396,11 @@ pub(crate) fn sentence(failure: &ToolFailure) -> &'static str {
             guest::UNANSWERED
         }
         ToolFailure::Failed(message) if message.starts_with(NO_REPORT) => guest::NO_REPORT_YET,
+        ToolFailure::Failed(message)
+            if message.contains("does not support reading logs in the simulator sandbox") =>
+        {
+            guest::SANDBOX_LOGS
+        }
         // Every tool words a missing ability this way (`DeviceError::Unsupported`).
         ToolFailure::Failed(message) if message.contains("does not support") => {
             guest::NOT_THIS_DEVICE

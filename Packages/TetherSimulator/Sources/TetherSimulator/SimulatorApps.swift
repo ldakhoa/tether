@@ -98,15 +98,18 @@ enum AppIcon {
     /// ship the same, so the loose files cover apps built with Xcode and the system apps. Nil when
     /// the bundle has none.
     static func png(forBundleAt bundle: URL) -> Data? {
-        let plistURL = bundle.appending(path: "Info.plist")
-        guard let data = FileManager.default.contents(atPath: plistURL.path),
+        // The device set may be on another disk, behind a link. A link inside the bundle is not
+        // followed: an app can put one there, to a file of the Mac.
+        let bundle = bundle.resolvingSymlinksInPath()
+        guard let data = SimulatorStateFile.contents(of: bundle.appending(path: "Info.plist")),
             let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         else { return nil }
         let names = iconNames(inInfoPlist: plist)
         guard !names.isEmpty, let files = try? FileManager.default.contentsOfDirectory(atPath: bundle.path) else { return nil }
         var best: (image: CGImage, width: Int)?
         for file in candidateFiles(files, names: names) {
-            guard let source = CGImageSourceCreateWithURL(bundle.appending(path: file) as CFURL, nil),
+            guard let data = SimulatorStateFile.contents(of: bundle.appending(path: file)),
+                let source = CGImageSourceCreateWithData(data as CFData, nil),
                 let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
             else { continue }
             if image.width > (best?.width ?? 0) { best = (image, image.width) }

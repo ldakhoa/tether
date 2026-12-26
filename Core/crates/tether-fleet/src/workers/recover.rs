@@ -1458,7 +1458,7 @@ pub(super) mod tests {
         refused(&w, &fake, "unexpected");
         std::fs::remove_file(set.join("note")).unwrap();
         recover(&w.file, 1, true, &fake).unwrap();
-        assert!(fake.deleted.borrow().iter().any(|id| id == device));
+        assert_eq!(*fake.deleted.borrow(), [UDID, device]);
         assert!(!seed.exists());
         assert!(left_nothing(&w.file, 1, &fake));
     }

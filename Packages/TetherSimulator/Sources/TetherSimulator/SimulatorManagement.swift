@@ -177,10 +177,12 @@ extension SimulatorBackend {
         let simctl = try await simctlOrThrow()
         let output = try await simctl.check(["list", "-j", "devicetypes", "runtimes"], timeout: .seconds(60), operation: "to list device types and runtimes")
         let json = Data(output.standardOutput.utf8)
-        return try SimulatorCatalog.blueprints(
+        let blueprints = try SimulatorCatalog.blueprints(
             json, metal: Self.hasMetal, integratedScreens: SimulatorCatalog.integratedScreens(bundlePath:))
             + SimulatorCatalog.models(
                 json, metal: Self.hasMetal, integratedScreens: SimulatorCatalog.integratedScreens(bundlePath:))
+        guard sandbox != nil else { return blueprints }
+        return blueprints.map(SimulatorSandbox.offer)
     }
 
     /// Creates a shut-down simulator after checking the runtime can run the device type, so the
@@ -307,5 +309,6 @@ extension SimulatorBackend {
         let simctl = try await simctlOrThrow()
         try await simctl.check(["delete", id.rawValue], timeout: .seconds(120), operation: "to delete \(device.name)")
         SimulatorBootState.shared.forget(id.rawValue)
+        sandbox?.forget(id.rawValue)
     }
 }

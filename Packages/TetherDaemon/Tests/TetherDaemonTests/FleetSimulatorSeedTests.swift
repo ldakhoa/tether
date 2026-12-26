@@ -28,7 +28,7 @@ struct FleetSimulatorSeedTests {
 
     private func seed(
         _ state: URL, on source: FakeBackend, copy: @escaping FleetSimulatorSeed.Copy = Self.copy,
-        importing: FleetSimulatorSeed.Import? = nil, deleted: @escaping @Sendable (DeviceID, URL) -> Void = { _, _ in }
+        importing: FleetSimulatorSeed.Import? = nil, deleted: @escaping @Sendable (DeviceID, URL) throws -> Void = { _, _ in }
     ) -> FleetSimulatorSeed {
         FleetSimulatorSeed(
             state: state, source: Self.saved, copy: copy,
@@ -41,7 +41,7 @@ struct FleetSimulatorSeedTests {
                 return try await source.createDevice(name: name, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3")
             },
             deleting: { id, set in
-                deleted(id, set)
+                try deleted(id, set)
                 try FileManager.default.removeItem(at: set.appending(path: id.rawValue))
             }
         )
@@ -65,6 +65,168 @@ struct FleetSimulatorSeedTests {
             #expect(try FileManager.default.contentsOfDirectory(atPath: state.path).isEmpty)
             try await slot.retire()
             #expect(try await source.devices().isEmpty)
+        }
+    }
+
+    private static func sample(in data: URL, id: String = "com.example.Notes") throws -> URL {
+        let bundle = data.appending(path: "Containers/Bundle/Application/\(UUID())/Notes.app", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id], format: .binary, options: 0)
+        try plist.write(to: bundle.appending(path: "Info.plist"))
+        let binary = bundle.appending(path: "Notes")
+        try Data([1, 2, 3]).write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        return bundle
+    }
+
+    @Test(arguments: ["symlink", "hardlink", "parent", "duplicate"])
+    func ambiguousOrLinkedBundlesCannotBeRegistered(_ fault: String) async throws {
+        try await withState { state in
+            let manager = FileManager.default
+            let data = state.appending(path: "data")
+            let bundle = try Self.sample(in: data)
+            let outside = state.appending(path: "outside")
+            let link = bundle.appending(path: "Resource")
+            try Data([42]).write(to: outside)
+            switch fault {
+            case "symlink": try manager.createSymbolicLink(at: link, withDestinationURL: outside)
+            case "hardlink": try manager.linkItem(at: outside, to: link)
+            case "parent":
+                let parent = data.appending(path: "Containers")
+                let moved = state.appending(path: "moved")
+                try manager.moveItem(at: parent, to: moved)
+                try manager.createSymbolicLink(at: parent, withDestinationURL: moved)
+            default: _ = try Self.sample(in: data)
+            }
+            #expect(throws: DeviceError.self) { try FleetSavedApps(device: state) }
+            #expect(try Data(contentsOf: outside) == Data([42]))
+        }
+    }
+
+    @Test func internalLinksStayInTheOriginalOfflineBundle() async throws {
+        try await withState { state in
+            let manager = FileManager.default
+            let bundle = try Self.sample(in: state.appending(path: "data"))
+            let nested = bundle.appending(path: "Resources")
+            try manager.createDirectory(at: nested, withIntermediateDirectories: false)
+            try manager.createSymbolicLink(atPath: nested.appending(path: "Alias").path, withDestinationPath: "../Notes")
+            let apps = try #require(try FleetSavedApps(device: state))
+            let session = FakeSession(device: FakeBackend.sampleDevices()[0])
+            await #expect(throws: DeviceError.self) {
+                try await apps.register(in: session, freeDisk: UInt64.max) {}
+            }
+            #expect(session.events.isEmpty)
+            try await apps.register(in: session, freeDisk: 0) {}
+            #expect(session.events == [.install(bundle)])
+            try manager.moveItem(at: bundle, to: state.appending(path: "moved.app"))
+            try manager.createDirectory(at: bundle, withIntermediateDirectories: false)
+            let next = FakeSession(device: FakeBackend.sampleDevices()[0])
+            await #expect(throws: DeviceError.self) {
+                try await apps.register(in: next, freeDisk: 0) {}
+            }
+            #expect(next.events.isEmpty)
+        }
+    }
+
+    @Test func theUnbootedSlotRemovesItsOfflineSeedOnRetirement() async throws {
+        try await withState { state in
+            let source = FakeBackend(devices: [], useSimulatorUUIDs: true)
+            let saved = seed(state, on: source, copy: { folder in
+                let result = try Self.copy(folder)
+                _ = try Self.sample(in: folder.appending(path: "data"))
+                return result
+            })
+            let slot = try await slot(source, saved)
+            #expect(FileManager.default.fileExists(atPath: saved.directory.path))
+            try await slot.retire()
+            #expect(!FileManager.default.fileExists(atPath: saved.directory.path))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func unconfirmedSeedRemovalKeepsTheSlotParked(sandboxed: Bool) async throws {
+        try await withState { state in
+            let calls = Mutex(0)
+            let source = FakeBackend(devices: [], useSimulatorUUIDs: true)
+            let saved = seed(state, on: source, copy: { folder in
+                let result = try Self.copy(folder)
+                _ = try Self.sample(in: folder.appending(path: "data"))
+                return result
+            }, deleted: { _, _ in
+                calls.withLock { $0 += 1 }
+                throw Refused()
+            })
+            let set = try FleetDeviceSet(state: state)
+            let sandbox = FleetSlotSandbox(
+                failure: { _ in nil }, passed: { _ in Issue.record("Offered an unconfirmed copy") },
+                report: { _, _, _ in Issue.record("Cleanup is not a sandbox failure") })
+            let slot = try await FleetSimulatorSlot.create(
+                on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", deviceSet: set,
+                seed: saved, sandbox: sandboxed ? sandbox : nil, syncs: { false })
+            let id = slot.created.id
+            let data = set.directory.appending(path: "\(id.rawValue)/data")
+            try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+            try set.bindDevice(id.rawValue, fromSavedDevice: true)
+            await #expect(throws: Refused.self) { try await slot.boot(id) }
+            #expect(try await slot.devices().isEmpty)
+            #expect(try await source.devices().first?.state == .shutdown)
+            for _ in 0..<2 {
+                await #expect(throws: DeviceError.self) { try await slot.retire() }
+                #expect(calls.withLock { $0 } == 1)
+                #expect(FileManager.default.fileExists(atPath: saved.directory.path))
+                #expect(FileManager.default.fileExists(atPath: set.directory.appending(path: ".tether-pending").path))
+                #expect(try await source.devices().first?.id == id)
+            }
+        }
+    }
+
+    @Test(arguments: ["success", "mismatch", "cancel"])
+    func restoreRunsOnceBeforeTheFirstClaim(_ outcome: String) async throws {
+        try await withState { state in
+            let sessions = Mutex<[FakeSession]>([])
+            let source = FakeBackend(devices: [], useSimulatorUUIDs: true, makeSession: { device in
+                let session = FakeSession(device: device)
+                sessions.withLock { $0.append(session) }
+                if outcome == "cancel" { withUnsafeCurrentTask { $0?.cancel() } }
+                return session
+            })
+            let saved = seed(state, on: source, copy: { folder in
+                let result = try Self.copy(folder)
+                let data = folder.appending(path: "data")
+                _ = try Self.sample(in: data, id: outcome == "mismatch" ? "com.apple.Preferences" : "com.example.Notes")
+                return result
+            })
+            let slot = try await slot(source, saved)
+            let id = slot.created.id
+            await #expect(throws: DeviceError.self) { try await slot.openSession(for: id) }
+            let boot = Task { try await slot.boot(id) }
+            switch outcome {
+            case "cancel": await #expect(throws: CancellationError.self) { try await boot.value }
+            case "mismatch": await #expect(throws: DeviceError.self) { try await boot.value }
+            default: try await boot.value
+            }
+            let first = try #require(sessions.withLock { $0.first })
+            #expect(first.isInvalidated)
+            if outcome == "success" {
+                guard case let .install(path) = first.events.first else {
+                    Issue.record("The saved app was not registered")
+                    return
+                }
+                #expect(first.events == [.install(path)])
+                #expect(!FileManager.default.fileExists(atPath: path.path))
+                try await slot.shutdown(id)
+                try await slot.boot(id)
+                #expect(sessions.withLock { $0.count } == 1)
+                let holder = try await slot.openSession(for: id)
+                await holder.invalidate()
+            } else {
+                #expect(first.events.isEmpty)
+                #expect(try await slot.devices().isEmpty)
+                #expect(try await source.devices().first?.state == .shutdown)
+                await #expect(throws: DeviceError.self) { try await slot.openSession(for: id) }
+            }
+            try await slot.retire()
+            #expect(!FileManager.default.fileExists(atPath: saved.directory.path))
         }
     }
 
@@ -104,6 +266,48 @@ struct FleetSimulatorSeedTests {
             #expect(try Data(contentsOf: saved) == bytes)
             #expect(!manager.fileExists(atPath: old.path))
             #expect(!manager.fileExists(atPath: ancestor.path))
+        }
+    }
+
+    @Test func aCopyStartsWithoutTheSavedAppRegistry() async throws {
+        try await withState { state in
+            let manager = FileManager.default
+            let set = try FleetDeviceSet(state: state)
+            try set.beginProvisioning()
+            let id = UUID().uuidString
+            let folder = set.directory.appending(path: "\(id)/data/var/db/lsd", directoryHint: .isDirectory)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            let kept = "com.apple.LaunchServicesAppProtectionStore.plist"
+            for name in ["com.apple.LaunchServices-1-v2.csstore", "SystemDataOnly-com.apple.LaunchServices-1-v2.csstore", kept] {
+                try Data("saved".utf8).write(to: folder.appending(path: name))
+            }
+            try set.bindDevice(id, fromSavedDevice: true)
+            #expect(try manager.contentsOfDirectory(atPath: folder.path) == [kept])
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func clearingTheAppRegistryNeverFollowsALink(folderIsLink: Bool) async throws {
+        try await withState { state in
+            let manager = FileManager.default
+            let set = try FleetDeviceSet(state: state)
+            try set.beginProvisioning()
+            let id = UUID().uuidString
+            let outside = state.appending(path: "outside", directoryHint: .isDirectory)
+            try manager.createDirectory(at: outside, withIntermediateDirectories: true)
+            let store = outside.appending(path: "other.csstore")
+            try Data("other".utf8).write(to: store)
+            let database = set.directory.appending(path: "\(id)/data/var/db", directoryHint: .isDirectory)
+            let folder = database.appending(path: "lsd")
+            if folderIsLink {
+                try manager.createDirectory(at: database, withIntermediateDirectories: true)
+                try manager.createSymbolicLink(at: folder, withDestinationURL: outside)
+            } else {
+                try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+                try manager.createSymbolicLink(at: folder.appending(path: "saved.csstore"), withDestinationURL: store)
+            }
+            #expect(throws: DaemonOptionError.self) { try set.bindDevice(id, fromSavedDevice: true) }
+            #expect(try Data(contentsOf: store) == Data("other".utf8))
         }
     }
 

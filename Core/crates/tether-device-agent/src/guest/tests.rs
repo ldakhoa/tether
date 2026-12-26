@@ -401,6 +401,17 @@ fn every_step_and_every_refusal_is_a_tool_of_the_mac() {
     }
 }
 
+#[test]
+fn unavailable_logs_explain_the_simulator_sandbox() {
+    use tether_core::model::DeviceError;
+    let failure = |operation: &str| ToolFailure::from(DeviceError::Unsupported(operation.into()));
+    assert_eq!(
+        sentence(&failure("reading logs in the simulator sandbox")),
+        "System logs are unavailable in the simulator sandbox."
+    );
+    assert_eq!(sentence(&failure("reading logs")), guest::NOT_THIS_DEVICE);
+}
+
 #[tokio::test]
 async fn logs_and_reports_say_what_happened_without_the_macs_folders() {
     let mac = Mac::new(SIMULATOR, Some(ApprovalDecision::AllowOnce));

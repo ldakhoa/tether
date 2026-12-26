@@ -40,6 +40,8 @@ final class DaemonHubEvents: Sendable {
         "cleanup_unconfirmed": "cleanup_unconfirmed",
         "worker_crashed": "crashed",
         "simulator_service_problem": "simulator_problem",
+        "simulator_sandbox_failed": "simulator_problem",
+        "simulator_sandbox_passed": "simulator_recovered",
         "simulator_service_restarted": "simulator_service_restarted",
         "simulator_service_recovered": "simulator_recovered",
         "boot_stalled": "boot_stalled",
@@ -116,6 +118,8 @@ final class DaemonHubEvents: Sendable {
     static func translate(_ event: String, fields: [String: String]) -> Report? {
         guard let forwarded = forwarded[event] else { return nil }
         switch event {
+        case "simulator_sandbox_passed":
+            return Report(event: forwarded, device: fields["device"], reason: "sandbox")
         case "boot_stalled", "creation_stalled", "cleanup_stalled":
             return Report(event: forwarded, device: fields["device"], reason: fields["stage"])
         case "driver_started": return Report(event: forwarded, device: fields["device"], reason: fields["backend"])

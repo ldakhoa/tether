@@ -34,7 +34,7 @@ fn metadata(tool: Tool) -> (&'static str, &'static str, &'static str) {
         Tool::AddMedia => (
             "add_media",
             "Import media",
-            "Import local image or video files into the photo library of a simulator, or into the shared Pictures and Movies folders of an Android device, where its gallery app finds them.",
+            "Import local image or video files into the photo library of a simulator, or into the shared Pictures and Movies folders of an Android device, where its gallery app finds them. Unavailable in the simulator sandbox.",
         ),
         Tool::PasteText => (
             "paste_text",
@@ -193,6 +193,14 @@ impl Call {
                 "Sent a memory warning.".into()
             }
             Self::Media(paths) => {
+                if session
+                    .capabilities()
+                    .contains(crate::model::Capabilities::SANDBOXED)
+                {
+                    return Err(ToolFailure::Failed(
+                        super::lease_operation::SANDBOX_MEDIA.into(),
+                    ));
+                }
                 session.add_media(paths).await?;
                 format!("Imported {} media files.", paths.len())
             }

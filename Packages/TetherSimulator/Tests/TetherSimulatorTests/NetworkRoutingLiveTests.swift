@@ -127,7 +127,7 @@ struct NetworkRoutingLiveTests {
     private func exercise(_ session: SimulatorSession, udid: String, directory: URL) async throws {
         let app = try await NetworkFixtureApp.build(in: directory)
         try await session.installApp(at: app)
-        let certificate = try await makeCertificate(in: directory)
+        let certificate = try await makeTestCertificate(in: directory)
 
         func launchdValue(_ name: String) async throws -> String {
             try await simctl(["spawn", udid, "launchctl", "getenv", name]).standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -289,15 +289,15 @@ struct NetworkRoutingLiveTests {
         // Turning it off twice is fine.
         try await session.setNetworkRoute(nil)
     }
+}
 
-    /// A self-signed certificate, only ever trusted by the test simulator.
-    private func makeCertificate(in directory: URL) async throws -> URL {
-        let certificate = directory.appending(path: "tether-net-test.pem")
-        let key = directory.appending(path: "tether-net-test.key")
-        let made = try await Subprocess.run(
-            URL(filePath: "/usr/bin/openssl"),
-            arguments: ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key.path, "-out", certificate.path, "-days", "1", "-subj", "/CN=Tether network test"])
-        guard made.succeeded else { throw DeviceError.operationFailed("openssl failed: \(made.failureMessage)") }
-        return certificate
-    }
+/// A self-signed certificate, only ever trusted by the test simulator.
+func makeTestCertificate(in directory: URL) async throws -> URL {
+    let certificate = directory.appending(path: "tether-net-test.pem")
+    let key = directory.appending(path: "tether-net-test.key")
+    let made = try await Subprocess.run(
+        URL(filePath: "/usr/bin/openssl"),
+        arguments: ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key.path, "-out", certificate.path, "-days", "1", "-subj", "/CN=Tether network test"])
+    guard made.succeeded else { throw DeviceError.operationFailed("openssl failed: \(made.failureMessage)") }
+    return certificate
 }

@@ -68,6 +68,7 @@ pub const DEVICE_CAPABILITIES: &[&str] = &[
     "digital_crown",
     "action_button",
     "emulator_events",
+    "sandboxed",
     ARM64_ONLY,
     X86_ONLY,
     SCREEN_H264,

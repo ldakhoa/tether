@@ -48,6 +48,12 @@ impl PortList {
         Ok(Self(ranges))
     }
 
+    /// How many ports the entries name together.
+    pub fn count(&self) -> usize {
+        let sizes = self.0.iter().map(|(first, last)| last - first);
+        sizes.map(|more| usize::from(more) + 1).sum()
+    }
+
     pub fn contains(&self, port: u16) -> bool {
         self.0
             .iter()
@@ -122,6 +128,7 @@ mod tests {
             assert!(!list.contains(port), "{port}");
         }
         assert_eq!(list.to_string(), "8081, 3000-3999");
+        assert_eq!((list.count(), PortList::default().count()), (1001, 0));
         let json = serde_json::json!([8081, "3000-3999"]);
         assert_eq!(
             serde_json::from_value::<PortList>(json.clone()).unwrap(),

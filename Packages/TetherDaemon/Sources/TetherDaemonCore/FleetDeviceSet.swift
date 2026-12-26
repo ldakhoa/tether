@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OSLog
 import Synchronization
 import TetherSimulator
 
@@ -173,6 +174,13 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
                     try FleetSimulatorSeed.relocateSettings(in: data.directory.fileDescriptor, to: destination)
                 } catch {
                     throw DaemonOptionError(message: "Cannot relocate Managed Settings. Inspect the simulator copy in \(directory.path).")
+                }
+                do {
+                    if try FleetSimulatorSeed.forgetAppRegistry(in: data.directory.fileDescriptor) == 0 {
+                        Logger().notice("A saved simulator had no app registry to clear, so its copies may share system app data.")
+                    }
+                } catch {
+                    throw DaemonOptionError(message: "Cannot clear the saved app registry. Inspect the simulator copy in \(directory.path).")
                 }
             }
         }

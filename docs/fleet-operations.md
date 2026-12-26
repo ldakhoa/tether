@@ -490,9 +490,10 @@ nothing names. `recover` shows it and adds `No device ID was logged, so nothing 
 slot's worker created it.` Look at the device, then add `--apply` to remove it. `worker empty
 --apply` and the recovery after a restart leave such a slot parked.
 
-A worker killed while it copied a [saved device](fleet-disposable-workers.md#save-a-device-you-set-up)
-leaves an unfinished copy in `FleetSeed` in the slot's state folder. `recover` removes it with the
-rest of the slot; the saved device is not touched.
+A worker making a [saved simulator](fleet-disposable-workers.md#save-a-device-you-set-up)
+keeps an offline copy in `FleetSeed` while cloning and, if it contains apps, until the first
+boot registers them. If the worker stops early or cannot confirm removal, the slot stays
+parked. Run `recover` to inspect the slot and remove the copy. The saved device stays intact.
 
 An emulator is stopped only when it is a process of your own account whose program is `emulator`
 or `qemu-system-…` and runs that device.

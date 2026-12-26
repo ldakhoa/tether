@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use super::super::Code;
 use super::broker::{Broker, Family, Seat, Socket, SocketOwner};
-use super::{Arrivals, Io, PortDevice};
+use super::{Arrivals, Io, PortDevice, PortList};
 use crate::health;
 
 /// How long connecting to a port of the Mac's own loopback interface may take.
@@ -50,6 +50,7 @@ pub struct Simulator {
     owner: Arc<dyn SocketOwner>,
     broker: Arc<Broker>,
     seats: tokio::sync::Mutex<Seats>,
+    reachable: Option<PortList>,
     /// [`ACCEPT_LIMIT`], except in a test that shortens it.
     accept_limit: Duration,
 }
@@ -74,8 +75,16 @@ impl Simulator {
             }),
             broker,
             seats: Default::default(),
+            reachable: None,
             accept_limit: ACCEPT_LIMIT,
         }
+    }
+
+    /// For a simulator in a sandbox, whose apps reach only `ports` of the Mac's loopback
+    /// interface. None for any.
+    pub fn reaching(mut self, ports: Option<PortList>) -> Self {
+        self.reachable = ports;
+        self
     }
 
     /// Whether the simulator has the server's end of `connection`, a connection to its `port`.
@@ -129,6 +138,10 @@ impl PortDevice for Simulator {
             seats.taken.remove(&port);
         }
         Ok(())
+    }
+
+    async fn reachable(&self) -> Result<Option<PortList>, Code> {
+        Ok(self.reachable.clone())
     }
 
     async fn check_forward(&self, _port: u16) -> Result<(), Code> {

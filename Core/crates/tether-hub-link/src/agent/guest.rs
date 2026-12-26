@@ -37,6 +37,7 @@ pub const ARGUMENTS: &str = "The device does not take these values. Check the st
 pub const CANCELLED: &str = "Cancelled.";
 pub const NOT_THIS_DEVICE: &str =
     "This device does not have this step. `settings` lists what it can change.";
+pub const SANDBOX_LOGS: &str = "System logs are unavailable in the simulator sandbox.";
 pub const NO_SUCH_REPORT: &str =
     "No such crash report from this hold. List the reports first and use an id from that list.";
 pub const NO_REPORT_YET: &str =

@@ -36,11 +36,15 @@ struct MacProcess: Equatable, Sendable {
 }
 
 enum SimulatorProcesses {
+    static func launchers(ofDevice udid: String, in table: [MacProcess]) -> [pid_t] {
+        let folder = "/\(udid)/"
+        return table.filter { $0.name == "launchd_sim" && $0.arguments.contains { $0.contains(folder) } }.map(\.pid)
+    }
+
     /// The simulator's processes: its launchd_sim, which names the device's folder in its
     /// arguments, and everything below it. The device set may be any folder.
     static func members(ofDevice udid: String, in table: [MacProcess]) -> [pid_t] {
-        let folder = "/\(udid)/"
-        let roots = table.filter { $0.name == "launchd_sim" && $0.arguments.contains { $0.contains(folder) } }.map(\.pid)
+        let roots = launchers(ofDevice: udid, in: table)
         guard !roots.isEmpty else { return [] }
         var children: [pid_t: [pid_t]] = [:]
         for process in table { children[process.parent, default: []].append(process.pid) }
@@ -77,17 +81,13 @@ enum SimulatorProcesses {
     }
 
     private static func arguments(of pid: pid_t) -> [String] {
-        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-        var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return [] }
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return [] }
+        guard let buffer = startValues(of: pid) else { return [] }
         let count = buffer.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
         // After the count: the executable's path, padding, then the arguments, each ended by 0.
         var strings: [String] = []
         var start = 4
         var index = 4
-        while index < size, strings.count < count + 1 {
+        while index < buffer.count, strings.count < count + 1 {
             if buffer[index] == 0 {
                 if index > start { strings.append(String(decoding: buffer[start..<index], as: UTF8.self)) }
                 start = index + 1
@@ -95,6 +95,24 @@ enum SimulatorProcesses {
             index += 1
         }
         return strings
+    }
+
+    /// Whether the process was started with `entry`, a whole `NAME=value`, among its arguments
+    /// or variables. Nothing else of them leaves this function.
+    static func environment(of pid: pid_t, contains entry: String) -> Bool {
+        guard let buffer = startValues(of: pid) else { return false }
+        return Data(buffer).range(of: Data([0] + entry.utf8 + [0])) != nil
+    }
+
+    /// `KERN_PROCARGS2`: the number of arguments, the program's path, the arguments and the
+    /// variables a process was started with. macOS answers for processes of the same user.
+    private static func startValues(of pid: pid_t) -> [UInt8]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return nil }
+        return Array(buffer.prefix(size))
     }
 }
 
