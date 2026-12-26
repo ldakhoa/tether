@@ -19,6 +19,7 @@ tether-core = { workspace = true }
 
 [dev-dependencies]
 tether-core = { workspace = true, features = ["testing"] }
+tether-scratch = { path = "../tether-scratch" }
 tokio.workspace = true
 
 [lints]

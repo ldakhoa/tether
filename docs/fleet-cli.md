@@ -13,8 +13,26 @@ next to `tether`, so `brew install tether` from the `ldakhoa/tether` tap puts it
 [standalone setup](../Tools/tether-distribution/README.md). If `tether-fleet --version` is not
 found after installing, the package is 0.6.1 or older: build the client as below.
 
-For a Linux runner, an Intel Mac, or a machine that has nothing else of Tether, build the client
-alone. With a Rust toolchain and a C compiler, run one of these from the repository root:
+On Linux, choose a [release](https://github.com/ldakhoa/tether/releases) after 0.8.0 that includes
+the Linux archives. The x86_64 and arm64 clients are statically linked and need neither Rust nor
+a C compiler. Download the archive for the machine and `SHA256SUMS`, check it and unpack it.
+
+```sh
+version=0.9.0                      # the release
+target=x86_64-unknown-linux-musl   # on arm64: aarch64-unknown-linux-musl
+archive=tether-fleet-$version-$target.tar.gz
+base=https://github.com/ldakhoa/tether/releases/download/v$version
+curl -fsSLO "$base/$archive" && curl -fsSLO "$base/SHA256SUMS"
+grep " $archive\$" SHA256SUMS | sha256sum -c -
+mkdir -p ~/.local && tar -xzf "$archive" -C ~/.local bin/tether-fleet
+~/.local/bin/tether-fleet --version
+```
+
+The program checks the hub's certificate against the system's certificate store. A minimal
+container image may have none: install its CA certificates package (`ca-certificates` on Debian).
+
+For an Intel Mac, an older release, or to build what is not released yet, build the client alone.
+With a Rust toolchain and a C compiler, run one of these from the repository root:
 
 ```sh
 make install-fleet-cli                    # ~/.local/bin/tether-fleet (override PREFIX if needed)
@@ -189,8 +207,9 @@ the filter for offline tests. On Linux the iOS section only warns that a Mac is 
 `tether-fleet doctor android` checks the local JDK, Android SDK command-line tools, adb,
 emulator, aapt, system image and virtual device configuration. It does not run SDK tools,
 start adb or boot anything. A missing image or device is a warning, not a failure. On Linux
-this checks the SDK only; the Fleet device host still runs on a Mac. With `--serve` it says
-instead whether this machine, Linux included, could serve emulators itself: see
+this checks the SDK, and asks the system's loader whether the machine lacks a library the
+emulator needs (`emulator_libraries`); hosting devices for people still takes a Mac. With
+`--serve` it says instead whether this machine, Linux included, could serve emulators itself: see
 [An Android worker without a Mac](fleet-configuration.md#an-android-worker-without-a-mac).
 
 The common checks use `--listen`, then `TETHER_HUB_LISTEN`, then `127.0.0.1:48640`.
@@ -232,6 +251,9 @@ exit 1 for failed checks and 0 otherwise. No hub URL or credentials are needed.
 - a Mac service whose socket the Tether app serves, or a socket file left by a process that is
   gone;
 - a service that is stopped, or broken because its program is gone.
+
+On a Linux machine that systemd does not run, such as a WSL distribution without it, no service can
+run. The check says so with what turns systemd on, as a failure when a service is installed.
 
 It warns about a program path that changes with the next upgrade (a `Cellar` or `/nix/store`
 folder), a unit edited since Tether wrote it, a service that runs an older program than the one
@@ -594,7 +616,9 @@ simulator can report `app_data` while stopped. Its display needs a live
 session, so filtering on `display` would exclude it. `abi_arm64` marks an emulator on a Mac with
 Apple silicon, which runs `arm64-v8a` native code only, and `abi_x86_64` one on a Linux machine
 with an Intel or AMD processor whose image runs no ARM code. Both come from the same measurement as
-the `abi` trait. Android requires a
+the `abi` trait. `screen_h264` marks a device whose
+[live screen](fleet-device-control.md#show-a-held-device-in-your-own-program) comes as H.264 and
+not only as JPEG. Android requires a
 configured hinge and a second display or display region for `foldable`.
 See the [provider vocabulary](../Fleet/PROVIDERS.md#device-features).
 

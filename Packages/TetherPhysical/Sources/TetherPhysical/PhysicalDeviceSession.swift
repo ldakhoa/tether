@@ -2292,6 +2292,7 @@ enum LogParsing {
 
     /// `log show` timestamps look like "2026-12-03 20:55:44.531234-0800".
     static func date(from text: String) -> Date? {
+        if let date = LogTimestamp.date(from: text) { return date }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSSZ"

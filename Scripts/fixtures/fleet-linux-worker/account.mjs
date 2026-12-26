@@ -153,7 +153,7 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
 
     await run('supervisor-killed', 'the supervisor is killed: its leases go on and the next one follows them', { needs: ['queue-served'] }, async () => {
         const victim = fleet.held
-        await fleet.device(victim, ['elements'])
+        await fleet.answers(victim)
         const { pid } = await fleet.status()
         const before = await fleet.slotOf(victim)
         process.kill(pid, 'SIGKILL')
@@ -165,7 +165,7 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
             const status = await fleet.status()
             return status.running && status.pid !== pid && status.pid
         })
-        await fleet.device(victim, ['elements'])
+        await fleet.answers(victim)
         const after = await fleet.slotOf(victim)
         assert.equal(after.generation, before.generation, 'the worker was replaced')
         return `supervisor ${pid}, then ${next}; the lease still answers`
@@ -174,7 +174,7 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
     await run('worker-killed', 'a worker is killed in a lease: the client is told and the slot is parked', { needs: ['queue-served'] }, async () => {
         const victim = fleet.held
         // The hold has to be alive here, or its end says nothing about the worker.
-        await fleet.device(victim, ['elements'])
+        await fleet.answers(victim)
         lost = await fleet.slotOf(victim)
         assert.ok(lost.device, 'the slot of the hold has no device')
         const { stdout } = await fleet.run(['ps', '-o', 'args=', '-ww', '-p', String(lost.pid)])
@@ -220,7 +220,10 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
         const left = stdout.split('\n').filter(line => line.includes(fleet.state) && !line.includes('check.mjs'))
         assert.deepEqual(left.map(line => line.trim().slice(0, 200)), [], 'a process of the workers is left')
         for (let slot = 1; slot <= slots; slot++) {
-            assert.ok(!await fleet.exists(join(fleet.state, `slots/${slot}/daemon/FleetWorld`)), `slot ${slot} left its FleetWorld`)
+            const world = join(fleet.state, `slots/${slot}/daemon/FleetWorld`)
+            if (!await fleet.exists(world)) continue
+            const { stdout: files } = await fleet.run(['find', world, '-printf', '%P %TT\\n'], { status: null })
+            assert.fail(`slot ${slot} left its FleetWorld:\n${files.slice(0, 2000)}`)
         }
         assert.ok(await fleet.exists(fleet.pool) && await fleet.exists(fleet.file), 'the pool and the workers file stay')
     })

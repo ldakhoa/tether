@@ -11,8 +11,9 @@ use async_trait::async_trait;
 use tether_core::network::{
     CertificateTrust, NetworkBody, NetworkBodyPart, NetworkCaptureStatus, NetworkConditions,
     NetworkError, NetworkHeader, NetworkHost, NetworkKind, NetworkRequest, NetworkResult,
-    NetworkRouting, NetworkState,
+    NetworkRouting, NetworkState, RequestFacts, RequestQuery, RequestSelection,
 };
+use tether_net::{Request, RequestState};
 
 use crate::net::{
     FfiNetworkBody, FfiNetworkBodyPart, FfiNetworkCertificateTrust, FfiNetworkConditions,
@@ -76,6 +77,45 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FfiNetworkHostError {
     }
 }
 
+/// Which of a device's requests a tool asks for. Swift only hands it on to the engine that
+/// recorded them (`FfiNetworkEngine.selectRequests`), so what a filter means is decided in
+/// `tether-core` alone.
+#[derive(Debug, uniffi::Object)]
+pub struct FfiNetworkQuery(RequestQuery);
+
+impl FfiNetworkQuery {
+    /// Picks from what the engine has recorded, oldest first, and copies what was picked.
+    pub(crate) fn select(&self, requests: &[&Request]) -> RequestSelection<Request> {
+        self.0.select(requests.iter().copied(), facts).cloned()
+    }
+}
+
+fn facts(request: &Request) -> RequestFacts<'_> {
+    RequestFacts {
+        id: request.id,
+        method: &request.method,
+        url: &request.url,
+        status: request.status,
+        failed: matches!(request.state, RequestState::Failed(_)),
+        started_at: request.started_at,
+        responded_at: request.responded_at,
+        finished_at: request.finished_at,
+    }
+}
+
+/// The answer to an [`FfiNetworkQuery`]. Mirrors `RequestSelection` in `tether-core`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiNetworkSelection {
+    /// How many requests the caller may see, and the ids they span.
+    pub recorded: u64,
+    pub oldest_id: Option<u64>,
+    pub newest_id: Option<u64>,
+    /// How many of them match the filter.
+    pub matching: u64,
+    /// The newest matches, as many as were asked for, oldest first.
+    pub requests: Vec<FfiNetworkRequest>,
+}
+
 /// Network capture, implemented in Swift over `NetworkCaptureService`.
 #[uniffi::export(with_foreign)]
 #[async_trait]
@@ -93,6 +133,13 @@ pub trait FfiNetworkHost: Send + Sync {
         &self,
         device_id: String,
     ) -> Result<Vec<FfiNetworkRequest>, FfiNetworkHostError>;
+    /// What `query` asks of the device's requests; None when the host cannot select where they
+    /// are recorded, and `requests` has to bring them all.
+    async fn select_requests(
+        &self,
+        device_id: String,
+        query: Arc<FfiNetworkQuery>,
+    ) -> Result<Option<FfiNetworkSelection>, FfiNetworkHostError>;
     async fn body(
         &self,
         request_id: u64,
@@ -184,6 +231,30 @@ impl From<FfiNetworkRequest> for NetworkRequest {
             responded_at: r.responded_at,
             finished_at: r.finished_at,
             conditions: r.conditions,
+        }
+    }
+}
+
+impl From<RequestSelection<Request>> for FfiNetworkSelection {
+    fn from(s: RequestSelection<Request>) -> Self {
+        Self {
+            recorded: s.recorded as u64,
+            oldest_id: s.oldest_id,
+            newest_id: s.newest_id,
+            matching: s.matching as u64,
+            requests: s.requests.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<FfiNetworkSelection> for RequestSelection<NetworkRequest> {
+    fn from(s: FfiNetworkSelection) -> Self {
+        Self {
+            recorded: s.recorded as usize,
+            oldest_id: s.oldest_id,
+            newest_id: s.newest_id,
+            matching: s.matching as usize,
+            requests: s.requests.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -298,6 +369,18 @@ impl NetworkHost for NetworkHostAdapter {
     async fn requests(&self, device_id: &str) -> NetworkResult<Vec<NetworkRequest>> {
         let requests = self.0.requests(device_id.into()).await?;
         Ok(requests.into_iter().map(Into::into).collect())
+    }
+
+    async fn select_requests(
+        &self,
+        device_id: &str,
+        query: &RequestQuery,
+    ) -> NetworkResult<RequestSelection<NetworkRequest>> {
+        let asked = Arc::new(FfiNetworkQuery(query.clone()));
+        match self.0.select_requests(device_id.into(), asked).await? {
+            Some(selection) => Ok(selection.into()),
+            None => Ok(query.select_from_all(&self.requests(device_id).await?)),
+        }
     }
 
     async fn body(
@@ -447,5 +530,362 @@ mod condition_tests {
         let engine = tether_net::Conditions::from(ffi.clone());
         assert_eq!(engine.latency, std::time::Duration::from_millis(400));
         assert_eq!(FfiNetworkConditions::from(engine), ffi);
+    }
+}
+
+/// Tools ask an engine in place; the answers must be the ones the whole history would give.
+#[cfg(test)]
+mod selection_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    use tether_core::network::{RequestFilter, StatusFilter};
+    use tether_net::{Header, RequestKind};
+
+    use super::*;
+    use crate::net::{FfiNetworkEngine, FfiNetworkEngineConfig};
+
+    /// The engine as Swift hosts it, counting the requests that cross to the tools.
+    struct EngineHost {
+        engine: Arc<FfiNetworkEngine>,
+        in_place: bool,
+        crossed: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl FfiNetworkHost for EngineHost {
+        async fn requests(
+            &self,
+            device_id: String,
+        ) -> Result<Vec<FfiNetworkRequest>, FfiNetworkHostError> {
+            let requests = self.engine.requests(device_id);
+            self.crossed.fetch_add(requests.len(), Ordering::SeqCst);
+            Ok(requests)
+        }
+        async fn select_requests(
+            &self,
+            device_id: String,
+            query: Arc<FfiNetworkQuery>,
+        ) -> Result<Option<FfiNetworkSelection>, FfiNetworkHostError> {
+            if !self.in_place {
+                return Ok(None);
+            }
+            let selection = self.engine.select_requests(device_id, query);
+            self.crossed
+                .fetch_add(selection.requests.len(), Ordering::SeqCst);
+            Ok(Some(selection))
+        }
+        async fn status(&self, _: String) -> Result<FfiNetworkCaptureStatus, FfiNetworkHostError> {
+            unreachable!()
+        }
+        async fn start_capture(
+            &self,
+            _: String,
+        ) -> Result<FfiNetworkCaptureStart, FfiNetworkHostError> {
+            unreachable!()
+        }
+        async fn stop_capture(&self, _: String) -> Result<(), FfiNetworkHostError> {
+            unreachable!()
+        }
+        async fn body(
+            &self,
+            _: u64,
+            _: FfiNetworkBodyPart,
+        ) -> Result<Option<FfiNetworkBody>, FfiNetworkHostError> {
+            unreachable!()
+        }
+        async fn clear(&self, _: String) -> Result<(), FfiNetworkHostError> {
+            unreachable!()
+        }
+        async fn export_har(
+            &self,
+            _: String,
+            _: Option<Vec<u64>>,
+        ) -> Result<Vec<u8>, FfiNetworkHostError> {
+            unreachable!()
+        }
+        async fn curl_command(&self, _: u64) -> Result<String, FfiNetworkHostError> {
+            unreachable!()
+        }
+        async fn set_conditions(
+            &self,
+            _: String,
+            _: Option<FfiNetworkConditions>,
+        ) -> Result<FfiNetworkCaptureStatus, FfiNetworkHostError> {
+            unreachable!()
+        }
+        async fn set_conditions_on_capture(
+            &self,
+            _: String,
+            _: u64,
+            _: Option<FfiNetworkConditions>,
+        ) -> Result<FfiNetworkCaptureStatus, FfiNetworkHostError> {
+            unreachable!()
+        }
+    }
+
+    fn at(millis: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_millis(1_700_000_000_000 + millis)
+    }
+
+    /// The same numbers every run (xorshift).
+    struct Numbers(u64);
+
+    impl Numbers {
+        fn below(&mut self, end: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % end
+        }
+        fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+            from[self.below(from.len() as u64) as usize]
+        }
+    }
+
+    /// The `n`th request of a capture that sends one every 10 ms.
+    fn request(n: u64, random: &mut Numbers) -> Request {
+        let kind = random.pick(&[
+            RequestKind::Http,
+            RequestKind::Http,
+            RequestKind::Http,
+            RequestKind::WebSocket,
+            RequestKind::Tunnel,
+        ]);
+        let state = match random.below(8) {
+            0 => RequestState::Pending,
+            1 => RequestState::Receiving,
+            2 => RequestState::Failed("The server closed the connection.".into()),
+            _ => RequestState::Completed,
+        };
+        let pending = state == RequestState::Pending;
+        let started = 10 * n;
+        let header = |name: &str, value: String| Header {
+            name: name.into(),
+            value,
+        };
+        Request {
+            id: 0,
+            device_id: random.pick(&["a", "a", "b"]).into(),
+            kind,
+            method: random
+                .pick(&["GET", "get", "POST", "PUT", "CONNECT"])
+                .into(),
+            url: format!(
+                "https://{}.example.com/{}/{n}",
+                random.pick(&["API", "cdn"]),
+                random.pick(&["Items", "items", "\u{c9}t\u{e9}", ""])
+            ),
+            host: "api.example.com".into(),
+            http_version: random.pick(&[Some("HTTP/2"), None]).map(Into::into),
+            request_headers: vec![header("cookie", "c".repeat(random.below(400) as usize))],
+            request_body_size: random.below(100),
+            status: (!pending).then(|| random.pick(&[200, 204, 301, 399, 400, 404, 500, 599])),
+            response_headers: vec![header("content-type", "application/json".into())],
+            response_body_size: random.below(100_000),
+            started_at: at(started),
+            responded_at: (!pending).then(|| at(started + random.below(500))),
+            finished_at: (state == RequestState::Completed)
+                .then(|| at(started + 500 + random.below(500))),
+            conditions: random.pick(&[Some("3G, +100 ms"), None]).map(Into::into),
+            state,
+        }
+    }
+
+    const SENT: u64 = 1_200;
+    const KEPT: u64 = 600;
+
+    /// An engine that recorded more than it keeps, for devices "a" and "b" in turns.
+    fn engine() -> Arc<FfiNetworkEngine> {
+        let engine = FfiNetworkEngine::new(FfiNetworkEngineConfig {
+            data_dir: tether_scratch::folder("selection")
+                .to_string_lossy()
+                .into_owned(),
+            max_requests_per_device: Some(KEPT),
+            max_body_bytes: None,
+            max_total_body_bytes_per_device: None,
+        })
+        .unwrap();
+        let mut random = Numbers(0x7e7e_2026);
+        for n in 0..SENT {
+            engine.record(request(n, &mut random));
+        }
+        engine
+    }
+
+    fn hosts(engine: &Arc<FfiNetworkEngine>) -> [(Arc<EngineHost>, NetworkHostAdapter); 2] {
+        [true, false].map(|in_place| {
+            let host = Arc::new(EngineHost {
+                engine: engine.clone(),
+                in_place,
+                crossed: AtomicUsize::new(0),
+            });
+            (host.clone(), NetworkHostAdapter(host))
+        })
+    }
+
+    fn filters() -> Vec<RequestFilter> {
+        let any = RequestFilter::default;
+        let url = |text: &str| Some(text.to_owned());
+        let mut filters = vec![
+            any(),
+            RequestFilter {
+                url_contains: url("https://"),
+                ..any()
+            },
+            RequestFilter {
+                url_contains: url("items"),
+                ..any()
+            },
+            RequestFilter {
+                url_contains: url("\u{e9}t\u{e9}"),
+                ..any()
+            },
+            RequestFilter {
+                url_contains: url("nowhere"),
+                ..any()
+            },
+            RequestFilter {
+                method: Some("GET".into()),
+                ..any()
+            },
+            RequestFilter {
+                url_contains: url("api.example.com/items"),
+                method: Some("POST".into()),
+                status: Some(StatusFilter::Error),
+                after_id: Some(400),
+                before_id: Some(1_100),
+                changed_after: Some(at(6_000)),
+            },
+        ];
+        for status in [
+            StatusFilter::Exact(404),
+            StatusFilter::Exact(418),
+            StatusFilter::Class(2),
+            StatusFilter::Class(5),
+            StatusFilter::Error,
+        ] {
+            filters.push(RequestFilter {
+                status: Some(status),
+                ..any()
+            });
+        }
+        for id in [0, 1, 700, SENT - 1, SENT, u64::MAX] {
+            filters.push(RequestFilter {
+                after_id: Some(id),
+                ..any()
+            });
+            filters.push(RequestFilter {
+                before_id: Some(id),
+                ..any()
+            });
+        }
+        for millis in [0, 6_000, 11_990, 12_500, 20_000] {
+            filters.push(RequestFilter {
+                changed_after: Some(at(millis)),
+                ..any()
+            });
+        }
+        filters
+    }
+
+    #[tokio::test]
+    async fn a_selection_in_place_equals_one_from_the_whole_history() {
+        let engine = engine();
+        let [(_, in_place), _] = hosts(&engine);
+        let mut brought = 0;
+        for device in ["a", "b", "never captured"] {
+            let history = in_place.requests(device).await.unwrap();
+            for since in [None, Some(at(0)), Some(at(8_000)), Some(at(90_000))] {
+                let mut queries = vec![RequestQuery::count(since)];
+                for id in [0, 1, 700, 1_000, 1_001, 1_002, SENT, SENT + 1, u64::MAX] {
+                    queries.push(RequestQuery::one(id, since));
+                }
+                for filter in filters() {
+                    queries.extend([0, 1, 200, usize::MAX].map(|limit| RequestQuery {
+                        since,
+                        filter: filter.clone(),
+                        limit,
+                    }));
+                }
+                for query in queries {
+                    let selection = in_place.select_requests(device, &query).await.unwrap();
+                    assert_eq!(
+                        selection,
+                        query.select_from_all(&history),
+                        "{device} {query:?}"
+                    );
+                    assert!(selection.requests.iter().all(|r| r.device_id == device));
+                    brought += selection.requests.len();
+                }
+            }
+        }
+        assert!(brought > 10_000, "the table selects something: {brought}");
+        let all = in_place
+            .select_requests("a", &RequestQuery::count(None))
+            .await
+            .unwrap();
+        assert_eq!(all.recorded as u64, KEPT);
+        engine.clear("a".into());
+        let none = in_place
+            .select_requests("a", &RequestQuery::count(None))
+            .await;
+        assert_eq!(none.unwrap(), RequestSelection::default());
+    }
+
+    #[tokio::test]
+    async fn only_the_requests_asked_for_cross_to_the_tools() {
+        let engine = engine();
+        let [(host, in_place), (whole, from_all)] = hosts(&engine);
+        let newest = engine.requests("a".into()).last().unwrap().id;
+        for (query, expected) in [
+            (RequestQuery::count(None), 0),
+            (RequestQuery::one(newest, None), 1),
+            (
+                RequestQuery {
+                    limit: 50,
+                    ..RequestQuery::default()
+                },
+                50,
+            ),
+        ] {
+            host.crossed.store(0, Ordering::SeqCst);
+            in_place.select_requests("a", &query).await.unwrap();
+            assert_eq!(host.crossed.load(Ordering::SeqCst), expected, "{query:?}");
+        }
+        // A host that cannot select still answers, at the price of the whole history.
+        let count = from_all
+            .select_requests("a", &RequestQuery::count(None))
+            .await;
+        assert_eq!(count.unwrap().recorded as u64, KEPT);
+        assert_eq!(whole.crossed.load(Ordering::SeqCst) as u64, KEPT);
+    }
+
+    /// Requests that arrive during a read are in it or not, never half.
+    #[test]
+    fn a_selection_is_whole_while_requests_arrive() {
+        let engine = engine();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let mut random = Numbers(7);
+                for n in SENT..2 * SENT {
+                    engine.record(request(n, &mut random));
+                }
+            });
+            let mut newest = 0;
+            while !writer.is_finished() {
+                let query = Arc::new(FfiNetworkQuery(RequestQuery {
+                    limit: 20,
+                    ..RequestQuery::default()
+                }));
+                let selection = engine.select_requests("a".into(), query);
+                assert_eq!((selection.recorded, selection.matching), (KEPT, KEPT));
+                assert_eq!(selection.requests.len(), 20);
+                assert_eq!(selection.requests.last().map(|r| r.id), selection.newest_id);
+                assert!(selection.requests.is_sorted_by_key(|r| r.id));
+                assert!(selection.newest_id >= Some(newest));
+                newest = selection.newest_id.unwrap();
+            }
+        });
     }
 }

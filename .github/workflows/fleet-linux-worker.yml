@@ -86,17 +86,9 @@ jobs:
       - name: Test the check's own parts
         run: node --test Scripts/fixtures/fleet-linux-worker/steps.test.mjs
       - name: Install Rust from rust-toolchain.toml
+        # Built anew, which takes a minute longer: this runs on pull requests, and what one of them caches
+        # no other can read.
         run: rustup toolchain install --no-self-update
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            Core/target
-          key: fleet-linux-worker-${{ matrix.part }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
-          restore-keys: |
-            fleet-linux-worker-${{ matrix.part }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Build the hub, the workers and the client
         working-directory: Core
         run: |

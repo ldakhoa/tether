@@ -46,8 +46,6 @@ pub enum ProtocolError {
     NotEstablished,
     #[error("the connection is closed")]
     Closed,
-    #[error("refused: {0}")]
-    Rejected(Rejection),
     #[error("invalid key")]
     InvalidKey,
     #[error("the message needs protocol version {needed}; this session speaks {session}")]

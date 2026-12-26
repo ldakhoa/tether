@@ -28,7 +28,7 @@ fn with_android(h: &Harness) {
 }
 
 fn file(name: &str) -> PathBuf {
-    let folder = scratch_dir("install-files");
+    let folder = tether_scratch::folder("install-files");
     let path = folder.join(name);
     if name.ends_with(".app") {
         std::fs::create_dir_all(&path).unwrap();

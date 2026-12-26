@@ -23,18 +23,12 @@ pub const OPEN_COMMAND_KEY: &str = "TETHER_MCP_OPEN_COMMAND";
 /// Path to the standalone `tether-daemon` executable, used when running without `Tether.app`.
 pub const DAEMON_ENVIRONMENT_KEY: &str = "TETHER_DAEMON";
 pub const DAEMON_NAME: &str = "tether-daemon";
-/// The release app's. A helper inside an app bundle starts and reaches that app instead, and
-/// `TETHER_BUNDLE_ID` names another build (`AppIdentity::for_helper`).
-pub const BUNDLE_IDENTIFIER: &str = tether_core::identity::RELEASE_BUNDLE_IDENTIFIER;
 pub const LAUNCHED_BY_AGENT_ARGUMENT: &str = "--launched-by-agent";
 /// Tether runs headless: no window, Dock icon or menu bar item, and its MCP server always on.
 pub const HEADLESS_ARGUMENT: &str = "--headless";
 /// With `--headless`: no terminal is attached. Events go to the log file
-/// (`HEADLESS_LOG_PATH` in the home folder) and approvals come as Mac notifications only.
+/// (`AppIdentity::headless_log_path` in the home folder) and approvals come as Mac notifications only.
 pub const DETACHED_ARGUMENT: &str = "--detached";
-/// Where a headless release Tether without a terminal writes its events, inside the home folder
-/// (`AppIdentity::headless_log_path` for any build).
-pub const HEADLESS_LOG_PATH: &str = "Library/Logs/Tether/Headless.log";
 pub const NOT_CONNECTED_CODE: i64 = -32000;
 /// The word for [`failure::local_use_off`], the same as `tether_hub_link::refusal`'s.
 pub const LOCAL_USE_OFF_CODE: &str = "local_use_off";

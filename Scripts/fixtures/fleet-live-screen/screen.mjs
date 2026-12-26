@@ -1,0 +1,142 @@
+// The screen socket of a booked device as a program of its own sees it: docs/fleet-api.md, "The
+// messages of a screen socket".
+import { CLIENT } from '../../../Fleet/Client/fleet.ts'
+
+const HEADER = 16
+
+/// One picture of the socket: a header of 16 bytes and the data.
+export function picture(message) {
+    if (message.byteLength <= HEADER) throw new Error('a picture without data')
+    const view = new DataView(message)
+    const [version, kind] = [view.getUint8(0), view.getUint8(1)]
+    if (version !== 1 || (kind !== 1 && kind !== 2)) throw new Error(`a picture of version ${version} and kind ${kind}`)
+    return {
+        codec: kind === 2 ? 'jpeg' : 'h264',
+        key: (view.getUint8(2) & 1) === 1,
+        number: view.getUint32(4),
+        micros: Number(view.getBigUint64(8)),
+        data: Buffer.from(message, HEADER),
+    }
+}
+
+/// The NAL unit types of a picture in Annex B form, such as 7 and 8 for the parameter sets and 5
+/// for a picture that needs none before it.
+export function units(data) {
+    const found = []
+    for (let at = data.indexOf('000001', 0, 'hex'); at >= 0 && at + 3 < data.length; at = data.indexOf('000001', at + 3, 'hex')) {
+        found.push(data[at + 3] & 31)
+    }
+    return found
+}
+
+/// Width and height a JPEG file says it has.
+export function jpegSize(data) {
+    if (data.readUInt16BE(0) !== 0xffd8) throw new Error('not a JPEG file')
+    for (let at = 2; at + 9 < data.length; at += 2 + data.readUInt16BE(at + 2)) {
+        const marker = data.readUInt16BE(at)
+        if (marker >= 0xffc0 && marker <= 0xffc2) return [data.readUInt16BE(at + 7), data.readUInt16BE(at + 5)]
+    }
+    throw new Error('a JPEG file without a size')
+}
+
+/// How far two grey pictures of one size are apart (0 to 255), and how much the first one varies.
+/// A picture of one colour, such as a black one, varies by nothing.
+export function compare(one, other) {
+    if (one.length !== other.length || !one.length) throw new Error(`pictures of ${one.length} and ${other.length} bytes`)
+    let [apart, sum, squares] = [0, 0, 0]
+    for (let at = 0; at < one.length; at++) {
+        apart += Math.abs(one[at] - other[at])
+        sum += one[at]
+        squares += one[at] ** 2
+    }
+    const mean = sum / one.length
+    return { apart: apart / one.length, spread: Math.sqrt(Math.max(0, squares / one.length - mean ** 2)) }
+}
+
+export const pause = ms => new Promise(resolve => { setTimeout(resolve, ms) })
+
+export class Screen {
+    pictures = []
+    messages = []
+    ended = null
+    closed = false
+    #seq = 0
+    #waiting = new Map()
+
+    static async open(origin, token, booking, query = '') {
+        const url = new URL(`/api/v1/bookings/${booking}/screen${query}`, origin)
+        url.protocol = 'ws:'
+        const screen = new Screen()
+        const socket = new WebSocket(url, { headers: { authorization: `Bearer ${token}`, 'x-tether-client': CLIENT } })
+        socket.binaryType = 'arraybuffer'
+        screen.socket = socket
+        socket.addEventListener('close', () => { screen.closed = true })
+        socket.addEventListener('error', () => { screen.closed = true })
+        socket.addEventListener('message', ({ data }) => screen.#take(data))
+        screen.hello = await screen.until('the hello', 30, () => screen.messages.find(one => one.type === 'hello'))
+        return screen
+    }
+
+    #take(data) {
+        if (typeof data !== 'string') {
+            this.pictures.push({ ...picture(data), at: performance.now() })
+            return
+        }
+        const message = JSON.parse(data)
+        this.messages.push(message)
+        if (message.type === 'ended') this.ended = message
+        if (message.type === 'accepted' || message.type === 'refused') {
+            this.#waiting.get(message.seq)?.(message)
+            this.#waiting.delete(message.seq)
+        }
+    }
+
+    /// Waits until `look` gives something back.
+    async until(what, seconds, look) {
+        const limit = performance.now() + seconds * 1000
+        for (;;) {
+            const found = look()
+            if (found) return found
+            if (this.closed || this.ended) throw new Error(`the socket ended before ${what}: ${JSON.stringify(this.ended)}`)
+            if (performance.now() > limit) throw new Error(`${what} did not come within ${seconds} s`)
+            await pause(10)
+        }
+    }
+
+    /// Sends one input and gives back its answer and how long that took.
+    async send(input) {
+        const seq = ++this.#seq
+        const began = performance.now()
+        let answer
+        this.#waiting.set(seq, message => { answer = message })
+        this.socket.send(JSON.stringify({ ...input, seq }))
+        await this.until(`the answer to ${input.type}`, 30, () => answer)
+        return { ...answer, ms: performance.now() - began }
+    }
+
+    async accepted(input) {
+        const answer = await this.send(input)
+        if (answer.type !== 'accepted') throw new Error(`${JSON.stringify(input)}: ${JSON.stringify(answer)}`)
+        return answer
+    }
+
+    touch(phase, ...points) {
+        return this.accepted({ type: 'touch', touches: points.map(([x, y], finger) => ({ finger, phase, x, y })) })
+    }
+
+    /// One finger from one point to another, in as many steps, and how long each answer took.
+    async drag([fromX, fromY], [toX, toY], steps = 12) {
+        const took = [(await this.touch('begin', [fromX, fromY])).ms]
+        for (let step = 1; step <= steps; step++) {
+            await pause(16)
+            const part = step / steps
+            took.push((await this.touch('move', [fromX + (toX - fromX) * part, fromY + (toY - fromY) * part])).ms)
+        }
+        took.push((await this.touch('end', [toX, toY])).ms)
+        return took
+    }
+
+    close() {
+        this.socket.close()
+    }
+}

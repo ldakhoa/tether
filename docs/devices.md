@@ -80,6 +80,9 @@ its system version, your macOS and Xcode versions, the Tether version and the st
 
 ## Device controls in the Mac app
 
+- Pinch or rotate on the trackpad over a device that takes several fingers. With a mouse, hold
+  Option and drag: one finger is under the pointer and the other mirrors it about the middle of the
+  screen, and both are marked before you press. Hold Shift too to move the two fingers together.
 - In **Accessibility → Elements**, check a state, scroll to an element, drag between two
   elements or set a horizontal slider. Use a label or `#identifier`. The Action menu also
   offers two-finger gestures, key sequences and Apple hardware keyboard layouts.
@@ -126,6 +129,7 @@ Actions, which use the browser's clipboard, and the clipboard of the computer it
 ## Real iPhones and iPads
 
 A real iPhone or iPad must be paired with the Mac, have Developer Mode on and be unlocked.
+To pair one, connect it with a cable, select it in the sidebar, choose **Pair** and tap Trust on it.
 Controlling one (touch, typing, buttons, reading its screen as text) starts with Set Up Control….
 Touches and hardware buttons (Home, lock, Siri, volume, the App Switcher) then go to the device's
 own input service, over the connection CoreDevice keeps to it on USB or Wi-Fi, and nothing is
@@ -423,7 +427,7 @@ compact window have no canvas.
   zoom commands zoom it, Zoom to Fit shows every device, and Actual Size and Physical Size centre
   the selected one. Pinch or scroll with Command held to zoom about the pointer; scroll or drag the
   background to pan, or hold Option–Command and drag from anywhere. Over a device, scrolling,
-  pinching and the Digital Crown go to the device.
+  pinching, dragging with Option and the Digital Crown go to the device.
 - **Selection.** Clicking a device selects it (and is a touch on it), and clicking the empty space
   selects nothing; dragging there pans and keeps the selection. Selecting a device on the canvas
   in the sidebar selects and reveals it there, and selecting one that is not on the canvas leaves

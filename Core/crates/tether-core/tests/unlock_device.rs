@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use common::*;
@@ -176,8 +177,19 @@ async fn unlock(h: &Harness, arguments: Value) -> Result<String, ToolFailure> {
     let mut arguments = arguments;
     arguments["device"] = json!(PHONE);
     let result = h.call("unlock_device", arguments).await;
-    let activities = h.feed.activities.lock().unwrap().clone();
-    let approvals = h.approvals.asked.lock().unwrap().clone();
+    let mut activities = h.feed.activities.lock().unwrap().clone();
+    let mut approvals = h.approvals.asked.lock().unwrap().clone();
+    // Times and random identifiers can hold the same digits by chance.
+    for activity in &mut activities {
+        activity.id.clear();
+        activity.client.id.clear();
+        activity.started_at = SystemTime::UNIX_EPOCH;
+        activity.finished_at = None;
+    }
+    for approval in &mut approvals {
+        approval.id.clear();
+        approval.client.id.clear();
+    }
     let seen = format!("{result:?} {activities:?} {approvals:?}");
     assert!(!seen.contains(CODE), "{seen}");
     result.map(|output| output.joined_text())

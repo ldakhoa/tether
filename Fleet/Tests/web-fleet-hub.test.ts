@@ -136,11 +136,14 @@ function fakeNode(tag: string): FakeNode {
   };
 }
 
+type Answer = { status: number; body: unknown; headers?: Headers };
+
 /** The fleet page's script with its own `render`, and the parts of the page it writes. */
 function fleetPage(
-  answer: (address: string, body?: unknown) => { status: number; body: unknown; headers?: Headers } = () => ({ status: 401, body: {} }),
+  answer: (address: string, body?: unknown) => Answer | Promise<Answer> = () => ({ status: 401, body: {} }),
   search = '',
   hash = '',
+  hidden = false,
 ) {
   const byId = new Map<string, FakeNode>();
   const asked: string[] = [];
@@ -153,8 +156,19 @@ function fleetPage(
       location.search = query ? `?${query}` : '';
     },
   };
+  // The page's timers and its tab's visibility, both moved only by a test.
+  const tab = { hidden, now: 0 };
+  const intervals: Array<{ run: () => void; every: number; due: number }> = [];
+  const documentListeners: Array<{ type: string; listener: () => void }> = [];
   const context = vm.createContext({
     document: {
+      get hidden() {
+        return tab.hidden;
+      },
+      set hidden(value: boolean) {
+        tab.hidden = value;
+      },
+      addEventListener: (type: string, listener: () => void) => documentListeners.push({ type, listener }),
       getElementById: (id: string) => byId.get(id) ?? byId.set(id, fakeNode(`#${id}`)).get(id),
       createElement: fakeNode,
       createElementNS: (_namespace: string, tag: string) => fakeNode(tag),
@@ -166,7 +180,7 @@ function fleetPage(
     location,
     navigator: { userAgent: 'Chrome/140 Mac OS X' },
     TextEncoder,
-    setInterval: () => 0,
+    setInterval: (run: () => void, every: number) => intervals.push({ run, every, due: tab.now + every }),
     Intl,
     URL,
     URLSearchParams,
@@ -176,15 +190,33 @@ function fleetPage(
       asked.push(address);
       const sent = options?.body ? JSON.parse(options.body) : undefined;
       if (options?.method === 'POST') posted.push({ address, body: sent });
-      const { status, body, headers } = answer(address, sent);
+      const { status, body, headers } = await answer(address, sent);
       return { ok: status >= 200 && status < 300, status, headers, json: async () => body };
     },
   });
   const script = new URL('../../Core/crates/tether-hub/web/fleet.js', import.meta.url);
   vm.runInContext(readFileSync(script, 'utf8'), context);
   const element = (id: string) => context.document.getElementById(id) as FakeNode;
+  /** Runs every timer that falls due in the next `milliseconds`, in order. */
+  const elapse = (milliseconds: number) => {
+    const end = tab.now + milliseconds;
+    for (;;) {
+      const next = intervals.filter((timer) => timer.due <= end).sort((a, b) => a.due - b.due)[0];
+      if (!next) break;
+      tab.now = next.due;
+      next.due += next.every;
+      next.run();
+    }
+    tab.now = end;
+  };
+  const setHidden = (value: boolean) => {
+    tab.hidden = value;
+    for (const { type, listener } of documentListeners) if (type === 'visibilitychange') listener();
+  };
   return {
     context,
+    elapse,
+    setHidden,
     asked,
     posted,
     location,
@@ -1099,8 +1131,7 @@ test('a shared run distinguishes environment failures and presents suggestions w
   } } : { status: 401, body: {} }, '?run=sample');
   await settle();
   loadLibrary(page);
-  const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
-  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  vm.runInContext(runsScript(), page.context);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
   await settle();
@@ -1160,8 +1191,7 @@ test('live links on a run are local and follow the running flow on each device',
   await settle();
   loadLibrary(page);
   page.context.setTimeout = () => 0;
-  const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
-  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  vm.runInContext(runsScript(), page.context);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
   await settle();
@@ -1539,8 +1569,7 @@ test('selector patch review copies only the selected operation, never an entire 
   loadLibrary(page);
   const writes: string[] = [];
   page.context.navigator.clipboard = { writeText: async (text: string) => { writes.push(text); } };
-  const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
-  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  vm.runInContext(runsScript(), page.context);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
   await settle();
@@ -1574,8 +1603,7 @@ test('run screenshots are scoped to completed flows and supplied hub paths canno
   } } : { status: 401, body: {} }, `?run=${id}`);
   await settle();
   loadLibrary(page);
-  const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
-  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  vm.runInContext(runsScript(), page.context);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
   await settle();
@@ -1595,6 +1623,11 @@ test('run screenshots are scoped to completed flows and supplied hub paths canno
 
 function videoScript() {
   return readFileSync(new URL('../../Core/crates/tether-hub/web/flow-video.js', import.meta.url), 'utf8');
+}
+
+/** The runs script as the hub serves it: the video player, then the page. */
+function runsScript() {
+  return `${videoScript()}\n${readFileSync(new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url), 'utf8')}`;
 }
 
 test('video markers follow the runner clock, estimate absent starts and skip missing or invalid input', () => {
@@ -1714,8 +1747,7 @@ test('flow videos ignore supplied URLs and callbacks, load on demand and stop on
     open: false, showModal() { this.open = true; }, close() { this.open = false; },
   });
   page.context.document.createElement = (tag: string) => Object.assign(fakeNode(tag), { pause() {}, load() {} });
-  const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
-  vm.runInContext(`${videoScript()}\n${readFileSync(script, 'utf8')}`, page.context);
+  vm.runInContext(runsScript(), page.context);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
   await settle();
@@ -1754,6 +1786,173 @@ test('flow videos ignore supplied URLs and callbacks, load on demand and stop on
   assert.equal(requests.length, 1);
 });
 
+/** The player on its own, with a hub that counts what it is asked and object URLs that are tracked. */
+function videoPlayer(size = 2048) {
+  const clip = new Uint8Array(size);
+  clip.set(new TextEncoder().encode('0000ftyp'));
+  const hub = {
+    status: 200,
+    index: { ended: true, bytes: size, meta: { formatVersion: 1 }, chunks: [{ seq: 0, startMs: 0 }], gaps: [] as number[] } as
+      Record<string, unknown>,
+    requests: [] as string[],
+    received: 0,
+  };
+  const live = new Set<string>();
+  const played: Blob[] = [];
+  let revoked = 0;
+  const window = new EventTarget();
+  const player = vm.runInNewContext(`${videoScript()}\nflowPlayer`, {
+    element: (tag: string) => Object.assign(fakeNode(tag), tag === 'video' ? { pause() {}, load() {} } : {}),
+    button: () => fakeNode('button'), svg: fakeNode, signedOut: async () => {}, AbortController, window,
+    URL: {
+      createObjectURL: (blob: Blob) => { played.push(blob); const url = `blob:${played.length}`; live.add(url); return url; },
+      revokeObjectURL: (url: string) => { assert.ok(live.delete(url)); revoked++; },
+    },
+    fetch: async (address: string, options: RequestInit) => {
+      assert.equal(options.cache, 'no-store');
+      hub.requests.push(address);
+      if (hub.status !== 200) return new Response('{}', { status: hub.status });
+      const body = address.endsWith('/index') ? new TextEncoder().encode(JSON.stringify(hub.index)) : clip;
+      hub.received += body.length;
+      return new Response(body, { headers: { 'Content-Length': String(body.length) } });
+    },
+  });
+  /** Opens the player, closes it again and says whether it played and what it asked for. */
+  async function watch(path = '/video') {
+    const dialog = Object.assign(fakeNode('dialog'), { showModal() {}, close() {} });
+    const before = { requests: hub.requests.length, played: played.length };
+    const close = player.open(dialog, path, { name: 'Cart', video: { bytes: size }, steps: [] }, '', () => {});
+    for (let turn = 0; turn < 5; turn++) await settle();
+    const asked = hub.requests.slice(before.requests);
+    const message = texts(dialog).join(' ');
+    close();
+    assert.equal(live.size, 0);
+    return { asked, message, played: played.length > before.played };
+  }
+  return { hub, watch, played, window, revoked: () => revoked };
+}
+
+const reused = ['/video/index'];
+const downloaded = ['/video/index', '/video'];
+
+test('opening a clip again asks only for its index and revokes each object URL', async context => {
+  const page = videoPlayer(20 * 1000 * 1000);
+  for (let open = 0; open < 5; open++) assert.equal((await page.watch()).played, true);
+  context.diagnostic(`five opens: ${page.hub.requests.length} requests, ${page.hub.received} bytes`);
+  assert.deepEqual(page.hub.requests, [...downloaded, ...reused, ...reused, ...reused, ...reused]);
+  assert.equal(page.played[4].size, 20 * 1000 * 1000);
+  assert.equal(page.played[4].type, 'video/mp4');
+  assert.equal(page.revoked(), 5);
+});
+
+test('a kept clip is dropped when the hub refuses it or no longer describes it', async () => {
+  for (const status of [401, 403, 404, 410]) {
+    const page = videoPlayer();
+    await page.watch();
+    page.hub.status = status;
+    const refused = await page.watch();
+    assert.deepEqual(refused.asked, reused);
+    assert.equal(refused.played, false);
+    assert.match(refused.message, /missing, incomplete or not supported/);
+    page.hub.status = 200;
+    assert.deepEqual((await page.watch()).asked, downloaded);
+  }
+  for (const change of [{ evicted: true }, { ended: false }, { bytes: 1024 }]) {
+    const page = videoPlayer();
+    const index = page.hub.index;
+    await page.watch();
+    page.hub.index = { ...index, ...change };
+    assert.equal((await page.watch()).played, false);
+    page.hub.index = index;
+    assert.deepEqual((await page.watch()).asked, downloaded);
+  }
+  const page = videoPlayer();
+  await page.watch();
+  page.hub.index = { ...page.hub.index, chunks: [{ seq: 0, startMs: 40 }] };
+  assert.deepEqual((await page.watch()).asked, downloaded);
+});
+
+test('an unfinished video is never reused, one clip is held and leaving the page drops it', async () => {
+  const page = videoPlayer();
+  page.hub.index.ended = false;
+  for (let open = 0; open < 2; open++) assert.equal((await page.watch()).played, false);
+  page.hub.index.ended = true;
+  assert.deepEqual((await page.watch()).asked, downloaded);
+  assert.deepEqual((await page.watch('/other')).asked, ['/other/index', '/other']);
+  assert.deepEqual((await page.watch()).asked, downloaded);
+  assert.deepEqual((await page.watch()).asked, reused);
+  page.window.dispatchEvent(new Event('pagehide'));
+  assert.deepEqual((await page.watch()).asked, downloaded);
+});
+
+test('another run, leaving the run, signing out and changing account drop the kept clip', async () => {
+  const first = '00000000-0000-0000-0000-00000000a001';
+  const second = '00000000-0000-0000-0000-00000000a002';
+  let signedIn = true;
+  const fleet = (member: string) => mixedFleet({ accounts: true, member_id: member, role: 'viewer' });
+  const page = fleetPage(address => {
+    const run = [first, second].find(id => address === `/api/v1/runs/${id}`);
+    return signedIn && run ? { status: 200, body: { id: run, status: 'failed', createdAt: NOW,
+      flows: [{ idx: 0, name: 'Search', status: 'failed', video: { ended: true, bytes: 8 } }] } } : { status: 401, body: {} };
+  }, `?run=${first}`);
+  await settle();
+  loadLibrary(page);
+  Object.assign(page.context, { window: new EventTarget() });
+  Object.assign(page.element('flow-video'), { showModal() {}, close() {} });
+  page.context.document.createElement = (tag: string) => Object.assign(fakeNode(tag), { pause() {}, load() {} });
+  const requests: string[] = [];
+  const normal = page.context.fetch;
+  page.context.fetch = async (address: string, options: RequestInit) => {
+    if (!address.includes('/video')) return normal(address, options);
+    requests.push(address.endsWith('/index') ? 'index' : 'clip');
+    return address.endsWith('/index')
+      ? Response.json({ ended: true, bytes: 8, meta: { formatVersion: 1 }, chunks: [], gaps: [] })
+      : new Response('0000ftyp', { headers: { 'Content-Length': '8' } });
+  };
+  vm.runInContext(runsScript(), page.context);
+  const view = dashboard(page);
+  const visit = async (hash: string, run = first) => {
+    page.location.hash = hash;
+    page.location.search = `?run=${run}`;
+    page.showView();
+    await settle();
+  };
+  const watch = async () => {
+    const results = view.workspace().runs;
+    assert.ok(results && 'run' in results);
+    const before = requests.length;
+    results.run.flows[0].movie!.play!();
+    for (let turn = 0; turn < 5; turn++) await settle();
+    return requests.slice(before);
+  };
+  const fresh = ['index', 'clip'];
+  page.location.hash = '#runs';
+  page.render(fleet('one'));
+  await settle();
+  assert.deepEqual(await watch(), fresh);
+  assert.deepEqual(await watch(), ['index']);
+
+  await visit('#runs', second);
+  await visit('#runs');
+  assert.deepEqual(await watch(), fresh);
+
+  await visit('#macs');
+  await visit('#runs');
+  assert.deepEqual(await watch(), fresh);
+
+  signedIn = false;
+  await view.workspace().refresh();
+  signedIn = true;
+  page.render(fleet('one'));
+  await settle();
+  assert.deepEqual(await watch(), fresh);
+
+  page.render(fleet('two'));
+  await settle();
+  assert.deepEqual(await watch(), fresh);
+  assert.deepEqual(await watch(), ['index']);
+});
+
 async function liveRunPage() {
   const timers = new Map<number, () => void>();
   const items: { id: string; status: string }[] = [];
@@ -1771,8 +1970,7 @@ async function liveRunPage() {
     setTimeout: (task: () => void, delay: number) => { timers.set(delay, task); return delay; },
     clearTimeout: (delay: number) => timers.delete(delay),
   });
-  const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
-  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  vm.runInContext(runsScript(), page.context);
   const view = dashboard(page, false, false, true);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
@@ -1941,8 +2139,7 @@ test('run preview stays on the current page and refuses stale, cancelled and mis
   await settle();
   loadLibrary(page);
   page.context.setTimeout = () => 0;
-  const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
-  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  vm.runInContext(runsScript(), page.context);
   const view = dashboard(page);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
@@ -2029,8 +2226,7 @@ test('run navigation remembers the list only in the current account history and 
   let previous: unknown;
   history.replaceState = (state, title, href) => { history.state = state; replace(state, title, href); };
   history.pushState = (state, title, href) => { previous = history.state; history.replaceState(state, title, href); };
-  const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
-  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  vm.runInContext(runsScript(), page.context);
   const view = dashboard(page);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
@@ -2082,8 +2278,7 @@ test('Runs retains list filters in paging links and discards detail on sign-out'
   await settle();
   loadLibrary(page);
   page.context.setTimeout = () => 0;
-  const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
-  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  vm.runInContext(runsScript(), page.context);
   const view = dashboard(page);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, role: 'viewer' }));
@@ -2895,6 +3090,8 @@ test('automation-only Macs stay visible but cannot be used for manual builds or 
   const entry = devices().groups[0].entries[0];
   assert.equal(entry.available, false);
   assert.equal(entry.status.text, 'Reserved for automation');
+  // Reserved is not broken: it has a tone of its own, not the one that is drawn in red.
+  assert.equal(entry.status.tone, 'reserved');
   await entry.open();
   render([studio]);
   const previouslyAvailable = devices().groups[0].entries[0];
@@ -3255,6 +3452,10 @@ test('device status filters distinguish unavailable, overloaded, unknown and hel
   fleet.hosts[0] = { ...fleet.hosts[0], overload: { cpu: true } };
   page.render(fleet);
   assert.deepEqual(names(), ['Test iPhone', 'Old iPhone', 'Test Pixel']);
+  // A Mac kept for automation counts as unavailable, whoever holds its devices.
+  page.render({ ...fleet, hosts: fleet.hosts.map((host: object, index: number) => index ? host : { ...host, overload: undefined, browser_disabled: true }) });
+  assert.deepEqual(names(), ['Test iPhone', 'Old iPhone', 'Test Pixel']);
+  page.render(fleet);
   assert.equal(page.location.search, '?availability=off&group=mac');
   assert.equal(view.workspace().versions.length, 5);
   view.workspace().find({ ...view.workspace().finding, group: 'form', words: 'Pixel', version: 'Android 16' }, false);
@@ -4087,7 +4288,7 @@ test('run reviews show expected selectors and valid removal lines without changi
   } } : { status: 401, body: {} }, '?run=sample');
   await settle();
   loadLibrary(page);
-  vm.runInContext(readFileSync(new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url), 'utf8'), page.context);
+  vm.runInContext(runsScript(), page.context);
   page.location.hash = '#runs';
   page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
   await settle();
@@ -4111,4 +4312,95 @@ test('run reviews show expected selectors and valid removal lines without changi
   assert.deepEqual(Array.from(steps[3].checkNotes!), skipped);
   for (const note of skipped) assert.ok(visible.includes(note));
   assert.deepEqual(page.posted, []);
+});
+
+const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** A fleet with one Mac, told apart by the Mac's name. */
+const fleetNamed = (name: string) => ({
+  member: 'Design team',
+  hosts: [{ id: 'studio-mac', name, connected: true, devices: [] }],
+});
+
+/** A fleet page whose requests are answered one at a time, when the test says so. */
+function heldPage() {
+  const held: Array<(answer: Answer) => void> = [];
+  const page = fleetPage(() => new Promise<Answer>((resolve) => held.push(resolve)));
+  return { page, held };
+}
+
+test('a hidden fleet page asks for nothing on its timers, and once when it is shown again', async () => {
+  const page = fleetPage(address => address.startsWith('/api/resources')
+    ? { status: 200, body: resources() } : { status: 200, body: fleetNamed('Studio') }, '', '#resources');
+  await pause();
+  page.asked.length = 0;
+  page.setHidden(true);
+  page.elapse(600_000);
+  await pause();
+  assert.deepEqual(page.asked, []);
+  page.setHidden(false);
+  await pause();
+  assert.deepEqual(page.asked, ['/api/fleet', '/api/resources?range=24h']);
+  page.asked.length = 0;
+  page.elapse(60_000);
+  await pause();
+  assert.equal(page.asked.filter((address) => address === '/api/fleet').length, 12);
+  assert.equal(page.asked.filter((address) => address.startsWith('/api/resources')).length, 1);
+});
+
+test('a fleet page opened in a background tab still loads, and follows an invite link', async () => {
+  const page = fleetPage(() => ({ status: 200, body: fleetNamed('Studio') }), '', '', true);
+  await pause();
+  assert.deepEqual(page.asked, ['/api/fleet']);
+  assert.equal(page.memberName(), 'Joined as Design team');
+});
+
+test('an answer older than the one shown is dropped, whatever it says', async () => {
+  for (const late of [
+    { status: 200, body: fleetNamed('Old') },
+    { status: 401, body: {} },
+    { status: 500, body: { error: 'Old trouble.' } },
+  ]) {
+    const { page, held } = heldPage();
+    await pause();
+    page.elapse(5000);
+    await pause();
+    held[1]({ status: 200, body: fleetNamed('New') });
+    await pause();
+    held[0](late);
+    await pause();
+    assert.equal(texts(page.hosts()[0])[0], 'New');
+    assert.equal(page.member().hidden, false);
+    assert.equal(page.message(), '');
+  }
+});
+
+test('answers slower than the timer are still shown, each in turn', async () => {
+  const { page, held } = heldPage();
+  await pause();
+  for (const [index, name] of ['First', 'Second', 'Third'].entries()) {
+    // The next request has started before this one is answered.
+    page.elapse(5000);
+    await pause();
+    held[index]({ status: 200, body: fleetNamed(name) });
+    await pause();
+    assert.equal(texts(page.hosts()[0])[0], name);
+  }
+});
+
+test('a session that ended while the page was hidden signs the person out on return', async () => {
+  let status = 200;
+  const page = fleetPage(() => status === 200
+    ? { status, body: fleetNamed('Studio') } : { status, body: { error: 'Sign in again.' } });
+  await pause();
+  page.setHidden(true);
+  status = 401;
+  page.elapse(600_000);
+  await pause();
+  assert.equal(page.member().hidden, false);
+  page.setHidden(false);
+  await pause();
+  assert.equal(page.member().hidden, true);
+  assert.deepEqual(page.hosts(), []);
+  assert.equal(page.message(), 'Sign in again.');
 });

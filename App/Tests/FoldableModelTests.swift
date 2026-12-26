@@ -675,7 +675,8 @@ struct FoldableXcodeModelTests {
     }
 
     /// Asked to open, the closed device keeps showing its cover's picture until the model draws
-    /// the device opening: no frame shows the cover dark in between.
+    /// the device opening: no frame shows the cover dark in between. With Reduce Motion on, the
+    /// device is drawn open at once, so the test turns that off whatever this Mac is set to.
     @Test(.enabled(if: modelURL != nil, "Needs Xcode's model of the foldable iPhone"))
     func theCoverPictureStaysWhileTheDeviceStartsToOpen() async throws {
         guard MeshTransform.isAvailable else { return }
@@ -687,6 +688,7 @@ struct FoldableXcodeModelTests {
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
         let view = MirrorNSView(frame: CGRect(origin: .zero, size: size))
         window.contentView = view
+        view.reducesMotion = { false }
         view.foldableModelSource = { model.copy() }
         view.configure(MirrorNSView.Configuration(device: device, orientation: .portrait, hingeAngle: 0))
         view.show(FakeDisplay(pixelSize: CGSize(width: coverScreen.width * 3, height: coverScreen.height * 3), scale: 3))

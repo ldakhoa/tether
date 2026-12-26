@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use tether_android_host::AndroidHost;
 use tether_android_host::host::HostState;
+use tether_android_host::{AndroidHost, ContainerHost};
 use tether_core::device_holds::DeviceHolds;
 use tether_device_agent::{
     AgentHost, HoldAnswer, HoldRequest, HoldRestore, StartAnswer, VideoAnswer, VideoRequest,
@@ -48,6 +48,16 @@ impl Guest for AndroidHost {
 
     fn is_off(&self, id: &str) -> bool {
         self.crashed(id) || matches!(self.state(), HostState::Prepared { id: off } if off == id)
+    }
+}
+
+impl Guest for ContainerHost {
+    fn runs(&self, id: &str) -> bool {
+        ContainerHost::runs(self, id)
+    }
+
+    fn is_off(&self, id: &str) -> bool {
+        ContainerHost::is_off(self, id)
     }
 }
 
@@ -436,8 +446,11 @@ impl AgentHost for Holds {
         true
     }
 
-    async fn restore_after_hold(&self, _: String, _: String, _: HoldRestore) -> bool {
-        false
+    /// The promise holds without running `restore`: the device is deleted when its hold ends, so
+    /// nobody else ever gets it with a finger down. Only its holder is promised anything.
+    async fn restore_after_hold(&self, device: String, owner: String, _: HoldRestore) -> bool {
+        let state = self.lock(Instant::now());
+        device == self.device && matches!(&state.stage, Stage::Held(hold) if hold.owner == owner)
     }
 
     async fn flow_video(&self, _: String, _: String, _: VideoRequest) -> VideoAnswer {

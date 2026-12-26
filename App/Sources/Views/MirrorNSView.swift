@@ -143,6 +143,10 @@ final class MirrorNSView: NSView {
     /// Where the foldable's model comes from: the shared store, which has it once Xcode is known
     /// and the model has loaded. Tests hand in their own.
     var foldableModelSource: @MainActor () -> FoldableModel? = { FoldableModelStore.shared.instance() }
+    /// Whether the person asked for less motion (System Settings ▸ Accessibility): the device then
+    /// turns, folds and zooms at once. The short fade between a foldable's two screens stays, because it
+    /// moves nothing.
+    var reducesMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// Whether the model of a foldable moves only when `advanceModel(by:)` steps it, rather than
     /// with the screen's frames: for drawing the mirror offscreen, frame by frame. Set it before
     /// the model is first drawn.
@@ -212,6 +216,8 @@ final class MirrorNSView: NSView {
         case control(FrameControl, since: ContinuousClock.Instant)
         /// Option–Command drag moves the canvas in the view.
         case pan(lastLocation: CGPoint)
+        /// Option-drag: two fingers, one under the pointer.
+        case optionPinch
     }
 
     private var pointer = Pointer.none
@@ -221,6 +227,9 @@ final class MirrorNSView: NSView {
     private var scrollGeneration = 0
     private var scrollStartedOffScreen = false
     private var pinch = PinchSynthesizer(area: .zero)
+    private var optionPinch = OptionPinchSynthesizer(area: .zero)
+    /// Where Option's two fingers would go down, in native display points; nothing is pressed yet.
+    private var optionHint: [Int: CGPoint] = [:]
     /// Fingers down now, in native display points, for the touch indicators.
     private var fingers: [Int: CGPoint] = [:]
     /// Each finger's indicator, once in each touches layer (the flat drawing's and the bent one's).
@@ -245,6 +254,7 @@ final class MirrorNSView: NSView {
         for change in [NSWindow.didChangeScreenNotification, NSApplication.didChangeScreenParametersNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(followScreen), name: change, object: nil)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey), name: NSWindow.didResignKeyNotification, object: nil)
     }
 
     deinit { toolRedraws?.cancel() }
@@ -287,7 +297,8 @@ final class MirrorNSView: NSView {
         if new.isFolding || old.isFolding { lastFoldingAt = .now }
         if new.orientation != old.orientation { orientationAfterOpening = nil }
         if !new.hidesScreen { updateOpeningPreview(old: old) }
-        if !new.showsTouches { clearDots() }
+        if new.showsTouches != old.showsTouches { layoutDots() }
+        if !new.canMultiTouch { hideOptionHint() }
         designOverlay.apply(new.designOverlay)
         needsLayout = true
         if new.device?.id != old.device?.id {
@@ -589,12 +600,17 @@ final class MirrorNSView: NSView {
         )
         pan = geometry.pan
         let previous = self.geometry
-        let drawsModel = layoutModel(geometry, animated: previous != nil && window != nil)
+        let animates = previous != nil && window != nil && !reducesMotion()
+        let drawsModel = layoutModel(geometry, animated: animates)
         geometry.projection = drawsModel ? modelLayers?.projection : nil
         self.geometry = geometry
         if previous?.canPan != geometry.canPan { refreshCanvasCursor() }
         scroll.area = geometry.uprightDisplaySize
         pinch.area = geometry.uprightDisplaySize
+        if optionPinch.area != geometry.uprightDisplaySize {
+            optionPinch.area = geometry.uprightDisplaySize
+            optionHint = [:]
+        }
         // The 2D drawing stays until the model's first frame is on screen.
         frameLayers.container.isHidden = geometry.isEmpty || (drawsModel && geometry.projection != nil)
 
@@ -618,7 +634,7 @@ final class MirrorNSView: NSView {
         let now = ContinuousClock.now
         if configuration.isFolding { lastFoldingAt = now }
         let changedScreens = isChangingScreens(at: now)
-        if delta != 0, previous != nil, window != nil, !changedScreens {
+        if delta != 0, animates, !changedScreens {
             let animation = CABasicAnimation(keyPath: "transform.rotation.z")
             animation.fromValue = from
             animation.toValue = angle
@@ -626,11 +642,11 @@ final class MirrorNSView: NSView {
             animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             frameLayers.container.add(animation, forKey: "rotation")
         }
-        layoutBend(geometry, animated: previous != nil && window != nil && !geometry.isEmpty)
+        layoutBend(geometry, animated: animates && !geometry.isEmpty)
         layoutDots()
         designOverlay.layout(geometry)
         if !geometry.isEmpty { PointerScript.startIfRequested(in: self) }
-        if delta != 0, previous != nil, window != nil, !changedScreens {
+        if delta != 0, animates, !changedScreens {
             // The overlay is drawn upright, not turned with the device: it fades in once the
             // device has turned.
             designOverlay.fadeInAfterTurn()
@@ -698,7 +714,7 @@ final class MirrorNSView: NSView {
     private func startZoomAnimation() {
         stopZoomAnimation()
         guard let geometry, !geometry.isEmpty, window?.isVisible == true,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+              !reducesMotion() else { return }
         zoomAnimation = (geometry.scale, geometry.pan, CACurrentMediaTime())
         let link = displayLink(target: ZoomClock(self), selector: #selector(ZoomClock.step))
         link.add(to: .main, forMode: .common)
@@ -965,9 +981,17 @@ final class MirrorNSView: NSView {
         CATransaction.commit()
     }
 
+    /// The fingers marked on the screen, in native display points. An Option pinch's are marked
+    /// whether Show Touches is on or not: the second one is nowhere near the pointer.
+    var markedFingers: [Int: CGPoint] {
+        if fingers.isEmpty { return optionHint }
+        if case .optionPinch = pointer { return fingers }
+        return configuration.showsTouches ? fingers : [:]
+    }
+
     private func layoutDots() {
         let scale = geometry?.scale ?? 0
-        let visible = configuration.showsTouches && scale > 0 ? fingers : [:]
+        let visible = scale > 0 ? markedFingers : [:]
         for (finger, layers) in dotLayers where visible[finger] == nil {
             for layer in layers { layer.removeFromSuperlayer() }
             dotLayers[finger] = nil
@@ -1007,6 +1031,7 @@ final class MirrorNSView: NSView {
 
     private func clearDots() {
         fingers.removeAll()
+        optionHint = [:]
         layoutDots()
     }
 
@@ -1063,8 +1088,15 @@ final class MirrorNSView: NSView {
             pointer = .control(control, since: .now)
             setPressed(control)
         } else if !configuration.hidesScreen, let point = geometry.displayPoint(for: location) ?? geometry.homeGestureStart(at: location) {
-            pointer = .touch
-            sendTouch(.began, at: point)
+            if optionPinches(event.modifierFlags), geometry.displayPoint(for: location) != nil {
+                pointer = .optionPinch
+                optionHint = [:]
+                sendUpright(optionPinch.begin(
+                    at: geometry.uprightDisplayPoint(for: location), movingTogether: event.modifierFlags.contains(.shift)))
+            } else {
+                pointer = .touch
+                sendTouch(.began, at: point)
+            }
         }
     }
 
@@ -1092,6 +1124,11 @@ final class MirrorNSView: NSView {
         case .control(let control, _):
             // Like a button: dragging off it lets go, dragging back presses it again.
             setPressed(geometry.control(at: location) == control ? control : nil)
+        case .optionPinch:
+            // Option can be let go where the app does not hear of it, as over another window.
+            guard event.modifierFlags.contains(.option) else { return endOptionPinch() }
+            sendUpright(optionPinch.move(
+                to: geometry.uprightDisplayPoint(for: location), movingTogether: event.modifierFlags.contains(.shift)))
         case .none, .longPress, .pan:
             break
         }
@@ -1120,10 +1157,13 @@ final class MirrorNSView: NSView {
             if let geometry, geometry.control(at: location) == control {
                 onControl?(geometry.shape.click(on: control, heldFor: .now - since))
             }
+        case .optionPinch:
+            endOptionPinch()
         case .none, .longPress, .pan:
             break
         }
         pointer = .none
+        updateOptionHint(event.modifierFlags, at: location)
     }
 
     /// A right-click is a long press where it lands; dragging with the right button held moves
@@ -1174,8 +1214,53 @@ final class MirrorNSView: NSView {
             longPressRelease = nil
             sendTouch(.ended, at: lastTouchPoint)
         }
+        if case .optionPinch = pointer { endOptionPinch() }
         finishScroll()
         sendUpright(pinch.finish())
+    }
+
+    // MARK: Option pinch
+
+    /// Whether a press with these modifiers puts down two fingers. With Command it moves the
+    /// canvas instead, and a design tool has its own use for Option.
+    private func optionPinches(_ modifiers: NSEvent.ModifierFlags) -> Bool {
+        modifiers.contains(.option) && !modifiers.contains(.command) && configuration.canMultiTouch
+            && !configuration.hidesScreen && pointerTool == nil && openingPreview == nil
+    }
+
+    private func endOptionPinch(_ phase: TouchPhase = .ended) {
+        sendUpright(optionPinch.finish(phase))
+        pointer = .none
+    }
+
+    /// Marks where the two fingers would go down while Option is held over the screen.
+    /// `location` is the pointer's place in this view, or nil when it is elsewhere.
+    private func updateOptionHint(_ modifiers: NSEvent.ModifierFlags, at location: CGPoint?) {
+        if case .optionPinch = pointer { return }
+        if !modifiers.contains(.option) { optionPinch.reset() }
+        var hint: [Int: CGPoint] = [:]
+        if case .none = pointer, optionPinches(modifiers), let location, let geometry,
+           geometry.displayPoint(for: location) != nil, geometry.control(at: location) == nil
+        {
+            let fingers = optionPinch.hover(
+                at: geometry.uprightDisplayPoint(for: location), movingTogether: modifiers.contains(.shift))
+            for (finger, point) in fingers.enumerated() { hint[finger] = geometry.nativeDisplayPoint(forUpright: point) }
+        }
+        guard hint != optionHint else { return }
+        optionHint = hint
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layoutDots()
+        CATransaction.commit()
+    }
+
+    private func hideOptionHint() {
+        updateOptionHint([], at: nil)
+    }
+
+    /// Option let go in another app is not heard of here.
+    @objc private func windowResignedKey(_ notification: Notification) {
+        if let window, notification.object as? NSWindow === window { hideOptionHint() }
     }
 
     private func location(of event: NSEvent) -> CGPoint {
@@ -1204,10 +1289,10 @@ final class MirrorNSView: NSView {
         }
     }
 
-    /// Sets the cursor again when the pointer is over this view. It finds that out with a hit
-    /// test of the window, after the current event: this is called while SwiftUI updates its
-    /// views (a mirror stopping as its device leaves the canvas, a tool changing), and a hit
-    /// test of the window's content made then enters that update again and never returns.
+    /// Sets the cursor and Option's marks again when the pointer is over this view. It finds that
+    /// out with a hit test of the window, after the current event: this is called while SwiftUI
+    /// updates its views (a mirror stopping as its device leaves the canvas, a tool changing), and
+    /// a hit test of the window's content made then enters that update again and never returns.
     private func refreshCanvasCursor(_ modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
         cursorRefreshModifiers = modifiers
         guard !isCursorRefreshPending else { return }
@@ -1215,10 +1300,11 @@ final class MirrorNSView: NSView {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             isCursorRefreshPending = false
-            guard let window, window.isKeyWindow, let content = window.contentView else { return }
+            guard let window, window.isKeyWindow, let content = window.contentView else { return hideOptionHint() }
             let location = window.mouseLocationOutsideOfEventStream
             let hit = content.hitTest(content.superview?.convert(location, from: nil) ?? location)
             if hit === self { updateCanvasCursor(cursorRefreshModifiers) }
+            updateOptionHint(cursorRefreshModifiers, at: hit === self ? convert(location, from: nil) : nil)
         }
     }
 
@@ -1245,6 +1331,7 @@ final class MirrorNSView: NSView {
     override func mouseMoved(with event: NSEvent) {
         updateCanvasCursor(event.modifierFlags)
         updateRulerPointer(for: event)
+        updateOptionHint(event.modifierFlags, at: location(of: event))
         let help = pointerTool == nil ? geometry?.control(at: location(of: event)).flatMap { controlHelp?($0) } : nil
         if toolTip != help { toolTip = help }
         guard let tool = pointerTool, let pointer = canvasPointer(for: event), let canvas = toolContext() else { return }
@@ -1255,6 +1342,7 @@ final class MirrorNSView: NSView {
     override func mouseExited(with event: NSEvent) {
         designOverlay.setPointer(nil)
         toolTip = nil
+        updateOptionHint(event.modifierFlags, at: nil)
         guard let tool = pointerTool, let canvas = toolContext() else { return }
         tool.pointerExited(canvas: canvas)
         drawPointerTool()
@@ -1621,7 +1709,10 @@ final class MirrorNSView: NSView {
         needsLayout = true
         // Modifier presses can reach another responder while the cursor is over the mirror.
         modifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.refreshCanvasCursor(event.modifierFlags)
+            guard let self else { return event }
+            // Letting go of Option lifts the fingers; the rest of the drag does nothing.
+            if case .optionPinch = pointer, !event.modifierFlags.contains(.option) { endOptionPinch() }
+            refreshCanvasCursor(event.modifierFlags)
             return event
         }
     }
@@ -1640,10 +1731,13 @@ final class MirrorNSView: NSView {
             sendTouch(.cancelled, at: lastTouchPoint)
         case .control:
             setPressed(nil)
+        case .optionPinch:
+            endOptionPinch(.cancelled)
         case .none, .pan:
             break
         }
         pointer = .none
+        hideOptionHint()
         refreshCanvasCursor()
         finishScroll()
         sendUpright(pinch.finish())

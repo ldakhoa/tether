@@ -32,16 +32,7 @@ use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
 pub const WAIT: Duration = Duration::from_secs(20);
 
-pub fn scratch(name: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "tether-hub-test-{name}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    path
-}
+pub use tether_scratch::path as scratch;
 
 // MARK: A Mac's page server
 
@@ -363,8 +354,6 @@ pub struct StandIn {
     pub devices: Vec<DeviceSummary>,
     pub code: String,
     pub requesters: Mutex<Vec<String>>,
-    /// The member the hub named with each pairing request.
-    pub members: Mutex<Vec<Option<MemberRef>>>,
 }
 
 impl StandIn {
@@ -391,7 +380,6 @@ impl StandIn {
             }],
             code: "123456".into(),
             requesters: Mutex::new(Vec::new()),
-            members: Mutex::new(Vec::new()),
         })
     }
 }
@@ -444,13 +432,8 @@ impl HostActions for StandIn {
         self.runtimes.clone()
     }
 
-    async fn start_pairing(
-        &self,
-        requester: &str,
-        member: Option<MemberRef>,
-    ) -> Result<String, String> {
+    async fn start_pairing(&self, requester: &str, _: Option<MemberRef>) -> Result<String, String> {
         self.requesters.lock().unwrap().push(requester.to_owned());
-        self.members.lock().unwrap().push(member);
         Ok(self.code.clone())
     }
 
@@ -542,6 +525,11 @@ impl Fleet {
         Self::start_with(name, None, None, |config| config.session_grace = grace).await
     }
 
+    /// A hub without the page that averages an upload's rate over `window`.
+    pub async fn start_with_upload_window(name: &str, window: Duration) -> Self {
+        Self::start_with(name, None, None, |config| config.upload_window = window).await
+    }
+
     async fn start_with(
         name: &str,
         web_root: Option<PathBuf>,
@@ -561,6 +549,7 @@ impl Fleet {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
+            upload_window: tether_hub::UPLOAD_RATE_WINDOW,
             settings: Default::default(),
             operations: Default::default(),
         };
@@ -784,6 +773,7 @@ impl Fleet {
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
+            upload_window: tether_hub::UPLOAD_RATE_WINDOW,
             settings: Default::default(),
             operations: Default::default(),
         };
@@ -1132,4 +1122,21 @@ impl Wire {
     pub async fn cut(&self) {
         self.lines.lock().await.shutdown().await;
     }
+}
+
+/// Writes a program that can be started at once. `cp` makes the file, because Linux refuses to run
+/// one that is open for writing, and a program another test starts meanwhile would inherit it open
+/// from this process.
+pub fn write_program(path: &std::path::Path, text: impl AsRef<[u8]>, mode: u32) {
+    let mut draft = path.as_os_str().to_owned();
+    draft.push(".draft");
+    std::fs::write(&draft, text).unwrap();
+    std::fs::set_permissions(&draft, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-p")
+        .args([draft.as_os_str(), path.as_os_str()])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::remove_file(draft).unwrap();
 }

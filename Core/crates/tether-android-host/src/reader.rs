@@ -26,6 +26,9 @@ const DEX_FILE: &str = "TetherAndroidAgent.dex";
 /// How long a read waits for the reader before it to let go of UiAutomation. The reader ends by
 /// itself within 4 s when nothing reaches it any more.
 const RELEASE_LIMIT: Duration = Duration::from_secs(6);
+/// How long Android may take to say who holds UiAutomation. It answers at once when idle, and takes
+/// seconds while the machine starts another emulator.
+const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
 /// Where the on-device reader is on this machine: `TETHER_ANDROID_AGENT_DEX`, else beside the
 /// running program. `None` means every read uses `uiautomator`.
@@ -104,6 +107,12 @@ impl Agent {
         deploy(adb, serial, dex).await?;
         self.installed.store(true, Ordering::Release);
         Ok(())
+    }
+
+    /// Looks at the device again before the next use: the file is where the lease's programs can
+    /// delete it.
+    pub fn forget(&self) {
+        self.installed.store(false, Ordering::Release);
     }
 
     /// Types `text` (any Unicode) into the focused field by putting it on the clipboard and
@@ -228,7 +237,7 @@ async fn check_availability(
             .shell(
                 serial,
                 "dumpsys accessibility | grep -i -m1 '^ *Ui *Automation\\['",
-                Duration::from_secs(2),
+                ANSWER_LIMIT,
             )
             .await?;
         if output.output().trim().is_empty() {
@@ -308,7 +317,8 @@ pub async fn dump(adb: &Adb, serial: &str) -> Result<(String, u8), DeviceError> 
             .shell(
                 serial,
                 &format!(
-                    "dumpsys window displays | grep mCurrentRotation; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}"
+                    "{}; uiautomator dump {path} >/dev/null && cat {path}; rm -f {path}",
+                    crate::parse::ROTATIONS
                 ),
                 remaining,
             )
@@ -370,6 +380,24 @@ mod tests {
         ending.await.unwrap();
         assert_eq!(asked.load(Ordering::SeqCst), 4);
         assert!(matches!(last, LastRead::Gone));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_busy_machine_may_take_seconds_to_answer() {
+        let fake = FakeAdb::start(|_| {
+            // The timers of the test have to go on meanwhile.
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(2500)));
+            Reply::ok("")
+        })
+        .await;
+        check_availability(
+            &fake.adb(),
+            "emulator-5600",
+            &mut LastRead::Gone,
+            RELEASE_LIMIT,
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -147,10 +147,10 @@ struct MirrorView: View {
                             }
                         }
                     }
-                    .animation(.smooth(duration: 0.25), value: mirror.notice)
-                    .animation(.smooth(duration: 0.25), value: window.capturesKeyboard)
-                    .animation(.smooth(duration: 0.2), value: activeReview != nil)
-                    .animation(.smooth(duration: 0.2), value: activeReview?.editingNoteID)
+                    .motion(.smooth(duration: 0.25), value: mirror.notice)
+                    .motion(.smooth(duration: 0.25), value: window.capturesKeyboard)
+                    .motion(.smooth(duration: 0.2), value: activeReview != nil)
+                    .motion(.smooth(duration: 0.2), value: activeReview?.editingNoteID)
 
                 Group {
                     if let activeReview {
@@ -259,13 +259,14 @@ extension MirrorView {
 struct KeyboardCaptureBanner: View {
     /// It says so for a few seconds after the capture starts, then gets out of the way.
     @State private var isShowing = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if isShowing {
             label
                 .task {
                     try? await Task.sleep(for: .seconds(3))
-                    withAnimation(.smooth(duration: 0.4)) { isShowing = false }
+                    withAnimation(.smooth(duration: 0.4).unless(reduceMotion)) { isShowing = false }
                 }
         }
     }

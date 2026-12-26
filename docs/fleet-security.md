@@ -303,8 +303,9 @@ secrets of your other servers, so treat it like the file.
   runs the emulator, where other emulators and adb servers listen: adb is offered only where that way
   is closed outside of Android, as the next point says. See
   [Why only a disposable emulator](fleet-files-and-ports.md#why-only-a-disposable-emulator).
-- **The live screen of a held device.** With `--fleet-agent-screen`, the token that holds a simulator
-  or an emulator can watch its screen and touch it, through the hub and for the length of the hold.
+- **The live screen of a held device.** With `--fleet-agent-screen`, or `"screen"` in the
+  `limits.offer` of a workers file, the token that holds a simulator or an emulator can watch its
+  screen and touch it, through the hub and for the length of the hold.
   Whoever holds a device can already take screenshots and tap with the tools; this adds everything
   that shows in between, such as a notification or a password while it is typed. The hub looks up the
   hold and the token again each second, so a revoked token loses the picture too. Every finger is
@@ -322,6 +323,12 @@ secrets of your other servers, so treat it like the file.
   the machine, who reach every emulator's ports, up to 30 seconds after a crash of Android's network
   daemon, and an emulator that a person started. See
   [What a leased app can reach](fleet-configuration.md#what-a-leased-app-can-reach).
+- **Android in a container is held in by less.** A Linux worker without KVM can lend a
+  [privileged container](fleet-disposable-workers.md#android-in-a-container-without-kvm), where root
+  in Android is root on the machine and the kernel is shared. The worker closes the known ways to
+  root before it offers the device and never offers adb on it, but one fault in Android or the
+  kernel is enough. Its account may use the container engine, which is as good as root too. Use a
+  machine that holds nothing else.
 - **What a shared device does not isolate.** With Simulator's **Automatically Sync Pasteboard** on,
   every simulator on a Mac shares the Mac's clipboard, so a holder can paste what anyone last copied
   there, and what they copy reaches the Mac. See

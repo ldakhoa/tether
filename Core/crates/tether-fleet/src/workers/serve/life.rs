@@ -7,18 +7,20 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tether_android_host::avd::GpuMode;
-use tether_android_host::host::{Fill, Made};
-use tether_android_host::{AndroidHost, Isolation, LeaseRequest};
+use tether_android_host::container::USUAL_MEMORY_MB;
+use tether_android_host::host::{Fill, HostState, Made};
+use tether_android_host::{AndroidHost, ContainerHost, Isolation, LeaseRequest};
 use tether_core::device::{DeviceBackend, DeviceRegistry};
 use tether_core::host::NoObserver;
 use tether_core::model::DeviceState;
 use tether_core::review::ReviewStore;
 use tether_core::tools::{HostPaths, ToolHost};
-use tether_device_agent::AdbHost;
+use tether_device_agent::{AdbHost, DeviceScreens};
 use tether_fleet_client::worker::Held;
 use tether_hub_link::UpdateOptions;
 use tether_hub_link::baseline::report::{Reporter, android_sdk};
 use tether_hub_link::connector::{Connector, ConnectorConfig};
+use tether_hub_link::device_filter::SCREEN_H264;
 use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch, SystemLoad};
 use tether_hub_link::protocol::{DeviceSummary, LOAD_INTERVAL};
 use tether_hub_link::service_headers::HeaderFile;
@@ -32,6 +34,7 @@ use super::approvals::Approvals;
 use super::events::Output;
 use super::hold::{Guest, Holds, NoLocalAgents, Parts, Rules};
 use super::options::Options;
+use super::screens::Screens;
 use super::signals::Stops;
 use super::slot::{Permit, PoolSlot, draining};
 use crate::workers::plan::Readings;
@@ -67,11 +70,17 @@ pub trait Machine: Guest + 'static {
     /// Deletes the device, waiting for a start under way, and takes no other. An error means it
     /// may still be there.
     async fn retire(&self) -> Result<(), String>;
+    /// Nothing of a device is left.
+    fn is_empty(&self) -> bool;
     fn backend(self: Arc<Self>) -> Arc<dyn DeviceBackend>;
     /// The way to the adb daemon of its device.
     fn adb(self: Arc<Self>) -> Arc<dyn AdbHost>;
     /// The Android versions there are images for.
     fn versions(&self) -> Vec<String>;
+    /// The live pictures of its device and the way for touches, and whether H.264 is among them.
+    fn screens(self: Arc<Self>) -> Option<(Arc<dyn DeviceScreens>, bool)> {
+        None
+    }
 }
 
 #[async_trait]
@@ -107,6 +116,10 @@ impl Machine for AndroidHost {
         self.shut_down().await.map_err(|error| error.to_string())
     }
 
+    fn is_empty(&self) -> bool {
+        self.state() == HostState::Empty
+    }
+
     fn backend(self: Arc<Self>) -> Arc<dyn DeviceBackend> {
         self
     }
@@ -125,6 +138,66 @@ impl Machine for AndroidHost {
         versions.dedup();
         versions
     }
+
+    fn screens(self: Arc<Self>) -> Option<(Arc<dyn DeviceScreens>, bool)> {
+        // Android's own encoder, through the on-device program beside this one.
+        let encodes = tether_android_host::reader::locate_dex().is_some();
+        Some((Arc::new(Screens(self)), encodes))
+    }
+}
+
+#[async_trait]
+impl Machine for ContainerHost {
+    fn check(&self, request: &LeaseRequest) -> Result<(), String> {
+        ContainerHost::check(self, request).map_err(|error| error.to_string())
+    }
+
+    async fn make(&self, request: &LeaseRequest, fill: Option<Fill>) -> Result<Made, String> {
+        if fill.is_some() {
+            return Err("A saved device cannot start as a container.".into());
+        }
+        self.prepare(request)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn start(&self, id: &str) -> Result<Measured, String> {
+        self.power_on(id).await.map_err(|error| error.to_string())?;
+        let session = self
+            .open_session(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Measured {
+            capabilities: session.capabilities(),
+            gpu: GpuMode::Software,
+            renderer: self.renderer(id).await,
+        })
+    }
+
+    fn crashed(&self, id: &str) -> bool {
+        ContainerHost::crashed(self, id)
+    }
+
+    async fn retire(&self) -> Result<(), String> {
+        self.shut_down().await.map_err(|error| error.to_string())
+    }
+
+    fn is_empty(&self) -> bool {
+        ContainerHost::is_empty(self)
+    }
+
+    fn backend(self: Arc<Self>) -> Arc<dyn DeviceBackend> {
+        self
+    }
+
+    fn adb(self: Arc<Self>) -> Arc<dyn AdbHost> {
+        Arc::new(WorkerAdb(self))
+    }
+
+    /// What it could make is not known before it is made.
+    fn versions(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// What the baseline asks this machine for. Whoever has `adb` can become root in the guest and
@@ -133,9 +206,17 @@ impl Machine for AndroidHost {
 pub fn request(held: &Held, adb: bool) -> LeaseRequest {
     let (profile, image) = held.baseline.model_and_image();
     let hardware = held.baseline.hardware();
-    let usual = LeaseRequest::default();
+    let container = held.baseline.container().is_some();
+    let mut usual = LeaseRequest::default();
+    if container {
+        usual.memory_mb = USUAL_MEMORY_MB;
+    }
     LeaseRequest {
-        image: Some(image.trim_end_matches('/').replace('/', ";")),
+        image: Some(if container {
+            image.to_owned()
+        } else {
+            image.trim_end_matches('/').replace('/', ";")
+        }),
         profile: profile.to_owned(),
         memory_mb: hardware.memory_mb.unwrap_or(usual.memory_mb),
         cores: hardware.cores.map_or(usual.cores, u32::from),
@@ -423,15 +504,22 @@ impl Life {
         if self.worker.stops.requested() {
             return Ok(());
         }
-        let row = row(
+        let screens = (self.worker.options.screen)
+            .then(|| self.worker.machine.clone().screens())
+            .flatten();
+        let mut row = row(
             &device,
             &made.image,
             &made.image.app_abis(),
             measured.as_ref(),
         );
+        if screens.as_ref().is_some_and(|(_, encodes)| *encodes) {
+            row.capabilities.insert(SCREEN_H264);
+        }
+        let screens = screens.map(|(screens, _)| screens);
         let watch = LoadWatch::start(SystemLoad::shared(), LOAD_INTERVAL);
         let holds = self.holds(&id, watch.clone());
-        let host = self.host(holds.clone(), row)?;
+        let host = self.host(holds.clone(), row, screens)?;
         let config = self.config(watch).await?;
         // Subscribed before anybody can take the device.
         let mut standing = holds.standing();
@@ -651,7 +739,12 @@ impl Life {
         })
     }
 
-    fn host(&self, holds: Arc<Holds>, device: DeviceSummary) -> Result<Arc<Host>, String> {
+    fn host(
+        &self,
+        holds: Arc<Holds>,
+        device: DeviceSummary,
+        screens: Option<Arc<dyn DeviceScreens>>,
+    ) -> Result<Arc<Host>, String> {
         let worker = &self.worker;
         let files = private(&worker.options.state, FILES)?;
         let mut tools = ToolHost::new(
@@ -684,6 +777,7 @@ impl Life {
                     android_sdk(),
                 ),
             )),
+            screens,
             output: worker.output.clone(),
         }))
     }

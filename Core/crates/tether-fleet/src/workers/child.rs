@@ -354,7 +354,6 @@ pub fn process(pid: Option<i32>, spawned_at: Option<u64>) -> Option<i32> {
 pub struct Reader {
     pub offset: u64,
     pub skipping: bool,
-    pub truncated: bool,
 }
 
 impl Reader {
@@ -363,7 +362,6 @@ impl Reader {
         Self {
             offset: 0,
             skipping: false,
-            truncated: false,
         }
     }
 
@@ -375,7 +373,6 @@ impl Reader {
                 .and_then(|log| log.set_len(0))
                 .map_err(|_| "Cannot bound a worker log.")?;
             self.offset = 0;
-            self.truncated = true;
         }
         Ok(())
     }
@@ -497,7 +494,6 @@ mod tests {
         let mut reader = Reader {
             offset: 0,
             skipping: false,
-            truncated: false,
         };
         let mut seen = Vec::new();
         reader
@@ -522,7 +518,6 @@ mod tests {
             log.write_all(b"\n").unwrap();
         }
         reader.read(&path, |_| {}).unwrap();
-        assert!(reader.truncated);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
     }
 
@@ -577,14 +572,16 @@ mod tests {
         let file: WorkersFile = serde_json::from_value(serde_json::json!({"version":1,
             "hub":"https://hub.example.com","pool":"/srv/pool","state":"/srv/state",
             "tokens":"/srv/tokens","daemon":"/usr/local/bin/tether-fleet",
-            "limits":{"approve":["install_app","launch_app"],"offer":["adb"]},
+            "limits":{"approve":["install_app","launch_app"],"offer":["screen","adb"]},
             "targets":[{"baseline":"pixel@1","ready":1}]}))
         .unwrap();
         for warm in [true, false] {
             let pixel = Source::Baseline("pixel@1");
             let args = arguments(&file, 2, pixel, Some(Platform::Android), warm, 900);
             assert_eq!(args[..2], ["worker", "serve"]);
-            assert!(args.iter().any(|arg| arg == "--fleet-agent-adb"));
+            for offered in ["--fleet-agent-screen", "--fleet-agent-adb"] {
+                assert!(args.iter().any(|arg| arg == offered), "{offered}");
+            }
             assert_eq!(crate::workers::serve::accepts(&args), Ok(()));
         }
         let mut ruled = file.clone();
