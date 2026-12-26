@@ -4,8 +4,9 @@ Upload builds to the hub of a [fleet](fleet.md), test them on devices and review
 
 In **Builds**, drop one build anywhere on the page, or choose **Upload Build** and browse for it.
 You can drop the `.app` folder that Xcode built as it is: the page packs it into a ZIP before
-sending it. A folder can only be dropped, not chosen with **browse**. If the browser cannot read
-it, compress it in Finder and use the ZIP. A file of another kind, an empty one or one over the
+sending it. A folder can only be dropped, not chosen with **browse**. The page does not compress it,
+so a large app can exceed the size limit this way. If that happens, or the browser cannot read the
+folder, compress it in Finder and use the ZIP. A file of another kind, an empty one or one over the
 hub's size limit is refused at once, before anything is sent.
 
 The hub finds the app by the identifier in the build, or adds it. Choose an **App** yourself only to

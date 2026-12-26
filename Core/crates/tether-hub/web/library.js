@@ -315,7 +315,8 @@ buildLibrary = (() => {
       let problem = null;
       try {
         packed = await appArchive.pack(folder, tooLarge);
-        if (!packed) problem = overLimit();
+        // Packing does not compress, so a ZIP made elsewhere can be within the limit.
+        if (!packed) problem = `${folder.name} exceeds the hub’s limit of ${uploadSize(maxBuildBytes)} uncompressed. A ZIP made in Finder may fit.`;
       } catch {
         problem = `Couldn’t read ${folder.name}. Compress it in Finder and choose the ZIP.`;
       }

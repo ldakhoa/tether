@@ -891,6 +891,16 @@ test('a file that cannot be a build is refused when it is chosen, and the page t
   assert.equal(send('drop', { dataTransfer }), true);
   const [opened] = byClass(control('library-fields'), 'build-caption');
   assert.equal(opened.textContent, 'Other.apk');
+  const large = { name: 'Notes', isDirectory: false, file: (done: (file: object) => void) => done({ size: 524288001 }) };
+  const parts = [[large], []];
+  const folder = { name: 'Notes.app', isDirectory: true, createReader: () => ({ readEntries: (done: (part: object[]) => void) => done(parts.shift()!) }) };
+  const [target] = byClass(control('library-fields'), 'build-drop');
+  Object.assign(target, { isConnected: true });
+  control('library-dialog').open = true;
+  send('drop', { dataTransfer: { ...dataTransfer, items: [{ webkitGetAsEntry: () => folder }] } });
+  assert.match(texts(target).join(' '), /Preparing the app/);
+  await settle();
+  assert.match(feedback.textContent, /500 MiB uncompressed. A ZIP made in Finder may fit/);
   control('upload-build').hidden = true;
   control('library-dialog').open = false;
   assert.equal(send('drop', { dataTransfer }), false);
