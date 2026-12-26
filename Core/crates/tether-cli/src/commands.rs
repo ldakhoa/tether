@@ -4659,7 +4659,7 @@ works once, within an hour. Then it lists this Mac's simulators and emulators: t
 fleet gets. Everyone in the fleet can use those without asking you. Real devices are never offered.
 The token and the settings are kept for you, and it runs beside the Tether app.
 
-Switches below the list allow more. All are off for a new Mac, and --allow names them in a script:
+Switches on the next screen allow more. All are off for a new Mac, and --allow names them in a script:
 
   agents       Agents with a device token control the devices.
   files        They keep files for a device on this Mac until they are done. Needs agents.

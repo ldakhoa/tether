@@ -115,7 +115,7 @@ pub(crate) fn write_host(
     writeln!(out)?;
     writeln!(
         out,
-        "For the Tether app, or a script, use this token instead. The command above ends it:"
+        "For the Tether app, or a script, use this token instead. It stops working once tether join is run:"
     )?;
     writeln!(out)?;
     writeln!(out, "  {token}")?;

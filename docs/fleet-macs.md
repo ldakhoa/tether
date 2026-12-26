@@ -14,8 +14,8 @@ command to run on it. `tether hub host add "Studio Mac"` on the hub's computer p
 tether join 'https://fleet.example.com/join-mac#SECRET'
 ```
 
-It lists the Mac's simulators and emulators. Tick the ones the fleet gets, and below them what else
-you allow:
+It lists the Mac's simulators and emulators. Tick the ones the fleet gets, press Return, and turn on
+what else you allow:
 
 ```text
 Which devices should the fleet get?
@@ -23,8 +23,12 @@ Which devices should the fleet get?
   [ ] iPad Air        iOS 27.1
   [ ] Pixel 9         Android
 
+↑↓ move   Space choose   a all   Return next   q cancel
+```
+
+```text
 What else is allowed?
-  [ ] Agents can control them
+❯ [ ] Agents can control them
     [ ] Agents can keep files for them on this Mac   (deleted when they are done)
     [ ] Agents can connect localhost ports
     [ ] Agents' own programs can watch and touch them live
@@ -34,7 +38,7 @@ What else is allowed?
   [ ] Fleet administrators can update Tether on this Mac
   [x] Start by itself when I log in
 
-↑↓ move   Space choose   a all devices   Return go on   q cancel
+↑↓ move   Space switch   Return finish   b back   q cancel
 ```
 
 Everything you can allow is off until you turn it on. A script names it with `--allow`:
@@ -90,8 +94,9 @@ to check progress after reopening the page.
 
 ### Join with a token
 
-The dialog that shows the command, and `tether hub host add`, also show a token, once. The command
-ends it, so use one or the other. Give the token privately to the person operating that Mac. In Tether's
+The dialog that shows the command, and `tether hub host add`, also show a token, once. It stops
+working once the command is run, so use one or the other. Give the token privately to the person
+operating that Mac. In Tether's
 **Settings ▸ Remote**, enable **Allow Remote Control**, choose **Join Fleet…**, and enter the
 hub address and that host token. Neither LAN nor Tailscale access is required. Use **Allow Fleet
 Access** to pause or resume. See [Joining a fleet](remote.md#joining-a-fleet) for pairing changes,

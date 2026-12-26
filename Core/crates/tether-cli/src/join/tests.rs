@@ -43,7 +43,9 @@ impl Person for Bench {
     }
 
     fn choose(&self, mut menu: Menu) -> Result<Option<Menu>, String> {
-        *self.shown.borrow_mut() = menu.lines(40, 100);
+        let mut next = menu.clone();
+        next.press(b"a\r");
+        *self.shown.borrow_mut() = [menu.lines(40, 100), next.lines(40, 100)].concat();
         let step = menu.press(self.keys.borrow().as_ref().unwrap());
         assert_ne!(step, menu::Step::Stay, "the keys leave the menu open");
         Ok((step == menu::Step::Done).then_some(menu))
@@ -208,7 +210,7 @@ fn with_link() -> Request {
 #[test]
 fn a_link_and_a_tick_put_a_mac_in_a_fleet() {
     // Down to the iPad, tick it, go on.
-    let bench = Bench::typing("j \r");
+    let bench = Bench::typing("j \r\r");
     assert_eq!(bench.join(with_link()).unwrap(), exit::OK);
     let shown = bench.shown.borrow().join("\n");
     for told in [
@@ -238,10 +240,10 @@ fn a_link_and_a_tick_put_a_mac_in_a_fleet() {
 
 #[test]
 fn joining_again_changes_the_same_mac() {
-    let bench = Bench::typing(" \r");
+    let bench = Bench::typing(" \r\r");
     bench.join(with_link()).unwrap();
     // Also the iPad, and agents.
-    bench.press("j jj \r");
+    bench.press("j \r \r");
     bench.join(Request::default()).unwrap();
     assert!(bench.shown.borrow().join("\n").contains("[x] Test iPhone"));
     let record = bench.record().unwrap();
@@ -254,7 +256,7 @@ fn joining_again_changes_the_same_mac() {
     assert!(bench.unit().unwrap().contains("--fleet-agent-access"));
 
     // Another link of the same fleet makes no second Mac while this one is joined.
-    bench.press("\r");
+    bench.press("\r\r");
     bench.join(with_link()).unwrap();
     assert_eq!(bench.exchanged.borrow().len(), 1);
     // Once the hub does not take it any more, the link gives it a new entry.
@@ -282,7 +284,7 @@ fn a_link_is_not_used_up_before_the_devices_are_chosen() {
     assert!(bench.exchanged.borrow().is_empty());
     assert!(!bench.folder().0.exists());
 
-    bench.press(" \r");
+    bench.press(" \r\r");
     bench.refusal.set(Some("This link does not work any more."));
     let refused = bench.join(with_link()).unwrap_err();
     assert!(
@@ -290,18 +292,18 @@ fn a_link_is_not_used_up_before_the_devices_are_chosen() {
         "{}",
         refused.message
     );
-    assert_eq!(bench.record(), None);
+    assert!(!bench.folder().0.exists());
     assert!(!bench.runs());
 }
 
 #[test]
 fn a_refused_link_leaves_the_mac_as_it_was() {
-    let bench = Bench::typing(" \r");
+    let bench = Bench::typing(" \r\r");
     bench.join(with_link()).unwrap();
     let before = bench.record();
     bench.joined.set(false);
     bench.refusal.set(Some("No."));
-    bench.press("j \r");
+    bench.press("j \r\r");
     assert!(bench.join(with_link()).is_err());
     assert_eq!(
         (bench.record(), bench.token().as_str()),
@@ -310,14 +312,26 @@ fn a_refused_link_leaves_the_mac_as_it_was() {
 }
 
 #[test]
+fn a_mac_that_stays_as_it_is_is_not_started_anew() {
+    let bench = Bench::typing(" \r\r");
+    bench.join(with_link()).unwrap();
+    // A start would fail now.
+    bench.broken.set(true);
+    bench.press("\r\r");
+    assert_eq!(bench.join(with_link()).unwrap(), exit::OK);
+    bench.joined.set(false);
+    assert!(bench.join(Request::default()).is_err());
+}
+
+#[test]
 fn a_change_that_does_not_come_up_is_not_told_as_made() {
-    let bench = Bench::typing(" \r");
+    let bench = Bench::typing(" \r\r");
     let allowing = Request {
         allow: Some("installs".into()),
         ..with_link()
     };
     bench.join(allowing).unwrap();
-    bench.press("\r");
+    bench.press("\r\r");
     bench.broken.set(true);
     let nothing = Request {
         allow: Some("none".into()),
@@ -335,13 +349,13 @@ fn a_change_that_does_not_come_up_is_not_told_as_made() {
 
 #[test]
 fn the_whole_command_can_be_pasted() {
-    let bench = Bench::typing(" \r");
+    let bench = Bench::typing(" \r\r");
     *bench.pasted.borrow_mut() = Some(format!("tether join '{LINK}'"));
     bench.join(Request::default()).unwrap();
     assert_eq!(*bench.exchanged.borrow(), ["first-secret"]);
 
     for (pasted, told) in [("", "Add Mac"), ("https://example.com", "whole command")] {
-        let bench = Bench::typing(" \r");
+        let bench = Bench::typing(" \r\r");
         *bench.pasted.borrow_mut() = Some(pasted.into());
         let refused = bench.join(Request::default()).unwrap_err();
         assert_eq!(refused.code, exit::USAGE);
@@ -378,16 +392,16 @@ fn a_script_says_everything_in_options() {
     let choice = bench.record().unwrap().choice;
     assert!(choice.devices.is_empty() && choice.allowed == ["agents"] && choice.at_login);
     // A person who only looks at the list keeps "all".
-    bench.press("\r");
+    bench.press("\r\r");
     bench.join(Request::default()).unwrap();
     assert_eq!(bench.record().unwrap().choice, choice);
 }
 
 #[test]
 fn it_can_run_in_a_terminal_instead() {
-    let bench = Bench::typing(" \r");
+    let bench = Bench::typing(" \r\r");
     bench.join(with_link()).unwrap();
-    bench.press("\r");
+    bench.press("\r\r");
     let served = bench
         .join(Request {
             foreground: true,
@@ -409,7 +423,7 @@ fn it_can_run_in_a_terminal_instead() {
 
 #[test]
 fn leaving_deletes_the_token_and_the_service() {
-    let bench = Bench::typing(" \r");
+    let bench = Bench::typing(" \r\r");
     bench.join(with_link()).unwrap();
     assert_eq!(bench.with(|world| world.status(false)).unwrap(), exit::OK);
     bench.joined.set(false);

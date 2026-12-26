@@ -38,7 +38,7 @@ function JoinToken({ receipt, close }: { receipt: JoinInstructions; close: () =>
     <p className="my-3 text-xs text-secondary">It works once, within {Math.round(receipt.join.expires_in / 60)} minutes, and won’t be shown again.</p>
     <details className="my-3">
       <summary>Use the Tether app or a script instead</summary>
-      <p className="mt-3">Enter this token in the app under Settings ▸ Remote ▸ Join Fleet. The command above ends it.</p>
+      <p className="mt-3">Enter this token in the app under Settings ▸ Remote ▸ Join Fleet. It stops working once the command above is run.</p>
       <Input className="my-3 font-mono" readOnly aria-label="Mac token" autoComplete="off"
         value={receipt.token} onFocus={event => event.target.select()} />
       <p>For a script, save it on the Mac in a file only you can read, and replace the file placeholder with that file’s path.</p>

@@ -41,7 +41,23 @@ pub fn find() -> Found {
     if let Some(folder) = avd_folder(&|name| std::env::var(name).ok()) {
         found.devices.extend(emulators(&folder));
     }
+    tell_apart(&mut found.devices);
     found
+}
+
+/// Adds the end of the id to devices that share a name and a system.
+fn tell_apart(devices: &mut [Device]) {
+    let twins: Vec<bool> = (devices.iter())
+        .map(|one| {
+            let same = |other: &&Device| (&other.name, &other.system) == (&one.name, &one.system);
+            devices.iter().filter(same).count() > 1
+        })
+        .collect();
+    for (device, _) in devices.iter_mut().zip(twins).filter(|(_, twin)| *twin) {
+        let letters = device.id.chars().count();
+        let end: String = device.id.chars().skip(letters.saturating_sub(4)).collect();
+        device.system.push_str(&format!(", …{end}"));
+    }
 }
 
 /// The simulators Tether shows, newest system first, from `simctl list devices --json`.
@@ -143,6 +159,25 @@ pub fn named(devices: &[Device], wanted: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devices_that_look_the_same_show_the_end_of_their_id() {
+        let mut devices = [
+            ("A001", "Test iPhone"),
+            ("A002", "Test iPhone"),
+            ("A003", "Test iPad"),
+        ]
+        .map(|(id, name)| Device {
+            id: id.into(),
+            name: name.into(),
+            system: "iOS 27.1".into(),
+        });
+        tell_apart(&mut devices);
+        assert_eq!(
+            devices.map(|device| device.system),
+            ["iOS 27.1, …A001", "iOS 27.1, …A002", "iOS 27.1"]
+        );
+    }
     use serde_json::json;
 
     fn device(id: &str, name: &str, system: &str) -> Device {

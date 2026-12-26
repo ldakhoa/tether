@@ -1,4 +1,6 @@
-//! The list a person ticks devices in: arrows move, Space ticks, Return goes on.
+//! The two lists a person answers: the devices, then what else is allowed. Arrows move, Space
+//! ticks, Return goes on. A Mac can have more simulators than a terminal has lines, so the second
+//! list has a screen of its own.
 //!
 //! [`Menu`] is the list without a terminal, which the tests press keys on. [`ask`] shows it.
 
@@ -34,10 +36,12 @@ pub struct Menu {
     pub title: String,
     /// What can be chosen. At least one has to be.
     pub rows: Vec<Row>,
-    /// Settings below them, each on or off by itself.
+    /// Settings on the next screen, each on or off by itself.
     pub settings: Vec<Row>,
     /// The line above the settings.
     pub heading: String,
+    on_settings: bool,
+    /// The row the cursor is on, among those shown.
     at: usize,
     message: &'static str,
 }
@@ -46,16 +50,21 @@ impl Menu {
     pub fn new(title: String, rows: Vec<Row>, heading: String, settings: Vec<Row>) -> Self {
         Self {
             title,
+            at: first_on(&rows),
             rows,
             settings,
             heading,
-            at: 0,
+            on_settings: false,
             message: "",
         }
     }
 
     fn count(&self) -> usize {
-        self.rows.len() + self.settings.len()
+        if self.on_settings {
+            self.settings.len()
+        } else {
+            self.rows.len()
+        }
     }
 
     /// Switches a setting, with the one it needs, or with those that need it.
@@ -96,19 +105,23 @@ impl Menu {
             match key {
                 b'k' => self.at = self.at.checked_sub(1).unwrap_or(self.count() - 1),
                 b'j' => self.at = (self.at + 1) % self.count(),
-                b' ' => match self.at.checked_sub(self.rows.len()) {
-                    None => self.rows[self.at].on = !self.rows[self.at].on,
-                    Some(at) => self.switch(at),
-                },
-                b'a' => {
+                b' ' if self.on_settings => self.switch(self.at),
+                b' ' => self.rows[self.at].on = !self.rows[self.at].on,
+                b'a' if !self.on_settings => {
                     let on = !self.rows.iter().all(|row| row.on);
                     self.rows.iter_mut().for_each(|row| row.on = on);
                 }
                 b'\r' | b'\n' => {
-                    if self.rows.iter().any(|row| row.on) {
+                    if !self.rows.iter().any(|row| row.on) {
+                        self.message = "Choose at least one device with Space.";
+                    } else if self.on_settings || self.settings.is_empty() {
                         return Step::Done;
+                    } else {
+                        (self.on_settings, self.at) = (true, 0);
                     }
-                    self.message = "Choose at least one device with Space.";
+                }
+                b'b' if self.on_settings => {
+                    (self.on_settings, self.at) = (false, first_on(&self.rows));
                 }
                 b'q' | 0x03 | 0x04 => return Step::Cancelled,
                 _ => {}
@@ -121,50 +134,54 @@ impl Menu {
     /// shows the part around the cursor.
     pub fn lines(&self, height: usize, width: usize) -> Vec<String> {
         let widest = |rows: &[Row]| (rows.iter().map(|row| columns(&row.label)).max()).unwrap_or(0);
-        let names = widest(&self.rows);
-        let line = |at: usize, row: &Row, names: usize| {
-            let pointer = if at == self.at { "❯" } else { " " };
-            let tick = if row.on { "x" } else { " " };
-            let inside = if row.needs.is_some() { "  " } else { "" };
-            let space = " ".repeat(names.saturating_sub(columns(&row.label)));
-            format!(
-                "{pointer} {inside}[{tick}] {}{space}   {}",
-                row.label, row.detail
-            )
-            .trim_end()
-            .to_owned()
+        let (title, rows) = if self.on_settings {
+            (&self.heading, &self.settings)
+        } else {
+            (&self.title, &self.rows)
         };
-        let mut body: Vec<String> = (self.rows.iter().enumerate())
-            .map(|(at, row)| line(at, row, names))
-            .collect();
-        let mut cursor = self.at;
-        if !self.settings.is_empty() {
-            body.extend([String::new(), self.heading.clone()]);
-            cursor += if self.at < self.rows.len() { 0 } else { 2 };
-            body.extend(
-                (self.settings.iter().enumerate())
-                    .map(|(at, row)| line(at + self.rows.len(), row, 0)),
-            );
-        }
+        // Details stand in a column beside names, and right after the longer words of a setting.
+        let names = if self.on_settings { 0 } else { widest(rows) };
         // The last line stays empty: the cursor waits there.
-        let shown = body.len().min(height.saturating_sub(AROUND).max(1));
-        let first = cursor.saturating_sub(shown / 2).min(body.len() - shown);
-        let more = match (first > 0, first + shown < body.len()) {
+        let shown = rows.len().min(height.saturating_sub(AROUND).max(1));
+        let first = self.at.saturating_sub(shown / 2).min(rows.len() - shown);
+        let mut lines = vec![title.clone()];
+        lines.extend(
+            (rows.iter().enumerate().skip(first).take(shown)).map(|(at, row)| {
+                let pointer = if at == self.at { "❯" } else { " " };
+                let tick = if row.on { "x" } else { " " };
+                let inside = if row.needs.is_some() { "  " } else { "" };
+                let space = " ".repeat(names.saturating_sub(columns(&row.label)));
+                format!(
+                    "{pointer} {inside}[{tick}] {}{space}   {}",
+                    row.label, row.detail
+                )
+                .trim_end()
+                .to_owned()
+            }),
+        );
+        let more = match (first > 0, first + shown < rows.len()) {
             (true, true) => "More above and below. ",
             (true, false) => "More above. ",
             (false, true) => "More below. ",
             (false, false) => "",
         };
-        let mut lines = vec![self.title.clone()];
-        lines.extend(body.drain(first..first + shown));
+        let keys = if self.on_settings {
+            "↑↓ move   Space switch   Return finish   b back   q cancel"
+        } else {
+            "↑↓ move   Space choose   a all   Return next   q cancel"
+        };
         lines.push(String::new());
         lines.push(if self.message.is_empty() {
-            format!("{more}↑↓ move   Space choose   a all devices   Return go on   q cancel")
+            format!("{more}{keys}")
         } else {
             self.message.to_owned()
         });
         lines.iter().map(|line| cut(line, width)).collect()
     }
+}
+
+fn first_on(rows: &[Row]) -> usize {
+    rows.iter().position(|row| row.on).unwrap_or(0)
 }
 
 /// How many columns a terminal gives `text`, near enough to keep a line from wrapping.
@@ -274,55 +291,67 @@ mod tests {
         // Nothing is chosen yet, so Return says what to do.
         assert_eq!(menu.press(b"\r"), Step::Stay);
         assert!(menu.lines(24, 80).last().unwrap().contains("at least one"));
-        assert_eq!(menu.press(b"\x1b[B "), Step::Stay);
-        assert_eq!(ticked(&menu), [false, true, true]);
-        // Down over the settings and around, with either set of keys.
-        assert_eq!(menu.press(b"j \x1bOB "), Step::Stay);
-        assert_eq!(ticked(&menu), [true, true, false]);
-        assert_eq!(menu.press(b"\x1b[A"), Step::Stay);
-        assert_eq!(menu.at, 2);
-        assert_eq!(menu.press(b"\r"), Step::Done);
-
+        // Down and around, with either set of keys.
+        assert_eq!(menu.press(b"\x1b[B j\x1bOB"), Step::Stay);
+        assert_eq!((ticked(&menu), menu.at), (vec![false, true, true], 1));
         assert_eq!(menu.press(b"a"), Step::Stay);
-        assert_eq!(ticked(&menu), [false, false, false]);
+        assert_eq!(ticked(&menu), [true, true, true]);
         menu.press(b"a");
-        assert_eq!(ticked(&menu), [true, true, false]);
-        for keys in [b"q".as_slice(), b"\x1b", b"\x03"] {
+        assert_eq!(ticked(&menu), [false, false, true]);
+        menu.press(b"\x1b[A ");
+
+        // The settings, back to the devices, and there again. "a" is only for devices.
+        assert_eq!(menu.press(b"\r a"), Step::Stay);
+        assert_eq!(ticked(&menu), [true, false, false]);
+        assert_eq!(menu.press(b"b"), Step::Stay);
+        assert!(menu.lines(24, 80)[0].contains("Which devices"));
+        for keys in [b"q".as_slice(), b"\x1b", b"\x03", b"\rq"] {
             assert_eq!(menu.clone().press(keys), Step::Cancelled, "{keys:?}");
         }
         // Page down is not Esc.
         assert_eq!(menu.press(b"\x1b[6~"), Step::Stay);
+        assert_eq!(menu.press(b"\r\r"), Step::Done);
     }
 
     #[test]
-    fn the_list_is_shown_in_columns() {
+    fn each_list_has_a_screen() {
+        let mut menu = menu();
+        menu.press(b"j ");
         assert_eq!(
-            menu().lines(24, 80),
+            menu.lines(24, 80),
             [
                 "Which devices?",
-                "❯ [ ] Test iPhone   iOS 27.1",
-                "  [ ] Test iPad     iOS 27.1",
+                "  [ ] Test iPhone   iOS 27.1",
+                "❯ [x] Test iPad     iOS 27.1",
                 "",
+                "↑↓ move   Space choose   a all   Return next   q cancel",
+            ]
+        );
+        menu.press(b"\r");
+        assert_eq!(
+            menu.lines(24, 80),
+            [
                 "Settings",
-                "  [x] Start at login",
+                "❯ [x] Start at login",
                 "",
-                "↑↓ move   Space choose   a all devices   Return go on   q cancel",
+                "↑↓ move   Space switch   Return finish   b back   q cancel",
             ]
         );
     }
 
     #[test]
     fn a_long_list_follows_the_cursor_and_never_wraps() {
-        let rows = (0..40)
+        let mut rows: Vec<Row> = (0..40)
             .map(|at| row(&format!("Test iPhone {at}"), "iOS 27.1", false))
             .collect();
-        let mut menu = Menu::new(
-            "Which devices?".into(),
-            rows,
-            "Settings".into(),
-            vec![row("Login", "", true); 20],
+        rows[30].on = true;
+        let mut menu = Menu::new("Which devices?".into(), rows, "Settings".into(), vec![]);
+        // What was chosen before is in sight.
+        assert!(
+            menu.lines(12, 80)
+                .contains(&"❯ [x] Test iPhone 30   iOS 27.1".to_owned())
         );
-        for at in 0..60 {
+        for at in 0..40 {
             let lines = menu.lines(12, 24);
             assert!(lines.len() < 12, "{lines:?}");
             assert!(lines.iter().all(|line| columns(line) < 24), "{lines:?}");
@@ -344,7 +373,7 @@ mod tests {
             "Settings".into(),
             vec![row("Agents", "", false), inner],
         );
-        menu.press(b"jj ");
+        menu.press(b"\rj ");
         assert_eq!(ticked(&menu), [true, true, true]);
         assert!(menu.lines(24, 80).contains(&"❯   [x] Files".to_owned()));
         menu.press(b"k ");

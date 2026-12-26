@@ -389,7 +389,7 @@ impl World<'_> {
         }
         if self.is_joined(&record.hub) {
             eprintln!(
-                "This Mac is in this fleet already, as “{}”. The link was not used; an administrator can remove the entry it was made for.",
+                "This Mac is in this fleet already, as “{}”. The link was not used.",
                 record.name
             );
             return Ok(None);
@@ -444,6 +444,17 @@ impl World<'_> {
             )));
         }
         let running = record.as_ref().map(|record| record.choice.clone());
+        // Starting it anew would interrupt whoever uses a device.
+        if let Some(record) = &record
+            && link.is_none()
+            && running.as_ref() == Some(&choice)
+            && choice.at_login
+            && self.state() == State::Running
+            && self.is_joined(&record.hub)
+        {
+            self.say(record, &found, json);
+            return Ok(exit::OK);
+        }
         let record = self.enroll(link.as_ref(), record, choice)?;
         let options = record.options(&self.folder).map_err(failed)?;
         if !record.choice.at_login {
@@ -578,7 +589,13 @@ impl World<'_> {
                 let trial = self.folder.0.join("trial");
                 files::write_private(&trial, "").map_err(failed)?;
                 files::remove(&trial).map_err(failed)?;
-                let joined = (self.exchange)(link).map_err(failed)?;
+                let joined = (self.exchange)(link).map_err(|problem| {
+                    if before.is_none() {
+                        // Only an empty folder goes.
+                        let _ = std::fs::remove_dir(&self.folder.0);
+                    }
+                    failed(problem)
+                })?;
                 files::write_private(&self.folder.token(), &joined.token).map_err(failed)?;
                 if let Some(before) = before {
                     eprintln!(
