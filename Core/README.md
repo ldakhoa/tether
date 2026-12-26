@@ -237,10 +237,12 @@ Both wrappers stop the test devices; remove your disposable devices afterwards.
   to the user.
 - **State file.** Next to the socket, `<socket>.state` (mode 0600) records the app's pid, its start
   time and whether the server is on. The helper reads it to tell "app not running" from "server
-  switched off".
+  switched off". A host that opens its socket only after listing the devices says `"starting":true`
+  until then, and the helper waits up to 25 seconds for it.
 - **Helper.** `tether-mcp` relays stdio to the socket. `TETHER_MCP_SOCKET` overrides the socket
   path; `TETHER_MCP_NO_LAUNCH=1` stops it launching the app (`open -g -j -b dev.tether.Tether
-  --args --launched-by-agent`). Without a connection every request gets a -32000 error. A helper
+  --args --launched-by-agent`). Without a connection every request gets a -32000 error, and
+  the first one that finds the server up is relayed, as are all after it. A helper
   inside a Debug build (`dev.tether.Tether.debug`) reaches that build's own socket and app;
   `TETHER_BUNDLE_ID` points one outside any bundle at it (`tether_core::identity`).
 - **Orientation.** `DeviceOrientation` maps between native and upright points. Screenshots and

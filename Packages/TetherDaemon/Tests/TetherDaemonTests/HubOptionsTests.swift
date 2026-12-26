@@ -157,6 +157,9 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         #expect(options.fleetEmulator?.template == "phone")
         #expect(options.fleetEmulator?.runtime == "system-images/android-35/google_apis/arm64-v8a/")
         #expect(options.androidOnly && options.deviceSessions && !options.realDevices)
+        // Its server never opens the socket, so its state file must not promise it.
+        #expect(!options.listensLocally)
+        #expect(try DaemonOptions.parse(hub, environment: env).listensLocally)
         for extra in [slot, ["--fleet-simulator", "phone@runtime"], ["--demo"], ["--boot-avd", "pixel"],
                       ["--real-devices"], ["--pair"], ["--device-set", "/tmp"]] {
             #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(dedicated + slot + extra, environment: env) }

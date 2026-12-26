@@ -1493,10 +1493,13 @@ For an Android host, use `tether serve --android-only --boot-avd <avd-id>`. You 
 `--boot-avd` or boot an emulator from another terminal with `tether boot <avd-id>`. Use
 `--no-web` for CLI and MCP only, or `--web-api-only` for a separately hosted browser page.
 
-When `tether` or tether-mcp runs outside a .app bundle, it automatically looks for tether-daemon via
-`TETHER_DAEMON`, next to its own executable, or on PATH, and starts it when no socket is listening.
-Set `TETHER_MCP_NO_LAUNCH=1` to require a pre-started daemon. Point Claude Code or Codex directly at
-build/standalone/bin/tether-mcp to use MCP without Tether.app.
+When `tether` or `tether-mcp` runs outside an app bundle, it looks for `tether-daemon` via
+`TETHER_DAEMON`, next to its own executable, or on PATH, and starts it if no host is running.
+When `tether mcp status --json` reports `"state":"starting"`, local tool calls wait up to 25 seconds
+for the host's socket.
+After a failed connection, the same `tether-mcp` helper checks again on the next request.
+Set `TETHER_MCP_NO_LAUNCH=1` to require a socket that is already listening. Point Claude Code or
+Codex directly at `build/standalone/bin/tether-mcp` to use MCP without Tether.app.
 
 ## Remote control in a web browser
 

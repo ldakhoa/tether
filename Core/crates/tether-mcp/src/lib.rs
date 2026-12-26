@@ -2,7 +2,8 @@
 //!
 //! It connects to Tether's socket and copies bytes both ways. When it cannot connect it starts
 //! Tether in the background and waits; when Tether runs with its server off it says so at once.
-//! With no connection every request gets a JSON-RPC error the agent can show the user.
+//! With no connection every request gets a JSON-RPC error the agent can show the user, and each
+//! one looks again for a Tether that has come up since.
 //! stdout carries protocol bytes only; diagnostics go to stderr.
 
 use std::io::{self, Read, Write};
@@ -38,6 +39,12 @@ pub mod failure {
 
     pub const SERVER_OFF: &str =
         "Tether's MCP server is off. Turn it on in Tether → Settings → MCP, then reconnect.";
+
+    /// Tether was there when the helper started and is gone now. It is not opened again.
+    pub const NOT_RUNNING: &str = "Tether is not running. Open Tether, then reconnect.";
+
+    /// What [`could_not_start`] says of a host that went away before it listened.
+    pub const STOPPED: &str = "it stopped while it was starting";
 
     pub fn could_not_start(detail: &str) -> String {
         format!(
@@ -157,10 +164,13 @@ pub fn spawn_standalone_daemon(daemon: &Path, socket_path: &Path) -> Result<(), 
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .process_group(0);
-    command
+    let mut child = command
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not start {}: {e}", daemon.display()))
+        .map_err(|e| format!("could not start {}: {e}", daemon.display()))?;
+    // Until its parent asks how it ended, a daemon that is gone still counts as a live process,
+    // and the wait for its socket would go on.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Arguments for `open`: start the containing app hidden, or the build by bundle id.
@@ -256,6 +266,8 @@ pub struct Context {
     /// How long to wait for the socket of a running app whose server reads as off.
     pub grace: Duration,
     pub startup: Duration,
+    /// How long to wait, all in all, for a live host that says it is still getting ready.
+    pub preparing: Duration,
     pub poll_interval: Duration,
 }
 
@@ -337,6 +349,9 @@ impl Context {
             executable,
             grace: Duration::from_secs(1),
             startup: Duration::from_secs(10),
+            // Listing the devices can take longer than `startup`. Agents commonly give a server
+            // 30 seconds to answer `initialize`, and should hear from the helper before that.
+            preparing: Duration::from_secs(25),
             poll_interval: Duration::from_millis(50),
         }
     }
@@ -378,7 +393,7 @@ pub fn connect(context: &Context) -> Result<UnixStream, String> {
             // The user may be turning it on right now; otherwise it is off.
             wait(context, context.grace).ok_or_else(|| failure::SERVER_OFF.to_owned())
         }
-        HostState::Starting => wait_for_startup(context),
+        HostState::Starting | HostState::Preparing => wait_for_startup(context),
         HostState::NotRunning => {
             (context.launch)(&context.executable, &context.socket_path).map_err(|e| {
                 if failure::is_elsewhere(&e) {
@@ -403,17 +418,26 @@ fn wait(context: &Context, duration: Duration) -> Option<UnixStream> {
     None
 }
 
-/// Waits for the socket of an app that is starting. Once the app reports its server off, the
-/// socket gets only the grace period more.
+/// Waits for the socket of a host that is starting, and for longer once the host says that it is
+/// getting ready. When the host reports its server off, or goes away after it was getting ready,
+/// the socket gets only the grace period more.
 fn wait_for_startup(context: &Context) -> Result<UnixStream, String> {
-    let deadline = Instant::now() + context.startup;
+    let began = Instant::now();
+    let mut limit = context.startup;
+    let mut prepared = false;
     let mut off_since: Option<Instant> = None;
-    while Instant::now() < deadline {
+    let mut gone_since: Option<Instant> = None;
+    while began.elapsed() < limit {
         std::thread::sleep(context.poll_interval);
         if let Some(stream) = try_connect(&context.socket_path) {
             return Ok(stream);
         }
-        if (context.host_state)() == HostState::ServerOff {
+        let state = (context.host_state)();
+        if state == HostState::Preparing {
+            prepared = true;
+            limit = context.startup.max(context.preparing);
+        }
+        if state == HostState::ServerOff {
             let since = *off_since.get_or_insert_with(Instant::now);
             if since.elapsed() >= context.grace {
                 return Err(failure::SERVER_OFF.to_owned());
@@ -421,8 +445,16 @@ fn wait_for_startup(context: &Context) -> Result<UnixStream, String> {
         } else {
             off_since = None;
         }
+        if state == HostState::NotRunning && prepared {
+            let since = *gone_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= context.grace {
+                return Err(failure::could_not_start(failure::STOPPED));
+            }
+        } else {
+            gone_since = None;
+        }
     }
-    Err(failure::startup_timeout(context.startup.as_secs()))
+    Err(failure::startup_timeout(limit.as_secs()))
 }
 
 // MARK: Copying bytes
@@ -536,33 +568,207 @@ pub fn error_reply(line: &[u8], message: &str) -> Option<Vec<u8>> {
     serde_json::to_vec(&payload).ok()
 }
 
-/// Answers every request with `message` until `input` closes.
-pub fn answer_every_request(
+/// Looks for Tether again after the first connection failed. It never starts Tether: the first
+/// attempt did if that was called for, and a person may have quit it since.
+pub struct Reconnection<'a> {
+    context: &'a Context,
+    /// Why there is no connection, for the client.
+    message: String,
+    /// The client's `initialize`, which it sends once and had answered with an error.
+    initialize: Option<Value>,
+    /// The host that is starting now was already waited for once. Later requests only look.
+    waited: bool,
+    failed_at: Option<Instant>,
+}
+
+/// A connection made for a client that was answered without one.
+pub struct Connected {
+    pub stream: UnixStream,
+    /// What the host already sent for the client.
+    pub received: Vec<u8>,
+}
+
+impl<'a> Reconnection<'a> {
+    /// After [`connect`] failed with `message`.
+    pub fn new(context: &'a Context, message: String) -> Self {
+        Self {
+            context,
+            message,
+            initialize: None,
+            waited: is_starting((context.host_state)()),
+            failed_at: None,
+        }
+    }
+
+    /// A connection ready for the request on `line`, or why there is none.
+    pub fn connect_for(&mut self, line: &[u8]) -> Result<Connected, String> {
+        let request: Option<Value> = serde_json::from_slice(line).ok();
+        let initialize = request.filter(|r| r["method"] == "initialize");
+        let handshake = if initialize.is_some() {
+            self.initialize = initialize;
+            None
+        } else {
+            self.initialize.clone()
+        };
+        // Requests sent all at once share one look.
+        if self
+            .failed_at
+            .is_some_and(|at| at.elapsed() < self.context.poll_interval)
+        {
+            return Err(self.message.clone());
+        }
+        let connected = self.look().and_then(|stream| {
+            // The host answers nothing before `initialize`. A client of a protocol without one
+            // sent none, and needs none.
+            let received = match handshake {
+                Some(initialize) => introduce(&stream, initialize, self.context.startup)?,
+                None => Vec::new(),
+            };
+            Ok(Connected { stream, received })
+        });
+        if let Err(message) = &connected {
+            self.message = message.clone();
+            self.failed_at = Some(Instant::now());
+        }
+        connected
+    }
+
+    fn look(&mut self) -> Result<UnixStream, String> {
+        if let Some(stream) = try_connect(&self.context.socket_path) {
+            return Ok(stream);
+        }
+        if let Some(hub) = (self.context.local_use_off)() {
+            return Err(failure::local_use_off(&hub));
+        }
+        if self.context.launch_disabled {
+            return Err(failure::launch_disabled());
+        }
+        let state = (self.context.host_state)();
+        if is_starting(state) {
+            if std::mem::replace(&mut self.waited, true) {
+                return Err(self.message.clone());
+            }
+            return wait_for_startup(self.context);
+        }
+        self.waited = false;
+        if state == HostState::ServerOff {
+            return Err(failure::SERVER_OFF.to_owned());
+        }
+        // Why Tether could not be started stays true. That its server is off does not.
+        if self.message == failure::SERVER_OFF || failure::is_local_use_off(&self.message) {
+            return Err(failure::NOT_RUNNING.to_owned());
+        }
+        Err(self.message.clone())
+    }
+}
+
+fn is_starting(state: HostState) -> bool {
+    matches!(state, HostState::Starting | HostState::Preparing)
+}
+
+/// Makes the client's handshake for it: sends its `initialize`, keeps the reply from it (it had
+/// its answer, an error) and confirms. Returns anything else the host sent meanwhile.
+fn introduce(
+    mut stream: &UnixStream,
+    mut initialize: Value,
+    limit: Duration,
+) -> Result<Vec<u8>, String> {
+    const ID: &str = "tether-mcp-initialize";
+    initialize["id"] = json!(ID);
+    let no_answer = |_: io::Error| failure::startup_timeout(limit.as_secs());
+    stream.set_read_timeout(Some(limit)).map_err(no_answer)?;
+    stream
+        .write_all(format!("{initialize}\n").as_bytes())
+        .map_err(no_answer)?;
+    let mut framer = LineBuffer::default();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut others = Vec::new();
+    let mut reply: Option<Value> = None;
+    while reply.is_none() {
+        let count = match stream.read(&mut buffer) {
+            Ok(0) => return Err(no_answer(io::ErrorKind::UnexpectedEof.into())),
+            Ok(count) => count,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(no_answer(e)),
+        };
+        for line in framer.append(&buffer[..count]) {
+            match serde_json::from_slice::<Value>(&line) {
+                Ok(value) if value["id"] == ID => reply = Some(value),
+                _ => {
+                    others.extend_from_slice(&line);
+                    others.push(b'\n');
+                }
+            }
+        }
+    }
+    others.append(&mut framer.pending);
+    if let Some(error) = reply.as_ref().and_then(|r| r["error"]["message"].as_str()) {
+        return Err(error.to_owned());
+    }
+    stream.set_read_timeout(None).map_err(no_answer)?;
+    stream
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .map_err(no_answer)?;
+    Ok(others)
+}
+
+/// Asks `connect` for a connection at each request, and answers the request with its error when
+/// there is none. Returns the first connection with the bytes read from `input` that belong on
+/// it, from that request on, or `None` once `input` closes.
+pub fn answer_until_connected<C>(
     input: impl Read,
     mut output: impl Write,
-    message: &str,
-) -> io::Result<()> {
+    mut connect: impl FnMut(&[u8]) -> Result<C, String>,
+) -> io::Result<Option<(C, Vec<u8>)>> {
     let mut input = input;
     let mut framer = LineBuffer::default();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let count = match input.read(&mut buffer) {
-            Ok(0) => return Ok(()),
+            Ok(0) => return Ok(None),
             Ok(count) => count,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         };
-        for line in framer.append(&buffer[..count]) {
-            if let Some(mut reply) = error_reply(&line, message) {
+        let lines = framer.append(&buffer[..count]);
+        for (index, line) in lines.iter().enumerate() {
+            // Only a request gets an answer, so only a request is worth a connection.
+            if error_reply(line, "").is_none() {
+                continue;
+            }
+            let message = match connect(line) {
+                Ok(connection) => {
+                    let mut unsent = Vec::new();
+                    for line in &lines[index..] {
+                        unsent.extend_from_slice(line);
+                        unsent.push(b'\n');
+                    }
+                    unsent.append(&mut framer.pending);
+                    return Ok(Some((connection, unsent)));
+                }
+                Err(message) => message,
+            };
+            if let Some(mut reply) = error_reply(line, &message) {
                 reply.push(b'\n');
                 if output
                     .write_all(&reply)
                     .and_then(|()| output.flush())
                     .is_err()
                 {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
+        }
+    }
+}
+
+/// Relays between the client and `stream` until either side closes. Returns the exit status.
+fn relay(stream: UnixStream) -> i32 {
+    match pump(stream, libc::STDIN_FILENO, libc::STDOUT_FILENO) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("tether-mcp: {error}");
+            1
         }
     }
 }
@@ -575,13 +781,7 @@ pub fn run(context: &Context) -> i32 {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
     match connect(context) {
-        Ok(stream) => match pump(stream, libc::STDIN_FILENO, libc::STDOUT_FILENO) {
-            Ok(()) => 0,
-            Err(error) => {
-                eprintln!("tether-mcp: {error}");
-                1
-            }
-        },
+        Ok(stream) => relay(stream),
         Err(message) => {
             eprintln!("tether-mcp: {message}");
             // SAFETY: stdin and stdout stay open for the life of the process; ManuallyDrop keeps
@@ -589,8 +789,20 @@ pub fn run(context: &Context) -> i32 {
             let input = std::mem::ManuallyDrop::new(unsafe {
                 std::fs::File::from(OwnedFd::from_raw_fd(libc::STDIN_FILENO))
             });
-            let _ = answer_every_request(&*input, io::stdout().lock(), &message);
-            0
+            let mut reconnection = Reconnection::new(context, message);
+            let connected = answer_until_connected(&*input, io::stdout().lock(), |line| {
+                reconnection.connect_for(line)
+            });
+            let Ok(Some((Connected { stream, received }, unsent))) = connected else {
+                return 0;
+            };
+            if write_all_fd(libc::STDOUT_FILENO, &received)
+                && write_all_fd(stream.as_raw_fd(), &unsent)
+            {
+                relay(stream)
+            } else {
+                0
+            }
         }
     }
 }

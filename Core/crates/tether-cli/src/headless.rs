@@ -345,6 +345,7 @@ mod tests {
                 pid: 4242,
                 process_started: None,
                 server,
+                starting: false,
             };
             let outcome = plan(
                 &Request::default(),

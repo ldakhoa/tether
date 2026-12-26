@@ -871,6 +871,34 @@ fn status_with_the_server_off() {
 }
 
 #[test]
+fn a_command_waits_for_a_host_that_is_getting_ready() {
+    let socket = tether_scratch::socket_path("cli");
+    let registry = DeviceRegistry::new(vec![Arc::new(FakeBackend::new())]);
+    let host = ToolHost::new(
+        registry,
+        Arc::new(FixedApprovals(ApprovalDecision::AllowOnce)),
+        Arc::new(NoObserver),
+    );
+    let server = AgentServer::starting(host, socket.clone(), "0.1.0");
+    let report = run(&socket, &["status", "--json"], &[]).json();
+    assert_eq!(report["state"], "starting");
+    assert_eq!(report["server_on"], false);
+
+    let path = socket.clone();
+    let command =
+        std::thread::spawn(move || run(&path, &["devices"], &[("TETHER_MCP_NO_LAUNCH", "")]));
+    // real-time: longer than the second given to a server that is off
+    std::thread::sleep(Duration::from_millis(1800));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(server.start()).unwrap();
+    let ran = command.join().unwrap();
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(ran.stdout.contains("Fake iPhone"), "{}", ran.stdout);
+    runtime.block_on(server.stop());
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[test]
 fn status_with_no_tether() {
     let socket = tether_scratch::socket_path("cli");
     let ran = run(&socket, &["status"], &[]);

@@ -39,7 +39,12 @@ final class ServerModel {
         self.defaults = defaults
         self.status = server.status
         self.isAlwaysOn = alwaysOn
-        self.isEnabled = alwaysOn || defaults.bool(forKey: Self.enabledKey)
+        self.isEnabled = Self.startsAtLaunch(defaults: defaults, alwaysOn: alwaysOn)
+    }
+
+    /// Whether `start()` turns the server on.
+    static func startsAtLaunch(defaults: UserDefaults, alwaysOn: Bool) -> Bool {
+        alwaysOn || defaults.bool(forKey: enabledKey)
     }
 
     isolated deinit {

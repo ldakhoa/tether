@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use tether_core::device::RunningDevice;
 use tether_core::host::{ActivityOutcome, ApprovalDecision, ServerStatus};
 use tether_core::server::{AgentServer, CAPACITY_METHOD, RUNNING_METHOD, STOP_METHOD, SocketError};
-use tether_core::statefile::{HostState, ServerSwitch, host_state, read_state};
+use tether_core::statefile::{
+    HostState, ServerState, ServerSwitch, host_state, read_state, write_state,
+};
 use tether_core::testing::FakeBackend;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -736,6 +738,81 @@ async fn stop_start_restart_and_the_state_file() {
         3
     );
     assert!(statuses.contains(&ServerStatus::Running { client_count: 1 }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_is_getting_ready_says_so_until_it_listens_or_gives_up() {
+    let starting = |path: &std::path::Path| {
+        let (host, _) = host(
+            ScriptedApprovals::new(vec![]),
+            Arc::new(Feed::default()),
+            Arc::new(FakeBackend::new()),
+        );
+        AgentServer::starting(host, path.to_path_buf(), "1")
+    };
+    let path = tether_scratch::socket_path("server");
+    let server = starting(&path);
+    assert_eq!(host_state(&path), HostState::Preparing);
+    assert!(!path.exists());
+    server.start().await.unwrap();
+    assert_eq!(host_state(&path), HostState::Starting);
+
+    // One that finds the socket taken leaves the owner's state alone.
+    let owner = read_state(&path).unwrap();
+    let late = starting(&path);
+    assert!(late.start().await.is_err());
+    late.stop().await;
+    assert_eq!(read_state(&path).unwrap(), owner);
+    server.stop().await;
+    assert_eq!(host_state(&path), HostState::ServerOff);
+
+    // Stopped before it listened.
+    let server = starting(&path);
+    assert_eq!(host_state(&path), HostState::Preparing);
+    server.stop().await;
+    assert_eq!(host_state(&path), HostState::ServerOff);
+
+    // Failed to listen: a folder is in the socket's place.
+    let server = starting(&path);
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("file"), b"").unwrap();
+    assert!(server.start().await.is_err());
+    assert_eq!(host_state(&path), HostState::ServerOff);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_leaves_the_state_of_another_that_is_getting_ready() {
+    let path = tether_scratch::socket_path("server");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut other = std::process::Command::new("/bin/sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let mut state = ServerState::starting();
+    state.pid = other.id() as i32;
+    state.process_started = None;
+    write_state(&path, &state).unwrap();
+
+    let new = || {
+        let (host, _) = host(
+            ScriptedApprovals::new(vec![]),
+            Arc::new(Feed::default()),
+            Arc::new(FakeBackend::new()),
+        );
+        AgentServer::new(host, path.clone(), "1")
+    };
+    let server = new();
+    server.stop().await;
+    assert_eq!(read_state(&path).unwrap(), state);
+
+    // Gone: its word counts for nothing.
+    other.kill().unwrap();
+    other.wait().unwrap();
+    let _server = new();
+    assert_eq!(read_state(&path).unwrap().pid, std::process::id() as i32);
+    assert_eq!(host_state(&path), HostState::ServerOff);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

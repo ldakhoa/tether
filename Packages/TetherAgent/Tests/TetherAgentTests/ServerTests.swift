@@ -150,6 +150,23 @@ struct ServerTests {
         #expect(state["server"] == "off")
     }
 
+    @Test func aHostThatIsGettingReadySaysSoUntilItListens() async throws {
+        let fixture = Fixture(options: { $0.startsListening = true })
+        var state = try fixture.state()
+        #expect(state["server"] == "on")
+        #expect(state["starting"] == true)
+
+        try await fixture.server.start()
+        state = try fixture.state()
+        #expect(state["server"] == "on")
+        #expect(state["starting"] == nil)
+
+        // Stopped before it listened: nobody waits for it.
+        let stopped = Fixture(options: { $0.startsListening = true })
+        await stopped.server.stop()
+        #expect(try stopped.state()["server"] == "off")
+    }
+
     @Test func releasingTheServerStopsIt() async throws {
         let folder = URL(filePath: "/tmp/tether-swift-\(UUID().uuidString.prefix(8).lowercased())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

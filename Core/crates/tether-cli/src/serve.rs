@@ -948,6 +948,7 @@ mod tests {
                     pid: 42,
                     server: tether_core::statefile::ServerSwitch::On,
                     process_started: None,
+                    starting: false,
                 })
             }),
             run: Box::new(|_, _| unreachable!()),
