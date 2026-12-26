@@ -7,7 +7,7 @@
 
 import { AlertTriangle, ArrowLeft, Check, Copy, Download, Link, Network, Pause, Play, Share, Square, Trash2, Turtle } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { UIEvent } from 'react';
+import type { ReactElement, UIEvent } from 'react';
 import {
   BODY_FIRST_BYTES,
   BODY_MAX_BYTES,
@@ -495,28 +495,36 @@ export function NetworkTab({ callTool, device, active, canRelaunch }: NetworkTab
       )}
 
       <div className="mac-card inspector-list flex flex-1 flex-col min-h-0 overflow-hidden">
-        <ul
-          ref={listRef}
-          id="network-list"
-          className="flex-1 min-h-0 m-0 p-1 overflow-auto thin-scroll list-none"
-          aria-label="Requests"
-          onScroll={handleScroll}
-        >
-          {hasEarlier && !filtering && (
-            <li className="flex justify-center py-1">
-              <button type="button" className="push-button small" disabled={busy !== ''} onClick={() => void loadEarlier()}>
-                {busy === 'earlier' ? 'Reading…' : 'Show Earlier Requests'}
-              </button>
-            </li>
+        <RequestMenu
+          entries={visible}
+          onCopyCurl={copyCurlFor}
+          list={(
+            <ul
+              ref={listRef}
+              id="network-list"
+              className="flex-1 min-h-0 m-0 p-1 overflow-auto thin-scroll list-none"
+              aria-label="Requests"
+              onScroll={handleScroll}
+            >
+              {hasEarlier && !filtering && (
+                <li className="flex justify-center py-1">
+                  <button type="button" className="push-button small" disabled={busy !== ''} onClick={() => void loadEarlier()}>
+                    {busy === 'earlier' ? 'Reading…' : 'Show Earlier Requests'}
+                  </button>
+                </li>
+              )}
+              {empty && (
+                <li className="flex flex-col items-center gap-1 px-3 py-8 text-center">
+                  <span className="text-[12.5px] font-semibold text-secondary">{empty}</span>
+                  {emptyDetail && <span className="text-[11px] text-secondary">{emptyDetail}</span>}
+                </li>
+              )}
+              {visible.map((entry) => (
+                <RequestRow key={entry.id} entry={entry} onOpen={openRequest} />
+              ))}
+            </ul>
           )}
-          {empty && (
-            <li className="flex flex-col items-center gap-1 px-3 py-8 text-center">
-              <span className="text-[12.5px] font-semibold text-secondary">{empty}</span>
-              {emptyDetail && <span className="text-[11px] text-secondary">{emptyDetail}</span>}
-            </li>
-          )}
-          {visible.map((entry) => <RequestRow key={entry.id} entry={entry} onOpen={openRequest} onCopyCurl={copyCurlFor} />)}
-        </ul>
+        />
       </div>
 
       {notice && <p className="flex-none px-1 text-[11px] text-error break-words" role="alert">{notice}</p>}
@@ -604,10 +612,50 @@ function Placeholder({ title, text, icon, busy, error, notice, action }: {
 
 // MARK: List
 
-const RequestRow = memo(function RequestRow({ entry, onOpen, onCopyCurl }: {
+/**
+ * Copy URL and Copy as cURL for the row under the press, as the Mac's row menu has them. All rows
+ * share this menu: with one for each row, showing and clearing a long list took twice as long.
+ */
+function RequestMenu({ entries, list, onCopyCurl }: {
+  entries: readonly NetworkEntry[];
+  list: ReactElement;
+  onCopyCurl: (id: number) => void;
+}) {
+  const pressedRef = useRef<number | null>(null);
+  const [chosen, setChosen] = useState<NetworkEntry | null>(null);
+  const [open, setOpen] = useState(false);
+  const current = open ? entries.find((entry) => entry.id === chosen?.id) : undefined;
+  // The row can leave the list (cleared, filtered away, pushed out) while its menu is open.
+  if (open && !current) setOpen(false);
+  // While the menu fades out it still shows what it was opened for.
+  const entry = current ?? chosen;
+  return (
+    <MacContextMenu
+      trigger={list}
+      opensOn={(element) => {
+        const id = element.closest<HTMLElement>('[data-request-id]')?.dataset.requestId;
+        pressedRef.current = id === undefined ? null : Number(id);
+        return id !== undefined;
+      }}
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setChosen(entries.find((item) => item.id === pressedRef.current) ?? null);
+        setOpen(next);
+      }}
+    >
+      {entry && (
+        <>
+          <MacMenuItem label="Copy URL" onClick={() => void copyText(entry.url)} />
+          <MacMenuItem label="Copy as cURL" disabled={entry.kind === 'tunnel'} onClick={() => onCopyCurl(entry.id)} />
+        </>
+      )}
+    </MacContextMenu>
+  );
+}
+
+const RequestRow = memo(function RequestRow({ entry, onOpen }: {
   entry: NetworkEntry;
   onOpen: (id: number) => void;
-  onCopyCurl: (id: number) => void;
 }) {
   const tunnel = entry.kind === 'tunnel';
   // The host gives way first when the column is narrow; type, size and duration stay whole.
@@ -616,38 +664,31 @@ const RequestRow = memo(function RequestRow({ entry, onOpen, onCopyCurl }: {
     entry.responseBodySize > 0 ? formatBytes(entry.responseBodySize) : '',
     entry.durationMs !== null ? formatDurationMs(entry.durationMs) : '',
   ].filter(Boolean).join(' · ');
-  // Copy URL and Copy as cURL, as the Mac's row menu has them.
-  const row = (
-    <button
-      type="button"
-      data-request-id={entry.id}
-      className="flex w-full flex-col gap-0.5 px-2 py-1.5 rounded-[7px] border-0 bg-transparent text-left hover:bg-hover active:bg-pressed focus-visible:bg-selection transition-colors"
-      title={entry.url}
-      onClick={() => onOpen(entry.id)}
-    >
-      <span className="flex w-full items-baseline gap-1.5 min-w-0">
-        <span className="flex-none font-mono text-[10px] font-semibold text-secondary">{tunnel ? 'TLS' : entry.method}</span>
-        <span className="flex-1 min-w-0 truncate font-mono text-[11px] text-primary">{tunnel ? entry.host : entry.path || '/'}</span>
-        <span className={`flex-none text-[11px] font-medium tabular-nums ${TONE_CLASSES[statusTone(entry)]}`}>{rowStatus(entry)}</span>
-      </span>
-      <span className="flex w-full items-center gap-1.5 min-w-0 text-[10.5px] text-secondary">
-        {entry.conditions && (
-          <Turtle className="w-3 h-3 flex-none text-warning" strokeWidth={1.9} aria-label={`Slowed by ${entry.conditions}`} />
-        )}
-        <span className="flex flex-1 min-w-0">
-          <span className="min-w-0 truncate">{tunnel ? 'Encrypted, not read' : entry.host}</span>
-          {!tunnel && facts && <span className="flex-none whitespace-pre">{` · ${facts}`}</span>}
-        </span>
-        <span className="flex-none tabular-nums text-tertiary">{timeLabel(entry.startedAt)}</span>
-      </span>
-    </button>
-  );
   return (
     <li>
-      <MacContextMenu trigger={row}>
-        <MacMenuItem label="Copy URL" onClick={() => void copyText(entry.url)} />
-        <MacMenuItem label="Copy as cURL" disabled={tunnel} onClick={() => onCopyCurl(entry.id)} />
-      </MacContextMenu>
+      <button
+        type="button"
+        data-request-id={entry.id}
+        className="flex w-full flex-col gap-0.5 px-2 py-1.5 rounded-[7px] border-0 bg-transparent text-left hover:bg-hover active:bg-pressed focus-visible:bg-selection transition-colors"
+        title={entry.url}
+        onClick={() => onOpen(entry.id)}
+      >
+        <span className="flex w-full items-baseline gap-1.5 min-w-0">
+          <span className="flex-none font-mono text-[10px] font-semibold text-secondary">{tunnel ? 'TLS' : entry.method}</span>
+          <span className="flex-1 min-w-0 truncate font-mono text-[11px] text-primary">{tunnel ? entry.host : entry.path || '/'}</span>
+          <span className={`flex-none text-[11px] font-medium tabular-nums ${TONE_CLASSES[statusTone(entry)]}`}>{rowStatus(entry)}</span>
+        </span>
+        <span className="flex w-full items-center gap-1.5 min-w-0 text-[10.5px] text-secondary">
+          {entry.conditions && (
+            <Turtle className="w-3 h-3 flex-none text-warning" strokeWidth={1.9} aria-label={`Slowed by ${entry.conditions}`} />
+          )}
+          <span className="flex flex-1 min-w-0">
+            <span className="min-w-0 truncate">{tunnel ? 'Encrypted, not read' : entry.host}</span>
+            {!tunnel && facts && <span className="flex-none whitespace-pre">{` · ${facts}`}</span>}
+          </span>
+          <span className="flex-none tabular-nums text-tertiary">{timeLabel(entry.startedAt)}</span>
+        </span>
+      </button>
     </li>
   );
 });

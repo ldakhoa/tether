@@ -33,11 +33,38 @@ export function MacMenu({
   );
 }
 
-/** The same popover opened by a secondary click (or a long press) on `trigger`. */
-export function MacContextMenu({ trigger, children }: { trigger: ReactElement; children: ReactNode }) {
+/**
+ * The same popover opened by a secondary click (or a long press) on `trigger`. One menu can serve a
+ * long list: `opensOn` is asked about the element under the press, and where it says no the browser
+ * does what it would without a menu.
+ */
+export function MacContextMenu({
+  trigger,
+  opensOn,
+  open,
+  onOpenChange,
+  children,
+}: {
+  trigger: ReactElement;
+  opensOn?: (target: Element) => boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children: ReactNode;
+}) {
   return (
-    <ContextMenu.Root>
-      <ContextMenu.Trigger render={trigger} />
+    <ContextMenu.Root open={open} onOpenChange={onOpenChange}>
+      <ContextMenu.Trigger
+        render={trigger}
+        onContextMenu={(event) => {
+          if (!opensOn || opensOn(event.target as Element)) return;
+          event.preventBaseUIHandler();
+          // The menu also listens on the document, to keep the browser's menu off its trigger.
+          event.stopPropagation();
+        }}
+        onTouchStart={(event) => {
+          if (opensOn && !opensOn(event.target as Element)) event.preventBaseUIHandler();
+        }}
+      />
       <ContextMenu.Portal>
         <ContextMenu.Positioner className="z-50 outline-none">
           <ContextMenu.Popup className="mac-popover min-w-[180px] max-w-[320px] p-1 outline-none">
