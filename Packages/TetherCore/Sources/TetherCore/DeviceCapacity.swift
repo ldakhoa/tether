@@ -69,9 +69,6 @@ public struct CapacitySettings: Sendable, Equatable {
     public var startsAtOnce = 1
 
     public init() {}
-
-    /// Whether anything here can stop a start.
-    public var limitsStarts: Bool { simulators != nil || emulators != nil || running != nil || reservedMemory != nil }
 }
 
 /// How long a start or a creation may take. Nil keeps the backend's own time for each stage.

@@ -134,8 +134,6 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) NSInteger screenID;
 /// "primary", "primary-1", ... or nil when CoreSimulator does not say.
 @property (nonatomic, readonly, copy, nullable) NSString *deviceName;
-/// The pixel size CoreSimulator reports, even while the screen has no surface.
-@property (nonatomic, readonly) CGSize pixelSize;
 /// YES while the guest shows something on this screen. A screen it turned off still has a
 /// surface, but it is black. Always YES for a device's only screen.
 @property (nonatomic, readonly, getter=isLit) BOOL lit;
@@ -146,10 +144,7 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly, copy) NSString *callbackKind;
 
 /// Registers for frame and surface-replacement callbacks. Handlers run on a private serial queue.
-- (BOOL)startWithFrameHandler:(void (NS_SWIFT_SENDABLE ^)(void))frameHandler
-               surfaceHandler:(void (NS_SWIFT_SENDABLE ^)(IOSurface *_Nullable surface))surfaceHandler
-                        error:(NSError **)error;
-/// As above, and `propertiesHandler` runs when the screen's properties change.
+/// `propertiesHandler` runs when the screen's properties change.
 - (BOOL)startWithFrameHandler:(void (NS_SWIFT_SENDABLE ^)(void))frameHandler
                surfaceHandler:(void (NS_SWIFT_SENDABLE ^)(IOSurface *_Nullable surface))surfaceHandler
             propertiesHandler:(nullable void (NS_SWIFT_SENDABLE ^)(void))propertiesHandler

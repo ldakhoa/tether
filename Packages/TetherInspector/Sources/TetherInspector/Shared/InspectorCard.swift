@@ -61,12 +61,6 @@ struct InspectorRow<Trailing: View>: View {
     }
 }
 
-extension InspectorRow where Trailing == EmptyView {
-    init(_ title: String, systemImage: String? = nil) {
-        self.init(title, systemImage: systemImage) { EmptyView() }
-    }
-}
-
 /// The hairline between two rows of a card.
 struct RowDivider: View {
     var body: some View {

@@ -141,9 +141,6 @@ public final class AppActionsModel {
     /// The app push, permissions and relaunch act on.
     public private(set) var targetBundleID: String?
 
-    public var developerApps: [AppInfo] { apps.filter(\.isDeveloperApp) }
-    public var otherApps: [AppInfo] { apps.filter { !$0.isDeveloperApp } }
-
     public var targetApp: AppInfo? {
         guard let targetBundleID else { return nil }
         return apps.first { $0.bundleID == targetBundleID }

@@ -1095,13 +1095,6 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
 
     // MARK: Points and pixels
 
-    func pixels(_ point: CGPoint) -> (x: Int, y: Int) {
-        let (size, s, origin) = state.withLock { ($0.pixelSize, $0.scale, $0.foldedOrigin) }
-        let localX = min(max(Int((point.x * s).rounded()), 0), max(0, Int(size.width) - 1))
-        let localY = min(max(Int((point.y * s).rounded()), 0), max(0, Int(size.height) - 1))
-        return (localX + Int(origin.x), localY + Int(origin.y))
-    }
-
     /// A native point as the shown (rotated) pixel coordinates `input` and `AndroidAgentClient` take.
     func shownPixels(_ point: CGPoint) -> (x: Int, y: Int) {
         let (size, s, orient) = state.withLock { ($0.pixelSize, $0.scale, $0.orientation) }
@@ -1142,10 +1135,6 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             let source = CGImageSourceCreateWithData(data[start...] as CFData, nil)
         else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
-    }
-
-    static func turnedToNative(_ image: CGImage, emulatorRotation: Int) throws -> CGImage {
-        try rotated(image, clockwiseQuarterTurns: AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: emulatorRotation))
     }
 
     static func rotated(_ image: CGImage, clockwiseQuarterTurns turns: Int) throws -> CGImage {

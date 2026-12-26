@@ -18,9 +18,6 @@ extension NetworkModel {
     /// True while conditions slow or fail the device's traffic.
     public var conditionsAreOn: Bool { status.conditions != nil }
 
-    /// The card can be used only while capturing: conditions apply to traffic through the proxy.
-    public var canSetConditions: Bool { status.isCapturing && !isApplyingConditions }
-
     /// What the card would apply now, or nil when a custom value is not valid
     /// (`conditionsValidationMessage` says which).
     public var draftConditions: NetworkConditions? {

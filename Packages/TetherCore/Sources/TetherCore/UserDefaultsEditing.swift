@@ -23,10 +23,6 @@ public indirect enum DefaultsValue: Hashable, Sendable {
     /// The kind of value, in the words the editor and the tools use.
     public enum Kind: String, Sendable, CaseIterable {
         case string, integer, real, bool, date, data, array, dictionary
-
-        /// True for the kinds the editor changes with a single field. An array or a dictionary is
-        /// edited as JSON, and data as base64 text.
-        public var isScalar: Bool { self != .array && self != .dictionary }
     }
 
     public var kind: Kind {

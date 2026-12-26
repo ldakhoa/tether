@@ -102,8 +102,6 @@ NS_ASSUME_NONNULL_BEGIN
 @protocol TSBSimScreenProperties <NSObject>
 - (nullable NSString *)deviceName;
 - (unsigned int)screenID;
-@optional
-- (CGSize)pixelSize;
 @end
 
 @protocol TSBSimScreen <NSObject>

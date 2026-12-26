@@ -51,8 +51,6 @@ final class PageLink: Sendable {
             self.defersDocumentUpdates = defersDocumentUpdates
         }
 
-        var page: WebInspectorPage { link.page }
-
         /// Starts delivery. The page's current targets are announced first.
         func join(
             receive: @escaping @Sendable (Data) -> Void, closed: @escaping @Sendable (WebInspectorError) -> Void

@@ -66,11 +66,6 @@ extension FakeDisplay {
     /// The pictures shown in place of the test pattern, if any (see `show(_:)`).
     public var pictures: FakeScreenPictures? { scene.withLock { $0.pictures } }
 
-    /// The appearance and orientation the pictures are drawn for.
-    public var pictureScene: (appearance: Appearance, orientation: DeviceOrientation) {
-        scene.withLock { ($0.appearance, $0.orientation) }
-    }
-
     /// Shows `pictures` in place of the test pattern from the next frame on; nil goes back to it.
     public func show(_ pictures: FakeScreenPictures?) {
         scene.withLock { $0.pictures = pictures?.isEmpty == true ? nil : pictures }

@@ -99,7 +99,7 @@ public struct FrontEndFiles: Sendable, Hashable {
 }
 
 /// A dotted version such as 27.0 or 18.4.1, compared number by number.
-struct OSVersion: Comparable, Hashable, Sendable {
+struct OSVersion: Comparable, Sendable {
     var parts: [Int]
 
     init?(_ text: String) {
@@ -118,9 +118,4 @@ struct OSVersion: Comparable, Hashable, Sendable {
     }
 
     static func == (a: OSVersion, b: OSVersion) -> Bool { !(a < b) && !(b < a) }
-    func hash(into hasher: inout Hasher) {
-        var trimmed = parts
-        while trimmed.last == 0 { trimmed.removeLast() }
-        hasher.combine(trimmed)
-    }
 }

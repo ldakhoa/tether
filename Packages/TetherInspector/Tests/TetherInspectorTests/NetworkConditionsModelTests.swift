@@ -91,7 +91,6 @@ import TetherInspectorTesting
         await model.setConditionsOn(true)
         #expect(!model.conditionsAreOn)
         #expect(model.conditionsErrorMessage?.contains("start capture first") == true)
-        #expect(!model.canSetConditions)
 
         await model.startCapture()
         await model.setConditionsOn(true)

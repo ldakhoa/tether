@@ -31,9 +31,6 @@ private final class AnsweringAdb: AdbTransport {
     ) async throws -> any AdbStreamHandle {
         throw DeviceError.unsupported("streams")
     }
-    func exec(_ command: String, input: Data?, timeout: Duration) async throws -> Data { Data() }
-    func reverse(remote: String, local: String) async throws {}
-    func killReverse(remote: String) async throws {}
 }
 
 struct AndroidInjectedKeysDeviceLimitTests {

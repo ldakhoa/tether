@@ -36,7 +36,6 @@ import TetherInspectorTesting
         let (model, _) = await makeModel()
         #expect(model.targetApp?.bundleID == "com.example.Notes")
         #expect(model.apps.map(\.name) == ["Notes Demo", "Zeta", "Plain", "Safari"])
-        #expect(model.developerApps.map(\.name) == ["Notes Demo", "Zeta"])
     }
 
     @Test func defaultTargetIsTheForegroundDeveloperApp() async throws {

@@ -469,14 +469,6 @@ NSDictionary<NSString *, id> *TPBKeyMessageSummary(uint64_t usage, BOOL down) {
     return [self send:TPBKeyMessage(usage, down) error:error];
 }
 
-- (void)flushWithCompletion:(void (^)(void))completion {
-    if (self.isInvalidated) {
-        dispatch_async(_queue, completion);
-        return;
-    }
-    _remote->barrier(_connection, completion);
-}
-
 - (void)invalidate {
     if (![self markInvalidated]) return;
     // Cancelling at once could drop the last frames (a finger's lift); write them first. The

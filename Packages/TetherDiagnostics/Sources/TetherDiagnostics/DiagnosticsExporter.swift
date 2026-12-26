@@ -1,7 +1,7 @@
 import Foundation
 
-/// Collects the sections, scrubs every text, and describes (`preview()`) or saves (`export(to:)`)
-/// the result. Each source runs under its own time limit, and none of them can make the export
+/// Collects the sections and scrubs every text, into a report that can be previewed and saved.
+/// Each source runs under its own time limit, and none of them can make the export
 /// fail: what goes wrong becomes a line in its section.
 public struct DiagnosticsExporter: Sendable {
     public let configuration: DiagnosticsConfiguration
@@ -18,17 +18,6 @@ public struct DiagnosticsExporter: Sendable {
     public init(configuration: DiagnosticsConfiguration, sources: [any DiagnosticSource]? = nil) {
         self.configuration = configuration
         self.sources = sources ?? Self.standardSources
-    }
-
-    /// What would be saved: the sections, their files' names and sizes, what was removed. Collects
-    /// everything; use `collect()` to show the preview and save the same collection.
-    public func preview() async -> DiagnosticsPreview { await collect().preview }
-
-    /// Collects and saves. `destination` is a `.zip` file or a folder (see `DiagnosticsReport.write`).
-    /// Returns where the file went.
-    @discardableResult
-    public func export(to destination: URL) async throws -> URL {
-        try await collect().write(to: destination)
     }
 
     /// Runs every source, scrubs, and builds the README and `summary.json`.

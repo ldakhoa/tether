@@ -54,10 +54,6 @@ extension RecordingService {
         return try await startRecording(of: session, to: url)
     }
 
-    public func finishRecording(deviceID: DeviceID, ifWriting movie: URL) async throws {
-        throw DeviceError.unsupported("stopping a specific recording")
-    }
-
     public func finishRecording(deviceID: DeviceID) async throws -> RecordingResult {
         RecordingResult(url: try await stopRecording(deviceID: deviceID))
     }

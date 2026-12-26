@@ -125,7 +125,7 @@ struct FixedSource: DiagnosticSource {
         let exporter = DiagnosticsExporter(
             configuration: person.configuration(runner: ScriptedCommandRunner()),
             sources: [FixedSource(), FixedSource(id: "second", title: "Second", primaryFile: "second.txt", files: [SourceFile(name: "second.txt", text: "12345", about: "x")])])
-        let preview = await exporter.preview()
+        let preview = await exporter.collect().preview
         #expect(preview.sections.map(\.title) == ["Fixed", "Second"])
         #expect(preview.sections[1].files == [.init(name: "second.txt", bytes: 5)])
         #expect(preview.overview.map(\.name) == ["README.txt", "summary.json"])
@@ -216,15 +216,6 @@ struct FixedSource: DiagnosticSource {
         // A path that ends in a slash is a folder to make.
         let folder = person.root.appending(path: "new/folder/", directoryHint: .isDirectory)
         #expect(try report.write(to: folder).deletingLastPathComponent().lastPathComponent == "folder")
-    }
-
-    @Test func exportToDoesCollectAndSave() async throws {
-        let person = try SyntheticPerson()
-        defer { person.remove() }
-        let exporter = DiagnosticsExporter(configuration: person.configuration(runner: ScriptedCommandRunner()), sources: [FixedSource()])
-        let saved = try await exporter.export(to: person.root)
-        #expect(saved.pathExtension == "zip")
-        #expect(try runTool("/usr/bin/unzip", ["-tq", saved.filePath]).status == 0)
     }
 
     @Test func summaryJSONHoldsStatusFilesAndCountsButNoValues() async throws {

@@ -45,10 +45,6 @@ public final class ScriptedSession: DeviceSession {
         state.withLock { $0.failures[operation] = message }
     }
 
-    public func succeed(_ operation: Operation) {
-        state.withLock { _ = $0.failures.removeValue(forKey: operation) }
-    }
-
     /// Makes `operation` wait `delay` before it runs.
     public func delay(_ operation: Operation, by delay: Duration) {
         state.withLock { $0.delays[operation] = delay }

@@ -142,12 +142,8 @@ import TetherInspectorTesting
     }
 
     @Test func acceptsOnlyAppFiles() async {
-        #expect(AppsModel.isInstallable(URL(filePath: "/tmp/A.app")))
-        #expect(AppsModel.isInstallable(URL(filePath: "/tmp/A.IPA")))
-        #expect(AppsModel.isInstallable(URL(filePath: "/tmp/a.apk")))
-        #expect(!AppsModel.isInstallable(URL(filePath: "/tmp/a.zip")))
-
         let model = AppsModel(session: base)
+        #expect(model.isInstallable(URL(filePath: "/tmp/A.IPA")))
         let installed = await model.install(from: URL(filePath: "/tmp/notes.txt"))
         #expect(!installed)
         guard case .failed = model.installState else {

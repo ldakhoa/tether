@@ -28,27 +28,18 @@ struct CanvasMeasurement: Equatable, Sendable {
             hypot(end.x - start.x, end.y - start.y)
         }
 
-        /// The middle of the line, where its label goes.
-        var labelPoint: CGPoint {
-            CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
-        }
-
         /// The length as its label shows it: whole points without decimals, else one decimal.
         var label: String {
             CanvasMeasurement.format(distance)
         }
     }
 
-    let selected: CGRect
-    let other: CGRect
     let guides: [Guide]
 
     /// Lines shorter than this are left out: the edges meet.
     static let minimumDistance: CGFloat = 0.01
 
     init(selected: CGRect, other: CGRect) {
-        self.selected = selected
-        self.other = other
         var guides: [Guide] = []
         let middleY = Self.middle(selected.minY, selected.maxY, other.minY, other.maxY)
         for (start, end, side) in Self.spans(selected.minX, selected.maxX, other.minX, other.maxX) {

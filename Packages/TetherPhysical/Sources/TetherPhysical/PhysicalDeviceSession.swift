@@ -1215,14 +1215,6 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         }
     }
 
-    /// Opens the device's HID service now rather than on the first input, and returns the Input
-    /// row's status. Sends nothing.
-    public func connectLiveInput() async throws -> String {
-        guard let remoteHID else { throw DeviceError.unsupported("live input on \(device.name)") }
-        try await remoteHID.connect()
-        return remoteHID.status
-    }
-
     /// The route of the gesture in progress (for tests).
     var currentTouchRoute: TouchRoute? { state.withLock { $0.touchRoute } }
 

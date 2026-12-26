@@ -144,13 +144,6 @@ extension NetworkRequest {
         requestHeaders.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
 
-    /// The response's media type without parameters, lowercased, e.g. "application/json".
-    public var responseMediaType: String? {
-        responseHeader("Content-Type")?
-            .split(separator: ";", maxSplits: 1).first
-            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-    }
-
     /// True for a failed exchange and for a 4xx or 5xx response.
     public var isError: Bool {
         if case .failed = state { return true }

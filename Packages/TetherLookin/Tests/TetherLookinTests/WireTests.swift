@@ -89,7 +89,7 @@ import Testing
         #expect(root.bounds == CGRect(x: 0, y: 50, width: 402, height: 874))
         let label = try #require(root.children.first)
         #expect(label.className == "UILabel")
-        #expect(label.isKind(of: "UIView"))
+        #expect(label.classChain.contains("UIView"))
         #expect(label.ivarNames == ["ViewController.titleLabel"])
         #expect(label.frame == CGRect(x: 16, y: 100, width: 200, height: 21))
         #expect(label.backgroundColor?.hex == "#FF0000")
@@ -107,7 +107,6 @@ import Testing
         #expect(placed[2].screenFrame == CGRect(x: 16, y: 50, width: 200, height: 21))
         #expect(placed[2].parentID == 20)
         #expect(placed[3].isEffectivelyHidden)
-        #expect(hierarchy.node(id: 31)?.viewOID == 30)
     }
 
     @Test func decodesAttributeGroups() throws {

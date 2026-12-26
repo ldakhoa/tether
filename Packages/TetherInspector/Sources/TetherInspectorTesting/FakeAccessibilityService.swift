@@ -27,7 +27,6 @@ public final class FakeAccessibilityService: AccessibilityService {
     // MARK: Test control
 
     public func setReport(_ report: AccessibilityAuditReport) { state.withLock { $0.report = report } }
-    public func setStops(_ stops: [VoiceOverStop]) { state.withLock { $0.stops = stops } }
     /// After the next `activate`, `voiceOverStops` returns `stops`.
     public func openOnActivation(_ stops: [VoiceOverStop]) { state.withLock { $0.stopsAfterActivation = stops } }
     /// Makes every call throw this message; nil lets them work again.

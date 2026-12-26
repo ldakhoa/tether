@@ -78,7 +78,6 @@ struct AndroidPhysicalBackendTests {
         #expect(probed.modelName == "Google Pixel 9 Pro Fold")
         #expect(probed.modelIdentifier == "comet")
         #expect(probed.osVersion == "15")
-        #expect(probed.apiLevel == 35)
         #expect(probed.serialNumber == "4815162342")
         #expect(probed.formFactor == .foldable)
         #expect(probed.foldableSpec?.axis == .vertical)

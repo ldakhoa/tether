@@ -25,7 +25,6 @@ final class AndroidAgentClient: Sendable {
         var videoStream: (any AdbStreamHandle)?
         var controlStream: (any AdbStreamHandle)?
         var videoBuffer = Data()
-        var currentGeometry: AndroidVideoDisplay.Geometry?
         var closed = false
     }
 
@@ -326,7 +325,6 @@ final class AndroidAgentClient: Sendable {
                         rotation: rotation,
                         displayID: displayID
                     )
-                    state.currentGeometry = geometry
                     decoded.append(.geometry(geometry))
                 case Self.packetVideoFrame:
                     guard state.videoBuffer.count >= 17 else { return decoded }

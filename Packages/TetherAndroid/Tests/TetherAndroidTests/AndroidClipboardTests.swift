@@ -33,12 +33,6 @@ struct AndroidClipboardTests {
     private let wait = Duration.milliseconds(30)
     private let interval = Duration.milliseconds(5)
 
-    @Test func readsTheTextOfAClipDataMessage() {
-        let message = EmulatorController.clipboardRequest("Xin chào 👋")
-        #expect(EmulatorController.clipboardText(message) == "Xin chào 👋")
-        #expect(EmulatorController.clipboardText(Data()).isEmpty)
-    }
-
     @Test func theSameTextCopiedAgainIsReturned() async throws {
         let clipboard = Clipboard("same")
         let copied = try await clipboard.copy().run(wait: wait, interval: interval) { clipboard.deviceCopies("same") }

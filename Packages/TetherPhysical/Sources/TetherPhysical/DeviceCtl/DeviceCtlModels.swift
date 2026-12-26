@@ -55,9 +55,7 @@ enum JSONValue: Decodable, Hashable, Sendable {
 struct DeviceCtlEnvelope<Result: Decodable>: Decodable {
     struct Info: Decodable {
         var outcome: String?
-        var commandType: String?
         var jsonVersion: Int?
-        var version: String?
     }
 
     var info: Info?
@@ -138,7 +136,6 @@ struct DCConnection: Decodable, Hashable, Sendable {
     var state: String?
     /// "wired", "localNetwork", "sameMachine"…
     var transportType: String?
-    var authenticationType: String?
     var tunnelIPAddressString: String?
 }
 
@@ -150,7 +147,6 @@ struct DCHardware: Decodable, Hashable, Sendable {
     /// "physical" or "simulated".
     var reality: String?
     var udid: String?
-    var hardwareModel: String?
     var serialNumber: String?
     /// The housing's finish: `{"index": 8}`, or `{"rgb": [51, 102, 153]}`.
     var enclosureColor: JSONValue?
@@ -177,7 +173,6 @@ struct DCLegacyDeviceProperties: Decodable, Hashable, Sendable {
     var osVersionNumber: String?
     var bootState: String?
     var developerModeStatus: String?
-    var ddiServicesAvailable: Bool?
 }
 
 struct DCLegacyConnectionProperties: Decodable, Hashable, Sendable {
@@ -219,7 +214,6 @@ struct DisplaysResult: Decodable, Hashable, Sendable {
     struct Orientation: Decodable, Hashable, Sendable {
         var currentDeviceOrientation: String?
         var currentDeviceNonFlatOrientation: String?
-        var currentDeviceOrientationLocked: Bool?
     }
 
     var backlightState: String?
@@ -255,7 +249,6 @@ struct AppearanceResult: Decodable, Hashable, Sendable {
     var reduceMotion: Toggle?
     var reduceTransparency: Toggle?
     var showBorders: Toggle?
-    var largerAccessibilitySizesEnabled: Bool?
     var liquidGlassOpacity: Double?
     /// `{"enabled": false}`; when on, the filter's kind is expected under `type` (not yet seen).
     var colorFilter: ColorFilterState?
@@ -269,7 +262,6 @@ struct AppearanceResult: Decodable, Hashable, Sendable {
 struct OrientationResult: Decodable, Hashable, Sendable {
     var deviceOrientation: String?
     var deviceOrientationNonFlat: String?
-    var deviceIsOrientationLocked: Bool?
 }
 
 struct AppsResult: Decodable, Hashable, Sendable {
@@ -287,9 +279,6 @@ struct DCApp: Decodable, Hashable, Sendable {
     var defaultApp: Bool?
     var removable: Bool?
     var hidden: Bool?
-    var appClip: Bool?
-    var internalApp: Bool?
-    var containerAccessible: Bool?
 }
 
 struct ProcessesResult: Decodable, Hashable, Sendable {
@@ -323,25 +312,10 @@ struct DCFile: Decodable, Hashable, Sendable {
     var resources: Resources?
 }
 
-struct ScreenshotResult: Decodable, Hashable, Sendable {
-    var width: Int?
-    var height: Int?
-    var destination: String?
-}
-
 struct LaunchResult: Decodable, Hashable, Sendable {
     struct Process: Decodable, Hashable, Sendable {
         var processIdentifier: Int32?
     }
 
     var process: Process?
-}
-
-struct InstallResult: Decodable, Hashable, Sendable {
-    struct Installed: Decodable, Hashable, Sendable {
-        var bundleID: String?
-        var installationURL: String?
-    }
-
-    var installedApplications: [Installed]?
 }

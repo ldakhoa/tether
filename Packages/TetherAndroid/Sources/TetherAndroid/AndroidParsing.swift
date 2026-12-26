@@ -325,12 +325,6 @@ public enum AndroidParsing {
         return nil
     }
 
-    /// "Process: com.example" from a dropbox crash entry.
-    static func crashProcess(_ text: String) -> String? {
-        text.firstMatch(of: /Process:\s*(\S+)/).map { String($0.1) }
-            ?? text.firstMatch(of: /Cmd line:\s*(\S+)/).map { String($0.1) }
-    }
-
     // MARK: Settings
 
     /// `cmd uimode night`: "Night mode: yes" / "no" / "auto".

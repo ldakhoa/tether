@@ -84,10 +84,6 @@ public final class BuildModel {
         "settings.gradle.kts", "settings.gradle", "gradlew", "build.gradle.kts", "build.gradle",
     ]
 
-    public nonisolated static func isGradleProject(_ url: URL) -> Bool {
-        gradleProject(at: url) != nil
-    }
-
     /// Resolves a Gradle Android project root from a folder or Gradle build file, or nil if none.
     public nonisolated static func gradleProject(at url: URL) -> URL? {
         let fm = FileManager.default

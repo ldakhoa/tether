@@ -7,12 +7,10 @@ import Testing
 @Suite("devicectl output")
 struct DeviceCtlTests {
     @Test func successEnvelope() throws {
-        let envelope = try Fixture.envelope("screenshot", as: ScreenshotResult.self)
+        let envelope = try Fixture.envelope("screenshot", as: IgnoredResult.self)
         #expect(envelope.info?.outcome == "success")
         #expect(envelope.info?.jsonVersion == 5)
         #expect(envelope.error == nil)
-        #expect(envelope.result?.width == 1320)
-        #expect(envelope.result?.height == 2868)
     }
 
     @Test func lockState() throws {

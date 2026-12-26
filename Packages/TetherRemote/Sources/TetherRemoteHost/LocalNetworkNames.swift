@@ -21,16 +21,6 @@ struct LocalNetworkNames: Sendable, Equatable {
         self.addresses = addresses.filter { !remoteIsTailscaleAddress(address: $0) }
     }
 
-    /// The names now; `localHostName` reads the host name (`systemLocalHostName` in the app).
-    static func current(localHostName: () -> String?) -> LocalNetworkNames {
-        LocalNetworkNames(localHostName: localHostName(), addresses: interfaceAddresses())
-    }
-
-    /// The DNS names the page's certificate is made for: the local host name, then `localhost`.
-    var certificateNames: [String] {
-        [localHostName, "localhost"].compactMap(\.self)
-    }
-
     /// The addresses to show for opening the page from another machine: `https://name.local:port/`
     /// first, then one for each IPv4 address on the local network (for devices that do not resolve
     /// `.local` names).

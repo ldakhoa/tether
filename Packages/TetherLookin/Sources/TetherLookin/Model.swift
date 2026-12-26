@@ -155,9 +155,6 @@ public struct LookinViewNode: Sendable, Identifiable, Equatable {
         self.canCaptureImage = canCaptureImage
         self.children = children
     }
-
-    /// Whether `className` or one of its superclasses is `name`.
-    public func isKind(of name: String) -> Bool { classChain.contains(name) }
 }
 
 /// A node placed on the screen: what a 3D view needs to stack layers.
@@ -207,18 +204,6 @@ public struct LookinHierarchy: Sendable, Equatable {
         for window in windows { visit(window, parent: nil, origin: .zero, depth: 0, hidden: false) }
         return result
     }
-
-    /// The node whose view or layer id is `id`.
-    public func node(id: UInt64) -> LookinViewNode? {
-        func search(_ nodes: [LookinViewNode]) -> LookinViewNode? {
-            for node in nodes {
-                if node.viewOID == id || node.layerOID == id { return node }
-                if let found = search(node.children) { return found }
-            }
-            return nil
-        }
-        return search(windows)
-    }
 }
 
 /// `LookinAttrType`: how LookinServer typed an attribute, which decides how a new value is sent.
@@ -260,7 +245,6 @@ public struct LookinAttributeType: RawRepresentable, Hashable, Sendable {
 
     /// Integer types, including enums.
     public var isInteger: Bool { (2...11).contains(rawValue) || self == .enumInt || self == .enumLong }
-    public var isFloatingPoint: Bool { self == .float || self == .double }
 }
 
 /// An attribute value as LookinServer sent it.

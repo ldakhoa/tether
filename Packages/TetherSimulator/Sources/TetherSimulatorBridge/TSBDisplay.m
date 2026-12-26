@@ -150,15 +150,6 @@ static NSArray *_Nullable TSBIntegratedScreens(TSBDevice *device, NSError **erro
     }
 }
 
-- (CGSize)pixelSize {
-    @try {
-        id properties = TSBScreenProperties(_descriptor);
-        return [properties respondsToSelector:@selector(pixelSize)] ? [(id<TSBSimScreenProperties>)properties pixelSize] : CGSizeZero;
-    } @catch (NSException *exception) {
-        return CGSizeZero;
-    }
-}
-
 - (BOOL)isLit {
     @try {
         return TSBScreenIsLit(_descriptor, _alone);
@@ -195,10 +186,6 @@ static NSArray *_Nullable TSBIntegratedScreens(TSBDevice *device, NSError **erro
     BOOL screen = _usesScreenCallbacks;
     os_unfair_lock_unlock(&_lock);
     return screen ? @"screen" : @"legacy";
-}
-
-- (BOOL)startWithFrameHandler:(void (^)(void))frameHandler surfaceHandler:(void (^)(IOSurface *))surfaceHandler error:(NSError **)error {
-    return [self startWithFrameHandler:frameHandler surfaceHandler:surfaceHandler propertiesHandler:nil error:error];
 }
 
 - (BOOL)startWithFrameHandler:(void (^)(void))frameHandler surfaceHandler:(void (^)(IOSurface *))surfaceHandler propertiesHandler:(void (^)(void))propertiesHandler error:(NSError **)error {

@@ -19,7 +19,6 @@ public final class AndroidPhysicalBackend: DeviceBackend {
         var modelName: String
         var modelIdentifier: String?
         var osVersion: String
-        var apiLevel: Int
         var serialNumber: String?
         var formFactor: DeviceFormFactor
         var foldableSpec: AndroidFoldableSpec?
@@ -349,7 +348,6 @@ public final class AndroidPhysicalBackend: DeviceBackend {
             modelName: modelName,
             modelIdentifier: deviceCode.isEmpty ? nil : deviceCode,
             osVersion: release.isEmpty ? (apiLevel > 0 ? AndroidParsing.androidVersion(apiLevel: apiLevel) : "") : release,
-            apiLevel: apiLevel,
             serialNumber: serialNo.isEmpty ? nil : serialNo,
             formFactor: formFactor,
             foldableSpec: foldableSpec

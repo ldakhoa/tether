@@ -84,7 +84,6 @@ public struct TailnetNames: Sendable, Equatable {
 /// Finds this Mac's tailnet addresses and MagicDNS name, and keeps the name it found for the
 /// addresses it found it for.
 ///
-/// `current()` never blocks: it reads the interfaces and returns the name kept for them, or none.
 /// `refresh()` looks the name up when the addresses changed (and, while none was found, at most
 /// once every `retryInterval`), first by a reverse lookup of the Mac's tailnet IPv4 address, which
 /// MagicDNS answers, then by asking the `tailscale` command-line tool. Both have a short time
@@ -129,13 +128,6 @@ final class TailnetNameResolver: Sendable {
 
     init(sources: Sources = .system) {
         self.sources = sources
-    }
-
-    /// The tailnet addresses now, with the name found for exactly these addresses.
-    func current() -> TailnetNames {
-        let addresses = TailnetNames.addresses(in: sources.interfaceAddresses())
-        let name = found.withLock { $0?.addresses == addresses ? $0?.name : nil }
-        return TailnetNames(addresses: addresses, magicDNSName: name)
     }
 
     /// The tailnet addresses now, with the name looked up again if they changed.

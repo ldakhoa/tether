@@ -292,9 +292,6 @@ final class LineProcess: Sendable {
         }
     }
 
-    var isRunning: Bool { process.isRunning }
-    var processIdentifier: Int32 { process.processIdentifier }
-
     /// Asks the child to stop (SIGTERM, which `simctl spawn` passes on to the guest process).
     func terminate() {
         if process.isRunning { process.terminate() }

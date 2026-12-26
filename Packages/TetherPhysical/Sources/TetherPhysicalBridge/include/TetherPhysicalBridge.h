@@ -132,9 +132,6 @@ NS_SWIFT_SENDABLE
 /// A key of the keyboard usage page (0x07), pressed or released.
 - (BOOL)sendKeyWithUsage:(uint64_t)usage down:(BOOL)down error:(NSError **)error;
 
-/// Runs `completion` once everything sent before it has been written to the socket.
-- (void)flushWithCompletion:(void (NS_SWIFT_SENDABLE ^)(void))completion;
-
 /// Writes what was sent, then closes the connection. Later sends fail with TPBErrorInvalidated.
 - (void)invalidate;
 

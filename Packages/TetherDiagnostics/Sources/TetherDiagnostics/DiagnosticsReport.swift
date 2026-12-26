@@ -52,14 +52,6 @@ public struct DiagnosticsPreview: Sendable, Codable, Equatable {
         public var status: SectionStatus
         public var files: [File]
         public var problems: [String]
-
-        public init(id: String, title: String, status: SectionStatus, files: [File], problems: [String]) {
-            self.id = id
-            self.title = title
-            self.status = status
-            self.files = files
-            self.problems = problems
-        }
     }
 
     /// The folder inside the zip, `Tether Diagnostics <date>`.
@@ -69,13 +61,6 @@ public struct DiagnosticsPreview: Sendable, Codable, Equatable {
     public var overview: [File]
     /// How many times each kind of thing was removed (by `ScrubKind` raw value), zero included.
     public var removed: [String: Int]
-
-    public init(folderName: String, sections: [Section], overview: [File], removed: [String: Int]) {
-        self.folderName = folderName
-        self.sections = sections
-        self.overview = overview
-        self.removed = removed
-    }
 
     /// Every file's path, `README.txt` and `summary.json` first.
     public var fileNames: [String] { overview.map(\.name) + sections.flatMap { $0.files.map(\.name) } }

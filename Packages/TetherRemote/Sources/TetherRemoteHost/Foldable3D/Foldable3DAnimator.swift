@@ -181,8 +181,6 @@ final class Foldable3DAnimator {
         !(hinge.isSettled && orientation.isSettled && framing.isSettled && presses.values.allSatisfy(\.isSettled))
     }
 
-    var drawnHingeAngle: Double { hinge.value }
-
     func stop() {
         guard !stopped else { return }
         stopped = true

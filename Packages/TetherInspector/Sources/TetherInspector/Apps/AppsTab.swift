@@ -4,9 +4,6 @@ import TetherCore
 import UniformTypeIdentifiers
 
 /// The Apps tab: installed apps with launch, terminate, uninstall, app data download and install.
-///
-/// Give it a model you keep for the session (`init(model:)`), or let it make one (`init(session:)`);
-/// with the second form, put `.id(session.device.id)` on the view so a new device gets a new model.
 public struct AppsTab: View {
     @State private var model: AppsModel
     private let userDefaultsApp: String?
@@ -16,10 +13,6 @@ public struct AppsTab: View {
     public init(model: AppsModel, userDefaultsApp: String? = nil) {
         _model = State(initialValue: model)
         self.userDefaultsApp = userDefaultsApp
-    }
-
-    public init(session: any DeviceSession, userDefaultsApp: String? = nil) {
-        self.init(model: AppsModel(session: session), userDefaultsApp: userDefaultsApp)
     }
 
     public var body: some View {

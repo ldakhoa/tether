@@ -111,19 +111,14 @@ enum TestTailnet {
     @Test func theResolverLooksUpOnceForTheSameAddresses() async {
         let sources = Counted(addresses: [TestTailnet.v4, TestTailnet.v6], reverse: TestTailnet.name + ".", status: nil)
         let resolver = sources.resolver
-        // Nothing found yet: the addresses, no name, and no lookup.
-        #expect(resolver.current() == TailnetNames(addresses: [TestTailnet.v4, TestTailnet.v6]))
-        #expect(sources.lookups.withLock { $0 } == 0)
 
         #expect(await resolver.refresh() == TestTailnet.names)
-        #expect(resolver.current() == TestTailnet.names)
         #expect(await resolver.refresh() == TestTailnet.names)
         #expect(sources.lookups.withLock { $0 } == 1)
         #expect(sources.statusRuns.withLock { $0 } == 0)
 
         // New addresses: the kept name no longer counts until it was looked up for them.
         sources.addresses.withLock { $0 = ["100.64.0.6"] }
-        #expect(resolver.current() == TailnetNames(addresses: ["100.64.0.6"]))
         #expect(await resolver.refresh() == TailnetNames(addresses: ["100.64.0.6"], magicDNSName: TestTailnet.name))
         #expect(sources.lookups.withLock { $0 } == 2)
 

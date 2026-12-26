@@ -194,8 +194,6 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
     private let frameQueue = DispatchQueue(label: "dev.tether.physical.capture.frames")
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
 
-    public let sourceName: String
-
     public struct Statistics: Sendable, Hashable {
         public var frames: UInt64
         /// Frames the device sent that macOS gave up before they came here.
@@ -250,7 +248,6 @@ public final class ScreenCaptureDisplay: NSObject, OnDemandDisplay, DeviceAudioP
         guard let device = uniqueID.flatMap(ScreenCaptureSources.device(withUniqueID:)) else {
             throw DeviceError.unsupported("live screen capture (connect the device with a USB cable and unlock it)")
         }
-        sourceName = device.localizedName
         state = Mutex(State(info: fallbackInfo))
         super.init()
 
