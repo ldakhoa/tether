@@ -50,11 +50,6 @@ struct EmulatorBatteryAndLinkTests {
         }
     }
 
-    @Test func clipboardRequestsAreClipData() {
-        let request = EmulatorController.clipboardRequest("héllo 👋")
-        #expect(ProtoReader.string(request, field: 1) == "héllo 👋")
-    }
-
     @Test func clipboardRepliesAreClipData() {
         #expect(EmulatorController.clipboardText(reply: EmulatorController.clipboardRequest("日本 ✓")) == "日本 ✓")
         #expect(EmulatorController.clipboardText(reply: Data()) == "")

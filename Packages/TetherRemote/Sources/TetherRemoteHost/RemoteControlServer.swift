@@ -220,7 +220,7 @@ public final class RemoteControlServer: Sendable {
     /// The device sound sent to clients that ask (protocol version 11); off unless switched on.
     public let deviceSound: DeviceSoundHub
     let microphones: BrowserMicrophones
-    let browserVideo = BrowserVideoSettings(environment: ProcessInfo.processInfo.environment)
+    let browserVideo: BrowserVideoSettings
     private let networkController = BrowserSimulatorNetwork()
     private let soundTasks: [Task<Void, Never>]
     private let soundStop = Mutex<Task<Void, Never>?>(nil)
@@ -439,6 +439,8 @@ public final class RemoteControlServer: Sendable {
     ///   - logsStreamStatistics: whether `log` also gets a line per running stream once a second
     ///     (frames from the display, encoded, held, sent; encode time; bytes queued). Off by
     ///     default.
+    ///   - environment: where the stream settings for browsers are read from (`TETHER_MAX_SIZE`
+    ///     and the like, `docs/remote.md`); this process's environment by default.
     public init(
         registry: DeviceRegistry,
         store: any RemoteSecureStore = KeychainSecureStore(service: RemoteControlServer.keychainService),
@@ -462,8 +464,10 @@ public final class RemoteControlServer: Sendable {
         browserMicrophone: Bool = false,
         allowsLiveView: Bool = true,
         log: @escaping @Sendable (String) -> Void = { _ in },
-        logsStreamStatistics: Bool = false
+        logsStreamStatistics: Bool = false,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws {
+        browserVideo = BrowserVideoSettings(environment: environment)
         self.toolRunner = toolRunner
         self.allowsLiveView = allowsLiveView
         self.agentFeed = agents
@@ -639,7 +643,10 @@ public final class RemoteControlServer: Sendable {
                     }
                 case .waiting(let error):
                     // No usable network yet: keep waiting, but tell the caller it is up.
-                    self.setStatus(.failed(error.localizedDescription))
+                    self.state.withLock { state in
+                        guard state.listener === listener else { return }
+                        self.report(.failed(error.localizedDescription), in: &state)
+                    }
                     if once.claim() { continuation.resume() }
                 case .cancelled:
                     if once.claim() { continuation.resume(throwing: RemoteServerError.notRunning) }
@@ -1966,20 +1973,24 @@ public final class RemoteControlServer: Sendable {
     // MARK: Status
 
     private func updateRunningStatus() {
-        let status = state.withLock { state -> RemoteServerStatus? in
-            guard let listener = state.listener, let port = listener.port?.rawValue else { return nil }
+        state.withLock { state in
+            guard let listener = state.listener, let port = listener.port?.rawValue else { return }
             let names = state.established.values.compactMap { id in state.clients.first { $0.id == id }?.name }.sorted()
-            return .running(port: port, connected: names)
+            report(.running(port: port, connected: names), in: &state)
         }
-        if let status { setStatus(status) }
     }
 
     private func setStatus(_ status: RemoteServerStatus) {
-        let changed = state.withLock { state in
-            defer { state.status = status }
-            return state.status != status
-        }
-        if changed { statusBroadcaster.send(status) }
+        state.withLock { state in report(status, in: &state) }
+    }
+
+    /// Sets the status and tells subscribers, under the state lock its caller holds. A status that
+    /// depends on the listener is read and set under one lock: `stop()` in between would be
+    /// overwritten, and the server would say for good that it still runs.
+    private func report(_ status: RemoteServerStatus, in state: inout State) {
+        guard state.status != status else { return }
+        state.status = status
+        statusBroadcaster.send(status)
     }
 
     /// Sets the pairing state and tells subscribers, under the state lock its caller holds, so

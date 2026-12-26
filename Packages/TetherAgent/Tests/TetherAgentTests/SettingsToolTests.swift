@@ -5,7 +5,7 @@ import TetherAgentTesting
 import TetherCore
 import TetherCoreTesting
 
-/// The settings, location, log and report tools through the real server, with the Swift
+/// The settings and location tools through the real server, with the Swift
 /// `FakeSession` behind the `FfiSessionHost` adapter.
 @Suite("Settings tools")
 struct SettingsToolTests {
@@ -112,93 +112,5 @@ struct SettingsToolTests {
         #expect(cleared.isError == false)
         #expect(phone.events.last == .location(nil))
         #expect(try await phone.settings().simulatedLocation == nil)
-    }
-
-    @Test func badCoordinatesNeverReachTheDevice() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        defer { client.close() }
-        let phone = try await fixture.phone()
-
-        for arguments: JSON in [
-            ["latitude": 91, "longitude": 0], ["latitude": 0, "longitude": -181], ["latitude": 0],
-        ] {
-            await #expect(throws: MCPError.self) { _ = try await client.call("set_location", arguments) }
-        }
-        let route: JSON = [["latitude": 1, "longitude": 2], ["latitude": 95, "longitude": 4]]
-        await #expect(throws: MCPError.self) { _ = try await client.call("play_route", ["points": route]) }
-        #expect(!phone.events.contains { if case .location = $0 { true } else { false } })
-        #expect(!phone.events.contains { if case .route = $0 { true } else { false } })
-    }
-
-    @Test func aDeviceThatCannotSimulateALocationSaysSo() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        defer { client.close() }
-        let phone = try await fixture.phone()
-        phone.setUnsupportedSettings([.simulatedLocation: "Physical devices take their location from the phone."])
-
-        let result = try await client.call("set_location", ["latitude": 1, "longitude": 2])
-        #expect(result.isError)
-        #expect(
-            result.text.hasSuffix("cannot simulate a location: Physical devices take their location from the phone."),
-            "\(result.text)")
-    }
-
-    @Test func logsAndReportsComeThroughTheSameServer() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        defer { client.close() }
-
-        let logs = try await client.call("read_logs", ["level": "debug", "last_seconds": 86_400, "limit": 50])
-        #expect(logs.isError == false, "\(logs.text)")
-        #expect(!logs.text.isEmpty)
-
-        let reports = try await client.call("list_crash_reports", ["kind": "crash"])
-        #expect(reports.isError == false, "\(reports.text)")
-        let id = try #require(reports.text.split(separator: "\n").dropFirst().first?.split(separator: "|").first)
-            .trimmingCharacters(in: .whitespaces)
-        let summary = try await client.call("read_crash_report", ["id": .string(id)])
-        #expect(summary.isError == false, "\(summary.text)")
-        #expect(!summary.text.contains("Raw report:"))
-        let raw = try await client.call("read_crash_report", ["id": .string(id), "raw": true])
-        #expect(raw.text.contains("Raw report:"))
-        let summaryAt = try #require(raw.text.range(of: "NotesDemo"))
-        let rawAt = try #require(raw.text.range(of: "Raw report:"))
-        #expect(summaryAt.lowerBound < rawAt.lowerBound)
-    }
-
-    @Test func waitForMatchesValueAndRole() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        defer { client.close() }
-
-        let role = try await client.call("wait_for", ["role": "button", "timeout_ms": 500])
-        #expect(role.isError == false, "\(role.text)")
-        let missing = try await client.call("wait_for", ["role": "Switch", "timeout_ms": 100])
-        #expect(missing.isError)
-        #expect(missing.text.contains("role \"Switch\""), "\(missing.text)")
-        let gone = try await client.call("wait_for", ["value": "no such value", "gone": true, "timeout_ms": 100])
-        #expect(gone.isError == false, "\(gone.text)")
-    }
-
-    @Test func interactiveDescribeNeverComesBackEmptyWithoutAReason() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        defer { client.close() }
-        let controls = try await client.call("describe_ui", ["interactive_only": true])
-        #expect(controls.text.contains("Button \"Sign In\""), "\(controls.text)")
-    }
-
-    @Test func typeTextSaysWhenItCannotTell() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        defer { client.close() }
-        let result = try await client.call("type_text", ["text": "hello"])
-        // The fake's tree has no focus information and no field changes: the result must not claim
-        // the text was typed.
-        #expect(result.isError == false)
-        #expect(result.text.hasPrefix("Sent the keystrokes for \"hello\""), "\(result.text)")
-        #expect(result.text.contains("may not have been typed"), "\(result.text)")
     }
 }

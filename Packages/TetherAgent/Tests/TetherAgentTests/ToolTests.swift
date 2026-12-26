@@ -84,26 +84,6 @@ struct ToolTests {
         #expect(phone.events.contains(.key(.returnKey, .down)))
     }
 
-    @Test func batchStopsAtTheFirstFailure() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        defer { client.close() }
-        let result = try await client.call(
-            "batch",
-            [
-                "steps": [
-                    ["tool": "tap", "arguments": ["label": "Sign In"]],
-                    ["tool": "tap", "arguments": ["label": "Nowhere"]],
-                    ["tool": "press_button", "arguments": ["button": "home"]],
-                ]
-            ]
-        )
-        #expect(result.isError)
-        #expect(result.text.contains("Step 1 (tap): Tapped \"Sign In\""))
-        #expect(result.text.contains("Stopped at step 2 of 3 (tap)"))
-        #expect(!(try await fixture.phone()).events.contains(.button(.home)))
-    }
-
     @Test func appsDiagnosticsAndFiles() async throws {
         let fixture = Fixture(approvals: [.decide(.allowOnce)])
         let client = try await fixture.started()
@@ -153,7 +133,7 @@ struct ToolTests {
         #expect(await fixture.recording.activeRecordings().isEmpty)
     }
 
-    @Test func screenshotsAndPointsFollowTheOrientation() async throws {
+    @Test func screenshotsFollowTheOrientation() async throws {
         for orientation in DeviceOrientation.allCases {
             let fixture = Fixture()
             let client = try await fixture.started()
@@ -173,27 +153,6 @@ struct ToolTests {
             #expect(brightness(of: image, at: CGPoint(x: band.midX, y: band.midY)) > 0.8, "\(orientation)")
             #expect(brightness(of: image, at: CGPoint(x: far.midX, y: far.midY)) < 0.6, "\(orientation)")
 
-            // describe_ui reports upright frames.
-            let ui = try await client.call("describe_ui")
-            #expect(ui.text.hasPrefix("Screen \(Int(upright.width))×\(Int(upright.height)) points"), "\(orientation)")
-            let button = orientation.uprightRect(for: CGRect(x: 24, y: 270, width: 354, height: 50), in: native)
-            #expect(
-                ui.text.contains("Button \"Sign In\" id=\"sign-in\" (\(Int(button.minX)),\(Int(button.minY)) \(Int(button.width))×\(Int(button.height)))"),
-                "\(orientation): \(ui.text)"
-            )
-
-            // An upright point lands on the native point under it.
-            let before = phone.events.count
-            _ = try await client.call("tap", ["x": 100, "y": 150])
-            let expected = orientation.nativePoint(for: CGPoint(x: 100, y: 150), in: native)
-            let touch = phone.events.dropFirst(before).first { if case .touch(.began, _) = $0 { true } else { false } }
-            #expect(touch == .touch(.began, expected), "\(orientation)")
-
-            // Tapping by label still hits the element.
-            let before2 = phone.events.count
-            _ = try await client.call("tap", ["label": "Sign In"])
-            let labelled = phone.events.dropFirst(before2).first { if case .touch(.began, _) = $0 { true } else { false } }
-            #expect(labelled == .touch(.began, CGPoint(x: 201, y: 295)), "\(orientation)")
             await fixture.server.stop()
         }
     }

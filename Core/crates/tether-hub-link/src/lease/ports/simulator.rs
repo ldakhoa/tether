@@ -51,6 +51,8 @@ pub struct Simulator {
     broker: Arc<Broker>,
     seats: tokio::sync::Mutex<Seats>,
     reachable: Option<PortList>,
+    /// [`ACCEPT_LIMIT`], except in a test that shortens it.
+    accept_limit: Duration,
 }
 
 #[derive(Default)]
@@ -74,6 +76,7 @@ impl Simulator {
             broker,
             seats: Default::default(),
             reachable: None,
+            accept_limit: ACCEPT_LIMIT,
         }
     }
 
@@ -96,7 +99,7 @@ impl Simulator {
             local: port,
             remote: Some(own.port()),
         };
-        let deadline = Instant::now() + ACCEPT_LIMIT;
+        let deadline = Instant::now() + self.accept_limit;
         let mut pause = LOOK_AGAIN.0;
         while Instant::now() < deadline {
             if self.owner.owns(end).await {

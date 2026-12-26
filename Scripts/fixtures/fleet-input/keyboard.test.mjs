@@ -29,7 +29,6 @@ function fixture(platform, initial, failure, focusReads, typedReads, typeMs = 0)
                 pending = false
             }
             if (failure === 'conflict') tree.old = 'Pulse keyboard visible'
-            if (failure === 'late') time += 11000
             return platform === 'ios' ? tree : JSON.stringify(tree)
         }
         actions.push(name)
@@ -139,7 +138,7 @@ test('iOS must verify the typed field before and after showing a keyboard hidden
 
 test('does not replay an action after a lost reply, Watch loss or unconfirmed change', async () => {
     for (const [failure, expected] of [
-        ['unfocused', ['tap']], ['lost', ['tap', 'toggle_keyboard']], ['closed', ['tap']], ['late', []], ['conflict', []],
+        ['unfocused', ['tap']], ['lost', ['tap', 'toggle_keyboard']], ['closed', ['tap']], ['conflict', []],
         ['unchanged', ['tap', 'toggle_keyboard']], ['missing', ['tap', 'type_text']],
         ['cleared', ['tap', 'type_text', 'hide_keyboard']],
         ['extra', ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text']],

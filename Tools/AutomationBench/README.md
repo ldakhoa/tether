@@ -161,10 +161,11 @@ UiAutomator2 for `text`.
 cd Tools/AutomationBench && python3 -m unittest discover -s tests -t .
 ```
 
-The tests cover the statistics, the trace reader, the log and response checks, and the whole runner
-against a fake MCP server that returns stale, duplicate, missing or unreferenced elements, taps
-twice, taps the wrong control, claims a tap that never arrived, or shows native controls through an
-overlay. Each of those faults must be reported.
+The tests cover the statistics, the trace reader and the log and response checks, which must report
+duplicate elements, shared refs, taps on the wrong control and native controls that show through an
+overlay. They also run the whole runner against a fake MCP server that returns stale, missing or
+unreferenced elements, taps twice, or claims a tap that never arrived. Each of those faults must be
+reported.
 
 ## What it does not cover
 

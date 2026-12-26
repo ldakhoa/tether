@@ -603,14 +603,20 @@ async fn a_mac_from_before_event_reports_gets_no_offer_and_its_events_are_ignore
         .send(Message::text(devices.to_string()))
         .await
         .unwrap();
+    let mut state = Value::Null;
     for _ in 0..100 {
-        let hosts = ok(fleet.get("/api/fleet", &admin).await)["hosts"].clone();
-        if hosts[0]["devices"][0]["state"] == "booted" {
+        state =
+            ok(fleet.get("/api/fleet", &admin).await)["hosts"][0]["devices"][0]["state"].clone();
+        if state == "booted" {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    assert_eq!(state, "booted");
+    // Events are written in the order they are queued, so once the disconnect is saved, a row for
+    // the event sent before it would be saved too.
+    drop(control);
+    saved(&fleet, &admin, "worker.disconnected", "Old Mac", 1).await;
     let page = ok(fleet
         .get(
             "/api/operations/events?lines=512&event=device.ready",
@@ -679,18 +685,27 @@ async fn an_expired_mac_token_is_refused_by_name_and_an_unknown_one_anonymously(
     assert!(named[0]["mac"].is_string());
 
     knock("thub_host_not-a-real-token").await;
-    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
-    let page = ok(fleet
-        .get(
-            "/api/operations/events?lines=512&event=worker.refused",
-            &admin,
-        )
-        .await);
-    for row in page["entries"].as_array().unwrap() {
-        if row["label"] != "Lab Mac" {
-            assert!(row["mac"].is_null() && row["label"].is_null(), "{row}");
+    let mut unknown = None;
+    for _ in 0..100 {
+        let page = ok(fleet
+            .get(
+                "/api/operations/events?lines=512&event=worker.refused",
+                &admin,
+            )
+            .await);
+        unknown = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["reason"] == "unknown-token")
+            .cloned();
+        if unknown.is_some() {
+            break;
         }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    let row = unknown.expect("the unknown token's refusal was never recorded");
+    assert!(row["mac"].is_null() && row["label"].is_null(), "{row}");
     fleet.stop().await;
 }
 
@@ -729,7 +744,9 @@ async fn a_device_that_leaves_its_macs_list_while_held_is_recorded_as_lost() {
         .await
         .unwrap();
     let lost = saved(&fleet, &admin, "device.absence-detected", "Studio Mac", 1).await;
-    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    // Both losses would be queued before the disconnect, and events are written in order.
+    drop(control);
+    saved(&fleet, &admin, "worker.disconnected", "Studio Mac", 1).await;
     let lost_again = saved(&fleet, &admin, "device.absence-detected", "Studio Mac", 1).await;
     assert_eq!(lost_again.len(), 1, "{lost:?}");
     assert_eq!(lost_again[0]["device"], device(1));
@@ -786,8 +803,15 @@ async fn a_loss_the_mac_reported_is_not_recorded_again_when_the_device_leaves_it
     let empty = json!({"type": "devices", "devices": []}).to_string();
     control.send(Message::text(empty)).await.unwrap();
     listed(0).await;
-    // Events are written once a second.
-    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    // Events are written in the order they are queued, so once this later one is saved, a second
+    // loss would be saved too.
+    let warmed = json!({"type": "events", "events": [
+        {"event": "warmed", "at": now, "device": device(1)}]});
+    control
+        .send(Message::text(warmed.to_string()))
+        .await
+        .unwrap();
+    saved(&fleet, &admin, "device.ready", "Studio Mac", 1).await;
     let all = saved(&fleet, &admin, "device.absence-detected", "Studio Mac", 1).await;
     assert_eq!(all.len(), 1, "{all:?}");
     fleet.stop().await;
@@ -837,15 +861,19 @@ async fn a_disposable_worker_that_ends_its_one_hold_has_lost_nothing() {
         .send(Message::text(devices(Vec::new())))
         .await
         .unwrap();
+    let mut empty = false;
     for _ in 0..100 {
         let hosts = ok(fleet.get("/api/fleet", &admin).await)["hosts"].clone();
-        if hosts[0]["devices"].as_array().is_some_and(Vec::is_empty) {
+        empty = hosts[0]["devices"].as_array().is_some_and(Vec::is_empty);
+        if empty {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    // Events are written once a second.
-    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    assert!(empty, "the list never became empty");
+    // A loss would be queued before the disconnect, and events are written in order.
+    drop(control);
+    saved(&fleet, &admin, "worker.disconnected", "Worker Mac", 1).await;
     let page = ok(fleet
         .get(
             "/api/operations/events?lines=512&event=device.absence-detected",

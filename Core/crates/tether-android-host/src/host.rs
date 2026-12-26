@@ -476,6 +476,14 @@ impl AndroidHost {
         }
     }
 
+    /// The session of the device `id` while it runs, for its live pictures.
+    pub fn session_now(&self, id: &str) -> Result<Arc<AndroidSession>, DeviceError> {
+        match &*self.inner.phase() {
+            Phase::Running(held) if held.lease.id == id => Ok(held.session.clone()),
+            _ => Err(DeviceError::DeviceNotFound(id.into())),
+        }
+    }
+
     /// Ends the lease: no request of its session passes any more, the host waits a bounded
     /// time for those under way, stops the emulator and deletes the device. When the stop or
     /// the deletion fails the host keeps them (state [`HostState::Stuck`]) and a later call
@@ -537,6 +545,10 @@ impl AndroidHost {
         }
         if let Some(server) = self.adb.lock().await.take() {
             server.stop(&self.inner.world).await;
+        }
+        if result.is_ok() {
+            let inner = self.inner.clone();
+            let _ = tokio::task::spawn_blocking(move || inner.world.stop_leftovers()).await;
         }
         result
     }
@@ -1156,7 +1168,7 @@ mod tests {
     #[tokio::test]
     async fn a_caller_that_gives_up_leaves_nothing_behind() {
         let folder = tempfile::tempdir().unwrap();
-        let host = host(folder.path(), Duration::from_secs(2));
+        let host = host(folder.path(), Duration::from_millis(600));
         // The caller stops waiting while the emulator starts.
         let gave_up =
             tokio::time::timeout(Duration::from_millis(300), host.lease(&request())).await;
@@ -1200,7 +1212,7 @@ mod tests {
     #[tokio::test]
     async fn files_that_cannot_be_deleted_are_kept_until_a_release_succeeds() {
         let folder = tempfile::tempdir().unwrap();
-        let host = Arc::new(host(folder.path(), Duration::from_secs(2)));
+        let host = Arc::new(host(folder.path(), Duration::from_millis(600)));
         let starting = {
             let host = host.clone();
             tokio::spawn(async move { host.lease(&request()).await })
@@ -1231,7 +1243,7 @@ mod tests {
     #[tokio::test]
     async fn a_prepared_device_waits_shut_down_and_survives_a_start_that_fails() {
         let folder = tempfile::tempdir().unwrap();
-        let host = host(folder.path(), Duration::from_secs(1));
+        let host = host(folder.path(), Duration::from_millis(300));
         let fill: Fill = Box::new(|device| {
             fs::write(device.join("userdata.img"), b"saved").map_err(|error| error.to_string())
         });
@@ -1469,7 +1481,15 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let host = Arc::new(host(folder.path(), Duration::from_secs(60)));
         let inner = host.inner.clone();
-        let _ = tokio::time::timeout(Duration::from_millis(500), host.lease(&request())).await;
+        // Give up once the emulator's process runs, so the start is past making the device.
+        let wanted = request();
+        tokio::select! {
+            _ = host.lease(&wanted) => panic!("the start ended"),
+            _ = eventually("the emulator's process", || {
+                let markers = inner.world.read_markers();
+                markers.iter().any(|marker| marker.process.is_some()).then_some(())
+            }) => {}
+        }
         assert!(matches!(*inner.phase(), Phase::Starting(None)));
         drop(host);
         let started = std::time::Instant::now();

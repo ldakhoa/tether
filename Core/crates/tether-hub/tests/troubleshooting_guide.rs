@@ -3,6 +3,9 @@
 //! stays reachable. The commands the guide names are checked with every other guide in
 //! `docs_commands.rs`.
 
+#[path = "docs/sources.rs"]
+mod sources;
+
 use std::path::PathBuf;
 
 fn guide() -> String {
@@ -80,4 +83,24 @@ fn the_guide_is_grouped_by_where_a_person_is_stuck() {
             "the opening list has nothing for `{place}`:\n{list}"
         );
     }
+}
+
+#[test]
+fn every_switch_the_video_group_names_is_one_a_program_reads() {
+    let named = sources::switches(
+        "docs/fleet-troubleshooting.md",
+        "Video hitches or an emulator has no picture",
+    );
+    for expected in [
+        "--allow-screenshots",
+        "--load-limit",
+        "TETHER_ANDROID_BACKEND",
+    ] {
+        assert!(named.iter().any(|name| name == expected), "{named:?}");
+    }
+    let unread = sources::unread(&sources::programs(), &named);
+    assert!(
+        unread.is_empty(),
+        "the guide names what no program reads: {unread:?}"
+    );
 }

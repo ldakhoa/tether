@@ -176,8 +176,8 @@ struct SilentClientTests {
         try await eventually("the silent browser closed: \(counts.describe())", timeout: .seconds(5)) {
             counts.value(.sessions) == 1 && counts.value(.runningPipelines) == 1
         }
-        // The page that pings stays for several times the limit.
-        try await Task.sleep(for: .seconds(4))
+        // The page that pings is still there after more than twice the limit.
+        try await Task.sleep(for: .seconds(2))
         #expect(counts.value(.sessions) == 1)
         #expect(counts.value(.runningPipelines) == 1)
     }
@@ -185,10 +185,10 @@ struct SilentClientTests {
     @Test func aSilentNativeClientStays() async throws {
         let loop = try await Loopback()
         defer { loop.server.stop() }
-        loop.server.browserSilenceLimit = .milliseconds(300)
+        loop.server.browserSilenceLimit = .milliseconds(100)
         let client = try await loop.pairCore()
         defer { client.close(.closedByClient) }
-        try await Task.sleep(for: .seconds(1))
+        try await Task.sleep(for: .milliseconds(400))
         #expect(loop.server.liveCounts.value(.sessions) == 1)
     }
 

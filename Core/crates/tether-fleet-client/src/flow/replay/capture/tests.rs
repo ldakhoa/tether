@@ -1075,6 +1075,8 @@ fn selected_tap_effect_must_be_new_during_replay() {
 fn two_fresh_passes_compare_a_stable_effect_even_for_an_unchanged_target() {
     for (long, drift) in [(false, false), (true, false), (false, true)] {
         let mut capture = capture();
+        // The device here changes by how often it is read, so there is nothing to wait for.
+        capture.windows = super::effects::Windows([0; 3]);
         let mut gesture = json!({"identifier":"next"});
         if long {
             gesture["holdMs"] = json!(750);

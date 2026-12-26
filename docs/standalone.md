@@ -416,7 +416,7 @@ During a request to unlock a device, or while its passcode prompt is listed, the
 these commands.
 
 - `enter` opens a hidden prompt for the code and does not save it.
-- `remember` opens a hidden prompt. Enter four or six digits once. The server first removes
+- `remember` opens a hidden prompt. Enter the passcode once. The server first removes
   digits left in the device's passcode field, and saves the code only when the device reports an
   unlock or its prompt took the code.
   If it stays locked, check the device before typing `remember` again. Using the code then

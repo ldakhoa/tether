@@ -82,7 +82,7 @@ struct StatusBarCard: View {
     var body: some View {
         ActionCard("Status Bar", unsupportedReason: model.unsupportedReason(for: .statusBar)) {
             HStack {
-                Button("Clean (9:41)", systemImage: "sparkles") { Task { await model.applyCleanStatusBar() } }
+                Button("Clean (9:41)") { Task { await model.applyCleanStatusBar() } }
                     .help(model.isAndroid
                         ? "9:41, full signal, full battery (System UI Demo Mode)"
                         : "9:41, full signal, no carrier name, full battery")

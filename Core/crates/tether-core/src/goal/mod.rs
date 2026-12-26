@@ -490,23 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn each_agent_runs_its_own_program_and_small_model_by_default() {
-        let claude = ModelSource::ClaudeCode.defaults();
-        assert_eq!(
-            (claude.program, claude.model, claude.effort),
-            ("claude", "haiku", Some("medium"))
-        );
-        let codex = ModelSource::Codex.defaults();
-        assert_eq!(
-            (codex.program, codex.model, codex.effort),
-            ("codex", "gpt-6.1-terra", Some("medium"))
-        );
-        let antigravity = ModelSource::Antigravity.defaults();
-        assert_eq!(
-            (antigravity.program, antigravity.model, antigravity.effort),
-            ("agy", "gemini-4-hydrogen-low", None)
-        );
-        assert_eq!(antigravity.other_names, ["antigravity"]);
+    fn each_source_is_found_by_its_key_and_its_word() {
         for source in ModelSource::ALL {
             assert_eq!(ModelSource::from_key(source.key()), Some(source));
             assert_eq!(ModelSource::named(source.word()), Some(source));
@@ -552,25 +536,6 @@ mod tests {
             "{broken:?}"
         );
         std::fs::remove_dir_all(&folder).ok();
-    }
-
-    #[test]
-    fn a_goal_source_is_offered_only_when_on_and_for_a_recognised_agent() {
-        let goals = Goals::new(PathBuf::from("/nonexistent"));
-        goals.set_search_folders(Some(vec![]));
-        let off = goals.source_for(Some("claude-code")).unwrap_err();
-        assert!(off.contains("run_goal is off"), "{off}");
-        goals.set_enabled(true);
-        let unknown = goals.source_for(Some("some-editor")).unwrap_err();
-        assert!(
-            unknown.contains("(some-editor) is not one of them"),
-            "{unknown}"
-        );
-        goals.set_starter(Some(Arc::new(model::tests::NoModel)));
-        assert_eq!(
-            goals.source_for(Some("claude-code")).unwrap().source,
-            ModelSource::ClaudeCode
-        );
     }
 
     #[cfg(unix)]

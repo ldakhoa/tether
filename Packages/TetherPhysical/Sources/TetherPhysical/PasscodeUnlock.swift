@@ -87,8 +87,8 @@ public actor PasscodeUnlock: DeviceUnlockProvider {
     }
 
     public func enterPasscode(_ passcode: Passcode, on id: DeviceID, remembering memory: PasscodeMemory) async -> DeviceUnlockOutcome {
-        guard passcode.isNumeric, passcode.withText({ [4, 6].contains($0.count) }) else {
-            return .failed("Enter the four or six digits of the device’s passcode.")
+        guard passcode.isTypeableOnLockScreen else {
+            return .failed("Tether can type only the letters, digits and symbols of a US keyboard, up to \(Passcode.longestOnLockScreen). Nothing was sent.")
         }
         if memory != .no {
             guard store != nil else { return .failed("This Tether can’t save passcodes. Nothing was sent.") }

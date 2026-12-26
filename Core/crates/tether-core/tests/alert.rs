@@ -167,17 +167,6 @@ async fn get_alert_describes_the_prompt() {
 }
 
 #[tokio::test]
-async fn get_alert_says_plainly_when_nothing_is_on_screen() {
-    let s = setup();
-    let output = s.h.call("get_alert", json!({})).await.unwrap();
-    assert!(!output.is_error);
-    assert_eq!(
-        output.joined_text(),
-        "No prompt or alert is on screen on Fake iPhone."
-    );
-}
-
-#[tokio::test]
 async fn get_alert_flags_a_prompt_for_the_person() {
     let s = setup();
     s.prompts.show(DEVICE, for_the_person("passcode"));

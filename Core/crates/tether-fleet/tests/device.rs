@@ -1628,10 +1628,22 @@ fn a_port_command_after_the_hold_ended_says_why() {
         hub.status = Some("expired".into());
         hub.hang_up = true;
     }
-    // Long enough for the connection to close. Whether the command or the holder's own check
-    // meets the end first, the answer carries its reason.
-    thread::sleep(Duration::from_millis(500));
-    let refused = machine.expect(&["device", "ports"], 8);
+    // A command that runs while the connection closes ends with an unknown outcome instead.
+    wait_until(Duration::from_secs(10), "the connection to close", || {
+        hub.lock().unwrap().closed == 1
+    });
+    // The command succeeds until the holder notices. Whether it or the holder's own check meets
+    // the end first, the answer carries its reason.
+    let mut refused = None;
+    wait_until(Duration::from_secs(10), "the hold to end", || {
+        let (code, stdout, stderr) = machine.run(&["device", "ports"]);
+        if code != 0 {
+            refused = Some((code, format!("{stdout}{stderr}")));
+        }
+        refused.is_some()
+    });
+    let (code, refused) = refused.unwrap();
+    assert_eq!(code, 8, "{refused}");
     assert!(refused.contains("time limit"), "{refused}");
 }
 
@@ -1961,17 +1973,6 @@ fn a_hub_without_a_default_length_is_asked_for_ten_minutes_or_what_it_allows() {
 }
 
 #[test]
-fn keep_alone_renews_up_to_what_the_hub_lists_for_the_device() {
-    let (origin, hub) = start_hub();
-    hub.lock().unwrap().row = json!({"maxLeaseSeconds":43200});
-    let machine = Machine::new(&origin);
-    machine.expect(&["device", "connect", "phone", "--keep"], 0);
-    let created = hub.lock().unwrap().creates[0].clone();
-    assert_eq!(created["maxLeaseSeconds"], 43200);
-    assert!(created.get("leaseSeconds").is_none(), "{created}");
-}
-
-#[test]
 fn the_idle_limit_of_the_hub_explains_the_end_and_shows_in_status() {
     let (origin, hub) = start_hub();
     hub.lock().unwrap().row = json!({"idleTimeoutSeconds":1});
@@ -2265,7 +2266,7 @@ fn a_renewal_made_elsewhere_keeps_the_hold() {
             "--platform",
             "ios",
             "--lease-seconds",
-            "12",
+            "4",
         ],
         0,
     );
@@ -2273,7 +2274,8 @@ fn a_renewal_made_elsewhere_keeps_the_hold() {
     for booking in hub.lock().unwrap().bookings.values_mut() {
         booking.lease = 60;
     }
-    thread::sleep(Duration::from_secs(15));
+    // Past the first lease and the holder's own allowance on top of it.
+    thread::sleep(Duration::from_secs(8));
     let status = machine.status("phone");
     assert_eq!(status["state"], "held", "{status}");
     assert!(status["timeLeftSeconds"].as_i64().unwrap() > 20, "{status}");

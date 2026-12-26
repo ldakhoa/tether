@@ -72,6 +72,15 @@ struct SimulatorReplayKeyboardLiveTests {
                 try await Task.sleep(for: .milliseconds(300))
             }
             let frame = try #require(field).frame
+            /// The tree once `accept` takes it, or the last one read when it never does.
+            func elements(until accept: ([UIElement]) -> Bool) async throws -> [UIElement] {
+                let deadline = ContinuousClock.now + .seconds(10)
+                while true {
+                    let found = try await session.uiTree().flattened()
+                    if accept(found) || ContinuousClock.now >= deadline { return found }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            }
             try await session.tap(at: CGPoint(x: frame.midX, y: frame.midY))
             try await Task.sleep(for: .seconds(1))
             try #require(await session.pasteField()?.identifier == "codeField")
@@ -79,16 +88,16 @@ struct SimulatorReplayKeyboardLiveTests {
                 try await session.typeText("0000")
             }
             try await session.typeText("1234")
-            try await Task.sleep(for: .milliseconds(500))
-            let code = try await session.uiTree().flattened().first { $0.identifier == "codeField" }
+            let code = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234" } }
+                .first { $0.identifier == "codeField" }
             #expect(code?.value == "1234")
             try #require(session.directTyping?.bundles.contains(AccessibilityFixtureApp.bundleID) == true)
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
                 try await session.typeText("é0")
             }
             try await session.typeText("Đặng 東京🙂")
-            try await Task.sleep(for: .milliseconds(500))
-            let actual = try await session.uiTree().flattened().first { $0.identifier == "codeField" }?.value
+            let actual = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234Đặng 東京🙂" } }
+                .first { $0.identifier == "codeField" }?.value
             #expect(actual == "1234Đặng 東京🙂")
             await #expect(throws: DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")) {
                 try await session.typeText("é!")
@@ -101,15 +110,15 @@ struct SimulatorReplayKeyboardLiveTests {
                 try await session.tap(at: CGPoint(x: target.midX, y: target.midY))
                 try await Task.sleep(for: .milliseconds(500))
                 try await session.typeText("東京🙂")
-                try await Task.sleep(for: .milliseconds(500))
-                let result = try await session.uiTree().flattened()
-                if name == "secureField" {
-                    #expect(result.contains { $0.identifier == "secureAccepted" })
-                } else if name == "boundField" {
-                    #expect(result.contains { $0.identifier == "bindingAccepted" })
-                } else {
-                    #expect(result.contains { $0.identifier == name && $0.value == "東京🙂" })
+                func accepted(_ element: UIElement) -> Bool {
+                    switch name {
+                    case "secureField": element.identifier == "secureAccepted"
+                    case "boundField": element.identifier == "bindingAccepted"
+                    default: element.identifier == name && element.value == "東京🙂"
+                    }
                 }
+                let result = try await elements { $0.contains(where: accepted) }
+                #expect(result.contains(where: accepted))
             }
             try await session.uninstallApp(bundleID: AccessibilityFixtureApp.bundleID)
         }

@@ -50,6 +50,21 @@ const LOOK_EVERY_MS: u64 = 5_000;
 /// `worker run` exits with this when a drain left slots parked or workers running.
 pub const NOT_DRAINED: i32 = 13;
 
+/// Debug builds only: the end-to-end tests read a refused file again sooner. Release builds
+/// always wait [`FILE_AGAIN_MS`].
+#[cfg(debug_assertions)]
+fn file_again_ms() -> u64 {
+    std::env::var("TETHER_FLEET_TEST_FILE_AGAIN_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(FILE_AGAIN_MS)
+}
+
+#[cfg(not(debug_assertions))]
+fn file_again_ms() -> u64 {
+    FILE_AGAIN_MS
+}
+
 static SIGNALS: AtomicUsize = AtomicUsize::new(0);
 
 extern "C" fn on_signal(_: libc::c_int) {
@@ -875,7 +890,7 @@ impl Supervisor {
         let current = stamp(&self.path);
         let changed = current != self.stamp;
         let again = self.file_problem == Some(FILE_INVALID)
-            && now.abs_diff(self.file_read) >= FILE_AGAIN_MS;
+            && now.abs_diff(self.file_read) >= file_again_ms();
         if !changed && !again {
             return;
         }

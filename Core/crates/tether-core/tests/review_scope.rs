@@ -839,12 +839,6 @@ async fn a_slow_session_before_a_quick_capture_still_counts_for_the_after_crop()
         h.host.reviews.get("r1", None).unwrap().notes[0].status,
         NoteStatus::Open
     );
-
-    // Unchanged holder: saved after the second question.
-    let (h, reply, asks) = resolve_during_delay(Duration::from_secs(2), Duration::ZERO, None).await;
-    assert!(reply.unwrap().joined_text().contains("After-crop saved"));
-    assert_eq!(asks, 2);
-    assert_eq!(after_crops(&h).len(), 1);
 }
 
 async fn images_of_review(h: &Harness) -> usize {

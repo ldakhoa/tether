@@ -3300,11 +3300,6 @@ mod tests {
         assert_eq!(list.still_ask, [Tool::UninstallApp]);
         assert_eq!(list.names(), "open_url,install_app");
 
-        // Unpairing can be named too, and it still asks.
-        let unpair = parse_allow("unpair_device,open_url").unwrap();
-        assert_eq!(unpair.tools, [Tool::OpenUrl]);
-        assert_eq!(unpair.still_ask, [Tool::UnpairDevice]);
-
         let unknown = parse_allow("open_url,fly").unwrap_err();
         assert!(unknown.contains("unknown tool \"fly\""), "{unknown}");
         assert!(

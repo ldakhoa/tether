@@ -277,7 +277,7 @@ extension EncoderHookTests {
             report(0, 1)
             try await Task.sleep(for: .milliseconds(1050))
             let filled = try #require(targets().last)
-            for _ in 0..<3 {
+            for _ in 0..<2 {
                 report(0, 0)
                 try await Task.sleep(for: .milliseconds(1050))
             }

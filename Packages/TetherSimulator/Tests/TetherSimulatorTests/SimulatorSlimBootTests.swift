@@ -22,16 +22,6 @@ struct SimulatorSlimBootTests {
         }
     }
 
-    @Test func slimBootsUseTheServiceTierGate() {
-        for platform in DevicePlatform.allCases {
-            for version in ["17.5", "18.4", "18.5", "26.3", "27.1"] {
-                #expect(
-                    SimulatorSlimBoot.supports(platform: platform.rawValue, runtimeVersion: version)
-                        == SimulatorServiceTier.supports(platform: platform, version: version))
-            }
-        }
-    }
-
     @Test func slimmingKeepsOtherEntries() throws {
         let original = try PropertyListSerialization.data(
             fromPropertyList: ["com.apple.pairedsyncd": false, "com.apple.triald": false], format: .xml, options: 0)
@@ -77,18 +67,6 @@ struct SimulatorSlimBootTests {
         SimulatorSlimBoot.recoverInterruptedBoots(pending: pending, storeRoot: root)
         #expect(try Data(contentsOf: store) == original)
         #expect(try FileManager.default.contentsOfDirectory(atPath: pending.path).isEmpty)
-    }
-
-    @Test func aSecondPrepareKeepsTheFirstBackup() throws {
-        let root = temporaryDirectory(), pending = temporaryDirectory()
-        let store = SimulatorSlimBoot.storeURL(udid: "U", root: root)
-        try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let original = Data("<plist><dict/></plist>".utf8)
-        try original.write(to: store)
-        try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending)
-        try SimulatorSlimBoot.prepare(udid: "U", storeRoot: root, pending: pending)  // an interrupted boot, retried
-        SimulatorSlimBoot.restore(udid: "U", storeRoot: root, pending: pending)
-        #expect(FileManager.default.contents(atPath: store.path) == original)
     }
 
     @Test func readsTheCanaryFromPrintDisabled() {

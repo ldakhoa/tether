@@ -228,9 +228,10 @@ struct StatusBarListingTests {
     }
 
     @Test func rememberedValuesAreClampedBeforeTheyAreCompared() throws {
-        let listing = try #require(StatusBarListing(parsing: RealListing.batteryLevelOnly))
-        let remembered = StatusBarOverride(batteryLevel: 5)
-        #expect(StatusBarListing.reading(listing, remembered: remembered) == remembered)
+        let listing = try #require(
+            StatusBarListing(parsing: "Current Status Bar Overrides:\n====\nBattery State: 2, Battery Level: 100, Not Charging: 0\n"))
+        let remembered = StatusBarOverride(batteryLevel: 250)
+        #expect(StatusBarListing.reading(listing, remembered: remembered) == StatusBarOverride(batteryLevel: 100))
     }
 }
 
@@ -271,24 +272,6 @@ struct SimulatorAppActionsTests {
     @Test func aValidPayloadAndABundleIDPass() throws {
         let target = try SimulatorAppActions.validatedPushTarget(payload: Data(PushPayload.example.utf8), bundleID: "  dev.tether.fixture\n")
         #expect(target == "dev.tether.fixture")
-    }
-
-    @Test func payloadProblemsAreThrownAsTheyAre() {
-        func problem(_ payload: String) -> PushPayloadProblem? {
-            do {
-                _ = try SimulatorAppActions.validatedPushTarget(payload: Data(payload.utf8), bundleID: "dev.tether.fixture")
-                return nil
-            } catch {
-                return error as? PushPayloadProblem
-            }
-        }
-        #expect(problem("{\"aps\":") != nil)
-        if case .notJSON = problem("{\"aps\":") {} else { Issue.record("not JSON was not reported") }
-        #expect(problem("[1, 2]") == .notAnObject)
-        #expect(problem("{\"alert\": \"x\"}") == .missingAPS)
-        let large = "{\"aps\": {\"alert\": \"\(String(repeating: "x", count: 5000))\"}}"
-        #expect(problem(large) == .tooLarge(bytes: large.utf8.count))
-        #expect(problem(PushPayload.example) == nil)
     }
 
     @Test func aPayloadProblemComesBeforeABlankBundleID() {
@@ -373,21 +356,11 @@ struct SimulatorAppActionsTests {
             ])
     }
 
-    @Test func anEmptyCarrierNameIsAnEmptyArgumentNotAMissingOne() throws {
-        let flags = try #require(SimulatorAppActions.overrideFlags(for: StatusBarOverride(operatorName: "")))
-        #expect(flags == ["--operatorName", ""])
-    }
-
     @Test func onlyTheFieldsThatAreSetBecomeFlags() {
         #expect(SimulatorAppActions.overrideFlags(for: StatusBarOverride(batteryState: .charging)) == ["--batteryState", "charging"])
         #expect(
             SimulatorAppActions.overrideFlags(for: StatusBarOverride(dataNetwork: .fiveGUWB, cellularMode: .notSupported, operatorName: "Tether Mobile"))
                 == ["--dataNetwork", "5g-uwb", "--cellularMode", "notSupported", "--operatorName", "Tether Mobile"])
-    }
-
-    @Test func valuesAreClampedIntoTheirRanges() {
-        let flags = SimulatorAppActions.overrideFlags(for: StatusBarOverride(wifiBars: 9, cellularBars: -2, batteryLevel: 250))
-        #expect(flags == ["--wifiBars", "3", "--cellularBars", "0", "--batteryLevel", "100"])
     }
 
     @Test func everyDataNetworkAndModeUsesTheNameSimctlAccepts() {

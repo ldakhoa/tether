@@ -249,7 +249,7 @@ async fn a_run_that_ends_at_any_point_leaves_one_record_the_next_run_knows() {
 async fn a_change_whose_answer_got_lost_is_looked_up_and_never_made_twice() {
     for kind in PROVIDERS {
         let mut fake = Fake::start(kind).await;
-        fake.reach.limit = Duration::from_secs(1);
+        fake.reach.limit = Duration::from_millis(500);
         fake.fail(Method::POST, Fault::LostAfter);
         assert_eq!(put(&fake, "10.0.0.7").await, Ok(Outcome::Created));
         fake.fail(Method::PATCH, Fault::Garbled);

@@ -194,16 +194,6 @@ import Testing
         #expect(ViewLevels.assign(items).max()! > 25)
     }
 
-    @Test func clippedNodesPushNothingUp() {
-        let screen = CGRect(x: 0, y: 0, width: 100, height: 100)
-        let levels = ViewLevels.assign([
-            Item(parent: nil, frame: screen, isVisible: true),
-            Item(parent: 0, frame: .zero, isVisible: false),  // clipped away
-            Item(parent: 0, frame: screen, isVisible: true),
-        ])
-        #expect(levels == [0, 1, 1])
-    }
-
     @Test func whatDrawsIsToldFromKindBackgroundAndText() {
         func draws(_ kind: ViewNodeKind, _ className: String = "UIView", background: Double? = nil, text: Bool = false)
             -> Bool

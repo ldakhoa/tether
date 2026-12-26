@@ -94,13 +94,14 @@ enum FleetWorkerCapacity {
         }
     }
 
-    /// `stopped` is asked only of a started (warm) guest. Two readings three seconds apart must
-    /// agree before the worker gives the guest up, so a provider that briefly misreports a booted
-    /// device does not cost a lease.
+    /// `stopped` is asked only of a started (warm) guest. Two readings in a row, one `interval`
+    /// apart, must agree before the worker gives the guest up, so a provider that briefly
+    /// misreports a booted device does not cost a lease.
     static func monitorWorker(
         _ sessions: DeviceSessions, device: String, pool: FleetWorkerPool?,
         limits: Limits = .standard, releasesBefore: Int? = nil,
         stopped: (@Sendable () async -> Bool)? = nil,
+        every interval: Duration = .seconds(3),
         verify: @escaping @Sendable () throws -> Void
     ) -> Task<Retirement?, Never> {
         Task {
@@ -130,7 +131,7 @@ enum FleetWorkerCapacity {
                 if let retirement = await reclaimIfNeeded(sessions, device: device, pool: pool, limits: limits, verify: verify) {
                     return retirement
                 }
-                do { try await Task.sleep(for: .seconds(3)) } catch { break }
+                do { try await Task.sleep(for: interval) } catch { break }
             }
             return nil
         }

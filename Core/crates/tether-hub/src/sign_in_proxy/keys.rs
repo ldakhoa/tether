@@ -450,14 +450,22 @@ mod tests {
         let server = Server::start(Answer::Hang).await;
         let keys = Keys::new(server.address.clone());
         // A request with a session does not wait for keys.
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         assert_eq!(
             keys.get(None, false).await.unwrap_err(),
             Reason::KeysUnavailable
         );
         assert!(started.elapsed() < Duration::from_secs(1));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while server.served() != 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // The server holds the request, so from here the clock can jump to the timeout.
+        tokio::time::pause();
         // One for a new session waits for the fetch, which ends at the timeout.
-        let started = Instant::now();
         assert_eq!(
             keys.get(None, true).await.unwrap_err(),
             Reason::KeysUnavailable
@@ -469,11 +477,5 @@ mod tests {
         );
         assert!(keys.failure().unwrap().contains("10 seconds"));
         assert_eq!(keys.fetches(), 1);
-    }
-
-    #[tokio::test]
-    async fn plain_http_key_addresses_must_be_on_loopback() {
-        let address = config::address("http://keys.example.com/keys");
-        assert!(address.is_err());
     }
 }

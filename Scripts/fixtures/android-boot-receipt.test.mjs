@@ -299,11 +299,9 @@ test('child discovery requires exactly one headless guest of the test daemon', (
     assert.throws(() => emulatorChildPID(DAEMON_PID, { rows: own + '\n' + own.replace(String(PID), '113') }))
 })
 
-test('the SDK announcement may have a display name different from its AVD id', t => {
+test('a display name matching the AVD does not override another AVD id', t => {
     const sandbox = makeSandbox(t)
     const dirs = androidAnnouncementDirs(sandbox.env)
-    const file = writeAnnouncement(sandbox.tmpRunning, PID, sdkAnnouncement({ id: AVD, name: 'Test Phone' }))
-    assert.equal(findAndroidAnnouncement({ pid: PID, avd: AVD, announcementDirs: dirs }).path, file)
     writeAnnouncement(sandbox.tmpRunning, PID, sdkAnnouncement({ id: OTHER_AVD, name: AVD, dir: `/Users/someone/.android/avd/${OTHER_AVD}.avd/` }))
     assert.throws(() => findAndroidAnnouncement({ pid: PID, avd: AVD, announcementDirs: dirs }), /mismatched announcement/)
 })

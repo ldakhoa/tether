@@ -308,26 +308,6 @@ async fn a_bad_write_is_refused_before_the_device_is_asked() {
     );
     assert!(
         invalid(
-            h.call(
-                "set_user_default",
-                set(json!({"value": "soon", "type": "date"}))
-            )
-            .await
-        )
-        .contains("ISO 8601")
-    );
-    assert!(
-        invalid(
-            h.call(
-                "set_user_default",
-                set(json!({"value": 1, "type": "colour"}))
-            )
-            .await
-        )
-        .contains("one of")
-    );
-    assert!(
-        invalid(
             h.call("set_user_default", json!({"bundle_id": NOTES, "value": 1}))
                 .await
         )

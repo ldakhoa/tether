@@ -119,6 +119,63 @@ pub(super) async fn limits(fleet: &Fleet, client: &Client<'_>, idle: u64, settin
     .await;
 }
 
+/// A client that gives up while the Mac is letting the device go leaves the hub to wait for the
+/// Mac, for as long as `inspection-release-wait` says and no longer.
+#[tokio::test]
+async fn an_abandoned_inspection_holds_its_device_only_as_long_as_the_release_wait() {
+    let mut fleet = Fleet::start("inspection-release-wait").await;
+    let admin = admin(&fleet).await;
+    let key = token(&fleet, &admin, true).await;
+    let client = Client {
+        fleet: &fleet,
+        bearer: format!("Bearer {key}"),
+    };
+    let page = PageServer::start("mac").await;
+    let probe = Arc::new(Inspection::default());
+    // Its cleanup is never signalled, so the Mac does not confirm that it let the device go.
+    let actions = Arc::new(TestMac {
+        inspection: Some(probe.clone()),
+        cleanup: Some(Default::default()),
+        ..TestMac::default()
+    });
+    let mac = fleet
+        .connect_actions(&fleet.add_mac("Inspector"), &page, actions, true)
+        .await;
+    let settings = json!({"inspection-release-wait": "1s"});
+    limits(&fleet, &client, 60, settings).await;
+    let row = client.row("simulator").await;
+    let screen = format!(
+        "/api/v1/sessions/{}/screenshot",
+        row["sessionId"].as_str().unwrap()
+    );
+    let code = async || client.get(&screen).await.json()["code"].clone();
+    // Asking earlier could start the inspection here instead of in the request that gives up.
+    let under_way = eventually("the hub asks the Mac to let go", async || {
+        probe.claims.load(Ordering::SeqCst) > 0 && code().await == Code::DeviceReleasing.word()
+    });
+    tokio::select! {
+        answer = client.get(&screen) => {
+            panic!("answered before the Mac let the device go: {}", answer.text())
+        }
+        () = under_way => {}
+    }
+    // The next request is refused by the Mac at once instead of starting another inspection.
+    probe.deny.store(true, Ordering::SeqCst);
+    // The Mac itself gives up after five seconds, so only a shorter wait of the hub's can show.
+    let given_up = Instant::now();
+    eventually("the hub stops waiting", async || {
+        code().await != Code::DeviceReleasing.word()
+    })
+    .await;
+    assert!(
+        given_up.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        given_up.elapsed()
+    );
+    mac.stop().await;
+    fleet.stop().await;
+}
+
 #[tokio::test]
 async fn a_refused_device_request_says_why_in_a_word() {
     let mut fleet = Fleet::start("refusal-devices").await;

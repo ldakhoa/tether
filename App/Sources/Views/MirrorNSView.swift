@@ -143,6 +143,10 @@ final class MirrorNSView: NSView {
     /// Where the foldable's model comes from: the shared store, which has it once Xcode is known
     /// and the model has loaded. Tests hand in their own.
     var foldableModelSource: @MainActor () -> FoldableModel? = { FoldableModelStore.shared.instance() }
+    /// Whether the person asked for less motion (System Settings ▸ Accessibility): the device then
+    /// turns, folds and zooms at once. The short fade between a foldable's two screens stays, because it
+    /// moves nothing.
+    var reducesMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// Whether the model of a foldable moves only when `advanceModel(by:)` steps it, rather than
     /// with the screen's frames: for drawing the mirror offscreen, frame by frame. Set it before
     /// the model is first drawn.
@@ -596,7 +600,8 @@ final class MirrorNSView: NSView {
         )
         pan = geometry.pan
         let previous = self.geometry
-        let drawsModel = layoutModel(geometry, animated: previous != nil && window != nil)
+        let animates = previous != nil && window != nil && !reducesMotion()
+        let drawsModel = layoutModel(geometry, animated: animates)
         geometry.projection = drawsModel ? modelLayers?.projection : nil
         self.geometry = geometry
         if previous?.canPan != geometry.canPan { refreshCanvasCursor() }
@@ -629,7 +634,7 @@ final class MirrorNSView: NSView {
         let now = ContinuousClock.now
         if configuration.isFolding { lastFoldingAt = now }
         let changedScreens = isChangingScreens(at: now)
-        if delta != 0, previous != nil, window != nil, !changedScreens {
+        if delta != 0, animates, !changedScreens {
             let animation = CABasicAnimation(keyPath: "transform.rotation.z")
             animation.fromValue = from
             animation.toValue = angle
@@ -637,11 +642,11 @@ final class MirrorNSView: NSView {
             animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             frameLayers.container.add(animation, forKey: "rotation")
         }
-        layoutBend(geometry, animated: previous != nil && window != nil && !geometry.isEmpty)
+        layoutBend(geometry, animated: animates && !geometry.isEmpty)
         layoutDots()
         designOverlay.layout(geometry)
         if !geometry.isEmpty { PointerScript.startIfRequested(in: self) }
-        if delta != 0, previous != nil, window != nil, !changedScreens {
+        if delta != 0, animates, !changedScreens {
             // The overlay is drawn upright, not turned with the device: it fades in once the
             // device has turned.
             designOverlay.fadeInAfterTurn()
@@ -709,7 +714,7 @@ final class MirrorNSView: NSView {
     private func startZoomAnimation() {
         stopZoomAnimation()
         guard let geometry, !geometry.isEmpty, window?.isVisible == true,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+              !reducesMotion() else { return }
         zoomAnimation = (geometry.scale, geometry.pan, CACurrentMediaTime())
         let link = displayLink(target: ZoomClock(self), selector: #selector(ZoomClock.step))
         link.add(to: .main, forMode: .common)

@@ -75,6 +75,7 @@ validation, documentation and client-side filtering.
 | `rotation`, `settings`, `location` | Orientation control, appearance or simulated location |
 | `foldable` | Foldable device with multiple display states. Query the current posture before changing it. |
 | `digital_crown`, `action_button`, `emulator_events` | Watch crown, Watch Action button or Android emulator events |
+| `screen_h264` | The live screen of a held device comes as H.264 and not only as JPEG. The hub shows it only where that screen is offered, and adds it for every device of a Mac |
 | `abi_arm64` | Runs `arm64-v8a` native code and no other. The hub refuses to install an APK without it. Report it exactly when `DeviceTraits::arm64_only` says so |
 | `abi_x86_64` | Runs native code for `x86_64` (and perhaps `x86`) and none for ARM. The hub refuses to install an APK that has neither. Report it exactly when `DeviceTraits::intel_only` says so |
 | `sandboxed` | For a running simulator, the macOS sandbox check passed on this boot. For a powered-off simulator or a blueprint, the provider requires that check before use |

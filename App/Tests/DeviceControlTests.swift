@@ -390,9 +390,9 @@ struct DriverProjectCopyTests {
 
 private final class BundleMarker {}
 
-/// Renders the Set Up Control sheet in its main states, light and dark, for review. The images
+/// Renders the Set Up Control sheet in its main states, for review. The images, light and dark,
 /// are written only when `TETHER_SNAPSHOT_DIR` names a folder (from `xcodebuild`, set
-/// `TEST_RUNNER_TETHER_SNAPSHOT_DIR`); otherwise the test only checks that they render.
+/// `TEST_RUNNER_TETHER_SNAPSHOT_DIR`); otherwise the test only checks that they render, in light.
 @MainActor
 struct DeviceControlSnapshotTests {
     private static let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"].map {
@@ -467,7 +467,7 @@ struct DeviceControlSnapshotTests {
             ("live-ready-no-runner", liveNoRunner),
         ]
         for (name, model) in states {
-            for scheme in [ColorScheme.light, .dark] {
+            for scheme in Self.folder == nil ? [ColorScheme.light] : [.light, .dark] {
                 try renderInWindow(
                     DeviceControlSheet(setup: model).background(Color(nsColor: .windowBackgroundColor)),
                     scheme: scheme, width: 500,

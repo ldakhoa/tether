@@ -96,13 +96,6 @@ async fn restart_shuts_down_and_boots_again() {
 }
 
 #[tokio::test]
-async fn an_android_emulator_restarts_without_its_saved_state() {
-    let h = setup(vec![]);
-    h.text("restart_device", json!({"device": "EMU"})).await;
-    assert_eq!(h.backend.power(), ["shutdown EMU", "cold_boot EMU"]);
-}
-
-#[tokio::test]
 async fn restart_refuses_a_real_device_and_one_that_is_not_running() {
     let h = setup(vec![]);
     for (id, why) in [

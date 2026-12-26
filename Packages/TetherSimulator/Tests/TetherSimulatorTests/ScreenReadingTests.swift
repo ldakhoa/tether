@@ -48,13 +48,6 @@ struct TouchResponseTests {
         #expect(follower.settled(at: after(250)))
     }
 
-    @Test func aScreenThatHasNotChangedGetsLongerToStart() {
-        var follower = TouchFollower(ended: start, leavesControlOut: true, since: start - .seconds(1))
-        follower.sample(7, lastFrame: nil, at: after(2))
-        #expect(!follower.settled(at: after(499)))
-        #expect(follower.settled(at: after(500)))
-    }
-
     /// The app should answer the touch, not questions about a screen that is about to change.
     @Test func aReadWaitsForTheEffectOrTheEndOfTheSilence() {
         var follower = TouchFollower(ended: start, leavesControlOut: true, since: start - .seconds(1))

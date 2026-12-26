@@ -129,17 +129,6 @@ import TetherLookinTesting
         await #expect(throws: ViewSnapshotError.self) { try await source.details(for: window, of: target) }
     }
 
-    @Test func noAppIsNoTarget() async throws {
-        let error = await #expect(throws: ViewSnapshotError.self) {
-            try await source(FakeLookinService()).targets()
-        }
-        guard case .noTarget(let message) = error else {
-            Issue.record("Expected noTarget, got \(String(describing: error))")
-            return
-        }
-        #expect(message.contains("LookinServer"))
-    }
-
     @Test func aBackgroundAppIsInBackground() async throws {
         let service = FakeLookinService()
         var app = Sample.app

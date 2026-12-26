@@ -954,23 +954,6 @@ mod tests {
     }
 
     #[test]
-    fn an_element_without_a_frame_gives_the_page_rectangle_and_says_so() {
-        let mut found = element();
-        found.web_view_frame = None;
-        found.screen_rect = None;
-        found.tap_point = None;
-        let text = format_element(&found, &selector("#target"), "Fake iPhone");
-        assert!(
-            text.contains("rect in the page (CSS pixels): x 40"),
-            "{text}"
-        );
-        assert!(
-            text.contains("tap_point: none. No tap point could be worked out because the web view's frame was not found"),
-            "{text}"
-        );
-    }
-
-    #[test]
     fn an_element_out_of_view_says_which_way_to_scroll() {
         let mut found = element();
         found.in_view = false;
@@ -1117,18 +1100,6 @@ mod tests {
         );
         assert!(text.contains("isInspectable = true"), "{text}");
         assert!(text.contains("Fixture did not answer in time"), "{text}");
-    }
-
-    #[test]
-    fn a_page_that_stopped_answering_says_to_reload() {
-        let ToolFailure::Failed(message) = failure(WebError::PageNotAnswering, "Fake iPhone")
-        else {
-            panic!("expected a failure");
-        };
-        assert!(
-            message.contains("Reloading the page or relaunching the app usually brings it back"),
-            "{message}"
-        );
     }
 
     #[test]

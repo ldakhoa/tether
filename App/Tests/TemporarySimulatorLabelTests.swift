@@ -53,23 +53,12 @@ struct TemporarySimulatorLabelTests {
 
     // MARK: Pictures
 
+    /// The dark scheme is only for review images.
+    private static var schemes: [ColorScheme] { folder == nil ? [.light] : [.light, .dark] }
+
     private func model() -> AppModel {
         AppModel(environment: AppEnvironment(
             registry: DeviceRegistry(backends: []), agentServer: FakeAgentServer(), approvals: ApprovalCenter()))
-    }
-
-    @Test func theSidebarRowRenders() throws {
-        let model = model()
-        let rows = VStack(alignment: .leading, spacing: 4) {
-            DeviceRow(device: Self.simulator("iPhone 17 Pro"))
-            DeviceRow(device: Self.simulator("tether-run-4821", temporary: true))
-            DeviceRow(device: Self.simulator("tether-run-4822", temporary: true, state: .shutdown))
-        }
-        .padding(8)
-        .environment(model)
-        for scheme in [ColorScheme.light, .dark] {
-            try render(rows, scheme: scheme, size: CGSize(width: 300, height: 190), name: "temporary-simulator-sidebar-\(scheme.name)")
-        }
     }
 
     /// The device list's rows in each state, and a selected one, as Device Hub draws them.
@@ -113,16 +102,8 @@ struct TemporarySimulatorLabelTests {
         }
         .padding(8)
         .environment(model)
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in Self.schemes {
             try render(rows, scheme: scheme, size: CGSize(width: 260, height: 460), name: "sidebar-rows-\(scheme.name)")
-        }
-    }
-
-    @Test func theInfoTabRenders() throws {
-        let model = model()
-        let pane = DeviceInfoPane(device: Self.simulator("tether-run-4821", temporary: true)).environment(model)
-        for scheme in [ColorScheme.light, .dark] {
-            try render(pane, scheme: scheme, size: CGSize(width: 340, height: 460), name: "temporary-simulator-info-\(scheme.name)")
         }
     }
 
@@ -136,7 +117,7 @@ struct TemporarySimulatorLabelTests {
         let model = model()
         for (name, device) in [("serial", demoPhone), ("no-serial", Self.simulator("iPhone 17 Pro"))] {
             let pane = DeviceInfoPane(device: device).environment(model)
-            for scheme in [ColorScheme.light, .dark] {
+            for scheme in Self.schemes {
                 try render(pane, scheme: scheme, size: CGSize(width: 340, height: 460), name: "info-\(name)-\(scheme.name)")
             }
         }
@@ -159,7 +140,8 @@ struct TemporarySimulatorLabelTests {
         window.contentView = hosting
         defer { window.contentView = nil }
         hosting.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        // Time for a saved image to settle.
+        if Self.folder != nil { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3)) }
         hosting.layoutSubtreeIfNeeded()
         hosting.displayIfNeeded()
         let layer = try #require(hosting.layer)

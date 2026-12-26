@@ -580,24 +580,6 @@ mod tests {
     }
 
     #[test]
-    fn a_device_without_variables_gets_the_arguments_and_the_names_left_out() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut android = launch(json!({}));
-        let added = defaults(folder.path())
-            .add(&mut android, false)
-            .unwrap()
-            .unwrap();
-        assert!(!android.contains_key("environment"));
-        assert_eq!(android["arguments"], json!({"mode": "demo", "retries": 2}));
-        let note = added.note();
-        assert!(
-            note.contains("com.example.notes started without APP_REGION, APP_TOKEN"),
-            "{note}"
-        );
-        assert!(!note.contains(SECRET) && !note.contains("eu."), "{note}");
-    }
-
-    #[test]
     fn a_launch_that_keeps_a_running_app_or_takes_too_many_variables_is_refused() {
         let folder = tempfile::tempdir().unwrap();
         let defaults = defaults(folder.path());

@@ -128,7 +128,7 @@ extension EncoderHookTests {
         /// again: it keeps its low-latency rate control.
         @Test func anEncoderThatDropsPicturesInBurstsKeepsLowLatency() async throws {
             // A third of a second of pictures lost out of each second, on a moving screen.
-            Self.simulateLowLatencyLoss(at: Self.wider) { index in index % 30 < 10 ? .dropped : nil }
+            let given = Self.simulateLowLatencyLoss(at: Self.wider) { index in index % 30 < 10 ? .dropped : nil }
             defer { Self.stopSimulating() }
             let lines = Mutex<[String]>([])
             let loop = try await Loopback(log: { line in lines.withLock { $0.append(line) } }, logsStreamStatistics: true)
@@ -140,7 +140,9 @@ extension EncoderHookTests {
             display.startAnimating(framesPerSecond: 30)
             defer { display.stopAnimating() }
 
-            try await Task.sleep(for: .seconds(3))
+            try await eventually("three bursts of dropped pictures", timeout: .seconds(20)) {
+                given() >= 70 && watched.frames.count > 10
+            }
             #expect(watched.ended == nil)
             #expect(watched.frames.count > 10)
             #expect(VideoEncoder.lowLatencyWorks(width: Self.wider.width, height: Self.wider.height))
@@ -166,7 +168,10 @@ extension EncoderHookTests {
             display.startAnimating(framesPerSecond: 30)
             defer { display.stopAnimating() }
 
-            try await Task.sleep(for: .seconds(4))
+            // At most 30 frames come before the gap, so the 31st shows that it is over.
+            try await eventually("a frame after the gap", timeout: .seconds(20)) {
+                watched.ended != nil || watched.frames.count > 30
+            }
             #expect(watched.ended == nil)
             #expect(VideoEncoder.lowLatencyWorks(width: Self.wider.width, height: Self.wider.height))
             #expect(!lines.withLock { $0.contains { $0.contains("replaced the encoder") } })

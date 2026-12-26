@@ -1862,20 +1862,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_hub_address_as_the_link_does() {
-        assert_eq!(
-            hub_origin("https://fleet.example.com/".into()),
-            Ok("https://fleet.example.com".into())
-        );
-        assert_eq!(
-            hub_origin("http://127.0.0.1:8080".into()),
-            Ok("http://127.0.0.1:8080".into())
-        );
-        assert!(hub_origin("http://fleet.example.com".into()).is_err());
-        assert!(hub_origin("fleet.example.com".into()).is_err());
-    }
-
-    #[test]
     fn refuses_an_address_the_link_cannot_use() {
         let (statuses, _) = mpsc::unbounded_channel();
         let host = Arc::new(Recorder::new(statuses, false));

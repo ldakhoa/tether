@@ -652,7 +652,9 @@ and the next ones are refused. A start that fails this way says that this user c
 `/dev/kvm`.
 
 Add the machine on the hub once for each slot with `tether-hub host add`, and save each token as
-for a Mac. Name only Android baselines, and keep approvals in the file, because nobody is there to
+for a Mac. Add `"offer": ["screen"]` to its `limits` to let the program that holds an emulator
+[show its live screen](fleet-device-control.md#show-a-held-device-in-your-own-program). Name only
+Android baselines, and keep approvals in the file, because nobody is there to
 answer (`create` targets need a Mac):
 
 ```json

@@ -282,7 +282,7 @@ struct HandoffBannerSlot: View {
                 .transition(.move(edge: edge == .bottom ? .bottom : .top).combined(with: .opacity))
             }
         }
-        .animation(.smooth(duration: 0.25), value: items.map(\.id))
+        .motion(.smooth(duration: 0.25), value: items.map(\.id))
     }
 }
 

@@ -211,7 +211,7 @@ struct AgentDrivingBanner: View {
                     }
                 }
             }
-            .animation(.smooth(duration: 0.25), value: agent?.client.name)
+            .motion(.smooth(duration: 0.25), value: agent?.client.name)
         }
     }
 
@@ -219,7 +219,7 @@ struct AgentDrivingBanner: View {
         HStack(spacing: 6) {
             Image(systemName: "sparkle")
                 .foregroundStyle(.pink)
-                .symbolEffect(.pulse, isActive: agent.outcome == .running)
+                .pulsingSymbol(isActive: agent.outcome == .running)
                 .accessibilityHidden(true)
             Text(Self.title(agent))
                 .lineLimit(1)
@@ -256,7 +256,7 @@ struct RecordButton: View {
                     HStack(spacing: 5) {
                         Image(systemName: "stop.circle.fill")
                             .foregroundStyle(.theme.error)
-                            .symbolEffect(.pulse)
+                            .pulsingSymbol()
                         Text(Self.elapsed(from: recording.startedAt, to: context.date))
                             .monospacedDigit()
                     }
@@ -354,7 +354,7 @@ struct MCPPill: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "sparkle")
-                    .symbolEffect(.pulse, isActive: isDriving)
+                    .pulsingSymbol(isActive: isDriving)
                 Text("MCP")
             }
             .font(.system(size: 13, weight: .semibold))

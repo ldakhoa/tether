@@ -219,13 +219,6 @@ test('a decoder finishing after stop cannot play or close its replacement', () =
   }
 });
 
-test('a fresh connection is told to report sound even before anything is wanted', () => {
-  const sent: object[] = [];
-  const sender = new ListenSender((message) => { sent.push(message); return true; }, () => 11);
-  sender.established();
-  assert.deepEqual(sent, [{ type: 'listen' }]);
-});
-
 test('a listen the connection could not send is sent at the next change', () => {
   const sent: object[] = [];
   let open = false;

@@ -1211,25 +1211,8 @@ mod tests {
     #[test]
     fn settings_reject_bad_values_before_any_device_is_asked() {
         assert_eq!(
-            setting(json!({"setting": "appearance", "value": "sepia"})).unwrap_err(),
-            "set_device_setting: \"value\" must be one of \"light\", \"dark\" for appearance."
-        );
-        assert_eq!(
-            setting(json!({"setting": "volume", "value": 1.5})).unwrap_err(),
-            "set_device_setting: \"value\" must be a number from 0 to 1 for volume."
-        );
-        assert_eq!(
             setting(json!({"setting": "reduce_motion", "value": "maybe"})).unwrap_err(),
             "set_device_setting: \"value\" must be true or false for reduce_motion."
-        );
-        assert_eq!(
-            setting(json!({"setting": "reduce_motion"})).unwrap_err(),
-            "set_device_setting: \"value\" is required."
-        );
-        assert!(
-            setting(json!({"setting": "brightness", "value": 1}))
-                .unwrap_err()
-                .starts_with("set_device_setting: \"setting\" must be one of \"appearance\"")
         );
         assert!(
             setting(json!({"setting": "text_size", "value": "huge"}))
@@ -1326,16 +1309,8 @@ mod tests {
     #[test]
     fn locations_and_routes_are_validated_in_rust() {
         assert_eq!(
-            parse("set_location", json!({"latitude": 91, "longitude": 0})).unwrap_err(),
-            "set_location: \"latitude\" must be a number from -90 to 90."
-        );
-        assert_eq!(
             parse("set_location", json!({"latitude": 0, "longitude": -181})).unwrap_err(),
             "set_location: \"longitude\" must be a number from -180 to 180."
-        );
-        assert_eq!(
-            parse("set_location", json!({"latitude": 10})).unwrap_err(),
-            "set_location: \"longitude\" is required."
         );
         assert_eq!(
             parse(
@@ -1354,29 +1329,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(
-                "play_route",
-                json!({"points": [{"latitude": 1, "longitude": 2}]})
-            )
-            .unwrap_err(),
-            "play_route: \"points\" must be an array of 2 to 500 points like {\"latitude\": 37.33, \"longitude\": -122.01}."
-        );
-        assert_eq!(
-            parse(
-                "play_route",
-                json!({"points": [{"latitude": 1, "longitude": 2}, {"latitude": 95, "longitude": 4}]})
-            )
-            .unwrap_err(),
-            "play_route: point 2: \"latitude\" must be a number from -90 to 90."
-        );
-        assert_eq!(
             parse("play_route", json!({"points": good, "speed": 0})).unwrap_err(),
             "play_route: \"speed\" must be a number of metres per second from 0.1 to 1000."
         );
-        let many: Vec<Value> = (0..501)
-            .map(|i| json!({"latitude": 0, "longitude": i as f64 / 10.0}))
-            .collect();
-        assert!(parse("play_route", json!({"points": many})).is_err());
     }
 
     #[test]

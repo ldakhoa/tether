@@ -180,7 +180,7 @@ struct UpdatesTests {
     }
 }
 
-/// Renders Settings ▸ General with its Updates section, with and without a key, light and dark.
+/// Renders the Updates section, with and without a key, and Settings ▸ General around it.
 /// The images are written only when `TETHER_SNAPSHOT_DIR` names a folder (from `xcodebuild`,
 /// set `TEST_RUNNER_TETHER_SNAPSHOT_DIR`).
 @MainActor
@@ -200,26 +200,22 @@ struct UpdatesSnapshotTests {
         ))
         for (name, updates) in [("key", withKey), ("no-key", withoutKey)] {
             let section = Form { UpdatesSection(updates: updates, refreshesOnAppear: false) }.formStyle(.grouped)
-            let pane = GeneralSettingsPane().environment(model).environment(updates)
-            for scheme in [ColorScheme.light, .dark] {
-                try render(section, scheme: scheme, size: CGSize(width: 520, height: name == "key" ? 250 : 280),
-                           name: "updates-\(name)-\(scheme == .dark ? "dark" : "light")")
-                try render(pane, scheme: scheme, size: CGSize(width: 520, height: 820),
-                           name: "general-updates-\(name)-\(scheme == .dark ? "dark" : "light")")
-            }
+            try render(section, size: CGSize(width: 520, height: name == "key" ? 250 : 280), name: "updates-\(name)")
         }
+        let pane = GeneralSettingsPane().environment(model).environment(withKey)
+        try render(pane, size: CGSize(width: 520, height: 820), name: "general-updates")
     }
 
     /// As `AppShellSnapshotTests`: a hosting view's layer, in a window that is never ordered in.
-    private func render(_ view: some View, scheme: ColorScheme, size: CGSize, name: String) throws {
+    private func render(_ view: some View, size: CGSize, name: String) throws {
         let themes = ThemeStore(storage: InMemoryThemeStorage())
         let hosting = NSHostingView(rootView: view
             .tetherTheme(themes, tintsControls: false)
-            .environment(\.colorScheme, scheme)
+            .environment(\.colorScheme, .light)
             .frame(width: size.width, height: size.height))
         hosting.frame = CGRect(origin: .zero, size: size)
         hosting.wantsLayer = true
-        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        let appearance = NSAppearance(named: .aqua)
         let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = appearance

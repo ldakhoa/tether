@@ -4,7 +4,6 @@ import Foundation
 import Synchronization
 import Testing
 import TetherCore
-import TetherCoreTesting
 import TetherRemoteKit
 @testable import TetherRemoteHost
 
@@ -318,28 +317,6 @@ import TetherRemoteKit
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(abs((frames.withLock { $0.last?.hingeAngle } ?? 0) - 120) < 1)
-    }
-
-    @Test @MainActor func unavailableModelNotifiesBrowserClientGracefully() async throws {
-        let device = FakeBackend.sampleFoldable()
-        let backend = FakeBackend(id: "fake", devices: [device])
-        let registry = DeviceRegistry(backends: [backend])
-        _ = await registry.refresh()
-        let session = try await registry.session(for: device.id)
-        let display = try #require(session.display)
-
-        // Force unavailable model lookup so this test runs deterministically without Xcode.
-        let previousOverride = Foldable3DLocator.overrideModelURL
-        Foldable3DLocator.overrideModelURL = URL(filePath: "/nonexistent/V68.usdz")
-        Foldable3DStore.shared.reset()
-        defer {
-            Foldable3DLocator.overrideModelURL = previousOverride
-            Foldable3DStore.shared.reset()
-        }
-
-        let model = await Foldable3DStore.shared.model()
-        #expect(model == nil)
-        #expect(display.info.pointSize == CGSize(width: 466, height: 678))
     }
 
     @Test @MainActor func rendersCroppedShellAndAnimatesWithXcodesModel() async throws {

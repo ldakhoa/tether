@@ -590,10 +590,12 @@ impl WorkersFile {
                 "limits.approve lists up to 64 tool or action names, such as tap or all.".into(),
             );
         }
-        if self.own_worker() && l.offer.iter().any(|feature| *feature != Feature::Adb) {
+        if self.own_worker()
+            && (l.offer.iter()).any(|feature| !matches!(feature, Feature::Screen | Feature::Adb))
+        {
             return Err(
-                "limits.offer can hold only adb here: a worker that is not Tether's own on a Mac \
-                 has no files, ports or screen of its device to offer."
+                "limits.offer can hold only screen and adb here: a worker that is not Tether's own \
+                 on a Mac has no files or ports of its device to offer."
                     .into(),
             );
         }
@@ -995,7 +997,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_without_a_mac_offers_adb_and_nothing_else() {
+    fn a_worker_without_a_mac_offers_the_screen_and_adb_and_nothing_else() {
         let with = |program: &str, offer: Value| {
             let value = json!({"version":1,"hub":"https://hub.example.com","pool":"/srv/pool",
                 "state":"/srv/state","tokens":"/srv/tokens","daemon":program,
@@ -1004,7 +1006,10 @@ mod tests {
             file.validate().map(|()| file.limits.offer)
         };
         let own = "/usr/local/bin/tether-fleet";
-        assert_eq!(with(own, json!(["adb"])), Ok(vec![Feature::Adb]));
+        assert_eq!(
+            with(own, json!(["screen", "adb"])),
+            Ok(vec![Feature::Screen, Feature::Adb])
+        );
         for feature in ["files", "ports"] {
             let refused = with(own, json!(["adb", feature])).unwrap_err();
             assert!(refused.contains("limits.offer"), "{refused}");

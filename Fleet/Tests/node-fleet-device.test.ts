@@ -177,6 +177,12 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
   return { origin: 'http://127.0.0.1:' + address.port, seen, secrets, requests, renewals, attaches, overlap: () => overlap };
 }
 
+// Waits until `done` holds, or long enough that the assertions after it report what is missing.
+async function until(done: () => boolean): Promise<void> {
+  const deadline = performance.now() + 10_000;
+  while (!done() && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+}
+
 const timers = () => process.getActiveResourcesInfo().filter(kind => kind === 'Timeout').length;
 
 test('attach sends the token in a header, runs one call at a time and never repeats an unknown one', async t => {
@@ -280,7 +286,7 @@ test('each worker holds its own device, is renewed, and is always released', asy
     setup: async (_device, index) => { setups.push(index); } },
   async (device, index) => {
     if (index === 1) throw new Error('worker failed');
-    await new Promise(resolve => setTimeout(resolve, 1600));
+    await until(() => seen.some(s => s.includes('/renew')));
     return (await device.call('tap', { x: 1, y: 2 })).status;
   });
   assert.deepEqual(setups.sort(), [0, 1]);
@@ -303,7 +309,7 @@ test('renewals go one at a time and count from before the attach request', async
   pins[0].revision = revision('late');
   t.after(() => { pins[0].revision = 'r'.repeat(43); });
   await withWorkerDevices(origin, token, { workers: 1, leaseSeconds: 4, maxLeaseSeconds: 12 },
-    () => new Promise(resolve => setTimeout(resolve, 5000)));
+    () => new Promise(resolve => setTimeout(resolve, 2500)));
   assert.equal(overlap(), 1);
   assert(renewals.length >= 1 && renewals.length <= 2, JSON.stringify(renewals));
   // The Mac answered 1.5 s after the attach request. Counted from then, the first renewal would
@@ -320,12 +326,13 @@ test('renewals stop at the limit the hub allows, not the one asked for', async t
 });
 
 test('an abort closes every device at once and the work returns', async t => {
-  const { origin, seen } = await hub(t);
+  const { origin, seen, requests } = await hub(t);
   const stop = new AbortController();
   const started = performance.now();
   const pending = withWorkerDevices(origin, token, { workers: 2, leaseSeconds: 60, signal: stop.signal },
     device => device.call('press_key', { key: 'hang' }));
-  setTimeout(() => stop.abort(), 600);
+  await until(() => requests.filter(r => r.tool === 'press_key').length === 2);
+  stop.abort();
   const results = await pending;
   assert(performance.now() - started < 5000);
   for (const result of results) assert(result.error instanceof OutcomeUnknownError, String(result.error));
@@ -356,7 +363,7 @@ test('a length may be left to the hub, and may be up to twelve hours', async t =
   const created = () => seen.filter(s => s.startsWith('POST /api/v1/bookings/ID {')).map(s => JSON.parse(s.split(' ').slice(2).join(' ')));
   // The fake hub's own length is 2 seconds: renewals follow it.
   const [result] = await withWorkerDevices(origin, token, { workers: 1, maxLeaseSeconds: 4 },
-    () => new Promise(resolve => setTimeout(resolve, 2500)));
+    () => until(() => renewals.length === 1));
   assert.equal(result.error, undefined);
   assert.equal('leaseSeconds' in created()[0], false);
   assert.deepEqual(renewals.map(r => r.leaseSeconds), [4]);
