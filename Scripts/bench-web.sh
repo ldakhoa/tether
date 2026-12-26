@@ -11,7 +11,7 @@
 #   Scripts/bench-web.sh touch --simulator <udid> --seconds 600
 #                                              measure browser input through to H.264 pixels
 #                                              with the crypto fixture open (see the Web README)
-#   Scripts/with-simulator.sh <udid> Scripts/heavy.sh Scripts/bench-web.sh --simulator <udid>
+#   Scripts/with-simulator.sh <udid> Scripts/heavy.sh --alone Scripts/bench-web.sh --simulator <udid>
 #                                              measure a TetherTest- simulator instead of the demo host
 #
 # Needs a Node.js that runs TypeScript directly (22.18 or later; the page's tooling needs the

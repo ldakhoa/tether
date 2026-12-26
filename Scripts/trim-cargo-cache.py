@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Makes room in the Cargo cache that the Tether checkouts on this Mac share.
 
-    Scripts/heavy.sh Scripts/trim-cargo-cache.py [--dry-run]
+    Scripts/heavy.sh --alone Scripts/trim-cargo-cache.py [--dry-run]
 
 Cargo never removes anything from a target folder, and every checkout adds its own build of the
 workspace's crates, so the shared one grows until the disk is full. Scripts/heavy.sh runs this
-before its command when less than 30 GB is free. It runs inside the lock, so no build uses the
+before its command when less than 30 GB is free. It runs inside both locks, so no build uses the
 cache meanwhile, and removes in this order:
 
 1. object files that an earlier compilation of the same unit left behind,
