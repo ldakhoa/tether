@@ -1406,10 +1406,16 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     ) async throws {
         guard code.isTypeableOnLockScreen else { throw DeviceError.unsupported("a character outside the US keyboard on the lock screen") }
         let characters = code.withText { $0.map(LockScreenInput.character) }
-        let first: [LockScreenInput] = showingKeypad ? [.showKeypad, .clear] : [.clear]
-        let last: [LockScreenInput] = code.isTakenAtLastDigit ? [] : [.submit]
-        let inputs = first + characters + last
         try await lockScreenTurn.run { [self] in
+            var inputs: [LockScreenInput] = showingKeypad ? [.showKeypad] : []
+            if code.isTakenAtLastDigit {
+                // The device takes a six-digit code at its sixth digit, so taps on the mirror leave
+                // at most five.
+                let count = max(6, state.withLock { $0.lockScreenFieldCount })
+                inputs += Array(repeating: .delete, count: count) + characters
+            } else {
+                inputs += [.clear] + characters + [.submit]
+            }
             try await sendInTurn(inputs) {
                 state.withLock { $0.lockScreenDigits?.typist = typist }
                 onFirstKey()
@@ -1579,10 +1585,9 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 return [keystroke]
             case .delete: return [Keystroke(key: .deleteBackward)]
             case .submit: return [Keystroke(key: .returnKey)]
-            // A six-digit code is taken at its sixth digit, so clicks on the mirror leave at most
-            // five. A longer passcode leaves what Tether typed of it. In an empty field the key
-            // does nothing.
-            case .clear: return Array(repeating: Keystroke(key: .deleteBackward), count: max(6, count))
+            // The device may have a passcode of any length, and taps on the mirror are not counted.
+            // In an empty field the key does nothing.
+            case .clear: return Array(repeating: Keystroke(key: .deleteBackward), count: max(20, count))
             }
         }
     }

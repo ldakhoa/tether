@@ -606,8 +606,11 @@ struct LiveInputSessionTests {
         usages.flatMap { [.key(usage: $0, down: true), .key(usage: $0, down: false)] }
     }
 
-    /// What comes before every passcode: digits left in the field would make it wrong.
+    /// What comes before a passcode of four or six digits: digits left in the field would make it wrong.
     private var emptied: [FakeHIDChannel.Sent] { keys(Array(repeating: 0x2A, count: 6)) }
+
+    /// The same where the device may have a longer passcode: taps on the mirror can leave more then.
+    private var emptiedOfMore: [FakeHIDChannel.Sent] { keys(Array(repeating: 0x2A, count: 20)) }
 
     @Test func aPasscodeIsTypedInOnePieceAfterOneLockReading() async throws {
         let setup = try await setup()
@@ -645,14 +648,14 @@ struct LiveInputSessionTests {
         try #require(await states.next() == .locked)
         try await session.enterPasscode(try #require(Passcode("01234567")))
         let channel = try #require(setup.opener.latest)
-        let long = emptied + keys([0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x28])
+        let long = emptiedOfMore + keys([0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x28])
         #expect(channel.sent == long)
         try await session.enterPasscode(try #require(Passcode("aB1!")))
         let shift: UInt64 = 0xE1
         func shifted(_ usage: UInt64) -> [FakeHIDChannel.Sent] {
             [.key(usage: shift, down: true)] + keys([usage]) + [.key(usage: shift, down: false)]
         }
-        #expect(channel.sent == long + emptied + keys([0x04]) + shifted(0x05) + keys([0x1E]) + shifted(0x1E) + keys([0x28]))
+        #expect(channel.sent == long + emptiedOfMore + keys([0x04]) + shifted(0x05) + keys([0x1E]) + shifted(0x1E) + keys([0x28]))
         await session.invalidate()
     }
 
@@ -662,11 +665,11 @@ struct LiveInputSessionTests {
         let session = try await session(setup)
         var states = session.screenStateUpdates().makeAsyncIterator()
         try #require(await states.next() == .locked)
-        try await session.sendLockScreenInput(Array(repeating: .digit(1), count: 9) + [.delete], by: "app")
+        try await session.sendLockScreenInput(Array(repeating: .digit(1), count: 25) + [.delete], by: "app")
         let before = try #require(setup.opener.latest).sent
         try await session.sendLockScreenInput([.clear], by: "app")
         try await session.sendLockScreenInput([.clear], by: "app")
-        #expect(setup.opener.latest?.sent == before + keys(Array(repeating: 0x2A, count: 8)) + emptied)
+        #expect(setup.opener.latest?.sent == before + keys(Array(repeating: 0x2A, count: 24)) + emptiedOfMore)
         await session.invalidate()
     }
 
@@ -1008,11 +1011,13 @@ struct LiveInputSessionTests {
     @Test func keysFromAPageGoOutInOrderAndOneRequestRunsAtATime() async throws {
         let setup = try await setup()
         let (unlock, _, registry) = await unlocker(setup)
+        let opened: [FakeHIDChannel.Sent] = [.button(page: 0x0C, usage: 0x40, down: true), .button(page: 0x0C, usage: 0x40, down: false)]
+            + emptiedOfMore
         try await unlock.openKeypad(on: setup.phone, by: "page")
-        #expect(setup.opener.latest?.sent == keypadOpens)
+        #expect(setup.opener.latest?.sent == opened)
         try await unlock.pressKeys([.digit(1), .digit(2), .delete], on: setup.phone, by: "page")
         try await unlock.pressKeys([.submit], on: setup.phone, by: "page")
-        #expect(setup.opener.latest?.sent == keypadOpens + keys([0x1E, 0x1F, 0x2A, 0x28]))
+        #expect(setup.opener.latest?.sent == opened + keys([0x1E, 0x1F, 0x2A, 0x28]))
         #expect(await unlock.unlockStatus(of: setup.phone, fresh: false).isLocked == true)
 
         setup.deviceCtl.lockDelay.withLock { $0 = .milliseconds(400) }
