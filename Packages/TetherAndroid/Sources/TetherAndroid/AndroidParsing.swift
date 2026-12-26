@@ -108,12 +108,17 @@ public enum AndroidParsing {
         }
     }
 
-    /// The display rotation from `dumpsys window displays` ("mCurrentRotation=ROTATION_90"), or
-    /// from older releases' "mRotation=1". (`dumpsys input` is no use: it lists a
-    /// "SurfaceOrientation" per input device and the first ones stay 0 when the screen turns.)
+    /// A live screen adds a display that stays upright and may be listed first. Keep the
+    /// headings so each rotation can be matched to its display.
+    static let rotationCommand = "dumpsys window displays | grep -E 'Display: mDisplayId=|mCurrentRotation=|mRotation=[0-3]'"
+
+    /// Read display 0 only. Older reports can have a single rotation without a heading.
     public static func displayRotation(_ text: String) -> Int? {
-        if let match = text.firstMatch(of: /\bmCurrentRotation=ROTATION_(0|90|180|270)\b/) { return Int(match.1).map { $0 / 90 } }
-        if let match = text.firstMatch(of: /\bmRotation=([0-3])\b/) { return Int(match.1) }
+        let displays = text.split(separator: "Display: mDisplayId=", omittingEmptySubsequences: false)
+        let device = displays.dropFirst().first { $0.prefix(while: \.isNumber) == "0" }
+        guard let report = displays.count == 1 ? displays.first : device else { return nil }
+        if let match = report.firstMatch(of: /\bmCurrentRotation=ROTATION_(0|90|180|270)\b/) { return Int(match.1).map { $0 / 90 } }
+        if let match = report.firstMatch(of: /\bmRotation=([0-3])\b/) { return Int(match.1) }
         return nil
     }
 

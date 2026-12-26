@@ -33,6 +33,10 @@ a Mac of your own the wrappers cost nothing.
   For an optional local check, use `Scripts/heavy.sh --try <command>`. If the lock is busy it
   exits with status 75 without running the command. Continue other work instead of retrying in
   a loop. Required checks use the normal blocking command.
+- Start anything that may wait or run for more than a minute as a background command and go on
+  with other work: the session is told when it ends. Do not watch its output with `sleep` in a
+  loop, which goes on sleeping after the command has finished. When `heavy.sh` has to wait, it
+  prints which command it waits for and how many are in line.
 - Boot simulators only through `Scripts/with-simulator.sh <udid>[,<udid>...] <command>`. It accepts
   only devices named `TetherTest-...`; create your own and delete only the UDIDs you created. Take
   the simulator slot first, then `heavy.sh`. A session runs alone; with `--shared` first, two run

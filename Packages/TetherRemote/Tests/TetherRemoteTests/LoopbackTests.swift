@@ -734,21 +734,22 @@ struct LoopbackTests {
         let stream = try #require(client.stream(info.streamId))
         let display = try loop.session().fakeDisplay
         var events = stream.events.makeAsyncIterator()
-        func nextFrame() async throws -> VideoFrame {
+        // While the test waits, the host may send a picture that stays again to sharpen it, so only
+        // frames drawn since `time` count.
+        func nextFrame(since time: UInt64 = 0) async throws -> VideoFrame {
             while let event = await events.next() {
-                if case .frame(let frame) = event { return frame }
+                if case .frame(let frame) = event, frame.captureTimeUs >= time { return frame }
             }
             throw TestFailure("stream ended before a frame arrived")
         }
 
         _ = try await nextFrame()
+        let firstTouch = RemoteClock.nowMicros()
         display.render(touch: CGPoint(x: 40, y: 40))
-        let rendered = RemoteClock.nowMicros()
-        let still = try await nextFrame()
-        // It is sent about a second after the first picture, with the time it came at. The limit counts
-        // from the drawing, because a busy Mac can be late to draw it.
-        #expect(still.captureTimeUs < rendered + 300_000)
+        let still = try await nextFrame(since: firstTouch)
+        #expect(still.captureTimeUs - firstTouch < 300_000)
 
+        let secondTouch = RemoteClock.nowMicros()
         display.render(touch: CGPoint(x: 50, y: 50))
         try await Task.sleep(for: .milliseconds(100))
         // Simulate the device changing the shared framebuffer before its next callback arrives.
@@ -757,7 +758,7 @@ struct LoopbackTests {
         surface.lock(options: [], seed: nil)
         surface.baseAddress.storeBytes(of: UInt32(0xFF00_FF00), as: UInt32.self)
         surface.unlock(options: [], seed: nil)
-        let redrawn = try await nextFrame()
+        let redrawn = try await nextFrame(since: secondTouch)
         #expect(redrawn.captureTimeUs >= changedAt)
     }
 
