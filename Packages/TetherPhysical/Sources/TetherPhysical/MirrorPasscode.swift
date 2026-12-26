@@ -96,7 +96,7 @@ public actor MirrorPasscode {
             var recipient = try HPKE.Recipient(privateKey: key, ciphersuite: .P256_SHA256_AES_GCM_256,
                                                info: info, encapsulatedKey: encapsulatedKey)
             let bytes = try recipient.open(ciphertext)
-            guard let code = Passcode(String(decoding: bytes, as: UTF8.self)), code.isNumeric else { throw Failure.invalid }
+            guard let code = Passcode(String(decoding: bytes, as: UTF8.self)), code.isTypeableOnLockScreen else { throw Failure.invalid }
             return code
         }
     }
@@ -142,7 +142,7 @@ public actor MirrorPasscode {
     /// Keeps the passcode in place of the one saved before, in whichever way that was kept. Until the
     /// new one is saved the old one stays.
     public func save(_ value: Passcode, for id: DeviceID, name: String, requiringTouchID: Bool) throws {
-        guard value.isNumeric, value.withText({ [4, 6].contains($0.count) }) else { throw Failure.invalid }
+        guard value.isTypeableOnLockScreen else { throw Failure.invalid }
         guard requiringTouchID else {
             try Task.checkCancellation()
             let isAnother = (try? plain.passcode(for: id)) != value
@@ -187,7 +187,7 @@ public actor MirrorPasscode {
         if status(id) == .savedWithoutTouchID {
             guard allowingWithoutTouchID else { throw Failure.needsPermission }
             guard let code = try? plain.passcode(for: id) else { throw Failure.keychain }
-            guard code.isNumeric else { throw Failure.invalid }
+            guard code.isTypeableOnLockScreen else { throw Failure.invalid }
             return code
         }
         // Look up the record after authentication so Forget during the prompt takes effect.

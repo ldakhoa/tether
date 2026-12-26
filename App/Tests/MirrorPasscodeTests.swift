@@ -4,6 +4,7 @@ import Foundation
 import Testing
 import TetherCore
 import TetherPhysical
+import TetherTheme
 @testable import Tether
 
 struct MirrorPasscodeTests {
@@ -26,6 +27,61 @@ struct MirrorPasscodeTests {
             let name = requiresTouchID ? "remember-passcode.png" : "remember-passcode-without-touch-id.png"
             try data.write(to: URL(filePath: folder).appending(path: name))
         }
+    }
+
+    /// The Unlock button sits on the device's screen, which is drawn dark in a light window too.
+    @MainActor @Test(arguments: [ColorScheme.light, .dark]) func theKeysStandOutFromTheWindowsAppearance(scheme: ColorScheme) throws {
+        let size = CGSize(width: 252, height: 200)
+        let appearance = try #require(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
+        let root = PasscodeKeys { _ in }
+            .padding(16)
+            .windowColorScheme()
+            .environment(\.colorScheme, .dark)
+            .tetherTheme(ThemeStore(storage: InMemoryThemeStorage()), tintsControls: false)
+            .environment(\.colorScheme, scheme)
+            .frame(width: size.width, height: size.height)
+            .background(scheme == .dark ? Color.black : .white)
+        let host = NSHostingView(rootView: root)
+        host.frame = CGRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = appearance
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        appearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: bitmap) }
+        if let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"] {
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            try data.write(to: URL(filePath: folder).appending(path: "unlock-keys-\(scheme == .dark ? "dark" : "light").png"))
+        }
+        var levels: [CGFloat] = []
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) { levels.append(color.brightnessComponent) }
+            }
+        }
+        // The digits: dark on a light window, light on a dark one.
+        if scheme == .dark { #expect(try #require(levels.max()) > 0.7) } else { #expect(try #require(levels.min()) < 0.3) }
+    }
+
+    @MainActor @Test func aCodeOfAnyLengthIsCompleteWithReturn() {
+        var draft = MirrorPasscode.Draft()
+        draft.length = nil
+        #expect(draft.submit() == nil)
+        draft.enabled = true
+        #expect(draft.submit() == nil)
+        for digit in 0...8 {
+            let early = draft.append(digit)
+            #expect(early == nil)
+        }
+        #expect(draft.count == 9)
+        #expect(draft.submit() == Passcode("012345678"))
+        #expect(draft.count == 0)
+        // The device takes one of a known length by itself.
+        draft.length = 6
+        _ = draft.append(1)
+        #expect(draft.submit() == nil && draft.count == 1)
     }
 
     @Test func onlyNamedLockRequestsOfferTheLocalKeypad() {

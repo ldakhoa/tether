@@ -32,7 +32,7 @@ pub fn read_line(keys: impl IntoIterator<Item = u8>) -> Line {
             }
             0x15 => line.clear(),
             key if key.is_ascii_control() => {}
-            // A passcode is ASCII digits; any other byte only has to make the line a wrong one.
+            // A passcode is ASCII; any other byte only has to make the line a wrong one.
             key => line.push(char::from(key)),
         }
     }

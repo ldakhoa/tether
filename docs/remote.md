@@ -163,8 +163,8 @@ browsers until the server stops or five attempts fail.
 ### Mirror and control
 
 - **Unlock…** on a real iPhone or iPad with control set up opens the same keypad as the
-  [Mac app's mirror](devices.md#unlocking-an-iphone-or-ipad). Type the passcode, or check **Remember
-  Passcode** to save it on the Mac, with or without Touch ID, once it has unlocked the device. Digits go to
+  [Mac app's mirror](devices.md#unlocking-an-iphone-or-ipad). Type the passcode,
+  with **Keyboard** if it has letters, or check **Remember Passcode** to save it on the Mac, with or without Touch ID, once it has unlocked the device. Digits go to
   the device through the paired connection and are not kept. A saved passcode is used at the Mac
   and never sent to the page. The button is on the device's screen, only while the device is locked.
   - One saved with Touch ID asks for a fingerprint on the Mac's sensor, and the prompt names the

@@ -631,8 +631,42 @@ struct LiveInputSessionTests {
         for (earlier, later) in zip(channel.times, channel.times.dropFirst()) {
             #expect(later - earlier >= .milliseconds(50))
         }
-        await #expect(throws: DeviceError.self) { try await session.enterPasscode(try #require(Passcode("12a4"))) }
+        await #expect(throws: DeviceError.self) { try await session.enterPasscode(try #require(Passcode("12ä4"))) }
         #expect(channel.sent.count == 24)
+        await session.invalidate()
+    }
+
+    /// Only four and six digits are taken by themselves; everything else waits for Return.
+    @Test func aLongPasscodeAndOneWithLettersEndWithReturn() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        var states = session.screenStateUpdates().makeAsyncIterator()
+        try #require(await states.next() == .locked)
+        try await session.enterPasscode(try #require(Passcode("01234567")))
+        let channel = try #require(setup.opener.latest)
+        let long = emptied + keys([0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x28])
+        #expect(channel.sent == long)
+        try await session.enterPasscode(try #require(Passcode("aB1!")))
+        let shift: UInt64 = 0xE1
+        func shifted(_ usage: UInt64) -> [FakeHIDChannel.Sent] {
+            [.key(usage: shift, down: true)] + keys([usage]) + [.key(usage: shift, down: false)]
+        }
+        #expect(channel.sent == long + emptied + keys([0x04]) + shifted(0x05) + keys([0x1E]) + shifted(0x1E) + keys([0x28]))
+        await session.invalidate()
+    }
+
+    @Test func aKeypadThatOpensRemovesAllThatWasTypedBefore() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        var states = session.screenStateUpdates().makeAsyncIterator()
+        try #require(await states.next() == .locked)
+        try await session.sendLockScreenInput(Array(repeating: .digit(1), count: 9) + [.delete], by: "app")
+        let before = try #require(setup.opener.latest).sent
+        try await session.sendLockScreenInput([.clear], by: "app")
+        try await session.sendLockScreenInput([.clear], by: "app")
+        #expect(setup.opener.latest?.sent == before + keys(Array(repeating: 0x2A, count: 8)) + emptied)
         await session.invalidate()
     }
 
@@ -1003,8 +1037,8 @@ struct LiveInputSessionTests {
         let (unlock, _, registry) = await unlocker(setup)
         let code = try #require(Passcode("012345"))
         for refused in [
-            await unlock.enterPasscode(try #require(Passcode("01234")), on: setup.phone, remembering: .no),
-            await unlock.enterPasscode(try #require(Passcode("12a4")), on: setup.phone, remembering: .no),
+            await unlock.enterPasscode(try #require(Passcode(String(repeating: "0123", count: 33))), on: setup.phone, remembering: .no),
+            await unlock.enterPasscode(try #require(Passcode("12ä4")), on: setup.phone, remembering: .no),
             // No Touch ID on this Mac: nothing is sent and then not saved.
             await unlock.enterPasscode(code, on: setup.phone, remembering: .touchID),
             await unlock.enterPasscode(code, on: DeviceID("other"), remembering: .no),
@@ -1013,7 +1047,7 @@ struct LiveInputSessionTests {
                 Issue.record("\(refused)")
                 continue
             }
-            #expect(!message.contains("0123") && !message.contains("12a4"))
+            #expect(!message.contains("0123") && !message.contains("12ä4"))
         }
         #expect(await !unlock.unlockStatus(of: DeviceID("other"), fresh: true).canUnlock)
         let forgetful = PasscodeUnlock(registry: registry, store: nil)
