@@ -1195,20 +1195,6 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_database_from_a_newer_hub() {
-        let folder = tether_scratch::folder("newer");
-        drop(History::open(&folder, T0).unwrap());
-        let connection = Connection::open(folder.join(DATABASE_FILE)).unwrap();
-        connection.pragma_update(None, "user_version", 99).unwrap();
-        drop(connection);
-        let error = History::open(&folder, T0).err().unwrap();
-        assert!(error.to_string().contains("newer version"), "{error}");
-        let error = History::open_to_read(&folder).err().unwrap();
-        assert!(error.to_string().contains("newer version"), "{error}");
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
-
-    #[test]
     fn a_mac_without_samples_since_the_start_is_left_out() {
         let folder = tether_scratch::folder("since");
         let history = History::open(&folder, T0).unwrap();

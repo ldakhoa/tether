@@ -64,7 +64,7 @@ struct AndroidUtilitiesTests {
         script += restart
         script.append((verify, ""))
         let adb = Shell(script)
-        let runner = AndroidUtilityRunner(adb: adb, connection: nil)
+        let runner = AndroidUtilityRunner(adb: adb, connection: nil, locationSettle: .zero)
         await #expect(throws: DeviceError.operationFailed("Android could not confirm that Location is on.")) {
             try await runner.confirmLocation(kind: .emulator, value: nil, dex: dex)
         }
@@ -135,7 +135,7 @@ struct AndroidUtilitiesTests {
             ("svc data enable", ""), ("settings get global multi_sim_data_call", "1"),
             ("settings get global mobile_data1", "null"), ("settings get global mobile_data", "1"),
         ])
-        let runner = AndroidUtilityRunner(adb: adb, connection: nil)
+        let runner = AndroidUtilityRunner(adb: adb, connection: nil, radioPollInterval: .zero)
         #expect(try await runner.run(action: "mobile_data", value: "off", bundleID: nil) == "Mobile data is off.")
         #expect(try await runner.run(action: "mobile_data", value: "on", bundleID: nil) == "Mobile data is on.")
         #expect(adb.finished)

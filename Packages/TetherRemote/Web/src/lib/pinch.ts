@@ -2,7 +2,7 @@
 // the pointer, spreading and closing with the gesture. Everything is in the upright picture's
 // display points, with a top-left origin. No DOM, so Node tests it.
 
-import type { Point, Size } from '../types.ts';
+import type { Point, Rect, Size } from '../types.ts';
 
 /** The fingers never come closer than this. */
 export const PINCH_MINIMUM_SPAN = 16;
@@ -41,4 +41,34 @@ export function pinchFingers(area: Size, anchor: Point, span: number): { span: n
 
 function clamp(value: number, low: number, high: number): number {
   return Math.min(Math.max(value, low), Math.max(low, high));
+}
+
+/** The two fingers of an Option (Alt) pinch: the pointer's first, then the one that mirrors it. */
+export interface OptionFingers {
+  fingers: [Point, Point];
+  /** The point they mirror each other about. */
+  center: Point;
+}
+
+/**
+ * Where an Option pinch's fingers are with the pointer at `at`. The second mirrors it about the
+ * middle of `screen`. `together`, with Shift held, keeps the distance between the `last` fingers and
+ * moves both, and with them the point they mirror each other about from then on. The second stays on
+ * the screen, and moving together stops where it reaches the edge.
+ */
+export function optionFingers(screen: Rect, at: Point, last: OptionFingers | null, together: boolean): OptionFingers {
+  const clamp = (point: Point): Point => ({
+    x: Math.min(Math.max(point.x, screen.x), screen.x + screen.width),
+    y: Math.min(Math.max(point.y, screen.y), screen.y + screen.height),
+  });
+  if (together && last) {
+    const from = clamp(last.fingers[0]);
+    const to = clamp(at);
+    const before = last.fingers[1];
+    const second = clamp({ x: before.x + to.x - from.x, y: before.y + to.y - from.y });
+    const first = { x: from.x + second.x - before.x, y: from.y + second.y - before.y };
+    return { fingers: [first, second], center: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 } };
+  }
+  const center = last?.center ?? { x: screen.x + screen.width / 2, y: screen.y + screen.height / 2 };
+  return { fingers: [at, clamp({ x: 2 * center.x - at.x, y: 2 * center.y - at.y })], center };
 }

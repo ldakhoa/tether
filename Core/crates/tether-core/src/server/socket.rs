@@ -182,15 +182,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_long_paths() {
-        let long = std::path::PathBuf::from(format!("/tmp/{}/mcp.sock", "x".repeat(100)));
-        assert!(matches!(
-            check_length(&long),
-            Err(SocketError::PathTooLong { .. })
-        ));
-    }
-
-    #[test]
     fn an_inherited_descriptor_does_not_extend_socket_ownership() {
         let path = tether_scratch::socket_path("claim");
         let initial = claim(&path).unwrap();

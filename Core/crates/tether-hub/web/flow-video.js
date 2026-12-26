@@ -201,16 +201,26 @@ const flowPlayer = (() => {
     return panel;
   }
 
+  // The last clip played stays in this page's memory, never on disk, so that moving between a flow's
+  // steps does not download it again. It plays only after the hub describes it the same way again.
+  let kept = null;
+  const forget = () => { kept = null; };
+
   async function download(path, bytes, signal) {
     async function read(address) {
       const response = await fetch(address, { cache: 'no-store', redirect: 'error', mode: 'same-origin', signal });
+      if (!response.ok) forget();
       if (response.status === 401 && !signal.aborted) await signedOut(response);
       if (!response.ok) throw new Error('Unavailable video');
       return response;
     }
+    if (kept?.path !== path) forget();
     const index = await (await read(`${path}/index`)).json();
     if (index.evicted || !index.ended || index.bytes !== bytes || index.meta?.formatVersion !== 1
         || !Array.isArray(index.chunks) || !Array.isArray(index.gaps)) throw new Error('Invalid video index');
+    const described = JSON.stringify(index);
+    if (kept?.index === described) return { index, clip: kept.clip };
+    forget();
     const response = await read(path);
     if (Number(response.headers.get('content-length')) !== bytes) throw new Error('Invalid video length');
     const file = await response.blob();
@@ -221,7 +231,9 @@ const flowPlayer = (() => {
     const mime = bytesView.getUint32(0) === 0x1a45dfa3 ? 'video/webm'
       : String.fromCharCode(...header.slice(4)) === 'ftyp' ? 'video/mp4' : null;
     if (!mime) throw new Error('Unknown container');
-    return { index, clip: file.slice(0, bytes, mime) };
+    const clip = file.slice(0, bytes, mime);
+    if (!signal.aborted) kept = { path, index: described, clip };
+    return { index, clip };
   }
 
   function open(dialog, path, flow, note, closed, target, shortcuts) {
@@ -255,12 +267,15 @@ const flowPlayer = (() => {
     }
     function failed() {
       if (signal.aborted) return;
+      forget();
       message.textContent = 'This video is missing, incomplete or not supported by this browser.';
       dialog.replaceChildren(header, message);
     }
     dialog.replaceChildren(header, message);
     dialog.addEventListener('close', () => { if (!dialog.open) close(); }, { signal });
     window.addEventListener('pagehide', close, { signal });
+    // Outlasts the player: a page the browser keeps for Back must not keep a recording.
+    window.addEventListener('pagehide', forget);
     dialog.showModal();
     download(path, flow.video.bytes, signal).then(({ index, clip }) => {
       if (signal.aborted) return;
@@ -278,5 +293,5 @@ const flowPlayer = (() => {
     return close;
   }
 
-  return { open, timeline, gestures };
+  return { open, forget, timeline, gestures };
 })();

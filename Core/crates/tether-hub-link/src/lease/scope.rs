@@ -154,6 +154,8 @@ pub struct Registry {
     keep_free: u64,
     free: FreeSpace,
     stall: Duration,
+    /// [`CLEANUP_LIMIT`], except in a test that shortens it.
+    pub(super) cleanup_limit: Duration,
     slots: Mutex<HashMap<String, Slot>>,
     /// Woken when a hold takes a channel again or ends.
     slot_ready: Notify,
@@ -412,6 +414,7 @@ impl Registry {
             keep_free: config.keep_free,
             free,
             stall,
+            cleanup_limit: CLEANUP_LIMIT,
             slots: Mutex::default(),
             slot_ready: Notify::new(),
             waiting: Mutex::default(),
@@ -1044,7 +1047,7 @@ impl ScopedAgent {
                 ],
             )
         };
-        let deadline = tokio::time::Instant::now() + CLEANUP_LIMIT;
+        let deadline = tokio::time::Instant::now() + self.registry.cleanup_limit;
         if let Some(mut task) = task
             && tokio::time::timeout_at(deadline, &mut task).await.is_err()
         {

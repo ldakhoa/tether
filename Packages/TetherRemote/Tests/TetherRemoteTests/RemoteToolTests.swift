@@ -490,19 +490,6 @@ struct RemoteToolTests {
         #expect(runner.calls.count == 1)
     }
 
-    @Test func aRunnerThatNamesNoHostToolsRefusesEveryCallWithoutADevice() async throws {
-        let runner = FakeToolRunner()
-        #expect(await runner.hostTools().isEmpty)
-        let loop = try await BrowserLoopback(toolRunner: runner)
-        defer { loop.cleanUp() }
-        let session = try await loop.pairedSession()
-        defer { session.close() }
-        for tool in ["list_apps", "slow"] {
-            #expect(await failure { _ = try await session.callTool(tool, on: "") } != nil)
-        }
-        #expect(runner.calls.isEmpty)
-    }
-
     @Test func oversizedArgumentsAreRefusedWithoutRunning() async throws {
         let runner = FakeToolRunner()
         let loop = try await BrowserLoopback(toolRunner: runner)

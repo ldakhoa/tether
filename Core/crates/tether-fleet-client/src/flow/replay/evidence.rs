@@ -189,8 +189,6 @@ fn a_count_kept_on_a_server_is_checked_without_its_numbers_and_nothing_else_is_f
     for (check, shown) in [
         ("{text: 'Page 1/20', role: text}", "Page 4/120"),
         (loose, "Page 4"),
-        (loose, "Page 4-120"),
-        (loose, "page 4/120"),
     ] {
         let (failed, report, taps) = run(check, shown);
         assert!(

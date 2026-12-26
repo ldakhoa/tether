@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::adb::Adb;
@@ -36,6 +37,9 @@ impl Reply {
     }
 }
 
+/// The `exec:` streams a test speaks on itself: those whose command contains the text.
+type Taken = Arc<Mutex<Option<(String, mpsc::UnboundedSender<UnixStream>)>>>;
+
 pub type Answer = Arc<dyn Fn(&str) -> Reply + Send + Sync>;
 
 /// A running fake: its socket and the commands it saw, in order.
@@ -43,6 +47,7 @@ pub type Answer = Arc<dyn Fn(&str) -> Reply + Send + Sync>;
 pub struct FakeAdb {
     pub socket: PathBuf,
     pub commands: Arc<Mutex<Vec<String>>>,
+    taken: Taken,
     _folder: Arc<tempfile::TempDir>,
 }
 
@@ -63,18 +68,22 @@ impl FakeAdb {
         let listener = UnixListener::bind(&socket).unwrap();
         let commands = Arc::new(Mutex::new(Vec::new()));
         let seen = commands.clone();
+        let taken = Taken::default();
+        let takes = taken.clone();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let answer = answer.clone();
                 let seen = seen.clone();
+                let takes = takes.clone();
                 tokio::spawn(async move {
-                    let _ = serve(socket, answer, seen).await;
+                    let _ = serve(socket, answer, seen, takes).await;
                 });
             }
         });
         Self {
             socket,
             commands,
+            taken,
             _folder: folder,
         }
     }
@@ -82,6 +91,13 @@ impl FakeAdb {
     /// A client of this fake.
     pub fn adb(&self) -> Adb {
         Adb::new(&self.socket)
+    }
+
+    /// Gives every later `exec:` stream whose command contains `part` to the caller.
+    pub fn take(&self, part: &str) -> mpsc::UnboundedReceiver<UnixStream> {
+        let (sender, streams) = mpsc::unbounded_channel();
+        *self.taken.lock().unwrap() = Some((part.to_owned(), sender));
+        streams
     }
 
     pub fn commands(&self) -> Vec<String> {
@@ -108,6 +124,7 @@ async fn serve(
     mut socket: UnixStream,
     answer: Answer,
     seen: Arc<Mutex<Vec<String>>>,
+    taken: Taken,
 ) -> std::io::Result<()> {
     let first = request(&mut socket).await?;
     if !first.starts_with("host:transport:") {
@@ -138,6 +155,12 @@ async fn serve(
         while socket.read(&mut sink).await.unwrap_or(0) > 0 {}
     } else if let Some(command) = service.strip_prefix("exec:") {
         seen.lock().unwrap().push(command.to_owned());
+        if let Some((part, sender)) = &*taken.lock().unwrap()
+            && command.contains(part.as_str())
+        {
+            let _ = sender.send(socket);
+            return Ok(());
+        }
         // Like the real server, drop the reply when the client closes its write half first.
         let mut sink = [0u8; 1024];
         while let Ok(read) = timeout(Duration::from_millis(50), socket.read(&mut sink)).await {

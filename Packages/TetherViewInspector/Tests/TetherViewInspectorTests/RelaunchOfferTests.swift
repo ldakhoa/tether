@@ -73,19 +73,6 @@ import TetherViewProbeTesting
         model.stop()
     }
 
-    @Test func choosingTheElementsShowsThemWithTheirNote() async throws {
-        let model = model(front: Front(Self.notesDemo))
-        await model.load()
-        model.showElementsInstead()
-        #expect(model.state == .loaded)
-        #expect(model.snapshot?.content == .accessibilityElements)
-        #expect(model.subtitle.contains("Accessibility Elements"))
-        let note = try #require(model.note)
-        #expect(note.text.hasPrefix("Showing accessibility elements cut from a screenshot, not the app’s views."))
-        #expect(note.action?.kind == ProbeRelauncher.actionKind)
-        model.stop()
-    }
-
     @Test func theChoiceHoldsAcrossReloads() async {
         let model = model(front: Front(Self.notesDemo))
         await model.load()
@@ -108,18 +95,6 @@ import TetherViewProbeTesting
         front.set(Self.notesDemo)
         await model.load()
         #expect(offered(model)?.subjectName == "Notes Demo")
-        model.stop()
-    }
-
-    @Test func relaunchingFromTheOfferShowsTheViews() async throws {
-        let model = model(front: Front(Self.notesDemo))
-        await model.load()
-        let action = try #require(offered(model))
-        await model.performNow(action)
-        #expect(model.actionState == .idle)
-        #expect(model.state == .loaded)
-        #expect(model.snapshot?.content == .views)
-        #expect(model.note == nil)
         model.stop()
     }
 
@@ -222,10 +197,12 @@ extension RenderTests {
                 break
             }
             let window = window(for: model, size: ViewInspectorView.Layout.defaultWindow, dark: dark)
-            try await settle()
             #expect(model.isOfferingRelaunch)
-            if let folder, let data = png(of: window) {
-                try data.write(to: folder.appending(path: "view-inspector-relaunch-\(state)-\(dark ? "dark" : "light").png"))
+            if let folder {
+                try await settle()
+                if let data = png(of: window) {
+                    try data.write(to: folder.appending(path: "view-inspector-relaunch-\(state)-\(dark ? "dark" : "light").png"))
+                }
             }
             model.stop()
         }

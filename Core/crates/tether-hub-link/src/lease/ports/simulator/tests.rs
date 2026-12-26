@@ -296,7 +296,8 @@ async fn a_server_of_the_mac_is_not_forwarded() {
 #[tokio::test]
 async fn a_port_that_changes_hands_after_the_check_carries_nothing() {
     // The simulator's process listened when it was asked, and another one accepted.
-    let device = held(&Arc::default());
+    let mut device = held(&Arc::default());
+    device.simulator.accept_limit = Duration::from_millis(50);
     let (port, serving) = server().await;
     device.owner.listens.lock().unwrap().insert(port);
     let refused = device.simulator.connect(port).await.err();

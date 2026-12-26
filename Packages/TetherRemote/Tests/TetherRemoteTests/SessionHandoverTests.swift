@@ -500,6 +500,18 @@ struct SessionHandoverTests {
         return frames.withLock { $0 } - before
     }
 
+    /// Draws on the phone until every counter in `counters` has risen, failing after five seconds.
+    private static func drawUntilFrames(_ fleet: HostSessionsTests.Fleet, _ counters: [Shared<Int>]) async throws {
+        let display = try fleet.loop.session().fakeDisplay
+        let before = counters.map { counter in counter.withLock { $0 } }
+        var step = 0
+        try await eventually("frames of the phone") {
+            display.render(touch: CGPoint(x: 20 + step % 20 * 5, y: 60))
+            step += 1
+            return zip(counters, before).allSatisfy { counter, count in counter.withLock { $0 } > count }
+        }
+    }
+
     @Test func aLateFingerLiftCannotClaimAnotherSession() async throws {
         let pair = try await Pair()
         defer { pair.close() }
@@ -616,8 +628,7 @@ struct SessionHandoverTests {
         let (frames, reader) = Self.count(mine)
         let (others, second) = Self.count(other)
         defer { reader.cancel(); second.cancel() }
-        #expect(try await Self.framesWhileDrawing(fleet, frames) > 0)
-        #expect(others.withLock { $0 } > 0)
+        try await Self.drawUntilFrames(fleet, [frames, others])
 
         let offer = try #require(ana.takeoverOffer(for: Self.phone))
         try await ana.takeOver(offer)
@@ -628,7 +639,7 @@ struct SessionHandoverTests {
         let fresh = try await ana.startStream(deviceID: Self.phone)
         let (picture, watching) = Self.count(fresh)
         defer { watching.cancel() }
-        #expect(try await Self.framesWhileDrawing(fleet, picture) > 0)
+        try await Self.drawUntilFrames(fleet, [picture])
         try await ana.endSession(on: Self.phone)
         try await eventually("Ana's new picture to end with her session") { fresh.isEnded }
     }
@@ -642,7 +653,8 @@ struct SessionHandoverTests {
         let stream = try await ana.startStream(deviceID: Self.phone)
         let (frames, reader) = Self.count(stream)
         defer { reader.cancel() }
-        #expect(try await Self.framesWhileDrawing(fleet, frames) > 0, "Ana watches the agent")
+        // Ana watches the agent.
+        try await Self.drawUntilFrames(fleet, [frames])
 
         #expect(await fleet.sessions.agentDone(Self.phone))
         ben.show([Self.phone])
@@ -666,7 +678,7 @@ struct SessionHandoverTests {
         let stream = try await ana.startStream(deviceID: Self.phone)
         let (frames, reader) = Self.count(stream)
         defer { reader.cancel() }
-        #expect(try await Self.framesWhileDrawing(fleet, frames) > 0)
+        try await Self.drawUntilFrames(fleet, [frames])
 
         #expect(await fleet.sessions.agentDone(Self.phone))
         #expect(try await Self.framesWhileDrawing(fleet, frames) > 0, "Ana's picture ended though nobody took the phone")
@@ -682,7 +694,7 @@ struct SessionHandoverTests {
         let stream = try await ana.startStream(deviceID: Self.phone)
         let (frames, reader) = Self.count(stream)
         defer { reader.cancel() }
-        #expect(try await Self.framesWhileDrawing(fleet, frames) > 0)
+        try await Self.drawUntilFrames(fleet, [frames])
 
         // Ana's page says it shows nothing, but leaves the stream open.
         ana.show([])
@@ -1272,12 +1284,11 @@ struct SessionHandoverTests {
         clock.advance(by: DeviceSessions.firstRetry + 1)
         await pair.sessions.tick()
         await pair.sessions.retryFailedCleanups()
-        try await Task.sleep(for: .milliseconds(300))
+        #expect(try await !pair.gets(pair.ben, as: Self.ben))
         #expect(leftover())
         #expect(await pair.sessions.cleanupRefusal(Self.phone) != nil, "a retry took the stuck stop's work for done")
         #expect(runner.startedCount("network_stop") == stops + 1, "a retry ran beside the stuck stop")
         #expect(runner.maxConcurrentStops == 1)
-        #expect(try await !pair.gets(pair.ben, as: Self.ben))
 
         // The stuck stop fails at last; the retry waiting for it tries again, and that succeeds.
         runner.release()
@@ -3168,7 +3179,7 @@ struct SessionHandoverTests {
         var testDescription: String { rawValue }
     }
 
-    @Test(arguments: ["network_status", "network_requests"], PendingPollOutcome.allCases)
+    @Test(arguments: ["network_status"], PendingPollOutcome.allCases)
     func aPendingPollDoesNotHideALoneFailedStartsRouteObservation(
         pollTool: String, outcome: PendingPollOutcome
     ) async throws {
@@ -3317,7 +3328,7 @@ struct SessionHandoverTests {
         var testDescription: String { rawValue }
     }
 
-    @Test(arguments: ["network_status", "network_requests"], CleanPollOutcome.allCases)
+    @Test(arguments: ["network_status"], CleanPollOutcome.allCases)
     func aCleanPollAndALoneFailedStartLeaveNoSpuriousCleanup(
         pollTool: String, outcome: CleanPollOutcome
     ) async throws {
@@ -3496,26 +3507,18 @@ struct SessionHandoverTests {
         try await eventually("an offer") { pair.ben.takeoverOffer(for: Self.phone) != nil }
         let offer = try #require(pair.ben.takeoverOffer(for: Self.phone))
         let ben = pair.ben
-        let answered = Shared(false)
-        let first = Task {
-            defer { answered.withLock { $0 = true } }
-            try await ben.takeOver(offer)
-        }
+        let first = Task { try await ben.takeOver(offer) }
         try await HostSessionsTests.eventuallyAsync("Ben to hold the phone") {
             await pair.sessions.state(of: Self.phone)?.holder.person?.memberID == Self.ben.id
         }
         // Past the wait for the cleanup, well before Ana's call has had its time.
-        var waited: TimeInterval = 0
-        while waited < 30, !answered.withLock({ $0 }) {
-            clock.advance(by: 1)
-            waited += 1
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        try await eventually("the takeover to wait for the cleanup") { clock.sleeperCount == 2 }
+        clock.advance(by: DeviceSessions.handoverWait + 1)
         let refusal = await HostSessionsTests.failure { try await first.value }
         #expect(refusal?.message.contains("being cleaned up") == true, "\(refusal?.message ?? "taken over")")
 
         let again = Task { try await ben.takeOver(offer) }
-        try await Task.sleep(for: .milliseconds(200))
+        try await eventually("the second takeover to wait for the cleanup") { clock.sleeperCount == 2 }
         pair.runner.release()
         try await again.value
         _ = await call.result

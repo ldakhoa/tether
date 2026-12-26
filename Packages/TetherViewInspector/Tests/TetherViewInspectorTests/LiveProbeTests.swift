@@ -37,14 +37,21 @@ extension RenderTests {
             kind: ProbeRelauncher.actionKind, title: ProbeRelauncher.actionTitle, subject: bundleID,
             subjectName: "Fixture")
         try await relauncher.relaunch(action) { print("live: \($0)") }
-        try await Task.sleep(for: .seconds(2))  // let the first screen appear
 
         let source = ProbeSnapshotSource(
             service: client, device: device, deviceName: "TetherTest-ViewInspector",
             foregroundBundleIdentifier: { bundleID })
         let model = ViewInspectorModel(source: source, deviceName: "TetherTest-ViewInspector")
         model.animatesCamera = false
+        // The first screen can take a while to appear.
+        let deadline = ContinuousClock.now + .seconds(20)
         await model.load()
+        while model.snapshot?.nodes.contains(where: { $0.subtitle == "A card with constraints" }) != true,
+            ContinuousClock.now < deadline
+        {
+            try await Task.sleep(for: .milliseconds(250))
+            await model.load()
+        }
         #expect(model.state == .loaded)
         let snapshot = try #require(model.snapshot)
         print("live: \(snapshot.nodes.count) nodes, levels 0–\(snapshot.maxLevel)")

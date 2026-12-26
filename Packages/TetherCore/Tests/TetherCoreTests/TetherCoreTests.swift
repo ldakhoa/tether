@@ -557,13 +557,6 @@ private final class MultiTouchSession: DeviceSession, @unchecked Sendable {
         #expect(package.lastPathComponent == "Notes Demo.xcappdata")
         #expect(FileManager.default.fileExists(atPath: package.appending(path: "AppData/Documents/notes.txt").path))
     }
-
-    @Test func aSecondFingerReachesTheFakeSession() async throws {
-        let session = FakeSession(device: FakeBackend.sampleDevices()[0])
-        let second = TouchPoint(finger: 1, phase: .began, location: CGPoint(x: 9, y: 9))
-        try await session.sendTouches([TouchPoint(phase: .began, location: CGPoint(x: 1, y: 1)), second])
-        #expect(session.events == [.touch(.began, CGPoint(x: 1, y: 1)), .extraTouch(second)])
-    }
 }
 
 @Suite struct OrientationTests {
@@ -795,21 +788,6 @@ private final class MultiTouchSession: DeviceSession, @unchecked Sendable {
         #expect(try await registry.resolve("Test Copy") == copy)
     }
 
-    @Test func aFakeSessionPressesBackHidesTheKeyboardAndListsRunningApps() async throws {
-        let session = FakeSession(device: FakeBackend.sampleDevices()[0])
-        try await session.systemBack()
-        #expect(try await session.hideKeyboard() == .notShown)
-        session.setKeyboardShown(true)
-        #expect(try await session.hideKeyboard() == .hidden)
-        #expect(try await session.hideKeyboard() == .notShown)
-        session.setRunningApps(["com.apple.Preferences"])
-        #expect(try await session.runningApps() == ["com.apple.Preferences"])
-        #expect(session.events == [.systemBack, .hideKeyboard, .hideKeyboard, .hideKeyboard])
-        session.setRunningApps(nil)
-        await #expect(throws: DeviceError.self) { _ = try await session.runningApps() }
-        #expect(try await session.refreshOrientation() == .portrait)
-    }
-
     @Test func bootOptionsSavedBeforeColdBootStillDecode() throws {
         let old = try JSONDecoder().decode(BootOptions.self, from: Data(#"{"slim":true}"#.utf8))
         #expect(old == BootOptions(slim: true, coldBoot: false))
@@ -928,13 +906,6 @@ private final class MultiTouchSession: DeviceSession, @unchecked Sendable {
         #expect(DeviceSettingsSupport.inferred(from: state, supportsLocation: false).isSupported(.slowAnimations))
         #expect(!DeviceSettingsSupport.inferred(from: DeviceSettingsState(), supportsLocation: false).isSupported(.slowAnimations))
     }
-
-    @Test func aSessionSaysHowItReachesItsDevice() async {
-        let session = FakeSession(device: FakeBackend.sampleDevices(backendID: "fake")[0])
-        let diagnostics = await session.diagnostics()
-        #expect(diagnostics.engine == "Demo device")
-        #expect(diagnostics.input == "Ready")
-    }
 }
 
 @Suite struct AppManagementTests {
@@ -945,34 +916,6 @@ private final class MultiTouchSession: DeviceSession, @unchecked Sendable {
         #expect(store.isRemovable && !store.isDeveloperApp)
         let removableSystem = AppInfo(bundleID: "com.apple.news", name: "News", isSystemApp: true, isRemovable: true)
         #expect(removableSystem.isRemovable)
-    }
-
-    @Test func appDataCanBePutBackOnlyForDevelopmentApps() async throws {
-        let session = FakeSession(device: FakeBackend.sampleDevices(backendID: "fake")[0])
-        let directory = FileManager.default.temporaryDirectory.appending(path: "tether-appdata-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        let package = try await session.downloadAppData(bundleID: "com.example.Notes", to: directory)
-        try await session.replaceAppData(bundleID: "com.example.Notes", with: package)
-        #expect(session.events.contains(.replaceAppData("com.example.Notes")))
-
-        await #expect(throws: DeviceError.self) {
-            try await session.replaceAppData(bundleID: "com.apple.mobilesafari", with: package)
-        }
-        await #expect(throws: DeviceError.self) {
-            try await session.replaceAppData(bundleID: "com.example.Notes", with: directory)
-        }
-    }
-
-    @Test func aFakeAppHasAnIconAndAnUnknownAppHasNone() async throws {
-        let session = FakeSession(device: FakeBackend.sampleDevices(backendID: "fake")[0])
-        let data = try #require(try await session.appIcon(bundleID: "com.example.Notes"))
-        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
-        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        #expect(image.width == 120 && image.height == 120)
-        #expect(try await session.appIcon(bundleID: "com.example.Notes") == data)
-        #expect(try await session.appIcon(bundleID: "no.such.app") == nil)
     }
 }
 

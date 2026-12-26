@@ -1685,7 +1685,7 @@ pub trait FfiUnlockHost: Send + Sync {
         client: FfiAgentClient,
         allow_without_touch_id: bool,
     ) -> FfiUnlockOutcome;
-    /// `passcode` is 4 or 6 digits. It is saved as `remember` says once the device is unlocked.
+    /// `passcode` is 1 to 128 characters of a US keyboard. It is saved as `remember` says once the device is unlocked.
     /// Never log it, and never put it in an outcome's message.
     async fn enter_passcode(
         &self,

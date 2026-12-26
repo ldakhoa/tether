@@ -142,6 +142,7 @@ struct SimulatorSessionLiveTests {
             #expect(await isReleased(hid), "The input connection stayed open after the tap.")
 
             // A key held down keeps the connection past the idle interval; lifting it lets it go.
+            hid.idleReleaseInterval = 0.2
             try await send { hid.sendKeyUsage(0xE1, down: true, completion: $0) }  // Left Shift
             try await Task.sleep(for: .seconds(hid.idleReleaseInterval * 2))
             #expect(hid.holdsInputConnection, "The input connection closed while a key was down.")

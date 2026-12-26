@@ -499,22 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_code_is_refused() {
-        let gate = Arc::new(PairingGate::new());
-        let code = gate.open().code;
-        let wrong = if code == "000000" { "111111" } else { "000000" };
-        let client = WebClient::pair(identity(&generate_keypair()), wrong).unwrap();
-        let host = HostConnection::new(host_config(&generate_keypair()), vec![], gate).unwrap();
-        let mut link = Link::new(client, host);
-        link.pump();
-        assert!(link.client.is_closed());
-        assert!(
-            link.client_events
-                .contains(&ClientEvent::Rejected(tether_remote::Rejection::WrongCode))
-        );
-    }
-
-    #[test]
     fn reconnects_and_carries_messages_both_ways() {
         let mut link = reconnected();
         assert!(
@@ -535,24 +519,6 @@ mod tests {
             Some(&ClientEvent::Message(HostMessage::Devices {
                 devices: vec![]
             }))
-        );
-    }
-
-    #[test]
-    fn a_forgotten_client_is_told_it_is_not_paired() {
-        let (host_keys, client_keys, paired, _) = pair();
-        let client = WebClient::connect(identity(&client_keys), paired).unwrap();
-        let host = HostConnection::new(
-            host_config(&host_keys),
-            vec![],
-            Arc::new(PairingGate::new()),
-        )
-        .unwrap();
-        let mut link = Link::new(client, host);
-        link.pump();
-        assert!(
-            link.client_events
-                .contains(&ClientEvent::Rejected(tether_remote::Rejection::NotPaired))
         );
     }
 

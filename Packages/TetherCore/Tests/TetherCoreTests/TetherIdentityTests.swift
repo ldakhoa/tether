@@ -20,6 +20,7 @@ struct TetherIdentityTests {
         #expect(release.cachesDirectory(base: caches).path(percentEncoded: false) == "/Users/a/Library/Caches/dev.tether.Tether/")
         #expect(release.headlessLogPath == "Library/Logs/Tether/Headless.log")
         #expect(release.loggerSubsystem == "dev.tether.Tether")
+        // As `tether app quit` posts it (`QUIT_REQUEST` in the command).
         #expect(release.quitRequestName == "dev.tether.Tether.quitRequest")
         #expect(release.passcodeKeychainService == "dev.tether.Tether.device-passcodes")
         #expect(release.remoteKeychainService == "dev.tether.Tether.remote")

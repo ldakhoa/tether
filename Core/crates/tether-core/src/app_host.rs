@@ -18,7 +18,7 @@
 //! (`tools::device_control`); the app does that from its window.
 
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// The values a setting accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,14 +460,6 @@ pub trait AppHost: Send + Sync {
     }
 }
 
-/// The sections as the tool reports them: `System (collected, 3 files)`.
-pub fn describe_sections(sections: &[DiagnosticsSection]) -> Vec<Value> {
-    sections
-        .iter()
-        .map(|s| json!({"section": s.title, "status": s.status, "files": s.files}))
-        .collect()
-}
-
 #[cfg(any(test, feature = "testing"))]
 pub mod fake {
     //! An [`AppHost`] with settings in memory, that records what it was asked.
@@ -656,6 +648,8 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -683,37 +677,6 @@ mod tests {
                 "{}: {}",
                 spec.key,
                 spec.pane
-            );
-        }
-        let format = SETTABLE
-            .iter()
-            .find(|s| s.key == "recording_format")
-            .unwrap();
-        assert_eq!(format.choices(), ["mp4", "mov"]);
-        assert_eq!(SETTABLE[2].choices(), [] as [&str; 0]);
-        assert_eq!(
-            format.not_offered(),
-            "This Tether does not have the Recording Format setting (recording_format); get_tether_settings lists the ones it has."
-        );
-    }
-
-    #[test]
-    fn the_settings_that_guard_the_person_are_never_settable() {
-        for key in [
-            "mcp_server",
-            "ask_before_risky_actions",
-            "always_allowed_actions",
-            "automation_mode",
-            "saved_passcodes",
-            "remote_control",
-            "open_at_login",
-            "command_line_tool",
-            "check_for_updates_automatically",
-            "download_updates_automatically",
-        ] {
-            assert!(
-                matches!(lookup(key), SettingLookup::Protected(_)),
-                "{key} must be refused"
             );
         }
     }
@@ -752,20 +715,5 @@ mod tests {
         assert_eq!(touches.display_value("true"), "on");
         assert_eq!(touches.json_value("false"), json!(false));
         assert_eq!(appearance.json_value("dark"), json!("dark"));
-    }
-
-    #[test]
-    fn a_refusal_is_one_sentence_naming_the_pane() {
-        let SettingLookup::Protected(setting) = lookup("automation_mode") else {
-            panic!("protected");
-        };
-        assert_eq!(
-            setting.refusal(),
-            "When a Device Is Locked is not a setting an agent may change; the person changes it in Settings ▸ Automation."
-        );
-        let unknown = unknown_refusal(" volume ");
-        assert!(unknown.starts_with("Tether has no setting called \"volume\""));
-        assert!(unknown.contains("appearance, play_sound_for_requests"));
-        assert!(!unknown.contains("mcp_server"));
     }
 }

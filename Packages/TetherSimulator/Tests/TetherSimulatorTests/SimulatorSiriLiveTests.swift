@@ -6,8 +6,8 @@ import TetherCore
 
 @testable import TetherSimulator
 
-/// What holding the side (lock) button, or the Siri button, does on an iPhone simulator, on a full
-/// boot and on a slim one. Reboots the device in `TETHER_SIM_UDID`, so it runs only with
+/// What holding the side (lock) button, or the Siri button, does on an iPhone simulator booted in
+/// full. Reboots the device in `TETHER_SIM_UDID`, so it runs only with
 /// `TETHER_SIM_SIRI_TESTS=1` as well, on its own (`--filter SimulatorSiriLiveTests`), through
 /// `Scripts/with-simulator.sh`. `TETHER_SIM_SIRI_DIR` names a folder for the screenshots and a
 /// short report; without it they are not kept.
@@ -20,7 +20,6 @@ struct SimulatorSiriLiveTests {
     static let holdDuration = Duration.milliseconds(1500)
 
     struct Outcome {
-        var boot: String
         var button: HardwareButton
         /// Whether the screen changed while the button was held (Siri's glow and warp of the screen).
         var changedWhileHeld: Bool
@@ -31,71 +30,68 @@ struct SimulatorSiriLiveTests {
         var foreground: String
     }
 
-    @Test func holdingTheSideButtonOrSiriOnFullAndSlimBoots() async throws {
+    @Test func holdingTheSideButtonOrSiriOnAFullBoot() async throws {
         let id = DeviceID(try #require(LiveSimulator.udid))
         let folder = ProcessInfo.processInfo.environment["TETHER_SIM_SIRI_DIR"].map { URL(filePath: $0, directoryHint: .isDirectory) }
         if let folder { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         let backend = SimulatorBackend()
         var outcomes: [Outcome] = []
 
-        for slim in [false, true] {
-            let boot = slim ? "slim" : "full"
-            try await backend.shutdown(id)
-            try await backend.boot(id, options: BootOptions(slim: slim))
-            let device = try #require(try await SimulatorBackend().devices().first { $0.id == id })
-            #expect(device.state == .booted)
-            #expect(device.isSlim == slim)
-            // The home screen, wallpaper included, settles well after boot reports ready.
-            try await Task.sleep(for: .seconds(20))
+        try await backend.shutdown(id)
+        try await backend.boot(id, options: BootOptions(slim: false))
+        let device = try #require(try await SimulatorBackend().devices().first { $0.id == id })
+        #expect(device.state == .booted)
+        #expect(!device.isSlim)
+        // The home screen, wallpaper included, settles well after boot reports ready.
+        try await Task.sleep(for: .seconds(20))
 
-            let session = try await backend.openSimulatorSession(for: id)
-            for button in [HardwareButton.lock, .siri] {
-                try await session.pressButton(.home)
-                try await Task.sleep(for: .seconds(3))
-                let before = try await session.screenshot().image
-                try save(before, to: folder, name: "\(boot)-\(button.rawValue)-1-before")
-                let processesBefore = try await siriProcesses(id)
+        let session = try await backend.openSimulatorSession(for: id)
+        for button in [HardwareButton.lock, .siri] {
+            try await session.pressButton(.home)
+            try await Task.sleep(for: .seconds(3))
+            let before = try await session.screenshot().image
+            try save(before, to: folder, name: "\(button.rawValue)-1-before")
+            let processesBefore = try await siriProcesses(id)
 
-                // A picture part way through the hold, then pictures after it.
-                async let hold: Void = session.holdButton(button, duration: Self.holdDuration)
-                try await Task.sleep(for: .milliseconds(1200))
-                let during = try await session.screenshot().image
-                try save(during, to: folder, name: "\(boot)-\(button.rawValue)-2-during-hold")
-                try await hold
-                try await Task.sleep(for: .seconds(1))
-                let soon = try await session.screenshot().image
-                try save(soon, to: folder, name: "\(boot)-\(button.rawValue)-3-after-1s")
-                try await Task.sleep(for: .seconds(3))
-                let after = try await session.screenshot().image
-                try save(after, to: folder, name: "\(boot)-\(button.rawValue)-4-after-4s")
-                let processes = try await siriProcesses(id)
-                let foreground = try await session.foregroundApp()?.bundleID ?? "none"
+            // A picture part way through the hold, then pictures after it.
+            async let hold: Void = session.holdButton(button, duration: Self.holdDuration)
+            try await Task.sleep(for: .milliseconds(1200))
+            let during = try await session.screenshot().image
+            try save(during, to: folder, name: "\(button.rawValue)-2-during-hold")
+            try await hold
+            try await Task.sleep(for: .seconds(1))
+            let soon = try await session.screenshot().image
+            try save(soon, to: folder, name: "\(button.rawValue)-3-after-1s")
+            try await Task.sleep(for: .seconds(3))
+            let after = try await session.screenshot().image
+            try save(after, to: folder, name: "\(button.rawValue)-4-after-4s")
+            let processes = try await siriProcesses(id)
+            let foreground = try await session.foregroundApp()?.bundleID ?? "none"
 
-                outcomes.append(
-                    Outcome(
-                        boot: boot, button: button, changedWhileHeld: Self.differs(before, during),
-                        screenChanged: Self.differs(before, during) || Self.differs(before, soon) || Self.differs(before, after),
-                        siriProcesses: processes, newProcesses: Set(processes).subtracting(processesBefore).sorted(),
-                        foreground: foreground))
+            outcomes.append(
+                Outcome(
+                    button: button, changedWhileHeld: Self.differs(before, during),
+                    screenChanged: Self.differs(before, during) || Self.differs(before, soon) || Self.differs(before, after),
+                    siriProcesses: processes, newProcesses: Set(processes).subtracting(processesBefore).sorted(),
+                    foreground: foreground))
 
-                // Away from Siri, and awake again if the hold locked the device.
-                try await session.pressButton(.home)
-                try await Task.sleep(for: .seconds(1))
-                try await session.pressButton(.home)
-                try await Task.sleep(for: .seconds(2))
-            }
-            await session.invalidate()
+            // Away from Siri, and awake again if the hold locked the device.
+            try await session.pressButton(.home)
+            try await Task.sleep(for: .seconds(1))
+            try await session.pressButton(.home)
+            try await Task.sleep(for: .seconds(2))
         }
+        await session.invalidate()
         try await backend.shutdown(id)
 
         let report = outcomes.map {
-            "\($0.boot) boot, hold \($0.button.rawValue): changed while held \($0.changedWhileHeld), by 4 s after \($0.screenChanged); new siri processes \($0.newProcesses); foreground \($0.foreground); all \($0.siriProcesses.sorted())"
+            "hold \($0.button.rawValue): changed while held \($0.changedWhileHeld), by 4 s after \($0.screenChanged); new siri processes \($0.newProcesses); foreground \($0.foreground); all \($0.siriProcesses.sorted())"
         }.joined(separator: "\n")
         print(report)
-        // On a full boot, holding the lock button starts Siri, which warps and glows the screen for as
-        // long as the button is held. The Siri button itself does nothing visible in a simulator, and
-        // a slim boot leaves the services Siri needs off, so neither of those is asserted.
-        let fullLock = try #require(outcomes.first { $0.boot == "full" && $0.button == .lock })
+        // Holding the lock button starts Siri, which warps and glows the screen for as long as the
+        // button is held. The Siri button itself does nothing visible in a simulator, so it is not
+        // asserted.
+        let fullLock = try #require(outcomes.first { $0.button == .lock })
         #expect(fullLock.changedWhileHeld, "holding the lock button for \(Self.holdDuration) should start Siri\n\(report)")
         if let folder { try Data((report + "\n").utf8).write(to: folder.appending(path: "siri-report.txt")) }
     }

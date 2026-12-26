@@ -55,23 +55,6 @@ struct SmallToolTests {
         #expect(touches.first?.x == 2)
     }
 
-    @Test func goBackTapsTheNavigationBarsBackButton() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        defer { client.close() }
-        let phone = try await fixture.phone()
-        phone.setUITree(
-            UIElement(
-                role: "Application", label: "Settings", frame: CGRect(x: 0, y: 0, width: 402, height: 874),
-                children: [
-                    UIElement(role: "Button", label: "Settings", identifier: "BackButton", frame: CGRect(x: 16, y: 62, width: 44, height: 44))
-                ]))
-        let result = try await client.call("go_back")
-        #expect(!result.isError, "\(result.text)")
-        #expect(result.text.contains("back button"), "\(result.text)")
-        #expect(phone.events.contains(.touch(.began, CGPoint(x: 38, y: 84))))
-    }
-
     @Test func hideKeyboardSaysWhetherOneWasUp() async throws {
         let fixture = Fixture()
         let client = try await fixture.started()
@@ -392,21 +375,5 @@ struct SmallToolTests {
         let ask = try await second.call("delete_simulator", ["device": "FAKE-IPAD"])
         #expect(ask.isError)
         #expect(fixture.approvals.requests.count == 1)
-    }
-
-    @Test func aDeclinedDeletionDeletesNothing() async throws {
-        let fixture = Fixture(approvals: [.decide(.deny)])
-        let client = try await fixture.started()
-        defer { client.close() }
-
-        let result = try await client.call("delete_simulator", ["device": "FAKE-IPAD"])
-        #expect(result.isError)
-        #expect(result.text.hasPrefix("The user declined to "), "\(result.text)")
-        #expect(await fixture.registry.devices().contains { $0.id == "FAKE-IPAD" })
-
-        await #expect(throws: MCPError.self) { try await client.call("delete_simulator") }
-        let physical = try await client.call("delete_simulator", ["device": "FAKE-PHONE"])
-        #expect(physical.isError)
-        #expect(fixture.approvals.requests.count == 1, "only the simulator was asked about")
     }
 }

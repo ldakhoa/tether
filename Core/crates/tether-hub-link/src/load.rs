@@ -465,7 +465,6 @@ mod tests {
         // repeats its last answer to the rest, so the readings are a second apart, as the link's
         // are (every five seconds).
         let second = std::time::Duration::from_millis(1100);
-        std::thread::sleep(second);
         let mut meter = LoadMeter::new(SystemLoad::shared());
         std::thread::sleep(second);
         let report = meter.read(false).expect("a report");

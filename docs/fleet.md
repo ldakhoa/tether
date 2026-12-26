@@ -51,6 +51,8 @@ To **use** a fleet from Linux or macOS without installing the host, see the
   connections in a fleet browser session with the optional Mac filter.
 - [Connect agents and CI to a fleet](fleet-agents.md): the short path from a working fleet to an
   agent or a CI job.
+- [A tool with its own remote protocol](fleet-gateway.md): let another device automation tool use
+  the fleet through `tether-gateway`.
 - [Your own rule for who gets a device](fleet-admission.md): a small program that refuses or
   reorders claims, and two limits that need none.
 - [Operating a fleet](fleet-operations.md): services, backups, upgrades and removal.

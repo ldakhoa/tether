@@ -9,7 +9,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Mirror, screenshots | Yes | Yes (over USB, the Mac app can play the device's sound: [Real iPhones and iPads](#real-iphones-and-ipads)) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
 | [Share from the Mac app with a fleet](fleet-macs.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
-| [Unlock keypad](#unlocking-an-iphone-or-ipad) (Mac app, browser page, `tether serve`, `tether unlock`), and Remember Passcode with or without Touch ID | No | With control enabled; remembers 4 or 6 digits | No | No |
+| [Unlock keypad](#unlocking-an-iphone-or-ipad) (Mac app, browser page, `tether serve`, `tether unlock`), and Remember Passcode with or without Touch ID | No | With control enabled; digits or letters, up to 128 characters | No | No |
 | [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
 | [Capture Flow in the browser](flows.md#capture-a-flow-in-the-browser) | Capture and replay | Capture only | Capture and replay | Capture only |
 | [Flow keyboard action](flows.md#field-actions) | Visible action key on iPhone and iPad | No | Android 11+ with the helper; field replacement requires Android 13+ | No |
@@ -80,6 +80,9 @@ its system version, your macOS and Xcode versions, the Tether version and the st
 
 ## Device controls in the Mac app
 
+- Pinch or rotate on the trackpad over a device that takes several fingers. With a mouse, hold
+  Option and drag: one finger is under the pointer and the other mirrors it about the middle of the
+  screen, and both are marked before you press. Hold Shift too to move the two fingers together.
 - In **Accessibility → Elements**, check a state, scroll to an element, drag between two
   elements or set a horizontal slider. Use a label or `#identifier`. The Action menu also
   offers two-finger gestures, key sequences and Apple hardware keyboard layouts.
@@ -212,15 +215,19 @@ Home and open a numeric keypad on the Mac, even if the mirror doesn't show the d
 This also removes digits left in the device's passcode field, for example by a click on the
 mirror. Digits go out in the order you click them, and Tether checks that the device still
 requires a passcode before it sends any. Manual entry never saves the passcode. The device decides
-whether to unlock, and the keypad closes when it does. If the device doesn't accept keys, requires
-the first unlock after a restart, or uses a passcode with letters, unlock it on the device itself.
+whether to unlock, and the keypad closes when it does. If the device doesn't accept keys or requires
+the first unlock after a restart, unlock it on the device itself.
 
-To remember a code, check **Remember Passcode** before typing and choose 4 or 6 digits. Use the
-same number pad once. Tether empties the field on the device, sends the code at the selected
-length in one piece and saves it only after the device reports an unlock. If it stays locked,
+A passcode with digits can have any length: press the keypad's Return after one that isn't 4 or 6
+digits long. For a passcode with letters or symbols, choose **Keyboard** and type it in the field.
+Tether sends it in one piece, followed by Return. It types the characters of a US keyboard, up to 128
+of them.
+
+To remember a code, check **Remember Passcode** before typing. On the keypad, choose 4 or 6 digits,
+or **Other** and press Return after the last digit. Tether empties the field on the device, sends
+the code in one piece and saves it only after the device reports an unlock. If it stays locked,
 check the code and enter it again. Tether never retries on its own. iOS reports lock state, so
-Tether cannot distinguish a simultaneous Face ID unlock. For other lengths leave the checkbox off
-and enter the code manually.
+Tether cannot distinguish a simultaneous Face ID unlock.
 
 Leave **Require Touch ID** on to protect the copy with your fingerprint, then choose **Unlock with
 Touch ID** to use it once. This requires Secure Enclave and enrolled Touch ID, and the Mac’s
@@ -231,8 +238,9 @@ Turn **Require Touch ID** off, or use a Mac without Touch ID, to keep the copy i
 alone. **Unlock with Saved Passcode** then uses it with one click, so anyone using your unlocked
 Mac can unlock the device.
 
-Both need a team-signed Mac app and are kept apart from the passcodes in **Settings ▸ Automation**.
-Choose **Forget Passcode** in the keypad to remove the copy, also to change between the two.
+Both need a team-signed Mac app; one you built without a team says so in the keypad. They are kept
+apart from the passcodes in **Settings ▸ Automation**. Choose **Forget Passcode** in the keypad to
+remove the copy, also to change between the two.
 
 The same passcodes work outside the app's window:
 
@@ -420,7 +428,7 @@ compact window have no canvas.
   zoom commands zoom it, Zoom to Fit shows every device, and Actual Size and Physical Size centre
   the selected one. Pinch or scroll with Command held to zoom about the pointer; scroll or drag the
   background to pan, or hold Option–Command and drag from anywhere. Over a device, scrolling,
-  pinching and the Digital Crown go to the device.
+  pinching, dragging with Option and the Digital Crown go to the device.
 - **Selection.** Clicking a device selects it (and is a touch on it), and clicking the empty space
   selects nothing; dragging there pans and keeps the selection. Selecting a device on the canvas
   in the sidebar selects and reveals it there, and selecting one that is not on the canvas leaves

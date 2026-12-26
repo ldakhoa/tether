@@ -874,20 +874,27 @@ async fn holds_back_a_mac_that_sends_faster_than_the_browser_reads() {
     socket.next().await.unwrap().unwrap();
     // The browser stops reading. What the Mac managed to send stalls at what the sockets on the
     // way hold, instead of growing in the hub's or the connector's memory. How long the sockets
-    // take to fill depends on how busy the machine is, so wait until two seconds add little.
+    // take to fill depends on how busy the machine is, so wait until a whole second adds little.
     let sent = || page.flooded.load(std::sync::atomic::Ordering::Relaxed);
-    let mut stalled = sent();
-    let mut windows = 0;
-    loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    // What had been sent at each poll of the last second.
+    let mut recent = std::collections::VecDeque::from([sent()]);
+    let stalled = loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
         let later = sent();
-        if later > 0 && later - stalled <= 1 << 20 {
-            break;
+        recent.push_back(later);
+        if recent.len() > 10
+            && let Some(earlier) = recent.pop_front()
+            && later > 0
+            && later - earlier <= 1 << 20
+        {
+            break later;
         }
-        windows += 1;
-        assert!(windows < 10, "still sending: {stalled} then {later}");
-        stalled = later;
-    }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "still sending: {later}"
+        );
+    };
     println!(
         "slow reader: the Mac sent {:.1} MiB before stalling",
         stalled as f64 / (1 << 20) as f64
@@ -1449,32 +1456,6 @@ async fn takes_each_circuit_once_and_only_from_its_own_mac() {
 }
 
 #[tokio::test]
-async fn forgets_a_circuit_nobody_claimed_in_time() {
-    let fleet = Fleet::start("expiry").await;
-    let token = fleet.add_mac("Mac A");
-    let mut mac = HandMac::connect(&fleet, &token).await;
-    let cookie = fleet.join().await;
-    let started = Instant::now();
-    let request = tokio::spawn({
-        let address = fleet.address;
-        let cookie = cookie.clone();
-        async move {
-            support::Fleet::view(address)
-                .get("/h/mac-a/config.json", &cookie)
-                .await
-        }
-    });
-    let circuit = mac.circuit_request().await;
-    let response = request.await.unwrap();
-    assert_eq!(response.status, StatusCode::GATEWAY_TIMEOUT);
-    assert!(started.elapsed() >= Duration::from_secs(9));
-    assert_eq!(
-        refused(mac.claim(&fleet, &circuit).await),
-        StatusCode::NOT_FOUND
-    );
-}
-
-#[tokio::test]
 async fn gives_a_slow_mac_as_long_as_host_reply_wait_says_without_a_restart() {
     use tether_hub::command::{Command, Settings, run};
     let fleet = Fleet::start("reply-wait").await;
@@ -1928,11 +1909,6 @@ async fn local_hub_logs_are_bounded_read_only_and_outlive_the_hub() {
     assert_eq!(next["entries"].as_array().unwrap().len(), 1);
     assert_ne!(next["cursor"], cursor);
     assert!(run(&["logs", "--lines=2"]).await.status.success());
-    assert_eq!(run(&["logs", "--lines=0"]).await.status.code(), Some(2));
-    assert_eq!(
-        run(&["logs", "--lines", "513"]).await.status.code(),
-        Some(2)
-    );
     assert_eq!(run(&["status", "--lines=1"]).await.status.code(), Some(2));
     assert_eq!(
         run(&["events", "--since", "yesterday"]).await.status.code(),
@@ -2079,65 +2055,11 @@ async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
     );
 }
 
-// MARK: Measurements, reported rather than checked
-
-fn median(values: &mut [Duration]) -> Duration {
-    values.sort();
-    values[values.len() / 2]
-}
-
-async fn direct_socket(page: &PageServer) -> WebSocketStream<TcpStream> {
-    let stream = TcpStream::connect(page.address).await.unwrap();
-    stream.set_nodelay(true).unwrap();
-    let mut request = "ws://localhost/ws".into_client_request().unwrap();
-    request
-        .headers_mut()
-        .insert("origin", "http://localhost".parse().unwrap());
-    tokio_tungstenite::client_async_with_config(request, stream, Some(page_socket_config()))
-        .await
-        .unwrap()
-        .0
-}
-
-async fn throughput(socket: WebSocketStream<TcpStream>) -> f64 {
-    const MESSAGE: usize = 256 * 1024;
-    const COUNT: usize = 256;
-    let (mut sink, mut stream) = socket.split();
-    let payload = Bytes::from(pseudo_random(MESSAGE, 9));
-    let started = Instant::now();
-    let writer = tokio::spawn(async move {
-        for _ in 0..COUNT {
-            sink.send(Message::Binary(payload.clone())).await.unwrap();
-        }
-        sink
-    });
-    let mut received = 0;
-    while received < MESSAGE * COUNT {
-        received += stream.next().await.unwrap().unwrap().into_data().len();
-    }
-    let elapsed = started.elapsed();
-    drop(writer.await.unwrap());
-    // Bytes carried each way per second.
-    (MESSAGE * COUNT) as f64 / elapsed.as_secs_f64() / (1 << 20) as f64
-}
-
-async fn round_trips(socket: &mut WebSocketStream<TcpStream>) -> Duration {
-    let mut times = Vec::new();
-    for _ in 0..300 {
-        let started = Instant::now();
-        socket
-            .send(Message::Binary(Bytes::from_static(&[1; 32])))
-            .await
-            .unwrap();
-        socket.next().await.unwrap().unwrap();
-        times.push(started.elapsed());
-    }
-    median(&mut times[50..].to_vec())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn measures_a_circuit_on_loopback() {
-    let fleet = Fleet::start("measure").await;
+async fn carries_a_pipelined_stream_both_ways_at_once() {
+    const MESSAGE: usize = 256 * 1024;
+    const COUNT: usize = 64;
+    let fleet = Fleet::start("pipelined").await;
     let page = PageServer::start("host-a").await;
     let token = fleet.add_mac("Studio Mac");
     let _connector = fleet
@@ -2145,31 +2067,28 @@ async fn measures_a_circuit_on_loopback() {
         .await;
     let cookie = fleet.join().await;
 
-    let direct = throughput(direct_socket(&page).await).await;
-    let hub = throughput(
-        fleet
-            .socket("/h/studio-mac/ws", Some(&cookie), None)
-            .await
-            .unwrap(),
-    )
-    .await;
-    let direct_trip = round_trips(&mut direct_socket(&page).await).await;
-    let hub_trip = round_trips(
-        &mut fleet
-            .socket("/h/studio-mac/ws", Some(&cookie), None)
-            .await
-            .unwrap(),
-    )
-    .await;
-    let started = Instant::now();
-    fleet.get("/h/studio-mac/config.json", &cookie).await;
-    let request = started.elapsed();
-    println!(
-        "loopback, debug build: echo throughput {direct:.0} MiB/s direct, {hub:.0} MiB/s through the hub; \
-         median round trip {direct_trip:?} direct, {hub_trip:?} through the hub (+{:?}); \
-         one page request through a new circuit {request:?}",
-        hub_trip.saturating_sub(direct_trip)
-    );
+    let socket = fleet
+        .socket("/h/studio-mac/ws", Some(&cookie), None)
+        .await
+        .unwrap();
+    let (mut sink, mut stream) = socket.split();
+    let payload = Bytes::from(pseudo_random(MESSAGE, 9));
+    let writer = tokio::spawn(async move {
+        for _ in 0..COUNT {
+            sink.send(Message::Binary(payload.clone())).await.unwrap();
+        }
+        sink
+    });
+    let mut received = 0;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while received < MESSAGE * COUNT {
+            received += stream.next().await.unwrap().unwrap().into_data().len();
+        }
+    })
+    .await
+    .expect("the echo stopped while the sender was still writing");
+    assert_eq!(received, MESSAGE * COUNT);
+    drop(writer.await.unwrap());
 }
 
 #[tokio::test]

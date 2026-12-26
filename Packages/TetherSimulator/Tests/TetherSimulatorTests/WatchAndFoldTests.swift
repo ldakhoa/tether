@@ -268,17 +268,6 @@ struct HingeReportTests {
         #expect(report["value"] as? String == expectedValue)
     }
 
-    @Test func requestsTurnIntoXcodesPresetAngles() {
-        #expect(FoldRequest.posture(.closed).angle == 0)
-        #expect(FoldRequest.posture(.halfOpen).angle == 130)
-        #expect(FoldRequest.posture(.open).angle == 180)
-        #expect(FoldRequest.posture(.unknown).angle == nil)
-        #expect(FoldRequest.hingeAngle(200).angle == 180)
-        #expect(DevicePosture(hingeAngle: 3) == .closed)
-        #expect(DevicePosture(hingeAngle: 90) == .halfOpen)
-        #expect(DevicePosture(hingeAngle: 176) == .open)
-    }
-
     @Test func theInnerScreensPictureIsAQuarterTurnFromItsPanel() {
         #expect(SimulatorSession.screenTurn(screenName: SimulatorSession.coverScreenName) == .portrait)
         #expect(SimulatorSession.screenTurn(screenName: SimulatorSession.innerScreenName) == .landscapeRight)

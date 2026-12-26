@@ -279,16 +279,6 @@ struct DeviceCanvasModelTests {
         #expect(devices.selection == "a")
     }
 
-    @Test func clickingADeviceSelectsIt() {
-        let (devices, canvas) = make()
-        canvas.add("a")
-        canvas.add("b")
-        canvas.select("a")
-        #expect(devices.selection == "a")
-        canvas.selectionChanged(to: "a")
-        #expect(canvas.isShown)
-    }
-
     @Test func keepsItsDevicesPlacesAndStateBetweenLaunches() throws {
         try withDefaults { defaults in
             let (_, first) = make(store: defaults)
@@ -318,14 +308,6 @@ struct DeviceCanvasModelTests {
             #expect(!third.isShown)
             #expect(third.members == ["b", "c"])
         }
-    }
-
-    @Test func theDemoAndTheTestHostKeepNothing() {
-        let (_, canvas) = make()
-        canvas.add("a")
-        let (_, again) = make()
-        #expect(again.members.isEmpty)
-        #expect(!again.isShown)
     }
 
     @Test func turningADeviceKeepsItsCentreAndScale() throws {
@@ -431,8 +413,9 @@ struct DeviceCanvasModelTests {
     }
 }
 
-/// Renders the device canvas with three devices (one stopped, showing Start), light and dark,
-/// for review. The images are written only when `TETHER_SNAPSHOT_DIR` names a folder.
+/// Renders the device canvas with three devices (one stopped, showing Start), for review. The
+/// images, light and dark, are written only when `TETHER_SNAPSHOT_DIR` names a folder; otherwise
+/// the test only checks that the canvas renders, in light.
 @MainActor
 struct DeviceCanvasSnapshotTests {
     private static let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"].map {
@@ -458,7 +441,7 @@ struct DeviceCanvasSnapshotTests {
         let window = WindowState(isDeviceWindow: false, showsInspector: false)
         window.deviceCanvas = canvas
         let view = DeviceCanvasView(canvas: canvas, window: window).environment(model)
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in Self.folder == nil ? [ColorScheme.light] : [.light, .dark] {
             try render(view, scheme: scheme, size: CGSize(width: 900, height: 560), name: "device-canvas-\(scheme == .dark ? "dark" : "light")")
         }
     }

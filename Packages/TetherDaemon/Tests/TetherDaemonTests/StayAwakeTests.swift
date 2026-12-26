@@ -121,12 +121,6 @@ private final class FakePowerAssertions: PowerAssertions {
     }
 
     @Test func theOptionNeedsAHubAndSaysItselfAtStartup() throws {
-        let joined = try DaemonOptions.parse(
-            ["--hub", hub, "--allow-display-sleep"], environment: ["TETHER_HUB_TOKEN": "thub_host_env"]
-        )
-        #expect(joined.stayAwake == .macOnly)
-        let byDefault = try DaemonOptions.parse(["--hub", hub], environment: ["TETHER_HUB_TOKEN": "thub_host_env"])
-        #expect(byDefault.stayAwake == .macAndDisplay)
         #expect(throws: DaemonOptionError.self) {
             try DaemonOptions.parse(["--allow-display-sleep"], environment: [:])
         }

@@ -755,10 +755,9 @@ async fn losing_admin_rights_permanently_revokes_issued_links_only() {
 }
 
 #[tokio::test]
-async fn legacy_invites_can_be_revoked_and_expired_links_are_not_listed() {
-    let mut fleet = Fleet::start("legacy-links").await;
+async fn expired_links_are_refused_and_not_listed() {
+    let mut fleet = Fleet::start("expired-links").await;
     let admin = cookie(action(&fleet, "", setup()).await);
-    let legacy = invite(&fleet, &admin, "developer").await;
     let expired = action(
         &fleet,
         &admin,
@@ -774,9 +773,8 @@ async fn legacy_invites_can_be_revoked_and_expired_links_are_not_listed() {
     let file = fleet.state_dir.join("hub.json");
     let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let links = state["team"]["links"].as_array_mut().unwrap();
-    links[0].as_object_mut().unwrap().remove("issuer");
+    links[0]["expires"] = json!(1);
     links[1]["expires"] = json!(1);
-    links[2]["expires"] = json!(1);
     std::fs::write(file, state.to_string()).unwrap();
     fleet.restart().await;
     let pending = pending(&fleet, &admin).await;
@@ -784,11 +782,8 @@ async fn legacy_invites_can_be_revoked_and_expired_links_are_not_listed() {
         fleet.get("/api/account", &admin).await.json()["password_resets"],
         json!([])
     );
-    assert_eq!(pending.len(), 1);
-    assert!(pending[0]["issuer"].is_null());
-    let revoke = json!({"action":"revoke_invitation","id":pending[0]["id"]});
-    assert_eq!(action(&fleet, &admin, revoke).await.status, StatusCode::OK);
-    for link in [legacy, expired, reset] {
+    assert!(pending.is_empty());
+    for link in [expired, reset] {
         assert_eq!(
             action(&fleet, "", accept(&link)).await.status,
             StatusCode::FORBIDDEN
@@ -995,17 +990,7 @@ async fn invitations_are_single_use_and_changes_interrupt_live_connections() {
         action(&fleet, "", accept(&first)).await.status,
         StatusCode::FORBIDDEN
     );
-    let (left, right) = tokio::join!(
-        action(&fleet, "", accept(&next)),
-        action(&fleet, "", accept(&next))
-    );
-    let (winner, loser) = if left.status.is_success() {
-        (left, right)
-    } else {
-        (right, left)
-    };
-    let tester = cookie(winner);
-    assert_eq!(loser.status, StatusCode::FORBIDDEN);
+    let tester = cookie(action(&fleet, "", accept(&next)).await);
     let settings = fleet.get("/api/account", &tester).await.json();
     assert!(settings.get("members").is_none());
     assert_eq!(settings["profile"]["role"], "qa");

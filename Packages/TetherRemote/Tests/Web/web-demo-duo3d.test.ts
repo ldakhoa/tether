@@ -265,15 +265,19 @@ test('a fold asked for while the model loads waits for it, and plays the turn in
   page.close();
 });
 
-test('a fold waits for a model that does not come only so long, and then plays in 2D', async () => {
+test('a fold waits for a model that does not come only so long, and then plays in 2D', async (t) => {
   const host = makeHost({ shells: () => new Promise(() => {}) });
   const page = await openDuo(host);
   page.configure();
-  const asked = Date.now();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   page.fold('closed');
+  t.mock.timers.tick(2400);
+  for (let turn = 0; turn < 4; turn++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(host.device(DUO_ID)!.folding, false, 'the fold still waits for the model');
+  t.mock.timers.tick(100);
+  // The wait is over: the fold itself plays on the real clock.
+  t.mock.timers.reset();
   await until(() => page.events.some((event) => event.type === 'postureChanged' && event.posture === 'closed'), 6000);
-  const waited = Date.now() - asked;
-  assert.ok(waited >= 2400 && waited < 4500, `${waited} ms`);
   const reopened = Date.now();
   page.fold('open');
   await until(() => page.events.some((event) => event.type === 'postureChanged' && event.posture === 'open'), 3000);
@@ -348,7 +352,7 @@ test('with the model, the Duo switches display as a fold begins, so the turning 
     assert.ok(switched.hingeAngle > 120, `while the hinge is still open (${switched.hingeAngle}°)`);
     // It stays on the cover display through the rest of the fold, past the inner display's angles.
     await until(() => page.models().at(-1)?.settled && page.models().at(-1).activeDisplay === 'cover');
-    await wait(400);
+    await until(() => lastAngle(page.events) === 0);
     const after = page.events.filter((event) => event.type === 'postureChanged' && event.displayRevision > revision);
     assert.equal(new Set(after.map((event) => event.displayRevision)).size, 1, 'one switch');
     assert.equal(after.at(-1).hingeAngle, 0);
@@ -378,7 +382,7 @@ test('opening the Duo from closed turns the body to its inner display at once', 
   try {
     page.fold('closed');
     await until(() => page.models().at(-1)?.settled && page.models().at(-1).activeDisplay === 'cover', 4000);
-    await wait(800);
+    await until(() => lastAngle(page.events) === 0);
     const before = page.models().length;
     page.fold('halfOpen');
     await until(() => page.models().length > before && page.models().at(-1)?.settled, 4000);
@@ -399,6 +403,11 @@ function switchAfter(events: Event[], revision: number): Event | undefined {
 
 function lastRevision(events: Event[]): number {
   return events.filter((event) => event.type === 'postureChanged').at(-1).displayRevision;
+}
+
+/** The hinge angle of the latest posture: the angle a fold ends on once the host's fold is over. */
+function lastAngle(events: Event[]): number {
+  return events.filter((event) => event.type === 'postureChanged').at(-1).hingeAngle;
 }
 
 test('when the page replaces its stream as the Duo turns, the turn goes on in the new stream', async () => {
@@ -618,7 +627,7 @@ test('while the demo is stopped no shells go out, and on its return the page get
   host.setRunning(false);
   const count = page.models().length;
   page.fold('closed');
-  await wait(1200);
+  await wait(300);
   assert.equal(page.models().length, count);
   host.setRunning(true);
   await until(() => page.models().length > count);
@@ -628,23 +637,17 @@ test('while the demo is stopped no shells go out, and on its return the page get
   page.close();
 });
 
-test('without recorded shells, or when they fail to load, the page is told to draw the Duo in 2D', async () => {
-  const without = makeHost({ shells: undefined });
-  const one = await openDuo(without);
-  one.configure();
-  assert.deepEqual(one.events.at(-1), { type: 'foldableModelUnavailable', streamId: one.streamId });
-  one.close();
-
+test('when the recorded shells fail to load, the page is told to draw the Duo in 2D', async () => {
   const failing = makeHost({ shells: async () => { throw new Error('no network'); } });
-  const two = await openDuo(failing);
+  const page = await openDuo(failing);
   const warn = console.warn;
   console.warn = () => {};
   try {
-    two.configure();
-    await until(() => two.events.some((event) => event.type === 'foldableModelUnavailable'));
+    page.configure();
+    await until(() => page.events.some((event) => event.type === 'foldableModelUnavailable'));
   } finally {
     console.warn = warn;
   }
-  assert.equal(two.models().length, 0);
-  two.close();
+  assert.equal(page.models().length, 0);
+  page.close();
 });

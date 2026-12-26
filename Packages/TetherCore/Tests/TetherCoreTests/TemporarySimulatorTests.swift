@@ -70,11 +70,6 @@ import TetherCoreTesting
         #expect(record.ids == ["AAA"])
     }
 
-    @Test func theStandardRecordLivesInTethersFolderInApplicationSupport() {
-        let path = TemporarySimulatorRecord.defaultFileURL.path
-        #expect(path.hasSuffix("/Library/Application Support/Tether/TemporarySimulators.json"))
-    }
-
     // MARK: Leftovers
 
     @Test func onlyWhatAGoneProcessMadeIsALeftover() throws {

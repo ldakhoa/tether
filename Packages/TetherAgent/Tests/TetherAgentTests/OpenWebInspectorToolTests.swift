@@ -22,13 +22,12 @@ final class InspectorWindow: AgentWindowControl {
 
 @Suite("open_web_inspector")
 struct OpenWebInspectorToolTests {
-    private func started(window: (any AgentWindowControl)?, headless: Bool = false) async throws -> (Fixture, MCPTestClient) {
+    private func started(window: (any AgentWindowControl)?) async throws -> (Fixture, MCPTestClient) {
         let service = FakeWebInspectorService()
         _ = WebInspectorTests.fixturePage(service)
         let fixture = Fixture(options: {
             $0.webInspector = service
             $0.window = window
-            $0.headless = headless
         })
         _ = try await fixture.phone()
         return (fixture, try await fixture.started())
@@ -53,16 +52,6 @@ struct OpenWebInspectorToolTests {
         let result = try await client.call("open_web_inspector", ["device": "FAKE-IPHONE"])
         #expect(result.isError)
         #expect(result.text.contains("cannot show a Web Inspector window"), "\(result.text)")
-    }
-
-    @Test func headlessItNeedsTethersWindow() async throws {
-        let window = InspectorWindow()
-        let (fixture, client) = try await started(window: window, headless: true)
-        defer { client.close(); withExtendedLifetime(fixture) {} }
-        let result = try await client.call("open_web_inspector", ["device": "FAKE-IPHONE"])
-        #expect(result.isError)
-        #expect(result.text.contains("window"), "\(result.text)")
-        #expect(await window.opened.isEmpty)
     }
 
     @Test func aQueryPicksThePageOrSaysWhichOnesThereAre() async throws {

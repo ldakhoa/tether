@@ -15,6 +15,10 @@ export const PASSCODE_KEYPAD_TOOL = 'passcode_keypad';
 export const KEYS_PER_CALL = 32;
 /** The shortest passcode: with fewer digits typed the device cannot have unlocked. */
 const SHORTEST_PASSCODE = 4;
+/** The most characters Tether types on a lock screen. */
+export const LONGEST_PASSCODE = 128;
+/** What the Mac can type there: the characters of a US keyboard. */
+const TYPEABLE = /^[ -~]+$/;
 /** How long after the last key the page asks whether the device has unlocked. */
 export const UNLOCK_CHECK_MS = 1200;
 
@@ -26,7 +30,11 @@ export type KeypadRequest =
   | { action: 'saved' }
   | { action: 'forget' }
   | { action: 'press'; keys: KeypadKey[] }
-  | { action: 'enter'; code: string; remember: Remember };
+  | { action: 'enter'; code: string; remember?: Remember };
+/** How many digits a remembered code has. Null: any other number, and Return completes it. */
+export type CodeLength = 4 | 6 | null;
+/** The keypad's digits, or a text field for a passcode with letters or of any length. */
+export type KeypadEntry = 'keypad' | 'keyboard';
 
 const SAVED = ['none', 'touch_id', 'without_touch_id', 'unavailable'] as const;
 const RESULTS = ['ready', 'sent', 'unlocked', 'unlocked_not_saved', 'still_locked'] as const;
@@ -81,18 +89,18 @@ export function readKeypadReply(reply: RemoteResult): KeypadReply {
 export class PasscodeDraft {
   #digits = '';
   #enabled = false;
-  #length: 4 | 6 = 6;
+  #length: CodeLength = 6;
 
   get count(): number { return this.#digits.length; }
   get enabled(): boolean { return this.#enabled; }
-  get length(): 4 | 6 { return this.#length; }
+  get length(): CodeLength { return this.#length; }
 
   setEnabled(enabled: boolean): void {
     this.#enabled = enabled;
     this.clear();
   }
 
-  setLength(length: 4 | 6): void {
+  setLength(length: CodeLength): void {
     this.#length = length;
     this.clear();
   }
@@ -102,9 +110,17 @@ export class PasscodeDraft {
 
   /** Returns the code once it is complete, and forgets it: it cannot begin the next one. */
   append(digit: string): string | null {
-    if (!this.#enabled) return null;
+    if (!this.#enabled || this.#digits.length >= LONGEST_PASSCODE) return null;
     this.#digits += digit;
-    if (this.#digits.length < this.#length) return null;
+    return this.#digits.length === this.#length ? this.#take() : null;
+  }
+
+  /** The code so far, when its length is not known ahead. */
+  submit(): string | null {
+    return this.#enabled && this.#length === null && this.#digits ? this.#take() : null;
+  }
+
+  #take(): string {
     const code = this.#digits;
     this.clear();
     return code;
@@ -120,12 +136,13 @@ export interface KeypadSnapshot {
   notice: string;
   status: KeypadStatus | null;
   remember: boolean;
-  length: 4 | 6;
+  length: CodeLength;
   requireTouchId: boolean;
+  entry: KeypadEntry;
 }
 
 /** Which controls follow the keypad, and what they say. */
-export function keypadControls({ failed, status, remember, requireTouchId, working }: KeypadSnapshot) {
+export function keypadControls({ failed, status, remember, requireTouchId, working, entry, length, count }: KeypadSnapshot) {
   const saved = status?.saved === 'touch_id' ? {
     label: 'Unlock with Touch ID',
     note: 'Put your finger on the Mac’s Touch ID sensor when it asks.',
@@ -138,10 +155,12 @@ export function keypadControls({ failed, status, remember, requireTouchId, worki
   const touchId = status?.touchIdAvailable === true;
   return {
     hint: failed ? 'Couldn’t send the key. Unlock the device itself.'
+      : entry === 'keyboard' ? `For a passcode with letters or of any length.${remember ? ' It is saved on the Mac only after unlock.' : ''}`
+      : remember && length === null ? 'Press Return when the code is complete. It is saved on the Mac only after unlock.'
       : remember ? 'The code is sent once it’s complete, and saved on the Mac only after unlock.'
         : 'Only the device can confirm your passcode.',
     keysDisabled: failed || working,
-    returnDisabled: failed || working || remember,
+    returnDisabled: failed || working || (remember && (length !== null || count === 0)),
     saved,
     remember: status?.saved === 'none' || (status?.saved === 'without_touch_id' && !status.savedAllowed),
     touchId: remember && touchId,
@@ -245,7 +264,7 @@ export class KeypadSession {
     this.#snapshot = {
       count: 0, working: turns.get(options.deviceId)?.reading === false, failed: false, notice: '',
       status: lastStatus.get(options.deviceId) ?? null,
-      remember: false, length: 6, requireTouchId: true,
+      remember: false, length: 6, requireTouchId: true, entry: 'keypad',
     };
     this.#run();
   }
@@ -261,14 +280,10 @@ export class KeypadSession {
     if (working || failed || this.#closed) return;
     this.#stopChecking();
     if (this.#draft.enabled) {
-      if (key === 'return') return;
-      const code = key === 'delete' ? null : this.#draft.append(key);
+      const code = key === 'delete' ? null : key === 'return' ? this.#draft.submit() : this.#draft.append(key);
       if (key === 'delete') this.#draft.delete();
       this.#update({ notice: '' });
-      if (code !== null) {
-        const { requireTouchId, status } = this.#snapshot;
-        this.#ask({ action: 'enter', code, remember: requireTouchId && status?.touchIdAvailable ? 'touch_id' : 'without_touch_id' });
-      }
+      if (code !== null) this.#askToEnter(code);
       return;
     }
     this.#typed = key === 'return' ? 0 : Math.max(0, this.#typed + (key === 'delete' ? -1 : 1));
@@ -285,9 +300,31 @@ export class KeypadSession {
     this.#update({ remember, requireTouchId, notice: '' });
   }
 
-  setLength(length: 4 | 6): void {
+  setLength(length: CodeLength): void {
     this.#draft.setLength(length);
     this.#update({ length });
+  }
+
+  /** Drops the digits collected so far. */
+  setEntry(entry: KeypadEntry): void {
+    this.#draft.clear();
+    this.#update({ entry, notice: '' });
+  }
+
+  /** Sends a whole passcode from the text field, once. Says why when the Mac could not type it. */
+  enter(code: string): void {
+    if (!code || this.#snapshot.failed) return;
+    if (code.length > LONGEST_PASSCODE || !TYPEABLE.test(code)) {
+      this.#update({ notice: `Tether can type only the letters, digits and symbols of a US keyboard, up to ${LONGEST_PASSCODE}.` });
+      return;
+    }
+    this.#askToEnter(code);
+  }
+
+  #askToEnter(code: string): void {
+    const { requireTouchId, status } = this.#snapshot;
+    if (!this.#draft.enabled) this.#ask({ action: 'enter', code });
+    else this.#ask({ action: 'enter', code, remember: requireTouchId && status?.touchIdAvailable ? 'touch_id' : 'without_touch_id' });
   }
 
   setRequireTouchId(requireTouchId: boolean): void { this.#update({ requireTouchId }); }
@@ -425,7 +462,7 @@ export class KeypadSession {
       if (result === 'unlocked' || result === 'unlocked_not_saved') {
         this.#finish(result === 'unlocked_not_saved'
           ? `Unlocked ${this.#options.deviceName}, but its passcode wasn’t saved.`
-          : request.action === 'enter' ? `${this.#unlocked} Its passcode is saved on the Mac.` : this.#unlocked);
+          : request.action === 'enter' && request.remember ? `${this.#unlocked} Its passcode is saved on the Mac.` : this.#unlocked);
         return;
       }
       this.#report(message ?? (request.action === 'saved'

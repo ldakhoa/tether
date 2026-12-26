@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { InputController } from '../../Web/src/lib/input.ts';
-import { pinchFingers, pinchStartSpan, pinchWheelFactor } from '../../Web/src/lib/pinch.ts';
+import { optionFingers, pinchFingers, pinchStartSpan, pinchWheelFactor } from '../../Web/src/lib/pinch.ts';
 import * as wasm from '../../Web/src/pkg/tether_remote_wasm.js';
 
 wasm.initSync({
@@ -310,6 +310,41 @@ test('Option marks a pinch before it starts, mirrored about the screen, and lett
   f.dispatch('pointermove', { ...pointer, clientX: 190, altKey: false });
   f.dispatch('pointerup', { ...pointer, clientX: 190, altKey: false });
   assert.equal(f.sent.length, count);
+});
+
+test('Shift moves both fingers of an Option pinch, and the point between them, until Option is let go', (t) => {
+  const f = fixture(t);
+  const at = (clientX: number, clientY: number, shiftKey = false) =>
+    ({ pointerType: 'mouse', pointerId: 1, button: 0, clientX, clientY, altKey: true, shiftKey });
+  const places = () => f.sent.at(-1)!.touches.map(({ phase, x, y }) =>
+    [phase, Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]);
+  // The screen is 100 by 200 with its corner at (120, 90) on the page, and its middle at (170, 190).
+  f.dispatch('pointermove', at(150, 190));
+  f.dispatch('pointermove', at(160, 170, true));
+  assert.deepEqual(f.rings.at(-1).map(({ x, y }) => [x, y]), [[60, 120], [100, 120]]);
+  assert.deepEqual(f.sent, []);
+  f.dispatch('pointerdown', at(160, 170, true));
+  assert.deepEqual(places(), [['began', 0.4, 0.4], ['began', 0.8, 0.4]]);
+  // Without Shift they mirror each other about where they were moved to.
+  f.dispatch('pointermove', at(170, 170));
+  assert.deepEqual(places(), [['moved', 0.5, 0.4], ['moved', 0.7, 0.4]]);
+  f.dispatch('pointermove', at(180, 190, true));
+  assert.deepEqual(places(), [['moved', 0.6, 0.5], ['moved', 0.8, 0.5]]);
+  f.dispatch('pointerup', at(180, 190, true));
+  assert.deepEqual(places(), [['ended', 0.6, 0.5], ['ended', 0.8, 0.5]]);
+  window.dispatchEvent(Object.assign(new Event('keyup'), { key: 'Alt' }));
+  f.dispatch('pointermove', at(150, 190));
+  assert.deepEqual(f.rings.at(-1).map(({ x, y }) => [x, y]), [[50, 140], [90, 140]]);
+});
+
+test('Option fingers moving together stop where the second reaches the edge', () => {
+  const area = { x: 0, y: 0, width: 400, height: 800 };
+  const start = optionFingers(area, { x: 100, y: 400 }, null, true);
+  assert.deepEqual(start.fingers, [{ x: 100, y: 400 }, { x: 300, y: 400 }]);
+  const moved = optionFingers(area, { x: 300, y: 400 }, start, true);
+  assert.deepEqual(moved.fingers, [{ x: 200, y: 400 }, { x: 400, y: 400 }]);
+  // Mirrored about the new middle, the second finger still stays on the screen.
+  assert.deepEqual(optionFingers(area, { x: 100, y: 400 }, moved, false).fingers[1], { x: 400, y: 400 });
 });
 
 test('a pinch also ends when the pointer says Option is no longer held, and on blur', (t) => {
@@ -813,9 +848,9 @@ test('⌘C copies the page’s selected text, and goes to the device without one
   assert.equal(f.sent.length, 1);
 });
 
-test('Show Touches is told where the fingers are, and while it is off nothing is worked out', (t) => {
+test('Show Touches is told where the fingers are, and while it is off nothing is marked', (t) => {
   const f = fixture(t);
-  // The rings are the only extra reader of the picture's frame, so its reads show what they cost.
+  // Marking one finger takes nothing from the picture's frame beyond what sending it reads.
   let frameReads = 0;
   Object.defineProperty(f.mirror, 'frame', { get: () => { frameReads += 1; return screen; } });
   const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: false };
@@ -832,8 +867,7 @@ test('Show Touches is told where the fingers are, and while it is off nothing is
   f.rings.length = 0;
   frameReads = 0;
   drag();
-  // One read fewer each for the finger going down, moving and lifting.
-  assert.equal(frameReads, shownReads - 3);
+  assert.equal(frameReads, shownReads);
   f.wheel({ ctrlKey: true, deltaY: -25 });
   f.input.cancelAll();
   assert.deepEqual(f.rings, []);

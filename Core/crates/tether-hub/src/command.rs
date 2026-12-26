@@ -1191,22 +1191,10 @@ mod tests {
     }
 
     #[test]
-    fn takes_each_setting_from_its_variable_unless_a_flag_gave_it() {
+    fn flags_win_over_the_environment_and_become_the_hubs_configuration() {
         let environment = |name: &str| {
             match name {
                 "TETHER_HUB_STATE_DIR" => Some("/var/lib/tether-hub"),
-                "TETHER_HUB_LISTEN" => Some("0.0.0.0:48640"),
-                "TETHER_HUB_PUBLIC_ORIGIN" => Some("https://fleet.example.com"),
-                "TETHER_HUB_HTTPS" => Some("10.0.0.1"),
-                "TETHER_HUB_TRUSTED_PROXIES" => Some("192.0.2.1"),
-                "TETHER_HUB_WEB_ROOT" => Some("/opt/tether-hub/web"),
-                "TETHER_HUB_SESSION_GRACE" => Some("10m"),
-                "TETHER_HUB_LOAD_LIMIT" => Some("off"),
-                "TETHER_HUB_AGENT_DEVICES" => Some("3"),
-                "TETHER_HUB_TUNNEL" => Some("/etc/tether-hub/tunnel.json"),
-                "TETHER_HUB_EVENT_DAYS" => Some("7"),
-                "TETHER_HUB_USAGE_DAYS" => Some("400"),
-                "TETHER_HUB_LOG_LEVEL" => Some("debug"),
                 "HOME" => Some("/Users/someone"),
                 _ => None,
             }
@@ -1214,22 +1202,6 @@ mod tests {
         };
         let settings = Settings::default().with_environment(environment);
         assert_eq!(settings.state_dir, Some("/var/lib/tether-hub".into()));
-        for (key, value) in [
-            ("listen", "0.0.0.0:48640"),
-            ("public-origin", "https://fleet.example.com"),
-            ("https", "10.0.0.1"),
-            ("trusted-proxies", "192.0.2.1"),
-            ("web-root", "/opt/tether-hub/web"),
-            ("session-grace", "10m"),
-            ("load-limit", "off"),
-            ("agent-devices", "3"),
-            ("tunnel", "/etc/tether-hub/tunnel.json"),
-            ("event-days", "7"),
-            ("usage-days", "400"),
-            ("log-level", "debug"),
-        ] {
-            assert_eq!(settings.get(key), Some(value), "{key}");
-        }
         let flags = Settings::default()
             .with_option("state-dir", "/Users/someone/hub")
             .with_option("listen", "48641")

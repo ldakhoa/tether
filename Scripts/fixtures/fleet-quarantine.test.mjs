@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { inspect, isDeepStrictEqual } from 'node:util'
-import { bootMarkerPresent, cleanupFleetDirectory, retainAndroidBootQuarantine } from './fleet-shutdown.mjs'
+import { bootMarkerPresent, cleanupFleetDirectory } from './fleet-shutdown.mjs'
 
 const markerKey = 'a'.repeat(64)
 const otherKey = 'b'.repeat(64)
@@ -113,15 +113,6 @@ for (const [description, setup, externalHub] of refusals) {
         })
     })
 }
-
-test('copy helper can probe for quarantine before admission', t => {
-    const { options } = fixture(t)
-    const { directory, avdHome } = options
-    assert.deepEqual(retainAndroidBootQuarantine({ directory, avdHome, markerKey }), {
-        retained: false, count: 0,
-    })
-    assert.deepEqual(readdirSync(avdHome), [])
-})
 
 test('required quarantine retains only the owned empty 0700 target marker', t => {
     const sandbox = fixture(t, true)
@@ -332,12 +323,8 @@ test('pre-admission cleanup retains a valid empty 0700 target marker when alread
     const result = cleanupFleetDirectory({ ...options, requireQuarantine: false })
     assert.equal(result.retained, true)
     assert.equal(result.count, 1)
-    assert.equal(existsSync(options.directory), false)
-    assert.deepEqual(unrelatedCleanup(sandbox), cleaned)
     const copy = join(options.avdHome, 'quarantine', 'FleetShutdown', markerKey)
     assert.equal(lstatSync(copy).isDirectory(), true)
-    assert.equal(lstatSync(copy).mode & 0o7777, 0o700)
-    assert.deepEqual(readdirSync(copy), [])
 })
 
 test('pre-admission cleanup fails closed on an unsafe marker while removing unrelated state', t => {

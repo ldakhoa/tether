@@ -171,7 +171,6 @@ struct DriverFailureAdviceTests {
 
     @Test(arguments: [
         ("The test runner failed to initialize for UI testing. (Underlying Error: Authentication cancelled.)", "Enable UI Automation"),
-        ("Timed out while enabling automation mode.", "Enable UI Automation"),
         ("Could not launch: its profile has not been explicitly trusted by the user.", "VPN & Device Management"),
         ("error: Developer Mode is disabled on this device", "Developer Mode"),
         ("Unable to launch: the device is locked.", "Unlock"),

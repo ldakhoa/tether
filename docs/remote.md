@@ -163,8 +163,8 @@ browsers until the server stops or five attempts fail.
 ### Mirror and control
 
 - **Unlock…** on a real iPhone or iPad with control set up opens the same keypad as the
-  [Mac app's mirror](devices.md#unlocking-an-iphone-or-ipad). Type the passcode, or check **Remember
-  Passcode** to save it on the Mac, with or without Touch ID, once it has unlocked the device. Digits go to
+  [Mac app's mirror](devices.md#unlocking-an-iphone-or-ipad). Type the passcode,
+  with **Keyboard** if it has letters, or check **Remember Passcode** to save it on the Mac, with or without Touch ID, once it has unlocked the device. Digits go to
   the device through the paired connection and are not kept. A saved passcode is used at the Mac
   and never sent to the page. The button is on the device's screen, only while the device is locked.
   - One saved with Touch ID asks for a fingerprint on the Mac's sensor, and the prompt names the
@@ -189,7 +189,7 @@ browsers until the server stops or five attempts fail.
 - A single device, a live grid of several devices, or a canvas of up to nine (below).
 - Trackpad and mouse scrolling are forwarded, a trackpad pinch zooms, and scrolling up from the
   bottom edge goes Home. With a mouse, hold Option (Alt) and drag to pinch with two fingers either
-  side of the centre of the screen.
+  side of the centre of the screen. Hold Shift too to move the two fingers together.
 - **Show Touches** draws your own taps and drags on the picture as marks that fade. It is on until
   turned off in Settings or More Actions.
 - The buttons on the sides of the drawn iPhone, iPad or Android device work: volume, lock or power,

@@ -282,7 +282,7 @@ async fn go_back_taps_the_navigation_bars_back_button() {
     assert_eq!(summaries(&h), ["Go back with the navigation bar's button"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn go_back_without_a_back_button_swipes_in_from_the_left_edge() {
     let h = Harness::new(vec![]);
     // With no app in front there is nothing to go back from, and no swipe.
@@ -409,7 +409,7 @@ async fn keyboard_geometry_never_falls_back_to_reading_the_whole_screen() {
 
 // MARK: hide_keyboard
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn hide_keyboard_taps_done_and_checks_the_keyboard_is_gone() {
     let h = Harness::new(vec![]);
     let mut keys = keyboard_keys(Some("return"));
@@ -443,7 +443,7 @@ async fn hide_keyboard_leaves_a_submitting_keyboard_alone_and_says_why() {
     assert_eq!(summaries(&h), ["The keyboard stays up"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn hide_keyboard_says_when_the_keyboard_stays() {
     let h = Harness::new(vec![]);
     // The keyboard is still in the tree after the tap, as in a field of several lines.
@@ -529,7 +529,7 @@ async fn a_watch_has_no_keyboard_to_hide() {
 
 // MARK: toggle_keyboard
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn toggle_keyboard_shows_and_hides_a_simulators_keyboard() {
     let h = Harness::new(vec![]);
     h.phone().set_ui_tree(screen(vec![]));
@@ -552,7 +552,7 @@ async fn toggle_keyboard_shows_and_hides_a_simulators_keyboard() {
     assert!(h.approvals.asked_titles().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn toggle_keyboard_says_when_no_text_field_brings_a_keyboard() {
     let h = Harness::new(vec![]);
     h.phone().set_ui_tree(screen(vec![]));

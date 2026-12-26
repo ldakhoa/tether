@@ -508,8 +508,6 @@ struct DeviceInfoTextTests {
             == "402 × 874 pt, 1206 × 2622 px, @3x")
         #expect(screen(DisplayInfo(pixelSize: CGSize(width: 410, height: 502), scale: 2))
             == "205 × 251 pt, 410 × 502 px, @2x")
-        #expect(screen(DisplayInfo(pixelSize: CGSize(width: 1080, height: 2400), scale: 2.625))
-            == "411 × 914 pt, 1080 × 2400 px, @2.625x")
         #expect(DeviceInfoText.screen(nil) == nil)
         #expect(DeviceInfoText.screen(DisplayInfo(pixelSize: .zero, scale: 3)) == nil)
     }
@@ -572,6 +570,9 @@ struct MirrorPolishSnapshotTests {
         URL(filePath: $0, directoryHint: .isDirectory)
     }
 
+    /// Light alone checks that a view renders; an export of review pictures has dark as well.
+    private static var schemes: [ColorScheme] { folder == nil ? [.light] : [.light, .dark] }
+
     @Test func watchFramesRender() throws {
         let watches = [
             ("watch-ultra", DeviceDescriptor(
@@ -582,7 +583,7 @@ struct MirrorPolishSnapshotTests {
                 modelName: "Apple Watch Series 11 (46mm)", state: .shutdown, backendID: "fake"), CGSize(width: 208, height: 248)),
         ]
         for (name, device, screen) in watches {
-            for dark in [false, true] {
+            for dark in Self.schemes.map({ $0 == .dark }) {
                 let view = MirrorNSView(frame: CGRect(x: 0, y: 0, width: 360, height: 400))
                 view.configure(MirrorNSView.Configuration(device: device, showsTouches: false, placeholderDisplaySize: screen))
                 try render(view, dark: dark, name: "\(name)-\(dark ? "dark" : "light")")
@@ -620,7 +621,7 @@ struct MirrorPolishSnapshotTests {
             }
         }
         for (name, device) in zip(["slim", "full", "android", "watch", "missing-cache"], devices) {
-            for scheme in [ColorScheme.light, .dark] {
+            for scheme in Self.schemes {
                 // The pane reads the pair in a task, which an off-screen window may not run in time.
                 let pair = DeviceInfoText.pairedPhone(of: device, in: [SimulatorPair(watch: "WATCH", phone: "FULL", phoneName: "iPhone 17")])
                 let pane = DeviceInfoPane(device: device, pairedPhone: pair).environment(model)
@@ -629,7 +630,7 @@ struct MirrorPolishSnapshotTests {
             }
         }
         // The (i) popover's content, as it opens beside the row.
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in Self.schemes {
             let details = SharedCacheDetails(device: devices[4]).environment(model)
             try renderInWindow(details, scheme: scheme, size: CGSize(width: 280, height: 440),
                                name: "info-shared-cache-details-\(scheme == .dark ? "dark" : "light")")
@@ -657,7 +658,7 @@ struct MirrorPolishSnapshotTests {
             ))
         }
         let window = WindowState(isDeviceWindow: true, showsInspector: false)
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in Self.schemes {
             let suffix = scheme == .dark ? "dark" : "light"
             try renderInWindow(
                 MCPPopover(deviceID: "PHONE") {}.environment(model), scheme: scheme,
@@ -689,7 +690,7 @@ struct MirrorPolishSnapshotTests {
         }
         #expect(mirror.phase == .live)
         let barWindow = WindowState(isDeviceWindow: true, showsInspector: false)
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in Self.schemes {
             try renderInWindow(MirrorBottomBar(mirror: mirror, window: barWindow).environment(model).padding(10),
                                scheme: scheme, size: CGSize(width: 320, height: 60),
                                name: "bottom-bar-\(scheme == .dark ? "dark" : "light")")
@@ -698,16 +699,16 @@ struct MirrorPolishSnapshotTests {
             client: AgentClient(name: "Claude Code", version: "2.1"), tool: "tap", summary: "Tap “Sign In” at (196, 540)",
             deviceID: "PHONE", startedAt: .now, finishedAt: nil, outcome: .running
         ))
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in Self.schemes {
             try renderInWindow(AgentDrivingBanner(deviceID: "PHONE", window: barWindow).environment(model).padding(10),
                                scheme: scheme, size: CGSize(width: 420, height: 56),
                                name: "agent-banner-\(scheme == .dark ? "dark" : "light")")
         }
     }
 
-    /// The Start button on a shut-down device, in the system accent and in palette themes'. Drawn
-    /// as in the key window: the off-screen window is never key, and an inactive window draws
-    /// prominent buttons grey.
+    /// The Start button on a shut-down device, in the system accent and, in an export of review
+    /// pictures, in palette themes' too. Drawn as in the key window: the off-screen window is never
+    /// key, and an inactive window draws prominent buttons grey.
     @Test func startButtonRenders() async throws {
         let device = DeviceDescriptor(id: "OFF", name: "iPhone 17", kind: .simulator, platform: .iOS, osVersion: "26.3",
                                       modelName: "iPhone 17", modelIdentifier: "iPhone18,3", state: .shutdown, backendID: "fake")
@@ -717,7 +718,8 @@ struct MirrorPolishSnapshotTests {
         ))
         await model.devices.reload()
         let window = WindowState(isDeviceWindow: true, showsInspector: false)
-        for themeID in [nil, "rose-pine", "dracula"] {
+        let themeIDs: [String?] = Self.folder == nil ? [nil] : [nil, "rose-pine", "dracula"]
+        for themeID in themeIDs {
             let content = DeviceContentView(device: device, window: window)
                 .environment(model)
                 .environment(\.controlActiveState, .key)

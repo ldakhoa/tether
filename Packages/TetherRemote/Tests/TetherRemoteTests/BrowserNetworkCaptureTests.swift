@@ -254,14 +254,15 @@ struct BrowserNetworkCaptureTests {
         let loop = try await BrowserLoopback(toolRunner: runner)
         defer { loop.cleanUp() }
         loop.server.setAllowsBrowserNetworkCapture(true)
-        loop.server.setBrowserCaptureGrace(.milliseconds(100))
+        loop.server.setBrowserCaptureGrace(.zero)
         let session = try await loop.pairedSession()
         _ = try await session.callTool("network_start", on: "FAKE-IPHONE")
         session.close()
-        try await Task.sleep(for: .milliseconds(500))
+        try await eventually("the connection to leave") { !loop.server.hasConnectedClients }
+        try await Task.sleep(for: .milliseconds(100))
         #expect(runner.capturing("FAKE-IPHONE"))
         loop.server.setAllowsBrowserNetworkCapture(false)
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(100))
         #expect(runner.capturing("FAKE-IPHONE"))
     }
 
@@ -626,7 +627,10 @@ struct BrowserNetworkCleanupTests {
         #expect(!capture.needsCleanup(device, for: session))
     }
 
-    private func competingStarts(direct: Bool = false) async throws -> Runner {
+    private func competingStarts(
+        direct: Bool = false, on other: BrowserNetworkCapture? = nil
+    ) async throws -> Runner {
+        let capture = other ?? self.capture
         let runner = Runner()
         capture.allowed = true
         let session = direct ? nil : self.session
@@ -644,7 +648,9 @@ struct BrowserNetworkCleanupTests {
 
     @Test(arguments: [true, false], [true, false])
     func aFailedDirectStopRetriesOnlyTheOldPairing(statusUnavailable: Bool, replacement: Bool) async throws {
-        let runner = try await competingStarts(direct: true)
+        let clock = ManualSessionClock()
+        let capture = BrowserNetworkCapture(clock: clock)
+        let runner = try await competingStarts(direct: true, on: capture)
         if !statusUnavailable {
             await runner.loseStatus(false)
             await runner.failNextStop()
@@ -652,12 +658,15 @@ struct BrowserNetworkCleanupTests {
         let attempts = Mutex(0)
         capture.allowed = false
         capture.stopAll(runner: runner, clientName: { _ in "Ana" }) { _ in attempts.withLock { $0 += 1 } }
-        try await eventually("the first automatic attempt") { attempts.withLock { $0 > 0 } }
+        try await eventually("the first automatic attempt") {
+            attempts.withLock { $0 > 0 } && clock.sleeperCount == 1
+        }
         #expect(await runner.captureID == 2)
         if replacement {
             await runner.startUnrelatedCapture()
         }
         await runner.loseStatus(false)
+        clock.advance(by: 1)
         try await eventually("direct cleanup to resume after recovery") { capture.devices(startedBy: "ana").isEmpty }
         #expect(await runner.captureID == (replacement ? 99 : nil))
         let expected: [RemoteToolCall.NetworkCleanup?] = [nil] + (statusUnavailable ? [] : [.capture(2)])
@@ -667,6 +676,8 @@ struct BrowserNetworkCleanupTests {
 
     @Test(arguments: [false, true])
     func aLostDirectStopReplyRetriesOnlyAnUnconfirmedReset(pending: Bool) async throws {
+        let clock = ManualSessionClock()
+        let capture = BrowserNetworkCapture(clock: clock)
         let runner = Runner()
         capture.allowed = true
         _ = try await capture.run(startRequest(), on: runner)
@@ -678,6 +689,8 @@ struct BrowserNetworkCleanupTests {
         capture.stopAll(runner: runner, clientName: { _ in "Ana" }) { _ in done.withLock { $0 = true } }
         try await eventually("the first automatic stop to settle") { done.withLock { $0 } }
         if pending {
+            try await eventually("the reset retry to be scheduled") { clock.sleeperCount == 1 }
+            clock.advance(by: 1)
             try await eventually("the last route to be put back") { capture.devices(startedBy: "ana").isEmpty }
         }
         #expect(capture.devices(startedBy: "ana").isEmpty)
@@ -780,6 +793,8 @@ struct BrowserNetworkCleanupTests {
     }
 
     @Test func aDelayedDirectRetryCannotStopANewCaptureAfterConsentReturns() async throws {
+        let clock = ManualSessionClock()
+        let capture = BrowserNetworkCapture(clock: clock)
         let runner = Runner()
         capture.allowed = true
         _ = try await capture.run(startRequest(), deviceSession: nil, on: runner)
@@ -787,13 +802,14 @@ struct BrowserNetworkCleanupTests {
         let attempts = Mutex(0)
         capture.allowed = false
         capture.stopAll(runner: runner, clientName: { _ in "Ana" }) { _ in attempts.withLock { $0 += 1 } }
-        try await eventually("the refused stop") { attempts.withLock { $0 == 1 } }
+        try await eventually("the refused stop") { attempts.withLock { $0 == 1 } && clock.sleeperCount == 1 }
         var stop = startRequest()
         stop.tool = "network_stop"
         _ = try await runner.call(stop)
         capture.allowed = true
         _ = try await capture.run(startRequest(), deviceSession: nil, on: runner)
-        try await Task.sleep(for: .milliseconds(1300))
+        clock.advance(by: 2)
+        try await Task.sleep(for: .milliseconds(100))
         #expect(await runner.captureID == 2)
         #expect(await runner.stops == [.capture(1), nil])
         #expect(capture.devices(startedBy: "ana") == [device])
@@ -1514,6 +1530,8 @@ struct BrowserNetworkCleanupTests {
     func aGraceExpiredManagedStopRecoversAfterMissedStatus(
         missedStatuses: Int, mac: Bool
     ) async throws {
+        let clock = ManualSessionClock()
+        let capture = BrowserNetworkCapture(clock: clock)
         let runner = Runner()
         capture.allowed = true
         let desktopCall = startRequest(clientID: "desktop", name: "Desktop")
@@ -1521,7 +1539,7 @@ struct BrowserNetworkCleanupTests {
             var stop = self.startRequest(clientID: "desktop", name: "Desktop")
             stop.tool = "network_stop"
             _ = try await runner.call(stop)
-            _ = try await self.capture.run(
+            _ = try await capture.run(
                 self.startRequest(clientID: "laptop", name: "Laptop"), deviceSession: self.session, on: runner)
             await runner.loseStatus(true)
         }
@@ -1539,8 +1557,11 @@ struct BrowserNetworkCleanupTests {
         capture.clientLeft("laptop", name: "Laptop", runner: runner) { _ in
             settled.withLock { $0 += 1 }
         }
-        let timeout: Duration = missedStatuses == 1 ? .seconds(5) : .seconds(12)
-        try await eventually("the grace-expired managed stop to settle without handover", timeout: timeout) {
+        if missedStatuses == 3 {
+            try await eventually("the failed stop to arm a retry") { clock.sleeperCount == 1 }
+            clock.advance(by: 1)
+        }
+        try await eventually("the grace-expired managed stop to settle without handover") {
             settled.withLock { $0 > 0 } && capture.devices(startedBy: "laptop").isEmpty
         }
         #expect(await runner.failedStatuses == failedBefore + missedStatuses)
@@ -1554,6 +1575,8 @@ struct BrowserNetworkCleanupTests {
     func aFailedStartFromAnotherPairingDoesNotCancelPendingDirectRouteReset(
         macReplacement: Bool
     ) async throws {
+        let clock = ManualSessionClock()
+        let capture = BrowserNetworkCapture(clock: clock)
         let runner = Runner()
         capture.allowed = true
         capture.grace = .zero
@@ -1564,7 +1587,7 @@ struct BrowserNetworkCleanupTests {
             firstAttempt.withLock { $0 = true }
         }
         try await eventually("the first route reset failure to settle") {
-            firstAttempt.withLock { $0 }
+            firstAttempt.withLock { $0 } && clock.sleeperCount == 1
         }
         try #require(await runner.captureID == nil)
         try #require(await runner.pending)
@@ -1577,7 +1600,9 @@ struct BrowserNetworkCleanupTests {
         #expect(await runner.captureID == nil)
         #expect(await runner.pending)
 
+        #expect(clock.sleeperCount == 1)
         if macReplacement { await runner.startUnrelatedCapture() }
+        clock.advance(by: 1)
         try await eventually("the pending direct route reset to settle while B stays connected") {
             capture.devices(startedBy: "ana").isEmpty && capture.devices(startedBy: "ben").isEmpty
         }
@@ -1589,6 +1614,8 @@ struct BrowserNetworkCleanupTests {
     /// When a connected pairing genuinely replaces a pending direct route with a new
     /// capture, the earlier pairing's retry must leave it alone until B disconnects.
     @Test func aGenuineReplacementAfterAPendingDirectRouteStopsOnlyTheReplacement() async throws {
+        let clock = ManualSessionClock()
+        let capture = BrowserNetworkCapture(clock: clock)
         let runner = Runner()
         capture.allowed = true
         capture.grace = .zero
@@ -1599,7 +1626,7 @@ struct BrowserNetworkCleanupTests {
             firstAttempt.withLock { $0 = true }
         }
         try await eventually("the first route reset failure to settle") {
-            firstAttempt.withLock { $0 }
+            firstAttempt.withLock { $0 } && clock.sleeperCount == 1
         }
         try #require(await runner.captureID == nil)
         try #require(await runner.pending)
@@ -1611,7 +1638,8 @@ struct BrowserNetworkCleanupTests {
         #expect(capture.devices(startedBy: "ana").isEmpty)
         #expect(capture.devices(startedBy: "ben") == [device])
 
-        try await Task.sleep(for: .milliseconds(1300))
+        #expect(clock.sleeperCount == 0)
+        clock.advance(by: 1)
         #expect(await runner.captureID == 2)
         #expect(await !runner.pending)
         #expect(await runner.stops == [.capture(1)])
@@ -1631,6 +1659,8 @@ struct BrowserNetworkCleanupTests {
     func anExplicitStopWithOpenTabRetriesConfirmedPendingRoute(
         macReplacement: Bool
     ) async throws {
+        let clock = ManualSessionClock()
+        let capture = BrowserNetworkCapture(clock: clock)
         let runner = Runner()
         capture.allowed = true
         _ = try await capture.run(startRequest(clientID: "ana", name: "Ana"), on: runner)
@@ -1645,7 +1675,9 @@ struct BrowserNetworkCleanupTests {
         try #require(await runner.stops == [nil])
         try #require(capture.devices(startedBy: "ana") == [device])
 
+        try await eventually("the failed stop to arm a retry") { clock.sleeperCount == 1 }
         if macReplacement { await runner.startUnrelatedCapture() }
+        clock.advance(by: 1)
         try await eventually("the explicit stop's pending route to settle with the tab open") {
             capture.devices(startedBy: "ana").isEmpty
         }
@@ -1657,6 +1689,8 @@ struct BrowserNetworkCleanupTests {
     /// Starting again after an explicit stop leaves a confirmed pending route must
     /// keep the new capture alive past the earlier retry and stop only that capture.
     @Test func aStartAfterFailedExplicitStopWithOpenTabReplacesTheRetry() async throws {
+        let clock = ManualSessionClock()
+        let capture = BrowserNetworkCapture(clock: clock)
         let runner = Runner()
         capture.allowed = true
         _ = try await capture.run(startRequest(clientID: "ana", name: "Ana"), on: runner)
@@ -1669,12 +1703,14 @@ struct BrowserNetworkCleanupTests {
         try #require(await runner.captureID == nil)
         try #require(await runner.pending)
         try #require(capture.devices(startedBy: "ana") == [device])
+        try await eventually("the failed stop to arm a retry") { clock.sleeperCount == 1 }
 
         _ = try await capture.run(startRequest(clientID: "ana", name: "Ana"), on: runner)
         #expect(await runner.captureID == 2)
         #expect(await !runner.pending)
 
-        try await Task.sleep(for: .milliseconds(1300))
+        #expect(clock.sleeperCount == 0)
+        clock.advance(by: 1)
         #expect(await runner.captureID == 2)
         #expect(await !runner.pending)
         #expect(await runner.stops == [nil])

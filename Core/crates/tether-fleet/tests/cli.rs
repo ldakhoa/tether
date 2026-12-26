@@ -134,7 +134,8 @@ fn android_doctor_with_serve_adds_the_lines_for_leased_emulators() {
             "serve_acceleration",
             "serve_disk",
             "serve_memory",
-            "serve_virtual"
+            "serve_virtual",
+            "serve_helper"
         ]
     );
     assert!(json["common"].is_null());
@@ -1642,12 +1643,14 @@ fn junit_import_uses_only_the_writer_and_aborts_partial_uploads() {
             let create = request("", "201 Created", &format!(r#"{{"id":"{id}"}}"#));
             assert_eq!(create["buildId"], 42);
             assert_eq!(create["flows"][0]["name"], "login");
+            // This hub does not say that it stored the result, so it is posted again.
+            assert_eq!(create["flows"][0]["result"]["status"], "failed");
             let result = request(
                 &format!("/{id}/flows/0"),
                 "200 OK",
                 if abort { "{}" } else { r#"{"ok":true}"# },
             );
-            assert_eq!(result["status"], "failed");
+            assert_eq!(result, create["flows"][0]["result"]);
             let finish = request(&format!("/{id}/finish"), "200 OK", r#"{"ok":true}"#);
             assert_eq!(finish["status"], if abort { "aborted" } else { "failed" });
         });
@@ -1669,10 +1672,117 @@ fn junit_import_uses_only_the_writer_and_aborts_partial_uploads() {
     }
 }
 
+const RUN: &str = "/api/v1/runs/00000000-0000-4000-8000-00000000a001";
+
+/// Imports `report` with its messages into a hub that gives `answers` first and then takes every
+/// request. Returns the path and body of each request, up to the one that ends the run.
+fn import(report: &str, answers: Vec<(u16, Value)>, expected: i32) -> Vec<(String, Value)> {
+    let home = tempdir().unwrap();
+    fs::write(home.path().join("report.xml"), report).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let mut answers = answers.into_iter();
+        let mut requests = Vec::new();
+        loop {
+            let (status, body) = answers.next().unwrap_or((200, json!({"ok":true})));
+            let body = body.to_string();
+            let reply = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let request = exchange(&listener, &reply);
+            let path = request.headers.split(' ').nth(1).unwrap().to_owned();
+            let ended = path.ends_with("/finish");
+            requests.push((path, serde_json::from_slice(&request.body).unwrap()));
+            if ended {
+                return requests;
+            }
+        }
+    });
+    invoke(
+        cli(home.path()).args([
+            "runs",
+            "import",
+            "report.xml",
+            "--hub",
+            &origin,
+            "--share-messages",
+        ]),
+        expected,
+    );
+    server.join().unwrap()
+}
+
+fn created(stored: bool) -> (u16, Value) {
+    let mut answer = json!({"id":RUN.rsplit('/').next()});
+    if stored {
+        answer["resultsStored"] = json!(true);
+    }
+    (201, answer)
+}
+
+#[test]
+fn junit_import_sends_the_results_with_the_run_unless_the_hub_cannot_take_them() {
+    let suite = |cases: String| format!("<testsuite>{cases}</testsuite>");
+    let report = suite(
+        "<testcase name='ok'/>".repeat(498)
+            + "<testcase name='bad'><failure message='No reply'/></testcase><testcase name='later'><skipped/></testcase>",
+    );
+    let one_by_one = |requests: &[(String, Value)], count: usize| {
+        assert_eq!(requests.len(), count + 1);
+        for (index, (path, _)) in requests[..count].iter().enumerate() {
+            assert_eq!(*path, format!("{RUN}/flows/{index}"));
+        }
+        assert_eq!(requests[count].0, format!("{RUN}/finish"));
+    };
+
+    let together = import(&report, vec![created(true)], 1);
+    let paths: Vec<_> = together.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["/api/v1/runs", &format!("{RUN}/finish")]);
+    let flows = together[0].1["flows"].as_array().unwrap();
+    assert_eq!(flows.len(), 500);
+    assert_eq!(flows[498]["result"]["failureMessage"], "No reply");
+    assert_eq!(flows[499]["result"]["status"], "skipped");
+    assert_eq!(together[1].1, json!({"status":"failed","exitCode":1}));
+
+    // An older hub does not say that it stored them.
+    let apart = import(&report, vec![created(false)], 1);
+    assert_eq!(apart[0], together[0]);
+    one_by_one(&apart[1..], 500);
+    for ((_, sent), flow) in apart[1..].iter().zip(flows) {
+        assert_eq!(*sent, flow["result"]);
+    }
+    println!(
+        "MEASURE requests for an import of 500 cases: {} one by one, {} together",
+        apart.len(),
+        together.len()
+    );
+
+    // The hub cannot tell which device the results are about, and takes the run without them.
+    let refusal = json!({"error":"Name the device.","code":"nothing_kept","retryable":false});
+    let single = suite("<testcase name='ok'/>".into());
+    let refused = import(&single, vec![(409, refusal), created(false)], 0);
+    assert_eq!(refused[0].1["flows"][0]["result"]["status"], "passed");
+    assert_eq!(refused[1].0, "/api/v1/runs");
+    assert_eq!(refused[1].1["flows"], json!([{"name":"ok"}]));
+    one_by_one(&refused[2..], 1);
+
+    // Together these are larger than one request may be.
+    let message = "x".repeat(4000);
+    let long =
+        format!("<testcase name='bad'><failure message='{message}'/></testcase>").repeat(300);
+    let large = import(&suite(long), vec![created(false)], 1);
+    assert_eq!(large[0].1["flows"], json!(vec![json!({"name":"bad"}); 300]));
+    one_by_one(&large[1..], 300);
+    assert_eq!(large[300].1["failureMessage"], message);
+}
+
 /// Starts `mcp --allow-devices` against a hub that answers the device list with `status`, waits
-/// until the hub has been asked, then closes the client's input. Returns what was written to
-/// standard error.
-fn mcp_start(status: &str, body: &str) -> String {
+/// until the hub has been asked and, when `refusal` is given, until standard error says it, then
+/// closes the client's input. Returns what was written to standard error.
+fn mcp_start(status: &str, body: &str, refusal: Option<&str>) -> String {
     let home = tempdir().unwrap();
     let (origin, hub) = hub(status, body);
     let mut child = cli(home.path())
@@ -1688,29 +1798,51 @@ fn mcp_start(status: &str, body: &str) -> String {
             .headers
             .starts_with("GET /api/v1/devices ")
     );
-    // The sentence is written after the hub's answer; give it time before the input closes.
-    thread::sleep(Duration::from_millis(500));
-    drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
-    for secret in [TOKEN, WRITER] {
-        assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
+    let mut errors = child.stderr.take().unwrap();
+    let (sender, written) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut chunk = [0; 1024];
+        loop {
+            let length = std::io::Read::read(&mut errors, &mut chunk).unwrap();
+            if length == 0 || sender.send(chunk[..length].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut stderr = Vec::new();
+    if let Some(refusal) = refusal {
+        // The sentence is written after the hub's answer, while the input is still open.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !String::from_utf8_lossy(&stderr).contains(refusal) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match written.recv_timeout(left) {
+                Ok(chunk) => stderr.extend(chunk),
+                Err(error) => panic!("{error}: {}", String::from_utf8_lossy(&stderr)),
+            }
+        }
+    } else {
+        // Nothing should be said about the token; give a wrong warning time to appear.
+        thread::sleep(Duration::from_millis(500));
     }
-    String::from_utf8(output.stderr).unwrap()
+    drop(child.stdin.take());
+    child.wait_with_output().unwrap();
+    reader.join().unwrap();
+    stderr.extend(written.try_iter().flatten());
+    for secret in [TOKEN, WRITER] {
+        assert!(!String::from_utf8_lossy(&stderr).contains(secret));
+    }
+    String::from_utf8(stderr).unwrap()
 }
 
 #[test]
 fn mcp_with_device_access_names_a_token_that_may_not_control_devices_when_it_starts() {
-    let stderr = mcp_start("403 Forbidden", r#"{"error":"forbidden"}"#);
-    assert!(
-        stderr.contains("the token is not allowed to do this (HTTP 403). Controlling devices"),
-        "{stderr}"
-    );
-    let stderr = mcp_start("401 Unauthorized", r#"{"error":"no"}"#);
-    assert!(
-        stderr.contains("did not accept the token (HTTP 401)"),
-        "{stderr}"
-    );
-    let stderr = mcp_start("200 OK", EMPTY);
+    let refusal = "the token is not allowed to do this (HTTP 403). Controlling devices";
+    let stderr = mcp_start("403 Forbidden", r#"{"error":"forbidden"}"#, Some(refusal));
+    assert!(stderr.contains(refusal), "{stderr}");
+    let refusal = "did not accept the token (HTTP 401)";
+    let stderr = mcp_start("401 Unauthorized", r#"{"error":"no"}"#, Some(refusal));
+    assert!(stderr.contains(refusal), "{stderr}");
+    let stderr = mcp_start("200 OK", EMPTY, None);
     assert!(!stderr.contains("token"), "{stderr}");
     assert!(
         stderr.contains("the client closed the connection before the session started"),
@@ -2356,7 +2488,7 @@ fn booking_wait_is_a_bounded_status_read() {
 }
 
 #[test]
-fn booking_renewal_names_the_total_budget_and_rejects_reselection() {
+fn booking_renewal_names_the_total_budget() {
     let home = tempdir().unwrap();
     let id = invoke(cli(home.path()).args(["bookings", "new-id"]), 0);
     let id = id.trim();
@@ -2375,13 +2507,6 @@ fn booking_renewal_names_the_total_budget_and_rejects_reselection() {
     assert_eq!(
         serde_json::from_slice::<Value>(&request.body).unwrap(),
         serde_json::json!({"leaseSeconds":90})
-    );
-    invoke(
-        cli(home.path())
-            .env("TETHER_HUB_URL", &origin)
-            .args(args)
-            .args(["--session", &"s".repeat(43)]),
-        2,
     );
 }
 
@@ -3343,7 +3468,7 @@ fn waiting_for_a_booking_ends_with_its_device_its_end_or_its_first_change() {
         &[],
         0,
     );
-    let (said, _) = wait(&[creating, creating, booting], &["--any-change"], 0);
+    let (said, _) = wait(&[creating, booting], &["--any-change"], 0);
     assert_eq!(
         serde_json::from_str::<Value>(&said).unwrap()["creation"]["stage"],
         "booting"
@@ -3392,17 +3517,6 @@ fn a_booking_is_handed_over_and_taken_back_by_its_id() {
         let words = ["handover", BOOKING_ID, "--allow", allow];
         bookings(home.path(), "http://127.0.0.1:9", &words, 2);
     }
-}
-
-#[test]
-fn direct_holds_are_listed_behind_the_bookings() {
-    let home = tempdir().unwrap();
-    let (origin, _server) = hub_with(&[
-        r#"{"items":[{"requestId":"one"}],"direct":[{"kind":"direct","status":"attached"}]}"#,
-    ]);
-    let said: Value = serde_json::from_str(&bookings(home.path(), &origin, &["list"], 0)).unwrap();
-    assert_eq!(said["items"].as_array().unwrap().len(), 2);
-    assert_eq!(said["items"][1]["kind"], "direct");
 }
 
 /// `tether-fleet admin` with the administrator token, which must never be the API token.

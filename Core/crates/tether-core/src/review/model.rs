@@ -144,16 +144,6 @@ impl AnnotationShape {
             Self::Text { at, .. } => Some(*at),
         }
     }
-
-    /// Short human label describing how the region was marked.
-    pub fn style_label(&self) -> &'static str {
-        match self {
-            Self::Rect { .. } => "rect",
-            Self::Arrow { .. } => "arrow",
-            Self::Freehand { .. } => "freehand",
-            Self::Text { .. } => "text",
-        }
-    }
 }
 
 /// An accessibility element captured at freeze time and anchored to a note.

@@ -134,9 +134,9 @@ Settings. `--allow all` does not cover that approval; `--allow unlock_device` do
 saved, Tether asks the person at the Mac to unlock the device, or asks for the passcode in this
 terminal when nobody is there.
 
-The passcode is 4 or 6 digits. It is not shown while you type, and Return alone declines. It is
-sent to the device once: if the device stays locked, Tether does not try again and does not save
-it. No option takes a passcode, and Tether never asks for one through `--url` or a hub: enter it
+The passcode can have any length up to 128 characters and contain letters and symbols of a US
+keyboard. It is not shown while you type, and Return alone declines. It is sent to the device once:
+if the device stays locked, Tether does not try again and does not save it. No option takes a passcode, and Tether never asks for one through `--url` or a hub: enter it
 on the Mac that has the device, or on its browser page.
 
 A device that is not locked but shows a prompt for its passcode, as iOS does before it lets Tether's

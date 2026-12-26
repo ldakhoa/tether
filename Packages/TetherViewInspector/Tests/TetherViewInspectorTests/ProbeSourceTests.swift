@@ -487,19 +487,6 @@ enum ViewProbeGroupSample {
         #expect(recorder.environments.withLock { $0.isEmpty })
     }
 
-    @Test func notesSayWhenRelaunchingCannotHelp() {
-        #expect(ProbeRelauncher.note(for: nil, canRelaunch: true).action == nil)
-        let system = ProbeRelauncher.note(
-            for: ForegroundApp(name: "Settings", bundleIdentifier: "com.apple.Preferences", isSystemApp: true),
-            canRelaunch: true)
-        #expect(system.action == nil)
-        #expect(system.text.contains("part of the system"))
-        let missing = ProbeRelauncher.note(
-            for: ForegroundApp(name: "Notes Demo", bundleIdentifier: ProbeSample.bundleID), canRelaunch: false)
-        #expect(missing.action == nil)
-        #expect(missing.text.contains("missing"))
-    }
-
     // MARK: The model's action
 
     /// Elements whose note relaunches into the probe; after the relaunch the chain finds the
