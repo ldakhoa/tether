@@ -108,7 +108,7 @@ struct InputPacerTests {
             await withCheckedContinuation { done in TSBDispatchPrecisely(0.1, queue) { done.resume() } }
             late.append(clock.now - due)
         }
-        // The middle one, so that a moment when the Mac is busy does not count.
+        // real-time: A test clock would hide timer coalescing. The median filters out brief stalls.
         #expect(late.sorted()[7] < .milliseconds(4))
     }
 }
