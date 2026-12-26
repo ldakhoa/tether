@@ -106,8 +106,13 @@ impl NetworkHost for SerialNetwork {
     async fn clear(&self, device_id: &str) -> NetworkResult<()> {
         self.inner.clear(device_id).await
     }
-    async fn export_har(&self, device_id: &str, ids: Option<Vec<u64>>) -> NetworkResult<Vec<u8>> {
-        self.inner.export_har(device_id, ids).await
+    async fn export_har(
+        &self,
+        device_id: &str,
+        ids: Option<Vec<u64>>,
+        file: &std::path::Path,
+    ) -> NetworkResult<usize> {
+        self.inner.export_har(device_id, ids, file).await
     }
     async fn curl_command(&self, request_id: u64) -> NetworkResult<String> {
         self.inner.curl_command(request_id).await

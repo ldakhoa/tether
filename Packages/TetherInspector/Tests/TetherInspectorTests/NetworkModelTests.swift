@@ -381,10 +381,91 @@ import TetherInspectorTesting
         #expect(await model.curlCommand(for: 99) == nil)
         #expect(model.errorMessage == "The request is no longer recorded.")
 
-        #expect(await model.harData() != nil)
+        model.errorMessage = nil
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Test iPhone.har")
+        await model.exportHAR(to: url)
+        #expect(try String(contentsOf: url, encoding: .utf8).contains(#""status":200"#))
         model.showsErrorsOnly = true
-        #expect(await model.harData() != nil)
+        await model.exportHAR(to: url)
+        #expect(try !String(contentsOf: url, encoding: .utf8).contains(#""status":200"#))
         #expect(service.calls.suffix(2) == [.exportHAR(deviceID, nil), .exportHAR(deviceID, [1])])
+        #expect(model.errorMessage == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Test iPhone.har"])
+    }
+
+    @Test func aFailedExportLeavesTheFileThatWasThere() async throws {
+        service.setRequests([request(1)], for: deviceID)
+        let model = NetworkModel(session: base, service: service)
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "mine.har")
+        try Data("an earlier export".utf8).write(to: url)
+        service.setExportError(POSIXError(.ENOSPC))
+        await model.exportHAR(to: url)
+        #expect(model.errorMessage?.contains("mine.har") == true, "\(model.errorMessage ?? "no error")")
+        #expect(try String(contentsOf: url, encoding: .utf8) == "an earlier export")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["mine.har"])
+    }
+
+    @Test func anExportThatCannotBeSavedSaysWhatFoundationSays() async throws {
+        let model = NetworkModel(session: base, service: service)
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for url in [folder.appending(path: "missing/mine.har"), URL(filePath: "/System/mine.har")] {
+            await model.exportHAR(to: url)
+            let expected = #expect(throws: (any Error).self) { try Data().write(to: url, options: .atomic) }
+            #expect(model.errorMessage == expected?.localizedDescription)
+        }
+    }
+
+    @Test func anExportKeepsPermissionsAndLinks() async throws {
+        let model = NetworkModel(session: base, service: service)
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (real, link) = (folder.appending(path: "real.har"), folder.appending(path: "link.har"))
+        #expect(FileManager.default.createFile(atPath: real.path, contents: nil, attributes: [.posixPermissions: 0o600]))
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        await model.exportHAR(to: link)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == real.path)
+        #expect(try String(contentsOf: real, encoding: .utf8).contains("entries"))
+        #expect(try FileManager.default.attributesOfItem(atPath: real.path)[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test func anExportReplacesAReadOnlyFile() async throws {
+        let model = NetworkModel(session: base, service: service)
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "mine.har")
+        #expect(FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o444]))
+        await model.exportHAR(to: url)
+        #expect(model.errorMessage == nil)
+        #expect(try String(contentsOf: url, encoding: .utf8).contains("entries"))
+        #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o444)
+    }
+
+    @Test func anExportWritesInPlaceWhereItMayNotAddAFile() async throws {
+        let model = NetworkModel(session: base, service: service)
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "mine.har")
+        try Data("an earlier export".utf8).write(to: url)
+        // Files here may be written and removed, but not added.
+        let chmod = try Process.run(
+            URL(filePath: "/bin/chmod"), arguments: ["+a", "everyone deny add_file", folder.path])
+        chmod.waitUntilExit()
+        #expect(chmod.terminationStatus == 0)
+        #expect(throws: (any Error).self) { try Data().write(to: folder.appending(path: "other.har")) }
+        await model.exportHAR(to: url)
+        #expect(model.errorMessage == nil)
+        #expect(try String(contentsOf: url, encoding: .utf8).contains("entries"))
+
+        // A failure names the chosen file and does not remove it.
+        service.setExportError(POSIXError(.ENOSPC))
+        await model.exportHAR(to: url)
+        #expect(model.errorMessage?.contains("mine.har") == true, "\(model.errorMessage ?? "no error")")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["mine.har"])
     }
 
     @Test func suggestsFileNamesFromTheMediaType() {

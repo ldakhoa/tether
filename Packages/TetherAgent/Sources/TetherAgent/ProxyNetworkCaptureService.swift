@@ -301,8 +301,14 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService, NetworkReq
         engine.clear(deviceId: deviceID.rawValue)
     }
 
-    public func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?) async throws -> Data {
-        await engine.exportHar(deviceId: deviceID.rawValue, ids: requestIDs)
+    @discardableResult
+    public func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?, to file: URL) async throws -> Int {
+        do {
+            let path = file.path(percentEncoded: false)
+            return Int(clamping: try await engine.exportHar(deviceId: deviceID.rawValue, ids: requestIDs, file: path))
+        } catch FfiNetworkExportError.NotWritten(let code) {
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
     }
 
     public func curlCommand(for requestID: NetworkRequest.ID) async throws -> String {

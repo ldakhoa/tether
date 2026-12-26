@@ -27,6 +27,7 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
         var stopError: String?
         var bodyError: String?
         var conditionsError: String?
+        var exportError: POSIXError?
         var startDelay: Duration = .zero
         var calls: [Call] = []
     }
@@ -81,6 +82,11 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
             return Array(state.eventSubscribers[request.deviceID, default: [:]].values)
         }
         for subscriber in subscribers { subscriber.yield(.request(request)) }
+    }
+
+    /// Makes exports fail after writing to their file, as on a full disk.
+    public func setExportError(_ error: POSIXError?) {
+        state.withLock { $0.exportError = error }
     }
 
     /// Drops requests, as the service does to stay within its limit.
@@ -258,7 +264,8 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
         for subscriber in subscribers { subscriber.yield(.snapshot([])) }
     }
 
-    public func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?) async throws -> Data {
+    @discardableResult
+    public func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?, to file: URL) async throws -> Int {
         let requests = state.withLock { state in
             state.calls.append(.exportHAR(deviceID, requestIDs))
             return state.requests[deviceID, default: []]
@@ -271,7 +278,9 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
             ]
         }
         let har: [String: Any] = ["log": ["version": "1.2", "creator": ["name": "Tether"], "entries": entries]]
-        return try JSONSerialization.data(withJSONObject: har, options: [.sortedKeys])
+        try JSONSerialization.data(withJSONObject: har, options: [.sortedKeys]).write(to: file)
+        if let error = state.withLock({ $0.exportError }) { throw error }
+        return entries.count
     }
 
     public func curlCommand(for requestID: NetworkRequest.ID) async throws -> String {

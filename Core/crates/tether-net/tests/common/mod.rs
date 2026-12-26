@@ -324,6 +324,16 @@ impl Harness {
         CertificateDer::from(self.engine.root_certificate_der().unwrap())
     }
 
+    /// The device's requests exported as HAR, parsed.
+    pub fn har(&self, ids: Option<&[u64]>) -> serde_json::Value {
+        let file = self.dir.join("export.har");
+        let count = self.engine.export_har(&self.device, ids, &file).unwrap();
+        let har: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(har["log"]["entries"].as_array().unwrap().len(), count);
+        har
+    }
+
     /// Waits until a recorded request matches.
     pub async fn wait_for(&self, what: &str, pred: impl Fn(&Request) -> bool) -> Request {
         let deadline = Instant::now() + Duration::from_secs(10);

@@ -333,14 +333,22 @@ extension ProxySuites {
             #expect(!responseBody.isTruncated)
             #expect(server.receivedBodies == ["hello"])
 
-            let har = try JSONSerialization.jsonObject(with: try await service.exportHAR(deviceID: deviceID, requestIDs: nil))
+            let file = FileManager.default.temporaryDirectory.appending(path: "TetherExport-\(UUID().uuidString).har")
+            defer { try? FileManager.default.removeItem(at: file) }
+            #expect(try await service.exportHAR(deviceID: deviceID, requestIDs: nil, to: file) == 1)
+            let har = try JSONSerialization.jsonObject(with: Data(contentsOf: file))
             let log = try #require((har as? [String: Any])?["log"] as? [String: Any])
             #expect(log["version"] as? String == "1.2")
             let entries = try #require(log["entries"] as? [[String: Any]])
             #expect(entries.count == 1)
             #expect((entries.first?["request"] as? [String: Any])?["url"] as? String == url.absoluteString)
-            let none = try JSONSerialization.jsonObject(with: try await service.exportHAR(deviceID: deviceID, requestIDs: [entry.id + 1000]))
+            #expect(try await service.exportHAR(deviceID: deviceID, requestIDs: [entry.id + 1000], to: file) == 0)
+            let none = try JSONSerialization.jsonObject(with: Data(contentsOf: file))
             #expect(((none as? [String: Any])?["log"] as? [String: Any])?["entries"] as? [Any] != nil)
+            let missing = file.appending(path: "no-folder.har")
+            await #expect(throws: POSIXError(.ENOTDIR)) {
+                try await service.exportHAR(deviceID: deviceID, requestIDs: nil, to: missing)
+            }
 
             let curl = try await service.curlCommand(for: entry.id)
             #expect(curl.hasPrefix("curl"))

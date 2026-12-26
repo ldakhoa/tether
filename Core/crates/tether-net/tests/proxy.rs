@@ -975,8 +975,7 @@ async fn har_and_curl_exports() {
         .wait_for("get", |r| r.method == "GET" && completed(r))
         .await;
 
-    let har: serde_json::Value =
-        serde_json::from_slice(&h.engine.export_har(&h.device, None)).unwrap();
+    let har = h.har(None);
     let entries = har["log"]["entries"].as_array().unwrap();
     assert_eq!(har["log"]["version"], "1.2");
     assert_eq!(entries.len(), 2);
@@ -993,8 +992,7 @@ async fn har_and_curl_exports() {
             .unwrap()
             .ends_with('Z')
     );
-    let only: serde_json::Value =
-        serde_json::from_slice(&h.engine.export_har(&h.device, Some(&[post.id]))).unwrap();
+    let only = h.har(Some(&[post.id]));
     assert_eq!(only["log"]["entries"].as_array().unwrap().len(), 1);
 
     let curl = h.engine.curl_command(post.id).unwrap();
