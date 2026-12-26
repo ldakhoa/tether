@@ -122,8 +122,12 @@ mcp-publisher publish
 ```
 
 Clients that install servers from the registry run `npx @tether-cli/tether@<version> tether-mcp`,
-which `tether.sh` hands to the stdio helper `bin/tether-mcp`. The Claude Code plugin
-(`.claude-plugin/plugin.json`) runs the same command at `@latest` and needs no change per release.
+which `tether.sh` hands to the stdio helper `bin/tether-mcp`. The
+[Claude Code plugin](../../Core/crates/tether-cli/skill/README.md) runs the same command at the
+version its manifest names, because Claude's plugin directory refuses a plugin that runs `@latest`.
+Once npm has the new release, set both `version` and the package version in
+`Core/crates/tether-cli/skill/.claude-plugin/plugin.json` to it. Before that, a plugin that is
+installed or updated would ask npm for a package it does not have.
 
 The Mac app and the `tether` command share one version number, so one GitHub release carries both:
 attach the archive to the Mac app's release, tagged `v<version>`, alongside the disk image and the

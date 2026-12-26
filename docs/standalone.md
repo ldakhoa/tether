@@ -496,8 +496,9 @@ the like). Start `tether serve` in a terminal before the agent to answer them th
 
 From version 0.4.2, the npm package is listed as `io.github.ldakhoa/tether` in the
 [MCP Registry](https://registry.modelcontextprotocol.io), from which MCP clients install it and
-run `npx @tether-cli/tether tether-mcp`. The repository is also a Claude Code plugin with the MCP
-server, the agent skill and a device-driving agent:
+run `npx @tether-cli/tether tether-mcp`. The repository also holds a
+[Claude Code plugin](../Core/crates/tether-cli/skill/README.md) with the MCP server, the agent skill
+and a device-driving agent:
 
 ```sh
 claude plugin install tether --marketplace ldakhoa/tether
@@ -521,7 +522,7 @@ subscription or key already in use; Tether asks for no model key. Use it in one 
   calling the tools itself.
 
 The agent is defined in
-[`Core/crates/tether-cli/agents/device-driver.md`](../Core/crates/tether-cli/agents/device-driver.md).
+[`Core/crates/tether-cli/skill/agents/device-driver.md`](../Core/crates/tether-cli/skill/agents/device-driver.md).
 Other clients have no such agent yet; their models call the same tools directly.
 
 These entries run the npm package, so they need Node.js. With the Mac app installed they reach

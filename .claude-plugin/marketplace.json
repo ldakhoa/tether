@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "tether",
-      "source": "./",
+      "source": "./Core/crates/tether-cli/skill",
       "description": "Drive iOS simulators, Android emulators and real devices through Tether's MCP server, skill and device-driving agent."
     }
   ]

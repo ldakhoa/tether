@@ -11,8 +11,8 @@ Core/
   crates/tether-ffi             UniFFI bindings (staticlib) used by Packages/TetherAgent
   crates/tether-mcp             `tether-mcp`, the stdio helper agents launch
   crates/tether-cli             `tether`, the command-line tool (with `tether hub`, over tether-hub),
-                                the agent skill it installs and the Claude Code plugin's
-                                device-driving agent
+                                the agent skill it installs and, in `skill/`, the Claude
+                                Code plugin around it
   crates/tether-android-host    Android emulators on a Linux or macOS machine without the app: one
                                 private folder, adb server and emulator per worker
   crates/tether-components      installs and removes iOS runtimes and Android images on a Mac, with
