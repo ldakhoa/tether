@@ -19,47 +19,38 @@ struct RecordingTimingTests {
             let drawn = Double(number) / 60
             return NumberedPicture(number, drawn: drawn, arrived: (30..<36).contains(number) ? 36.0 / 60 : drawn + late[number % late.count])
         }
-        let onTime = { (movie: Movie) in movie.allSatisfy { abs($0.time - Double($0.number) / 60) < 0.0001 } }
-        let movie = try await record(pictures) { $0.map(\.number) == Array(0..<60) && onTime($0) }
+        let movie = try await record(pictures)
         #expect(movie.map(\.number) == Array(0..<60))
-        #expect(onTime(movie), "\(movie)")
+        #expect(movie.allSatisfy { abs($0.time - Double($0.number) / 60) < 0.0001 }, "\(movie)")
     }
 
     @Test("a display that does not say when it drew its pictures loses none, however unevenly they come")
     func withoutTimes() async throws {
         let late = [0, 3, 9, 1, 6, 0, 12, 2].map { $0 / 1000.0 }
         let pictures = (0..<60).map { NumberedPicture($0, drawn: nil, arrived: Double($0) / 60 + late[$0 % late.count]) }
-        // None before it was there, and none much later.
-        let onTime = { (movie: Movie) in
-            zip(pictures, movie).allSatisfy { picture, shown in (-0.0001...0.0167).contains(shown.time - picture.arrived) }
-        }
-        let movie = try await record(pictures) { $0.map(\.number) == Array(0..<60) && onTime($0) }
+        let movie = try await record(pictures)
         #expect(movie.map(\.number) == Array(0..<60))
-        #expect(onTime(movie), "\(movie)")
+        // None before it was there, and none much later.
+        for (picture, shown) in zip(pictures, movie) {
+            #expect((-0.0001...0.0167).contains(shown.time - picture.arrived), "\(shown)")
+        }
     }
 
     @Test("a display that runs a little faster than its nominal rate loses no picture")
     func hairFaster() async throws {
-        let movie = try await record((0..<60).map { NumberedPicture($0, drawn: Double($0) / 60.1, arrived: Double($0) / 60.1) }) {
-            $0.map(\.number) == Array(0..<60)
-        }
+        let movie = try await record((0..<60).map { NumberedPicture($0, drawn: Double($0) / 60.1, arrived: Double($0) / 60.1) })
         #expect(movie.map(\.number) == Array(0..<60))
     }
 
     @Test("of a faster display every second picture is shown, at its own time")
     func fasterDisplay() async throws {
-        let gaps = { (movie: Movie) in zip(movie, movie.dropFirst()).map { $1.time - $0.time } }
+        let movie = try await record((0...60).map { NumberedPicture($0, drawn: Double($0) / 120, arrived: Double($0) / 120) }, together: 2)
+        let gaps = zip(movie, movie.dropFirst()).map { $1.time - $0.time }
+        #expect(gaps.allSatisfy { $0 > 0.0165 }, "\(gaps)")
         // How fast it is shows after a few pictures.
-        let settled = { (movie: Movie) in movie.filter { $0.number >= 20 } }
-        let expected = Array(stride(from: 20, through: 60, by: 2))
-        let onTime = { (movie: Movie) in settled(movie).allSatisfy { abs($0.time - Double($0.number) / 120) < 0.0001 } }
-        let pictures = (0...60).map { NumberedPicture($0, drawn: Double($0) / 120, arrived: Double($0) / 120) }
-        let movie = try await record(pictures, together: 2) {
-            gaps($0).allSatisfy { $0 > 0.0165 } && settled($0).map(\.number) == expected && onTime($0)
-        }
-        #expect(gaps(movie).allSatisfy { $0 > 0.0165 }, "\(gaps(movie))")
-        #expect(settled(movie).map(\.number) == expected)
-        #expect(onTime(movie), "\(movie)")
+        let settled = movie.filter { $0.number >= 20 }
+        #expect(settled.map(\.number) == Array(stride(from: 20, through: 60, by: 2)))
+        #expect(settled.allSatisfy { abs($0.time - Double($0.number) / 120) < 0.0001 }, "\(settled)")
     }
 
     @Test("a picture that still waits for a newer one when the recording is stopped is kept, and nobody draws over it before")
@@ -169,19 +160,21 @@ struct RecordingTimingTests {
     }
 
     /// `longestGap` is the longest time between two pictures as they really came.
+    /// Keep each group in one turn of the recorder's actor. Otherwise the timer can flush
+    /// the first picture while the test is waiting to hand over the second one.
     @discardableResult
     private func play(
-        _ pictures: [NumberedPicture], to engine: RecordingEngine, in surface: IOSurface? = nil, together: Int = 1,
+        _ pictures: [NumberedPicture], to engine: isolated RecordingEngine, in surface: IOSurface? = nil, together: Int = 1,
         longestGap: inout Duration
     ) async throws -> [IOSurface] {
-        await engine.run()
+        engine.run()
         let start = HostClock.now
         var last = ContinuousClock.now
         var surfaces: [IOSurface] = []
         for picture in pictures {
             let frame = picture.frame(start: start, in: surface)
             surfaces.append(frame.surface)
-            await engine.ingest(frame)
+            engine.ingest(frame)
             let now = ContinuousClock.now
             longestGap = max(longestGap, now - last)
             last = now
@@ -190,18 +183,12 @@ struct RecordingTimingTests {
         return surfaces
     }
 
-    /// The numbers of the pictures a movie shows, and when.
-    private typealias Movie = [(number: Int, time: Double)]
-
     /// Records the pictures and gives back what the movie shows. A recording shows a picture it holds back
-    /// when nothing newer comes for two pictures' time, so on a Mac that stalled for that long, a movie that
-    /// is not as expected says nothing about the times of the pictures, and they are recorded again. A wrong
-    /// movie from a try that did not stall is given back at once.
-    private func record(
-        _ pictures: [NumberedPicture], together: Int = 1, until isAsExpected: (Movie) -> Bool
-    ) async throws -> Movie {
-        var movie: Movie = []
-        for _ in 0..<20 {
+    /// when nothing newer comes for two pictures' time. On a Mac that stalled for that long, the movie is
+    /// right and says nothing about the times of the pictures, so they are recorded again.
+    private func record(_ pictures: [NumberedPicture], together: Int = 1) async throws -> [(number: Int, time: Double)] {
+        var movie: [(number: Int, time: Double)] = []
+        for _ in 0..<5 {
             var longestGap = Duration.zero
             movie = try await withTemporaryDirectory { directory in
                 let (engine, url) = try makeEngine(in: directory)
@@ -209,7 +196,7 @@ struct RecordingTimingTests {
                 _ = try await engine.stop(at: .now).get()
                 return try await shownPictures(in: url)
             }
-            if isAsExpected(movie) || longestGap < .milliseconds(30) { break }
+            if longestGap < .milliseconds(30) { break }
         }
         return movie
     }

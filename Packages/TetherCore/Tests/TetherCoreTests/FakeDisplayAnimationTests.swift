@@ -31,8 +31,8 @@ private struct Received {
     var barLeft: Int?
 }
 
-/// Collects frames for `seconds`.
-private func collect(from display: FakeDisplay, seconds: Double) async -> [Received] {
+/// Collects frames for `seconds`, optionally replacing time lost to coalesced timer ticks.
+private func collect(from display: FakeDisplay, seconds: Double, replacingMissedTicksAt rate: Int? = nil) async -> [Received] {
     let deadline = ContinuousClock.now + .seconds(seconds)
     let task = Task { () -> [Received] in
         var received: [Received] = []
@@ -42,6 +42,13 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
         return received
     }
     try? await Task.sleep(until: deadline, clock: .continuous)
+    // A late timer can deliver several ticks at once. Give it one extra interval per missed
+    // tick, at most another sample, so that only actual frames count towards the minimum.
+    if let rate, let missed = display.animationStatistics?.missedTicks, missed > 0 {
+        let extra = min(seconds, Double(missed) / Double(rate))
+        // real-time: The display uses a dispatch timer and the test measures its actual rate.
+        try? await Task.sleep(until: deadline + .seconds(extra), clock: .continuous)
+    }
     task.cancel()
     return await task.value
 }
@@ -61,16 +68,16 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
     }
 
     @Test(arguments: [60, 120])
-    func publishesFramesAtTheRateAndNumbersThemInOrder(rate: Int) async {
+    func publishesFramesAtTheRateAndNumbersThemInOrder(rate: Int) async throws {
         let display = makeDisplay()
         display.startAnimating(framesPerSecond: Double(rate))
         let started = ContinuousClock.now
-        let frames = await collect(from: display, seconds: 1)
-        // At least 1: a busy Mac wakes the collector late, and frames keep coming until then.
+        let frames = await collect(from: display, seconds: 1, replacingMissedTicksAt: rate)
         let seconds = (ContinuousClock.now - started) / .seconds(1)
-        // On a busy Mac the display skips pictures, and counts them.
-        let missed = Double(display.animationStatistics?.missedTicks ?? 0)
+        let statistics = display.animationStatistics
         display.stopAnimating()
+        let missed = Double(try #require(statistics).missedTicks)
+        try #require(frames.count >= 50)
         #expect(!display.isAnimating)
         // The subscription replays the latest frame, then each new one. A consumer may skip a
         // frame under load, but never sees one twice or out of order.
@@ -79,11 +86,10 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
         #expect(Set(sequences).count == sequences.count)
         let span = Double(sequences.last! - sequences.first!)
         let scale = Double(rate) / 60
-        #expect(
-            span + missed >= 50 * scale && span <= 65 * scale * seconds,
-            "published \(span) frames and missed \(missed) in \(seconds) s at \(rate) a second"
-        )
-        #expect(Double(frames.count) + missed >= 50)
+        #expect(span >= 50 * scale && span <= 65 * scale * seconds, "published \(span) frames in \(seconds) s at \(rate) a second")
+        // Count timer ticks as well, so extra time cannot conceal a slow clock.
+        let ticks = span + missed
+        #expect(ticks >= 50 * scale * seconds && ticks <= 65 * scale * seconds, "\(ticks) ticks in \(seconds) s")
     }
 
     @Test func theBarAdvancesTheSameAmountEveryFrame() async {
