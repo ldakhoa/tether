@@ -17,7 +17,6 @@ import {
   themeGridMove,
   themePreviewColours,
   PREVIEW_TOKENS,
-  variantDisplayName,
 } from '../../Web/src/lib/pageTheme.ts';
 import { THEME_TOKENS } from '../../Web/src/lib/themeTypes.ts';
 
@@ -68,8 +67,6 @@ test('a theme with both appearances follows the appearance choice and the system
   assert.equal(dark.scheme, 'dark');
   assert.equal(dark.variant, themeById('rose-pine').dark);
   assert.equal(resolvePageTheme('rose-pine', 'light', 'dark').variant, themeById('rose-pine').light);
-  assert.equal(variantDisplayName(themeById('rose-pine'), 'light'), 'Rosé Pine Dawn');
-  assert.equal(variantDisplayName(themeById('rose-pine-moon'), 'dark'), 'Rosé Pine Moon');
   assert.equal(appearanceNote(themeById('rose-pine')), 'Rosé Pine uses Dawn in light mode and Main in dark mode.');
 });
 

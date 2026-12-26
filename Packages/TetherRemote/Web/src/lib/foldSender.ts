@@ -39,11 +39,6 @@ export class FoldSender<Request> {
     this.#now = options.now ?? (() => performance.now());
   }
 
-  /** The fold waiting to be sent, if any. */
-  get queued(): Request | null {
-    return this.#queued;
-  }
-
   request(request: Request): void {
     this.#queued = request;
     this.#pump();

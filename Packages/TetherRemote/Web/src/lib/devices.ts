@@ -191,24 +191,6 @@ export function arrangeDeviceSections(
 }
 
 /**
- * The devices in the sidebar's sections: Devices (always, so the page can say none is
- * connected), Simulators and Android Emulators when there are any, then Unavailable.
- */
-export function deviceSections(devices: Device[]): DeviceSection[] {
-  const available = devices.filter((device) => device.state !== 'unavailable');
-  const sections: DeviceSection[] = SECTIONS.map(({ id, title }) => ({
-    id, title, devices: available.filter((device) => device.kind === id).sort(inDisplayOrder),
-  })).filter((section) => section.id === 'physical' || section.devices.length > 0);
-  // A device of a kind this page does not know still gets listed.
-  const known = new Set(SECTIONS.map((section) => section.id));
-  const other = available.filter((device) => !known.has(device.kind)).sort(inDisplayOrder);
-  if (other.length) sections.push({ id: 'other', title: 'Other', devices: other });
-  const unavailable = devices.filter((device) => device.state === 'unavailable').sort(inDisplayOrder);
-  if (unavailable.length) sections.push({ id: 'unavailable', title: 'Unavailable', devices: unavailable });
-  return sections;
-}
-
-/**
  * What a person can do about an unavailable device, from the reason Tether gives, as
  * `UnavailabilityAdvice` in the app. Keep the two in step.
  */

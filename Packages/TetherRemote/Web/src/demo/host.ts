@@ -4,7 +4,7 @@
 // JPEG frames, runs Lakeside on the devices, and has an agent at work on the iPhone.
 
 import type { Orientation, Posture } from '../types.ts';
-import { nativeToUpright, uprightSize } from './geometry.ts';
+import { nativeToUpright } from './geometry.ts';
 import { AgentLoop, type Activity } from './agent.ts';
 import type { ClientMessage, DemoHostLike, HostSession } from './client.ts';
 import type { DuoShellAnimator, ShellAnimatorOptions, ShellLibrary } from './duoShells.ts';
@@ -1405,12 +1405,6 @@ export class DemoHost implements DemoHostLike {
     }
     const event = this.agentsEvent(false, activity ? [activity] : []);
     for (const session of this.#sessions) if (session.agents) session.send(event);
-  }
-
-  /** The size of a device's upright screen now, in points. */
-  screenSize(device: DemoDevice): { width: number; height: number } {
-    const { width, height } = device.nativeSize;
-    return uprightSize(width, height, device.orientation);
   }
 }
 

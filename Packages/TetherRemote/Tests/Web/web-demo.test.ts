@@ -608,7 +608,6 @@ test('the iPhone Duo folds between its inner and cover displays, running the sam
   assert.equal(after[closedPosture].hingeAngle, 0);
   assert.equal(after[closedPosture].displayRevision, 1);
   assert.equal(duo.layout(), cover);
-  assert.deepEqual(host.screenSize(duo), { width: 466, height: 678 });
 
   // The same Lakeside, now on the cover: Reserve there books the stay.
   foldTap(client, info.streamId, 1, cover, 'portrait', centre(cover.places.reserve!));

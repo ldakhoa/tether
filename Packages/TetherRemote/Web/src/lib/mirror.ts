@@ -615,10 +615,6 @@ export class Mirror {
     return Boolean(this.#showsFrame && !this.#model3dUnavailable && this.#foldable3D?.hasFrame);
   }
 
-  get showsFrame(): boolean {
-    return this.#showsFrame;
-  }
-
   async prepareRecording(signal: AbortSignal): Promise<boolean> {
     signal.throwIfAborted();
     const platform = this.#device?.platform;

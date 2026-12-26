@@ -336,7 +336,6 @@ class FakePlayer implements SoundPlayback {
   unlocked = false;
   hidden = false;
   stops = 0;
-  closes = 0;
   unlockCalls = 0;
   played: SoundPacketMessage[] = [];
   deferUnlock = false;
@@ -376,7 +375,6 @@ class FakePlayer implements SoundPlayback {
 
   close(): void {
     this.stop();
-    this.closes += 1;
   }
 }
 

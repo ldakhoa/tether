@@ -31,8 +31,6 @@ export interface LookinStatusApp {
 }
 
 export interface LookinStatus {
-  device: string;
-  foreground: string | null;
   apps: LookinStatusApp[];
   /** What an app needs before it can be inspected. */
   setup: string;
@@ -123,8 +121,6 @@ export function parseLookinStatus(result: RemoteResult): LookinStatus {
   const status = toolJSON<Partial<LookinStatus>>(result, 'list of apps to inspect');
   if (!status || !Array.isArray(status.apps)) throw new Error('Tether sent a list of apps the page cannot read.');
   return {
-    device: String(status.device ?? ''),
-    foreground: status.foreground ?? null,
     apps: status.apps,
     setup: String(status.setup ?? ''),
   };

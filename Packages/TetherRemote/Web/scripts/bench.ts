@@ -32,7 +32,6 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
-import type { Server } from 'node:http';
 import { createHash } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -695,7 +694,6 @@ export interface ContentTick {
 export interface ContentServer {
   port: number;
   ticks: ContentTick[];
-  server: Server;
 }
 
 /** Serves `sim-content.html` on this Mac's loopback only, and keeps what the page reports. */
@@ -725,7 +723,7 @@ async function startContentServer(): Promise<ContentServer> {
   });
   cleanups.push(() => new Promise<void>((done) => { server.closeAllConnections(); server.close(() => done()); }));
   const address = server.address();
-  return { port: typeof address === 'object' && address ? address.port : 0, ticks, server };
+  return { port: typeof address === 'object' && address ? address.port : 0, ticks };
 }
 
 /** What the content page's ticks say about the host-clock window `fromMs` to `toMs`. */

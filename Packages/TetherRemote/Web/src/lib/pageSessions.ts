@@ -5,7 +5,6 @@ import {
   PREVIEW_VERSION,
   heldReason,
   mayPreview,
-  SESSIONS_PROTOCOL_VERSION,
   SessionBook,
   ShownDevicesSender,
   sameSession,
@@ -267,10 +266,6 @@ export class PageSessions {
     const reason = this.#carried.get(deviceId);
     this.#carried.delete(deviceId);
     return reason;
-  }
-
-  get supported(): boolean {
-    return (this.#connection?.protocolVersion ?? 0) >= SESSIONS_PROTOCOL_VERSION;
   }
 
   /** Whether a takeover for `deviceId` is still awaiting the host's final reply. */

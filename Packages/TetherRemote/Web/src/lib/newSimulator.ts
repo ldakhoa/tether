@@ -7,10 +7,6 @@
 import type { RemoteResult } from '../types.ts';
 import { parseJSON } from './tools.ts';
 
-/** The tool that lists device types and OS versions, and the one that makes a simulator. */
-export const LIST_MODELS_TOOL = 'list_simulator_models';
-export const CREATE_TOOL = 'create_simulator';
-
 /** The longest name Tether accepts from a browser (`MAX_REMOTE_SIMULATOR_NAME` in the core). */
 export const MAX_SIMULATOR_NAME = 64;
 
