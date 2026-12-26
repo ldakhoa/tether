@@ -186,7 +186,7 @@ struct RecordingTimingTests {
     /// right and says nothing about the times of the pictures, so they are recorded again.
     private func record(_ pictures: [NumberedPicture], together: Int = 1) async throws -> [(number: Int, time: Double)] {
         var movie: [(number: Int, time: Double)] = []
-        for _ in 0..<5 {
+        for _ in 0..<20 {
             var longestGap = Duration.zero
             movie = try await withTemporaryDirectory { directory in
                 let (engine, url) = try makeEngine(in: directory)

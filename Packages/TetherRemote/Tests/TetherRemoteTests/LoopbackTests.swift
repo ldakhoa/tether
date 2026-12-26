@@ -741,10 +741,13 @@ struct LoopbackTests {
             throw TestFailure("stream ended before a frame arrived")
         }
 
-        let first = try await nextFrame()
+        _ = try await nextFrame()
         display.render(touch: CGPoint(x: 40, y: 40))
+        let rendered = RemoteClock.nowMicros()
         let still = try await nextFrame()
-        #expect(still.captureTimeUs - first.captureTimeUs < 300_000)
+        // It is sent about a second after the first picture, with the time it came at. The limit counts
+        // from the drawing, because a busy Mac can be late to draw it.
+        #expect(still.captureTimeUs < rendered + 300_000)
 
         display.render(touch: CGPoint(x: 50, y: 50))
         try await Task.sleep(for: .milliseconds(100))

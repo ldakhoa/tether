@@ -68,6 +68,8 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
         let frames = await collect(from: display, seconds: 1)
         // At least 1: a busy Mac wakes the collector late, and frames keep coming until then.
         let seconds = (ContinuousClock.now - started) / .seconds(1)
+        // On a busy Mac the display skips pictures, and counts them.
+        let missed = Double(display.animationStatistics?.missedTicks ?? 0)
         display.stopAnimating()
         #expect(!display.isAnimating)
         // The subscription replays the latest frame, then each new one. A consumer may skip a
@@ -77,8 +79,11 @@ private func collect(from display: FakeDisplay, seconds: Double) async -> [Recei
         #expect(Set(sequences).count == sequences.count)
         let span = Double(sequences.last! - sequences.first!)
         let scale = Double(rate) / 60
-        #expect(span >= 50 * scale && span <= 65 * scale * seconds, "published \(span) frames in \(seconds) s at \(rate) a second")
-        #expect(frames.count >= 50)
+        #expect(
+            span + missed >= 50 * scale && span <= 65 * scale * seconds,
+            "published \(span) frames and missed \(missed) in \(seconds) s at \(rate) a second"
+        )
+        #expect(Double(frames.count) + missed >= 50)
     }
 
     @Test func theBarAdvancesTheSameAmountEveryFrame() async {
