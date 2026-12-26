@@ -1197,11 +1197,6 @@ pub fn remote_max_pairing_addresses() -> u32 {
 }
 
 #[uniffi::export]
-pub fn remote_rejection_message(rejection: Rejection) -> String {
-    rejection.to_string()
-}
-
-#[uniffi::export]
 pub fn mirror_upright_size(native: Size, orientation: Orientation) -> Size {
     geometry::upright_size(native, orientation)
 }

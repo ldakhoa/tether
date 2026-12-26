@@ -44,6 +44,8 @@ struct LeaseMac {
     held: Arc<AtomicBool>,
     /// The screen of its device.
     glass: Arc<screen::Glass>,
+    /// What its device's row says beside that.
+    words: &'static [&'static str],
 }
 
 impl LeaseMac {
@@ -60,6 +62,7 @@ impl LeaseMac {
             single_use: false,
             held: Arc::default(),
             glass: Arc::default(),
+            words: &[],
         })
     }
 
@@ -78,18 +81,24 @@ impl LeaseMac {
             single_use,
             held: Arc::default(),
             glass: Arc::default(),
+            words: &[],
         })
     }
 
-    fn linux_worker(files: PathBuf) -> Arc<Self> {
+    fn linux_worker(
+        files: PathBuf,
+        features: Vec<Feature>,
+        words: &'static [&'static str],
+    ) -> Arc<Self> {
         Arc::new(Self {
             files: Some(files),
-            features: Vec::new(),
+            features,
             android: true,
             agents_only: true,
             single_use: false,
             held: Arc::default(),
             glass: Arc::default(),
+            words,
         })
     }
 }
@@ -103,10 +112,9 @@ impl HostActions for LeaseMac {
     async fn devices(&self) -> Vec<DeviceSummary> {
         let mut devices = StandIn::new("Lease").devices.clone();
         // A Mac's row cannot grant what the hub and the pool decide.
-        devices[0].capabilities = ["files", "ports", "adb", "commands", "screen", "egress"]
-            .map(Into::into)
-            .to_vec()
-            .into();
+        let mut words = vec!["files", "ports", "adb", "commands", "screen", "egress"];
+        words.extend(self.words);
+        devices[0].capabilities = words.into_iter().map(Into::into).collect::<Vec<_>>().into();
         if self.android {
             devices[0].platform = "android".into();
             devices[0].kind = "emulator".into();
@@ -291,15 +299,20 @@ impl Hub {
     }
 
     async fn token(&self, name: &str, host: bool) -> (String, String) {
+        self.token_of(&self.cookie, name, host).await
+    }
+
+    /// A token of the member whose session is `cookie`, and its id.
+    async fn token_of(&self, cookie: &str, name: &str, host: bool) -> (String, String) {
         let issued = ok(send(
             &self.fleet,
-            &self.cookie,
+            cookie,
             "POST",
             "/api/account",
             json!({"action":"token","name":name,"host":host,"devices":!host,"write":false}),
         )
         .await);
-        let settings = ok(self.fleet.get("/api/account", &self.cookie).await);
+        let settings = ok(self.fleet.get("/api/account", cookie).await);
         let id = settings["tokens"]
             .as_array()
             .unwrap()
@@ -310,6 +323,19 @@ impl Hub {
             .unwrap()
             .to_owned();
         (issued["token"].as_str().unwrap().to_owned(), id)
+    }
+
+    async fn connect_linux(
+        &self,
+        token: &str,
+        worker: Arc<LeaseMac>,
+    ) -> tether_hub_link::Connector {
+        (self.fleet)
+            .connect_configured(token, &self.page, worker, |config| {
+                config.sessions = true;
+                config.system = tether_hub_link::system::HostSystem::LinuxX86;
+            })
+            .await
     }
 
     async fn revoke(&self, id: &str) {
@@ -368,6 +394,10 @@ impl Hub {
     /// Book the Mac's simulator and wait until it is reserved. Returns the path of the booking and
     /// the route that attaches it.
     async fn book(&self, token: &str) -> (String, String) {
+        self.book_match(token, json!({"platform": "ios"})).await
+    }
+
+    async fn book_match(&self, token: &str, wanted: Value) -> (String, String) {
         let auth = format!("Bearer {token}");
         let headers = [("authorization", auth.as_str())];
         let id = format!(
@@ -376,7 +406,7 @@ impl Hub {
             uuid::Uuid::new_v4()
         );
         let path = format!("/api/v1/bookings/{id}");
-        let body = json!({"match": {"platform": "ios"}, "leaseSeconds": 60, "waitSeconds": 60});
+        let body = json!({"match": wanted, "leaseSeconds": 60, "waitSeconds": 60});
         eventually("the simulator is listed", async || {
             let answer = (self.fleet)
                 .send("POST", &path, &headers, body.to_string())
@@ -1070,14 +1100,8 @@ async fn a_linux_worker_says_that_these_need_a_mac() {
     let (worker_token, _) = hub.token("Worker", true).await;
     let (token, _) = hub.token("Agent", false).await;
     let folder = tempfile::tempdir().unwrap();
-    let worker = LeaseMac::linux_worker(folder.path().join("Leases"));
-    let _worker = hub
-        .fleet
-        .connect_configured(&worker_token, &hub.page, worker, |config| {
-            config.sessions = true;
-            config.system = tether_hub_link::system::HostSystem::LinuxX86;
-        })
-        .await;
+    let worker = LeaseMac::linux_worker(folder.path().join("Leases"), Vec::new(), &[]);
+    let _worker = hub.connect_linux(&worker_token, worker).await;
     let mut held = hub.hold(&token).await;
     assert_eq!(
         ask_for_channel(&mut held).await.unwrap_err(),

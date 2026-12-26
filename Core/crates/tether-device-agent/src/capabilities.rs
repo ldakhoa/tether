@@ -38,7 +38,7 @@ pub fn device_capabilities(supported: Capabilities) -> DeviceCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tether_hub_link::device_filter::{ARM64_ONLY, DEVICE_CAPABILITIES, X86_ONLY};
+    use tether_hub_link::device_filter::{ARM64_ONLY, DEVICE_CAPABILITIES, SCREEN_H264, X86_ONLY};
 
     #[test]
     fn every_word_a_hub_knows_has_its_bit() {
@@ -47,7 +47,7 @@ mod tests {
         // What only the machine knows of a device is no bit.
         let words = DEVICE_CAPABILITIES
             .iter()
-            .filter(|name| ![ARM64_ONLY, X86_ONLY].contains(name));
+            .filter(|name| ![ARM64_ONLY, X86_ONLY, SCREEN_H264].contains(name));
         for (bit, &name) in words.enumerate() {
             assert_eq!(
                 device_capabilities(Capabilities(1 << bit)),

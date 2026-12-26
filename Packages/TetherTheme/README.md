@@ -41,8 +41,8 @@ struct TetherApp: App {
 | Accent | `.tint(accent)` (skipped for System, see pitfalls) |
 
 Also call `themes.applyAppAppearance()` at launch and in `.onChange(of: themes.forcedScheme)` so
-alerts, menus, `ApprovalPanel` (an `NSPanel`) and anything not built from SwiftUI follow the forced
-appearance.
+alerts, menus, the approval panel (an `NSPanel`) and anything not built from SwiftUI follow the
+forced appearance.
 
 `ThemeSettingsView(store: themes)` is the Appearance pane in Settings. It sizes from 360 pt wide
 upward.
@@ -86,7 +86,7 @@ exactly as before until the user picks another theme.
 
 - **Glass (`glassEffect`, toolbars, the floating sidebar on macOS 26)** is left to the system. It
   refracts what is behind it, and `.tetherTheme` paints the window background, so glass picks up the
-  theme's colours by itself. Do not put opaque token colours on glass: the floating `MirrorToolbar`
+  theme's colours by itself. Do not put opaque token colours on glass: the floating `GlassCapsule`
   and `NoticeBanner` keep `.glassEffect` and only switch their foreground styles to tokens.
 - **Sidebar**: `themedSidebar()` keeps the list's translucent background for themes with
   translucent windows and lays a 45 % wash of `sidebarBackground` under it, so it still reads as a
@@ -110,7 +110,7 @@ exactly as before until the user picks another theme.
 - **Switches** (`Toggle` with the switch style) are AppKit controls. In the demo they did not show the
   accent, but the demo app is never active, so this was not verified in an active window; check in
   the app and add `.tint` on the toggle if needed.
-- **AppKit views** (`MirrorNSView`, `ApprovalPanel`, NSTableView-backed lists) do not read SwiftUI's
+- **AppKit views** (`MirrorNSView`, NSTableView-backed lists) do not read SwiftUI's
   environment. Pass `theme.nsColor(_:)` in through the representable's `update` method, and set
   `panel.appearance = theme.nsAppearance` for panels the app creates itself.
 - **`preferredColorScheme`** is not used: it does not reliably return to "follow system" on macOS
