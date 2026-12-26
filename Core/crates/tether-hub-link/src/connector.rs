@@ -869,6 +869,7 @@ impl Link {
             // A Mac that keeps sessions also keeps its devices within what it can take, and ends
             // a member's session when the hub asks for them.
             features: capabilities,
+            machine: self.actions.machine(),
         };
         if let Err(error) = send_control(&mut socket, control_text(&hello)).await {
             return dropped(format!("The hub closed the link: {error}"), false);

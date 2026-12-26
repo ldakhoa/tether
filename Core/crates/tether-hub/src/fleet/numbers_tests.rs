@@ -158,6 +158,60 @@ fn every_device_counts_once_by_what_it_is_doing() {
 }
 
 #[test]
+fn two_connections_of_one_computer_are_shown_as_one_and_their_load_counts_once() {
+    let (_folder, shared) = hub();
+    let mark = |letter: &str| Some(letter.repeat(22));
+    let report = |cpu_percent| LoadReport {
+        cpu_percent,
+        memory_percent: 40.0,
+        memory_total_bytes: 1,
+        starting_device: false,
+    };
+    for (id, machine, cpu) in [
+        ("other", mark("b"), 10.0),
+        ("people", mark("a"), 90.0),
+        ("worker", mark("a"), 90.0),
+        ("older", None, 10.0),
+        ("wrong", Some("no mark".into()), 10.0),
+    ] {
+        let connection = connect(&shared, id, sessions());
+        // An earlier connection's word is not this one's.
+        shared.set_machine(id, connection - 1, mark("a"));
+        shared.set_machine(id, connection, machine);
+        shared.set_load(id, connection, report(cpu));
+    }
+    let load = &shared.tally()["load"];
+    assert_eq!((&load["cpu"], &load["macs"]), (&json!(30.0), &json!(4)));
+
+    let mut rows = shared.listing();
+    // Only what administrators get says which entries are one computer.
+    assert!(rows.iter().all(|row| row["computer"].is_null()));
+    shared.attach_operations(&mut rows);
+    let computers: Vec<_> = rows.iter().map(|row| row["computer"].as_str()).collect();
+    assert_eq!(
+        computers,
+        [None, Some("people"), Some("people"), None, None]
+    );
+    assert!(!json!(rows).to_string().contains(&"a".repeat(22)));
+
+    // A connection that ends keeps its place, and one that comes back elsewhere leaves it.
+    let computer = |id: &str| {
+        let mut rows = shared.listing();
+        shared.attach_operations(&mut rows);
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        row["computer"].as_str().map(str::to_owned)
+    };
+    let connection = lock(&shared.hosts)["people"].connection;
+    shared.disconnect_host("people", connection);
+    assert_eq!(computer("people").as_deref(), Some("people"));
+    assert_eq!(computer("worker").as_deref(), Some("people"));
+    let connection = connect(&shared, "people", sessions());
+    shared.set_machine("people", connection, mark("c"));
+    assert_eq!(computer("people"), None);
+    assert_eq!(computer("worker"), None);
+}
+
+#[test]
 fn a_retired_worker_is_not_counted_as_offline() {
     let (_folder, shared) = hub();
     let mac = connect(&shared, "worker", worker(true));

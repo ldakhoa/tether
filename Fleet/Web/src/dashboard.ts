@@ -99,6 +99,8 @@ export interface MacRow {
   inventory?: { label: string; available: string[]; missing: string[] } | null;
   id: string;
   name: string;
+  /** The same for every connection of one computer that has several. */
+  computer?: string;
   connected: boolean;
   state: string;
   level: string;
@@ -109,6 +111,27 @@ export interface MacRow {
   note: string;
   over: boolean;
   open: () => Promise<void>;
+}
+
+/** The Macs in their order, with the connections of one computer together. */
+export function byComputer<Mac extends Pick<MacRow, 'id' | 'computer'>>(macs: Mac[]): Mac[][] {
+  const groups = new Map<string, Mac[]>();
+  for (const mac of macs) {
+    const key = mac.computer ?? mac.id;
+    groups.set(key, [...groups.get(key) ?? [], mac]);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * What a computer's connections share: its load from one of them, and what is installed when those
+ * that say so agree. One that is away says nothing, so nothing moves when it goes.
+ */
+export function sharedReading(macs: MacRow[]) {
+  const reading = macs.find(mac => mac.over) ?? macs.find(mac => mac.level !== 'unknown') ?? macs[0];
+  const [first = null, ...others] = macs.map(mac => mac.inventory).filter(inventory => !!inventory);
+  const same = others.every(other => JSON.stringify(other) === JSON.stringify(first));
+  return { reading, inventory: same ? first : null };
 }
 
 export type BuildPicker = {

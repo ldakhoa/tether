@@ -179,6 +179,7 @@ fn hello() -> Message {
         protocol: PROTOCOL_VERSION,
         tether_version: "0.0.0".into(),
         features: Vec::new(),
+        machine: None,
     };
     Message::text(serde_json::to_string(&hello).unwrap())
 }

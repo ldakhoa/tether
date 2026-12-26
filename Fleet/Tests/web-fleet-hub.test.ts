@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import { crc32 } from 'node:zlib';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
-import { filterSessions, previewStep, runDuration, sessionNeighbors, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
+import { byComputer, filterSessions, previewStep, runDuration, sessionNeighbors, sessionSearch, sessionSearchLink, sharedReading, type MacRow } from '../Web/src/dashboard.ts';
 import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
 
 test('review commands contain only bounded step and check positions and a known edit', () => {
@@ -656,6 +656,51 @@ test('a focused chart steps through its readings with the keyboard', async () =>
   const again = svgOf(page.charts()[0]);
   assert.equal(focus.active, again);
   assert.match(byClass(page.charts()[0], 'reading')[0].textContent, /Processor 35%/);
+});
+
+test('the connections of one Mac are together in the dashboard and share a chart that adds up their devices', async () => {
+  const page = fleetPage();
+  await settle();
+  const view = dashboard(page);
+  page.render(mixedFleet({ hosts: [
+    mac('worker', { computer: 'worker', browser_disabled: true }), mac('spare', {}), mac('people', { computer: 'worker' }),
+  ] }));
+  page.location.hash = '#resources';
+  page.showView();
+  const hosts = view.workspace().hosts;
+  assert.deepEqual(byComputer(hosts).map(macs => macs.map(({ id }) => id)), [['worker', 'people'], ['spare']]);
+
+  const data = resources();
+  const [first] = data.hosts[0].samples;
+  page.renderResources({ ...data, hosts: [
+    { id: 'worker', name: 'Worker', connected: false, samples: [{ ...first, free: 0, devices: 0 }] },
+    { id: 'spare', name: 'Spare', connected: true, samples: [first] },
+    { id: 'people', name: 'People', connected: true, samples: [{ ...first, t: first.t + 60 }, { ...first, cpu_max: 90 }] },
+  ] });
+  assert.equal(page.charts().length, 2);
+  const merged = (page.context.chartHosts as (hosts: unknown[]) => typeof data.hosts)([
+    { id: 'worker', name: 'Worker', connected: false, samples: [{ ...first, free: 0, devices: 0 }] },
+    { id: 'people', name: 'People', connected: true, samples: [{ ...first, t: first.t + 60 }, { ...first, cpu_max: 90 }] },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].name, 'Worker, People');
+  assert.equal(merged[0].connected, true);
+  assert.deepEqual([...merged[0].samples].map(({ t, cpu, cpu_max, free, devices }) => [t - first.t, cpu, cpu_max, free, devices]),
+    [[0, 10, 90, 2, 4], [60, 10, 10, 2, 4]]);
+});
+
+test('one computer shows the reading that needs attention, and one inventory only when its connections agree', () => {
+  const row = (id: string, more: object) => ({ id, over: false, level: 'unknown', inventory: null, ...more }) as unknown as MacRow;
+  const inventory = { label: 'Runtimes and images · 1', available: ['iOS 26'], missing: [] };
+  const stale = row('a', { inventory });
+  const calm = row('b', { level: 'calm', inventory: { ...inventory } });
+  const over = row('c', { level: 'overloaded', over: true });
+  assert.equal(sharedReading([stale, calm]).reading, calm);
+  assert.deepEqual(sharedReading([stale, calm]).inventory, inventory);
+  assert.equal(sharedReading([stale, calm, over]).reading, over);
+  // One that says nothing of what is installed, as while it is away, does not split the list.
+  assert.deepEqual(sharedReading([stale, calm, over]).inventory, inventory);
+  assert.equal(sharedReading([stale, row('d', { inventory: { ...inventory, available: [] } })]).inventory, null);
 });
 
 test('a reading over several minutes names its span', async () => {

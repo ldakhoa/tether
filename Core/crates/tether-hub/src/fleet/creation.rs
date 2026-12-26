@@ -35,7 +35,7 @@ pub(crate) struct Catalog {
 
 /// What a Mac said it could make.
 pub(super) struct Offered {
-    report: Arc<Report>,
+    pub(super) report: Arc<Report>,
     /// When it last offered something new. A booking that has not looked since does not know.
     since: std::time::Instant,
 }

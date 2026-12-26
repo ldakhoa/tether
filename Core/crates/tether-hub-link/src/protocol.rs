@@ -249,6 +249,11 @@ pub enum HostMessage {
         /// before features sends none, and a hub from before them ignores the field.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         features: Vec<String>,
+        /// The mark every connection of this computer shares ([`crate::machine`]), so that the
+        /// hub counts one computer's load once. A Mac from before sends none, and a hub from
+        /// before ignores the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<String>,
     },
     /// The Mac's devices, all of them, sent after the welcome and whenever they change.
     Devices {
@@ -1125,6 +1130,7 @@ mod tests {
             protocol: 1,
             tether_version: "0.3.1".into(),
             features: Vec::new(),
+            machine: None,
         };
         assert_eq!(
             serde_json::to_string(&hello).unwrap(),
@@ -1186,6 +1192,7 @@ mod tests {
             protocol: 1,
             tether_version: "0.4.0".into(),
             features: vec![FEATURE_SESSIONS.into()],
+            machine: None,
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert_eq!(
