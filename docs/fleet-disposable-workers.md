@@ -702,6 +702,54 @@ What differs from a Mac:
 - An agent that asks to shut the device down while it is still starting is refused, and can release
   the lease instead.
 
+### Join with one command
+
+`tether-fleet join` does all of the above on a Linux machine, and in WSL 2 on a
+[Windows PC](#a-windows-pc). In **Settings → Hub → Macs & links** an administrator adds the computer
+and picks **Linux** or **Windows** above the command; `tether-hub host add "Build machine"` on the
+hub's computer prints it too:
+
+```sh
+tether-fleet join 'https://fleet.example.com/join-mac#SECRET'
+```
+
+It checks the machine as `doctor android --serve` does, and says what is missing before it uses the
+link. Then it asks two things:
+
+```text
+Which Android should the fleet get?
+❯ [x] Android 16   API 36, Google APIs
+  [ ] Android 15   API 35, Google Play
+
+↑↓ move   Space choose   Return next   q cancel
+```
+
+```text
+What else is allowed?
+❯ [x] Install apps   (deleted with the device after each use)
+  [ ] Agents' own programs can watch and touch them live
+  [ ] Agents can use adb   (the devices then have no network)
+  [x] Keep running in the background
+
+↑↓ move   Space switch   Return finish   b back   q cancel
+```
+
+- **One link is one device at a time.** Add the computer again under another name, such as "Build
+  machine 2", and run `join` with that link to lend one more at the same time. Each device counts 4 GB of memory
+  beside 2 GB for the machine, and the command refuses more than fit.
+- **Run it again without a link to change the answers.** A device in use gets 10 minutes to finish.
+- `tether-fleet join status` says what the machine lends and whether a device is ready.
+  `tether-fleet join leave` stops it and deletes everything but the SDK; an administrator then removes the
+  computer from the hub.
+- A script names the answers: `--android 36,35`, `--allow installs,screen,adb` or `--allow none`, and
+  `--yes`. Without `--allow` a new machine allows `installs`.
+- `--foreground` runs it in the terminal until Control-C, for a machine without systemd.
+
+It writes a [workers file](#the-workers-file), the tokens and the pool to
+`~/.local/state/tether-joined`, and the next `join` replaces that file. For
+[containers](#android-in-a-container-without-kvm), other limits or a system unit, write a file of your
+own as above; a machine runs one or the other.
+
 ### An Intel or AMD Linux machine
 
 On an x86_64 processor the emulators run x86_64 images, so the baseline names
@@ -873,40 +921,17 @@ tether-fleet doctor android --serve
 It knows WSL and says what to change when the distribution is WSL 1, has no systemd or no
 `/dev/kvm`, has its SDK on a Windows drive, or lacks a library of the emulator.
 
-**6. Describe the workers.** Make the folder with `mkdir -p ~/fleet/tokens`. On the hub, `tether-hub
-host add "Windows PC"` prints a token. Save it in Ubuntu as `~/fleet/tokens/1`, and this file as
-`~/fleet/workers.json`, with your account's name in place of `someone`:
-
-```json
-{
-  "version": 1,
-  "hub": "https://fleet.example.com",
-  "pool": "/home/someone/fleet/pool",
-  "state": "/home/someone/fleet/state",
-  "tokens": "/home/someone/fleet/tokens",
-  "limits": { "total": 1, "ios": 0, "android": 1, "reserve_gb": 2, "approve": ["install_app"] },
-  "targets": [
-    { "baseline": "pixel@1", "ready": 1, "started": 1 }
-  ]
-}
-```
-
-`reserve_gb` is what the workers keep free. Its default of 6 GB is meant for a Mac somebody works on;
-Windows keeps its own memory outside of the distribution, so 2 GB are enough here. Each device counts
-4 GB. For another device add 1 to `total`, `android` and `ready`, and save a second token as
-`~/fleet/tokens/2`.
+**6. Join the fleet.** An administrator adds the PC in **Settings → Hub → Macs & links** and picks
+**Windows** above the command. Run it in Ubuntu:
 
 ```sh
-chmod 700 ~/fleet ~/fleet/tokens
-chmod 600 ~/fleet/workers.json ~/fleet/tokens/1
-tether-fleet worker setup ~/fleet/workers.json
-tether-fleet baseline create ~/fleet/pool pixel@1 \
-  --android phone@system-images/android-35/google_apis/x86_64/
-tether-fleet worker check ~/fleet/workers.json
-tether-fleet service install ~/fleet/workers.json
+tether-fleet join 'https://fleet.example.com/join-mac#SECRET'
 ```
 
-`check` also says when the distribution has less memory than the devices of the file count.
+It asks which Android to lend and what else is allowed, and starts the service
+([Join with one command](#join-with-one-command)). It also says when the distribution has less memory
+than a device needs: 4 GB for each, beside 2 GB for the distribution. Windows keeps its own memory
+outside of it.
 
 **7. Keep the distribution running.** Windows ends a distribution about 15 seconds after the last
 program that Windows started in it, with every service inside, and starts none when the PC starts.
@@ -929,13 +954,13 @@ Start-ScheduledTask -TaskName 'Tether Fleet'
 
 The task needs nobody to be logged in and stores no password. It runs one program that does nothing,
 and looks every minute whether it still runs, so the distribution also comes back after
-`wsl --shutdown`. To stop lending, run `tether-fleet service stop workers` in Ubuntu, and then
-`Unregister-ScheduledTask -TaskName 'Tether Fleet'` in PowerShell. The stop gives devices in use
-`drain_grace`, 10 minutes by default, and then ends their leases. A PC that sleeps lends nothing: turn
+`wsl --shutdown`. To stop lending, run `tether-fleet join leave` in Ubuntu, and then
+`Unregister-ScheduledTask -TaskName 'Tether Fleet'` in PowerShell. Devices in use get 10
+minutes, and then their leases end. A PC that sleeps lends nothing: turn
 off sleep in Windows' power settings.
 
-**8. Borrow the first device.** `tether-fleet worker status ~/fleet/workers.json` shows the slot as
-`ready` once the emulator has started. On any computer with a
+**8. Borrow the first device.** `tether-fleet join status` says when the emulator has started and is
+ready. On any computer with a
 [device control token](fleet-agents.md#2-create-a-token) that may use this PC:
 
 ```sh
@@ -945,7 +970,8 @@ tether-fleet return
 ```
 
 What a borrower can do is what a [Linux machine](#workers-on-a-linux-machine) offers. To see why
-something does not work, start with `tether-fleet doctor workers ~/fleet/workers.json` in Ubuntu, and
+something does not work, start with
+`tether-fleet doctor workers ~/.local/state/tether-joined/workers.json` in Ubuntu, and
 see [A Windows PC lends nothing](fleet-troubleshooting.md#a-windows-pc-lends-nothing).
 
 ## Limit simultaneous disposable workers

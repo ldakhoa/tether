@@ -122,6 +122,7 @@ it for good.
 Devices that people control in a browser are hosted by Macs only. A Linux machine with KVM can
 [serve Android emulators to agents](fleet-disposable-workers.md#workers-on-a-linux-machine), each
 for one lease, and a Windows PC does the same [inside WSL 2](fleet-disposable-workers.md#a-windows-pc).
+Both [join with one command](fleet-disposable-workers.md#join-with-one-command).
 
 ## How it works
 

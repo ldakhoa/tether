@@ -1,4 +1,5 @@
-//! The link that adds a Mac to a fleet: what the hub and `tether join` have to agree on.
+//! The link that adds a computer to a fleet: what the hub, `tether join` on a Mac and
+//! `tether-fleet join` on Linux and in WSL have to agree on.
 //!
 //! The hub makes a Mac's entry and a link with a secret of its own. The secret works once and for
 //! [`LIFETIME`]: it is exchanged for the Mac's host token, which therefore passes through no
@@ -55,6 +56,11 @@ impl Link {
     /// space; the quotes keep the rest of the address safe too.
     pub fn command(&self) -> String {
         format!("tether join '{}'", self.address())
+    }
+
+    /// The command to run on a Linux machine, or in WSL on a Windows PC.
+    pub fn linux_command(&self) -> String {
+        format!("tether-fleet join '{}'", self.address())
     }
 }
 

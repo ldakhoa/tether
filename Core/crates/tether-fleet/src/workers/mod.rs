@@ -837,6 +837,16 @@ fn setup(path: &Path, json: bool) -> Result<i32, String> {
     Ok(exit::OK)
 }
 
+/// Runs the supervisor of the workers file at `path` in this process, until it is stopped.
+pub fn run_here(path: &Path) -> Result<i32, String> {
+    run::Supervisor::start(path, false)?.run()
+}
+
+/// The memory of the machine as the supervisor counts it.
+pub fn memory_gb(folder: &Path) -> Option<f64> {
+    host::read(folder).memory_gb
+}
+
 fn show_status(path: &Path, json: bool) -> Result<i32, String> {
     let mut file = WorkersFile::load(path)?;
     let now = now_ms();

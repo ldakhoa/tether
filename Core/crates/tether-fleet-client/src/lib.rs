@@ -26,8 +26,10 @@ pub mod flow;
 mod fresh;
 pub mod hold;
 pub mod http_client;
+pub mod joining;
 pub mod lease_channel;
 pub mod library;
+pub mod menu;
 pub mod problem;
 pub mod profile;
 pub mod remote_connect;
@@ -36,7 +38,9 @@ pub mod session;
 pub mod skill;
 pub mod spec;
 pub mod steps;
+pub mod switches;
 pub mod token;
+pub mod tty;
 /// Baselines of a local worker pool. The daemon reads them too, so they live with the hub link.
 pub use tether_hub_link::baseline as worker;
 

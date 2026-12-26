@@ -82,13 +82,11 @@ fn name_of(body: &Value) -> Result<String, Answer> {
     }
 }
 
-/// The command that joins a Mac with its link.
-fn link_command(origin: &str, secret: &str) -> String {
+fn link(origin: &str, secret: &str) -> Link {
     Link {
         origin: origin.to_owned(),
         secret: secret.to_owned(),
     }
-    .command()
 }
 
 /// The command that joins a Mac to the hub opened at `origin` with a token in a file.
@@ -111,7 +109,15 @@ pub(crate) fn write_host(
         "Run this on that Mac. It works once, within an hour, and is shown only now:"
     )?;
     writeln!(out)?;
-    writeln!(out, "  {}", link_command(origin, secret))?;
+    let link = link(origin, secret);
+    writeln!(out, "  {}", link.command())?;
+    writeln!(out)?;
+    writeln!(
+        out,
+        "On a Linux machine, or in Ubuntu on a Windows PC, run this instead:"
+    )?;
+    writeln!(out)?;
+    writeln!(out, "  {}", link.linux_command())?;
     writeln!(out)?;
     writeln!(
         out,
@@ -200,11 +206,13 @@ pub(super) async fn add_host(shared: &Arc<Shared>, by: &By, body: Value, text: b
             Vec::new(),
             Detail::mac(&record.id, Some(&record.name)),
         );
+        let link = link(&origin, &secret);
         let answer = json!({
             "host": {"id": record.id, "name": record.name},
             "token": token, "command": join_command(&origin), "grants": grants("that Mac"),
             "join": {
-                "command": link_command(&origin, &secret),
+                "command": link.command(),
+                "linux_command": link.linux_command(),
                 "expires_in": tether_hub_link::mac_join::LIFETIME,
             },
         });

@@ -2557,7 +2557,8 @@ and sets a session cookie. An invitation is open in up to 100 browsers; more get
 ### `POST /api/v1/hosts/join`
 
 Exchanges the link of a new Mac for the token it joins with, which is what
-[`tether join`](fleet-macs.md#join-with-one-command) does. The link comes from
+[`tether join`](fleet-macs.md#join-with-one-command) and
+[`tether-fleet join`](fleet-disposable-workers.md#join-with-one-command) do. The link comes from
 `POST /api/v1/admin/hosts` or `tether hub host add`, and its secret stands after the `#`. It works
 once, within an hour. The token that was shown beside the link stops working. When the answer is
 lost, so is the token: remove the Mac and add it again.
@@ -5963,6 +5964,7 @@ An administrator adds at most ten Macs in an hour.
 | grants | string | What the token lets its holder do, in a sentence. |
 | join | object | A link to use instead of the token. |
 | join.command | string | The command that joins the Mac with the link, shown only here. |
+| join.linux_command | string | The same for a Linux machine, or for WSL 2 on a Windows PC. |
 | join.expires_in | integer | How many seconds the link works: 3600. It works once, and ends `token`. |
 
 ### `POST /api/v1/admin/hosts/update`

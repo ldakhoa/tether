@@ -50,7 +50,7 @@ pub fn run(words: &[String]) -> i32 {
 }
 
 /// The checks `worker run` makes of its file, before there is a unit that would fail with them.
-fn prepare(
+pub fn prepare(
     program: PathBuf,
     options: &[String],
     situation: &Situation,

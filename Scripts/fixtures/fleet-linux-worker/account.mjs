@@ -227,6 +227,35 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
         }
         assert.ok(await fleet.exists(fleet.pool) && await fleet.exists(fleet.file), 'the pool and the workers file stay')
     })
+    if (LINUX) {
+        // One command does what the steps above did by hand.
+        const joined = { env: { ...fleet.workerEnv, XDG_STATE_HOME: fleet.folder } }
+        const folder = join(fleet.folder, 'tether-joined')
+        await run('joined', 'tether-fleet join takes a link, starts a service and lends an emulator', { needs: ['removed'] }, async () => {
+            const { stdout } = await fleet.hub(['host', 'add', 'joined'])
+            const link = /tether-fleet join '([^']+)'/.exec(stdout)?.[1]
+            assert.ok(link, 'host add printed no link')
+            fleet.scrubber.add(link.split('#')[1])
+            await fleet.worker(['join', link, '--android', '35', '--yes', '--json'], joined)
+            const status = await until('the joined machine to have a device', 600, async () => {
+                const status = await fleet.json(fleet.worker(['join', 'status', '--json'], { ...joined, status: null }))
+                assert.equal(status.running, true, 'it does not run')
+                return status.ready === 1 && status
+            }, 2000)
+            await fleet.connect('from-join')
+            await fleet.answers('from-join')
+            await fleet.client(['device', 'disconnect', 'from-join'])
+            const again = await fleet.worker(['join', link, '--yes'], { ...joined, status: 1 })
+            assert.match(again.text, /does not work any more/)
+            return `lends ${status.android.join(', ')}; allowed: ${status.allowed.join(', ')}`
+        })
+        await run('left', 'tether-fleet join leave takes the service and its files away', { needs: ['joined'] }, async () => {
+            await fleet.worker(['join', 'leave', '--yes'], { ...joined, seconds: 900 })
+            const { LoadState } = await show(fleet, WORKERS, 'LoadState')
+            assert.equal(LoadState, 'not-found')
+            assert.ok(!await fleet.exists(folder), 'its folder stays')
+        })
+    }
     if (steps.passed('hub-unit')) {
         await run('hub-removed', 'the hub\'s unit goes and its state stays', {}, async () => {
             await fleet.hub(['service', 'remove'])
