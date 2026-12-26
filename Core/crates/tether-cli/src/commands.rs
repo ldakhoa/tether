@@ -4680,7 +4680,7 @@ tether lend is the other way: it makes a new device for each borrower and never 
 See docs/fleet-macs.md.",
         example: "tether join 'https://fleet.example.com/join-mac#SECRET'
   tether join
-  tether join --devices 'Test iPhone,Test Pixel' --agents on --yes
+  tether join --devices 'Test iPhone,Test Pixel' --allow agents --yes
   tether join leave",
         build: join,
     },
@@ -7279,6 +7279,34 @@ This command reads and writes files only; it does not need Tether to be running.
 mod tests {
     use super::*;
     use crate::spec::{COMMON, parse};
+
+    /// Every option in the example of a command's help is one that command takes.
+    #[test]
+    fn the_examples_name_options_that_exist() {
+        let mut unknown = Vec::new();
+        // Some commands list none, as another program or `tether serve` reads their words.
+        let listing = |command: &&Cmd| !command.options.is_empty() && command.name != "service";
+        for command in COMMANDS.iter().filter(listing) {
+            let start = format!("tether {} ", command.name);
+            for line in command.example.lines().map(str::trim) {
+                let Some(words) = line.strip_prefix(&start) else {
+                    continue;
+                };
+                // What follows is another program's.
+                for word in words.split_whitespace().take_while(|word| *word != "--") {
+                    let Some(name) = word.strip_prefix("--") else {
+                        continue;
+                    };
+                    let name = name.split('=').next().unwrap();
+                    let mut known = command.options.iter().chain(COMMON.iter());
+                    if !known.any(|option| option.long == name) {
+                        unknown.push(line);
+                    }
+                }
+            }
+        }
+        assert!(unknown.is_empty(), "{unknown:#?}");
+    }
 
     fn plan_for(command: &str, args: &[&str]) -> Result<(String, Value), String> {
         let cmd = find(command).unwrap();

@@ -341,6 +341,7 @@ impl Rig {
                 pending: "not joined yet".into(),
                 reached_by: "Connected to the hub",
                 refused_by: &["The hub refused"],
+                lost_by: "Lost the hub",
                 within: Duration::from_secs(20),
             }),
             occupied: Box::new(|| None),

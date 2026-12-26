@@ -12,7 +12,10 @@ mod record;
 #[cfg(test)]
 mod tests;
 
+use std::ffi::OsString;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::Command;
 
 use serde_json::{Value, json};
 use tether_fleet_client::http_client::HttpClient;
@@ -229,6 +232,26 @@ fn live(request: &Request, json: bool) -> Result<i32, Failure> {
     }
 }
 
+/// Whether a variable of this shell may reach the Mac that `tether join` runs. A setting of
+/// `tether serve` is no choice somebody made here, and could allow what they left off.
+fn reaches_the_mac(name: &str) -> bool {
+    !name.starts_with("TETHER_SERVE_") && !matches!(name, "TETHER_HUB_TOKEN" | "TETHER_MCP_SOCKET")
+}
+
+/// `tether serve` with `options`, without those of `names` that may not reach it.
+fn serve_command(
+    program: &Path,
+    options: &[String],
+    names: impl Iterator<Item = OsString>,
+) -> Command {
+    let mut command = Command::new(program);
+    command.arg("serve").args(options);
+    for name in names.filter(|name| !reaches_the_mac(&name.to_string_lossy())) {
+        command.env_remove(name);
+    }
+    command
+}
+
 /// Becomes `tether serve`, which has this terminal from then on.
 fn serve(options: &[String]) -> Failure {
     use std::os::unix::process::CommandExt;
@@ -236,10 +259,8 @@ fn serve(options: &[String]) -> Failure {
         Ok(program) => program,
         Err(problem) => return failed(problem),
     };
-    let error = std::process::Command::new(program)
-        .arg("serve")
-        .args(options)
-        .exec();
+    let names = std::env::vars_os().map(|(name, _)| name);
+    let error = serve_command(&program, options, names).exec();
     failed(format!("Could not start tether serve: {error}"))
 }
 
@@ -321,14 +342,13 @@ impl World<'_> {
     fn run_service(&self, words: &[String]) -> Result<(), String> {
         let request = service::parse(words, None)?;
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        // A setting of this shell is no choice somebody made for this Mac.
-        let ours = |name: &str| {
-            !name.starts_with("TETHER_SERVE_")
-                && !matches!(name, "TETHER_HUB_TOKEN" | "TETHER_MCP_SOCKET")
+        let variable = |name: &str| {
+            (reaches_the_mac(name))
+                .then(|| (self.variable)(name))
+                .flatten()
         };
-        let variable = |name: &str| ours(name).then(|| (self.variable)(name)).flatten();
         let names: Vec<String> = (self.names.iter())
-            .filter(|name| ours(name))
+            .filter(|name| reaches_the_mac(name))
             .cloned()
             .collect();
         let status = service::run_in(

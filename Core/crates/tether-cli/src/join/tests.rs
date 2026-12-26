@@ -2,6 +2,7 @@
 //! the hub's answer and the person are stand-ins.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
@@ -468,4 +469,28 @@ fn the_hubs_answer_is_checked() {
         };
         assert!(said.contains(told), "{said}");
     }
+}
+
+#[test]
+fn a_mac_in_this_terminal_takes_no_settings_from_the_shell() {
+    let names = [
+        "PATH",
+        "ANDROID_HOME",
+        "TETHER_SERVE_DEVICE_SOUND",
+        "TETHER_SERVE_COMPONENT_INSTALLS",
+        "TETHER_HUB_TOKEN",
+    ];
+    let options = ["--offer".to_owned(), "A001".to_owned()];
+    let names = names.into_iter().map(OsString::from);
+    let command = serve_command(Path::new("/opt/tether"), &options, names);
+    assert!(command.get_args().eq(["serve", "--offer", "A001"]));
+    let removed: Vec<_> = command.get_envs().collect();
+    for name in [
+        "TETHER_SERVE_DEVICE_SOUND",
+        "TETHER_SERVE_COMPONENT_INSTALLS",
+        "TETHER_HUB_TOKEN",
+    ] {
+        assert!(removed.contains(&(name.as_ref(), None)), "{name}");
+    }
+    assert_eq!(removed.len(), 3, "{removed:?}");
 }

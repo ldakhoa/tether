@@ -464,6 +464,7 @@ pub(crate) fn joined(hub: &str) -> tether_service::ops::Goal {
         pending: format!("not joined to {hub} yet"),
         reached_by: "Joined the fleet hub at",
         refused_by: &["refused this Mac:", "Cannot join the fleet hub"],
+        lost_by: "Lost the fleet hub at",
         within: std::time::Duration::from_secs(30),
     }
 }
@@ -967,7 +968,10 @@ mod tests {
         ] {
             assert!(!line.contains(goal.reached_by));
             assert!(!goal.refused_by.iter().any(|words| line.contains(words)));
+            assert!(!line.contains(goal.lost_by));
         }
+        let lost = "Lost the fleet hub at https://fleet.example.com: timed out. Trying again.";
+        assert!(lost.contains(goal.lost_by));
     }
 
     /// An installed Mac is checked on the socket its unit gives it, whatever socket the person's
