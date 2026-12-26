@@ -505,6 +505,22 @@ last shows what waits in the network's own buffers, which the host cannot see. I
 target quickly to 85% of the rate that filled the link, and by 4% a second from there, until it is
 a tenth past that rate (`tether-remote/src/bitrate.rs`).
 
+A page of protocol version 18 also acknowledges every video frame as it comes (`VideoAck`), before
+it is decoded. The host then knows what is still on its way, also in relays and the network
+(`tether-remote/src/flight.rs`), and no longer judges the link by its own send queue or by the
+once-a-second report:
+
+- While more than a window's worth is on its way, or a frame has been for much longer than the link
+  needs, the host encodes no picture. It keeps the newest and sends it once there is room, so what is
+  shown is current and input replies do not wait behind old pictures. The window begins at 48 KB
+  and doubles with every round trip in which frames come in time.
+- When all frames have come over 100 ms late for half a second, the link is full. The target drops at
+  once to 85% of the rate at which they came, and the window to what the link holds in its own delay
+  and a tenth of a second. A stall that passes and delays that vary do not last that long.
+
+With an older page or an older host, neither side sends or expects acknowledgements, and the reports
+alone set the target.
+
 A link that stopped for a moment delivers what it held all at once. The browser's own decoder may
 work through such a burst until its oldest frame has waited 100 ms; the presenter shows only the
 newest. Past that, or with the software decoder past two waiting frames, the page drops frames and
