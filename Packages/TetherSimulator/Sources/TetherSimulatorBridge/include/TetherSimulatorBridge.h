@@ -215,8 +215,8 @@ typedef NS_ENUM(NSUInteger, TSBDigitizerEdge) {
 /// input that waits. `lastDue` is when the input queued before it goes out, or 0 with none queued.
 - (NSTimeInterval)dueForInputAt:(NSTimeInterval)arrival landing:(BOOL)landing after:(NSTimeInterval)lastDue;
 /// The same for a frame a person is drawing now. The frames after a finger that had to wait are
-/// held back as long as it was, so a flick keeps its speed; a longer drag catches up little by
-/// little, and as soon as it rests.
+/// held back as long as it was, so a flick keeps its speed and a long press its length; a longer
+/// drag catches up little by little while it moves, and the next tap in the time between the two.
 - (NSTimeInterval)dueForLiveFrameAt:(NSTimeInterval)arrival landing:(BOOL)landing after:(NSTimeInterval)lastDue;
 @end
 

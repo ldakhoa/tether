@@ -58,10 +58,10 @@ struct InputPacerTests {
 
     @Test func aSecondTapStaysApartFromTheFirst() {
         #expect(live([0, 40, 90, 130], landing: [0, 2], on: opened(at: 50), from: 50) == [100, 140, 190, 230])
-        // A slower double tap catches up while the finger rests or is lifted, but keeps 50 ms of each.
-        #expect(live([0, 60, 150, 210], landing: [0, 2], on: opened(at: 50), from: 50) == [100, 150, 200, 250])
+        // A slower double tap catches up while the finger is lifted, but keeps 50 ms of that.
+        #expect(live([0, 60, 150, 210], landing: [0, 2], on: opened(at: 50), from: 50) == [100, 160, 210, 270])
         // Much later there is nothing left to wait for.
-        #expect(live([0, 60, 600, 660], landing: [0, 2], on: opened(at: 50), from: 50) == [100, 150, 600, 660])
+        #expect(live([0, 60, 600, 660], landing: [0, 2], on: opened(at: 50), from: 50) == [100, 160, 600, 660])
     }
 
     @Test func aLongDragCatchesUpWithoutChangingOrder() {
@@ -73,10 +73,20 @@ struct InputPacerTests {
         #expect(zip(sent, sent.dropFirst()).allSatisfy { $1 - $0 >= 13 })
     }
 
-    @Test func aDragThatRestsCatchesUpInTheRest() {
-        #expect(live([0, 16, 32, 400, 416], on: opened(at: 50), from: 50) == [100, 116, 132, 400, 416])
-        // A short rest is shortened, but stays a rest.
-        #expect(live([0, 16, 96, 112], on: opened(at: 50), from: 50) == [100, 116, 166, 182])
+    /// iOS takes a finger that stays half a second for a long press. One held a little longer than
+    /// that must not become a tap because it had to wait before it landed.
+    @Test(arguments: [510, 560, 600]) func aFingerThatHadToWaitIsHeldAsLongAsItWas(held: Int) {
+        let still = live([0, held], on: opened(at: 50), from: 50)
+        #expect(still[1] - still[0] >= held - 5)
+        // A hand on a mouse is never quite still.
+        let jittery = live(Array(stride(from: 0, to: held, by: 90)) + [held], on: opened(at: 50), from: 50)
+        #expect(jittery[jittery.count - 1] - jittery[0] >= held - 10)
+    }
+
+    @Test func aRestInADragStaysAsLongAsItWas() {
+        #expect(live([0, 16, 32, 400, 416], on: opened(at: 50), from: 50) == [100, 116, 132, 500, 516])
+        let long = live([0, 16, 1500, 1516], on: opened(at: 50), from: 50)
+        #expect(long[2] - long[1] >= 1475)
     }
 
     @Test func onlyIOS27AndLaterSimulatorsNeedTheWait() {

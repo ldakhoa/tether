@@ -371,11 +371,13 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
 // 45 ms, and no later on a busy Mac; opening the connection takes 10 to 15 ms of that. The devices
 // of a released connection go sooner than this after the release, so they need no wait of their own.
 static const NSTimeInterval TSBPointerSettleInterval = 0.1;
-// A live drag this old starts to catch up, by this share of the time that passes.
-static const NSTimeInterval TSBCatchUpAfter = 0.25;
+// A live drag this old starts to catch up, by this share of the time it moves. iOS takes a finger
+// that stays half a second for a long press, so no part of that may go missing.
+static const NSTimeInterval TSBCatchUpAfter = 0.5;
 static const double TSBCatchUpRate = 0.1;
-// A longer gap between two frames is a finger at rest, or lifted between two taps, and only this
-// much of it has to be kept.
+// Between two taps only this much of the time the finger was lifted has to be kept. A longer gap
+// between two frames of a drag is a finger at rest: how long it stays down can matter to the app,
+// so nothing more of that is made up.
 static const NSTimeInterval TSBFingerRest = 0.05;
 
 NSTimeInterval TSBInputSettleInterval(NSString *platformIdentifier, NSString *runtimeVersion) {
@@ -408,11 +410,12 @@ NSTimeInterval TSBInputSettleInterval(NSString *platformIdentifier, NSString *ru
 
 - (NSTimeInterval)dueForLiveFrameAt:(NSTimeInterval)arrival landing:(BOOL)landing after:(NSTimeInterval)lastDue {
     NSTimeInterval gap = arrival - _lastFrame;
-    NSTimeInterval caughtUp = MAX(0, gap - TSBFingerRest);
+    NSTimeInterval caughtUp = 0;
     if (landing) {
+        caughtUp = MAX(0, gap - TSBFingerRest);
         _landed = arrival;
     } else if (arrival - _landed > TSBCatchUpAfter) {
-        caughtUp += TSBCatchUpRate * gap;
+        caughtUp = TSBCatchUpRate * MIN(gap, TSBFingerRest);
     }
     NSTimeInterval due = MAX([self dueForInputAt:arrival landing:landing after:lastDue], arrival + MAX(0, _lag - caughtUp));
     _lastFrame = arrival;
