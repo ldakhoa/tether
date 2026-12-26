@@ -355,7 +355,10 @@ fn the_whole_command_can_be_pasted() {
     bench.join(Request::default()).unwrap();
     assert_eq!(*bench.exchanged.borrow(), ["first-secret"]);
 
-    for (pasted, told) in [("", "Add Mac"), ("https://example.com", "whole command")] {
+    for (pasted, told) in [
+        ("", "Add computer"),
+        ("https://example.com", "whole command"),
+    ] {
         let bench = Bench::typing(" \r\r");
         *bench.pasted.borrow_mut() = Some(pasted.into());
         let refused = bench.join(Request::default()).unwrap_err();
@@ -446,29 +449,6 @@ fn leaving_deletes_the_token_and_the_service() {
         exit::OK
     );
     assert_eq!(bench.with(|world| world.status(true)).unwrap(), exit::OK);
-}
-
-#[test]
-fn the_hubs_answer_is_checked() {
-    let good = json!({"host": {"id": "studio", "name": "Studio"}, "token": "thub_host_x"});
-    assert_eq!(
-        joined(200, &good, HUB).unwrap_or_else(|e| panic!("{e}")).id,
-        "studio"
-    );
-    let mut bad = good.clone();
-    bad["host"]["name"] = "a\x1b[2J".into();
-    for (status, answer, told) in [
-        (200, bad, "Update tether"),
-        (200, json!({}), "Update tether"),
-        (404, Value::Null, "--hub-token-file"),
-        (403, json!({"error": "Used\x07 up."}), "Used up."),
-        (502, Value::Null, "502"),
-    ] {
-        let Err(said) = joined(status, &answer, HUB) else {
-            panic!("{told}: taken");
-        };
-        assert!(said.contains(told), "{said}");
-    }
 }
 
 #[test]

@@ -231,11 +231,11 @@ fn it_needs_its_options_without_a_terminal_and_leaves_a_hub_that_passes_its_chec
     assert!(text(&origin.stdout).contains("https://fleet.example.com"));
     // The link of a new Mac names the address already, before the hub has run.
     let added = hub(home.path(), &["host", "add", "Studio"]);
-    assert!(
-        text(&added.stdout).contains("https://fleet.example.com"),
-        "{}",
-        text(&added.stdout)
-    );
+    let added = text(&added.stdout);
+    for program in ["tether", "tether-fleet"] {
+        let command = format!("  {program} join 'https://fleet.example.com/join-mac#");
+        assert!(added.contains(&command), "{added}");
+    }
 
     let again = hub(home.path(), &words);
     assert_eq!(again.status.code(), Some(1));

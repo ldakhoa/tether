@@ -1,5 +1,5 @@
 //! The two lists a person answers: the devices, then what else is allowed. Arrows move, Space
-//! ticks, Return goes on. A Mac can have more simulators than a terminal has lines, so the second
+//! ticks, Return goes on. A computer can have more simulators than a terminal has lines, so the second
 //! list has a screen of its own.
 //!
 //! [`Menu`] is the list without a terminal, which the tests press keys on. [`ask`] shows it.
@@ -7,8 +7,7 @@
 use std::io::IsTerminal;
 use std::time::Duration;
 
-use crate::watch::tty::{Terminal, quits};
-use crate::watch::{Event, Screen};
+use crate::tty::{self, Event, Terminal, quits};
 
 /// The lines around the list: the title, an empty line, the hint and the line of the cursor.
 const AROUND: usize = 4;
@@ -40,6 +39,8 @@ pub struct Menu {
     pub settings: Vec<Row>,
     /// The line above the settings.
     pub heading: String,
+    /// How many rows can be chosen together. Where that is one, choosing another moves the tick.
+    most: usize,
     on_settings: bool,
     /// The row the cursor is on, among those shown.
     at: usize,
@@ -54,9 +55,28 @@ impl Menu {
             rows,
             settings,
             heading,
+            most: usize::MAX,
             on_settings: false,
             message: "",
         }
+    }
+
+    /// The same list, of which no more than `most` rows can be chosen.
+    pub fn at_most(mut self, most: usize) -> Self {
+        self.most = most.max(1);
+        self
+    }
+
+    /// Ticks or unticks the row the cursor is on.
+    fn choose(&mut self) {
+        let on = !self.rows[self.at].on;
+        if on && self.most == 1 {
+            self.rows.iter_mut().for_each(|row| row.on = false);
+        } else if on && self.rows.iter().filter(|row| row.on).count() >= self.most {
+            self.message = "No more can be chosen. Untick one first.";
+            return;
+        }
+        self.rows[self.at].on = on;
     }
 
     fn count(&self) -> usize {
@@ -106,14 +126,14 @@ impl Menu {
                 b'k' => self.at = self.at.checked_sub(1).unwrap_or(self.count() - 1),
                 b'j' => self.at = (self.at + 1) % self.count(),
                 b' ' if self.on_settings => self.switch(self.at),
-                b' ' => self.rows[self.at].on = !self.rows[self.at].on,
-                b'a' if !self.on_settings => {
+                b' ' => self.choose(),
+                b'a' if !self.on_settings && self.most >= self.rows.len() => {
                     let on = !self.rows.iter().all(|row| row.on);
                     self.rows.iter_mut().for_each(|row| row.on = on);
                 }
                 b'\r' | b'\n' => {
                     if !self.rows.iter().any(|row| row.on) {
-                        self.message = "Choose at least one device with Space.";
+                        self.message = "Choose at least one with Space.";
                     } else if self.on_settings || self.settings.is_empty() {
                         return Step::Done;
                     } else {
@@ -167,6 +187,8 @@ impl Menu {
         };
         let keys = if self.on_settings {
             "↑↓ move   Space switch   Return finish   b back   q cancel"
+        } else if self.most < self.rows.len() {
+            "↑↓ move   Space choose   Return next   q cancel"
         } else {
             "↑↓ move   Space choose   a all   Return next   q cancel"
         };
@@ -211,7 +233,7 @@ fn cut(line: &str, width: usize) -> String {
 
 /// Whether a list can be shown: a person is here, and standard output is their terminal.
 pub fn available() -> bool {
-    crate::terminal::available()
+    tty::available()
         && std::io::stdout().is_terminal()
         && std::env::var("TERM").is_ok_and(|term| !term.is_empty() && term != "dumb")
 }
@@ -378,6 +400,24 @@ mod tests {
         assert!(menu.lines(24, 80).contains(&"❯   [x] Files".to_owned()));
         menu.press(b"k ");
         assert_eq!(ticked(&menu), [true, false, false]);
+    }
+
+    #[test]
+    fn a_list_can_take_one_or_a_few() {
+        let rows = |on| (0..3).map(|at| row("Android", "", at == on)).collect();
+        let list = |most| Menu::new("x".into(), rows(0), String::new(), vec![]).at_most(most);
+        let mut one = list(1);
+        one.press(b"j ");
+        assert_eq!(ticked(&one), [false, true, false]);
+        assert!(!one.lines(24, 80).last().unwrap().contains("a all"));
+        one.press(b"a");
+        assert_eq!(ticked(&one), [false, true, false]);
+        let mut two = list(2);
+        two.press(b"j j ");
+        assert_eq!(ticked(&two), [true, true, false]);
+        assert!(two.lines(24, 80).last().unwrap().contains("Untick one"));
+        two.press(b"k j ");
+        assert_eq!(ticked(&two), [true, false, true]);
     }
 
     #[test]

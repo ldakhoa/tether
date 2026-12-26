@@ -1192,6 +1192,7 @@ tether-fleet borrow "Pixel 9" -- npm run e2e
   owner's decision: run it only when asked.
 - Running `tether join LINK` puts simulators the owner already has in a fleet, and
   `tether join status` says which and what is allowed. It opens them to everyone in that fleet, so join, change or leave only when asked.
+  A Linux machine, or a Windows PC in WSL 2, does the same with `tether-fleet join LINK`: it lends new Android emulators.
 
 For limits, filters and reservations of your own, `tether-fleet device connect NAME` books one Fleet device and holds it in a background process, so
 each later command is one action. It reads the hub from `TETHER_HUB_URL` or `--hub`, and the device

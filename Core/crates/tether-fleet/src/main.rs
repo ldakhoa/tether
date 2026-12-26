@@ -7,6 +7,7 @@ mod doctor;
 mod external;
 mod inputs;
 mod ios;
+mod join;
 mod login;
 mod network;
 mod pool;
@@ -99,6 +100,8 @@ Usage: tether-fleet [--hub <origin>] [--token-file <path>] <command> [options] [
                            (see tether-fleet admin --help)
 
 Local host tools, without --hub:
+  join ['<link>']          Lend Android emulators of this Linux machine or Windows PC to a fleet
+                           (join status, join leave; see join --help)
   doctor [ios|android]     Check local host tools without starting devices (--json)
   doctor hub               Check a local port (--listen) or Fleet health (--hub <origin>, --json)
   baseline list|show|create|check|remove <pool>  Manage versioned device recipes (--json)
@@ -308,6 +311,11 @@ fn run(
             return Ok(service::run(&args[1..]));
         }
         "service" => return Err("Put service first: tether-fleet service status --json.".into()),
+        // As for service: a link and its options are read in order.
+        "join" if args.first().is_some_and(|word| word == name) => {
+            return Ok(join::run(&args[1..]));
+        }
+        "join" => return Err("Put join first: tether-fleet join status --json.".into()),
         "setup"
             if args
                 .iter()
@@ -340,7 +348,7 @@ fn run(
             return Err(if cfg!(target_os = "macos") {
                 "The devices of a Mac are lent with tether lend."
             } else {
-                "Only a Mac makes devices on demand: tether lend is for Macs. This machine lends Android emulators from saved baselines, with tether-fleet worker (docs/fleet-disposable-workers.md)."
+                "Only a Mac makes devices on demand: tether lend is for Macs. This machine lends Android emulators with tether-fleet join (docs/fleet-disposable-workers.md)."
             }
             .into());
         }
