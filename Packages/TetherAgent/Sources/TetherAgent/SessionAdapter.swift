@@ -181,6 +181,8 @@ final class SessionAdapter: FfiSessionHost {
 
     // MARK: Touch
 
+    func prepareForInput() { session.prepareForInput() }
+
     func sendTouch(phase: FfiTouchPhase, at: FfiPoint) async throws {
         if phase == .began { try await prepareScreen() }
         let start = Date()

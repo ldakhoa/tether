@@ -454,6 +454,9 @@ impl Executor<'_> {
             self.before_input(&device.id).await?;
         }
         let session = session.as_ref();
+        if call.lands_a_touch() {
+            session.prepare_for_input();
+        }
         let mut probe = None;
         let mut after = None;
         let output = match call {

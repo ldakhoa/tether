@@ -202,6 +202,28 @@ typedef NS_ENUM(NSUInteger, TSBDigitizerEdge) {
 @property (nonatomic, readonly) BOOL canRelease;
 @end
 
+/// When a touch may go out after the input connection was opened. The guest announces the virtual
+/// devices of a new connection one after the other, and an app may rebuild the screen it shows when
+/// a pointing device comes or goes, which cancels a touch that is already down. So a finger lands
+/// only once the devices have settled. Times are seconds on any one monotonic clock.
+/// Not thread-safe: `TSBHIDClient` uses it on its send queue.
+@interface TSBInputPacer : NSObject
+/// How long the devices of a new connection take to settle; 0 for a guest that needs no wait.
+- (instancetype)initWithSettleInterval:(NSTimeInterval)settleInterval;
+- (void)connectionOpenedAt:(NSTimeInterval)now;
+/// When to send input that arrived at `arrival`. `landing` is a contact's first frame, the only
+/// input that waits. `lastDue` is when the input queued before it goes out, or 0 with none queued.
+- (NSTimeInterval)dueForInputAt:(NSTimeInterval)arrival landing:(BOOL)landing after:(NSTimeInterval)lastDue;
+/// The same for a frame a person is drawing now. The frames after a finger that had to wait are
+/// held back as long as it was, so a flick keeps its speed; a longer drag catches up little by
+/// little, and as soon as it rests.
+- (NSTimeInterval)dueForLiveFrameAt:(NSTimeInterval)arrival landing:(BOOL)landing after:(NSTimeInterval)lastDue;
+@end
+
+/// How long the devices of a new input connection take to settle on a runtime, in seconds: 0 when
+/// the guest gets no pointing device from it.
+FOUNDATION_EXPORT NSTimeInterval TSBInputSettleInterval(NSString *_Nullable platformIdentifier, NSString *_Nullable runtimeVersion);
+
 /// Sends touch, keyboard and button input to a booted simulator.
 ///
 /// Uses the guest's `dtuhidd` service when CoreSimulator has it (Xcode 27 and later), because
@@ -210,7 +232,8 @@ typedef NS_ENUM(NSUInteger, TSBDigitizerEdge) {
 ///
 /// The dtuhidd connection is closed once input has been idle for `idleReleaseInterval` with
 /// nothing held down, and opened again by the next send: while it is open, another tool's quick
-/// taps on the same simulator can be dropped by the guest.
+/// taps on the same simulator can be dropped by the guest. A touch that opens it lands once the
+/// connection's devices have settled (see `TSBInputPacer`); `prepareForInput` opens it ahead.
 NS_SWIFT_SENDABLE
 @interface TSBHIDClient : NSObject
 - (nullable instancetype)initWithDevice:(TSBDevice *)device error:(NSError **)error;
@@ -221,6 +244,9 @@ NS_SWIFT_SENDABLE
 /// Seconds without input after which the dtuhidd connection is closed; 0 keeps it open. Read when
 /// input is sent. The default is 1.
 @property (atomic) NSTimeInterval idleReleaseInterval;
+/// Opens the connection if an idle release closed it, or keeps it for another idle interval. Call
+/// it when a touch is coming but its place is still being worked out: the wait passes meanwhile.
+- (void)prepareForInput;
 /// YES while the dtuhidd connection is open.
 @property (nonatomic, readonly) BOOL holdsInputConnection;
 
@@ -235,8 +261,11 @@ NS_SWIFT_SENDABLE
 /// One digitizer frame with one or two contacts, positions as fractions of the main display.
 /// The caller tracks the gesture: `start` when the first finger lands, `end` when the last lifts.
 /// `startEdge` is read on the first frame and carried through the rest of the gesture.
-- (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event startEdge:(TSBDigitizerEdge)startEdge completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion
-    NS_SWIFT_NAME(sendDigitizerFrame(withFirst:second:hasSecond:event:startEdge:completion:));
+/// `completion` runs once the frame is sent, except for a `live` frame, one a person is drawing
+/// now: when it has to wait, `completion` runs as soon as it is queued, so that the frames after it
+/// keep coming and are sent as far apart as they were drawn.
+- (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event startEdge:(TSBDigitizerEdge)startEdge live:(BOOL)live completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion
+    NS_SWIFT_NAME(sendDigitizerFrame(withFirst:second:hasSecond:event:startEdge:live:completion:));
 /// A USB HID keyboard usage (page 0x07).
 - (void)sendKeyUsage:(uint32_t)usage down:(BOOL)down completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
 - (void)sendButton:(TSBButton)button down:(BOOL)down completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;

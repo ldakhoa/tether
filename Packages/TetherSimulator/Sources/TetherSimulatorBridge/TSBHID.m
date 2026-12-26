@@ -364,6 +364,77 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
 
 @end
 
+// MARK: - Input pacing
+
+// Nothing tells the host when the guest has announced the devices. On an iOS 27.0 simulator the
+// trackpad, the last of them, was there 30 to 95 ms after asking for a connection, usually after
+// 45 ms, and no later on a busy Mac; opening the connection takes 10 to 15 ms of that. The devices
+// of a released connection go sooner than this after the release, so they need no wait of their own.
+static const NSTimeInterval TSBPointerSettleInterval = 0.1;
+// A live drag this old starts to catch up, by this share of the time that passes.
+static const NSTimeInterval TSBCatchUpAfter = 0.25;
+static const double TSBCatchUpRate = 0.1;
+// A longer gap between two frames is a finger at rest, or lifted between two taps, and only this
+// much of it has to be kept.
+static const NSTimeInterval TSBFingerRest = 0.05;
+
+NSTimeInterval TSBInputSettleInterval(NSString *platformIdentifier, NSString *runtimeVersion) {
+    // From iOS 27 on, dtuhidd adds a trackpad to every connection's devices.
+    BOOL phone = [platformIdentifier isEqualToString:@"com.apple.platform.iphonesimulator"];
+    return phone && runtimeVersion.integerValue >= 27 ? TSBPointerSettleInterval : 0;
+}
+
+@implementation TSBInputPacer {
+    NSTimeInterval _settleInterval;
+    NSTimeInterval _settled;    // when a finger may land
+    NSTimeInterval _landed;     // when the live contact in progress arrived
+    NSTimeInterval _lastFrame;  // when its latest frame arrived
+    NSTimeInterval _lag;        // how far that frame went out behind its time
+}
+
+- (instancetype)initWithSettleInterval:(NSTimeInterval)settleInterval {
+    self = [super init];
+    if (self) _settleInterval = settleInterval;
+    return self;
+}
+
+- (void)connectionOpenedAt:(NSTimeInterval)now {
+    if (_settleInterval > 0) _settled = now + _settleInterval;
+}
+
+- (NSTimeInterval)dueForInputAt:(NSTimeInterval)arrival landing:(BOOL)landing after:(NSTimeInterval)lastDue {
+    return MAX(MAX(arrival, lastDue), landing ? _settled : 0);
+}
+
+- (NSTimeInterval)dueForLiveFrameAt:(NSTimeInterval)arrival landing:(BOOL)landing after:(NSTimeInterval)lastDue {
+    NSTimeInterval gap = arrival - _lastFrame;
+    NSTimeInterval caughtUp = MAX(0, gap - TSBFingerRest);
+    if (landing) {
+        _landed = arrival;
+    } else if (arrival - _landed > TSBCatchUpAfter) {
+        caughtUp += TSBCatchUpRate * gap;
+    }
+    NSTimeInterval due = MAX([self dueForInputAt:arrival landing:landing after:lastDue], arrival + MAX(0, _lag - caughtUp));
+    _lastFrame = arrival;
+    _lag = due - arrival;
+    return due;
+}
+
+@end
+
+/// Input that waits for its time. The message is built when it is sent, so the contact state it
+/// reads is that of the moment.
+@interface TSBQueuedInput : NSObject
+@property (nonatomic) NSTimeInterval due;
+@property (nonatomic, copy) xpc_object_t _Nullable (^build)(void);
+@property (nonatomic, copy, nullable) void (^completion)(NSError *_Nullable);
+@end
+
+@implementation TSBQueuedInput
+@end
+
+static NSTimeInterval TSBNow(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / (double)NSEC_PER_SEC; }
+
 // MARK: - Client
 
 // Releasing the dtuhidd connection when input goes quiet. dtuhidd gives every connected client its
@@ -391,6 +462,8 @@ static uint64_t TSBHeldKey(uint64_t page, uint64_t usage) { return (page << 32) 
     TSBDigitizerEdge _contactEdge; // on _queue
     BOOL _sentSinceDrain;         // on _queue
     NSUInteger _sendGeneration;   // on _queue: bumped by every send, so a stale release timer stands down
+    TSBInputPacer *_pacer;        // on _queue
+    NSMutableArray<TSBQueuedInput *> *_waiting; // on _queue: input whose time has not come, in order
 
     // Legacy Indigo
     TSBIndigoBuilders _builders;
@@ -411,11 +484,14 @@ static uint64_t TSBHeldKey(uint64_t page, uint64_t usage) { return (page << 32) 
     if (TSBPrefersDTUHID()) {
         NSError *dtuhidError = nil;
         _xpcQueue = dispatch_queue_create("dev.tether.simulator.dtuhid", DISPATCH_QUEUE_SERIAL);
-        xpc_connection_t connection = [self openDTUHID:device.simDevice settle:YES error:&dtuhidError];
+        xpc_connection_t connection = [self openDTUHID:device.simDevice attempts:3 settle:YES error:&dtuhidError];
         if (connection) {
             _usesDTUHID = YES;
             _simDevice = device.simDevice;
             _connection = connection;
+            TSBDeviceInfo *info = [device info];
+            _pacer = [[TSBInputPacer alloc] initWithSettleInterval:TSBInputSettleInterval(info.runtimePlatformIdentifier, info.runtimeVersion)];
+            _waiting = [NSMutableArray array];
             _transportName = @"dtuhid";
             // Opening a session proves input works; nothing needs the connection until input is sent.
             dispatch_async(_queue, ^{
@@ -437,11 +513,11 @@ static uint64_t TSBHeldKey(uint64_t page, uint64_t usage) { return (page << 32) 
 /// A resumed connection to dtuhidd that has answered, or nil. `settle` waits a moment after the
 /// first answer, for a daemon that has just started; a daemon that already serves the simulator
 /// keeps what is sent before it has opened the new session's devices and delivers it then.
-- (nullable xpc_connection_t)openDTUHID:(id)simDevice settle:(BOOL)settle error:(NSError **)error {
+- (nullable xpc_connection_t)openDTUHID:(id)simDevice attempts:(int)attempts settle:(BOOL)settle error:(NSError **)error {
     // dtuhidd is launched on demand and can be briefly throttled by launchd right after a boot, when
     // the lookup still succeeds but nothing answers; a short retry rides that out.
     NSError *lastError = nil;
-    for (int attempt = 0; attempt < 3; attempt++) {
+    for (int attempt = 0; attempt < attempts; attempt++) {
         if (attempt > 0) [NSThread sleepForTimeInterval:2];
         xpc_connection_t connection = TSBConnectToGuestService(simDevice, TSBDTUHIDDigitizerService, &lastError);
         if (!connection) {
@@ -518,7 +594,7 @@ static uint64_t TSBHeldKey(uint64_t page, uint64_t usage) { return (page << 32) 
 }
 
 - (void)releaseIfIdleSince:(NSUInteger)generation {
-    if (generation != _sendGeneration || !_connection || !_hold.canRelease || [self isInvalidated]) return;
+    if (generation != _sendGeneration || !_connection || !_hold.canRelease || _waiting.count > 0 || [self isInvalidated]) return;
     if (_sentSinceDrain) {
         // The last message went out an idle interval ago and has long been handled; the barrier
         // only makes sure nothing is still queued in this process.
@@ -531,6 +607,24 @@ static uint64_t TSBHeldKey(uint64_t page, uint64_t usage) { return (page << 32) 
     }
     xpc_connection_cancel(_connection);
     _connection = nil;
+}
+
+- (void)prepareForInput {
+    if (!_usesDTUHID) return;
+    dispatch_async(_queue, ^{
+        if ([self isInvalidated]) return;
+        // One attempt: the input that follows tries again and reports the failure.
+        if ([self openIfReleasedWithAttempts:1 error:NULL]) [self scheduleIdleRelease];
+    });
+}
+
+/// On _queue: opens the connection again when an idle release closed it.
+- (BOOL)openIfReleasedWithAttempts:(int)attempts error:(NSError **)error {
+    if (_connection) return YES;
+    _connection = [self openDTUHID:_simDevice attempts:attempts settle:NO error:error];
+    if (!_connection) return NO;
+    [_pacer connectionOpenedAt:TSBNow()];
+    return YES;
 }
 
 - (BOOL)holdsInputConnection {
@@ -587,7 +681,11 @@ static uint64_t TSBHeldKey(uint64_t page, uint64_t usage) { return (page << 32) 
         if (already) return;
 
         // Input sent before invalidating must still arrive: tearing the connection down drops what it
-        // has not delivered. Both waits are bounded so a stalled simulator cannot hang the caller.
+        // has not delivered. Every wait is bounded so a stalled simulator cannot hang the caller.
+        while (self->_waiting.count > 0) {
+            [NSThread sleepForTimeInterval:MAX(0, self->_waiting.firstObject.due - TSBNow())];
+            [self sendDueInput];
+        }
         if (self->_connection) {
             if (self->_sentSinceDrain) {
                 dispatch_semaphore_t flushed = dispatch_semaphore_create(0);
@@ -629,27 +727,64 @@ static NSError *TSBInvalidatedError(void) {
 /// The connection is opened again first when an idle release closed it; nothing is sent when that
 /// fails, so a caller can retry without input arriving twice.
 - (void)enqueueDTUHID:(xpc_object_t _Nullable (^)(void))build completion:(void (^)(NSError *))completion {
+    [self enqueueDTUHID:build landing:NO live:NO completion:completion];
+}
+
+/// `landing` is the first frame of a contact, which waits until the devices of a connection that
+/// was just opened have settled. What is sent meanwhile lines up behind it instead of blocking the
+/// queue, so each `live` frame keeps the time it arrived at.
+- (void)enqueueDTUHID:(xpc_object_t _Nullable (^)(void))build landing:(BOOL)landing live:(BOOL)live completion:(void (^)(NSError *))completion {
+    NSTimeInterval arrival = TSBNow();
     dispatch_async(_queue, ^{
         if ([self isInvalidated]) {
             completion(TSBInvalidatedError());
             return;
         }
-        if (!self->_connection) {
-            NSError *error = nil;
-            xpc_connection_t connection = [self openDTUHID:self->_simDevice settle:NO error:&error];
-            if (!connection) {
-                completion(error);
-                return;
-            }
-            self->_connection = connection;
+        NSError *error = nil;
+        if (![self openIfReleasedWithAttempts:3 error:&error]) {
+            completion(error);
+            return;
         }
-        xpc_object_t message = build();
+        NSTimeInterval lastDue = self->_waiting.lastObject.due;
+        TSBQueuedInput *input = [[TSBQueuedInput alloc] init];
+        input.build = build;
+        input.due = live ? [self->_pacer dueForLiveFrameAt:arrival landing:landing after:lastDue]
+                         : [self->_pacer dueForInputAt:arrival landing:landing after:lastDue];
+        BOOL waits = self->_waiting.count > 0 || input.due > TSBNow();
+        if (live && waits) {
+            completion(nil);
+        } else {
+            input.completion = completion;
+        }
+        [self->_waiting addObject:input];
+        if (!waits) {
+            [self sendDueInput];
+        } else if (self->_waiting.count == 1) {
+            [self sendDueInputLater];
+        }
+    });
+}
+
+/// On _queue: sends what has come due, in order.
+- (void)sendDueInput {
+    while (_waiting.count > 0 && _waiting.firstObject.due <= TSBNow()) {
+        TSBQueuedInput *input = _waiting.firstObject;
+        [_waiting removeObjectAtIndex:0];
+        xpc_object_t message = input.build();
         if (message) {
-            xpc_connection_send_message(self->_connection, message);
-            self->_sentSinceDrain = YES;
+            xpc_connection_send_message(_connection, message);
+            _sentSinceDrain = YES;
         }
         [self scheduleIdleRelease];
-        completion(nil);
+        if (input.completion) input.completion(nil);
+    }
+}
+
+- (void)sendDueInputLater {
+    int64_t delay = (int64_t)(MAX(0, _waiting.firstObject.due - TSBNow()) * NSEC_PER_SEC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), _queue, ^{
+        [self sendDueInput];
+        if (self->_waiting.count > 0) [self sendDueInputLater];
     });
 }
 
@@ -718,6 +853,8 @@ static NSError *TSBInvalidatedError(void) {
             }
             return TSBDTUHIDTouchMessage(x, y, event, self.touchScreenID);
         }
+                    landing:phase == TSBTouchPhaseBegan
+                       live:NO
                  completion:completion];
         return;
     }
@@ -734,7 +871,7 @@ static NSError *TSBInvalidatedError(void) {
     return _usesDTUHID;
 }
 
-- (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event startEdge:(TSBDigitizerEdge)startEdge completion:(void (^)(NSError *))completion {
+- (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event startEdge:(TSBDigitizerEdge)startEdge live:(BOOL)live completion:(void (^)(NSError *))completion {
     if (!_usesDTUHID) {
         completion(TSBMakeError(TSBErrorAPIMismatch, @"Multi-touch needs the dtuhidd input service (Xcode 27 or later).", nil));
         return;
@@ -749,6 +886,8 @@ static NSError *TSBInvalidatedError(void) {
         if (!self->_hold.contactDown) self->_contactEdge = TSBDigitizerEdgeNone;
         return TSBDTUHIDTwoPointMessage(first, second, hasSecond, wire, edge, self.touchScreenID);
     }
+                landing:event == TSBDigitizerEventStart
+                   live:live
              completion:completion];
 }
 

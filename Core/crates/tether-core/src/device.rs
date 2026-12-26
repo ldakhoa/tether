@@ -209,6 +209,10 @@ pub trait DeviceSession: Send + Sync {
 
     // MARK: Touch primitives
 
+    /// A touch is coming, but its place is still being worked out. A backend that needs a moment
+    /// before its first touch can start on that now. It returns at once and sends no input.
+    fn prepare_for_input(&self) {}
+
     /// Single-finger primitive. A gesture is `Began`, any number of `Moved`, then `Ended`.
     async fn send_touch(&self, _phase: TouchPhase, _at: Point) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("touch input".into()))

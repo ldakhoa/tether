@@ -343,6 +343,8 @@ pub trait FfiSessionHost: Send + Sync {
         request: FfiScreenshotRequest,
     ) -> Result<FfiScreenshot, FfiDeviceError>;
 
+    /// A touch is coming, but its place is still being worked out. Returns at once.
+    fn prepare_for_input(&self);
     async fn send_touch(&self, phase: FfiTouchPhase, at: FfiPoint) -> Result<(), FfiDeviceError>;
     async fn send_touches(&self, touches: Vec<FfiTouch>) -> Result<(), FfiDeviceError>;
     async fn tap(&self, at: FfiPoint) -> Result<(), FfiDeviceError>;
@@ -846,6 +848,10 @@ impl DeviceSession for SessionAdapter {
             .screenshot(request.into())
             .await?
             .into_core(request.format))
+    }
+
+    fn prepare_for_input(&self) {
+        self.0.prepare_for_input();
     }
 
     async fn send_touch(&self, phase: TouchPhase, at: Point) -> DeviceResult<()> {

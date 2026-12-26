@@ -579,6 +579,10 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     private var tracksTouchResponse: Bool { device.platform == .iOS || device.platform == .iPadOS }
 
+    /// Opens the input connection if it was closed while nothing was sent, so that a touch does
+    /// not have to wait for it.
+    public func prepareForInput() { hid?.prepareForInput() }
+
     /// The finger stays down about as briefly as a person's. A button also answers one that lifts at
     /// once, but a switch does not change.
     public func tap(at point: CGPoint) async throws {
@@ -595,7 +599,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     /// Sends each frame as it comes, without `StrokePacer`: a person's drag jitters by more than
     /// a corner's angle all the time, and resting on every such turn would leave the device
-    /// further and further behind the pointer.
+    /// further and further behind the pointer. When the first touch after a pause has to wait for
+    /// the input connection, this returns at once and the frames follow as they were drawn.
     public func sendLiveTouches(_ touches: [TouchPoint]) async throws {
         try await deliverTouches(touches, paced: false)
     }
@@ -631,7 +636,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         guard paced else {
             // A scripted stroke that follows starts with a pacer that remembers nothing of this one.
             strokePacer.withLock { $0 = StrokePacer() }
-            try await sendDigitizerFrame(touches, hid: hid, pointSize: pointSize)
+            try await sendDigitizerFrame(touches, hid: hid, pointSize: pointSize, live: true)
             return
         }
         // A one-finger stroke is paced so that the app sees its corners and its end (StrokePacer).
@@ -645,7 +650,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         }
     }
 
-    private func sendDigitizerFrame(_ touches: [TouchPoint], hid: TSBHIDClient, pointSize: CGSize) async throws {
+    private func sendDigitizerFrame(_ touches: [TouchPoint], hid: TSBHIDClient, pointSize: CGSize, live: Bool = false) async throws {
         try await send("sending touches") { completion in
             // Updating the finger state and enqueueing the frame under one lock keeps frames from
             // concurrent callers in the same order as the state they were computed from.
@@ -670,7 +675,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
                     startEdge = .none
                 }
                 hid.sendDigitizerFrame(withFirst: first, second: second, hasSecond: frame.second != nil,
-                                       event: SimulatorMapping.digitizerEvent(frame.event), startEdge: startEdge, completion: completion)
+                                       event: SimulatorMapping.digitizerEvent(frame.event), startEdge: startEdge, live: live, completion: completion)
             }
         }
     }

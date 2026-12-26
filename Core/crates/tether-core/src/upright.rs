@@ -130,6 +130,10 @@ impl DeviceSession for UprightSession {
             .await
     }
 
+    fn prepare_for_input(&self) {
+        self.inner.prepare_for_input();
+    }
+
     async fn send_touch(&self, phase: TouchPhase, at: Point) -> DeviceResult<()> {
         self.inner.send_touch(phase, self.native_point(at)).await
     }
