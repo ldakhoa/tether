@@ -93,7 +93,7 @@ tether return
 
 `lend`、`borrow`、`return` は 0.8.0 の次のリリースから使えます。それまでは [Tether をソースからビルド](#ソースからビルド)してください。[貸し出しと借用について詳しく](docs/fleet-lend-and-borrow.md)
 
-iOS シミュレータには Mac が必要です。Android エミュレータは [Linux マシン](docs/fleet-disposable-workers.md#workers-on-a-linux-machine)でも動きます。セルフホストするには、[ハブをセットアップ](docs/team-simulators.md)して[エージェントと CI を接続](docs/fleet-agents.md)します。
+Fleet では通常、Mac で iOS シミュレータを実行します。別途ランチャーを用意すると、エージェントは[使い切りの iPhone ワーカー（実験的機能）](docs/fleet-disposable-workers.md#experimental-single-use-iphone-worker)も利用できます。Android エミュレータは [Linux マシン](docs/fleet-disposable-workers.md#workers-on-a-linux-machine)でも動きます。セルフホストするには、[ハブをセットアップ](docs/team-simulators.md)して[エージェントと CI を接続](docs/fleet-agents.md)します。
 
 ## スリムシミュレータ
 

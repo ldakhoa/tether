@@ -93,7 +93,7 @@ If none is free, a Mac with room makes one. If every Mac is full, you wait in li
 
 `lend`, `borrow` and `return` come with the first release after 0.8.0. Until then, [build Tether from source](#building-from-source) to use them. [More about lending and borrowing](docs/fleet-lend-and-borrow.md)
 
-iOS simulators need a Mac. Android emulators can also run on [a Linux machine](docs/fleet-disposable-workers.md#workers-on-a-linux-machine). To host your own fleet, [set up a hub](docs/team-simulators.md) and [connect agents and CI](docs/fleet-agents.md).
+Fleet uses a Mac for iOS simulators by default. Agents can also use an [experimental single-use iPhone worker](docs/fleet-disposable-workers.md#experimental-single-use-iphone-worker) with a separately installed launcher. Android emulators can also run on [a Linux machine](docs/fleet-disposable-workers.md#workers-on-a-linux-machine). To host your own fleet, [set up a hub](docs/team-simulators.md) and [connect agents and CI](docs/fleet-agents.md).
 
 ## Slim simulators
 

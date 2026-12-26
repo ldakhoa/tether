@@ -93,7 +93,7 @@ tether return
 
 `lend`、`borrow` 和 `return` 将随 0.8.0 之后的第一个版本发布。在此之前，请[从源码构建 Tether](#从源码构建)。[进一步了解借出和借用](docs/fleet-lend-and-borrow.md)
 
-iOS 模拟器需要 Mac，Android 模拟器也可以运行在 [Linux 机器](docs/fleet-disposable-workers.md#workers-on-a-linux-machine)上。要自行部署 Fleet，请先[设置中心服务器](docs/team-simulators.md)，再[接入智能体和 CI](docs/fleet-agents.md)。
+Fleet 默认在 Mac 上运行 iOS 模拟器。单独安装启动器后，智能体也可以使用[一次性 iPhone 工作节点（实验性功能）](docs/fleet-disposable-workers.md#experimental-single-use-iphone-worker)。Android 模拟器也可以运行在 [Linux 机器](docs/fleet-disposable-workers.md#workers-on-a-linux-machine)上。要自行部署 Fleet，请先[设置中心服务器](docs/team-simulators.md)，再[接入智能体和 CI](docs/fleet-agents.md)。
 
 ## 精简模拟器
 

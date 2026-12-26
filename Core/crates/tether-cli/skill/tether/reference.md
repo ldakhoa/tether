@@ -1188,6 +1188,13 @@ tether-fleet borrow "Pixel 9" -- npm run e2e
   what is open and why no device can be made now. Setting it up, changing or removing it is the
   owner's decision: run it only when asked.
 
+If the operator offers the experimental single-use iPhone worker, request it with
+`tether-fleet device connect ci --platform ios --tag x86sim --allow-screenshots`.
+Keep the screen in portrait and keep secrets out of typed text. Use screenshots,
+elements, taps, swipes and basic app operations. Disconnect
+with `tether-fleet device disconnect ci`. The worker deletes that simulator. Never
+start a launcher, provision a runtime or fall back to another device on a failed booking.
+
 For limits, filters and reservations of your own, `tether-fleet device connect NAME` books one Fleet device and holds it in a background process, so
 each later command is one action. It reads the hub from `TETHER_HUB_URL` or `--hub`, and the device
 control token only from `TETHER_HUB_API_TOKEN`.

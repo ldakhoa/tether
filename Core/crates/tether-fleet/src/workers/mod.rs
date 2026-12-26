@@ -57,8 +57,12 @@ const HELP: &str = "Usage: tether-fleet worker <command> <workers-file> [options
   recover <file> <slot> [--apply]  Inspect a parked slot; --apply removes its one guest and frees it
   empty <file> [--platform ios|android] [--apply]
                                    Stop this pool's workers, end their leases and recover the slots
-  serve --hub <origin> [options]   One worker: an Android device for one lease, without a Mac.
-                                   run starts it; see serve --help
+  serve --hub <origin> --state-dir <path> --fleet-worker-pool <path> [options]
+                                   Serve one disposable device for one lease.
+
+For serve, choose --fleet-baseline <name@version> for Android or, experimentally,
+--x86sim <path> --x86sim-model <model> [--x86sim-os <version>] --idle <duration>
+for a single-use iPhone. Set --max-lease to limit a hold. See worker serve --help.
 
 Add --json for machine-readable output. The workers file must be private (0600).
 See docs/fleet-disposable-workers.md.";
@@ -418,7 +422,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
         problems
             .push("The pool is not set up. Run tether-fleet worker setup with this file.".into());
     }
-    // A recipe that is not made yet says nothing. Tether's own worker serves Android alone.
+    // A recipe that is not made yet says nothing. Only Android baselines use the standalone worker.
     let platform = match &file.targets[0].create {
         Some(create) => create.platform(),
         None => Some(

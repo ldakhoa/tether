@@ -950,3 +950,6 @@ fn a_ci_jobs_bookings_make_one_run_that_close_run_ends_and_two_agents_read_apart
     assert!(!free.contains(&run), "{free}");
     job(&["bookings", "cancel", &late], 0);
 }
+
+#[path = "fixtures/simulator.rs"]
+mod simulator;
