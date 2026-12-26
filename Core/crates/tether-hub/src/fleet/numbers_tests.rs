@@ -193,6 +193,22 @@ fn two_connections_of_one_computer_are_shown_as_one_and_their_load_counts_once()
         [None, Some("people"), Some("people"), None, None]
     );
     assert!(!json!(rows).to_string().contains(&"a".repeat(22)));
+
+    // A connection that ends keeps its place, and one that comes back elsewhere leaves it.
+    let computer = |id: &str| {
+        let mut rows = shared.listing();
+        shared.attach_operations(&mut rows);
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        row["computer"].as_str().map(str::to_owned)
+    };
+    let connection = lock(&shared.hosts)["people"].connection;
+    shared.disconnect_host("people", connection);
+    assert_eq!(computer("people").as_deref(), Some("people"));
+    assert_eq!(computer("worker").as_deref(), Some("people"));
+    let connection = connect(&shared, "people", sessions());
+    shared.set_machine("people", connection, mark("c"));
+    assert_eq!(computer("people"), None);
+    assert_eq!(computer("worker"), None);
 }
 
 #[test]

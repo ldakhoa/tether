@@ -34,6 +34,8 @@ pub(super) struct Remembered(Mutex<Memory>);
 struct Memory {
     /// How many devices each Mac listed when it went away.
     offline: HashMap<String, usize>,
+    /// The mark of the computer each Mac was on when it went away.
+    computers: HashMap<String, String>,
     removed: HashMap<String, VecDeque<Removed>>,
     /// Whether each Mac had no free device left when it last sent its list. Kept while the Mac
     /// is away, so that connecting again is no news.
@@ -43,11 +45,19 @@ struct Memory {
 impl Remembered {
     /// Mac `id` went away. A disposable worker is not missed: its device went with it.
     pub(super) fn away(&self, id: &str, host: &LiveHost) {
+        let mut memory = lock(&self.0);
+        match host.computer() {
+            Some(mark) => memory.computers.insert(id.to_owned(), mark.to_owned()),
+            None => memory.computers.remove(id),
+        };
         if !host.single_use {
-            lock(&self.0)
-                .offline
-                .insert(id.to_owned(), host.devices.len());
+            memory.offline.insert(id.to_owned(), host.devices.len());
         }
+    }
+
+    /// The mark of the computer Mac `id` was on when it went away.
+    pub(super) fn computer(&self, id: &str) -> Option<String> {
+        lock(&self.0).computers.get(id).cloned()
     }
 
     /// The event for Mac `id`, now listing `devices`, when its last free device went (with how
@@ -315,6 +325,7 @@ impl Shared {
         let offline: usize = {
             let mut memory = lock(&self.remembered.0);
             memory.offline.retain(|id, _| known.contains(id));
+            memory.computers.retain(|id, _| known.contains(id));
             memory.empty.retain(|id, _| known.contains(id));
             let away = memory
                 .offline
@@ -387,7 +398,7 @@ impl Shared {
     /// devices of a disposable worker, and which entries are one computer.
     pub(crate) fn attach_operations(&self, listing: &mut [Value]) {
         let hosts = lock(&self.hosts);
-        computers::attach(&hosts, listing);
+        computers::attach(&hosts, &self.remembered, listing);
         for row in listing {
             let Some(id) = row["id"].as_str().map(str::to_owned) else {
                 continue;

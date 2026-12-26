@@ -284,9 +284,9 @@ pub struct LiveHost {
     components: Option<tether_components::Report>,
     supports_updates: bool,
     /// What the Mac last said about updates of its Tether.
+    updates: Option<tether_update::Report>,
     /// The mark of the computer it runs on, from its hello. See [`computers`].
     machine: Option<String>,
-    updates: Option<tether_update::Report>,
     /// What a disposable worker's device was made from, and its pool's baselines.
     baselines: Option<tether_hub_link::baseline::report::Report>,
     reports_baselines: bool,

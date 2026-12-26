@@ -500,9 +500,10 @@ seconds without moving: every card keeps its shape whatever it shows.
 
 One Mac can be connected several times, each time under a name and token of its own: a
 `tether serve` for people beside one for automation, or several disposable workers.
-Administrators see it as one card and one chart: the load of the computer once, then
-each connection with its free devices and its own controls. Connections of a Tether from before
-this may still show as separate Macs until it is updated.
+Administrators see it as one card and one chart: the load of the computer once, then each connection
+with its free devices and its own controls. A connection that ends keeps its place in the card until
+it is back, is removed or the hub restarts. Connections of a Tether from before this may still show
+as separate Macs until it is updated.
 
 **Resources** in the navigation (or `#resources` at the end of the address) charts the
 processor and memory use of every Mac that is connected or was seen within the history the hub

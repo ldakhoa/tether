@@ -178,10 +178,12 @@ export function ComputerCard({ macs, open, management }: {
   macs: MacRow[]; open: (mac: MacRow) => ReactNode; management?: (id: string) => ReactNode;
 }) {
   const { reading, inventory } = sharedReading(macs);
-  const lead = macs.find(mac => !mac.browserDisabled) ?? macs[0];
+  const connected = macs.filter(mac => mac.connected);
+  const lead = connected.find(mac => !mac.browserDisabled) ?? macs[0];
   return (
     <div className="fleet-card px-4 py-3">
-      <MacHeading name={lead.name} state={`One Mac, connected ${macs.length} times`} connected />
+      <MacHeading name={lead.name} state={`One Mac · ${connected.length} of ${macs.length} connections active`}
+        connected={connected.length > 0} />
       <MacReadings mac={reading} more={[]} />
       <div className="mt-3 grid gap-3">
         {macs.map(mac => <div key={mac.id} role="group" aria-label={mac.name} className="rounded-lg border border-separator px-3 py-2">

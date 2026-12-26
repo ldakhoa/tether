@@ -123,10 +123,13 @@ export function byComputer<Mac extends Pick<MacRow, 'id' | 'computer'>>(macs: Ma
   return [...groups.values()];
 }
 
-/** What a computer's connections share: its load from one of them, and what is installed when they agree. */
+/**
+ * What a computer's connections share: its load from one of them, and what is installed when those
+ * that say so agree. One that is away says nothing, so nothing moves when it goes.
+ */
 export function sharedReading(macs: MacRow[]) {
   const reading = macs.find(mac => mac.over) ?? macs.find(mac => mac.level !== 'unknown') ?? macs[0];
-  const [first, ...others] = macs.map(mac => mac.inventory);
+  const [first = null, ...others] = macs.map(mac => mac.inventory).filter(inventory => !!inventory);
   const same = others.every(other => JSON.stringify(other) === JSON.stringify(first));
   return { reading, inventory: same ? first : null };
 }

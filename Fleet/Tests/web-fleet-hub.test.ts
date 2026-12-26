@@ -691,7 +691,9 @@ test('one computer shows the reading that needs attention, and one inventory onl
   assert.equal(sharedReading([stale, calm]).reading, calm);
   assert.deepEqual(sharedReading([stale, calm]).inventory, inventory);
   assert.equal(sharedReading([stale, calm, over]).reading, over);
-  assert.equal(sharedReading([stale, calm, over]).inventory, null);
+  // One that says nothing of what is installed, as while it is away, does not split the list.
+  assert.deepEqual(sharedReading([stale, calm, over]).inventory, inventory);
+  assert.equal(sharedReading([stale, row('d', { inventory: { ...inventory, available: [] } })]).inventory, null);
 });
 
 test('a reading over several minutes names its span', async () => {
