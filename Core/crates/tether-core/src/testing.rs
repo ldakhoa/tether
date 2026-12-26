@@ -461,6 +461,8 @@ struct SessionState {
     posture: Option<PostureState>,
     /// Every touch waits this long, so tests can catch a gesture in the middle.
     touch_delay: Duration,
+    /// The touches recorded when each `prepare_for_input` came.
+    prepared: Vec<usize>,
     /// Every screenshot takes this long to come back.
     screenshot_delay: Duration,
     /// The bytes every screenshot comes back as; [`TINY_PNG`] unless a test changes the screen.
@@ -693,6 +695,7 @@ impl FakeSession {
                 typing_routes: Vec::new(),
                 posture: None,
                 touch_delay: Duration::ZERO,
+                prepared: Vec::new(),
                 screenshot_delay: Duration::ZERO,
                 screen_image: TINY_PNG.to_vec(),
                 screenshot_failure: None,
@@ -953,6 +956,11 @@ impl FakeSession {
 
     pub fn set_recent_keyboard(&self, recent: bool) {
         self.state().recent_keyboard = recent;
+    }
+
+    /// How many touches had been sent each time a tool said that one was coming.
+    pub fn prepared_for_input(&self) -> Vec<usize> {
+        self.state().prepared.clone()
     }
 
     pub fn set_touch_delay(&self, delay: Duration) {
@@ -1317,6 +1325,11 @@ impl DeviceSession for FakeSession {
             point_size: points,
             scale: self.display.scale,
         })
+    }
+
+    fn prepare_for_input(&self) {
+        let touches = self.touches().len();
+        self.state().prepared.push(touches);
     }
 
     async fn send_touch(&self, phase: TouchPhase, at: Point) -> DeviceResult<()> {

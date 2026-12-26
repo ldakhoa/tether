@@ -161,6 +161,32 @@ struct SimulatorSessionLiveTests {
         }
     }
 
+    // The Accessibility page of Settings rebuilds its list when a pointing device comes or goes, and
+    // an iOS 27 guest gets one with every input connection. A finger already down loses its touch.
+    @Test(arguments: [false, true])
+    func theFirstTouchAfterAPauseReachesAPageThatRebuildsForANewDevice(live: Bool) async throws {
+        try await withSession { session in
+            let hid = try #require(session.hid)
+            guard hid.transportName == "dtuhid" else { return }
+            _ = try await session.launchApp(bundleID: "com.apple.Preferences", options: AppLaunchOptions(terminateRunning: true))
+            let accessibility = try await waitForElement(labelled: "Accessibility", in: session)
+            try await session.tap(at: CGPoint(x: accessibility.frame.midX, y: accessibility.frame.midY))
+            let motion = try await waitForElement(labelled: "Motion", in: session)
+            #expect(await isReleased(hid), "The input connection stayed open after the tap.")
+
+            let point = CGPoint(x: motion.frame.midX, y: motion.frame.midY)
+            if live {
+                try await session.sendLiveTouches([TouchPoint(phase: .began, location: point)])
+                try await Task.sleep(for: .milliseconds(60))  // real-time: how long a person's finger stays down
+                try await session.sendLiveTouches([TouchPoint(phase: .ended, location: point)])
+            } else {
+                try await session.tap(at: point)
+            }
+            _ = try await waitForElement(labelled: "Reduce Motion", in: session)
+            try await session.pressButton(.home)
+        }
+    }
+
     func send(_ body: (@escaping @Sendable (Error?) -> Void) -> Void) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             body { error in

@@ -160,6 +160,10 @@ public protocol DeviceSession: AnyObject, Sendable {
 
     // MARK: Touch
 
+    /// A touch is coming, but its place is still being worked out. A backend that needs a moment
+    /// before its first touch can start on that now; it returns at once and sends no input.
+    /// The default does nothing.
+    func prepareForInput()
     /// Single-finger touch primitive. A gesture is `began`, any number of `moved`, then `ended`.
     func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws
     /// Multi-finger touch primitive: every finger whose state changed, delivered together. This
@@ -169,7 +173,9 @@ public protocol DeviceSession: AnyObject, Sendable {
     func sendTouches(_ touches: [TouchPoint]) async throws
     /// Touches a person is making right now (a drag on a mirrored screen). They are delivered at
     /// once and never held back or rested, because the newest position matters more than every
-    /// position: a pause would only leave the device behind the pointer. The default forwards to
+    /// position: a pause would only leave the device behind the pointer. The one exception is a
+    /// device that is not ready for a finger yet (a simulator whose input connection was just
+    /// opened): the stroke then starts late but keeps its timing. The default forwards to
     /// `sendTouches`, which suits every backend that does not pace.
     func sendLiveTouches(_ touches: [TouchPoint]) async throws
     func tap(at point: CGPoint) async throws
@@ -430,6 +436,8 @@ extension DeviceSession {
             continuation.finish()
         }
     }
+
+    public func prepareForInput() {}
 
     public func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws {
         throw DeviceError.unsupported("touch input")

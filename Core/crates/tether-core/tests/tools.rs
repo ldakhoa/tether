@@ -257,6 +257,24 @@ async fn the_newest_crash_report_is_read_in_one_step() {
 
 // MARK: One tool per family
 
+/// A simulator's first touch after a pause waits for the input connection, so the tools say that
+/// one is coming before they read the screen for its place. Reading alone must not say it: an
+/// open connection gets in the way of other tools on the same simulator.
+#[tokio::test(start_paused = true)]
+async fn a_tool_that_touches_announces_it_first_and_one_that_reads_does_not() {
+    let h = Harness::new(vec![]);
+    h.text("describe_ui", json!({})).await;
+    h.text("screenshot", json!({})).await;
+    assert!(h.phone().prepared_for_input().is_empty());
+
+    h.text("tap", json!({"label": "sign in"})).await;
+    assert_eq!(h.phone().prepared_for_input(), [0]);
+    let touches = h.phone().touches().len();
+    assert!(touches > 0);
+    h.text("scroll", json!({"direction": "down"})).await;
+    assert_eq!(h.phone().prepared_for_input(), [0, touches]);
+}
+
 #[tokio::test]
 async fn lists_devices() {
     let h = Harness::new(vec![]);

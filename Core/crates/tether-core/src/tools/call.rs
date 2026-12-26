@@ -2039,6 +2039,28 @@ impl ToolCall {
         })
     }
 
+    /// Whether the call puts a finger on the screen, usually after reading the screen to find the
+    /// place. See [`DeviceSession::prepare_for_input`](crate::device::DeviceSession).
+    pub fn lands_a_touch(&self) -> bool {
+        matches!(
+            self,
+            Self::Tap { .. }
+                | Self::DoubleTap { .. }
+                | Self::LongPress { .. }
+                | Self::Swipe { .. }
+                | Self::DragElements { .. }
+                | Self::Drag { .. }
+                | Self::Pinch { .. }
+                | Self::Gesture(_)
+                | Self::Scroll { .. }
+                | Self::SetPickerValue { .. }
+                | Self::SetSlider { .. }
+                | Self::Fill { .. }
+                | Self::Alert(AlertCall::Handle { .. })
+                | Self::Navigation(NavigationCall::GoBack)
+        )
+    }
+
     /// Whether the call's arguments are text the person might have typed (a password, a code):
     /// the activity list shows no failure details for it. See `ToolSession::finish_failure`.
     pub fn carries_typed_text(&self) -> bool {
