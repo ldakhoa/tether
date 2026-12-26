@@ -100,7 +100,7 @@ export async function checkTeamProxyErrors({ origin, account, until }) {
                     [403, '{"error":" "}'], [400, '{"error":"Role refused."}'], [200, '{}']]) {
                     const calls = []
                     window.fetch = async (url, options) => {
-                        calls.push([url, options.method ?? 'GET'])
+                        calls.push([url, options.method ?? 'GET', options.mode, options.referrerPolicy])
                         if (options.method === 'POST') return new Response(body, { status })
                         throw new Error('offline')
                     }
@@ -119,7 +119,10 @@ export async function checkTeamProxyErrors({ origin, account, until }) {
             'Account request failed (HTTP 403).', 'Role refused.']
         assert.equal(results.length, 5)
         for (const [i, result] of results.entries()) {
-            assert.deepEqual(result.calls, [['/api/account', 'POST'], ['/api/account', 'GET']])
+            assert.deepEqual(result.calls, [
+                ['/api/account', 'POST', 'same-origin', 'strict-origin'],
+                ['/api/account', 'GET', 'same-origin', 'no-referrer'],
+            ])
             assert.ok(!result.disabled && result.warning)
             assert.equal(result.saved, i === 4)
             assert.equal(result.message, i === 4 ? 'Saved. Reload the page to see the latest team.'

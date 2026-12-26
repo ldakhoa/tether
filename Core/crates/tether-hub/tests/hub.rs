@@ -209,7 +209,7 @@ async fn dashboard_retains_the_builtin_page_without_a_complete_bundle() {
         assert!(head.body.is_empty());
         for (path, script) in [
             ("/", "/fleet.js"),
-            ("/account", "/account.js"),
+            ("/account", "/account.js?v="),
             ("/watch", "/watch.js"),
         ] {
             let answer = fleet.send("GET", path, &[], Bytes::new()).await;

@@ -48,7 +48,13 @@ fn file(text: impl Into<bytes::Bytes>, content_type: &'static str) -> Response<B
 
 pub fn html(account: bool, page: Option<&crate::webpage::WebPage>) -> Response<Body> {
     let template = if account {
-        include_str!("../web/account.html")
+        // A proxy may cache scripts longer than the hub asks it to.
+        static ACCOUNT_HTML: LazyLock<String> = LazyLock::new(|| {
+            let version = ACCOUNT_SCRIPT.choose(&[]).etag.trim_matches('"');
+            include_str!("../web/account.html")
+                .replace("/account.js", &format!("/account.js?v={version}"))
+        });
+        ACCOUNT_HTML.as_str()
     } else {
         HTML
     };

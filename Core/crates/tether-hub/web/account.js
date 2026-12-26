@@ -99,14 +99,22 @@ function announce(text, failed = false) {
   byId('message').classList.toggle('failure', failed);
 }
 
+function accountFetch(url, options = {}) {
+  // WebKit sends Origin: null on same-origin writes under the page's no-referrer
+  // policy. Send only the origin for writes, never the account path or query.
+  return fetch(url, {
+    ...options, mode: 'same-origin', cache: 'no-store', redirect: 'error',
+    referrerPolicy: options.method && options.method !== 'GET' ? 'strict-origin' : 'no-referrer',
+  });
+}
+
 async function request(action, fields = {}) {
   const upload = action === 'upload_logo';
   const administrator = action === 'administrator_token';
   const from = !action && !linkAction && !confirmAddress && (terminalPage || location.search)
     ? '?path=' + encodeURIComponent(terminalPage ? '/cli-login' : returnPath()) : '';
   const url = administrator ? '/api/v1/admin/tokens' : upload ? '/api/account/logo' : action === 'leave' ? '/api/leave' : '/api/account' + from;
-  const response = await fetch(url, {
-    cache: 'no-store', redirect: 'error', mode: 'same-origin',
+  const response = await accountFetch(url, {
     ...(action ? { method: 'POST', headers: { 'Content-Type': upload ? fields.file.type : 'application/json' },
       body: upload ? fields.file : JSON.stringify(administrator ? { name: fields.name, days: fields.days } : { action, ...fields }) } : {}),
   });
@@ -164,8 +172,7 @@ byId('copy').addEventListener('click', async () => {
 });
 
 async function savePicture(file) {
-  const response = await fetch('/api/v1/profile/picture', {
-    mode: 'same-origin', cache: 'no-store', redirect: 'error',
+  const response = await accountFetch('/api/v1/profile/picture', {
     ...(file ? { method: 'PUT', headers: { 'Content-Type': file.type }, body: file } : { method: 'DELETE' }),
   });
   const result = await response.json().catch(() => null);
@@ -315,9 +322,8 @@ function companyUrl(value) {
 }
 
 async function proxyRequest(fields) {
-  const response = await fetch('/api/account/sign-in-proxy', {
+  const response = await accountFetch('/api/account/sign-in-proxy', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields),
-    redirect: 'error', mode: 'same-origin', cache: 'no-store',
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) throw Error(data?.error || 'Company sign-in is unavailable on this hub.');
@@ -395,8 +401,8 @@ async function checkLink(form, usual = byId('explanation').textContent) {
   retry.hidden = form.hidden = true;
   hint.textContent = 'Checking this link…';
   try {
-    const response = await fetch('/api/account/check-link', {
-      method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+    const response = await accountFetch('/api/account/check-link', {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secret, reset }),
     });
     const details = await response.json().catch(() => null);
@@ -442,7 +448,7 @@ async function terminalSignIn() {
   let requestCode = '';
   let pending = false;
   const send = async fields => {
-    const response = await fetch(url, { mode: 'same-origin', cache: 'no-store', redirect: 'error',
+    const response = await accountFetch(url, {
       ...(fields ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields) } : {}) });
     const result = await response.json().catch(() => null);
     if (!response.ok || !result) {
@@ -715,8 +721,8 @@ function editHook(hook) {
 }
 
 async function hooks(method = 'GET', id, fields) {
-  const response = await fetch(`/api/v1/webhooks${id ? `/${id}` : ''}`, {
-    method, cache: 'no-store', redirect: 'error',
+  const response = await accountFetch(`/api/v1/webhooks${id ? `/${id}` : ''}`, {
+    method,
     ...(fields ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields) } : {}),
   });
   const result = await response.json();
@@ -816,7 +822,7 @@ async function loadVideoPolicy(saved = false) {
   meter.hidden = byId('video-refresh').hidden = true;
   byId('video-space').textContent = '';
   try {
-    const response = await fetch('/api/v1/settings', { cache: 'no-store' });
+    const response = await accountFetch('/api/v1/settings');
     const data = await response.json();
     if (current !== videoGeneration) return;
     if (!response.ok) throw new Error(data.error || 'Couldn’t load video settings.');
@@ -856,7 +862,7 @@ videoForm.onsubmit = async event => {
   const current = ++videoGeneration;
   enableVideoForm(false);
   try {
-    const response = await fetch('/api/v1/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    const response = await accountFetch('/api/v1/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ video_pass_retention_days: days, video_storage_cap_mb: limit }) });
     const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.error || 'Couldn’t save video settings.');
