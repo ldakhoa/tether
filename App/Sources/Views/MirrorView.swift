@@ -360,17 +360,20 @@ struct UnlockButton: View {
     @State private var showsKeypad = false
     /// Read before the keypad opens, so that it opens with the saved passcode's button in place.
     @State private var status: MirrorPasscode.Status?
+    /// A build signed ad hoc has no Keychain items of its own, and remembers no passcode here.
+    @State private var isAdHocBuild = false
 
     var body: some View {
         Button("Unlock…", systemImage: "lock.open") { showsKeypad = true }
             .buttonStyle(.themeProminent)
             .popover(isPresented: $showsKeypad) {
-                UnlockKeypad(mirror: mirror, session: session, status: $status, onUnlocked: onUnlocked)
+                UnlockKeypad(mirror: mirror, session: session, status: $status, isAdHocBuild: isAdHocBuild, onUnlocked: onUnlocked)
                     .windowColorScheme()
             }
             .task(id: showsKeypad) {
-                guard SecretStorage.choose(for: .current, signature: SecurityCodeSignatureReader().runningSigningKind()) == .keychain
-                else { return }
+                let storage = SecretStorage.choose(for: .current, signature: SecurityCodeSignatureReader().runningSigningKind())
+                isAdHocBuild = storage == .adHocBuild
+                guard storage == .keychain else { return }
                 status = await MirrorPasscode.shared.status(session.device.id)
             }
     }
@@ -383,6 +386,7 @@ private struct UnlockKeypad: View {
     let mirror: MirrorModel
     let session: PhysicalDeviceSession
     @Binding var status: MirrorPasscode.Status?
+    let isAdHocBuild: Bool
     let onUnlocked: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var keys = LockScreenKeys()
@@ -400,27 +404,26 @@ private struct UnlockKeypad: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Text("Unlock \(session.device.name)").font(.headline)
-            Picker("Enter with", selection: $entry) {
-                Text("Keypad").tag(Entry.keypad)
-                Text("Keyboard").tag(Entry.keyboard)
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .disabled(working != nil || failed)
-            .onChange(of: entry) {
-                typed = ""
-                notice = nil
-                // Drops the digits collected so far.
-                draft.length = draft.length
-                isFieldFocused = entry == .keyboard
-            }
+            Text("Unlock \(session.device.name)")
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .overlay(alignment: .topTrailing) { closeButton }
+            CapsulePicker("Enter with", selection: $entry, options: [(.keypad, "Keypad"), (.keyboard, "Keyboard")])
+                .disabled(working != nil || failed)
+                .onChange(of: entry) {
+                    typed = ""
+                    notice = nil
+                    // Drops the digits collected so far.
+                    draft.length = draft.length
+                    isFieldFocused = entry == .keyboard
+                }
             controls
             if let notice = notice ?? keys.refusal {
                 Text(notice).font(.callout).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
-            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
         }
         .padding(16)
         .frame(width: 252)
@@ -433,6 +436,21 @@ private struct UnlockKeypad: View {
             draft = MirrorPasscode.Draft()
             typed = ""
         }
+    }
+
+    /// The same as the one on a request's card.
+    private var closeButton: some View {
+        Button("Close", systemImage: "xmark") { dismiss() }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.theme.secondaryText)
+            // A larger target than the symbol, without making the title's line taller.
+            .padding(8)
+            .contentShape(.circle)
+            .padding(-8)
+            .keyboardShortcut(.cancelAction)
+            .help("Close")
     }
 
     private var failed: Bool { codeFailed || keys.failed }
@@ -487,7 +505,13 @@ private struct UnlockKeypad: View {
                 RememberPasscodeControls(draft: $draft, touchIDAvailable: touchIDAvailable, asksForLength: entry == .keypad)
                     .disabled(failed)
             case .unavailable, nil:
-                EmptyView()
+                if isAdHocBuild {
+                    Text("This build is signed ad hoc, so it can’t remember a passcode.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .disabled(working != nil)
@@ -686,6 +710,49 @@ struct PasscodeKeys: View {
     }
 }
 
+/// A choice between a few words, with the inspector's neutral pill on the chosen one. The system's
+/// segmented control fills it with the Mac's accent colour instead, which clashes with the theme's
+/// on the button below it.
+struct CapsulePicker<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let options: [(value: Value, label: String)]
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ title: String, selection: Binding<Value>, options: [(value: Value, label: String)]) {
+        self.title = title
+        _selection = selection
+        self.options = options
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.value) { option in
+                let isSelected = option.value == selection
+                Button { selection = option.value } label: {
+                    Text(option.label)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .background { if isSelected { Capsule().fill(fill(dark: 0.18, light: 0.12)) } }
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(fill(dark: 0.08, light: 0.05), in: .capsule)
+        .opacity(isEnabled ? 1 : 0.5)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    private func fill(dark: Double, light: Double) -> Color {
+        colorScheme == .dark ? .white.opacity(dark) : .black.opacity(light)
+    }
+}
+
 extension View {
     /// Draws a popover in its window's appearance when the button that opens it sits on a device's
     /// screen, where everything is drawn for a dark background. With the screen's colours the text
@@ -711,13 +778,8 @@ struct RememberPasscodeControls: View {
             Toggle("Remember Passcode", isOn: $draft.enabled).toggleStyle(.checkbox)
             if draft.enabled {
                 if asksForLength {
-                    Picker("Passcode length", selection: $draft.length) {
-                        Text("4 digits").tag(Int?.some(4))
-                        Text("6 digits").tag(Int?.some(6))
-                        Text("Other").tag(Int?.none)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
+                    CapsulePicker("Passcode length", selection: $draft.length,
+                                  options: [(4, "4 digits"), (6, "6 digits"), (nil, "Other")])
                     .disabled(draft.count > 0)
                 }
                 if touchIDAvailable {

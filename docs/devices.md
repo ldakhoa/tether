@@ -238,8 +238,9 @@ Turn **Require Touch ID** off, or use a Mac without Touch ID, to keep the copy i
 alone. **Unlock with Saved Passcode** then uses it with one click, so anyone using your unlocked
 Mac can unlock the device.
 
-Both need a team-signed Mac app and are kept apart from the passcodes in **Settings ▸ Automation**.
-Choose **Forget Passcode** in the keypad to remove the copy, also to change between the two.
+Both need a team-signed Mac app; one you built without a team says so in the keypad. They are kept
+apart from the passcodes in **Settings ▸ Automation**. Choose **Forget Passcode** in the keypad to
+remove the copy, also to change between the two.
 
 The same passcodes work outside the app's window:
 

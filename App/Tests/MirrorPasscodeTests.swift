@@ -31,9 +31,28 @@ struct MirrorPasscodeTests {
 
     /// The Unlock button sits on the device's screen, which is drawn dark in a light window too.
     @MainActor @Test(arguments: [ColorScheme.light, .dark]) func theKeysStandOutFromTheWindowsAppearance(scheme: ColorScheme) throws {
-        let size = CGSize(width: 252, height: 200)
+        let colors = try Self.colors(of: PasscodeKeys { _ in }, height: 200, scheme: scheme, name: "unlock-keys")
+        let levels = colors.map(\.brightnessComponent)
+        // The digits: dark on a light window, light on a dark one.
+        if scheme == .dark { #expect(try #require(levels.max()) > 0.7) } else { #expect(try #require(levels.min()) < 0.3) }
+    }
+
+    /// The Mac's accent colour would clash with the theme's on the Unlock button.
+    @MainActor @Test(arguments: [ColorScheme.light, .dark]) func theChosenEntryHasNoColourOfItsOwn(scheme: ColorScheme) throws {
+        let picker = CapsulePicker("Enter with", selection: .constant(1), options: [(0, "Keypad"), (1, "Keyboard")])
+        let colors = try Self.colors(of: picker, height: 60, scheme: scheme, name: "unlock-entry")
+        #expect(try #require(colors.map(\.saturationComponent).max()) < 0.1)
+        let levels = colors.map(\.brightnessComponent)
+        if scheme == .dark { #expect(try #require(levels.max()) > 0.7) } else { #expect(try #require(levels.min()) < 0.3) }
+    }
+
+    /// Every pixel of a view in the Unlock popover, opened from the dark screen of a device.
+    @MainActor private static func colors(
+        of view: some View, height: CGFloat, scheme: ColorScheme, name: String
+    ) throws -> [NSColor] {
+        let size = CGSize(width: 252, height: height)
         let appearance = try #require(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
-        let root = PasscodeKeys { _ in }
+        let root = view
             .padding(16)
             .windowColorScheme()
             .environment(\.colorScheme, .dark)
@@ -53,16 +72,11 @@ struct MirrorPasscodeTests {
         appearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: bitmap) }
         if let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"] {
             let data = try #require(bitmap.representation(using: .png, properties: [:]))
-            try data.write(to: URL(filePath: folder).appending(path: "unlock-keys-\(scheme == .dark ? "dark" : "light").png"))
+            try data.write(to: URL(filePath: folder).appending(path: "\(name)-\(scheme == .dark ? "dark" : "light").png"))
         }
-        var levels: [CGFloat] = []
-        for y in 0..<bitmap.pixelsHigh {
-            for x in 0..<bitmap.pixelsWide {
-                if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) { levels.append(color.brightnessComponent) }
-            }
+        return (0..<bitmap.pixelsHigh).flatMap { y in
+            (0..<bitmap.pixelsWide).compactMap { x in bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) }
         }
-        // The digits: dark on a light window, light on a dark one.
-        if scheme == .dark { #expect(try #require(levels.max()) > 0.7) } else { #expect(try #require(levels.min()) < 0.3) }
     }
 
     @MainActor @Test func aCodeOfAnyLengthIsCompleteWithReturn() {
