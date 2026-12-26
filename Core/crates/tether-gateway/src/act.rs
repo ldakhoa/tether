@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
-use tether_hub_link::agent::{Reply, exact_app_id};
+use tether_hub_link::agent::{INSTALL_NOT_SENT, Reply, exact_app_id};
 
 use crate::answer::Refusal;
 use crate::commands::{Call, id};
@@ -28,6 +28,11 @@ const RETURN_LOOK: Duration = Duration::from_secs(1);
 async fn ask(session: &mut Session, tool: &str, arguments: Value) -> Result<Reply, Refusal> {
     let held = session.held.as_mut().ok_or_else(not_open)?;
     match held.ask(tool, arguments).await {
+        Some(Reply::Failed { message })
+            if tool == "install_app" && INSTALL_NOT_SENT.contains(&message.as_str()) =>
+        {
+            Err(Refusal::new("COMMAND_FAILED", message))
+        }
         Some(Reply::Failed { message }) => {
             Err(Refusal::new("COMMAND_FAILED", message).after_sending())
         }
@@ -67,6 +72,70 @@ pub async fn screenshot(session: &mut Session) -> Result<Vec<u8>, Refusal> {
         _ => None,
     };
     bytes.ok_or_else(|| Refusal::new("COMMAND_FAILED", "The Mac sent no picture."))
+}
+
+/// Installs a build from the hub's library on the simulator already held by this session.
+/// The gateway never opens a path or downloads an app.
+pub async fn install(hub: &Hub, session: &mut Session, call: &Call<'_>) -> Result<Value, Refusal> {
+    call.takes(&[])?;
+    let invalid = || {
+        Refusal::new(
+            "INVALID_ARGS",
+            "Give `install` one positive build ID from the hub's library.",
+        )
+    };
+    let [build] = call.positionals else {
+        return Err(invalid());
+    };
+    let build = match build {
+        Value::String(id) if id.bytes().all(|b| b.is_ascii_digit()) => id.parse().ok(),
+        other => other.as_i64(),
+    }
+    .filter(|id| *id > 0)
+    .ok_or_else(invalid)?;
+    if session.held.is_none() {
+        return Err(not_open().hint("Run `open` with the simulator selected and no app ID first."));
+    }
+    if call
+        .flags
+        .get("session")
+        .is_some_and(|name| !name.is_null() && name.as_str() != Some(call.session))
+    {
+        return Err(Refusal::new(
+            "INVALID_ARGS",
+            "The session option must match the session holding the simulator.",
+        ));
+    }
+    if ["device", "udid", "serial", "platform"].iter().any(|key| {
+        call.flags
+            .get(*key)
+            .is_some_and(|value| !value.is_null() && !value.is_string())
+    }) {
+        return Err(Refusal::new(
+            "INVALID_ARGS",
+            "The device selector must be text.",
+        ));
+    }
+    let device = call.current(&hub.devices(call.token).await?, session)?;
+    if device["kind"] != "simulator"
+        || !matches!(device["appleOs"].as_str(), Some("ios" | "ipados"))
+    {
+        return Err(Refusal::new(
+            "UNSUPPORTED_OPERATION",
+            "Only iOS and iPadOS simulators support `install` here.",
+        ));
+    }
+    session.seen.clear();
+    let reply = ask(session, "install_app", json!({"buildId": build})).await?;
+    if !matches!(reply, Reply::Done { .. }) {
+        return Err(
+            Refusal::new("COMMAND_FAILED", "The Mac did not confirm the install.").after_sending(),
+        );
+    }
+    Ok(json!({
+        "session": call.session, "device": device["name"], "id": device["id"],
+        "buildId": build, "message": "Installed",
+    }))
 }
 
 /// What `open` opens: nothing, which only takes the device, an app or an address.

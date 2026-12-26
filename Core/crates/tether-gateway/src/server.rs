@@ -214,6 +214,14 @@ async fn perform(shared: &Shared, token: &str, message: &Value) -> Result<Value,
     }
     let params = &message["params"];
     let invalid = || Refusal::new("INVALID_ARGS", "The command cannot be read.");
+    let command = params["command"].as_str().ok_or_else(invalid)?;
+    // A malformed target must never select the default hold for an install.
+    if command == "install"
+        && (!matches!(params["session"], Value::Null | Value::String(_))
+            || !matches!(params["flags"], Value::Null | Value::Object(_)))
+    {
+        return Err(invalid());
+    }
     let session = params["session"].as_str().unwrap_or("default");
     if session.is_empty() || session.len() > 256 {
         return Err(invalid());
@@ -223,7 +231,7 @@ async fn perform(shared: &Shared, token: &str, message: &Value) -> Result<Value,
         token,
         caller: &Caller::new(token),
         session,
-        command: params["command"].as_str().ok_or_else(invalid)?,
+        command,
         positionals: params["positionals"].as_array().map_or(&[], Vec::as_slice),
         flags: params["flags"].as_object().unwrap_or(&none),
     };

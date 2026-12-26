@@ -3019,6 +3019,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rawzip",
  "ring",
  "serde_json",
  "tether-fleet-client",

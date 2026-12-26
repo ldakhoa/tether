@@ -28,6 +28,7 @@ server, and a [device control token](fleet-agents.md#2-create-a-token) of the hu
 | --- | --- |
 | `devices` | Lists the simulators and emulators this token may use |
 | `open` | Takes a free device, starts it if it is off, and opens an app by its bundle or package ID, or an address |
+| `install` | Installs a build from the hub’s library on the iPhone or iPad simulator held by this session |
 | `snapshot` | Reads the elements on the screen, with refs such as `@e3` |
 | `screenshot` | Takes a picture of the screen |
 | `press`, `click` | Taps an element by ref, `label="…"` or `id="…"`, or a point |
@@ -35,8 +36,33 @@ server, and a [device control token](fleet-agents.md#2-create-a-token) of the hu
 | `close` | Gives the device back |
 
 Everything else is refused before anything is sent to the device, and so is an option the gateway
-does not know. It has no scrolling, no other typing and no app installation yet, and `open` does
-not take an app's name.
+does not know. Scrolling and other forms of typing are unavailable. Use an app’s bundle or
+package ID with `open`.
+
+## Install an app
+
+[Upload a simulator build](fleet-cli.md#upload-a-build) to the hub first. Find its build ID in
+the library, for example with `tether-fleet builds list --platform ios --target simulator`.
+
+1. Use `open` with the simulator’s name in `flags.device` and no positionals to hold it.
+2. Send `install` in the same session with the same device token. Give it one positive build ID,
+   as a decimal string or an integer. For build 42, the command’s `params` are
+
+   ```json
+   {"session":"default","command":"install","positionals":["42"],"flags":{}}
+   ```
+
+3. On success, check `result.data.buildId` and `result.data.device`. To start the app, send
+   `open` with its bundle ID in that session. Use `close` when you finish.
+
+The gateway sends `install_app` over the existing hold. The hub checks the build and transfers it
+to the Mac, where the usual [install approval](fleet-device-control.md#installing-from-an-agent)
+applies. A refusal leaves the hold in place. A lost connection ends it and the install may have
+taken effect. Check the device before trying again.
+
+A path, URL or extra argument is refused. A `snapshot` alone gives no hold. The gateway never
+takes another device for `install`. If you pass a session or device in `flags`, it must match
+the current session and its simulator.
 
 ## How a device is held
 
@@ -54,7 +80,7 @@ not take an app's name.
 
 - The gateway has no token of its own. It passes the caller's token to the hub, which decides what
   the caller may see and hold. A token without device control is refused.
-- It writes neither tokens nor what a screen shows to a log or a file. A screenshot waits in memory
+- It keeps tokens, request bodies and screen contents out of logs and files. A screenshot waits in memory
   for up to two minutes, and only the token that took it can fetch it, once.
 - The text of a password field is left out of what `snapshot` returns.
 - It has no HTTPS of its own, so it listens only on its own computer. To share one, put a proxy
