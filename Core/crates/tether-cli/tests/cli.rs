@@ -2533,14 +2533,8 @@ mod skill {
     /// what the prompt tells the agent to call must be among them.
     #[test]
     fn the_device_driver_agent_names_tools_that_exist() {
-        const AGENT: &str = include_str!("../agents/device-driver.md");
+        const AGENT: &str = include_str!("../skill/agents/device-driver.md");
         const PREFIXES: [&str; 2] = ["mcp__plugin_tether_tether__", "mcp__tether__"];
-        let manifest: Value =
-            serde_json::from_str(include_str!("../../../../.claude-plugin/plugin.json")).unwrap();
-        assert_eq!(
-            manifest["agents"],
-            json!(["./Core/crates/tether-cli/agents/device-driver.md"])
-        );
         let rest = AGENT
             .strip_prefix("---\n")
             .expect("starts with front matter");
@@ -2581,6 +2575,24 @@ mod skill {
         }
         let problems = check_names(prompt, &offered);
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// Claude's plugin directory takes a plugin only when it runs an exact version of a package,
+    /// and people get a new one only when the plugin's own version changes with it.
+    #[test]
+    fn the_plugin_runs_the_package_version_it_is_numbered_after() {
+        let manifest: Value =
+            serde_json::from_str(include_str!("../skill/.claude-plugin/plugin.json")).unwrap();
+        let version = manifest["version"].as_str().expect("a version");
+        assert!(
+            version.split('.').count() == 3
+                && version.split('.').all(|part| part.parse::<u32>().is_ok()),
+            "{version} is not an exact version"
+        );
+        assert_eq!(
+            manifest["mcpServers"]["tether"]["args"],
+            json!(["-y", format!("@tether-cli/tether@{version}"), "tether-mcp"])
+        );
     }
 
     #[test]
