@@ -362,6 +362,9 @@ nav, #builds .actions { flex-wrap: wrap; }
 #build-progress[value]::-webkit-progress-bar { background: var(--separator); }
 #build-progress[value]::-webkit-progress-value { background: var(--primary, var(--accent)); }
 #build-progress[value]::-moz-progress-bar { background: var(--primary, var(--accent)); }
+#build-percent:empty { display: none; }
+#library-form .build-drop progress { display: block; width: 140px; height: 6px; margin: 6px auto 0; }
+#library-message.success { color: var(--online); }
 #build-filename { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
 #library-feedback { overflow-wrap: anywhere; }
 #library-feedback:empty { display: none; }
@@ -373,6 +376,7 @@ nav, #builds .actions { flex-wrap: wrap; }
 #library-dialog::backdrop { background: #0005; }
 #library-dialog .actions { justify-content: end; }
 #library-dialog p, #build-summary p { margin: 6px 0; }
+main:has(> #builds[data-dragging]) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .build-source {
   display: inline-grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

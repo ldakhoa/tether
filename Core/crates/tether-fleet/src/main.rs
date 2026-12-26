@@ -81,7 +81,7 @@ Usage: tether-fleet [--hub <origin>] [--token-file <path>] <command> [options] [
                            [--target simulator|device]
   builds latest            --app-id ID --platform ios|android [--label exact-label]
                            [--target simulator|device]
-  builds upload <file>     .apk, .app.zip, .tar.gz, .tgz or a signed .ipa (write token)
+  builds upload <file>     .apk, .zip, .tar.gz, .tgz or a signed .ipa (write token)
   apps list                The apps of the build library
   apps create              --name NAME --bundle-id ID --platform ios|android|both (write token)
                            Add an app before its first build; an upload of that ID goes to it

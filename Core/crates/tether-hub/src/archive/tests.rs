@@ -377,13 +377,8 @@ fn rejects_misplaced_and_ambiguous_apps_and_unsafe_zip_paths() {
         APP_ROOT
     );
     let bytes = named("Demo.app");
-    for name in [
-        "Demo.ipa",
-        "Demo.aab",
-        "Demo.zip",
-        "Demo.app.zip.exe",
-        "Demo.apk",
-    ] {
+    assert!(ingest(&bytes, "demo-build.zip", LIMIT).is_ok());
+    for name in ["Demo.ipa", "Demo.aab", "Demo.app.zip.exe", "Demo.apk"] {
         assert!(ingest(&bytes, name, LIMIT).is_err());
     }
     for name in [
@@ -527,7 +522,8 @@ fn rejects_unsafe_plists_and_missing_declared_executables() {
 fn names_what_is_wrong_with_an_upload_of_another_kind() {
     for (name, expected) in [
         ("App.AAB", "Upload the APK instead"),
-        ("App.zip", "Upload an iOS .app.zip"),
+        ("App.zip", "not a ZIP archive"),
+        ("App.rar", "Upload an iOS app in a .zip"),
         ("App.ipa", "not a ZIP archive"),
     ] {
         let error = ingest(b"anything", name, LIMIT).unwrap_err();

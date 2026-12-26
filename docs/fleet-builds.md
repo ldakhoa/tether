@@ -2,10 +2,19 @@
 
 Upload builds to the hub of a [fleet](fleet.md), test them on devices and review the results.
 
-In **Builds**, choose **Upload Build** and drop one file into the dialog or browse for it.
-Select the app and review status, or let the hub match the app by identifier. To override the
-version or build number shown in the library, expand **Version and build number**. Choose
-**Upload** to send the file.
+In **Builds**, drop one build anywhere on the page, or choose **Upload Build** and browse for it.
+You can drop the `.app` folder that Xcode built as it is: the page packs it into a ZIP before
+sending it. A folder can only be dropped, not chosen with **browse**. The page does not compress it,
+so a large app can exceed the size limit this way. If that happens, or the browser cannot read the
+folder, compress it in Finder and use the ZIP. A file of another kind, an empty one or one over the
+hub's size limit is refused at once, before anything is sent.
+
+The hub finds the app by the identifier in the build, or adds it. Choose an **App** yourself only to
+add the first build for another platform to an app that has none for it yet. The choice does not
+move a build whose identifier already belongs to another app. You can also set a review status and
+a label. To override the version or build number shown in the library, expand **Version and build
+number**. Choose **Upload** to send the file. The bar shows how much has been sent, then keeps moving
+while the hub checks the build. The page opens the build and says which app it was added to.
 
 To import a build from a link, choose **From URL**, paste a direct HTTPS download
 link, and choose **Import**. The hub fetches the file without your browser’s cookies.
@@ -24,7 +33,7 @@ choose **Download build** to get the stored file. Reopen a **Done** review first
 the file is missing, you can still read the review. The author or an administrator can
 choose **Delete** beside a comment and confirm removal of the comment and its image.
 
-For iOS, put one simulator `.app` at the root of a `.app.zip`, `.tar.gz` or `.tgz` archive. For
+For iOS, put one simulator `.app` at the root of a `.zip`, `.tar.gz` or `.tgz` archive. For
 Android choose an `.apk`, not an app bundle (`.aab`). The hub checks paths, links, archive sizes and metadata. It packages the iOS app for transfer to
 the Mac and preserves the original APK. These checks do not verify a publisher's signature or make
 an untrusted app safe to run. A build for real iPhones and iPads is a kind of its own: see

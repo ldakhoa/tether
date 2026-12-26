@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { crc32 } from 'node:zlib';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
 import { byComputer, filterSessions, previewStep, runDuration, sessionNeighbors, sessionSearch, sessionSearchLink, sharedReading, type MacRow } from '../Web/src/dashboard.ts';
 import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
@@ -86,6 +87,7 @@ type FakeNode = {
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
   removeAttribute(name: string): void;
+  toggleAttribute(name: string, on: boolean): void;
   focus(): void;
 };
 
@@ -129,6 +131,10 @@ function fakeNode(tag: string): FakeNode {
     },
     removeAttribute(name) {
       this.attributes.delete(name);
+    },
+    toggleAttribute(name, on) {
+      if (on) this.attributes.set(name, '');
+      else this.attributes.delete(name);
     },
     focus() {
       focus.active = this;
@@ -216,6 +222,7 @@ function fleetPage(
   };
   return {
     context,
+    documentListeners,
     elapse,
     setHidden,
     asked,
@@ -759,8 +766,8 @@ function loadLibrary(page: ReturnType<typeof fleetPage>) {
   Object.assign(page.context, { FormData, AbortController, clearTimeout, setTimeout, addEventListener() {} });
   Object.assign(page.element('comment-form'), { reset() {} });
   Object.assign(page.element('library-dialog'), { showModal() {}, close() {} });
-  const script = new URL('../../Core/crates/tether-hub/web/library.js', import.meta.url);
-  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  const source = (name: string) => readFileSync(new URL(`../../Core/crates/tether-hub/web/${name}`, import.meta.url), 'utf8');
+  vm.runInContext(`${source('app-archive.js')}\n${source('library.js')}`, page.context);
   page.location.hash = '#builds';
 }
 
@@ -900,6 +907,107 @@ test('dropping a build updates the picker without submitting or replacing it on 
   assert.equal(requests.length, 0);
 });
 
+test('a file that cannot be a build is refused when it is chosen, and the page takes a drop anywhere', async () => {
+  const { page, control, requests } = await uploadingBuild();
+  const fields = control('library-fields');
+  const feedback = control('library-feedback');
+  const [area] = byClass(fields, 'build-drop');
+  const picker = area.children.find((node: FakeNode) => node.type === 'file');
+  const choose = (name: string, size = 2048) => { picker.files = [{ name, size }]; picker.onchange(); };
+  for (const [name, size, reason] of [['Notes.aab', 1, /Choose the APK/], ['notes.txt', 1, /signed .ipa/], ['Notes.app', 96, /Compress it/],
+    ['Notes.apk', 0, /empty/], ['Notes.apk', 524288001, /500 MiB/]] as const) {
+    choose(name, size);
+    assert.match(feedback.textContent, reason);
+    assert.equal(feedback.className, 'detail failure');
+    assert.equal(picker.value, '');
+  }
+  choose('notes-build.zip');
+  assert.equal(feedback.textContent, '');
+
+  const send = (type: string, event: object) => {
+    let prevented = false;
+    const sent = { type, defaultPrevented: false, preventDefault() { prevented = true; }, ...event };
+    for (const entry of page.documentListeners) if (entry.type === type) (entry.listener as (event: unknown) => void)(sent);
+    return prevented;
+  };
+  const dataTransfer = { types: ['Files'], files: [{ name: 'Other.apk', size: 10 }] };
+  assert.equal(send('dragover', { dataTransfer: { types: ['text/plain'] } }), false);
+  assert.equal(send('dragover', { dataTransfer }), true);
+  assert.equal(send('drop', { dataTransfer }), true);
+  const [opened] = byClass(control('library-fields'), 'build-caption');
+  assert.equal(opened.textContent, 'Other.apk');
+  const large = { name: 'Notes', isDirectory: false, file: (done: (file: object) => void) => done({ size: 524288001 }) };
+  const parts = [[large], []];
+  const folder = { name: 'Notes.app', isDirectory: true, createReader: () => ({ readEntries: (done: (part: object[]) => void) => done(parts.shift()!) }) };
+  const [target] = byClass(control('library-fields'), 'build-drop');
+  Object.assign(target, { isConnected: true });
+  control('library-dialog').open = true;
+  send('drop', { dataTransfer: { ...dataTransfer, items: [{ webkitGetAsEntry: () => folder }] } });
+  assert.match(texts(target).join(' '), /Preparing the app/);
+  await settle();
+  assert.match(feedback.textContent, /500 MiB uncompressed. A ZIP made in Finder may fit/);
+  control('upload-build').hidden = true;
+  control('library-dialog').open = false;
+  assert.equal(send('drop', { dataTransfer }), false);
+  assert.equal(requests.length, 0);
+});
+
+test('an uploaded build goes to the app its identifier names, not to the app that is open', async () => {
+  const page = fleetPage(address => address === '/api/v1/apps'
+    ? { status: 200, body: [{ id: 4, name: 'Notes', bundle_ids: {}, build_platforms: [] }] }
+    : { status: 200, body: { items: [], total: 0 } });
+  await settle();
+  loadLibrary(page);
+  page.render(mixedFleet({ accounts: true, role: 'qa' }));
+  await settle();
+  page.element('upload-build').onclick!();
+  const [properties] = byClass(page.element('library-fields'), 'build-properties');
+  const app = properties.children[0].children[0];
+  assert.equal(app.name, 'app_id');
+  assert.equal(app.value, '');
+  assert.deepEqual(app.children.map(choice => choice.textContent), ['Detect from the build', 'Notes']);
+});
+
+test('a dropped .app folder is packed with its paths, contents and executables', async () => {
+  const source = readFileSync(new URL('../../Core/crates/tether-hub/web/app-archive.js', import.meta.url), 'utf8');
+  const { pack } = vm.runInNewContext(`${source}\nappArchive`, { TextEncoder, File, Uint8Array, Uint32Array, DataView, ArrayBuffer });
+  const file = (name: string, data: Uint8Array | string) => ({ name, isDirectory: false, file: (done: (file: File) => void) => done(new File([data as BlobPart], name)) });
+  const folder = (name: string, ...entries: object[]) => ({
+    name, isDirectory: true,
+    createReader: () => ({ readEntries: (done: (part: object[]) => void) => done(entries.splice(0, 1)) }),
+  });
+  const contents = new Map<string, Uint8Array>([
+    ['Notes.app/Notes', new Uint8Array([0xcf, 0xfa, 0xed, 0xfe, 1, 2])],
+    ['Notes.app/en.lproj/Größe.strings', new TextEncoder().encode('text')],
+    ['Notes.app/empty', new Uint8Array()],
+  ]);
+  const app = () => folder('Notes.app', file('.DS_Store', 'x'), file('Notes', contents.get('Notes.app/Notes')!),
+    folder('en.lproj', file('Größe.strings', 'text')), file('empty', ''));
+  assert.equal(await pack(app(), (size: number) => size > 5), null);
+  const zip: File = await pack(app(), () => false);
+  assert.equal(zip.name, 'Notes.app.zip');
+  const bytes = Buffer.from(await zip.arrayBuffer());
+  const end = bytes.length - 22;
+  assert.equal(bytes.readUInt32LE(end), 0x06054b50);
+  const modes = new Map<string, number>();
+  let at = bytes.readUInt32LE(end + 16);
+  for (let left = bytes.readUInt16LE(end + 10); left; left--) {
+    assert.equal(bytes.readUInt32LE(at), 0x02014b50);
+    const length = bytes.readUInt16LE(at + 28);
+    const name = bytes.toString('utf8', at + 46, at + 46 + length);
+    const local = bytes.readUInt32LE(at + 42);
+    assert.equal(bytes.readUInt32LE(local), 0x04034b50);
+    const data = bytes.subarray(local + 30 + length, local + 30 + length + bytes.readUInt32LE(at + 24));
+    assert.equal(bytes.readUInt32LE(at + 16), crc32(data));
+    if (contents.has(name)) assert.deepEqual([...data], [...contents.get(name)!]);
+    modes.set(name, bytes.readUInt32LE(at + 38) >>> 16);
+    at += 46 + length;
+  }
+  assert.equal(at, end);
+  assert.deepEqual([...modes], [['Notes.app/', 0o40755], ['Notes.app/Notes', 0o100755], ['Notes.app/en.lproj/', 0o40755],
+    ['Notes.app/en.lproj/Größe.strings', 0o100644], ['Notes.app/empty', 0o100644]]);
+});
+
 test('build upload checks the hub limit, cancels once and waits for a confirmed build before navigating', async () => {
   const { control, submit, requests, resize, links } = await uploadingBuild();
   const feedback = control('library-feedback');
@@ -942,7 +1050,8 @@ test('build upload checks the hub limit, cancels once and waits for a confirmed 
   assert.equal(control('build-percent').textContent, '');
   requests[1].upload.onload();
   assert.equal(cancel.textContent, 'Stop waiting');
-  assert.match(feedback.textContent, /Checking the build/);
+  assert.match(feedback.textContent, /Uploaded. The hub is checking the build/);
+  assert.equal(control('build-progress').getAttribute('value'), null);
   assert.deepEqual(links, []);
   requests[1].onload();
   await retry;

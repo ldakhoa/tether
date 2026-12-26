@@ -243,6 +243,8 @@ export type BuildLibrary = { review: BuildRow; back: () => void; panel?: boolean
   apps: { id: number; name: string }[];
   selected: number | null;
   selectApp: (id: number) => void;
+  /** Opens the upload dialog, for someone who may add builds. */
+  upload?: (() => void) | null;
   /** The library is being read again: what is listed is from before, and an empty list is not yet an answer. */
   loading?: boolean;
 } & ({ items: null } | {
