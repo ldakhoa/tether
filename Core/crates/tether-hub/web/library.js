@@ -23,6 +23,7 @@ buildLibrary = (() => {
   let snapshot = null;
   let testing = null;
   let transfer = null;
+  let takeDrop = null;
   let maxBuildBytes = 0;
   const cancel = get('library-cancel');
   const progress = get('build-progress');
@@ -93,6 +94,7 @@ buildLibrary = (() => {
     get('library-submit').textContent = action;
     get('library-submit').className = action === 'Delete' ? 'destructive' : 'primary';
     fields.replaceChildren();
+    takeDrop = null;
     get('library-scroll').scrollTop = 0;
     feedback('', false, 'library-feedback');
     if (!dialog.open) dialog.showModal();
@@ -120,15 +122,25 @@ buildLibrary = (() => {
     return url;
   }
 
+  const types = /\.(zip|tar\.gz|tgz|ipa|apk)$/i;
+  const tooLarge = count => maxBuildBytes > 0 && count > maxBuildBytes;
+  const overLimit = () => `This build exceeds the hub’s limit of ${uploadSize(maxBuildBytes)}. Choose a smaller build.`;
+  /** Why a file can't be a build, before it is sent. The hub checks what is in it. */
+  function refusal(file) {
+    if (/\.app$/i.test(file.name)) return `This browser can’t read ${file.name}. Compress it in Finder and choose the ZIP.`;
+    if (/\.aab$/i.test(file.name)) return 'An .aab can’t be installed on a device. Choose the APK instead.';
+    if (!types.test(file.name)) return 'Choose an iOS app in a .zip, .tar.gz or .tgz, a signed .ipa, or an Android .apk.';
+    if (!file.size) return 'This file is empty. Choose another build.';
+    return tooLarge(file.size) ? overLimit() : null;
+  }
+
   function uploadBuild(form) {
     if (form.has('url') && form.has('file')) throw new Error('Choose either a build file or a URL.');
     const link = form.has('url') ? buildURL(form.get('url')) : null;
     const file = form.get('file');
     if (link) form.set('url', link.href);
     else if (!file?.size) throw new Error('Choose a nonempty build file.');
-    if (!link && maxBuildBytes && file.size > maxBuildBytes) {
-      throw new Error(`This file exceeds the hub’s limit of ${uploadSize(maxBuildBytes)}. Choose a smaller build.`);
-    }
+    if (!link && tooLarge(file.size)) throw new Error(overLimit());
     return new Promise((resolve, reject) => {
       const request = new XMLHttpRequest();
       request.open('POST', '/api/v1/builds');
@@ -190,12 +202,16 @@ buildLibrary = (() => {
   function closeDialog() {
     // Remove signed links synchronously, including when another account takes over.
     fields.replaceChildren();
+    takeDrop = null;
     dialog.close();
   }
   cancel.onclick = () => transfer ? transfer.abort() : closeDialog();
   dialog.oncancel = event => {
     if (get('library-submit').disabled) event.preventDefault();
-    else fields.replaceChildren();
+    else {
+      fields.replaceChildren();
+      takeDrop = null;
+    }
     transfer?.abort();
   };
   get('library-form').onsubmit = async event => {
@@ -253,11 +269,15 @@ buildLibrary = (() => {
     icon.append(path);
     const caption = element('span', 'build-caption');
     const info = element('span', 'detail');
+    let packing = null;
     info.id = 'build-formats';
     const limit = maxBuildBytes ? ` · Up to ${uploadSize(maxBuildBytes)}` : '';
     function describe() {
       const selected = file.files?.[0];
-      if (selected) {
+      if (packing) {
+        caption.textContent = packing.name;
+        info.textContent = 'Preparing the app for upload…';
+      } else if (selected) {
         path.setAttribute('d', 'M6 3h8l4 4v14H6z M14 3v5h4 M9 14l2 2 4-5');
         caption.textContent = selected.name;
         caption.dir = 'auto';
@@ -267,13 +287,63 @@ buildLibrary = (() => {
         path.setAttribute('d', 'M12 15V3m-5 5 5-5 5 5 M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3');
         caption.textContent = 'Drop a build here or ';
         caption.append(element('span', 'build-browse', 'browse'));
-        info.textContent = `.app.zip, .tar.gz, .tgz, .ipa or .apk${limit}`;
+        info.textContent = `.app, .zip, .tar.gz, .tgz, .ipa or .apk${limit}`;
       }
     }
     file.onchange = () => {
-      feedback('', false, 'library-feedback');
+      packing = null;
+      const problem = file.files?.[0] ? refusal(file.files[0]) : null;
+      if (problem) file.value = '';
+      feedback(problem ?? '', !!problem, 'library-feedback');
       describe();
     };
+    async function packApp(folder) {
+      packing = folder;
+      file.value = '';
+      feedback('', false, 'library-feedback');
+      describe();
+      let packed = null;
+      let problem = null;
+      try {
+        packed = await appArchive.pack(folder, tooLarge);
+        if (!packed) problem = overLimit();
+      } catch {
+        problem = `Couldn’t read ${folder.name}. Compress it in Finder and choose the ZIP.`;
+      }
+      // Another file was chosen, or the dialog closed, in the meantime.
+      if (packing !== folder || !area.isConnected) return;
+      packing = null;
+      if (packed) {
+        const chosen = new DataTransfer();
+        chosen.items.add(packed);
+        file.files = chosen.files;
+      }
+      feedback(problem ?? '', !!problem, 'library-feedback');
+      describe();
+    }
+    function take(dropped) {
+      if (fields.disabled) return;
+      const files = dropped.files;
+      if (files.length !== 1) {
+        feedback('Drop one build file at a time.', true, 'library-feedback');
+        return;
+      }
+      if (file.disabled) choose(false);
+      const entry = dropped.items?.[0]?.webkitGetAsEntry?.();
+      if (entry?.isDirectory) {
+        if (/.\.app$/i.test(entry.name)) void packApp(entry);
+        else feedback('This is a folder. Drop the .app inside it, or a build file.', true, 'library-feedback');
+        return;
+      }
+      const problem = refusal(files[0]);
+      if (problem) {
+        feedback(problem, true, 'library-feedback');
+        return;
+      }
+      file.files = files;
+      file.onchange();
+    }
+    takeDrop = take;
     area.ondragover = event => {
       event.preventDefault();
       if (!fields.disabled) area.setAttribute('data-dragging', '');
@@ -282,18 +352,11 @@ buildLibrary = (() => {
     area.ondrop = event => {
       event.preventDefault();
       area.removeAttribute('data-dragging');
-      if (fields.disabled) return;
-      const files = event.dataTransfer.files;
-      if (files.length !== 1) {
-        feedback('Drop one build file at a time.', true, 'library-feedback');
-        return;
-      }
-      file.files = files;
-      file.onchange();
+      take(event.dataTransfer);
     };
     file.oninvalid = event => {
       event.preventDefault();
-      feedback('Choose a build file to upload.', true, 'library-feedback');
+      feedback(packing ? `Wait until ${packing.name} is ready.` : 'Choose a build file to upload.', true, 'library-feedback');
       file.focus();
     };
     describe();
@@ -349,7 +412,8 @@ buildLibrary = (() => {
     if (!build) {
       buildSource();
       fields.append(properties);
-      field('app_id', 'App', selected ?? '', [['', 'Match by identifier'], ...apps.filter(app => !app.unassigned).map(app => [app.id, app.name])], properties);
+      // The open app is not preselected: a build with a new identifier would be added to it for good.
+      field('app_id', 'App', '', [['', 'Detect from the build'], ...apps.filter(app => !app.unassigned).map(app => [app.id, app.name])], properties);
     }
     field(build ? 'status_label' : 'status', 'Review', build?.status_label, [['', 'Not set'], ...reviews.map(status => [status, status])], properties);
     field(build ? 'version_label' : 'label', 'Label', build?.version_label).placeholder = 'Branch or environment';
@@ -369,7 +433,26 @@ buildLibrary = (() => {
     overrides.append(element('p', 'detail', 'Changes apply only to this library. Leave blank to use the values from the file.'));
   }
 
-  get('upload-build').onclick = () => editBuild(null);
+  const upload = () => editBuild(null);
+  get('upload-build').onclick = upload;
+
+  // A file dropped beside the drop area would otherwise make the browser leave the page.
+  const accepts = event => !get('builds').hidden && (dialog.open || !get('upload-build').hidden)
+    && !!event.dataTransfer?.types?.includes('Files');
+  const highlight = on => get('builds').toggleAttribute('data-dragging', on);
+  document.addEventListener('dragover', event => {
+    if (event.defaultPrevented || !accepts(event)) return;
+    event.preventDefault();
+    highlight(!dialog.open);
+  });
+  document.addEventListener('dragleave', event => { if (!event.relatedTarget) highlight(false); });
+  document.addEventListener('drop', event => {
+    highlight(false);
+    if (event.defaultPrevented || !accepts(event)) return;
+    event.preventDefault();
+    if (!dialog.open) upload();
+    takeDrop?.(event.dataTransfer);
+  });
   get('add-app').onclick = () => {
     present('Add App', 'Add', async form => ({ app: (await api('apps', 'POST', Object.fromEntries(form))).id }));
     field('name', 'Name').required = true;
@@ -680,7 +763,7 @@ buildLibrary = (() => {
     list.replaceChildren();
     if (!apps.some(app => app.id === selected)) selected = apps[0]?.id ?? null;
     const keep = keepResults && selected != null && selected === snapshot?.itemsFor;
-    snapshot = { apps: apps.map(({ id, name }) => ({ id, name })), selected, selectApp,
+    snapshot = { apps: apps.map(({ id, name }) => ({ id, name })), selected, selectApp, upload: editable ? upload : null,
       ...(keep ? { items: snapshot.items, itemsFor: selected, loading: true } : { items: null }) };
     get('app-title').textContent = apps.find(app => app.id === selected)?.name ?? '';
     if (!dashboard) for (const app of apps) {
@@ -690,7 +773,7 @@ buildLibrary = (() => {
     }
     get('catalog').hidden = !apps.length;
     get('manage-app').hidden = !editable;
-    if (!apps.length) feedback(editable ? 'Upload a build to add its app automatically, or add an app first.' : 'No apps have been shared yet.');
+    if (!apps.length) feedback(dashboard ? '' : editable ? 'Upload a build to add its app automatically, or add an app first.' : 'No apps have been shared yet.');
     publishDashboard();
   }
 

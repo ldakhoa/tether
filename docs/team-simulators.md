@@ -119,11 +119,11 @@ Use only data you can share with the team and the [hub operator](fleet-security.
 Administrators, developers, and QA members can upload builds. Use a build from a trusted source.
 
 1. Prepare the file for the target device:
-   - **iOS simulator:** Build for a simulator, not a physical iPhone. From the folder containing
-     the `.app`, run `ditto -c -k --keepParent MyApp.app MyApp.app.zip`. Replace `MyApp` with
-     your app's name. The archive must contain one `.app` at the top level. Don't upload an `.ipa`.
+   - **iOS simulator:** Build for a simulator, not a physical iPhone. You can drop
+     the `.app` itself on the page. To send a ZIP instead, compress the `.app` in Finder, so that
+     the archive has that one `.app` at the top level. Don't upload an `.ipa`.
    - **Android emulator:** Use an `.apk`, not an `.aab`.
-2. In **Builds**, select **Upload Build** and choose the file. The hub groups builds by app
+2. In **Builds**, drop the build on the page, or select **Upload Build** and choose the file. The hub groups builds by app
    and version. Check that the new build appears under the expected app.
 3. [Test the build](#test-a-build) before you ask a teammate to review it.
 

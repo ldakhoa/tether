@@ -11,8 +11,13 @@ const HTML: &str = include_str!("../web/fleet.html");
 pub static SCRIPT: LazyLock<PageFile> = LazyLock::new(|| script(include_str!("../web/fleet.js")));
 pub static ACCOUNT_SCRIPT: LazyLock<PageFile> =
     LazyLock::new(|| script(include_str!("../web/account.js")));
-pub static LIBRARY_SCRIPT: LazyLock<PageFile> =
-    LazyLock::new(|| script(include_str!("../web/library.js")));
+pub static LIBRARY_SCRIPT: LazyLock<PageFile> = LazyLock::new(|| {
+    script(concat!(
+        include_str!("../web/app-archive.js"),
+        "\n",
+        include_str!("../web/library.js")
+    ))
+});
 pub static RUNS_SCRIPT: LazyLock<PageFile> = LazyLock::new(|| {
     script(concat!(
         include_str!("../web/flow-video.js"),

@@ -373,6 +373,7 @@ nav, #builds .actions { flex-wrap: wrap; }
 #library-dialog::backdrop { background: #0005; }
 #library-dialog .actions { justify-content: end; }
 #library-dialog p, #build-summary p { margin: 6px 0; }
+main:has(> #builds[data-dragging]) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .build-source {
   display: inline-grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -45,7 +45,7 @@ const APP_ROOT: &str = "The archive must contain one .app folder at the top leve
 const PAYLOAD: &str = "The .ipa must contain one .app folder inside Payload.";
 const BUNDLE: &str = "An .aab cannot be installed. Upload the APK instead.";
 const BAD_NAME: &str =
-    "Upload an iOS .app.zip, .tar.gz or .tgz, a signed .ipa, or an Android .apk.";
+    "Upload an iOS app in a .zip, .tar.gz or .tgz, a signed .ipa, or an Android .apk.";
 /// What only a signed build for real devices carries at the top of its `.app` folder.
 const PROFILE: &str = "embedded.mobileprovision";
 
@@ -75,7 +75,7 @@ fn prepare_file(
     if filename.ends_with(".aab") {
         return Err(BUNDLE.into());
     }
-    if !apk && !tar && !packaged && !filename.ends_with(".app.zip") {
+    if !apk && !tar && !packaged && !filename.ends_with(".zip") {
         return Err(BAD_NAME.into());
     }
     let mut source = File::open(source)?;

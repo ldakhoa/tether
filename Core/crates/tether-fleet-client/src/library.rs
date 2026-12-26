@@ -25,13 +25,11 @@ pub fn upload(client: &HttpClient, path: &Path, fields: &[(&str, &str)]) -> Resu
     if name.len() > 512
         || name.contains(['"', '\\'])
         || name.chars().any(char::is_control)
-        || ![".apk", ".app.zip", ".tar.gz", ".tgz", ".ipa"]
+        || ![".apk", ".zip", ".tar.gz", ".tgz", ".ipa"]
             .iter()
             .any(|suffix| lower.ends_with(suffix))
     {
-        return Err(
-            "choose a .apk, .app.zip, .tar.gz, .tgz or .ipa file with a safe file name".into(),
-        );
+        return Err("choose a .apk, .zip, .tar.gz, .tgz or .ipa file with a safe file name".into());
     }
     let file = std::fs::File::from(
         open(

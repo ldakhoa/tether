@@ -283,7 +283,7 @@ Names, labels and version numbers take up to 100 characters on one line.
 
 ### `POST /api/v1/builds`
 
-Uploads a build. For iOS send a simulator app, or an app signed for real devices, in a `.app.zip`,
+Uploads a build. For iOS send a simulator app, or an app signed for real devices, in a `.zip`,
 `.tar.gz` or `.tgz`, or an `.ipa`; for Android an `.apk`. The hub reads from the executable which of
 the two an iOS app is and answers it in `target`. It never signs an app. The hub finds the app by
 its bundle id for the platform, or adds it. The size limit is `TETHER_MAX_BUILD_BYTES` (500 MiB

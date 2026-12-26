@@ -526,7 +526,7 @@ ends the wait for confirmation. The hub can still finish processing the build.
 Check the library before uploading again if you stopped waiting or lost the connection.
 
 In the upload job, supply a **build-write** token. The client streams one regular file up to
-500 MiB. Use a simulator `.app.zip`, `.tar.gz` or `.tgz` archive, a signed `.ipa` for
+500 MiB. Use a simulator app in a `.zip`, `.tar.gz` or `.tgz` archive, a signed `.ipa` for
 [real devices](fleet-builds.md#builds-for-real-devices) or an Android `.apk`. A hub or proxy can
 impose a smaller limit. The hub checks the archive before accepting it.
 
