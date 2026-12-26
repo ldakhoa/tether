@@ -386,6 +386,18 @@ NSTimeInterval TSBInputSettleInterval(NSString *platformIdentifier, NSString *ru
     return phone && runtimeVersion.integerValue >= 27 ? TSBPointerSettleInterval : 0;
 }
 
+void TSBDispatchPrecisely(NSTimeInterval delay, dispatch_queue_t queue, dispatch_block_t block) {
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, queue);
+    dispatch_time_t start = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0, delay) * NSEC_PER_SEC));
+    dispatch_source_set_timer(timer, start, DISPATCH_TIME_FOREVER, 0);
+    // The handler keeps the timer until it has fired; cancelling releases both.
+    dispatch_source_set_event_handler(timer, ^{
+        dispatch_source_cancel(timer);
+        block();
+    });
+    dispatch_resume(timer);
+}
+
 @implementation TSBInputPacer {
     NSTimeInterval _settleInterval;
     NSTimeInterval _settled;    // when a finger may land
@@ -784,8 +796,7 @@ static NSError *TSBInvalidatedError(void) {
 }
 
 - (void)sendDueInputLater {
-    int64_t delay = (int64_t)(MAX(0, _waiting.firstObject.due - TSBNow()) * NSEC_PER_SEC);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), _queue, ^{
+    TSBDispatchPrecisely(_waiting.firstObject.due - TSBNow(), _queue, ^{
         [self sendDueInput];
         if (self->_waiting.count > 0) [self sendDueInputLater];
     });

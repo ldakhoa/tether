@@ -224,6 +224,11 @@ typedef NS_ENUM(NSUInteger, TSBDigitizerEdge) {
 /// the guest gets no pointing device from it.
 FOUNDATION_EXPORT NSTimeInterval TSBInputSettleInterval(NSString *_Nullable platformIdentifier, NSString *_Nullable runtimeVersion);
 
+/// Runs `block` on `queue` after `delay`, without the slack of `dispatch_after`, which may come a
+/// tenth of the delay late. The frames of a drag are about 16 ms apart, so with that slack some go
+/// out together and the app sees only the last of them.
+FOUNDATION_EXPORT void TSBDispatchPrecisely(NSTimeInterval delay, dispatch_queue_t queue, dispatch_block_t block);
+
 /// Sends touch, keyboard and button input to a booted simulator.
 ///
 /// Uses the guest's `dtuhidd` service when CoreSimulator has it (Xcode 27 and later), because

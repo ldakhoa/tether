@@ -97,4 +97,18 @@ struct InputPacerTests {
         #expect(TSBInputSettleInterval("com.apple.platform.watchsimulator", "27.0") == 0)
         #expect(TSBInputSettleInterval(nil, nil) == 0)
     }
+
+    /// `dispatch_after` comes 6 to 9 ms late here, which sends some frames of a drag out together.
+    @Test func waitingInputGoesOutOnTime() async {
+        let queue = DispatchQueue(label: "InputPacerTests", qos: .userInteractive)
+        let clock = ContinuousClock()
+        var late: [Duration] = []
+        for _ in 0..<15 {
+            let due = clock.now + .milliseconds(100)
+            await withCheckedContinuation { done in TSBDispatchPrecisely(0.1, queue) { done.resume() } }
+            late.append(clock.now - due)
+        }
+        // The middle one, so that a moment when the Mac is busy does not count.
+        #expect(late.sorted()[7] < .milliseconds(4))
+    }
 }
