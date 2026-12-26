@@ -200,6 +200,10 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
 
     // MARK: Opening sessions
 
+    private static let displayProbe =
+        "wm size; wm density; \(AndroidParsing.rotationCommand); echo api=$(getprop ro.build.version.sdk); "
+        + "cmd device_state print-states 2>/dev/null; cmd device_state print-state 2>/dev/null"
+
     enum EmulatorBackend: String {
         case automatic = "auto"
         case grpc
@@ -248,9 +252,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         }
         try owner?.verify(emulator)
 
-        let probe = try await adb.shell(
-            "wm size; wm density; dumpsys window displays | grep -m1 mCurrentRotation; echo api=$(getprop ro.build.version.sdk); cmd device_state print-states 2>/dev/null; cmd device_state print-state 2>/dev/null",
-            timeout: .seconds(15))
+        let probe = try await adb.shell(displayProbe, timeout: .seconds(15))
         guard let shownSize = AndroidParsing.screenSize(probe.output), let density = AndroidParsing.density(probe.output) else {
             throw DeviceError.operationFailed("Could not read \(device.name)'s screen size: \(probe.failureMessage)")
         }
@@ -466,9 +468,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             AdbServerDeviceTransport(serial: serial, server: server)
         }
 
-        let probe = try await adb.shell(
-            "wm size; wm density; dumpsys window displays | grep -m1 mCurrentRotation; echo api=$(getprop ro.build.version.sdk); cmd device_state print-states 2>/dev/null; cmd device_state print-state 2>/dev/null",
-            timeout: .seconds(15))
+        let probe = try await adb.shell(displayProbe, timeout: .seconds(15))
         guard let shownSize = AndroidParsing.screenSize(probe.output), let density = AndroidParsing.density(probe.output) else {
             adb.close()
             throw DeviceError.operationFailed("Could not read \(device.name)'s screen size: \(probe.failureMessage)")
@@ -1191,7 +1191,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
 
     @discardableResult
     func readOrientation() async throws -> DeviceOrientation {
-        let report = try await adb.shell("dumpsys window displays | grep -m1 -E 'mCurrentRotation=|mRotation=[0-3]'", timeout: .seconds(10))
+        let report = try await adb.shell(AndroidParsing.rotationCommand, timeout: .seconds(10))
         guard report.succeeded, let rotation = AndroidParsing.displayRotation(report.output) else {
             throw DeviceError.operationFailed("Android did not report a display rotation.")
         }

@@ -60,11 +60,12 @@ public enum AndroidAccessibility {
             guard remaining > .zero else { throw DeviceError.timedOut("the Android accessibility tree") }
             let path = "/data/local/tmp/tether-ui-\(UUID().uuidString).xml"
             let result = try await adb.shell(
-                "dumpsys window displays | grep mCurrentRotation; uiautomator dump \(path) >/dev/null && cat \(path); rm -f \(path)",
+                "\(AndroidParsing.rotationCommand); uiautomator dump \(path) >/dev/null && cat \(path); rm -f \(path)",
                 timeout: remaining)
             let output = result.output
             if let xml = xml(fromDumpOutput: output) {
-                return (xml, AndroidParsing.displayRotation(output) ?? 0)
+                let report = output.prefix { $0 != "<" }
+                return (xml, AndroidParsing.displayRotation(String(report)) ?? 0)
             }
             guard result.errorText.contains("null root node"), attempt < 2 else { break }
             try await Task.sleep(for: .milliseconds(150))
