@@ -252,7 +252,7 @@ async fn a_child_that_keeps_the_pipe_open_does_not_hold_the_answer_back() {
     // In a session of its own: the hub cannot end it, and does not wait for it either.
     let rule = script(
         "/usr/bin/perl",
-        "use POSIX; if (!fork) { POSIX::setsid(); sleep 15; exit 0 } sleep 1; print '{}';",
+        r#"use POSIX; if (!fork) { POSIX::setsid(); open(my $f, '>', "$ARGV[0]/apart"); close $f; sleep 15; exit 0 } select(undef, undef, undef, 0.02) until -e "$ARGV[0]/apart"; print '{}';"#,
     );
     let started = Instant::now();
     assert_eq!(rule.run(LIMIT).await.decision, ADMITTED);

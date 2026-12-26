@@ -26,7 +26,7 @@ fn close(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() < 1.0 && (a.y - b.y).abs() < 1.0
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_selector_with_a_place_touches_that_place_and_not_the_centre() {
     for tool in ["tap", "double_tap", "long_press"] {
         let host = Harness::new(vec![]);

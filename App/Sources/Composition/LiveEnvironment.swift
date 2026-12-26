@@ -275,11 +275,12 @@ enum LiveServices {
     /// Stops what the app started for real iPhones and iPads and would outlive it (the watch on a
     /// foldable's displays, the test runner's `xcodebuild`) while `steps`, the rest of quitting,
     /// runs. A child can take seconds to stop, and must not hold up taking simulators off the
-    /// proxy; none of the steps needs a command on a real device.
+    /// proxy; none of the steps needs a command on a real device. `grace` is how long a child has to
+    /// stop when asked before it is forced to.
     static func stopChildren(
-        _ children: ChildProcesses = .shared, while steps: @Sendable () async -> Void
+        _ children: ChildProcesses = .shared, grace: Duration = .seconds(2), while steps: @Sendable () async -> Void
     ) async {
-        async let stopped: Void = children.stopAll()
+        async let stopped: Void = children.stopAll(grace: grace)
         await steps()
         await stopped
     }

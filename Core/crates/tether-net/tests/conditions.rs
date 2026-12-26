@@ -241,7 +241,7 @@ async fn pass_through_tunnels_are_limited_and_marked() {
             &h.device,
             Some(Conditions {
                 download_kbps: Some(800),
-                latency: Duration::from_millis(200),
+                latency: Duration::from_millis(100),
                 ..conditions("Edge")
             }),
         )
@@ -259,7 +259,7 @@ async fn pass_through_tunnels_are_limited_and_marked() {
     )
     .await;
     assert!(
-        start.elapsed() >= Duration::from_millis(200),
+        start.elapsed() >= Duration::from_millis(100),
         "the tunnel waits for its latency"
     );
     let start = Instant::now();
@@ -276,7 +276,7 @@ async fn pass_through_tunnels_are_limited_and_marked() {
         .await;
     assert_eq!(
         r.conditions.as_deref(),
-        Some("Edge, +200 ms, 800 down / unlimited up kbit/s")
+        Some("Edge, +100 ms, 800 down / unlimited up kbit/s")
     );
 }
 

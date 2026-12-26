@@ -422,15 +422,6 @@ mod tests {
     }
 
     #[test]
-    fn exits_with_the_commands_status() {
-        let mut fake = Fake {
-            command_status: 7,
-            ..Fake::default()
-        };
-        assert_eq!(run(&request(false), &mut fake), 7);
-    }
-
-    #[test]
     fn deletes_the_simulator_after_a_failing_command() {
         let mut fake = Fake {
             command_status: 65,

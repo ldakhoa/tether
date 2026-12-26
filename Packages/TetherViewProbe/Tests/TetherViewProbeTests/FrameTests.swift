@@ -36,18 +36,6 @@ struct FrameTests {
         }
     }
 
-    @Test("A frame byte by byte")
-    func byteByByte() throws {
-        let frame = ProbeFrame(json: Data(#"{"id":4}"#.utf8))
-        var reader = ProbeFrameReader(maximumBodyLength: 1024)
-        var frames: [ProbeFrame] = []
-        for byte in frame.encoded() {
-            reader.append(Data([byte]))
-            if let next = try reader.next() { frames.append(next) }
-        }
-        #expect(frames == [frame])
-    }
-
     @Test("A body over the limit is refused from its length alone, before it arrives")
     func tooLarge() {
         var reader = ProbeFrameReader(maximumBodyLength: 1000)

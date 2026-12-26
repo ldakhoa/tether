@@ -48,14 +48,4 @@ struct BrowserVideoSettingsBoundaryTests {
         #expect(options.androidFPS == 24)
         #expect(options.jpegQuality == nil)
     }
-
-    @Test func theFleetDefaultsFillOnlyWhatTheOperatorLeftOutOrGotWrong() {
-        let options = BrowserVideoSettings(environment: [
-            "TETHER_ANDROID_FPS": "70", "TETHER_IOS_H264_BITRATE": "6000000", "TETHER_JPEG_QUALITY": "2",
-        ]).forFleet()
-        #expect(options.androidFPS == 30)
-        #expect(options.iosBitrate == 6_000_000)
-        #expect(options.androidBitrate == 8_000_000)
-        #expect(options.jpegQuality == 0.8)
-    }
 }

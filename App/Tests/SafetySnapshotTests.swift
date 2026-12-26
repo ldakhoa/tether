@@ -95,7 +95,8 @@ struct SafetySnapshotTests {
             }
             policy.setAsksBeforeRiskyActions(item.asks)
             let form = Form { SafetySettingsSection(policy: policy) }.formStyle(.grouped)
-            for scheme in [ColorScheme.light, .dark] {
+            // The dark scheme is only for review images.
+            for scheme in Self.folder == nil ? [ColorScheme.light] : [.light, .dark] {
                 let name = scheme == .dark ? "dark" : "light"
                 try renderInWindow(form, scheme: scheme, size: CGSize(width: 560, height: 560), name: "\(item.label)-\(name)")
             }
@@ -123,7 +124,8 @@ struct SafetySnapshotTests {
         window.contentView = hosting
         defer { window.contentView = nil }
         hosting.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
+        // Time for a saved image to settle.
+        if Self.folder != nil { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3)) }
         hosting.layoutSubtreeIfNeeded()
         hosting.displayIfNeeded()
         let layer = try #require(hosting.layer)

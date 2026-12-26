@@ -15,11 +15,12 @@ use tether_core::host::NoObserver;
 use tether_core::model::DeviceState;
 use tether_core::review::ReviewStore;
 use tether_core::tools::{HostPaths, ToolHost};
-use tether_device_agent::AdbHost;
+use tether_device_agent::{AdbHost, DeviceScreens};
 use tether_fleet_client::worker::Held;
 use tether_hub_link::UpdateOptions;
 use tether_hub_link::baseline::report::{Reporter, android_sdk};
 use tether_hub_link::connector::{Connector, ConnectorConfig};
+use tether_hub_link::device_filter::SCREEN_H264;
 use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch, SystemLoad};
 use tether_hub_link::protocol::{DeviceSummary, LOAD_INTERVAL};
 use tether_hub_link::service_headers::HeaderFile;
@@ -33,6 +34,7 @@ use super::approvals::Approvals;
 use super::events::Output;
 use super::hold::{Guest, Holds, NoLocalAgents, Parts, Rules};
 use super::options::Options;
+use super::screens::Screens;
 use super::signals::Stops;
 use super::slot::{Permit, PoolSlot, draining};
 use crate::workers::plan::Readings;
@@ -75,6 +77,10 @@ pub trait Machine: Guest + 'static {
     fn adb(self: Arc<Self>) -> Arc<dyn AdbHost>;
     /// The Android versions there are images for.
     fn versions(&self) -> Vec<String>;
+    /// The live pictures of its device and the way for touches, and whether H.264 is among them.
+    fn screens(self: Arc<Self>) -> Option<(Arc<dyn DeviceScreens>, bool)> {
+        None
+    }
 }
 
 #[async_trait]
@@ -131,6 +137,12 @@ impl Machine for AndroidHost {
             .collect::<Vec<_>>();
         versions.dedup();
         versions
+    }
+
+    fn screens(self: Arc<Self>) -> Option<(Arc<dyn DeviceScreens>, bool)> {
+        // Android's own encoder, through the on-device program beside this one.
+        let encodes = tether_android_host::reader::locate_dex().is_some();
+        Some((Arc::new(Screens(self)), encodes))
     }
 }
 
@@ -492,15 +504,22 @@ impl Life {
         if self.worker.stops.requested() {
             return Ok(());
         }
-        let row = row(
+        let screens = (self.worker.options.screen)
+            .then(|| self.worker.machine.clone().screens())
+            .flatten();
+        let mut row = row(
             &device,
             &made.image,
             &made.image.app_abis(),
             measured.as_ref(),
         );
+        if screens.as_ref().is_some_and(|(_, encodes)| *encodes) {
+            row.capabilities.insert(SCREEN_H264);
+        }
+        let screens = screens.map(|(screens, _)| screens);
         let watch = LoadWatch::start(SystemLoad::shared(), LOAD_INTERVAL);
         let holds = self.holds(&id, watch.clone());
-        let host = self.host(holds.clone(), row)?;
+        let host = self.host(holds.clone(), row, screens)?;
         let config = self.config(watch).await?;
         // Subscribed before anybody can take the device.
         let mut standing = holds.standing();
@@ -540,8 +559,9 @@ impl Life {
         };
         let mut second = tokio::time::interval(Duration::from_secs(1));
         second.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut looked = Instant::now();
-        let mut starting = None::<Instant>;
+        // Tokio's clock, which the tick above runs on.
+        let mut looked = tokio::time::Instant::now();
+        let mut starting = None::<tokio::time::Instant>;
         let mut told_slow = false;
         let mut claimed = false;
         let mut stops = self.worker.stops.clone();
@@ -566,8 +586,8 @@ impl Life {
                     }
                 }
                 _ = second.tick() => {
-                    let now = Instant::now();
-                    holds.tick(now);
+                    let now = tokio::time::Instant::now();
+                    holds.tick(now.into_std());
                     // A device that starts for its agent has no other clock.
                     if holds.starting() {
                         let since = *starting.get_or_insert(now);
@@ -720,7 +740,12 @@ impl Life {
         })
     }
 
-    fn host(&self, holds: Arc<Holds>, device: DeviceSummary) -> Result<Arc<Host>, String> {
+    fn host(
+        &self,
+        holds: Arc<Holds>,
+        device: DeviceSummary,
+        screens: Option<Arc<dyn DeviceScreens>>,
+    ) -> Result<Arc<Host>, String> {
         let worker = &self.worker;
         let files = private(&worker.options.state, FILES)?;
         let mut tools = ToolHost::new(
@@ -753,6 +778,7 @@ impl Life {
                     android_sdk(),
                 ),
             )),
+            screens,
             output: worker.output.clone(),
         }))
     }

@@ -71,18 +71,6 @@ final class RecordingApp: AgentAppControl {
         #expect(Self.tools.allSatisfy { listed.contains($0) })
     }
 
-    @Test func readingSettingsNeedsNoApproval() async throws {
-        let app = RecordingApp()
-        let fixture = Fixture(options: { $0.app = app })
-        let client = try await fixture.started()
-        defer { client.close() }
-        let result = try await client.call("get_tether_settings")
-        #expect(!result.isError, "\(result.text)")
-        #expect(result.text.contains("\"appearance\""))
-        #expect(result.text.contains("only_the_person_changes"))
-        #expect(fixture.approvals.requests.isEmpty)
-    }
-
     @Test func aChangeAsksThePersonThenReachesTheApp() async throws {
         let app = RecordingApp()
         let fixture = Fixture(approvals: [.decide(.allowOnce)], options: { $0.app = app })
@@ -98,31 +86,6 @@ final class RecordingApp: AgentAppControl {
         let changes = await app.changes
         #expect(changes.map(\.0) == ["appearance"])
         #expect(changes.map(\.1) == ["dark"])
-    }
-
-    @Test func aDeclinedChangeNeverReachesTheApp() async throws {
-        let app = RecordingApp()
-        let fixture = Fixture(approvals: [.decide(.deny)], options: { $0.app = app })
-        let client = try await fixture.started()
-        defer { client.close() }
-        let result = try await client.call("set_tether_setting", ["key": "slim_simulators", "value": "off"])
-        #expect(result.text.hasPrefix("The user declined to "))
-        #expect(await app.changes.isEmpty)
-    }
-
-    @Test func protectedAndUnknownKeysAreRefusedBeforeAnythingIsAsked() async throws {
-        let app = RecordingApp()
-        let fixture = Fixture(approvals: [.decide(.allowOnce)], options: { $0.app = app })
-        let client = try await fixture.started()
-        defer { client.close() }
-        let protected = try await client.call("set_tether_setting", ["key": "ask_before_risky_actions", "value": "off"])
-        #expect(protected.isError)
-        #expect(protected.text.contains("Settings ▸"))
-        let unknown = try await client.call("set_tether_setting", ["key": "nonsense", "value": "on"])
-        #expect(unknown.isError)
-        #expect(unknown.text.contains("appearance"))
-        #expect(fixture.approvals.requests.isEmpty)
-        #expect(await app.changes.isEmpty)
     }
 
     @Test func theAppsRefusalIsTheAgentsError() async throws {

@@ -56,6 +56,9 @@ public final class TetherAgentServer: AgentServer {
         /// app web views) on booted simulators, and run JavaScript in them after approval. Nil:
         /// the tools are not offered.
         public var webInspector: (any WebInspectorService)?
+        /// How long `get_webview_console` waits after attaching, so the page can replay what it
+        /// logged before.
+        package var webConsoleSettle: Duration = .milliseconds(300)
         /// Serves `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` and
         /// `remove_device_from_list`, which change what the app's window shows. Nil: the tools are
         /// not offered.
@@ -236,7 +239,9 @@ public final class TetherAgentServer: AgentServer {
             lookin: options.lookin.map(LookinAdapter.init),
             network: options.network.map { NetworkAdapter($0, registry: registry) },
             prompts: options.prompts.map { PromptsAdapter($0, registry: registry) },
-            webInspector: options.webInspector.map { WebInspectorAdapter($0, registry: registry) },
+            webInspector: options.webInspector.map {
+                WebInspectorAdapter($0, consoleSettle: options.webConsoleSettle, registry: registry)
+            },
             // Headless, there is no window for these tools to change.
             window: options.headless ? nil : options.window.map(WindowAdapter.init),
             // Settings and diagnostics exist headless too.

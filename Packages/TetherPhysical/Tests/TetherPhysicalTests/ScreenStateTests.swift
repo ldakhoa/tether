@@ -46,6 +46,7 @@ struct ScreenStateTests {
         let backend = PhysicalDeviceBackend(deviceCtl: runner, captureOpener: { _, _ in video })
         _ = try await backend.devices()
         let session = try await backend.openSession(for: DeviceID(Fixture.phoneID))
+        try #require(session as? PhysicalDeviceSession).setCaptureUnlockCheck(videoResumes ? .seconds(2) : .milliseconds(300))
         let states = Mutex<[DeviceScreenState]>([])
         let observer = Task {
             for await update in session.screenStateUpdates() { states.withLock { $0.append(update) } }
@@ -57,9 +58,16 @@ struct ScreenStateTests {
         unlocked.withLock { $0 = true }
         for _ in 0..<200 where states.withLock({ $0.last != .available }) { try await Task.sleep(for: .milliseconds(10)) }
         try #require(states.withLock { $0 } == [.asleep(locked: true), .available])
-        for _ in 0..<24 where session.display === video {
-            try await Task.sleep(for: .milliseconds(100))
-            if videoResumes { _ = try await video.refresh() }
+        if videoResumes {
+            // New pictures until past the check. That one is not shortened: a Mac that stalls for longer
+            // than the check waits would show no new picture in time.
+            let end = ContinuousClock.now + .milliseconds(2400)
+            while session.display === video, ContinuousClock.now < end {
+                _ = try await video.refresh()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        } else {
+            for _ in 0..<500 where session.display === video { try await Task.sleep(for: .milliseconds(10)) }
         }
         #expect((session.display === video) == videoResumes)
         #expect(session.display != nil)

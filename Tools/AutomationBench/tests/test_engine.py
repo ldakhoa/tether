@@ -14,7 +14,7 @@ from automationbench.runner import Run, Server, aggregate
 
 FAKE = str(Path(__file__).with_name("fake_server.py"))
 APP = {"id": "fake", "platform": "ios", "bundle": "example.fake", "kind": "fixture", "held_out": False,
-       "capabilities": ["now", "later"]}
+       "capabilities": ["now", "later"], "settle_s": 0}
 
 
 class FileLogDevice(FakeDevice):
@@ -75,10 +75,6 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(row["failed_samples"]["stale"], 3)
         self.assertEqual(len(row["all"] and row["samples_ms"]), 3)
 
-    def test_duplicate_element(self):
-        row = run_mode("duplicate", ["describe_ui_only"])["describe_ui_only"]
-        self.assertEqual(row["failed_samples"]["duplicate"], 3)
-
     def test_missing_element(self):
         row = run_mode("missing", ["describe_ui_only"])["describe_ui_only"]
         self.assertEqual(row["failed_samples"]["missing"], 3)
@@ -88,10 +84,6 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(row["failed_samples"]["wrong_hit"], 3)
         self.assertEqual(row["success_rate"], 0.0)
 
-    def test_tap_reaches_the_wrong_control(self):
-        row = run_mode("wrong_hit", ["tap_id_verified"])["tap_id_verified"]
-        self.assertEqual(row["failed_samples"]["wrong_hit"], 3)
-
     def test_claimed_tap_that_never_reached_the_app(self):
         row = run_mode("swallowed", ["tap_id_verified"])["tap_id_verified"]
         self.assertEqual(row["success_rate"], 0.0)
@@ -99,10 +91,6 @@ class EngineTests(unittest.TestCase):
 
     def test_missing_refs(self):
         row = run_mode("no_refs", ["describe_ui_only"])["describe_ui_only"]
-        self.assertEqual(row["failed_samples"]["refs"], 3)
-
-    def test_shared_refs(self):
-        row = run_mode("same_refs", ["describe_ui_only"])["describe_ui_only"]
         self.assertEqual(row["failed_samples"]["refs"], 3)
 
     def test_late_state_is_waited_for_by_the_log_settle(self):

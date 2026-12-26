@@ -92,6 +92,8 @@ final class RemoteModel {
     private let store: UserDefaults?
     /// Opens a URL in the default browser; replaced under tests.
     private let openURL: (URL) -> Void
+    /// How long the sheet waits before asking again for a code of its own, while a member's is fresh.
+    private let sheetRetryInterval: Duration
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var lastTransition: Task<Void, Never>?
     /// Watches a member's code while the sheet waits for it (`openSheetCodeOnceMembersIsStale`).
@@ -102,18 +104,21 @@ final class RemoteModel {
     ///   - store: where the switch is remembered; nil (the demo, the tests) remembers nothing.
     ///   - enabled: the switch's state when the store holds none.
     ///   - openURL: opens the address "Open in Browser" produces.
+    ///   - sheetRetryInterval: see `openSheetCodeOnceMembersIsStale`.
     init(
         service: any RemoteControlService,
         store: UserDefaults?,
         enabled: Bool = false,
         fleet: FleetModel? = nil,
-        openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }
+        openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
+        sheetRetryInterval: Duration = .seconds(1)
     ) {
         self.fleet = fleet
         directService = service
         self.service = service
         self.store = store
         self.openURL = openURL
+        self.sheetRetryInterval = sheetRetryInterval
         let minutes = store?.integer(forKey: Preferences.remotePairingMinutes) ?? 0
         pairingMinutes = Self.pairingDurations.contains(minutes) ? minutes : 60
         isEnabled = store?.object(forKey: Preferences.remoteControlEnabled) as? Bool ?? enabled
@@ -286,8 +291,8 @@ final class RemoteModel {
     /// `apply` opens the sheet's code.
     private func openSheetCodeOnceMembersIsStale() {
         membersCodeWatch?.cancel()
-        membersCodeWatch = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1))
+        membersCodeWatch = Task { [weak self, sheetRetryInterval] in
+            try? await Task.sleep(for: sheetRetryInterval)
             guard let self, !Task.isCancelled, self.isPairing, self.pairing == .openForMember else { return }
             self.openSheetCode(replacingMembers: false)
         }

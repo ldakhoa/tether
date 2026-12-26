@@ -224,7 +224,8 @@ struct FleetSimulatorSlotTests {
         let marker = set.directory.appending(path: ".tether-pending")
         try manager.createDirectory(at: original.appending(path: "data"), withIntermediateDirectories: true)
         try set.bindDevice(id)
-        let wait = Task { try await provider.retire(removalTimeout: .seconds(10)) }
+        let timeout: Duration = cancel ? .seconds(10) : .milliseconds(500)
+        let wait = Task { try await provider.retire(removalTimeout: timeout) }
         defer { wait.cancel() }
         let deadline = ContinuousClock.now + .seconds(3)
         while try await !source.devices().isEmpty, ContinuousClock.now < deadline {
@@ -275,10 +276,10 @@ struct FleetSimulatorSlotTests {
         try #require(try await source.devices().isEmpty)
         try manager.moveItem(at: data, to: moved)
         try manager.removeItem(at: original)
-        // The live slot job also covers the old 45-second deadline. Keep
-        // the ordinary unit suite short while exercising the same guard.
+        // The live slot job waits past 45 seconds, which a hosted CoreSimulator can
+        // take. The ordinary unit suite waits for a few polls of the same guard.
         let live = ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_RUNTIME"] != nil
-        try await Task.sleep(for: .seconds(live ? 47 : 12))
+        try await Task.sleep(for: live ? .seconds(47) : .milliseconds(300))
         #expect(manager.fileExists(atPath: marker.path))
         try manager.removeItem(at: moved)
         try await retirement.value
@@ -361,7 +362,9 @@ struct FleetSimulatorSlotTests {
         // A stale inventory or a replacement with identical metadata must
         // never trigger a second deletion after the first was acknowledged.
         source.setDevices([provider.created])
-        await #expect(throws: DeviceError.self) { try await provider.retire() }
+        await #expect(throws: DeviceError.self) {
+            try await provider.retire(removalTimeout: .seconds(120), pollDelay: .zero)
+        }
         #expect(try await source.devices() == [provider.created])
         #expect(try await provider.devices().isEmpty)
         #expect(manager.fileExists(atPath: marker.path))

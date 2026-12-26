@@ -331,7 +331,8 @@ function deviceStatus(device, host, me, now) {
   }
   if (host.browser_disabled) {
     const usage = device.session ? sessionText(device.session, me, now) : '';
-    return { text: usage ? `Reserved for automation · ${usage}` : 'Reserved for automation', tone: 'off' };
+    // Someone set the Mac aside on purpose, so nothing is wrong: the words stay uncoloured.
+    return { text: usage ? `Reserved for automation · ${usage}` : 'Reserved for automation', tone: 'reserved' };
   }
   if (host.sessions !== true) return { text: STATES[device.state] || device.state, tone: '' };
   if (device.session && typeof device.session === 'object') {
@@ -350,6 +351,11 @@ function deviceStatus(device, host, me, now) {
     case 'shuttingDown': return { text: 'Shutting down, and free', tone: 'free' };
     default: return { text: `Free (${device.state})`, tone: 'free' };
   }
+}
+
+/** The `AVAILABILITY` filter a status falls under: a device kept for automation is unavailable too. */
+function availabilityOf(status) {
+  return status.tone === 'reserved' ? 'off' : status.tone;
 }
 
 /** What a device waiting for its turn to start says, by the reason its Mac gives. */
@@ -575,7 +581,7 @@ function findDevices(fleet, wanted, accept) {
       if ((wanted.version && version !== wanted.version) || !matches(device, host, terms)) continue;
       if (wanted.factor && formFactor(device) !== wanted.factor) continue;
       if (wanted.favorites && !device.favorite) continue;
-      if (wanted.availability && deviceStatus(device, host, fleet.member_id, fleet.now).tone !== wanted.availability) continue;
+      if (wanted.availability && availabilityOf(deviceStatus(device, host, fleet.member_id, fleet.now)) !== wanted.availability) continue;
       count++;
       const entry = { host, device, key: version };
       if (!accept && device.favorite && !wanted.favorites) {
@@ -1058,7 +1064,7 @@ function publishDashboard() {
       const { groups } = findDevices(fleet, { words });
       return groups.flatMap(group => group.entries.flatMap(({ host, device }) => {
         const status = deviceStatus(device, host, me, now);
-        if (status.tone === 'held' || status.tone === 'off' ||
+        if (['held', 'off'].includes(availabilityOf(status)) ||
             (status.tone === 'mine' && device.session.state === 'waiting' && device.session.id)) return [];
         return [{
           key: JSON.stringify([host.id, device.id]), name: device.name, detail: deviceDetail(host, device),

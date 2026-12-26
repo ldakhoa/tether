@@ -85,9 +85,8 @@ public struct KeypadUnlocker: DeviceUnlocker {
     }
 
     public func type(_ passcode: Passcode, onFirstKey: @escaping @Sendable () -> Void) async throws {
-        // A six-digit code is taken at its sixth digit; a longer one waits for Return.
-        let isShort = passcode.isNumeric && passcode.withText { $0.count <= 6 }
-        try await alone(isShort ? 6 : 20) { try await typeNow(passcode, onFirstKey: onFirstKey) }
+        // Four and six digits are taken at the last one. Where Return is needed, more can be left.
+        try await alone(passcode.isTakenAtLastDigit ? 6 : 20) { try await typeNow(passcode, onFirstKey: onFirstKey) }
     }
 
     private func typeNow(_ passcode: Passcode, onFirstKey: @Sendable () -> Void) async throws {

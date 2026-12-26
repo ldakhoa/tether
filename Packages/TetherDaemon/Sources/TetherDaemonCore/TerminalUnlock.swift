@@ -39,7 +39,7 @@ struct TerminalUnlock: Sendable {
             outcome = await provider.useSavedPasscode(on: id, for: nil, allowingWithoutTouchID: { true })
         case .enter, .remember, .rememberWithoutTouchID:
             guard let code = readCode() else {
-                output.emit("handoff", "Enter four or six digits at the hidden prompt. Nothing was sent.")
+                output.emit("handoff", "Enter the passcode at the hidden prompt: letters, digits and symbols of a US keyboard. Nothing was sent.")
                 return false
             }
             try Task.checkCancellation()
@@ -86,12 +86,13 @@ struct TerminalUnlock: Sendable {
     }
 
     private static func readHiddenCode() -> Passcode? {
-        var buffer = [CChar](repeating: 0, count: 16)
+        // One more than fits, so that a passcode that is too long is refused and not cut short.
+        var buffer = [CChar](repeating: 0, count: Passcode.longestOnLockScreen + 2)
         defer { _ = buffer.withUnsafeMutableBytes { $0.initializeMemory(as: UInt8.self, repeating: 0) } }
-        guard readpassphrase("Device passcode (hidden, 4 or 6 digits): ", &buffer, 16, RPP_REQUIRE_TTY) != nil,
-              let end = buffer.firstIndex(of: 0), end == 4 || end == 6,
+        guard readpassphrase("Device passcode (hidden): ", &buffer, buffer.count, RPP_REQUIRE_TTY) != nil,
+              let end = buffer.firstIndex(of: 0),
               let code = Passcode(String(decoding: buffer[..<end].map { UInt8(bitPattern: $0) }, as: UTF8.self)),
-              code.isNumeric else { return nil }
+              code.isTypeableOnLockScreen else { return nil }
         return code
     }
 }

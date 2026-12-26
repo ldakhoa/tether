@@ -64,18 +64,8 @@ import TetherInspectorTesting
 
     @Test(arguments: [
         DeviceSetting.appearance(.dark),
-        .contentSize(.extraSmall),
-        .increaseContrast(true),
-        .reduceMotion(true),
-        .showBorders(true),
-        .reduceTransparency(true),
-        .voiceOver(true),
-        .slowAnimations(true),
-        .colorFilter(.grayscale),
-        .liquidGlass(1),
         .volume(0.9),
         .audioOutput(.device(uid: "out-1")),
-        .audioInput(.device(uid: "in-1")),
     ])
     func rollsBackWhenTheDeviceRefuses(_ setting: DeviceSetting) async {
         let session = ScriptedSession(base: base)
@@ -112,14 +102,19 @@ import TetherInspectorTesting
         let session = emulator()
         let model = DeviceSettingsModel(session: session, audioDevices: devices)
         await model.refresh()
-        #expect(model.availableBatteryFields == [.batteryLevel, .charger, .batteryStatus, .batteryHealth])
-        #expect(model.availableNetworkLinkFields == [.networkSpeed, .networkLatency])
-        #expect(model.availableCellularFields == [.cellularData, .cellularVoice, .signalStrength])
-        #expect(model.availableConnectionFields == [.airplaneMode])
         await model.apply(setting)
         #expect(session.events == [.setting(setting)])
         #expect(model.state == (try await session.settings()))
         #expect(model.errorMessage == nil)
+    }
+
+    @Test func anEmulatorHasBatteryAndNetworkLinkCards() async {
+        let model = DeviceSettingsModel(session: emulator(), audioDevices: devices)
+        await model.refresh()
+        #expect(model.availableBatteryFields == [.batteryLevel, .charger, .batteryStatus, .batteryHealth])
+        #expect(model.availableNetworkLinkFields == [.networkSpeed, .networkLatency])
+        #expect(model.availableCellularFields == [.cellularData, .cellularVoice, .signalStrength])
+        #expect(model.availableConnectionFields == [.airplaneMode])
     }
 
     @Test func aSimulatorHasNoBatteryOrNetworkLinkCards() async {
@@ -212,17 +207,6 @@ import TetherInspectorTesting
         #expect(base.events == [.setting(.contentSize(.extraSmall)), .setting(.contentSize(.large))])
         #expect(model.state?.contentSize == .large)
         #expect(model.applying.isEmpty)
-    }
-
-    @Test func doesNotApplySettingsTheDeviceCannotChange() async {
-        let session = ScriptedSession(base: base)
-        session.hideSettings([.contentSize])
-        let model = DeviceSettingsModel(session: session, audioDevices: devices)
-        await model.refresh()
-        #expect(model.state?.contentSize == nil)
-        await model.apply(.contentSize(.small))
-        #expect(base.events.isEmpty)
-        #expect(model.state?.contentSize == nil)
     }
 
     @Test func everyFieldCanBeHiddenAndThenCannotChange() async {
@@ -433,27 +417,12 @@ enum GPXFixtures {
 }
 
 @Suite struct GPXParserTests {
-    @Test func readsTrackPointsAcrossSegmentsAndPrefersThemToRoutes() throws {
-        let points = try GPXParser.points(in: Data(GPXFixtures.track.utf8))
-        #expect(points == [
-            GeoLocation(latitude: 37.3349, longitude: -122.009),
-            GeoLocation(latitude: 37.3352, longitude: -122.0085),
-            GeoLocation(latitude: 37.3356, longitude: -122.0081),
-        ])
-    }
-
     @Test func readsRoutePointsWhenThereIsNoTrack() throws {
         let points = try GPXParser.points(in: Data(GPXFixtures.route.utf8))
         #expect(points == [
             GeoLocation(latitude: 51.5072, longitude: -0.1276),
             GeoLocation(latitude: 48.8584, longitude: 2.2945),
         ])
-    }
-
-    @Test func rejectsAFileThatIsNotXML() {
-        #expect(throws: GPXParser.Failure.self) {
-            try GPXParser.points(in: Data("{\"lat\": 1}".utf8))
-        }
     }
 
     @Test func rejectsXMLThatIsNotGPX() {

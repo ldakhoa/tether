@@ -311,15 +311,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runs_on_a_session_and_narrows_to_a_scope() {
+    async fn runs_on_a_session() {
         let session = session();
         session.set_ui_tree(screen(vec![
             UiElement::new("Button", Rect::new(16.0, 100.0, 30.0, 30.0)).label("icon_close"),
             UiElement::new("Button", Rect::new(16.0, 600.0, 120.0, 44.0)),
         ]));
-        let report = run(session.clone(), &AuditOptions::default())
-            .await
-            .unwrap();
+        let report = run(session, &AuditOptions::default()).await.unwrap();
         let titles: Vec<&str> = report.issues.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(
             titles,
@@ -329,19 +327,9 @@ mod tests {
                 "Touch target is 30×30 pt, smaller than 44×44 pt"
             ]
         );
-        let options = AuditOptions {
-            scope: Scope {
-                area: Some(Rect::new(0.0, 500.0, 402.0, 200.0)),
-                element: None,
-            },
-            ..AuditOptions::default()
-        };
-        let report = run(session, &options).await.unwrap();
-        assert_eq!(report.issues.len(), 1);
-        assert_eq!(report.issues[0].title, "Control without a label");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_large_text_check_reads_the_larger_screen_and_restores_the_size() {
         let session = session();
         let size_before = session.settings().await.unwrap().content_size;

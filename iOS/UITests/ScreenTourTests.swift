@@ -29,7 +29,7 @@ final class ScreenTourTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-TetherResetPairings"]
         app.launch()
-        sleep(2)
+        XCTAssertTrue(app.buttons["scan"].waitForExistence(timeout: 10))
         attach(app, "01-macs-empty")
         app.buttons["scan"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["scannerUnavailable"].waitForExistence(timeout: 10))
@@ -46,7 +46,6 @@ final class ScreenTourTests: XCTestCase {
         app.launch()
 
         // The pairing link, opened by the Mac.
-        sleep(2)
         print("TETHER-LINK-WAIT")
         fflush(stdout)
         let pair = app.buttons["Pair"]
@@ -129,7 +128,7 @@ final class ScreenTourTests: XCTestCase {
         print("TETHER-STOP-HOST")
         fflush(stdout)
         XCTAssertTrue(app.descendants(matching: .any)["connectionBanner"].waitForExistence(timeout: 30))
-        sleep(2)
+        sleep(1)
         attach(app, "11-reconnect-banner")
 
         // With the Mac gone: the paired Mac's row, then connecting to an address that never answers.
@@ -137,7 +136,7 @@ final class ScreenTourTests: XCTestCase {
         app.launchArguments = []
         app.launch()
         XCTAssertTrue(known.waitForExistence(timeout: 20))
-        sleep(3)
+        sleep(1)
         attach(app, "06c-paired-mac-away")
         app.terminate()
         app.launchArguments = ["-TetherHost", "10.255.255.1:9"]
@@ -160,7 +159,6 @@ final class ScreenTourTests: XCTestCase {
         attach(app, "13-ipad-split-mirror")
         app.descendants(matching: .any)["device-Fake iPad"].tap()
         XCTAssertTrue(app.buttons["boot"].waitForExistence(timeout: 10))
-        sleep(1)
         attach(app, "13b-ipad-split-boot")
     }
 
@@ -191,7 +189,7 @@ final class ScreenTourTests: XCTestCase {
         // Any row: at the largest text size the list's later rows are not made until scrolled to.
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'device-'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30), "no devices")
-        sleep(2)
+        sleep(1)
         attach(app, "14-device-list\(suffix)")
 
         // The filter, where the list has one.
@@ -204,7 +202,6 @@ final class ScreenTourTests: XCTestCase {
             // iPhone puts Cancel beside the field; on iPad the field only has its clear button.
             let cancel = app.buttons["Cancel"].firstMatch
             if cancel.exists { cancel.tap() } else { filter.buttons.firstMatch.tap() }
-            sleep(1)
         }
 
         if iPad {

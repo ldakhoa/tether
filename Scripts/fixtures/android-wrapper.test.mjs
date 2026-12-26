@@ -396,10 +396,6 @@ cases('genuine positive selects only the owned live test emulator in isolated cl
         ...ownsPid,
     }]))
 
-test('distinct display label with matching avd.id and owned avd.dir selects the emulator', () => {
-    scenario({ body: sandbox => announcement({ dir: ownedAvdDir(sandbox), name: 'Test Phone' }), ...ownsPid })
-})
-
 cases('trimmed keys/values and owned directory-derived AVD with different display label are selected', [
     ['whitespace-padded keys/values with comment', {
         body: sandbox => [

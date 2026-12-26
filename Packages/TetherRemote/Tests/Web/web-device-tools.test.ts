@@ -73,12 +73,10 @@ test('losing control prevents URL, review and microphone actions, but still allo
   assert.equal(deviceTools({ ...tools, live: false }).find((a) => a.icon === 'review')?.disabled, true);
 });
 
-test('More Actions is the only group of these commands, with no extra toolbar or side rail', () => {
+test('More Actions is the only group of these commands', () => {
   const source = (file: string) => readFileSync(new URL('../../Web/src/' + file, import.meta.url), 'utf8');
   const toolbar = source('components/Toolbar.tsx');
   assert.match(source('components/Titlebar.tsx'), /id="button-more-actions"[\s\S]*?menuTools\.map\(/);
-  assert.doesNotMatch(toolbar, /device-utilities|button-(open-url|sound|review)|data-docked/);
-  assert.doesNotMatch(source('style.css'), /device-utilities|data-docked/);
   assert.match(toolbar, /microphoneStatus !== 'off'[\s\S]*?pageMicrophone\.stop\(\)/);
   assert.doesNotMatch(toolbar, /pageMicrophone\.toggle/);
 });

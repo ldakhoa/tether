@@ -7,14 +7,14 @@ import TetherCoreTesting
 /// The demo host's uneven sources (`tether-remote-host --animate --jitter/--bursts/--stamp`), which
 /// the browser benchmark's `jitter-stamped` and `bursts` scenarios measure the page against.
 @Suite struct DemoSourceDeliveryTests {
-    /// What the display shows in `seconds`, and for as much longer as a busy Mac needs to show `count` frames.
-    private func collect(from display: FakeDisplay, seconds: Double, atLeast count: Int = 1) async -> [DisplayFrame] {
-        let deadline = ContinuousClock.now + .seconds(seconds)
+    /// What the display shows until it has shown `count` frames and `done` holds.
+    private func collect(from display: FakeDisplay, atLeast count: Int,
+                         until done: @escaping @Sendable () -> Bool = { true }) async -> [DisplayFrame] {
         let task = Task { () -> [DisplayFrame] in
             var received: [DisplayFrame] = []
             for await frame in display.frames() {
                 received.append(frame)
-                if received.count >= count, ContinuousClock.now >= deadline { break }
+                if received.count >= count, done() { break }
             }
             return received
         }
@@ -30,7 +30,9 @@ import TetherCoreTesting
         let display = FakeDisplay(pixelSize: CGSize(width: 240, height: 480), scale: 2)
         display.startAnimating(framesPerSecond: 60, stampsFrames: true, burstFrames: 3)
         // The first picture is the still one from before the animation.
-        let frames = await collect(from: display, seconds: 1.6, atLeast: 41).dropFirst()
+        let frames = await collect(from: display, atLeast: 41) {
+            (display.animationStatistics?.burstFrames ?? 0) >= 6
+        }.dropFirst()
         let statistics = try #require(display.animationStatistics)
         display.stopAnimating()
         #expect(frames.count >= 40, "\(frames.count) frames")
@@ -54,7 +56,7 @@ import TetherCoreTesting
     @Test func stampedJitterKeepsTheTimeEachFrameWasDrawn() async {
         let display = FakeDisplay(pixelSize: CGSize(width: 240, height: 480), scale: 2)
         display.startAnimating(framesPerSecond: 60, jitterMilliseconds: 8, stampsFrames: true)
-        let frames = await collect(from: display, seconds: 0.6, atLeast: 21).dropFirst()
+        let frames = await collect(from: display, atLeast: 21).dropFirst()
         display.stopAnimating()
         #expect(frames.count >= 20, "\(frames.count) frames")
         let drawn = frames.map { $0.sourceTime ?? .nan }
@@ -71,7 +73,7 @@ import TetherCoreTesting
     @Test func withoutStampsTheDisplayCannotTellWhenAFrameWasDrawn() async {
         let display = FakeDisplay(pixelSize: CGSize(width: 240, height: 480), scale: 2)
         display.startAnimating(framesPerSecond: 60, jitterMilliseconds: 4)
-        let frames = await collect(from: display, seconds: 0.3).dropFirst()
+        let frames = await collect(from: display, atLeast: 10).dropFirst()
         let statistics = display.animationStatistics
         display.stopAnimating()
         #expect(!frames.isEmpty)

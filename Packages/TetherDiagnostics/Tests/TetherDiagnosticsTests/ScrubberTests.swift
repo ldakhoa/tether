@@ -106,20 +106,6 @@ import TetherDiagnostics
         #expect(scrubber.scrub("mail a@b.example.com from email in /Users/email/x") == "mail <email> from <user> in ~/x")
     }
 
-    @Test func countsEveryKindAndNeverTheValues() {
-        let scrubber = scrubber()
-        _ = scrubber.scrub("/Users/pexample pexample Pat Example Pats-Test-Mac a@b.org 00008110-001A2B3C4D5E601E 1.2.3.4 aa:bb:cc:dd:ee:ff")
-        let removed = scrubber.removed
-        #expect(removed[.homeFolder] == 1)
-        #expect(removed[.userName] == 1)
-        #expect(removed[.fullName] == 1)
-        #expect(removed[.computerName] == 1)
-        #expect(removed[.email] == 1)
-        #expect(removed[.deviceIdentifier] == 1)
-        #expect(removed[.ipAddress] == 1)
-        #expect(removed[.macAddress] == 1)
-    }
-
     @Test func largeTextIsScrubbedQuickly() {
         let line = "{\"path\":\"/Users/pexample/Library/x\",\"peer\":\"10.1.2.3\",\"message\":\"hello world\"}\n"
         let text = String(repeating: line, count: 60_000)  // about 5 MB

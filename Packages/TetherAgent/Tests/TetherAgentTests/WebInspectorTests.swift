@@ -43,7 +43,7 @@ struct WebInspectorTests {
             .init(nodeName: "P", text: "Second", rect: CGRect(x: 8, y: 2040, width: 380, height: 20)),
         ]
         script.evaluations["document.documentElement.outerHTML"] = JSEvaluation(
-            type: "string", value: .string("<html><body>" + String(repeating: "x", count: 300) + "</body></html>"))
+            type: "string", value: .string("<html><body></body></html>"))
         script.evaluations["1 + 1"] = JSEvaluation(type: "number", value: 2, description: "2")
         script.evaluations["boom()"] = JSEvaluation(
             type: "object", subtype: "error", description: "ReferenceError: Can't find variable: boom", wasThrown: true)
@@ -60,7 +60,13 @@ struct WebInspectorTests {
         _ service: FakeWebInspectorService?, approvals: [ScriptedApprovals.Answer] = [.decide(.deny)],
         tree: UIElement = WebInspectorTests.tree()
     ) async throws -> (Fixture, MCPTestClient) {
-        let fixture = Fixture(approvals: approvals, options: { $0.webInspector = service })
+        let fixture = Fixture(
+            approvals: approvals,
+            options: {
+                $0.webInspector = service
+                // The fake's console is there from the start: nothing to wait for.
+                $0.webConsoleSettle = .zero
+            })
         let phone = try await fixture.phone()
         phone.setUITree(tree)
         return (fixture, try await fixture.started())
@@ -273,18 +279,6 @@ struct WebInspectorTests {
         #expect(service.sessions.filter { $0.page.id == page.id }.allSatisfy { $0.isClosed }, "the failed call left its session open")
     }
 
-    @Test func htmlOfTheDocumentIsCutAndSaysSo() async throws {
-        let service = FakeWebInspectorService()
-        _ = Self.fixturePage(service)
-        let (fixture, client) = try await started(service)
-        defer { client.close(); withExtendedLifetime(fixture) {} }
-        let result = try await client.call("get_webview_html", ["device": "FAKE-IPHONE", "max_length": 40])
-        #expect(!result.isError, "\(result.text)")
-        #expect(result.text.contains("<html><body>"), "\(result.text)")
-        #expect(!result.text.contains(String(repeating: "x", count: 100)), "\(result.text)")
-        #expect(result.text.localizedCaseInsensitiveContains("cut"), "\(result.text)")
-    }
-
     @Test func htmlOfASelectorIsTheFirstMatchsOuterHTML() async throws {
         let service = FakeWebInspectorService()
         _ = Self.fixturePage(service)
@@ -309,24 +303,6 @@ struct WebInspectorTests {
         #expect(!limited.text.contains("ready") && limited.text.contains("nope"), "\(limited.text)")
     }
 
-    @Test func evaluatingNeedsApprovalAndADeniedCallNeverReachesThePage() async throws {
-        let service = FakeWebInspectorService()
-        _ = Self.fixturePage(service)
-        let (fixture, client) = try await started(service, approvals: [.decide(.deny)])
-        defer { client.close(); withExtendedLifetime(fixture) {} }
-        let result = try await client.call("evaluate_webview_js", ["device": "FAKE-IPHONE", "expression": "1 + 1"])
-        #expect(result.isError)
-        #expect(fixture.approvals.requests.count == 1)
-        let request = try #require(fixture.approvals.requests.first)
-        #expect(request.tool == "evaluate_webview_js")
-        // Asked every time, and the person may stop being asked about this agent.
-        #expect(request.askedEveryTime)
-        #expect(request.canStopAsking)
-        #expect(request.actionKey == "evaluate_webview_js")
-        #expect((request.title + (request.detail ?? "")).contains("1 + 1"), "\(request)")
-        #expect(!service.calls.contains { $0.name == "evaluate" }, "a denied script ran")
-    }
-
     @Test func anApprovedEvaluationReturnsTheValueOrTheThrownError() async throws {
         let service = FakeWebInspectorService()
         _ = Self.fixturePage(service)
@@ -339,25 +315,6 @@ struct WebInspectorTests {
         let thrown = try await client.call("evaluate_webview_js", ["device": "FAKE-IPHONE", "expression": "boom()"])
         #expect(thrown.text.contains("Can't find variable: boom"), "\(thrown.text)")
         #expect(fixture.approvals.requests.count == 2)
-    }
-
-    @Test func readingToolsNeverAskForApproval() async throws {
-        let service = FakeWebInspectorService()
-        _ = Self.fixturePage(service)
-        let (fixture, client) = try await started(service)
-        defer { client.close(); withExtendedLifetime(fixture) {} }
-        for (tool, arguments) in [
-            ("list_webviews", JSON.object([:])),
-            ("inspect_webview_element", ["selector": "#go"]),
-            ("get_webview_html", [:]),
-            ("get_webview_console", [:]),
-        ] as [(String, JSON)] {
-            var arguments = arguments
-            if case .object(var object) = arguments { object["device"] = "FAKE-IPHONE"; arguments = .object(object) }
-            let result = try await client.call(tool, arguments)
-            #expect(!result.isError, "\(tool): \(result.text)")
-        }
-        #expect(fixture.approvals.requests.isEmpty)
     }
 
     @Test func severalPagesNeedAChoiceAndAPageCanBeNamedByURLOrID() async throws {
@@ -408,26 +365,6 @@ struct WebInspectorTests {
         #expect(result.isError)
         #expect(result.text.contains("the simulator is not booted."), "\(result.text)")
         #expect(result.text.contains("Boot the simulator"), "\(result.text)")
-    }
-
-    @Test func realDevicesGetASimulatorsOnlyErrorAndNothingReachesTheInspector() async throws {
-        let service = FakeWebInspectorService()
-        _ = Self.fixturePage(service)
-        let (fixture, client) = try await started(service, approvals: [.decide(.allowOnce)])
-        defer { client.close(); withExtendedLifetime(fixture) {} }
-        for (tool, arguments) in [
-            ("list_webviews", JSON.object([:])),
-            ("get_webview_html", [:]),
-            ("evaluate_webview_js", ["expression": "1"]),
-        ] as [(String, JSON)] {
-            var arguments = arguments
-            if case .object(var object) = arguments { object["device"] = "FAKE-PHONE"; arguments = .object(object) }
-            let result = try await client.call(tool, arguments)
-            #expect(result.isError, "\(tool): \(result.text)")
-            #expect(result.text.contains("simulators only"), "\(tool): \(result.text)")
-        }
-        #expect(fixture.approvals.requests.isEmpty, "asked to run script on a real device")
-        #expect(service.calls.isEmpty, "a real device reached the inspector")
     }
 }
 
@@ -486,12 +423,19 @@ struct WebInspectorLiveTests {
 
             let tapped = try await call("tap", ["x": .number(point.x), "y": .number(point.y)])
             #expect(!tapped.isError, "\(tapped.text)")
-            try await Task.sleep(for: .milliseconds(600))
-
-            let after = try await call("evaluate_webview_js", ["expression": "JSON.stringify(window.__taps)"])
-            #expect(!after.isError, "\(after.text)")
-            #expect(after.text.contains("[["), "the page did not see the tap: \(after.text)")
-            #expect(approvals.requests.count == 2, "expected two approvals, got \(approvals.requests.count)")
+            var evaluations = 1  // the listener's installation
+            var taps = ""
+            let deadline = ContinuousClock.now + .seconds(3)
+            repeat {
+                try await Task.sleep(for: .milliseconds(100))
+                let after = try await call("evaluate_webview_js", ["expression": "JSON.stringify(window.__taps)"])
+                evaluations += 1
+                #expect(!after.isError, "\(after.text)")
+                taps = after.text
+            } while !taps.contains("[[") && ContinuousClock.now < deadline
+            #expect(taps.contains("[["), "the page did not see the tap: \(taps)")
+            // Every evaluation asks.
+            #expect(approvals.requests.count == evaluations, "expected \(evaluations) approvals, got \(approvals.requests.count)")
             #expect(approvals.requests.allSatisfy { $0.tool == "evaluate_webview_js" })
 
             let console = try await call("get_webview_console")

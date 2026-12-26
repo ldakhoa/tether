@@ -18,6 +18,10 @@
 #   STAMP_NAME      Core/build/<STAMP_NAME>.<profile>.stamp records the last generation
 #   HEADERS_SUBDIR  folder for the headers inside each slice's Headers; empty for none
 #
+# With TETHER_RUST_FAST=1 a release build stays optimized but skips whole-program optimization,
+# which takes most of the build after every change. `make` and the Xcode projects' Debug builds set
+# it. What people install is built without it.
+#
 # Not for running on its own. Written for the bash 3.2 that macOS ships.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -54,6 +58,9 @@ rust_setup() {
     if [[ "${1:-}" == "--debug" ]]; then
         PROFILE="debug"
         CARGO_PROFILE_FLAG=""
+    elif [[ "${TETHER_RUST_FAST:-}" == 1 ]]; then
+        export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-off}"
+        export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
     fi
 
     export PATH="$HOME/.cargo/bin:$PATH"
@@ -120,6 +127,9 @@ update_bindings() {
     local stamp="$BUILD_DIR/$STAMP_NAME.$PROFILE.stamp"
     local bindgen="$CARGO_TARGET_DIR/debug/uniffi-bindgen-swift"
     local headers="${HEADERS_SUBDIR:+$HEADERS_SUBDIR/}"
+    # Cargo keeps the libraries of both kinds of release build and switches between them without
+    # giving them a new date, so the stamp says which one the XCFramework holds.
+    local contents="${TARGETS[*]} lto=${CARGO_PROFILE_RELEASE_LTO:-}"
     local target up_to_date=1
 
     # The generator writes the same bindings from any slice; read the first target's library.
@@ -127,7 +137,7 @@ update_bindings() {
     first_library="$(rust_product "${TARGETS[0]}" "$library_name")"
 
     local slices=("$xcframework"/*/)
-    [[ -f "$stamp" && "$(<"$stamp")" == "${TARGETS[*]}" && -f "$swift_file" && -f "${slices[0]}Headers/${headers}module.modulemap" ]] || up_to_date=0
+    [[ -f "$stamp" && "$(<"$stamp")" == "$contents" && -f "$swift_file" && -f "${slices[0]}Headers/${headers}module.modulemap" ]] || up_to_date=0
     for target in "${TARGETS[@]}"; do
         [[ "$stamp" -nt "$(rust_product "$target" "$library_name")" ]] || up_to_date=0
     done
@@ -164,6 +174,6 @@ update_bindings() {
     done
     rm -rf "$xcframework"
     xcodebuild -create-xcframework "${arguments[@]}" -output "$xcframework" >/dev/null
-    printf '%s\n' "${TARGETS[*]}" > "$stamp"
+    printf '%s\n' "$contents" > "$stamp"
     echo "==> done"
 }

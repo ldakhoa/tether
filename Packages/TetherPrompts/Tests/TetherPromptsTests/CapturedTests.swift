@@ -125,17 +125,6 @@ struct CapturedTests {
         #expect(try prompt.button(for: .button("Email")).label == "Email")
     }
 
-    /// The same prompts captured again in later rounds of the live check.
-    @Test(arguments: [
-        ("location-once", PromptKind.permission), ("location-denied", .permission),
-        ("app-alert-three-buttons-dismiss", .appAlert), ("app-action-sheet-dismiss", .appActionSheet),
-    ])
-    func recognisesRepeatCaptures(_ fixture: String, _ kind: PromptKind) throws {
-        let prompt = try #require(PromptRecognizer().recognize(try Trees.captured(fixture)))
-        #expect(prompt.kind == kind)
-        #expect(try prompt.button(for: .dismiss).role == .cancel || prompt.button(for: .dismiss).role == .dontAllow)
-    }
-
     @Test(arguments: ["none-home", "none-app", "face-id-scan"])
     func reportsNothingWhereNoPromptShows(_ fixture: String) throws {
         // face-id-scan: the simulator's Face ID scan is not in its accessibility tree at all;

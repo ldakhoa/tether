@@ -9,6 +9,7 @@ members = [
     "crates/tether-fleet",
     "crates/tether-fleet-client",
     "crates/tether-ffi",
+    "crates/tether-gateway",
     "crates/tether-h264-wasm",
     "crates/tether-hub",
     "crates/tether-hub-link",
@@ -59,6 +60,12 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
+
+# Backtraces name files and lines, which is what the tests and logs need. Full debug information
+# takes a quarter of the build folder. To inspect variables in a debugger, build with
+# CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
 
 # Password checks run PBKDF2 in ring for hundreds of thousands of rounds. Unoptimized, one takes
 # about half a second, which slows the hub's tests and stretches the waits they measure.

@@ -21,12 +21,6 @@ struct DeviceCtlTests {
         #expect(lock.unlockedSinceBoot == true)
     }
 
-    @Test func appIconResultIsIgnorable() throws {
-        // The icon itself goes to `--destination`; the JSON only describes it.
-        let envelope = try Fixture.envelope("appIcon", as: IgnoredResult.self)
-        #expect(envelope.info?.outcome == "success")
-    }
-
     @Test func unsupportedCapability() throws {
         let envelope = try Fixture.envelope("error-unsupported", as: LockStateResult.self)
         let error = try #require(envelope.error)

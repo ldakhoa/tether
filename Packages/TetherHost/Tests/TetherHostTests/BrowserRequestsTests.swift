@@ -192,7 +192,7 @@ struct BrowserRequestsTests {
     func anythingElseIsRefusedWithoutRepeatingIt(_ arguments: String) async {
         let list = List([Self.passcode(saved: .withoutTouchID)])
         let arguments = arguments.replacingOccurrences(of: "ID", with: Self.id.uuidString)
-            .replacingOccurrences(of: "LONG", with: String(repeating: "4", count: 65))
+            .replacingOccurrences(of: "LONG", with: String(repeating: "4", count: 129))
         #expect(await Self.refusal(Self.requests(list), arguments) == "The request is not valid.")
         #expect(list.state.withLock { $0.typed.isEmpty && $0.savedUses == 0 && $0.answers.isEmpty })
     }

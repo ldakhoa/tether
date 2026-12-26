@@ -384,13 +384,6 @@ struct RemoteHIDInputTests {
                 == [.touch, .multiTouch, .systemActions, .hardwareButtons, .keyboard]
         )
     }
-
-    @Test func theListingGivesTheTunnelAddress() throws {
-        let data = try ConnectionSwitchTests.FakeDeviceCtl.listing(transport: "wired", tunnelAddress: "fd00::1")
-        let result = try #require(try JSONDecoder().decode(DeviceCtlEnvelope<DeviceListResult>.self, from: data).result)
-        let record = try #require(result.devices.first.flatMap { PhysicalMapping.record(for: $0, includeSimulators: false) })
-        #expect(record.tunnelAddress == "fd00::1")
-    }
 }
 
 // MARK: - A session on a real device
@@ -607,8 +600,11 @@ struct LiveInputSessionTests {
         usages.flatMap { [.key(usage: $0, down: true), .key(usage: $0, down: false)] }
     }
 
-    /// What comes before every passcode: digits left in the field would make it wrong.
+    /// What comes before a passcode of four or six digits: digits left in the field would make it wrong.
     private var emptied: [FakeHIDChannel.Sent] { keys(Array(repeating: 0x2A, count: 6)) }
+
+    /// The same where the device may have a longer passcode: taps on the mirror can leave more then.
+    private var emptiedOfMore: [FakeHIDChannel.Sent] { keys(Array(repeating: 0x2A, count: 20)) }
 
     @Test func aPasscodeIsTypedInOnePieceAfterOneLockReading() async throws {
         let setup = try await setup()
@@ -632,8 +628,42 @@ struct LiveInputSessionTests {
         for (earlier, later) in zip(channel.times, channel.times.dropFirst()) {
             #expect(later - earlier >= .milliseconds(50))
         }
-        await #expect(throws: DeviceError.self) { try await session.enterPasscode(try #require(Passcode("12a4"))) }
+        await #expect(throws: DeviceError.self) { try await session.enterPasscode(try #require(Passcode("12ä4"))) }
         #expect(channel.sent.count == 24)
+        await session.invalidate()
+    }
+
+    /// Only four and six digits are taken by themselves; everything else waits for Return.
+    @Test func aLongPasscodeAndOneWithLettersEndWithReturn() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        var states = session.screenStateUpdates().makeAsyncIterator()
+        try #require(await states.next() == .locked)
+        try await session.enterPasscode(try #require(Passcode("01234567")))
+        let channel = try #require(setup.opener.latest)
+        let long = emptiedOfMore + keys([0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x28])
+        #expect(channel.sent == long)
+        try await session.enterPasscode(try #require(Passcode("aB1!")))
+        let shift: UInt64 = 0xE1
+        func shifted(_ usage: UInt64) -> [FakeHIDChannel.Sent] {
+            [.key(usage: shift, down: true)] + keys([usage]) + [.key(usage: shift, down: false)]
+        }
+        #expect(channel.sent == long + emptiedOfMore + keys([0x04]) + shifted(0x05) + keys([0x1E]) + shifted(0x1E) + keys([0x28]))
+        await session.invalidate()
+    }
+
+    @Test func aKeypadThatOpensRemovesAllThatWasTypedBefore() async throws {
+        let setup = try await setup()
+        setup.deviceCtl.awake.withLock { $0 = true }
+        let session = try await session(setup)
+        var states = session.screenStateUpdates().makeAsyncIterator()
+        try #require(await states.next() == .locked)
+        try await session.sendLockScreenInput(Array(repeating: .digit(1), count: 25) + [.delete], by: "app")
+        let before = try #require(setup.opener.latest).sent
+        try await session.sendLockScreenInput([.clear], by: "app")
+        try await session.sendLockScreenInput([.clear], by: "app")
+        #expect(setup.opener.latest?.sent == before + keys(Array(repeating: 0x2A, count: 24)) + emptiedOfMore)
         await session.invalidate()
     }
 
@@ -664,13 +694,14 @@ struct LiveInputSessionTests {
         let setup = try await setup()
         setup.deviceCtl.awake.withLock { $0 = true }
         let session = try await session(setup)
+        session.setLockScreenKeypadDelay(.milliseconds(200))
         var states = session.screenStateUpdates().makeAsyncIterator()
         try #require(await states.next() == .locked)
         try await session.enterPasscode(try #require(Passcode("0123")), showingKeypad: true)
         let channel = try #require(setup.opener.latest)
         #expect(channel.sent == [.button(page: 0x0C, usage: 0x40, down: true), .button(page: 0x0C, usage: 0x40, down: false)]
                 + emptied + keys([0x27, 0x1E, 0x1F, 0x20]))
-        #expect(channel.times[2] - channel.times[1] >= .milliseconds(1400))
+        #expect(channel.times[2] - channel.times[1] >= .milliseconds(180))
         await session.invalidate()
     }
 
@@ -962,10 +993,11 @@ struct LiveInputSessionTests {
         try await store.save(try #require(Passcode("0123")), for: setup.phone, name: "Test iPhone", requiringTouchID: false)
         let isAllowed = Mutex(true)
         setup.deviceCtl.lockDelay.withLock { $0 = .milliseconds(500) }
+        let queries = setup.deviceCtl.lockQueries.withLock { $0 }
         let waiting = Task {
             await unlock.useSavedPasscode(on: setup.phone, for: "Page", allowingWithoutTouchID: { isAllowed.withLock { $0 } })
         }
-        try await Task.sleep(for: .milliseconds(100))
+        while setup.deviceCtl.lockQueries.withLock({ $0 }) == queries { try await Task.sleep(for: .milliseconds(5)) }
         isAllowed.withLock { $0 = false }
         guard case .failed = await waiting.value else { Issue.record("Used after the consent was taken back."); return }
         #expect(setup.opener.latest?.sent.isEmpty ?? true)
@@ -975,11 +1007,13 @@ struct LiveInputSessionTests {
     @Test func keysFromAPageGoOutInOrderAndOneRequestRunsAtATime() async throws {
         let setup = try await setup()
         let (unlock, _, registry) = await unlocker(setup)
+        let opened: [FakeHIDChannel.Sent] = [.button(page: 0x0C, usage: 0x40, down: true), .button(page: 0x0C, usage: 0x40, down: false)]
+            + emptiedOfMore
         try await unlock.openKeypad(on: setup.phone, by: "page")
-        #expect(setup.opener.latest?.sent == keypadOpens)
+        #expect(setup.opener.latest?.sent == opened)
         try await unlock.pressKeys([.digit(1), .digit(2), .delete], on: setup.phone, by: "page")
         try await unlock.pressKeys([.submit], on: setup.phone, by: "page")
-        #expect(setup.opener.latest?.sent == keypadOpens + keys([0x1E, 0x1F, 0x2A, 0x28]))
+        #expect(setup.opener.latest?.sent == opened + keys([0x1E, 0x1F, 0x2A, 0x28]))
         #expect(await unlock.unlockStatus(of: setup.phone, fresh: false).isLocked == true)
 
         setup.deviceCtl.lockDelay.withLock { $0 = .milliseconds(400) }
@@ -1004,8 +1038,8 @@ struct LiveInputSessionTests {
         let (unlock, _, registry) = await unlocker(setup)
         let code = try #require(Passcode("012345"))
         for refused in [
-            await unlock.enterPasscode(try #require(Passcode("01234")), on: setup.phone, remembering: .no),
-            await unlock.enterPasscode(try #require(Passcode("12a4")), on: setup.phone, remembering: .no),
+            await unlock.enterPasscode(try #require(Passcode(String(repeating: "0123", count: 33))), on: setup.phone, remembering: .no),
+            await unlock.enterPasscode(try #require(Passcode("12ä4")), on: setup.phone, remembering: .no),
             // No Touch ID on this Mac: nothing is sent and then not saved.
             await unlock.enterPasscode(code, on: setup.phone, remembering: .touchID),
             await unlock.enterPasscode(code, on: DeviceID("other"), remembering: .no),
@@ -1014,7 +1048,7 @@ struct LiveInputSessionTests {
                 Issue.record("\(refused)")
                 continue
             }
-            #expect(!message.contains("0123") && !message.contains("12a4"))
+            #expect(!message.contains("0123") && !message.contains("12ä4"))
         }
         #expect(await !unlock.unlockStatus(of: DeviceID("other"), fresh: true).canUnlock)
         let forgetful = PasscodeUnlock(registry: registry, store: nil)

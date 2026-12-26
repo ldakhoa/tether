@@ -17,6 +17,9 @@ struct AppShellSnapshotTests {
         URL(filePath: $0, directoryHint: .isDirectory)
     }
 
+    /// Light alone checks that a view renders; an export of review pictures has dark as well.
+    private static var schemes: [ColorScheme] { folder == nil ? [.light] : [.light, .dark] }
+
     @Test func advancedPaneRenders() async throws {
         // A cache of its own, with something in it, and a warning the person turned off.
         let cache = FileManager.default.temporaryDirectory.appending(path: "AppShellSnapshot-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -35,7 +38,7 @@ struct AppShellSnapshotTests {
         await model.buildCache.refresh()
         #expect(model.buildCache.size ?? 0 > 2_000_000)
         let pane = AdvancedSettingsPane(defaults: defaults).environment(model)
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in Self.schemes {
             try renderInWindow(pane, scheme: scheme, size: CGSize(width: 520, height: 470), name: "advanced-\(scheme.name)")
         }
     }
@@ -44,10 +47,10 @@ struct AppShellSnapshotTests {
         let suite = "JevSettingsSnapshot-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        for enabled in [false, true] {
+        for enabled in Self.folder == nil ? [true] : [false, true] {
             defaults.set(enabled, forKey: Preferences.jevEnabled)
             let form = Form { JevSettingsSection() }.formStyle(.grouped).defaultAppStorage(defaults)
-            for scheme in [ColorScheme.light, .dark] {
+            for scheme in Self.schemes {
                 try renderInWindow(form, scheme: scheme, size: CGSize(width: 520, height: 330),
                                    name: "jev-\(enabled ? "on" : "off")-\(scheme.name)")
             }
@@ -56,10 +59,10 @@ struct AppShellSnapshotTests {
 
     @Test func loginRowsRender() throws {
         let cases: [(String, LoginItemStatus)] = [("off", .disabled), ("on", .enabled), ("needs-approval", .requiresApproval)]
-        for (name, status) in cases {
+        for (name, status) in cases where Self.folder != nil || status == .requiresApproval {
             let loginItem = LoginItemModel(service: FakeLoginItemService(status: status))
             let form = Form { LoginItemSection(loginItem: loginItem, refreshesOnAppear: false) }.formStyle(.grouped)
-            for scheme in [ColorScheme.light, .dark] {
+            for scheme in Self.schemes {
                 try renderInWindow(form, scheme: scheme, size: CGSize(width: 520, height: status == .requiresApproval ? 190 : 120),
                                    name: "general-login-\(name)-\(scheme.name)")
             }
@@ -81,7 +84,7 @@ struct AppShellSnapshotTests {
         let form = Form { RemovedDevicesSection(devices: devices) }.formStyle(.grouped)
         let empty = Form { RemovedDevicesSection(devices: DeviceListModel(registry: DeviceRegistry(backends: []), store: nil)) }
             .formStyle(.grouped)
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in Self.schemes {
             try renderInWindow(form, scheme: scheme, size: CGSize(width: 520, height: 230), name: "removed-devices-\(scheme.name)")
             try renderInWindow(empty, scheme: scheme, size: CGSize(width: 520, height: 150), name: "removed-devices-empty-\(scheme.name)")
         }

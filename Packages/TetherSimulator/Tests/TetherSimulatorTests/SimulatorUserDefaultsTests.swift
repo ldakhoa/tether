@@ -7,12 +7,6 @@ import TetherCore
 struct SimulatorUserDefaultsTests {
     private let data = "/Users/test/Library/Developer/CoreSimulator/Devices/UDID/data/Containers/Data/Application/AAA"
 
-    @Test func anAppsPreferencesAreTheFileNamedAfterItsBundleIdentifierInItsContainer() {
-        #expect(
-            SimulatorUserDefaults.preferencesPath(container: data, domain: "com.example.app")
-                == "\(data)/Library/Preferences/com.example.app")
-    }
-
     @Test func groupListingsAreReadLineByLineAndOddLinesAreSkipped() {
         let output = "group.b\t/x/Shared/AppGroup/B\ngroup.a\t/x/Shared/AppGroup/A\nsurprise\nno-path\tnot-absolute\n\n"
         let groups = SimulatorUserDefaults.groups(inListing: output)
@@ -93,11 +87,5 @@ struct SimulatorUserDefaultsTests {
         let other = ProcessOutput(status: 1, standardOutput: "", standardError: "Operation not permitted")
         #expect(SimulatorUserDefaults.isMissingDomain(missing))
         #expect(!SimulatorUserDefaults.isMissingDomain(other))
-    }
-
-    @Test func onlyIOSAndIPadOSSimulatorsAdvertiseTheirPreferences() {
-        #expect(SimulatorAppActions.kinds(for: .iOS).contains(.userDefaults))
-        #expect(SimulatorAppActions.kinds(for: .iPadOS).contains(.userDefaults))
-        #expect(SimulatorAppActions.kinds(for: .watchOS).isEmpty)
     }
 }

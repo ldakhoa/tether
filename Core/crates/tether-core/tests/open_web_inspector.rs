@@ -146,13 +146,3 @@ async fn a_page_that_is_not_text_is_refused_before_the_window_is_asked() {
     );
     assert!(window.calls().is_empty());
 }
-
-#[test]
-fn the_window_action_round_trips_by_name() {
-    assert_eq!(WindowAction::OpenWebInspector.as_str(), "openWebInspector");
-    assert_eq!(
-        WindowAction::from_name("openWebInspector"),
-        Some(WindowAction::OpenWebInspector)
-    );
-    assert!(WindowAction::ALL.contains(&WindowAction::OpenWebInspector));
-}

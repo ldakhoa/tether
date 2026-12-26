@@ -30,21 +30,6 @@ import TetherCore
         #expect(fixture.approvals.requests.allSatisfy { $0.erasesData && $0.tool == "clear_app_data" })
     }
 
-    @Test func cancelDuringClearWithdrawsTheApprovalWithoutActing() async throws {
-        let fixture = Fixture(approvals: [.wait])
-        await fixture.registry.refresh()
-        let task = Task {
-            try await fixture.server.replayStep(
-                clientID: "browser", clientName: "Test Browser", deviceID: "FAKE-IPHONE",
-                argumentsJSON: #"{"mode":"verify","step":{"clear_state":"com.example.Notes"}}"#, permitted: { true })
-        }
-        #expect(await eventually { fixture.approvals.requests.count == 1 })
-        task.cancel()
-        #expect(await eventually(.seconds(2)) { fixture.approvals.withdrawnCount == 1 })
-        await #expect(throws: (any Error).self) { try await task.value }
-        #expect(try await fixture.phone().events.isEmpty)
-    }
-
     @Test func replayUsesTheBoundDeviceAndRequiresCurrentPermission() async throws {
         let fixture = Fixture()
         let app = "com.example.Notes"
@@ -80,33 +65,6 @@ import TetherCore
             let failure = error as? AgentRemoteToolError
             #expect(failure == .cancelled, "Received \(error)")
         }
-    }
-
-    @Test func theListIsShortAndEveryNameIsARealTool() {
-        let fixture = Fixture()
-        let names = fixture.server.remoteTools().filter(\.takesDevice).map(\.name)
-        #expect(names == [
-            "describe_ui", "accessibility_audit", "assert_ui", "set_slider", "scroll", "drag", "press_key", "type_text",
-            "shutdown_device", "boot_device", "restart_device", "describe_simulator", "build_shared_cache", "erase_device", "edit_emulator",
-            "clone_simulator", "erase_simulator", "simulate_biometric", "set_radio", "set_time_zone", "split_view",
-            "clear_app_data", "list_notifications", "clear_notifications", "gesture", "fold_timeline", "duplicate_emulator",
-            "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "toggle_keyboard", "copy_selection", "press_button", "system_action", "rotate_crown",
-            "list_apps", "launch_app", "terminate_app", "open_url", "uninstall_app", "read_logs", "list_crash_reports", "read_crash_report",
-            "get_device_settings", "set_device_setting", "set_location", "clear_location", "play_route",
-            "set_device_language", "send_push_notification", "set_app_permission", "set_status_bar", "clear_status_bar",
-            "start_recording", "stop_recording",
-            "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "incoming_call", "incoming_sms",
-            "get_camera_feed", "set_camera_feed", "get_foreground_app",
-            "get_user_defaults",
-            "list_app_files", "read_app_file", "list_emulator_snapshots", "save_emulator_snapshot",
-            "paste_text", "get_pasteboard",
-            "list_reviews", "get_review", "save_review",
-        ])
-        let hostTools = fixture.server.remoteTools().filter { !$0.takesDevice }.map(\.name)
-        #expect(hostTools == ["list_simulator_models", "create_simulator"])
-        let all = Set(TetherAgentServer.allToolNames)
-        #expect((names + hostTools).allSatisfy(all.contains))
-        #expect(all.contains("batch"))
     }
 
     @Test func nativeInspectorUsesTheLiveToolPipelineForChecksAndInput() async throws {

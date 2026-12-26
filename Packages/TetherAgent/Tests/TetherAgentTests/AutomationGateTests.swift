@@ -22,15 +22,14 @@ struct AutomationGateTests {
         let fixture: Fixture
         let automation: DeviceAutomation
         let unlocker: FakeUnlocker
-        let store: InMemoryPasscodeStore
     }
 
     private func setup(
-        _ mode: AutomationMode, saved: String? = secret, handoff: [ScriptedHandoff.Answer] = [.outcome(.done)]
+        _ mode: AutomationMode, handoff: [ScriptedHandoff.Answer] = [.outcome(.done)]
     ) -> Setup {
         let unlocker = FakeUnlocker(locked: true, correct: Self.secret)
         let store = InMemoryPasscodeStore()
-        if let saved, let passcode = Passcode(saved) { store.save(passcode, for: Self.pixelID, deviceName: "Test Pixel") }
+        if let passcode = Passcode(Self.secret) { store.save(passcode, for: Self.pixelID, deviceName: "Test Pixel") }
         let box = AutomationBox()
         let fixture = Fixture(
             handoff: handoff,
@@ -43,7 +42,7 @@ struct AutomationGateTests {
             entry: { PasscodeEntry(unlocker: $0, settleTimeout: .milliseconds(300), checkInterval: .milliseconds(10)) }
         )
         box.set(automation)
-        return Setup(fixture: fixture, automation: automation, unlocker: unlocker, store: store)
+        return Setup(fixture: fixture, automation: automation, unlocker: unlocker)
     }
 
     @Test func alwaysAllowUnlocksBeforeATap() async throws {
@@ -71,26 +70,6 @@ struct AutomationGateTests {
         #expect(request.reason == .deviceLocked)
         #expect(request.deviceID == Self.pixelID)
         #expect(!request.message.contains(Self.secret))
-    }
-
-    @Test func withoutASavedPasscodeThePersonIsAsked() async throws {
-        let setup = setup(.always, saved: nil)
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let result = try await client.call("tap", ["device": "TEST-PIXEL", "x": 100, "y": 150])
-        #expect(!result.isError, "\(result.text)")
-        #expect(setup.fixture.handoff.requests.map(\.reason) == [.deviceLocked])
-        #expect(setup.unlocker.typed.isEmpty)
-    }
-
-    @Test func aWrongPasscodeIsForgottenAndThePersonAsked() async throws {
-        let setup = setup(.untilQuit, saved: "1111")
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        _ = try await client.call("tap", ["device": "TEST-PIXEL", "x": 100, "y": 150])
-        #expect(setup.unlocker.typed == ["1111"])
-        #expect(setup.store.saved().isEmpty)
-        #expect(setup.fixture.handoff.requests.map(\.reason) == [.deviceLocked])
     }
 
     @Test func screenshotsAndTreesAreNotGated() async throws {

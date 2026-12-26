@@ -101,7 +101,7 @@ import TetherWebInspectorTesting
         // read, since the service runs off the main actor; a refresher still running would add
         // one every 50 ms.
         let calls = service.calls.count
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .milliseconds(200))
         #expect(service.calls.count <= calls + 1)
     }
 

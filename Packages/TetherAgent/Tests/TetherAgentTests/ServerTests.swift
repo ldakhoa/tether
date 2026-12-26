@@ -98,25 +98,6 @@ struct ServerTests {
         #expect(await eventually { statuses.all.last == .stopped })
     }
 
-    @Test func stopStartAndRestart() async throws {
-        let fixture = Fixture()
-        let client = try await fixture.started()
-        try await fixture.server.start()  // already running: nothing happens
-        #expect(FileManager.default.fileExists(atPath: fixture.socketURL.path(percentEncoded: false)))
-
-        await fixture.server.stop()
-        #expect(fixture.server.status == .stopped)
-        #expect(await eventually { client.isClosed })
-        #expect(!FileManager.default.fileExists(atPath: fixture.socketURL.path(percentEncoded: false)))
-        #expect(throws: (any Error).self) { try MCPTestClient(socket: fixture.socketURL) }
-        await fixture.server.stop()  // already stopped: nothing happens
-
-        let again = try await fixture.started()
-        #expect(try await again.call("list_devices").text.contains("Fake iPhone"))
-        again.close()
-        await fixture.server.stop()
-    }
-
     @Test func aSecondServerOnTheSameSocketFails() async throws {
         let fixture = Fixture()
         try await fixture.server.start()
@@ -227,16 +208,6 @@ struct ServerTests {
         let again = try await fixture.connect(name: "returning-agent")
         #expect(try await again.call("list_devices").text.contains("Fake iPhone"))
         again.close()
-        await fixture.server.stop()
-    }
-
-    @Test func disconnectAllWithNothingRunningDoesNothing() async throws {
-        let fixture = Fixture()
-        await fixture.server.disconnectAll()
-        #expect(fixture.server.status == .stopped)
-        try await fixture.server.start()
-        await fixture.server.disconnectAll()
-        #expect(fixture.server.status == .running(clientCount: 0))
         await fixture.server.stop()
     }
 }

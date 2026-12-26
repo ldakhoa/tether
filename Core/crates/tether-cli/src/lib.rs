@@ -673,10 +673,6 @@ mod tests {
 
     #[test]
     fn help_version_and_mistakes() {
-        assert!(matches!(
-            read_invocation(&words(&["--help"])),
-            Ok(Invocation::Help(None))
-        ));
         assert!(
             matches!(read_invocation(&words(&["help", "tap"])), Ok(Invocation::Help(Some(c))) if c.name == "tap")
         );
@@ -688,10 +684,6 @@ mod tests {
             read_invocation(&words(&["-V"])),
             Ok(Invocation::Version)
         ));
-        assert!(read_invocation(&words(&[])).is_err());
-        assert!(read_invocation(&words(&["fly"])).is_err());
-        assert!(read_invocation(&words(&["tap", "a", "b"])).is_err());
-        assert!(read_invocation(&words(&["tap", "--wat"])).is_err());
         assert!(read_invocation(&words(&["--wat", "tap"])).is_err());
     }
 

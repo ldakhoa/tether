@@ -7,7 +7,8 @@ extension MirrorPasscode {
     /// asynchronous work so a rejected code cannot become the next code's prefix.
     struct Draft: CustomReflectable {
         var enabled = false { didSet { digits = "" } }
-        var length = 6 { didSet { digits = "" } }
+        /// Nil for any other length: Return then says that the code is complete.
+        var length: Int? = 6 { didSet { digits = "" } }
         /// Off keeps the passcode in the Keychain alone: one click then unlocks the device.
         var requiresTouchID = true
         private var digits = ""
@@ -19,9 +20,15 @@ extension MirrorPasscode {
         }
 
         mutating func append(_ digit: Int) -> Passcode? {
-            guard enabled, (0...9).contains(digit) else { return nil }
+            guard enabled, (0...9).contains(digit), digits.count < Passcode.longestOnLockScreen else { return nil }
             digits += String(digit)
-            guard digits.count == length else { return nil }
+            return digits.count == length ? take() : nil
+        }
+
+        /// The code so far, when its length is not known ahead.
+        mutating func submit() -> Passcode? { enabled && length == nil ? take() : nil }
+
+        private mutating func take() -> Passcode? {
             defer { digits = "" }
             return Passcode(digits)
         }

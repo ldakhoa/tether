@@ -800,8 +800,7 @@ struct RemoteMemberCodeTests {
 
     @Test func theSheetReplacesAMembersCodeOnceItIsNoLongerFresh() async {
         let fake = FakeRemoteControl()
-        fake.freshPairingCode = .milliseconds(500)
-        let model = RemoteModel(service: fake, store: nil)
+        let model = RemoteModel(service: fake, store: nil, sheetRetryInterval: .milliseconds(20))
         model.setEnabled(true)
         #expect(await eventually { model.browser.isRunning })
         fake.openMemberPairing(code: Self.membersCode)
@@ -809,6 +808,7 @@ struct RemoteMemberCodeTests {
         #expect(await eventually { model.pairingIsForMember })
         #expect(fake.pairingsOpened == 0)
         // The member's code was given up on: the sheet shows a code of its own.
+        fake.freshPairingCode = .zero
         #expect(await eventually { fake.pairingsOpened == 1 && Self.code(model.pairing) == FakeRemoteControl.demoCode })
         #expect(model.isPairing)
         #expect(model.failure == nil)
@@ -816,8 +816,7 @@ struct RemoteMemberCodeTests {
 
     @Test func aMembersCodeThatReplacedTheSheetsGivesWayToTheSheetOnceItIsNoLongerFresh() async {
         let fake = FakeRemoteControl()
-        fake.freshPairingCode = .seconds(1)
-        let model = RemoteModel(service: fake, store: nil)
+        let model = RemoteModel(service: fake, store: nil, sheetRetryInterval: .milliseconds(20))
         model.setEnabled(true)
         model.beginPairing()
         #expect(await eventually { Self.code(model.pairing) == FakeRemoteControl.demoCode })
@@ -825,6 +824,7 @@ struct RemoteMemberCodeTests {
         fake.openMemberPairing(code: Self.membersCode)
         #expect(await eventually { model.pairingIsForMember })
         // The member's code goes unused too: the sheet shows a code of its own again.
+        fake.freshPairingCode = .zero
         #expect(await eventually { fake.pairingsOpened == 2 && Self.code(model.pairing) == fake.lastCodeOpened })
         #expect(!model.pairingIsForMember)
         #expect(model.isPairing)
@@ -853,7 +853,7 @@ struct RemoteMemberCodeTests {
                 try fake.requestMemberPairing(code: Self.membersCode)
                 membersCodes += 1
             } catch RemoteServerError.heldForTheMac {}
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(20))
         }
         #expect(membersCodes == 0)
         #expect(fake.pairingsOpened == 2)

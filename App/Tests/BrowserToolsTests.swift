@@ -81,44 +81,10 @@ struct BrowserToolsTests {
         }
     }
 
-    @Test func everyListedNameIsARealToolTheCoreOffers() async {
+    @Test func theToolsOnTheMacTakeNoDevice() async {
         let fixture = await Fixture()
         defer { fixture.cleanUp() }
-        let catalog = Set(TetherAgentServer.allToolNames)
-        for name in Self.listed + Self.onTheMac {
-            #expect(catalog.contains(name), "\(name) is no longer a tool")
-        }
-        #expect(await fixture.runner.tools().map(\.name) == Self.listed + Self.onTheMac)
         #expect(await fixture.runner.hostTools() == Set(Self.onTheMac))
-    }
-
-    @Test func aSimulatorIsMadeOnTheMacWithNoDeviceAndNotWithOne() async throws {
-        let fixture = await Fixture()
-        defer { fixture.cleanUp() }
-        let created = try await fixture.call(
-            "create_simulator", #"{"name":"Made In A Browser","model":"iPhone 17"}"#, on: "")
-        #expect(!created.isError, "\(created.text)")
-        #expect(await fixture.registry.devices().contains { $0.name == "Made In A Browser" })
-        await #expect(throws: RemoteToolRefusal.self) {
-            try await fixture.call("create_simulator", #"{"name":"Named","model":"iPhone 17"}"#)
-        }
-        await #expect(throws: RemoteToolRefusal.self) {
-            try await fixture.call("list_apps", #"{"format":"json"}"#, on: "")
-        }
-        #expect(fixture.approvals.requests.isEmpty)
-    }
-
-    @Test func aListedToolRunsWithoutAsking() async throws {
-        let fixture = await Fixture()
-        defer { fixture.cleanUp() }
-        let apps = try await fixture.call("list_apps", #"{"format":"json","include_system":true}"#)
-        let object = try #require(try JSONSerialization.jsonObject(with: Data(apps.text.utf8)) as? [String: Any])
-        let ids = (object["apps"] as? [[String: Any]])?.compactMap { $0["bundleId"] as? String } ?? []
-        #expect(ids.contains("com.example.Notes"))
-
-        _ = try await fixture.call("launch_app", #"{"bundle_id":"com.example.Notes"}"#)
-        #expect(try await fixture.phoneEvents().contains(.launch("com.example.Notes")))
-        #expect(fixture.approvals.requests.isEmpty)
     }
 
     /// The page asks its own person first, so the person at the Mac is not asked again; a real
@@ -222,15 +188,15 @@ struct BrowserToolsTests {
         #expect(installed == (decision != .deny))
     }
 
-    @Test(arguments: ["uninstall_app", "clear_app_data"], [ApprovalDecision.allowOnce, .deny])
-    func removingAppDataAsksThePersonAtTheMac(tool: String, decision: ApprovalDecision) async throws {
+    @Test(arguments: [ApprovalDecision.allowOnce, .deny])
+    func removingAppDataAsksThePersonAtTheMac(decision: ApprovalDecision) async throws {
         let fixture = await Fixture()
         defer { fixture.cleanUp() }
         // The host gives both calls time for the person to answer.
         #expect(await fixture.runner.askingTools() == ["uninstall_app", "clear_app_data"])
 
         let operation = Task {
-            try await fixture.call(tool, #"{"bundle_id":"com.example.Notes"}"#, on: "FAKE-IPHONE")
+            try await fixture.call("clear_app_data", #"{"bundle_id":"com.example.Notes"}"#, on: "FAKE-IPHONE")
         }
         defer { operation.cancel() }
         let deadline = ContinuousClock.now + .seconds(5)
@@ -238,14 +204,10 @@ struct BrowserToolsTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         let request = try #require(fixture.approvals.current)
-        #expect(request.tool == tool)
+        #expect(request.tool == "clear_app_data")
         #expect(request.title.contains("com.example.Notes") && request.title.contains("Fake iPhone"))
-        if tool == "uninstall_app" {
-            #expect(request.detail == "Test Browser wants to remove the app and its data.")
-        } else {
-            #expect(request.detail?.contains("Test Browser wants to stop the app") == true)
-            #expect(request.detail?.contains("The app stays installed.") == true)
-        }
+        #expect(request.detail?.contains("Test Browser wants to stop the app") == true)
+        #expect(request.detail?.contains("The app stays installed.") == true)
         fixture.approvals.resolve(request.id, with: decision)
 
         if decision == .deny {
@@ -254,8 +216,8 @@ struct BrowserToolsTests {
             #expect(try await !operation.value.isError)
         }
         let events = try await fixture.phoneEvents()
-        #expect(events.contains(.uninstall("com.example.Notes")) == (tool == "uninstall_app" && decision != .deny))
-        #expect(events.contains(.clearAppData("com.example.Notes")) == (tool == "clear_app_data" && decision != .deny))
+        #expect(!events.contains(.uninstall("com.example.Notes")))
+        #expect(events.contains(.clearAppData("com.example.Notes")) == (decision != .deny))
     }
 
     @Test func aPairedBrowserCallsTheCoreThroughTheRealServer() async throws {

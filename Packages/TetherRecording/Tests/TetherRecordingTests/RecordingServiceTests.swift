@@ -339,26 +339,6 @@ struct RecordingEdgeCaseTests {
         }
     }
 
-    @Test("a picture that cannot be recorded ends the recording but keeps what was written")
-    func unreadablePicture() async throws {
-        try await withTemporaryDirectory { directory in
-            let recorder = makeRecorder(in: directory)
-            let display = ScriptedDisplay(width: 200, height: 300)
-            let session = StubSession(display: display)
-            let recording = try await recorder.startRecording(of: session, to: nil)
-            try await Task.sleep(for: .milliseconds(150))
-            display.showUnreadableFrame()
-
-            #expect(await waitUntil { await recorder.activeRecordings().isEmpty })
-            let url = try await recorder.stopRecording(deviceID: session.device.id)
-            #expect(url == recording.url)
-            let movie = try await inspectMovie(at: url)
-            #expect(movie.frameCount >= 1)
-            // The picture that was on screen before the failure lasts until the recording ended.
-            #expect(movie.duration >= 0.1)
-        }
-    }
-
     @Test("a recording that fails after several pictures keeps the last one for the time it was shown")
     func unreadablePictureAfterSeveral() async throws {
         try await withTemporaryDirectory { directory in

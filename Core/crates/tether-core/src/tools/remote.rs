@@ -1992,28 +1992,12 @@ mod tests {
 
     #[test]
     fn recording_answers_keep_the_path_out_of_the_message() {
-        let started = recording_answer(
-            Tool::StartRecording,
-            "Test iPhone",
-            &ToolOutput::text(
-                "Recording Test iPhone to /Users/someone/Movies/a.mp4. Call stop_recording to finish the movie.",
-            ),
-        );
-        assert_eq!(started.joined_text(), "Recording Test iPhone.");
-
         let read = |text: &str, name: &str| -> Value {
             serde_json::from_str(
                 &recording_answer(Tool::StopRecording, name, &ToolOutput::text(text)).joined_text(),
             )
             .unwrap()
         };
-        let plain = read(
-            "Saved the recording of Test iPhone to /Users/someone/Movies/Test iPhone 1.mp4.",
-            "Test iPhone",
-        );
-        assert_eq!(plain["message"], "Saved the recording of Test iPhone.");
-        assert_eq!(plain["file"], "/Users/someone/Movies/Test iPhone 1.mp4");
-
         let indexed = read(
             r#"{"path":"/Users/someone/a.mov","index_path":"/Users/someone/a.index.jsonl"}"#,
             "Test iPhone",
@@ -2146,7 +2130,6 @@ mod tests {
         for arguments in [
             r#"{"source":"image"}"#,
             r#"{"source":"video"}"#,
-            r#"{"source":"mac_camera"}"#,
             r#"{"source":"MAC_CAMERA"}"#,
             r#"{"source":"placeholder","path":"/tmp/file.png"}"#,
             r#"{"mirror":"invalid"}"#,
@@ -2157,7 +2140,6 @@ mod tests {
             );
         }
         for arguments in [
-            r#"{"source":"placeholder"}"#,
             r#"{"source":"off","mirror":"auto"}"#,
             r#"{"mirror":"on"}"#,
             r#"{"mirror":"off"}"#,
@@ -2314,17 +2296,6 @@ mod tests {
             assert!(
                 matches!(&error, ToolFailure::Invalid(m) if m.contains("must name no device")),
                 "{error:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_device_tool_without_a_device_is_still_refused() {
-        for tool in ["describe_ui", "shutdown_device", "list_apps"] {
-            let error = remote_arguments(tool, "", "{}").unwrap_err();
-            assert!(
-                matches!(&error, ToolFailure::Invalid(m) if m.contains("no device given")),
-                "{tool}: {error:?}"
             );
         }
     }

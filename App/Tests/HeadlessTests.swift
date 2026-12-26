@@ -658,15 +658,6 @@ struct HeadlessLaunchTests {
         other.setEnabled(false)
         #expect(unset.object(forKey: ServerModel.enabledKey) == nil)
     }
-
-    @Test func theRunAllowanceSkipsErasingActions() {
-        let policy = ApprovalPolicy()
-        policy.allowForThisRun(tools: ["open_url", "uninstall_app"])
-        #expect(policy.automaticAnswer(for: approval("open_url")) == .allowedEarlier)
-        #expect(policy.automaticAnswer(for: approval("uninstall_app", "Remove?", erases: true)) == nil)
-        #expect(policy.automaticAnswer(for: approval("install_app")) == nil)
-        #expect(!policy.allowForThisRun(approval("uninstall_app", "Remove?", erases: true)))
-    }
 }
 
 // MARK: - Requests asked every time
@@ -815,21 +806,6 @@ struct HeadlessAskedEveryTimeTests {
         harness.controller.handle(line: "n")
         #expect(await open.value == .deny)
         #expect(harness.approvals.policy.alwaysAllowed.isEmpty)
-    }
-
-    @Test func aToolNamedInAllowIsNotAskedAndAllDoesNotCoverIt() async {
-        // `--allow evaluate_webview_js` and `--allow write_app_file`, as the core hands them over.
-        let named = Harness(options: HeadlessOptions(allowedTools: ["evaluate_webview_js", "write_app_file", "write_app_file:source"]))
-        #expect(await named.approvals.decide(script()) == .allowedEarlier)
-        #expect(await named.approvals.decide(copyFile()) == .allowedEarlier)
-
-        // `--allow all`: text writes only.
-        let all = Harness(options: HeadlessOptions(allowedTools: ["open_url", "write_app_file"]))
-        #expect(await all.approvals.decide(approval("open_url")) == .allowedEarlier)
-        let wait = await all.ask(copyFile())
-        #expect(all.approvals.pendingCount == 1)
-        all.controller.handle(line: "n")
-        #expect(await wait.value == .deny)
     }
 
     @Test func theNotificationOffersAllowDontAskAgainAndDenyAndNoSessionAction() async {

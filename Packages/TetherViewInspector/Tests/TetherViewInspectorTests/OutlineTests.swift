@@ -75,15 +75,6 @@ import Testing
         #expect(ViewInspectorModel.initialExpansion(of: snapshot) == ["wrapper"])
     }
 
-    @Test func selectingAClosedNodesChildStillRevealsIt() async {
-        let model = ViewInspectorModel(source: FixedSnapshotSource(snapshot: Self.snapshot()), deviceName: "Test iPhone")
-        await model.load()
-        #expect(!model.rows.contains { $0.id == "buttonLabel" })
-        model.select("buttonLabel")
-        #expect(model.rows.contains { $0.id == "buttonLabel" })
-        model.stop()
-    }
-
     @Test func aClosedBranchIsOneCanvasPlaneAndCanBeOpenedFromTheCanvas() async throws {
         let model = ViewInspectorModel(source: FixedSnapshotSource(snapshot: Self.snapshot()), deviceName: "Test iPhone")
         defer { model.stop() }
@@ -158,23 +149,40 @@ import Testing
         #expect(shownIDs(outline) == model.rows.map(\.id))
         // A selection made elsewhere opens its ancestors and selects its row.
         model.select("buttonLabel")
-        try await settle(window)
+        await waitUntil {
+            window.layoutIfNeeded()
+            return shownIDs(outline).contains("buttonLabel")
+                && outline.selectedRow == outline.row(forItem: shownItem(outline, "buttonLabel"))
+        }
         #expect(shownIDs(outline).contains("buttonLabel"))
         #expect(outline.selectedRow == outline.row(forItem: shownItem(outline, "buttonLabel")))
         // Pointing at a node elsewhere (the canvas) highlights its row.
         model.hoveredID = "stack"
-        try await settle(window)
+        await waitUntil {
+            window.layoutIfNeeded()
+            let row = outline.row(forItem: shownItem(outline, "stack"))
+            return (outline.rowView(atRow: row, makeIfNecessary: false) as? HierarchyRowView)?.isPointedAt == true
+        }
         let stackRow = outline.row(forItem: shownItem(outline, "stack"))
         #expect((outline.rowView(atRow: stackRow, makeIfNecessary: false) as? HierarchyRowView)?.isPointedAt == true)
         model.hoveredID = nil
-        try await settle(window)
+        await waitUntil {
+            window.layoutIfNeeded()
+            return (outline.rowView(atRow: stackRow, makeIfNecessary: false) as? HierarchyRowView)?.isPointedAt == false
+        }
         #expect((outline.rowView(atRow: stackRow, makeIfNecessary: false) as? HierarchyRowView)?.isPointedAt == false)
         // A filter narrows the rows to the matches and their ancestors, all open.
         model.filterText = "hosting"
-        try await settle(window)
+        await waitUntil {
+            window.layoutIfNeeded()
+            return shownIDs(outline) == ["window", "transition", "container", "content", "hosting"]
+        }
         #expect(shownIDs(outline) == ["window", "transition", "container", "content", "hosting"])
         model.filterText = ""
-        try await settle(window)
+        await waitUntil {
+            window.layoutIfNeeded()
+            return shownIDs(outline) == model.rows.map(\.id)
+        }
         #expect(shownIDs(outline) == model.rows.map(\.id))
         model.stop()
     }

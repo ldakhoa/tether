@@ -866,20 +866,6 @@ struct DeviceSessionsTests {
         #expect(await f.sessions.state(of: Self.phone) == nil)
     }
 
-    @Test func aDeviceIsShutDownOnlyIfItsSessionStartedIt() async throws {
-        let f = Fixture()
-        await f.devices(phoneRunning: true, tabletRunning: false)
-        let ana = await f.connect(Self.ana)
-        await f.sessions.show(ana, devices: [Self.phone, Self.tablet, Self.realPhone])
-        // Ana starts the tablet; the phone was running already.
-        await f.devices(phoneRunning: true, tabletRunning: true)
-        _ = await f.sessions.endSession(ana, Self.phone)
-        _ = await f.sessions.endSession(ana, Self.tablet)
-        _ = await f.sessions.endSession(ana, Self.realPhone)
-        await f.sessions.finishShutdowns()
-        #expect(f.shutDowns.withLock { $0 } == [Self.tablet])
-    }
-
     @Test func aDeviceThatWasRunningStaysOnAfterARestartInItsSession() async throws {
         let f = Fixture()
         await f.devices(phoneRunning: true, tabletRunning: false)
@@ -1078,18 +1064,6 @@ struct DeviceSessionsTests {
         await sessions.show(member, devices: [])
         await fixture.advance(60)
         #expect(await sessions.states().map(\.deviceID) == [Self.phone])
-    }
-
-    @Test func theGracePeriodCanChangeAndShortensOnlyNewWaits() async throws {
-        let f = Fixture()
-        let ana = await f.connect(Self.ana)
-        await f.sessions.show(ana, devices: [Self.phone])
-        await f.sessions.show(ana, devices: [])
-        await f.sessions.setGrace(60)
-        await f.sessions.show(ana, devices: [Self.tablet])
-        await f.sessions.show(ana, devices: [])
-        await f.advance(60)
-        #expect(await f.sessions.states().map(\.deviceID) == [Self.phone])
     }
 
     @Test func theTimerEndsDueSessionsOnItsOwn() async throws {

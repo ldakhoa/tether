@@ -196,7 +196,8 @@ test('the apps, their preferences and their permissions are Lakeside’s', () =>
   assert.match(client.refused(IPHONE_ID, 'send_push_notification', { payload: {} }), /"aps"/);
 });
 
-test('every file of each data container is listed and read, with the booking once made', async () => {
+test('every file of each data container is listed and read, with the booking once made', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_765_000_000_000 });
   const client = demo();
   const walk = (deviceId: string): Map<string, string> => {
     const files = new Map<string, string>();
@@ -222,7 +223,7 @@ test('every file of each data container is listed and read, with the booking onc
 
   const iphone = client.host.iphone;
   iphone.app.perform({ place: 'reserve', label: 'Reserve', role: 'Button', action: { do: 'reserve' } });
-  await new Promise((resolve) => setTimeout(resolve, RESERVE_MS + 150));
+  t.mock.timers.tick(RESERVE_MS + 150);
   assert.equal(iphone.app.state.screen, 'booked');
   const trips = JSON.parse(walk(IPHONE_ID).get('Documents/trips.json')!);
   assert.deepEqual(trips.map((trip: { id: string; total: number }) => [trip.id, trip.total]), [['LK-2048', 384]]);

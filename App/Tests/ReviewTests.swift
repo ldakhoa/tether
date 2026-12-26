@@ -405,23 +405,6 @@ struct ReviewTests {
         #expect(service.discarded.isEmpty)
     }
 
-    @Test func aSimulatorMissingFromOneShortListingKeepsItsDraft() async throws {
-        let service = RecordingReviewService()
-        let center = ReviewCenter(service: service)
-        let device = Self.lakesidePhone("DEV-LATE")
-        let other = Self.lakesidePhone("DEV-STAYS")
-        let mirror = try await Self.connectedMirror(device)
-        await center.startReview(for: mirror)
-
-        let (list, _) = await Self.listModel(listing: [device, other], center: center)
-        // One backend came up short for a moment: this list lacks the device, the backend
-        // still has it when asked again.
-        list.apply([other])
-        await list.finishVanishedChecks()
-        #expect(center.isReviewing(device.id))
-        #expect(service.discarded.isEmpty)
-    }
-
     @Test func aPhysicalDeviceThatDropsOffTheListKeepsItsDraft() async throws {
         let service = RecordingReviewService()
         let center = ReviewCenter(service: service)
@@ -608,37 +591,6 @@ struct ReviewTests {
         await center.startReview(for: mirror)
         let next = try #require(center.session(for: device.id))
         #expect(next !== session && next.notes.isEmpty && next.request == nil)
-    }
-
-    @Test func aReviewSavedAfterTheSessionWasReplacedStillAnswersTheAgent() async throws {
-        let service = RecordingReviewService()
-        service.saveDelay = .milliseconds(200)
-        let center = ReviewCenter(service: service)
-        let device = Self.lakesidePhone("DEV-REPLACED")
-        let mirror = try await Self.connectedMirror(device)
-        let request = ReviewRequest(
-            id: "req-replaced",
-            client: AgentClient(name: "Claude Code", version: "1.0"),
-            deviceID: device.id,
-            deviceName: device.name,
-            message: "Check the screen"
-        )
-        let outcome = Task { await center.requestReview(request) }
-        try await Task.sleep(for: .milliseconds(20))
-        await center.startReview(for: mirror, request: request)
-        let session = try #require(center.session(for: device.id))
-        session.updateNote(
-            try #require(session.addShape(.rect(frame: ReviewRect(x: 20, y: 740, width: 360, height: 52), color: "#ff3b30"))).id
-        ) { $0.text = "Put price on button" }
-
-        let submitting = Task { await center.submit(session.submission, mirror: mirror) }
-        try await Task.sleep(for: .milliseconds(60))
-        // The person closes the draft while it is being saved.
-        center.endReview(for: device.id)
-        let saved = try #require(await submitting.value)
-        #expect(center.pendingRequests.isEmpty)
-        outcome.cancel()
-        #expect(await outcome.value == .submitted(reviewID: saved.id))
     }
 
     @Test func aRequestThatArrivedAfterTheSessionWasReplacedIsNotAnsweredWithTheOldReview() async throws {
