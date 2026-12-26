@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import TetherCore
 
@@ -134,39 +135,64 @@ public enum SimulatorSlimBoot {
         return try PropertyListSerialization.data(fromPropertyList: entries, format: .xml, options: 0)
     }
 
+    /// The guest can change files in its scratch folder. Open the folder relative to
+    /// the Mac's temporary directory and keep that same folder for the whole update.
+    private static func openStore(_ store: URL, create: Bool) throws -> Int32? {
+        let directory = store.deletingLastPathComponent()
+        let root = SimulatorStateFile.absolutePath(directory.deletingLastPathComponent())
+        let parent = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard parent >= 0 else { throw CocoaError(.fileReadUnknown) }
+        defer { close(parent) }
+        let name = directory.lastPathComponent
+        if create, mkdirat(parent, name, 0o700) != 0, errno != EEXIST { throw CocoaError(.fileWriteUnknown) }
+        let folder = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if folder < 0, !create, errno == ENOENT { return nil }
+        guard folder >= 0 else { throw CocoaError(.fileReadUnknown) }
+        var info = stat()
+        guard fstat(folder, &info) == 0, info.st_uid == geteuid() else {
+            close(folder)
+            throw CocoaError(.fileReadNoPermission)
+        }
+        return folder
+    }
+
     /// Writes the slim store for a shut-down device and remembers how to undo it.
     static func prepare(udid: String, services: [String] = disabledServices, storeRoot: URL? = nil, pending: URL = pendingDirectory) throws {
+        guard !udid.isEmpty, !udid.contains("/") else { throw CocoaError(.fileWriteInvalidFileName) }
         let store = storeRoot.map { storeURL(udid: udid, root: $0) } ?? storeURL(udid: udid)
+        guard let folder = try openStore(store, create: true) else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(folder) }
         let backup = pending.appending(path: "\(udid).plist")
-        let source = FileManager.default.fileExists(atPath: backup.path) ? backup : store
-        let original = FileManager.default.fileExists(atPath: source.path) ? try Data(contentsOf: source) : nil
-        if source == store, original?.isEmpty == true { throw CocoaError(.propertyListReadCorrupt) }
+        let current = try SimulatorStateFile.setting(store.lastPathComponent, in: folder)
+        let interrupted = FileManager.default.fileExists(atPath: backup.path)
+        let original = interrupted ? try Data(contentsOf: backup) : current
         let overrides = try slimmed(original, services: services)
         try FileManager.default.createDirectory(at: pending, withIntermediateDirectories: true)
         // A backup left by an interrupted boot already holds the bytes from before it.
-        if !FileManager.default.fileExists(atPath: backup.path) {
+        if !interrupted {
             try (original ?? Data()).write(to: backup, options: .atomic)
         }
-        try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try overrides.write(to: store, options: .atomic)
+        try SimulatorStateFile.replaceSetting(store.lastPathComponent, in: folder, with: overrides)
     }
 
     /// Puts the store back as it was before `prepare`; does nothing when no boot is pending.
     @discardableResult
     static func restore(udid: String, storeRoot: URL? = nil, pending: URL = pendingDirectory) -> Bool {
+        guard !udid.isEmpty, !udid.contains("/") else { return false }
         let store = storeRoot.map { storeURL(udid: udid, root: $0) } ?? storeURL(udid: udid)
         let backup = pending.appending(path: "\(udid).plist")
         guard FileManager.default.fileExists(atPath: backup.path) else { return true }
         do {
             let original = try Data(contentsOf: backup)
-            if original.isEmpty {
-                var directory: ObjCBool = false
-                if FileManager.default.fileExists(atPath: store.path, isDirectory: &directory) {
-                    guard !directory.boolValue else { return false }
-                    try FileManager.default.removeItem(at: store)
+            if let folder = try openStore(store, create: !original.isEmpty) {
+                defer { close(folder) }
+                let name = store.lastPathComponent
+                let exists = try SimulatorStateFile.hasSetting(name, in: folder)
+                if original.isEmpty {
+                    if exists, unlinkat(folder, name, 0) != 0 { return false }
+                } else {
+                    try SimulatorStateFile.replaceSetting(name, in: folder, with: original)
                 }
-            } else {
-                try original.write(to: store, options: .atomic)
             }
             try FileManager.default.removeItem(at: backup)
             return true

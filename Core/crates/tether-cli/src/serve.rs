@@ -88,6 +88,9 @@ pub struct Request {
     pub fleet_baseline_pin: Option<String>,
     /// `--fleet-create`: the rules for a device that is made once a booking asks for one.
     pub fleet_create: Option<String>,
+    /// `--fleet-simulator-sandbox`: the worker's simulator runs in a sandbox of macOS. The text
+    /// is `--fleet-simulator-sandbox-ports`, empty for none.
+    pub fleet_simulator_sandbox: Option<String>,
     /// `--fleet-prepare`: one private device for setting up a baseline, kept at the end.
     pub fleet_prepare: bool,
     pub fleet_worker_pool: Option<String>,
@@ -328,6 +331,13 @@ pub fn plan(
         ] {
             if let Some(value) = value {
                 arguments.extend([option.into(), value.clone()]);
+            }
+        }
+        // Nor does one that does not know this one run a simulator without its sandbox.
+        if let Some(ports) = &request.fleet_simulator_sandbox {
+            arguments.push("--fleet-simulator-sandbox".into());
+            if !ports.is_empty() {
+                arguments.extend(["--fleet-simulator-sandbox-ports".into(), ports.clone()]);
             }
         }
         if request.fleet_prepare {
@@ -1055,6 +1065,7 @@ mod tests {
                 fleet_emulator_hardware: None,
                 fleet_baseline_pin: None,
                 fleet_create: None,
+                fleet_simulator_sandbox: None,
                 fleet_prepare: false,
                 fleet_worker_pool: None,
                 fleet_worker_limit: None,
@@ -1274,6 +1285,7 @@ mod tests {
                 fleet_agents_only: true,
                 detached: true,
                 fleet_create: Some(rules.into()),
+                fleet_simulator_sandbox: Some("8081".into()),
                 fleet_worker_pool: Some("/tmp/pool".into()),
                 ..Request::default()
             },
@@ -1288,6 +1300,12 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--fleet-create", rules])
         );
+        let sandbox = [
+            "--fleet-simulator-sandbox",
+            "--fleet-simulator-sandbox-ports",
+            "8081",
+        ];
+        assert!(waiting.arguments.windows(3).any(|w| w == sandbox));
 
         // A preparation carries its device without any hub.
         let prepared = plan(

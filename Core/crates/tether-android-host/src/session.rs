@@ -12,13 +12,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use image::{DynamicImage, ImageFormat as Codec, imageops::FilterType};
-use tether_core::app_actions::{PermissionChange, PrivacyService};
+use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use tether_core::device::DeviceSession;
+use tether_core::locale::{DeviceLocale, LocaleChange};
 use tether_core::model::{
     AppInfo, AppLaunchOptions, Capabilities, DeviceDescriptor, DeviceError, DeviceResult,
-    DisplayInfo, EmulatorEvent, EncodedScreenshot, HardwareButton, HidKey, ImageFormat,
-    ImageResolution, KeyPhase, KeyboardDismissal, LogEntry, LogFilter, Point, ScreenshotRequest,
-    Size, SystemAction, TouchPhase, TouchPoint, UiElement,
+    DeviceUtility, DiagnosticReport, DisplayInfo, EmulatorEvent, EncodedScreenshot, HardwareButton,
+    HidKey, ImageFormat, ImageResolution, KeyPhase, KeyboardDismissal, LogEntry, LogFilter, Point,
+    ScreenshotRequest, Size, SystemAction, TouchPhase, TouchPoint, UiElement,
 };
 use tether_core::orientation::DeviceOrientation;
 use tether_core::settings::{
@@ -32,6 +33,7 @@ use crate::adb::{Adb, EXEC_LIMIT, REQUEST_LIMIT};
 use crate::console::Console;
 use crate::gate::Gate;
 use crate::grpc::{Grpc, KeyEventType, Touch};
+use crate::guest::status_bar;
 use crate::parse::{self, AndroidKey, LogProcesses, shell_quoted};
 use crate::reader::{Agent, check};
 use crate::services::DeviceServices;
@@ -43,6 +45,8 @@ const NO_CONSOLE: &str = "The emulator's console is not reachable.";
 /// How long a tree read waits after a finger lifts, so the app has answered the touch (the
 /// Swift session waits as long when it has no picture to watch).
 const TOUCH_RESPONSE: Duration = Duration::from_millis(120);
+/// The longest gesture that is left to `input`, below the time a command may take.
+const LONGEST_INPUT: Duration = Duration::from_secs(50);
 /// The longest shell command a request carries, after `shell,v2,raw:`.
 const COMMAND_LIMIT: usize = REQUEST_LIMIT - 16;
 
@@ -57,6 +61,9 @@ pub struct SessionParts {
     pub console_port: Option<u16>,
     /// The console's token, from the emulator's HOME.
     pub console_token: Option<String>,
+    /// Without a gRPC port, send touches with Android's `input` program: one finger, and a
+    /// gesture that Tether paces itself is slower. Otherwise a touch is refused then.
+    pub touch_by_input: bool,
     pub agent_dex: Option<std::path::PathBuf>,
     /// The lease's end, which every request of the session passes.
     pub gate: Arc<Gate>,
@@ -86,6 +93,7 @@ pub struct AndroidSession {
     console_port: Option<u16>,
     token: Option<String>,
     console: tokio::sync::Mutex<Option<Console>>,
+    touch_by_input: bool,
     agent: Agent,
     api_level: u32,
     state: Arc<Mutex<State>>,
@@ -132,7 +140,10 @@ impl AndroidSession {
         let probe = check(
             &parts.adb,
             &parts.serial,
-            "wm size; wm density; dumpsys window displays | grep -m1 mCurrentRotation; echo api=$(getprop ro.build.version.sdk)",
+            &format!(
+                "wm size; wm density; {}; echo api=$(getprop ro.build.version.sdk)",
+                parse::ROTATIONS
+            ),
             Duration::from_secs(15),
             "reading the display",
         )
@@ -160,6 +171,7 @@ impl AndroidSession {
             console_port: parts.console_port,
             token: parts.console_token,
             console: tokio::sync::Mutex::new(None),
+            touch_by_input: parts.touch_by_input && parts.grpc_port.is_none(),
             gate: parts.gate,
             ui: tokio::sync::Mutex::new(()),
             agent: Agent::new(parts.agent_dex),
@@ -230,7 +242,45 @@ impl AndroidSession {
         )))
     }
 
-    async fn shell(&self, command: &str, limit: Duration) -> DeviceResult<crate::adb::ShellOutput> {
+    pub(crate) fn adb(&self) -> &Adb {
+        &self.adb
+    }
+
+    pub(crate) fn serial(&self) -> &str {
+        &self.serial
+    }
+
+    pub(crate) fn grpc(&self) -> Option<&Arc<Grpc>> {
+        self.grpc.as_ref()
+    }
+
+    pub(crate) fn gate(&self) -> &Arc<Gate> {
+        &self.gate
+    }
+
+    /// Whether this machine has Tether's on-device program.
+    pub(crate) fn has_helper(&self) -> bool {
+        self.agent.available()
+    }
+
+    /// Puts Tether's on-device program on the device unless it is there.
+    pub(crate) async fn deploy_helper(&self) -> Result<(), HostError> {
+        self.agent.deploy(&self.adb, &self.serial).await
+    }
+
+    pub(crate) fn forget_helper(&self) {
+        self.agent.forget();
+    }
+
+    pub(crate) fn api_level(&self) -> u32 {
+        self.api_level
+    }
+
+    pub(crate) async fn shell(
+        &self,
+        command: &str,
+        limit: Duration,
+    ) -> DeviceResult<crate::adb::ShellOutput> {
         Ok(self.adb.shell(&self.serial, command, limit).await?)
     }
 
@@ -264,12 +314,58 @@ impl AndroidSession {
         self.api_level > 0 && self.api_level <= 29
     }
 
+    /// Where `input` puts a finger for `at`, which is a place on the upright screen: it counts
+    /// pixels on the screen as it is held.
+    fn input_point(&self, at: Point, orientation: DeviceOrientation) -> (i64, i64) {
+        let state = self.state();
+        let (right, bottom) = (
+            (state.pixel_width as i64 - 1).max(0),
+            (state.pixel_height as i64 - 1).max(0),
+        );
+        let x = ((at.x * state.scale).round() as i64).clamp(0, right);
+        let y = ((at.y * state.scale).round() as i64).clamp(0, bottom);
+        match orientation {
+            DeviceOrientation::Portrait => (x, y),
+            DeviceOrientation::LandscapeLeft => (y, right - x),
+            DeviceOrientation::PortraitUpsideDown => (right - x, bottom - y),
+            DeviceOrientation::LandscapeRight => (bottom - y, x),
+        }
+    }
+
+    /// The touches of one finger through `input motionevent`.
+    async fn input_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
+        if touches.iter().any(|touch| touch.finger != 0) {
+            return Err(DeviceError::Unsupported(
+                "touching with more than one finger".into(),
+            ));
+        }
+        for touch in touches {
+            let orientation = match touch.phase {
+                TouchPhase::Began => self.read_orientation().await?,
+                _ => self.orientation(),
+            };
+            let (x, y) = self.input_point(touch.location, orientation);
+            let event = match touch.phase {
+                TouchPhase::Began => "DOWN",
+                TouchPhase::Moved => "MOVE",
+                TouchPhase::Ended => "UP",
+                TouchPhase::Cancelled => "CANCEL",
+            };
+            self.check(
+                &format!("input motionevent {event} {x} {y}"),
+                "touching the screen",
+            )
+            .await?;
+            if matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                self.state().touch_ended = Some(Instant::now());
+            }
+        }
+        Ok(())
+    }
+
     async fn read_orientation(&self) -> DeviceResult<DeviceOrientation> {
         let report = self
-            .shell(
-                "dumpsys window displays | grep -m1 -E 'mCurrentRotation=|mRotation=[0-3]'",
-                Duration::from_secs(10),
-            )
+            .shell(parse::ROTATIONS, Duration::from_secs(10))
             .await?;
         let rotation = report
             .succeeded()
@@ -446,6 +542,10 @@ pub fn android_permissions(service: PrivacyService, api_level: u32) -> Option<Ve
         PrivacyService::Motion if api_level >= 29 => {
             vec!["android.permission.ACTIVITY_RECOGNITION"]
         }
+        PrivacyService::Camera => vec!["android.permission.CAMERA"],
+        PrivacyService::Notifications if api_level >= 33 => {
+            vec!["android.permission.POST_NOTIFICATIONS"]
+        }
         PrivacyService::All => {
             let mut all: Vec<&'static str> = [
                 PrivacyService::Location,
@@ -454,6 +554,8 @@ pub fn android_permissions(service: PrivacyService, api_level: u32) -> Option<Ve
                 PrivacyService::Photos,
                 PrivacyService::Microphone,
                 PrivacyService::MediaLibrary,
+                PrivacyService::Camera,
+                PrivacyService::Notifications,
             ]
             .into_iter()
             .filter_map(|service| android_permissions(service, api_level))
@@ -564,7 +666,8 @@ impl DeviceSession for AndroidSession {
             | Capabilities::SYSTEM_ACTIONS
             | Capabilities::LOGS
             | Capabilities::ROTATION
-            | Capabilities::SETTINGS;
+            | Capabilities::SETTINGS
+            | Capabilities::DIAGNOSTIC_REPORTS;
         if self.grpc.is_some() {
             capabilities = capabilities | Capabilities::MULTI_TOUCH;
         }
@@ -648,7 +751,42 @@ impl DeviceSession for AndroidSession {
         self.send_touches(&[TouchPoint::new(0, phase, at)]).await
     }
 
+    async fn tap(&self, at: Point) -> DeviceResult<()> {
+        self.long_press(at, Duration::from_millis(60)).await
+    }
+
+    async fn long_press(&self, at: Point, duration: Duration) -> DeviceResult<()> {
+        if self.touch_by_input {
+            return self.swipe(at, at, duration).await;
+        }
+        tether_core::device::hold_touch(self, at, duration).await
+    }
+
+    /// With `input` as one command, which keeps its own time and lifts the finger itself, also
+    /// when the caller stops waiting for it.
+    async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
+        if !self.touch_by_input {
+            return tether_core::device::drag_touch(self, from, to, duration).await;
+        }
+        let orientation = self.read_orientation().await?;
+        let ((from_x, from_y), (to_x, to_y)) = (
+            self.input_point(from, orientation),
+            self.input_point(to, orientation),
+        );
+        let time = duration.as_millis().min(LONGEST_INPUT.as_millis());
+        self.check(
+            &format!("input swipe {from_x} {from_y} {to_x} {to_y} {time}"),
+            "touching the screen",
+        )
+        .await?;
+        self.state().touch_ended = Some(Instant::now());
+        Ok(())
+    }
+
     async fn send_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
+        if self.touch_by_input {
+            return self.input_touches(touches).await;
+        }
         let Some(grpc) = &self.grpc else {
             return Err(DeviceError::Unsupported(
                 "streaming multi-touch input without gRPC or the Android mirror agent".into(),
@@ -1577,13 +1715,7 @@ impl DeviceSession for AndroidSession {
         };
         require_package(bundle_id)?;
         if change == PermissionChange::Reset {
-            return self
-                .check(
-                    &format!("pm reset-permissions {}", shell_quoted(bundle_id)),
-                    &format!("resetting permissions for {bundle_id}"),
-                )
-                .await
-                .map(drop);
+            return self.reset_permissions(service, bundle_id).await;
         }
         let Some(permissions) =
             android_permissions(service, self.api_level).filter(|list| !list.is_empty())
@@ -1621,6 +1753,52 @@ impl DeviceSession for AndroidSession {
             )));
         }
         Ok(())
+    }
+
+    async fn list_app_permissions(
+        &self,
+        bundle_id: Option<&str>,
+    ) -> DeviceResult<serde_json::Value> {
+        self.app_permissions(bundle_id).await
+    }
+
+    async fn set_status_bar_override(
+        &self,
+        status_bar: Option<&StatusBarOverride>,
+    ) -> DeviceResult<()> {
+        check(
+            &self.adb,
+            &self.serial,
+            &status_bar::commands(status_bar).join(" && "),
+            Duration::from_secs(20),
+            "updating the Android status bar",
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn simulate_memory_warning(&self) -> DeviceResult<()> {
+        self.warn_of_low_memory().await
+    }
+
+    async fn device_utility(&self, request: &DeviceUtility) -> DeviceResult<String> {
+        self.utility(request).await
+    }
+
+    async fn locale(&self) -> DeviceResult<DeviceLocale> {
+        self.device_locale().await
+    }
+
+    async fn set_locale(&self, _locale: &DeviceLocale) -> DeviceResult<LocaleChange> {
+        Err(self.language_is_fixed())
+    }
+
+    async fn diagnostic_reports(&self) -> DeviceResult<Vec<DiagnosticReport>> {
+        self.crash_reports().await
+    }
+
+    async fn read_diagnostic_report(&self, id: &str) -> DeviceResult<Vec<u8>> {
+        self.crash_report(id).await
     }
 
     async fn send_emulator_event(&self, event: &EmulatorEvent) -> DeviceResult<()> {
@@ -1768,9 +1946,12 @@ pub(crate) mod tests {
                 .len(),
             3
         );
-        assert!(android_permissions(PrivacyService::Camera, 35).is_none());
+        assert!(android_permissions(PrivacyService::Siri, 35).is_none());
+        assert!(android_permissions(PrivacyService::Notifications, 32).is_none());
         assert!(android_permissions(PrivacyService::Motion, 28).is_none());
         let all = android_permissions(PrivacyService::All, 35).unwrap();
+        assert!(all.contains(&"android.permission.CAMERA"));
+        assert!(all.contains(&"android.permission.POST_NOTIFICATIONS"));
         assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
@@ -1784,7 +1965,7 @@ pub(crate) mod tests {
 
     use crate::fake_adb::{FakeAdb, Reply};
 
-    const PROBE: &str =
+    pub(crate) const PROBE: &str =
         "Physical size: 1080x2340\nPhysical density: 440\n  mCurrentRotation=ROTATION_0\napi=35\n";
     const TREE: &str = "  mCurrentRotation=ROTATION_0\n<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"Sign in\" resource-id=\"\" class=\"android.widget.Button\" package=\"com.example.lakeside\" content-desc=\"\" clickable=\"true\" enabled=\"true\" bounds=\"[100,100][500,200]\" /></hierarchy>";
 
@@ -1824,7 +2005,11 @@ pub(crate) mod tests {
         (session, adb)
     }
 
-    fn parts(adb: &FakeAdb, grpc_port: Option<u16>, console_port: Option<u16>) -> SessionParts {
+    pub(crate) fn parts(
+        adb: &FakeAdb,
+        grpc_port: Option<u16>,
+        console_port: Option<u16>,
+    ) -> SessionParts {
         SessionParts {
             descriptor: descriptor(),
             adb: adb.adb(),
@@ -1833,6 +2018,7 @@ pub(crate) mod tests {
             grpc_token: Some("secret".into()),
             console_port,
             console_token: Some("secret".into()),
+            touch_by_input: false,
             agent_dex: None,
             gate: Gate::new(None),
         }
@@ -1983,11 +2169,17 @@ pub(crate) mod tests {
         let end = GeoLocation::new(59.0001, 18.0);
         session.play_route(&[start, end], 1000.0).await.unwrap();
         assert_eq!(session.state().simulated_location, Some(start));
-        for _ in 0..50 {
+        // Skip the second between steps. The clock runs again before the step's call, whose
+        // socket a paused clock would not wait for.
+        tokio::time::pause();
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        for _ in 0..500 {
             if session.state().simulated_location == Some(end) {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(session.state().simulated_location, Some(end));
         assert_eq!(calls.lock().unwrap().len(), 2);
@@ -2110,6 +2302,66 @@ pub(crate) mod tests {
             error.to_string(),
             "This device does not support streaming multi-touch input without gRPC or the Android mirror agent."
         );
+    }
+
+    #[tokio::test]
+    async fn a_device_without_an_emulator_takes_touches_through_input() {
+        let turned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is_turned = turned.clone();
+        let adb = FakeAdb::start(move |command| {
+            if command.starts_with("wm size;") {
+                Reply::ok(PROBE)
+            } else if command.contains("mCurrentRotation") {
+                let turned = is_turned.load(std::sync::atomic::Ordering::SeqCst);
+                Reply::ok(if turned {
+                    "mCurrentRotation=ROTATION_90"
+                } else {
+                    "mCurrentRotation=ROTATION_0"
+                })
+            } else {
+                Reply::ok("")
+            }
+        })
+        .await;
+        let mut parts = parts(&adb, None, None);
+        parts.touch_by_input = true;
+        let session = AndroidSession::open(parts).await.unwrap();
+        let (scale, width) = {
+            let state = session.state();
+            (state.scale, state.pixel_width as i64)
+        };
+        let pixel = |points: f64| (points * scale).round() as i64;
+        let inputs = || {
+            adb.commands()
+                .into_iter()
+                .filter_map(|command| {
+                    let at = command.find("input ")?;
+                    Some(command[at..].to_owned())
+                })
+                .collect::<Vec<_>>()
+        };
+        let (x, y) = (pixel(100.0), pixel(200.0));
+        session.tap(Point::new(100.0, 200.0)).await.unwrap();
+        assert_eq!(inputs(), [format!("input swipe {x} {y} {x} {y} 60")]);
+        for phase in [TouchPhase::Began, TouchPhase::Moved, TouchPhase::Cancelled] {
+            let at = Point::new(100.0, 200.0);
+            session.send_touch(phase, at).await.unwrap();
+        }
+        assert_eq!(
+            inputs()[1..],
+            ["DOWN", "MOVE", "CANCEL"].map(|event| format!("input motionevent {event} {x} {y}"))
+        );
+        // Android counts from the corner that is on top now.
+        turned.store(true, std::sync::atomic::Ordering::SeqCst);
+        session.tap(Point::new(100.0, 200.0)).await.unwrap();
+        let across = width - 1 - x;
+        assert_eq!(
+            inputs()[4],
+            format!("input swipe {y} {across} {y} {across} 60")
+        );
+        let second = TouchPoint::new(1, TouchPhase::Began, Point::new(1.0, 1.0));
+        assert!(session.send_touches(&[second]).await.is_err());
+        assert!(!session.capabilities().contains(Capabilities::MULTI_TOUCH));
     }
 
     #[tokio::test]
@@ -2424,14 +2676,14 @@ pub(crate) mod tests {
         let error = session
             .change_permission(
                 PermissionChange::Grant,
-                PrivacyService::Camera,
+                PrivacyService::Siri,
                 Some("dev.tether.lakeside"),
             )
             .await
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "This device does not support changing the camera permission on Android."
+            "This device does not support changing the siri permission on Android."
         );
         let error = session
             .change_permission(PermissionChange::Grant, PrivacyService::Microphone, None)

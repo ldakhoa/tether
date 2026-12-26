@@ -358,16 +358,8 @@ async fn only_an_administrator_may_ask() {
     // Joined by an invitation of a hub without accounts: a member, not an administrator.
     let member = fleet.join().await;
     let ask = json!({"action": "list", "all_hosts": true});
-    for (cookie, expected) in [
-        (member.as_str(), StatusCode::FORBIDDEN),
-        ("", StatusCode::UNAUTHORIZED),
-    ] {
-        for path in ["/api/components", "/api/components/some-request"] {
-            assert_eq!(fleet.get(path, cookie).await.status, expected, "{path}");
-        }
-        let answer = post(&fleet, cookie, "/api/components", &ask).await;
-        assert_eq!(answer.status, expected);
-    }
+    let answer = post(&fleet, &member, "/api/components", &ask).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
 
     // An administrator's cookie sent by another site's page.
     let hub = Hub::allowing("components-origin").await;

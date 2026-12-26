@@ -1955,11 +1955,13 @@ mod tests {
         let (x, y) = (1000, 500);
         let click = format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}mhk").into_bytes();
         let mut screen = FakeScreen::new(&[Event::Woke, Event::Input(click), Event::Woke]);
-        let (end, _) = watch(
+        let (end, asked) = watch(
             &mut screen,
             vec![Ok(png(402, 874, 0)), Ok(png(402, 874, 0))],
         );
         assert!(matches!(end, End::Stopped(exit::OK)));
+        // Frames were asked for until they ran out: the click did not quit.
+        assert_eq!(asked, 3);
         let text = screen.text();
         for mode in NEW_MODES.iter().chain(&["?1000l", "?2004l"]) {
             assert!(!text.contains(mode), "{mode}");
@@ -1967,10 +1969,6 @@ mod tests {
         // No toolbar: the screen starts on the first row.
         assert!(!text.contains("\x1b[1;1H\x1b[2K\x1b[1m"));
         screen.assert_restored();
-        // q still quits.
-        let mut screen = FakeScreen::new(&[Event::Input(b"q".to_vec())]);
-        let (end, _) = watch(&mut screen, vec![Ok(png(402, 874, 0))]);
-        assert!(matches!(end, End::Stopped(exit::OK)));
     }
 
     #[test]

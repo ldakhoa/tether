@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use common::*;
@@ -14,7 +15,6 @@ use tether_core::host::{
     UnlockProvider, UnlockStatus,
 };
 use tether_core::terminal::{CallerTerminal, NOBODY_HERE_PREFIX, PasscodeReply, Question, Reply};
-use tether_core::tools::catalog::{Asking, parse_allow};
 use tether_core::tools::remote::{REMOTE_HOST_TOOLS, REMOTE_TOOLS};
 use tether_core::tools::{Tool, ToolFailure};
 
@@ -176,8 +176,19 @@ async fn unlock(h: &Harness, arguments: Value) -> Result<String, ToolFailure> {
     let mut arguments = arguments;
     arguments["device"] = json!(PHONE);
     let result = h.call("unlock_device", arguments).await;
-    let activities = h.feed.activities.lock().unwrap().clone();
-    let approvals = h.approvals.asked.lock().unwrap().clone();
+    let mut activities = h.feed.activities.lock().unwrap().clone();
+    let mut approvals = h.approvals.asked.lock().unwrap().clone();
+    // Times and random identifiers can hold the same digits by chance.
+    for activity in &mut activities {
+        activity.id.clear();
+        activity.client.id.clear();
+        activity.started_at = SystemTime::UNIX_EPOCH;
+        activity.finished_at = None;
+    }
+    for approval in &mut approvals {
+        approval.id.clear();
+        approval.client.id.clear();
+    }
     let seen = format!("{result:?} {activities:?} {approvals:?}");
     assert!(!seen.contains(CODE), "{seen}");
     result.map(|output| output.joined_text())
@@ -611,16 +622,6 @@ async fn a_passcode_argument_is_refused_and_not_repeated() {
     assert!(matches!(last.outcome, ActivityOutcome::Failed(_)));
 }
 
-#[test]
-fn only_its_name_allows_it_ahead_of_time() {
-    let tool = Tool::UnlockDevice;
-    assert_eq!(tool.asking(false), Asking::EveryTimeUnlessNamed);
-    assert!(tool.needs_approval() && !tool.erases_data());
-    let all = parse_allow("all").unwrap();
-    assert!(!all.tools.contains(&tool) && all.left_out.contains(&tool));
-    assert_eq!(parse_allow("unlock_device").unwrap().tools, [tool]);
-}
-
 #[tokio::test]
 async fn with_nobody_to_approve_the_refusal_names_the_option() {
     let host = FakeUnlock::new(&[SAVED], UnlockOutcome::Done);
@@ -658,11 +659,15 @@ async fn it_is_not_offered_to_browsers_and_is_not_a_step() {
 }
 
 #[test]
-fn a_passcode_is_4_or_6_digits_and_its_debug_text_hides_them() {
-    for wrong in ["", "48291", "4829131", "48291a", "４８２９"] {
+fn a_passcode_is_what_a_us_keyboard_types_and_its_debug_text_hides_it() {
+    let longest = "4".repeat(Passcode::LONGEST);
+    let too_long = format!("{longest}4");
+    for wrong in ["", "４８２９", "pässword", "48\t29", "48\n29", &too_long] {
         assert_eq!(Passcode::new(wrong), None, "{wrong}");
     }
-    assert!(Passcode::new("4829").is_some());
+    for right in ["4829", "4829131", "Lake side-7!", &longest] {
+        assert!(Passcode::new(right).is_some(), "{right}");
+    }
     let passcode = Passcode::new(CODE).unwrap();
     assert_eq!(passcode.reveal(), CODE);
     assert!(!format!("{passcode:?} {:?}", Some(&passcode)).contains(CODE));

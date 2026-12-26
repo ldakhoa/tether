@@ -72,6 +72,7 @@ struct RunGoalBrowserTests {
         #expect(!control.runGoalAtStart(plain))
         #expect(control.runGoalAtStart(flag))
         #expect(!control.runGoalAtStart(demo))
+        #expect(!control.runGoalAtStart(try DaemonOptions.parse(["--demo", "--run-goal"], environment: [:])))
 
         try control.setRunGoal(true)
         let next = DaemonAppControl(file: state.settings)

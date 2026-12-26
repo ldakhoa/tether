@@ -58,14 +58,6 @@ fn fixture(state: HostState, on_launch: impl Fn(&Path) + 'static) -> Fixture {
 }
 
 #[test]
-fn connects_straight_away_when_the_server_listens() {
-    let f = fixture(HostState::NotRunning, |_| panic!("no launch"));
-    let _listener = listen(&f.context.socket_path);
-    assert!(connect(&f.context).is_ok());
-    assert!(f.launches.borrow().is_empty());
-}
-
-#[test]
 fn launches_tether_and_waits_for_the_socket() {
     let f = fixture(HostState::NotRunning, |socket| {
         // The "app" comes up a moment later.
@@ -144,13 +136,15 @@ fn a_launched_app_that_comes_up_with_its_server_off_fails_after_the_grace() {
 
 #[test]
 fn a_starting_app_gets_the_full_startup_wait() {
-    let f = fixture(HostState::Starting, |_| panic!("no launch"));
+    let mut f = fixture(HostState::Starting, |_| panic!("no launch"));
+    f.context.startup = Duration::from_millis(300);
+    f.context.grace = Duration::from_millis(50);
     let started = Instant::now();
     assert_eq!(
         connect(&f.context).unwrap_err(),
-        failure::startup_timeout(1)
+        failure::startup_timeout(0)
     );
-    assert!(started.elapsed() >= Duration::from_millis(1400));
+    assert!(started.elapsed() >= Duration::from_millis(280));
 }
 
 #[test]

@@ -219,9 +219,13 @@ mod passcode_on_the_wire {
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<Passcode>, D::Error> {
-        let wrong = || D::Error::custom("the passcode must be a string of 4 or 6 digits");
+        let wrong = || {
+            D::Error::custom(
+                "the passcode must be a string of 1 to 128 characters of a US keyboard",
+            )
+        };
         match Option::<String>::deserialize(deserializer).map_err(|_| wrong())? {
-            Some(digits) => Passcode::new(digits).map(Some).ok_or_else(wrong),
+            Some(text) => Passcode::new(text).map(Some).ok_or_else(wrong),
             None => Ok(None),
         }
     }
@@ -349,12 +353,7 @@ mod tests {
         // A yes without a passcode is not an answer to this question.
         assert_eq!(Answer::from(Reply::Yes).passcode_reply(), None);
 
-        for wrong in [
-            json!("48291"),
-            json!("48291a"),
-            json!(482913),
-            json!(["482913"]),
-        ] {
+        for wrong in [json!(""), json!("48291é"), json!(482913), json!(["482913"])] {
             let error =
                 serde_json::from_value::<Answer>(json!({"answer": "yes", "passcode": wrong}))
                     .unwrap_err()

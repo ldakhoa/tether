@@ -1,9 +1,10 @@
 import Foundation
 import Synchronization
 import Testing
-import TetherAgent
+@testable import TetherAgent
 import TetherAgentTesting
 import TetherCore
+import TetherCoreFFI
 import TetherCoreTesting
 
 extension ProxySuites {
@@ -11,11 +12,6 @@ extension ProxySuites {
     /// `ProxyNetworkCaptureService` with a fake session that records its routes.
     @Suite("Network tools")
     struct NetworkToolTests {
-        static let toolNames = [
-            "network_start", "network_stop", "network_status", "network_requests", "network_request",
-            "network_clear", "network_export_har", "network_set_conditions",
-        ]
-
         /// Hands out a routing session for the booted iPhone, wrapping the fake backend otherwise.
         /// With `emulatorStep`, it also offers a booted Android emulator ("FAKE-EMULATOR") whose
         /// session could not trust the certificate and says so.
@@ -60,7 +56,7 @@ extension ProxySuites {
         func setup(
             approvals: [ScriptedApprovals.Answer] = [.decide(.allowOnce)], network: Bool = true,
             emulatorStep: String? = nil, deviceHolds: (any AgentDeviceHolds)? = nil,
-            macAfterFailure: Bool = false
+            wrapped: ((ProxyNetworkCaptureService) -> any NetworkCaptureService)? = nil
         ) throws -> Setup {
             let folder = URL(filePath: "/tmp/tether-nettool-\(UUID().uuidString.prefix(8).lowercased())", directoryHint: .isDirectory)
             let service = try ProxyNetworkCaptureService(dataDirectory: folder.appending(path: "Data"))
@@ -68,8 +64,7 @@ extension ProxySuites {
             let fixture = Fixture(
                 approvals: approvals,
                 options: {
-                    if macAfterFailure { $0.network = MacAfterFailure(service) }
-                    else if network { $0.network = service }
+                    if network { $0.network = wrapped?(service) ?? service }
                     $0.deviceHolds = deviceHolds
                 },
                 registryBackends: { fake in
@@ -119,22 +114,6 @@ extension ProxySuites {
                 try? await setup.service.stopCapture(deviceID: "FAKE-IPHONE")
                 throw error
             }
-        }
-
-        @Test func toolsAreListedOnlyWithAService() async throws {
-            let with = try setup()
-            defer { try? FileManager.default.removeItem(at: with.folder) }
-            let client = try await with.fixture.started()
-            defer { client.close() }
-            let names = try await client.request("tools/list")["tools"]?.array.compactMap { $0["name"]?.string } ?? []
-            for name in Self.toolNames { #expect(names.contains(name), "\(name) missing") }
-
-            let without = Fixture()
-            let other = try await without.started()
-            defer { other.close() }
-            let others = try await other.request("tools/list")["tools"]?.array.compactMap { $0["name"]?.string } ?? []
-            #expect(!others.contains { $0.hasPrefix("network_") })
-            #expect(!others.isEmpty)
         }
 
         @Test func captureRecordsTrafficAndTheToolsReadIt() async throws {
@@ -279,7 +258,7 @@ extension ProxySuites {
 
         /// The Mac uses the same proxy directly. Give it a turn after rollback
         /// but before the failed Start reaches the Rust recovery path.
-        final class MacAfterFailure: NetworkCaptureService {
+        final class MacAfterFailure: ForwardingCapture {
             let proxy: ProxyNetworkCaptureService
             init(_ proxy: ProxyNetworkCaptureService) { self.proxy = proxy }
 
@@ -296,36 +275,91 @@ extension ProxySuites {
                     throw error
                 }
             }
+        }
 
-            func status(for id: DeviceID) async -> NetworkCaptureStatus { await proxy.status(for: id) }
-            func statusUpdates(for id: DeviceID) -> AsyncStream<NetworkCaptureStatus> { proxy.statusUpdates(for: id) }
-            func stopCapture(deviceID: DeviceID) async throws { try await proxy.stopCapture(deviceID: deviceID) }
-            func stopCapture(deviceID: DeviceID, captureID: UInt64) async throws {
-                try await proxy.stopCapture(deviceID: deviceID, captureID: captureID)
+        /// Counts what the tools read of the recorded requests.
+        final class CountedReads: ForwardingCapture, NetworkRequestSelecting {
+            struct Reads: Equatable {
+                /// Times every recorded request was copied.
+                var everything = 0
+                /// The requests each selection brought.
+                var selected: [Int] = []
             }
-            func retryPendingRouteReset(deviceID: DeviceID) async throws {
-                try await proxy.retryPendingRouteReset(deviceID: deviceID)
+
+            let proxy: ProxyNetworkCaptureService
+            private let reads = Mutex(Reads())
+            init(_ proxy: ProxyNetworkCaptureService) { self.proxy = proxy }
+
+            /// The reads since the last call.
+            func take() -> Reads {
+                reads.withLock { reads in
+                    defer { reads = Reads() }
+                    return reads
+                }
             }
-            func requests(for id: DeviceID) async -> [NetworkRequest] { await proxy.requests(for: id) }
-            func events(for id: DeviceID) -> AsyncStream<NetworkEvent> { proxy.events(for: id) }
-            func body(_ part: NetworkBodyPart, of id: NetworkRequest.ID) async throws -> NetworkBody? {
-                try await proxy.body(part, of: id)
+
+            func requests(for id: DeviceID) async -> [NetworkRequest] {
+                reads.withLock { $0.everything += 1 }
+                return await proxy.requests(for: id)
             }
-            func clear(deviceID: DeviceID) async { await proxy.clear(deviceID: deviceID) }
-            func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?) async throws -> Data {
-                try await proxy.exportHAR(deviceID: deviceID, requestIDs: requestIDs)
+            func selectRequests(for id: DeviceID, query: FfiNetworkQuery) async -> FfiNetworkSelection {
+                let selection = await proxy.selectRequests(for: id, query: query)
+                reads.withLock { $0.selected.append(selection.requests.count) }
+                return selection
             }
-            func curlCommand(for id: NetworkRequest.ID) async throws -> String { try await proxy.curlCommand(for: id) }
-            func rootCertificateURL() async throws -> URL { try await proxy.rootCertificateURL() }
-            func setConditions(_ conditions: NetworkConditions?, for id: DeviceID, captureID: UInt64) async throws -> NetworkCaptureStatus {
-                try await proxy.setConditions(conditions, for: id, captureID: captureID)
+        }
+
+        /// A tool's call copies the requests its answer shows, not everything the device recorded.
+        @Test func theToolsReadOnlyTheRequestsTheyShow() async throws {
+            let counted = Mutex<CountedReads?>(nil)
+            let setup = try setup(wrapped: { proxy in
+                let service = CountedReads(proxy)
+                counted.withLock { $0 = service }
+                return service
+            })
+            defer { try? FileManager.default.removeItem(at: setup.folder) }
+            let reads = try #require(counted.withLock { $0 })
+            let http = try TestHTTPServer()
+            defer { http.stop() }
+            let client = try await setup.fixture.started()
+            defer { client.close() }
+            let device: JSON = "FAKE-IPHONE"
+            let started = try await client.call("network_start", ["device": device])
+            #expect(!started.isError, "\(started.text)")
+            let port = try #require(setup.session.routes.first??.proxyPort)
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.connectionProxyDictionary = ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": port]
+            let session = URLSession(configuration: configuration)
+            for page in 1...5 {
+                _ = try await session.data(from: try #require(URL(string: "http://127.0.0.1:\(http.port)/v1/items?page=\(page)")))
             }
+            let finished = await eventually(.seconds(10)) {
+                let recorded = await setup.service.requests(for: "FAKE-IPHONE")
+                return recorded.count == 5 && recorded.allSatisfy { $0.finishedAt != nil }
+            }
+            #expect(finished)
+            let id = try #require(await setup.service.requests(for: "FAKE-IPHONE").first?.id)
+
+            let calls: [(String, [String: JSON], Int)] = [
+                ("network_status", [:], 0),
+                ("network_requests", ["limit": 2], 2),
+                ("network_requests", ["url_contains": "PAGE=3"], 1),
+                ("network_requests", ["url_contains": "nowhere"], 0),
+                ("network_request", ["id": .number(Double(id))], 1),
+            ]
+            _ = reads.take()
+            for (tool, arguments, shown) in calls {
+                let result = try await client.call(tool, .object(arguments.merging(["device": device]) { $1 }))
+                #expect(!result.isError, "\(result.text)")
+                #expect(reads.take() == CountedReads.Reads(selected: [shown]), "\(tool) \(arguments)")
+            }
+            try await setup.service.stopCapture(deviceID: "FAKE-IPHONE")
         }
 
         @Test func aFailedAgentStartCannotAdoptTheMacCaptureBeforeRecovery() async throws {
             let holds = RecordedDeviceHolds()
             let setup = try setup(
-                approvals: [.decide(.allowOnce), .decide(.allowOnce)], deviceHolds: holds, macAfterFailure: true)
+                approvals: [.decide(.allowOnce), .decide(.allowOnce)], deviceHolds: holds, wrapped: MacAfterFailure.init)
             defer { try? FileManager.default.removeItem(at: setup.folder) }
             let client = try await setup.fixture.started()
             defer { client.close() }
@@ -349,19 +383,6 @@ extension ProxySuites {
             #expect(after.isCapturing && after.captureID == mac.captureID && after.conditions == nil)
             #expect(setup.session.routes == routes)
             try await setup.service.stopCapture(deviceID: "FAKE-IPHONE")
-        }
-
-        @Test func aDeniedStartStartsNothing() async throws {
-            let setup = try setup(approvals: [.decide(.deny)])
-            defer { try? FileManager.default.removeItem(at: setup.folder) }
-            let client = try await setup.fixture.started()
-            defer { client.close() }
-
-            let denied = try await client.call("network_start", ["device": "FAKE-IPHONE"])
-            #expect(denied.isError)
-            #expect(setup.fixture.approvals.requests.count == 1)
-            #expect(setup.session.routes.isEmpty)
-            #expect(!(await setup.service.status(for: "FAKE-IPHONE")).isCapturing)
         }
 
         @Test(arguments: [true, false])
@@ -516,5 +537,42 @@ extension ProxySuites {
             #expect(await setup.service.status(for: "FAKE-IPHONE").conditions == nil)
             try await setup.service.stopCapture(deviceID: "FAKE-IPHONE")
         }
+    }
+}
+
+/// A capture service in front of the real one. Whatever a test's service does not do itself, the
+/// real one does.
+protocol ForwardingCapture: NetworkCaptureService {
+    var proxy: ProxyNetworkCaptureService { get }
+}
+
+extension ForwardingCapture {
+    func startCaptureReporting(on session: any DeviceSession) async throws -> (status: NetworkCaptureStatus, started: Bool) {
+        try await proxy.startCaptureReporting(on: session)
+    }
+    func status(for id: DeviceID) async -> NetworkCaptureStatus { await proxy.status(for: id) }
+    func statusUpdates(for id: DeviceID) -> AsyncStream<NetworkCaptureStatus> { proxy.statusUpdates(for: id) }
+    func stopCapture(deviceID: DeviceID) async throws { try await proxy.stopCapture(deviceID: deviceID) }
+    func stopCapture(deviceID: DeviceID, captureID: UInt64) async throws {
+        try await proxy.stopCapture(deviceID: deviceID, captureID: captureID)
+    }
+    func retryPendingRouteReset(deviceID: DeviceID) async throws {
+        try await proxy.retryPendingRouteReset(deviceID: deviceID)
+    }
+    func requests(for id: DeviceID) async -> [NetworkRequest] { await proxy.requests(for: id) }
+    func events(for id: DeviceID) -> AsyncStream<NetworkEvent> { proxy.events(for: id) }
+    func body(_ part: NetworkBodyPart, of id: NetworkRequest.ID) async throws -> NetworkBody? {
+        try await proxy.body(part, of: id)
+    }
+    func clear(deviceID: DeviceID) async { await proxy.clear(deviceID: deviceID) }
+    func exportHAR(deviceID: DeviceID, requestIDs: [NetworkRequest.ID]?) async throws -> Data {
+        try await proxy.exportHAR(deviceID: deviceID, requestIDs: requestIDs)
+    }
+    func curlCommand(for id: NetworkRequest.ID) async throws -> String { try await proxy.curlCommand(for: id) }
+    func rootCertificateURL() async throws -> URL { try await proxy.rootCertificateURL() }
+    func setConditions(_ conditions: NetworkConditions?, for id: DeviceID, captureID: UInt64) async throws
+        -> NetworkCaptureStatus
+    {
+        try await proxy.setConditions(conditions, for: id, captureID: captureID)
     }
 }

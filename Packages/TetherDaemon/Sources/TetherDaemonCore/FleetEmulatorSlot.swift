@@ -19,6 +19,8 @@ protocol FleetWorkerSlot: DeviceBackend {
     /// Repairs the slot's own device after `error` at its first boot, while
     /// nobody can hold it. Returns whether it did, so the boot may be tried once more.
     func repairBeforeUse(after error: any Error) async throws -> Bool
+    /// Takes the device away when it is not in the sandbox it has to be in.
+    func checkSandbox() async
 }
 
 extension FleetSimulatorSlot: FleetWorkerSlot {}
@@ -26,6 +28,7 @@ extension FleetSimulatorSlot: FleetWorkerSlot {}
 extension FleetWorkerSlot {
     func repairBeforeUse(after _: any Error) async throws -> Bool { false }
     func flushGuest() async throws {}
+    func checkSandbox() async {}
 
     /// Called while nobody can hold the device: before the hub link starts, or before a device
     /// made for a booking is offered. The caller must retire this slot on any failure.

@@ -44,6 +44,8 @@ const WORKER_OPTIONS: &[&str] = &[
     "--fleet-emulator",
     "--fleet-baseline",
     "--fleet-create",
+    "--fleet-simulator-sandbox",
+    "--fleet-simulator-sandbox-ports",
     "--fleet-prepare",
     "--fleet-worker-pool",
     "--fleet-worker-warm",

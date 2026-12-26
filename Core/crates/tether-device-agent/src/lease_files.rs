@@ -14,7 +14,8 @@ use tether_core::host::AgentClient;
 use tether_core::terminal::NOBODY_HERE_PREFIX;
 use tether_core::tools::lease_operation::{
     ANDROID_COPY_LIMIT, APP_FILE_TOO_LARGE, APP_NOT_ON_DEVICE, APP_PATH_IS_FOLDER,
-    APP_PATH_THROUGH_FILE, DeviceEnd, LeaseFile, NO_APP_FILE, NOBODY_ANSWERED_PREFIX, device_end,
+    APP_PATH_THROUGH_FILE, DeviceEnd, LeaseFile, NO_APP_FILE, NOBODY_ANSWERED_PREFIX,
+    SANDBOX_MEDIA, device_end,
 };
 use tether_core::tools::remote::{INSTALL_NOBODY_TO_ASK, RemoteTools};
 use tether_core::tools::{ToolFailure, ToolHost, ToolOutput, ToolSession};
@@ -63,6 +64,7 @@ pub(crate) fn code(result: Result<ToolOutput, ToolFailure>) -> Code {
             APP_PATH_THROUGH_FILE => Code::NotAFolder,
             APP_FILE_TOO_LARGE => Code::TooLarge,
             ANDROID_COPY_LIMIT => Code::DeviceLimit,
+            SANDBOX_MEDIA => Code::SandboxMedia,
             message
                 if message.starts_with(NOBODY_HERE_PREFIX)
                     || message.starts_with(NOBODY_ANSWERED_PREFIX) =>
@@ -563,6 +565,21 @@ mod tests {
         let photo = mac.entry("photo.jpg", b"jpeg");
         assert_ne!(mac.add_media(photo).await, Code::Ok);
         assert_eq!(mac.written(), 0);
+        assert!(mac.media().is_empty());
+        assert!(mac.questions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_simulator_refuses_media_before_import() {
+        use tether_core::model::Capabilities;
+        let original = FakeBackend::new().fake_session(ID).unwrap();
+        let phone = FakeSession::new(original.device())
+            .with_capabilities(original.capabilities() | Capabilities::SANDBOXED);
+        let mac = mac_with(Arc::new(phone), Some(ApprovalDecision::AllowOnce));
+        let photo = mac.entry("photo.jpg", b"jpeg");
+        let answer = mac.add_media(photo).await;
+        assert_eq!(answer, Code::SandboxMedia);
+        assert_eq!(answer.sentence(), SANDBOX_MEDIA);
         assert!(mac.media().is_empty());
         assert!(mac.questions().is_empty());
     }

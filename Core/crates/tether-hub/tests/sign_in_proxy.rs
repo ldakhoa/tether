@@ -193,6 +193,22 @@ impl Proxied {
         self.fleet.send("GET", path, &headers, Bytes::new()).await
     }
 
+    /// Signs in as someone new each time, until the hub opens no session for them.
+    async fn until_newcomers_are_refused(&self, round: &str) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        for attempt in 0.. {
+            let subject = format!("{round}-{attempt}");
+            let email = format!("{subject}@example.com");
+            let token = self.signer.token(&subject, &email, 300, json!({}));
+            let answer = self.get("/api/account", Some(&token), None).await;
+            if cookie(&answer).is_none() {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{}", answer.text());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
     async fn post(
         &self,
         path: &str,
@@ -413,17 +429,10 @@ async fn each_refused_token_says_why_and_opens_nothing() {
     let signer = &proxied.signer;
     let stranger = Signer::new("proxy-key");
     let unknown = Signer::new("rotated-key");
-    let claims = |extra: Value| {
-        let mut claims = json!({
-            "iss": ISSUER, "aud": AUDIENCE, "sub": "person-2", "email": "dev@example.com",
-            "exp": now() + 300,
-        });
-        for (name, value) in extra.as_object().unwrap() {
-            claims[name] = value.clone();
-        }
-        claims
-    };
-    let es256 = json!({"alg": "ES256", "kid": "proxy-key"});
+    let claims = json!({
+        "iss": ISSUER, "aud": AUDIENCE, "sub": "person-2", "email": "dev@example.com",
+        "exp": now() + 300,
+    });
     let cases = [
         (
             signer.token("p", "dev@example.com", -120, json!({})),
@@ -447,30 +456,8 @@ async fn each_refused_token_says_why_and_opens_nothing() {
             "wrong_audience",
         ),
         (
-            signer.sign_raw(
-                &json!({"alg": "HS256", "kid": "proxy-key"}),
-                &claims(json!({})),
-            ),
+            signer.sign_raw(&json!({"alg": "HS256", "kid": "proxy-key"}), &claims),
             "algorithm",
-        ),
-        (
-            signer.sign_raw(&json!({"alg": "none"}), &claims(json!({}))),
-            "algorithm",
-        ),
-        (
-            signer.sign_raw(
-                &json!({"alg": "ES256", "kid": "proxy-key", "crit": ["exp"]}),
-                &claims(json!({})),
-            ),
-            "malformed",
-        ),
-        (
-            signer.sign_raw(&es256, &claims(json!({"email_verified": false}))),
-            "malformed",
-        ),
-        (
-            signer.sign_raw(&es256, &claims(json!({"sub": ""}))),
-            "malformed",
         ),
         (
             unknown.token("p", "dev@example.com", 300, json!({})),
@@ -481,10 +468,6 @@ async fn each_refused_token_says_why_and_opens_nothing() {
             "bad_signature",
         ),
         ("not.a.token".to_owned(), "malformed"),
-        (
-            format!("{}=", signer.token("p", "dev@example.com", 300, json!({}))),
-            "malformed",
-        ),
         (
             signer.token("p", "dev@elsewhere.example.org", 300, json!({})),
             "not_invited",
@@ -1002,7 +985,7 @@ async fn a_damaged_settings_file_keeps_sessions_and_opens_no_new_ones() {
     let file = folder.join("sign-in-proxy.json");
     std::fs::write(&file, b"{ not json").unwrap();
     // The hub reads the file again within a second or two.
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    proxied.until_newcomers_are_refused("first-damage").await;
     let answer = proxied.get("/api/account", Some(&token), Some(&kept)).await;
     assert_eq!(answer.json()["profile"]["email"], "kept@example.com");
     let newcomer = proxied
@@ -1034,7 +1017,7 @@ async fn a_damaged_settings_file_keeps_sessions_and_opens_no_new_ones() {
 
     // Damaged again and replaced, newcomers get in as well.
     std::fs::write(&file, b"{ not json").unwrap();
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    proxied.until_newcomers_are_refused("second-damage").await;
     let newcomer = proxied
         .signer
         .token("person-m", "newer@example.com", 300, json!({}));

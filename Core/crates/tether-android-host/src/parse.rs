@@ -2,7 +2,7 @@
 //! fixtures. Each one follows `AndroidParsing` in `Packages/TetherAndroid`.
 
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use tether_core::model::{AppInfo, AppLaunchOptions, HardwareButton, LogEntry, LogLevel};
 use tether_core::orientation::DeviceOrientation;
@@ -104,9 +104,21 @@ fn word_after<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-/// The display rotation from `dumpsys window displays` ("mCurrentRotation=ROTATION_90"), or from
-/// older releases' "mRotation=1".
+/// What tells how the device is held, for [`display_rotation`]: the rotation of each display under
+/// the line that names it.
+pub const ROTATIONS: &str =
+    "dumpsys window displays | grep -E 'Display: mDisplayId=|mCurrentRotation=|mRotation=[0-3]'";
+
+/// The rotation of the device's own display in what [`ROTATIONS`] prints
+/// ("mCurrentRotation=ROTATION_90", or "mRotation=1" from older releases). While a live screen
+/// runs there is a second display, which never turns and may be listed first.
 pub fn display_rotation(text: &str) -> Option<u8> {
+    const DISPLAY: &str = "Display: mDisplayId=";
+    let own = text
+        .split(DISPLAY)
+        .skip(1)
+        .find(|part| part.split(|c: char| !c.is_ascii_digit()).next() == Some("0"));
+    let text = own.unwrap_or(text);
     if let Some(value) = word_after(text, "mCurrentRotation=ROTATION_") {
         return match value {
             "0" => Some(0),
@@ -913,13 +925,6 @@ pub fn is_message_text(text: &str) -> bool {
         && text.chars().all(|c| c == '\n' || !c.is_control())
 }
 
-/// Seconds since 1970, for comparing log times.
-pub fn since_epoch(time: SystemTime) -> f64 {
-    time.duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
 // MARK: Console commands
 
 /// `14.4`, `500`.
@@ -1161,6 +1166,11 @@ mod tests {
         );
         assert_eq!(display_rotation("  mRotation=3 mAltOrientation"), Some(3));
         assert_eq!(display_rotation("nothing"), None);
+        // The second display is the one a live screen is taken from.
+        let own = "  Display: mDisplayId=0 (organized)\n    mCurrentRotation=ROTATION_90\n";
+        let other = "  Display: mDisplayId=12\n    mRotation=0 mDisplayInfoOverlay\n    mCurrentRotation=ROTATION_0\n";
+        assert_eq!(display_rotation(&format!("{own}{other}")), Some(1));
+        assert_eq!(display_rotation(&format!("{other}{own}")), Some(1));
         assert_eq!(orientation(1), DeviceOrientation::LandscapeLeft);
         assert_eq!(orientation(-1), DeviceOrientation::LandscapeRight);
     }
@@ -1282,7 +1292,8 @@ mod tests {
         assert_eq!(entry.process_id, Some(1234));
         assert_eq!(entry.category.as_deref(), Some("MyTag"));
         assert_eq!(entry.message, "it broke: badly");
-        assert!((since_epoch(entry.date) - 1_733_300_000.123).abs() < 0.001);
+        let seconds = entry.date.duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
+        assert!((seconds - 1_733_300_000.123).abs() < 0.001);
     }
 
     #[test]

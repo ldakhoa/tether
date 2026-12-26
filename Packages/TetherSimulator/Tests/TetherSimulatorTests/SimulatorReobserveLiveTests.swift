@@ -15,7 +15,7 @@ import TetherCore
 struct SimulatorReobserveLiveTests {
     @Test func aChangeAfterTheConnectionIsReplacedStillArrives() async throws {
         let udid = try #require(LiveSimulator.udid)
-        let backend = SimulatorBackend()
+        let backend = LiveSimulator.backend()
         let original = try #require(try await backend.devices().first { $0.id.rawValue == udid }).name
         try #require(original.hasPrefix("TetherTest-"), "Only a TetherTest simulator is renamed.")
         let renamed = original + "-Renamed"

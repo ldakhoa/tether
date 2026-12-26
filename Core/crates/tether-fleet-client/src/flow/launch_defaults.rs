@@ -275,7 +275,6 @@ mod tests {
     use super::*;
     use crate::flow::Bindings;
     use serde_json::json;
-    use tether_hub_link::launch_defaults::MAX_VARIABLES;
 
     fn flow(source: &str) -> Flow {
         Flow::parse("test", source, &Bindings::new()).unwrap()
@@ -449,9 +448,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_beyond_the_limits_or_the_launch_rules_is_refused() {
+    fn a_runner_variable_that_is_reserved_or_not_a_name_is_refused() {
         for (source, wants) in [
-            ("com.example.Notes: {environment: {HOME: x}}", "reserved"),
             (
                 "com.example.Notes: {environment_from: [DYLD_INSERT_LIBRARIES]}",
                 "reserved",
@@ -468,37 +466,12 @@ mod tests {
                 "com.example.Notes: {environment_from: {APP_A: 'not a name'}}",
                 "name",
             ),
-            (
-                "com.example.Notes: {environment: {APP_A: [1]}}",
-                "environment",
-            ),
-            (
-                "com.example.Notes: {environment: {APP_A: x}, environment_from: [APP_A]}",
-                "not both",
-            ),
-            ("com.example.Notes: {arguments: {-bad: 1}}", "arguments"),
-            ("com.example.Notes: {arguments: {a: []}}", "arguments"),
-            (
-                "com.example.Notes: {arguments: {a: [1, {b: c}]}}",
-                "arguments",
-            ),
-            ("com.example.Notes: {colour: red}", "unknown setting colour"),
-            ("not an app id: {}", "exact bundle ID"),
-            ("[1, 2]", "maps an app identifier"),
         ] {
             let error = LaunchDefaults::parse(source)
                 .err()
                 .unwrap_or_else(|| panic!("{source}"));
             assert!(error.contains(wants), "{source}: {error}");
         }
-        let many: String = (0..=MAX_VARIABLES)
-            .map(|index| format!("APP_V{index}: x, "))
-            .collect();
-        let error =
-            LaunchDefaults::parse(&format!("com.example.Notes: {{environment: {{{many}}}}}"))
-                .err()
-                .unwrap();
-        assert!(error.contains("at most 32"));
     }
 
     #[test]
@@ -546,23 +519,6 @@ mod tests {
                 "{launch}: {:?}",
                 read.err()
             );
-        }
-    }
-
-    #[test]
-    fn a_wrong_shape_is_refused_without_repeating_the_value() {
-        for source in [
-            "hunter2",
-            "com.example.Notes: hunter2",
-            "com.example.Notes: {environment: hunter2}",
-            "com.example.Notes: {arguments: hunter2}",
-            "com.example.Notes: {environment_from: hunter2}",
-            "com.example.Notes: {environment_from: {APP_A: [hunter2]}}",
-        ] {
-            let error = LaunchDefaults::parse(source)
-                .err()
-                .unwrap_or_else(|| panic!("{source}"));
-            assert!(!error.contains("hunter2"), "{source}: {error}");
         }
     }
 

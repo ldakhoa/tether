@@ -25,7 +25,6 @@ struct RecordingColourTests {
                 display.show(blue: colour.blue, green: colour.green, red: colour.red)
                 let session = StubSession(display: display)
                 try await recorder.startRecording(of: session, to: nil)
-                try await Task.sleep(for: .milliseconds(100))
                 let url = try await recorder.stopRecording(deviceID: session.device.id)
 
                 let expected = Pixel(red: Int(colour.red), green: Int(colour.green), blue: Int(colour.blue))

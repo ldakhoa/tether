@@ -889,17 +889,6 @@ impl ReviewStore {
         Ok((review, updated_note))
     }
 
-    /// Updates a note's status from the UI (Accept or Reopen with an optional follow-up comment).
-    pub fn set_note_status(
-        &self,
-        review_id: &str,
-        note_number: u32,
-        status: NoteStatus,
-        reopen_comment: Option<String>,
-    ) -> Result<Review, String> {
-        self.set_note_status_on(review_id, None, None, note_number, status, reopen_comment)
-    }
-
     /// Apply an action to the selected device and version while holding the store lock.
     pub fn set_note_status_on(
         &self,
@@ -944,11 +933,6 @@ impl ReviewStore {
             note: note_number,
         });
         Ok(review)
-    }
-
-    /// Deletes a saved review and its image directory.
-    pub fn delete(&self, review_id: &str) -> Result<(), String> {
-        self.delete_on(review_id, None, None)
     }
 
     /// Delete only the record matching the supplied selection.
@@ -1390,8 +1374,10 @@ mod tests {
 
         // User reopens with follow-up comment.
         let reopened = store
-            .set_note_status(
+            .set_note_status_on(
                 "r1",
+                None,
+                None,
                 1,
                 NoteStatus::Open,
                 Some("Also bold the price".into()),
@@ -1402,7 +1388,7 @@ mod tests {
 
         // User accepts.
         let accepted = store
-            .set_note_status("r1", 1, NoteStatus::Accepted, None)
+            .set_note_status_on("r1", None, None, 1, NoteStatus::Accepted, None)
             .unwrap();
         assert_eq!(accepted.accepted_note_count(), 1);
 
@@ -1413,7 +1399,7 @@ mod tests {
         assert!(!is_valid_review_id("../evil"));
         assert!(store.get("../evil", None).is_none());
 
-        store.delete("r1").unwrap();
+        store.delete_on("r1", None, None).unwrap();
         assert!(store.list(None, false, 20).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1790,28 +1776,6 @@ mod tests {
         assert_eq!(failed, Err("disk full".to_owned()));
         assert_eq!(answer("SIM-1"), Ok(()));
         assert_eq!(answer("SIM-1"), missing);
-    }
-
-    #[test]
-    fn a_failed_save_leaves_the_request_open_for_a_retry() {
-        let store = ReviewStore::new(tether_scratch::folder("pending-retry"));
-        let _reply = store.register_pending(&ReviewRequest {
-            id: "ask".into(),
-            client: None,
-            device_id: "SIM-1".into(),
-            device_name: "iPhone 17".into(),
-            message: "Check".into(),
-            created_at: std::time::SystemTime::now(),
-        });
-        let failed: Result<(), String> =
-            store.answer_pending_on("ask", None, || Err("disk full".into()));
-        assert_eq!(failed, Err("disk full".to_owned()));
-        assert_eq!(store.pending(None).len(), 1);
-        assert_eq!(
-            store.answer_pending_on("ask", None, || Ok((ReviewHostOutcome::Approved, 1))),
-            Ok(1)
-        );
-        assert!(store.pending(None).is_empty());
     }
 
     #[test]

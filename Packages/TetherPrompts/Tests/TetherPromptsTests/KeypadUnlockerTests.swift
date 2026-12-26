@@ -191,6 +191,16 @@ struct KeypadUnlockerTests {
         #expect(phone.screen == .home)
     }
 
+    /// Only a device that takes four or six digits by itself cannot hold more than a few of them.
+    @Test(arguments: [("2580", 6), ("258025", 6), ("25802", 20), ("25802580", 20), ("Lake", 20)])
+    func moreIsDeletedWhereTheDeviceWaitsForReturn(text: String, count: Int) async throws {
+        var unlocker = unlocker(LockedPhone(screen: .keypad))
+        let asked = Mutex(0)
+        unlocker.alone = { leftovers, _ in asked.withLock { $0 = leftovers } }
+        try await unlocker.type(try #require(Passcode(text)))
+        #expect(asked.withLock { $0 } == count)
+    }
+
     @Test func aPasscodeIsNeverCutShortOnceItsFirstDigitIsTapped() async throws {
         let phone = LockedPhone(screen: .keypad)
         let unlocker = KeypadUnlocker(session: phone) { try await Task.sleep(for: min($0, .milliseconds(20))) }

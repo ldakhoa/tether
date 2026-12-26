@@ -244,6 +244,11 @@ struct DeviceContextMenu: View {
         if devices.offersShowInFinder(device) {
             Button("Show in Finder") { devices.showInFinder(device.id) }
         }
+        if device.canBePaired {
+            Divider()
+            Button("Pair") { devices.pair(device.id) }
+                .disabled(busy)
+        }
         if devices.canUnpair(device) {
             Divider()
             // This Mac stops trusting it; the dialog says what that means.
@@ -635,7 +640,7 @@ struct DeviceRow: View {
                         Image(systemName: "sparkles")
                             .font(.caption)
                             .foregroundStyle(.pink)
-                            .symbolEffect(.pulse)
+                            .pulsingSymbol()
                             .help("An agent is using this device")
                             .accessibilityLabel("Agent active")
                     }
@@ -663,7 +668,7 @@ struct DeviceRow: View {
             }
         }
         .padding(.vertical, 5)
-        .animation(.easeInOut(duration: 0.2), value: isAgentActive)
+        .motion(.easeInOut(duration: 0.2), value: isAgentActive)
         .accessibilityElement(children: .combine)
         .accessibilityValue(status.title)
     }
@@ -691,13 +696,14 @@ struct NoDevicesRow: View {
 
 struct StatusDot: View {
     let status: DeviceStatus
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Circle()
             .fill(status.color)
             .overlay(Circle().strokeBorder(.background, lineWidth: 1.5))
             .frame(width: 10, height: 10)
-            .phaseAnimator([1.0, 0.35], trigger: status == .connecting) { dot, opacity in
+            .phaseAnimator(reduceMotion ? [1.0] : [1.0, 0.35], trigger: status == .connecting) { dot, opacity in
                 dot.opacity(status == .connecting ? opacity : 1)
             } animation: { _ in .easeInOut(duration: 0.6) }
             .help(status.title)

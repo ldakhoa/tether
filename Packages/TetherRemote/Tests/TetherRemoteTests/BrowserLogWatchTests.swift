@@ -14,8 +14,8 @@ struct BrowserLogWatchTests {
         id: DeviceID("sim"), name: "Test", kind: .simulator, platform: .iOS,
         osVersion: "26", modelName: "Test", state: .booted, backendID: "fake"))
 
-    private func read() async throws -> String {
-        try await watch.read(request, session: session, access: access, tools: tools)
+    private func read(on other: BrowserLogWatch? = nil) async throws -> String {
+        try await (other ?? watch).read(request, session: session, access: access, tools: tools)
     }
 
     private func emit(_ message: String, pid: Int32 = 42, process: String = "Notes", level: LogLevel = .info) {
@@ -95,15 +95,16 @@ struct BrowserLogWatchTests {
     }
 
     @Test func oversizedBurstsAreBoundedAndAbandonedWatchesExpire() async throws {
-        async let pending = read()
+        let watch = BrowserLogWatch(lifetime: .milliseconds(20))
+        async let pending = read(on: watch)
         try await Task.sleep(for: .milliseconds(80))
         for _ in 0..<32 { emit(String(repeating: "x", count: 4096)) }
         let batch = try await pending
         #expect(batch.utf8.count < 65536)
         #expect(!batch.contains(#""omitted":0"#))
-        try await Task.sleep(for: .milliseconds(450))
+        try await HostSessionsTests.eventuallyAsync("the abandoned watch to expire") { await !watch.isWatching }
         emit("after expiry")
-        async let renewed = read()
+        async let renewed = read(on: watch)
         try await Task.sleep(for: .milliseconds(80))
         emit("fresh")
         let result = try await renewed

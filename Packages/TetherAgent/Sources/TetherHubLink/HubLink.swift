@@ -121,11 +121,16 @@ public final class HubLink: Sendable {
         /// The only ports of a held device an agent may connect (`--fleet-agent-port-list`, such as
         /// `8081,3000-3999`); nil allows any.
         public let portList: String?
+        /// The ports of this Mac's `localhost` that apps on its simulators reach in their sandbox
+        /// (`--fleet-simulator-sandbox-ports`), an empty text for none; nil without a sandbox.
+        public let sandboxPorts: String?
 
         /// - Parameter state: the state folder of the program that runs the link.
         public init(
-            server: TetherAgentServer, state: URL, devicePorts: (any DevicePorts)? = nil, portList: String? = nil
+            server: TetherAgentServer, state: URL, devicePorts: (any DevicePorts)? = nil, portList: String? = nil,
+            sandboxPorts: String? = nil
         ) {
+            self.sandboxPorts = sandboxPorts
             self.server = server
             self.portList = portList
             leaseFolder = state.appending(path: "Fleet/Lease Files", directoryHint: .isDirectory)
@@ -690,6 +695,7 @@ public final class HubLink: Sendable {
                     leaseFolder: agents?.leaseFolder.path, leaseFiles: access.extras.contains(.files),
                     leaseAdb: access.extras.contains(.adb),
                     leasePortList: agents?.portList,
+                    sandboxPortList: agents?.sandboxPorts,
                     keepFreeDisk: (agents?.server.registry ?? previews)?.disk?.minimum,
                     labStateDir: labPhones?.stateDirectory, labAutoEnroll: labPhones?.autoEnroll ?? false,
                     serviceTiers: statement.acceptedTiers.map(\.rawValue).sorted(), watching: statement.allowsWatching,

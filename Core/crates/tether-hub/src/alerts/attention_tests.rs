@@ -414,6 +414,84 @@ fn what_a_pool_reports_stays_until_the_pool_says_it_is_over() {
 }
 
 #[test]
+fn a_simulator_that_was_not_in_its_sandbox_is_listed_until_one_is() {
+    let mut watch = Watch::default();
+    let outside = Some("sandbox_process_outside");
+    tell(&mut watch, Event::SimulatorProblem, START, outside, None);
+    // Other problems of simulators are in the journal alone.
+    let service = "service_not_answering";
+    let mut other = Detail::mac("studio", Some("Studio Mac"));
+    other.more.pool = Some("pool-1".into());
+    other.more.baseline = Some("shop@1".into());
+    watch.event(
+        Event::SimulatorProblem,
+        START,
+        &other.clone().reason(service),
+    );
+    let items = list(&mut watch, START + 1, &live(), &facts());
+    assert_eq!(kinds(&items), ["simulator.sandbox-failed"]);
+    assert_eq!(items[0]["severity"], "problem");
+    assert_eq!(items[0]["host_id"], "studio");
+    assert_eq!(items[0]["reason"], "sandbox_process_outside");
+    assert_eq!(items[0]["baseline"], Value::Null);
+    assert_eq!(
+        items[0]["action"]["anchor"],
+        "fleet-disposable-workers.md#simulators-in-a-sandbox"
+    );
+    // A cold worker joining and service recovery say nothing about the sandbox.
+    let single = Some("single-use");
+    tell(&mut watch, Event::Connected, START + 2, single, None);
+    tell(
+        &mut watch,
+        Event::SimulatorRecovered,
+        START + 3,
+        Some(service),
+        None,
+    );
+    tell(
+        &mut watch,
+        Event::SimulatorRecovered,
+        START - 1,
+        Some("sandbox"),
+        None,
+    );
+    assert_eq!(list(&mut watch, START + 4, &live(), &facts()).len(), 1);
+    tell(
+        &mut watch,
+        Event::SimulatorRecovered,
+        START + 5,
+        Some("sandbox"),
+        None,
+    );
+    assert!(list(&mut watch, START + 6, &live(), &facts()).is_empty());
+
+    // A worker without a link tells it by way of its supervisor, about the baseline.
+    let missing = other.clone().reason("sandbox_library_missing");
+    watch.event(Event::SimulatorProblem, START + 10, &missing);
+    let items = list(&mut watch, START + 11, &live(), &facts());
+    assert_eq!(kinds(&items), ["simulator.sandbox-failed"]);
+    assert_eq!(items[0]["baseline"], "shop@1");
+    assert_eq!(items[0]["device_id"], Value::Null);
+    let passed = other.clone().reason("sandbox");
+    watch.event(Event::SimulatorRecovered, START + 9, &passed);
+    watch.event(Event::SimulatorRecovered, START + 11, &other);
+    assert_eq!(list(&mut watch, START + 12, &live(), &facts()).len(), 1);
+    let mut another = passed.clone();
+    another.more.slot = Some(2);
+    another.more.baseline = Some("shop@2".into());
+    watch.event(Event::SimulatorRecovered, START + 13, &another);
+    assert_eq!(list(&mut watch, START + 14, &live(), &facts()).len(), 1);
+    another.more.baseline = Some("shop@1".into());
+    watch.event(Event::SimulatorRecovered, START + 20, &another);
+    assert!(list(&mut watch, START + 21, &live(), &facts()).is_empty());
+
+    // Without word of its end it is listed for a day.
+    watch.event(Event::SimulatorProblem, START + 30, &missing);
+    let day = 24 * 60 * 60;
+    assert!(list(&mut watch, START + 30 + day, &live(), &facts()).is_empty());
+}
+
+#[test]
 fn what_a_mac_refuses_to_use_is_listed_until_it_is_over() {
     let mut watch = Watch::default();
     let mut tell = |event, at, reason: &str, slot: Option<u8>| {

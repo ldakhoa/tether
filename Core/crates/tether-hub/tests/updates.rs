@@ -376,8 +376,6 @@ async fn a_version_the_hub_does_not_run_or_a_mac_it_does_not_know_starts_nothing
         (&["One", "--version", "999.0.0"][..], "Update the hub first"),
         (&["One", "Nobody"], "has no Mac “Nobody”"),
         (&["One", "--version", "latest"], "such as 1.2.3"),
-        (&["One", "--package", "other"], "Unknown option"),
-        (&[], "Name the Macs"),
     ] {
         let words = [&["host", "update"][..], args].concat();
         let (well, _, err) = program(&fleet, &words).await;

@@ -36,7 +36,7 @@ struct SimulatorPasteboardTests {
             try await PasteField.checkTyping("123456", focusedField: {
                 reads.withLock { $0 += 1 }
                 return Self.field
-            }) { sends.withLock { $0 += 1 } }
+            }, delays: [.zero, .zero]) { sends.withLock { $0 += 1 } }
         }
         #expect(sends.withLock { $0 } == 1)
         #expect(reads.withLock { $0 } == 3)
@@ -88,7 +88,7 @@ struct SimulatorPasteboardTests {
             try await board("秘密").paste("秘密", insert: true, focusedField: {
                 reads.withLock { $0 += 1 }
                 return Self.field
-            }) { _ in presses.withLock { $0 += 1 } }
+            }, delays: [.zero, .zero]) { _ in presses.withLock { $0 += 1 } }
         }
         #expect(presses.withLock { $0 } == 1)
         #expect(reads.withLock { $0 } == 3)
@@ -101,7 +101,7 @@ struct SimulatorPasteboardTests {
             let count = reads.withLock { $0 += 1; return $0 }
             if count <= unchanged { return Self.field }
             return PasteField(display: 1, pid: 42, identifier: Self.field.identifier, frame: Self.frame, value: "新")
-        }) { _ in }
+        }, delays: [.zero, .zero]) { _ in }
         #expect(reads.withLock { $0 } == unchanged + 1)
     }
 

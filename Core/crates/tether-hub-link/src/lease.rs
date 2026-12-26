@@ -247,6 +247,8 @@ pub enum Code {
     /// The device takes less than the file holds (an Android emulator: 64 MiB for a file, more
     /// for an app).
     DeviceLimit,
+    /// Photos cannot import media in a sandboxed simulator.
+    SandboxMedia,
     /// The hold copied as much to the device as one hold may.
     CopyLimit,
     /// Something else has the port a reverse asked for.
@@ -334,6 +336,7 @@ impl Code {
                 "This needs a folder, and what you named is or goes through a file."
             }
             Self::UnknownApp => "The app is not installed on the device. Install it first.",
+            Self::SandboxMedia => "Media import is unavailable in the simulator sandbox.",
             Self::DeviceLimit => {
                 "Tether copies files of at most 64 MiB to or from an Android emulator, and installs apps of at most 512 MiB."
             }

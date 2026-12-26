@@ -10,6 +10,7 @@ use super::config::{Started, WorkersFile};
 use super::learn::Learned;
 use super::plan::{Readings, TargetState};
 use super::run::phase_of;
+use super::sandbox;
 use super::slots::{SlotRecord, State};
 
 pub struct Input<'a> {
@@ -101,6 +102,7 @@ pub fn build(input: Input<'_>) -> Value {
                 "hub": record.hub,
                 "bookable": input.running && record.bookable(),
                 "quiet": record.quiet,
+                "sandbox_problem": record.sandbox,
             })
         })
         .collect::<Vec<_>>();
@@ -162,6 +164,8 @@ pub fn build(input: Input<'_>) -> Value {
                 "idle_cooled": state.idle_cooled,
                 "failures": state.failures,
                 "stopped": state.stopped,
+                "sandbox": target.sandbox,
+                "sandbox_problem": state.sandbox,
                 "retry_after": (state.not_before > input.now).then_some(state.not_before),
             })
         })
@@ -214,6 +218,16 @@ fn trouble(target: &Value, now: u64) -> String {
     } else {
         String::new()
     }
+}
+
+/// Why the last simulator of a target was not offered, when that was about its sandbox.
+fn unsandboxed(target: &Value) -> Option<String> {
+    let reason = target["sandbox_problem"].as_str()?;
+    Some(format!(
+        "{}: {}",
+        target["baseline"].as_str().unwrap_or("?"),
+        sandbox::sentence(reason)
+    ))
 }
 
 /// The line of a target whose workers make a device once a booking asks for one.
@@ -329,6 +343,7 @@ pub fn render(status: &Value, now: u64) -> String {
     for target in status["targets"].as_array().into_iter().flatten() {
         if target["create"].is_object() {
             out.push(creates(target, running, now));
+            out.extend(unsandboxed(target));
             continue;
         }
         let started = &target["started"];
@@ -364,6 +379,7 @@ pub fn render(status: &Value, now: u64) -> String {
         }
         line.push_str(&trouble(target, now));
         out.push(line + ".");
+        out.extend(unsandboxed(target));
         if let Some(reason) = target["stale"].as_str()
             && let Ok(stale) = serde_json::from_value::<Stale>(reason.into())
         {
@@ -603,6 +619,56 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
+    }
+
+    #[test]
+    fn a_target_says_why_its_simulators_are_not_offered() {
+        let file: WorkersFile = serde_json::from_value(json!({
+            "version": 1, "hub": "https://hub.example.com", "pool": "/Users/someone/pool",
+            "state": "/Users/someone/state", "tokens": "/Users/someone/tokens",
+            "limits": {"total": 1},
+            "targets": [{"baseline": "phone@1", "ready": 1, "sandbox": {"ports": [8081]}}]}))
+        .unwrap();
+        let slot = SlotRecord {
+            baseline: Some("phone@1".into()),
+            reason: Some("sandbox_library_missing".into()),
+            sandbox: Some("sandbox_library_missing".into()),
+            ..SlotRecord::default()
+        };
+        let mut state = TargetState::default();
+        state.failed(1_000);
+        state.sandbox = slot.sandbox.clone();
+        let status = build(Input {
+            file: &file,
+            platforms: &[Some(Platform::Ios)],
+            slots: &[slot],
+            targets: &BTreeMap::from([("phone@1".to_owned(), state)]),
+            learned: &Learned::default(),
+            kinds: json!([]),
+            stale: &BTreeMap::new(),
+            readings: None,
+            running: true,
+            draining: false,
+            decision: None,
+            pid: None,
+            now: 2_000,
+        });
+        let target = &status["targets"][0];
+        assert_eq!(target["sandbox"], json!({"ports": [8081]}));
+        assert_eq!(target["sandbox_problem"], "sandbox_library_missing");
+        assert_eq!(
+            status["slots"][0]["sandbox_problem"],
+            "sandbox_library_missing"
+        );
+        let text = render(&status, 2_000);
+        assert!(
+            text.contains("phone@1: The library of the simulator sandbox"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Slot 1: free (sandbox_library_missing)"),
+            "{text}"
+        );
     }
 
     #[test]

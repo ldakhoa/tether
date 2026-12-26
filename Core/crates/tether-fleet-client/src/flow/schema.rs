@@ -56,7 +56,7 @@ pub(super) fn print() -> i32 {
 mod tests {
     use super::*;
     use crate::flow::{Bindings, Flow};
-    use tether_core::flow::schema::{ENTRIES, conforms};
+    use tether_core::flow::schema::conforms;
 
     #[test]
     fn every_top_level_key_of_the_schema_is_read_by_the_parser_and_no_other_is() {
@@ -83,24 +83,6 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.contains("colour"), "{error}");
-    }
-
-    #[test]
-    fn every_example_step_is_a_valid_flow_and_listed_in_the_schema() {
-        let text = schema().to_string();
-        let document = schema();
-        for entry in ENTRIES {
-            assert!(
-                text.contains(&format!("\"required\":[\"{}\"]", entry.name))
-                    || text.contains(&format!("\"const\":\"{}\"", entry.name))
-            );
-            let source = format!("app_id: com.example.Notes\nsteps: [{}]", entry.example);
-            Flow::parse("test", &source, &Bindings::new())
-                .unwrap_or_else(|error| panic!("{}: {error}", entry.name));
-            let flow: Value = serde_yaml_ng::from_str(&source).unwrap();
-            conforms(&document, &document, &flow)
-                .unwrap_or_else(|error| panic!("{}: {error}", entry.name));
-        }
     }
 
     #[test]

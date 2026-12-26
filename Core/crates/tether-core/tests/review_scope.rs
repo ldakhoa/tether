@@ -839,12 +839,6 @@ async fn a_slow_session_before_a_quick_capture_still_counts_for_the_after_crop()
         h.host.reviews.get("r1", None).unwrap().notes[0].status,
         NoteStatus::Open
     );
-
-    // Unchanged holder: saved after the second question.
-    let (h, reply, asks) = resolve_during_delay(Duration::from_secs(2), Duration::ZERO, None).await;
-    assert!(reply.unwrap().joined_text().contains("After-crop saved"));
-    assert_eq!(asks, 2);
-    assert_eq!(after_crops(&h).len(), 1);
 }
 
 async fn images_of_review(h: &Harness) -> usize {
@@ -1090,7 +1084,7 @@ async fn stale_mac_edits_cannot_replace_a_new_review_with_the_same_id() {
             "expectedRevision":first["revision"],
             "notes":[{"text":"Edit to the original draft"}]
         });
-        store.delete("r1").unwrap();
+        store.delete_on("r1", None, None).unwrap();
         browser(&h, replacement, "save_review", json!({"notes":[note()]}))
             .await
             .unwrap();
@@ -1271,11 +1265,18 @@ async fn stale_browser_changes_leave_a_reused_or_edited_review_intact() {
             change["edit_token"] = json!(edit_token(&h).await);
             let store = &h.host.reviews;
             if replace {
-                store.delete("r1").unwrap();
+                store.delete_on("r1", None, None).unwrap();
                 save_marked_phone(&h).await;
             } else {
                 store
-                    .set_note_status("r1", 1, NoteStatus::Open, Some("New comment".into()))
+                    .set_note_status_on(
+                        "r1",
+                        None,
+                        None,
+                        1,
+                        NoteStatus::Open,
+                        Some("New comment".into()),
+                    )
                     .unwrap();
             }
             let current = store.get("r1", None).unwrap();

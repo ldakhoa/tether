@@ -98,7 +98,13 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         var driverPreparationFailure: String?
         /// When Home was last pressed to bring up the lock screen's keypad.
         var lockScreenKeypadAsked: ContinuousClock.Instant?
+        /// How long the device takes to bring up its keypad after Home; keys before that are lost.
+        var lockScreenKeypadDelay = Duration.milliseconds(1500)
+        /// How long the screen capture has after an unlock to show a new picture before it is left.
+        var captureUnlockCheck = Duration.seconds(2)
         var lockScreenDigits: LockScreenDigits?
+        /// How many characters Tether's keys may have left in the passcode field.
+        var lockScreenFieldCount = 0
         /// How long after somebody's last digit nobody else may empty the passcode field.
         var lockScreenTypistPause = Duration.seconds(10)
         var invalidated = false
@@ -360,19 +366,19 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
                 // a picture, and whenever it stops.
                 return PollingDisplay(info: initialInfo, interval: .milliseconds(50), watch: { [weak self] display in
                     await self?.streamDisplay(display)
-                }, orientedSource: { [weak self] in
+                }, now: timing.now, orientedSource: { [weak self] in
                     guard let self else { throw CancellationError() }
                     return (try await self.mirrorImage(), .portrait)
                 })
             }
-            return PollingDisplay(info: initialInfo, interval: .milliseconds(50)) { [weak self] in
+            return PollingDisplay(info: initialInfo, interval: .milliseconds(50), now: timing.now, orientedSource: { [weak self] in
                 guard let self else { throw CancellationError() }
-                return try await self.mirrorImage()
-            }
+                return (try await self.mirrorImage(), .portrait)
+            })
         }
         return PollingDisplay(info: panel.info, interval: .milliseconds(50), watch: { [weak self] display in
             await self?.watchPanel(panel, display: display)
-        }, orientedSource: { [weak self] in
+        }, now: timing.now, orientedSource: { [weak self] in
             guard let self else { throw CancellationError() }
             return try await self.panelScreenshot(watching: panel)
         })
@@ -447,7 +453,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             guard !mirror.invalidated, mirror.device.connection == .usb, mirror.panel != nil, let display = mirror.polling else { return nil }
             if let selectedPanel, selectedPanel !== display { return nil }
             guard PanelVideo.matches(width: surface.width, height: surface.height, info: display.info) else {
-                mirror.pendingPanelFrame = (frame, .now)
+                mirror.pendingPanelFrame = (frame, timing.now())
                 return nil
             }
             mirror.pendingPanelFrame = nil
@@ -901,7 +907,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             return old
         }
         if let old {
-            if let pending, ContinuousClock.now - pending.received < .milliseconds(400),
+            if let pending, timing.now() - pending.received < .milliseconds(400),
                 let native = PanelVideo.nativeSurface(pending.frame.surface, for: panel.info, orientation: orientation) {
                 display.publish(native, video: true, pending: true, from: pending.frame)
             }
@@ -1044,9 +1050,12 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         }
     }
 
+    /// For tests, which do not wait two seconds.
+    func setCaptureUnlockCheck(_ wait: Duration) { state.withLock { $0.captureUnlockCheck = wait } }
+
     private func checkCaptureAfterUnlock(_ capture: any DeviceDisplay) async {
         let sequence = capture.latestFrame?.sequence
-        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        do { try await Task.sleep(for: state.withLock { $0.captureUnlockCheck }) } catch { return }
         guard capabilities.contains(.display), state.withLock({ $0.screenStateSubscribers > 0 }) else { return }
         let switched = mirror.withLock { mirror in
             guard !mirror.invalidated, mirror.wanted == .usb, mirror.capture === capture,
@@ -1389,9 +1398,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         return false
     }
 
-    /// Types a numeric passcode on the lock screen in one piece, into an emptied field: a digit
-    /// left there, for example by a click on the mirror, where the device's keypad does not show,
-    /// would make this code wrong and leave its last digit behind for the next one.
+    /// Types a passcode on the lock screen in one piece, into an emptied field: a digit left there,
+    /// for example by a click on the mirror, where the device's keypad does not show, would make
+    /// this code wrong and leave its last digit behind for the next one. Return follows a passcode
+    /// that the device does not take by itself.
     ///
     /// - Parameters:
     ///   - typist: The keypad it comes from, when that types digit by digit as well.
@@ -1401,10 +1411,18 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         _ code: Passcode, showingKeypad: Bool = false, by typist: String? = nil,
         onFirstKey: @escaping @Sendable () -> Void = {}
     ) async throws {
-        guard code.isNumeric else { throw DeviceError.unsupported("a non-numeric lock screen key") }
-        let digits = code.withText { $0.utf8.map { LockScreenInput.digit(Int($0) - 48) } }
-        let inputs = (showingKeypad ? [.showKeypad] : []) + [.clear] + digits
+        guard code.isTypeableOnLockScreen else { throw DeviceError.unsupported("a character outside the US keyboard on the lock screen") }
+        let characters = code.withText { $0.map(LockScreenInput.character) }
         try await lockScreenTurn.run { [self] in
+            var inputs: [LockScreenInput] = showingKeypad ? [.showKeypad] : []
+            if code.isTakenAtLastDigit {
+                // The device takes a six-digit code at its sixth digit, so taps on the mirror leave
+                // at most five.
+                let count = max(6, state.withLock { $0.lockScreenFieldCount })
+                inputs += Array(repeating: .delete, count: count) + characters
+            } else {
+                inputs += [.clear] + characters + [.submit]
+            }
             try await sendInTurn(inputs) {
                 state.withLock { $0.lockScreenDigits?.typist = typist }
                 onFirstKey()
@@ -1436,7 +1454,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         if screen == nil { screen = await readScreenState() }
         // An app's own passcode prompt: Tether's keypads do not type there.
         guard screen != .available else { return }
-        try await sendInTurn(Array(repeating: .delete, count: count)) {
+        let left = max(count, state.withLock { $0.lockScreenFieldCount })
+        try await sendInTurn(Array(repeating: .delete, count: left)) {
             state.withLock { $0.lockScreenDigits?.typist = nil }
         }
     }
@@ -1457,7 +1476,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             try await sendInTurn(inputs) {
                 state.withLock { state in
                     if inputs.contains(.clear) { state.lockScreenDigits = nil }
-                    if inputs.contains(where: \.isDigit) { state.lockScreenDigits = LockScreenDigits(typist: typist, last: .now) }
+                    if inputs.contains(where: \.isTyped) { state.lockScreenDigits = LockScreenDigits(typist: typist, last: .now) }
                 }
             }
         }
@@ -1476,11 +1495,25 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     /// For tests, which do not wait ten seconds.
     func setLockScreenTypistPause(_ pause: Duration) { state.withLock { $0.lockScreenTypistPause = pause } }
 
+    /// For tests, which do not wait for a real keypad.
+    func setLockScreenKeypadDelay(_ delay: Duration) { state.withLock { $0.lockScreenKeypadDelay = delay } }
+
     private func sendInTurn(_ inputs: [LockScreenInput], onFirstKey: @Sendable () -> Void) async throws {
         guard supportsLockScreenKeypad, let remoteHID, screenStates.latest == .locked else {
             throw DeviceError.unsupported("lock screen input")
         }
-        let keys = try inputs.flatMap { try $0.keys() }
+        var fieldCount = state.withLock { $0.lockScreenFieldCount }
+        var keys: [Keystroke?] = []
+        for input in inputs {
+            keys += try input.keys(emptying: fieldCount)
+            switch input {
+            case .digit, .character: fieldCount += 1
+            case .delete: fieldCount = max(0, fieldCount - 1)
+            case .submit, .clear: fieldCount = 0
+            case .showKeypad: break
+            }
+        }
+        let pressed = keys, left = fieldCount
         try await remoteHID.connect()
         var lock = try? await readLockState()
         try Task.checkCancellation()
@@ -1491,8 +1524,13 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             throw DeviceError.operationFailed("The device is no longer ready for lock screen input.")
         }
         onFirstKey()
+        // Until all of it is out, the field may hold as much as was ever going into it.
+        state.withLock { $0.lockScreenFieldCount += inputs.count(where: \.isTyped) }
         do {
-            try await Task { try await self.pressOnLockScreen(keys, on: remoteHID) }.value
+            try await Task {
+                try await self.pressOnLockScreen(pressed, on: remoteHID)
+                self.state.withLock { $0.lockScreenFieldCount = left }
+            }.value
         } catch {
             Self.logger.error("Lock screen input stopped: \(error.localizedDescription, privacy: .public)")
             throw error
@@ -1501,52 +1539,63 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
 
     /// How long a lock screen key stays down, and the pause before the next one.
     private static let lockScreenKeyHold = Duration.milliseconds(60)
-    /// How long the device takes to bring up its keypad after Home; keys before that are lost.
-    private static let lockScreenKeypadDelay = Duration.milliseconds(1500)
 
-    /// `keys` are digits and editing keys, and nil for Home.
-    private func pressOnLockScreen(_ keys: [HIDKey?], on remoteHID: RemoteHIDInput) async throws {
+    /// `keys` are the passcode's characters and editing keys, and nil for Home.
+    private func pressOnLockScreen(_ keys: [Keystroke?], on remoteHID: RemoteHIDInput) async throws {
         for key in keys {
             guard let key else {
                 try await remoteHID.press(.home, hold: Self.lockScreenKeyHold)
                 state.withLock { $0.lockScreenKeypadAsked = .now }
                 continue
             }
-            if let asked = state.withLock({ $0.lockScreenKeypadAsked }) {
-                try await Task.sleep(until: asked + Self.lockScreenKeypadDelay, clock: .continuous)
+            if let ready = state.withLock({ state in state.lockScreenKeypadAsked.map { $0 + state.lockScreenKeypadDelay } }) {
+                try await Task.sleep(until: ready, clock: .continuous)
             }
             // Unlocked meanwhile, for example by Face ID: the rest would go to an app.
             guard screenStates.latest != .available, state.withLock({ !$0.invalidated }) else {
                 throw DeviceError.operationFailed("The device is no longer ready for lock screen input.")
             }
-            try await remoteHID.sendKey(key, down: true)
-            try? await Task.sleep(for: Self.lockScreenKeyHold)
-            try await remoteHID.sendKey(key, down: false)
+            try await Self.press(key, on: remoteHID, hold: Self.lockScreenKeyHold)
             try await Task.sleep(for: Self.lockScreenKeyHold)
         }
     }
 
     public enum LockScreenInput: Sendable, Equatable {
         case showKeypad, digit(Int), delete, submit
+        /// A character of the US keyboard, for a passcode with letters.
+        case character(Character)
         /// Empties the passcode field.
         case clear
 
-        fileprivate var isDigit: Bool { if case .digit = self { true } else { false } }
+        /// Adds to the passcode field.
+        fileprivate var isTyped: Bool {
+            switch self {
+            case .digit, .character: true
+            case .showKeypad, .delete, .submit, .clear: false
+            }
+        }
 
         /// The keys to press; nil stands for the Home button.
-        fileprivate func keys() throws -> [HIDKey?] {
+        ///
+        /// - Parameter count: How many characters Tether may have left in the field.
+        fileprivate func keys(emptying count: Int) throws -> [Keystroke?] {
             switch self {
             case .showKeypad: return [nil]
             case .digit(let digit):
                 guard (0...9).contains(digit), let key = HIDKey(name: String(digit)) else {
                     throw DeviceError.unsupported("a non-numeric lock screen key")
                 }
-                return [key]
-            case .delete: return [.deleteBackward]
-            case .submit: return [.returnKey]
-            // A six-digit code is taken at its sixth digit, so at most five can be left. In an
-            // empty field the key does nothing.
-            case .clear: return Array(repeating: .deleteBackward, count: 6)
+                return [Keystroke(key: key)]
+            case .character(let character):
+                guard let keystroke = USKeyboardLayout.keystroke(for: character) else {
+                    throw DeviceError.unsupported("a character outside the US keyboard on the lock screen")
+                }
+                return [keystroke]
+            case .delete: return [Keystroke(key: .deleteBackward)]
+            case .submit: return [Keystroke(key: .returnKey)]
+            // The device may have a passcode of any length, and taps on the mirror are not counted.
+            // In an empty field the key does nothing.
+            case .clear: return Array(repeating: Keystroke(key: .deleteBackward), count: max(20, count))
             }
         }
     }
@@ -1626,9 +1675,9 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         }
     }
 
-    /// Holds the modifiers, presses the key, and releases everything in reverse, also when a
-    /// send fails.
-    private static func press(_ keystroke: Keystroke, on remoteHID: RemoteHIDInput) async throws {
+    /// Holds the modifiers, presses the key for `hold`, and releases everything in reverse, also
+    /// when a send fails.
+    private static func press(_ keystroke: Keystroke, on remoteHID: RemoteHIDInput, hold: Duration = .zero) async throws {
         var held: [HIDKey] = []
         do {
             for key in keystroke.modifiers.keys + [keystroke.key] {
@@ -1639,6 +1688,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             for key in held.reversed() { try? await remoteHID.sendKey(key, down: false) }
             throw error
         }
+        if hold > .zero { try? await Task.sleep(for: hold) }
         for key in held.reversed() { try await remoteHID.sendKey(key, down: false) }
     }
 
@@ -2250,6 +2300,7 @@ enum LogParsing {
 
     /// `log show` timestamps look like "2026-12-03 20:55:44.531234-0800".
     static func date(from text: String) -> Date? {
+        if let date = LogTimestamp.date(from: text) { return date }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSSZ"

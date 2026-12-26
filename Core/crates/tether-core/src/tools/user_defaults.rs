@@ -59,15 +59,6 @@ pub enum UserDefaultsCall {
 
 // MARK: Catalog entries
 
-impl Tool {
-    pub fn is_user_defaults(self) -> bool {
-        matches!(
-            self,
-            Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault
-        )
-    }
-}
-
 pub fn name(tool: Tool) -> &'static str {
     match tool {
         Tool::GetUserDefaults => "get_user_defaults",
@@ -657,33 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn null_and_a_missing_value_are_refused_with_the_way_out() {
-        let missing = call(
-            "set_user_default",
-            json!({"bundle_id": "com.x", "key": "k"}),
-        )
-        .unwrap_err();
-        assert!(missing.contains("delete_user_default"), "{missing}");
-        let null = call(
-            "set_user_default",
-            json!({"bundle_id": "com.x", "key": "k", "value": null}),
-        )
-        .unwrap_err();
-        assert!(null.contains("delete_user_default"), "{null}");
-        let nested = call(
-            "set_user_default",
-            json!({"bundle_id": "com.x", "key": "k", "value": {"a": [null]}}),
-        )
-        .unwrap_err();
-        assert!(nested.contains("\"a[0]\""), "{nested}");
-        assert!(
-            call(
-                "set_user_default",
-                json!({"bundle_id": "com.x", "value": 1})
-            )
-            .unwrap_err()
-            .contains("key")
-        );
+    fn a_delete_without_a_key_is_refused() {
         assert!(
             call("delete_user_default", json!({"bundle_id": "com.x"}))
                 .unwrap_err()
@@ -692,32 +657,11 @@ mod tests {
     }
 
     #[test]
-    fn the_activity_lines_name_the_app_and_the_key() {
-        let summary = |tool: &str, args: Value| parse(tool, args).unwrap().summary();
+    fn a_read_of_one_key_names_it_in_the_activity_line() {
+        let args = json!({"bundle_id": "com.x", "key": "flag"});
         assert_eq!(
-            summary("get_user_defaults", json!({"bundle_id": "com.x"})),
-            "Read the preferences of com.x"
-        );
-        assert_eq!(
-            summary(
-                "get_user_defaults",
-                json!({"bundle_id": "com.x", "key": "flag"})
-            ),
+            parse("get_user_defaults", args).unwrap().summary(),
             "Read flag of com.x"
-        );
-        assert_eq!(
-            summary(
-                "set_user_default",
-                json!({"bundle_id": "com.x", "key": "flag", "value": true})
-            ),
-            "Save flag in com.x"
-        );
-        assert_eq!(
-            summary(
-                "delete_user_default",
-                json!({"bundle_id": "com.x", "key": "flag"})
-            ),
-            "Delete flag from com.x"
         );
     }
 

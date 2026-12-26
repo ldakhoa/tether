@@ -14,18 +14,6 @@ struct RealDevicesTests {
     private let hub = "https://fleet.example.com"
     private let token = ["TETHER_HUB_TOKEN": "thub_host_env"]
 
-    @Test func aMacServesItsRealDevicesUnlessTold() throws {
-        #expect(try DaemonOptions.parse([], environment: [:]).realDevices)
-        #expect(try DaemonOptions.parse(["--real-devices"], environment: [:]).realDevices)
-        #expect(try !DaemonOptions.parse(["--no-real-devices"], environment: [:]).realDevices)
-    }
-
-    @Test func aMacThatJoinsAHubLeavesThemOutUnlessOffered() throws {
-        #expect(try !DaemonOptions.parse(["--hub", hub], environment: token).realDevices)
-        #expect(try DaemonOptions.parse(["--hub", hub, "--real-devices"], environment: token).realDevices)
-        #expect(try !DaemonOptions.parse(["--hub", hub, "--no-real-devices"], environment: token).realDevices)
-    }
-
     @Test(arguments: [
         (["--real-devices", "--no-real-devices"], "cannot be used together"),
         (["--no-real-devices", "--physical-simulator", "00000000-0000-0000-0000-00000000B001"], "--no-real-devices leaves out"),
@@ -54,8 +42,10 @@ struct RealDevicesTests {
             list.contains { $0 is PhysicalDeviceBackend || $0 is AndroidPhysicalBackend }
         }
         #expect(hasRealDevices(try backends([])))
+        #expect(hasRealDevices(try backends(["--real-devices"])))
         #expect(!hasRealDevices(try backends(["--hub", hub])))
         #expect(hasRealDevices(try backends(["--hub", hub, "--real-devices"])))
+        #expect(!hasRealDevices(try backends(["--hub", hub, "--no-real-devices"])))
         #expect(!hasRealDevices(try backends(["--no-real-devices"])))
         #expect(!hasRealDevices(try backends(["--android-only", "--no-real-devices"])))
         #expect(hasRealDevices(try backends(["--android-only"])))

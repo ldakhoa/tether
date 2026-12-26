@@ -177,7 +177,7 @@ error that it shows only what was saved.
 | `alert.failed` | The hub gave up on an [alert](fleet-alerts.md); `label` is the destination's name |
 | `device.provisioned`, `device.ready`, `warm-pool.replenishing`, `device.deleted` | A Mac created a disposable device, booted it (`number` is the boot in milliseconds), began making a fresh one, or deleted one. `reason` is why it deleted one that nobody had used: `memory_pressure`, `drained`, `released` (the supervisor asked for it) or `crashed`; a device that was held goes after its hold and has none |
 | `device.quarantined`, `device.crash-detected`, `memory.pressure-changed`, `disk.pressure-detected` | A Mac could not confirm a device's cleanup, saw a started device nobody held stop by itself, changed its memory pressure (`reason` is `normal`, `warning` or `critical`), or is low on disk (`number` is the GiB left) |
-| `simulator.problem-detected`, `simulator.service-restarted`, `simulator.recovered` | A Mac named a [problem with Xcode's simulator service](fleet-troubleshooting.md#simulators-on-a-mac) or one simulator (`reason`, such as `service_not_answering`), ended the service with `--recover-simulators`, or saw it work again |
+| `simulator.problem-detected`, `simulator.service-restarted`, `simulator.recovered` | A Mac reported a [simulator service problem](fleet-troubleshooting.md#simulators-on-a-mac), restarted the service or saw it work again. A `sandbox_` prefix gives the reason a simulator failed its [sandbox check](fleet-disposable-workers.md#simulators-in-a-sandbox). A recovery with reason `sandbox` records a passed check even if the hub has no previous failure on file. |
 | `device.boot_stalled` | A device was still starting after two minutes; `reason` is the stage it was in: `starting`, `state`, `bootstatus`, `display` or `interface` for a simulator, `booting` for an emulator. Once for each start, which goes on |
 | `device.creation_stalled` | A simulator or emulator was still being made after a minute; `reason` is `create` or `clone`. Once for each, and the work goes on. It has no ID yet, so no `device` is named |
 | `device.recovered`, `device.recovery_failed` | After the Mac restarted, a [worker slot](fleet-disposable-workers.md#after-the-mac-restarts) was cleared of what the last worker left there, or waits for a person |
@@ -423,6 +423,11 @@ log](#how-much-the-hub-logs), with `--since`, `--level` and `--lines`. The hub k
 since it started. Only lines with nothing in them but IDs, codes and names of settings leave its
 computer. One that may name an address, a file or a person stays there, and the command says how
 many did. No browser session can read the log, only an administrator token.
+
+In **Settings → Hub → Status**, open **Hub logs and local checks**. Choose a level, time range
+and line count, then copy the command to a terminal configured for this hub. Keep the token in
+the terminal. This panel also shows how to check a sample admission request on the hub computer
+and inspect a worker pool on its host.
 
 An administrator token reaches nothing else: no people, invitations or passwords, no new tokens, no
 Mac to add or remove and no Mac's token, no version of a pool whose owner did not allow it, no webhooks or their secrets, no builds or recordings, and

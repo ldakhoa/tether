@@ -27,7 +27,7 @@ struct SimulatorFeatureLiveTests {
     }
 
     func withSession(_ body: (SimulatorSession) async throws -> Void) async throws {
-        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        let session = try await LiveSimulator.backend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
         do {
             try await body(session)
         } catch {
@@ -158,19 +158,34 @@ struct SimulatorFeatureLiveTests {
 
     @Test func streamsAndReadsBackTheFixturesLog() async throws {
         try await withSession { session in
+            if LiveSimulator.sandbox != nil {
+                #expect(!session.capabilities.contains(.logs))
+                await #expect(throws: DeviceError.unsupported("reading logs in the simulator sandbox")) {
+                    try await session.recentLogs(matching: .everything, last: .seconds(120), limit: 50)
+                }
+                #expect(session.runningLogChildren == 0)
+                return
+            }
             try await ensureFixture(session)
             let filter = LogFilter(subsystem: FixtureApp.subsystem, messageContains: "fixture launched")
             let reader = Task { () -> LogEntry? in
                 for try await entry in session.logStream(matching: filter) { return entry }
                 return nil
             }
-            // `log stream` takes a moment to attach.
             for _ in 0..<20 where session.runningLogChildren == 0 { try await Task.sleep(for: .milliseconds(100)) }
-            try await Task.sleep(for: .seconds(2))
-            _ = try await session.launchApp(bundleID: FixtureApp.bundleID, options: AppLaunchOptions(terminateRunning: true))
+            // `log stream` takes a moment to attach, so the app is launched again until an entry arrives.
+            let launches = Task {
+                while !Task.isCancelled {
+                    _ = try await session.launchApp(bundleID: FixtureApp.bundleID, options: AppLaunchOptions(terminateRunning: true))
+                    try await Task.sleep(for: .seconds(2))
+                }
+            }
+            defer { launches.cancel() }
             let timeout = Task { try await Task.sleep(for: .seconds(30)); reader.cancel() }
             let streamed = try await reader.value
             timeout.cancel()
+            launches.cancel()
+            _ = await launches.result
             let entry = try #require(streamed, "no streamed entry within 30 s")
             #expect(entry.process == FixtureApp.name)
             #expect(entry.level == .notice)
@@ -184,20 +199,30 @@ struct SimulatorFeatureLiveTests {
     }
 
     @Test func invalidatingTheSessionEndsItsLogStreams() async throws {
-        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
-        let reader = Task { () -> Int in
-            var count = 0
-            for try await _ in session.logStream(matching: .everything) { count += 1 }
-            return count
+        let session = try await LiveSimulator.backend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        if LiveSimulator.sandbox != nil {
+            await #expect(throws: DeviceError.unsupported("reading logs in the simulator sandbox")) {
+                for try await _ in session.logStream(matching: .everything) { Issue.record("Unexpected log in a sandbox") }
+            }
+            #expect(session.runningLogChildren == 0)
+            await session.invalidate()
+            return
+        }
+        let (entries, arrived) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let reader = Task {
+            defer { arrived.finish() }
+            for try await _ in session.logStream(matching: .everything) { arrived.yield() }
         }
         for _ in 0..<50 where session.runningLogChildren == 0 { try await Task.sleep(for: .milliseconds(100)) }
         #expect(session.runningLogChildren == 1)
-        try await Task.sleep(for: .seconds(1))
+        let patience = Task { try await Task.sleep(for: .seconds(30)); arrived.finish() }
+        var first = entries.makeAsyncIterator()
+        #expect(await first.next() != nil, "no streamed entry within 30 s")
+        patience.cancel()
         await session.invalidate()
         let finished = Task { try await Task.sleep(for: .seconds(10)); reader.cancel() }
-        let count = try await reader.value
+        try await reader.value
         finished.cancel()
-        #expect(count >= 0)
         #expect(session.runningLogChildren == 0)
     }
 
@@ -315,7 +340,7 @@ struct SimulatorFeatureLiveTests {
             let fresh = SimulatedLocations(store: SimulatorBootState(directory: SimulatorBootState.defaultDirectory))
             #expect(session.bootTime != nil)
             #expect(fresh.location(for: udid, bootTime: session.bootTime)?.latitude == 10.5)
-            let other = try await SimulatorBackend().openSimulatorSession(for: DeviceID(udid))
+            let other = try await LiveSimulator.backend().openSimulatorSession(for: DeviceID(udid))
             #expect(try await other.settings().simulatedLocation?.longitude == 20.25)
             await other.invalidate()
 
@@ -391,13 +416,13 @@ struct SimulatorFeatureLiveTests {
             try await launchFixture(session)
             var updates = session.orientationUpdates().makeAsyncIterator()
             #expect(await updates.next() == .portrait)
+            let portraitFrame = try await element(id: "tap-target", in: session).frame
             try await session.setOrientation(.landscapeLeft)
             #expect(session.orientation == .landscapeLeft)
             #expect(await updates.next() == .landscapeLeft)
             // Frames stay in the display's native (portrait) space, so a tap at the reported
-            // centre must land on the turned button.
-            try await Task.sleep(for: .seconds(1))
-            let button = try await element(id: "tap-target", in: session)
+            // centre must land on the turned button. Its frame changes once the app has turned.
+            let button = try await element(id: "tap-target", in: session) { $0.frame != portraitFrame }
             let before = text(of: try await element(id: "tap-count", in: session))
             try await session.tap(at: CGPoint(x: button.frame.midX, y: button.frame.midY))
             _ = try await element(id: "tap-count", in: session) { text(of: $0) != before }
@@ -411,7 +436,7 @@ struct SimulatorFeatureLiveTests {
             try await launchFixture(session)
             let field = try await element(id: "field", in: session)
             try await session.tap(at: CGPoint(x: field.frame.midX, y: field.frame.midY))
-            try await Task.sleep(for: .seconds(1))
+            _ = try await element(id: "field", in: session) { $0.traits.contains("focused") }
             try await session.typeText("Tether 42!")
             _ = try await element(id: "field", in: session) { $0.value == "Tether 42!" }
             do {

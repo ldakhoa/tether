@@ -26,6 +26,7 @@ pub mod bitrate;
 pub mod connection;
 pub mod crypto;
 pub mod error;
+mod flight;
 pub mod framing;
 pub mod geometry;
 pub mod latency;

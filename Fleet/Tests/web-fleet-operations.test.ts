@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentStatus, guideLink, issueTitle, parseTags, pauseAgents, saveTags } from '../Web/src/macOperations.ts';
+import { agentStatus, guideLink, issueReason, issueTitle, parseTags, pauseAgents, saveTags } from '../Web/src/macOperations.ts';
 
 test('a paused Mac reports ongoing jobs and only says drained when it has no occupied slots', () => {
   const host = { connected: true, agent_draining: true, agent_slots: 2 };
@@ -32,6 +32,23 @@ test('attention shows units and links only to recognized guide paths', () => {
     assert.equal(guideLink({ kind: 'guide', anchor }), undefined);
   }
   assert.equal(guideLink({ kind: 'resume' }), undefined);
+});
+
+test('attention explains simulator sandbox failures and keeps unfamiliar reasons visible', () => {
+  const kind = 'simulator.sandbox-failed';
+  assert.equal(issueTitle({ kind }), 'Simulator unavailable after a failed sandbox check');
+  assert.match(issueReason({ kind, reason: 'sandbox_library_missing' }), /Reinstall Tether/);
+  assert.match(issueReason({ kind, reason: 'sandbox_too_many_ports' }), /1,024 ports/);
+  assert.match(issueReason({ kind, reason: 'sandbox_process_outside' }), /outside the sandbox/);
+  assert.match(issueReason({ kind, reason: 'sandbox_unusable_folder' }), /simulator has stopped/);
+  for (const reason of ['sandbox_no_process', 'sandbox_test_not_run', 'sandbox_test_reached', 'sandbox_test_failed']) {
+    assert.match(issueReason({ kind, reason }), /Check for a Tether update/);
+  }
+  assert.equal(issueReason({ kind, reason: 'sandbox_future' }), 'sandbox_future');
+  assert.equal(issueReason({ kind, reason: null }), null);
+  assert.equal(issueReason({ kind: 'host.refused', reason: 'sandbox_test_failed' }), 'sandbox_test_failed');
+  const anchor = 'fleet-disposable-workers.md#simulators-in-a-sandbox';
+  assert.ok(guideLink({ kind: 'guide', anchor })?.endsWith('/docs/' + anchor));
 });
 
 test('hub tags can be cleared or replaced with up to sixteen different names', () => {

@@ -72,7 +72,9 @@ struct AndroidNetworkLiveTests {
         let httpURL = "http://example.com/?tether=\(stamp)-http"
         let httpsURL = "https://example.com/?tether=\(stamp)-https"
         try await open(session, httpURL)
-        try await Task.sleep(for: .seconds(6))
+        _ = try await waitFor(.seconds(60)) {
+            await service.requests(for: id).first { $0.url == httpURL && $0.status != nil }
+        }
         try await open(session, httpsURL)
         let recorded = try await waitFor(.seconds(60)) {
             let requests = await service.requests(for: id)

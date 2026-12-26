@@ -219,6 +219,17 @@ struct SimulatorDebugControlsTests {
 }
 
 struct SimulatorMediaTests {
+    @Test func refusesMediaInTheSandboxBeforeOpeningFilesOrCallingSimctl() async throws {
+        let folder = FileManager.default.temporaryDirectory
+        let simctl = Simctl(developerDirectory: folder) { _, _, _, _ in
+            Issue.record("A sandboxed import must never reach Photos.")
+            return ProcessOutput(status: 0, standardOutput: "", standardError: "")
+        }
+        await #expect(throws: DeviceError.unsupported("importing media in the simulator sandbox")) {
+            try await SimulatorMedia.add([folder.appending(path: "missing.jpg")], to: "test-device", using: simctl, sandboxed: true)
+        }
+    }
+
     @Test func sendsImageAndVideoPathsTogetherAndReportsSimctlErrors() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

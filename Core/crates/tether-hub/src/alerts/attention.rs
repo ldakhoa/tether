@@ -2,8 +2,9 @@
 //!
 //! The list is built when it is asked for, from the same conditions the alerts are decided by
 //! ([`Watch::conditions`]) and four that raise no alert: a Mac paused for maintenance, a device
-//! out of use, something a Mac refuses to use and alerts that were given up. An alert can be about
-//! a single event; [`Standing`] keeps those here until their cause is over, or a day.
+//! out of use, something a Mac refuses to use, a simulator that was not in its sandbox and alerts
+//! that were given up. An alert can be about a single event; [`Standing`] keeps those here until
+//! their cause is over, or a day.
 
 use super::*;
 use crate::fleet::Inventory;
@@ -27,7 +28,7 @@ struct Noticed {
 
 /// The same for something in a worker pool. The Mac is the worker that brought it.
 struct InPool {
-    kind: Kind,
+    sort: Sort,
     mac: String,
     subject: Subject,
     count: Option<i64>,
@@ -45,6 +46,9 @@ fn in_pool(event: Event, detail: &Detail) -> Option<(String, String)> {
         Event::TargetMissed | Event::TargetMet => {
             format!("target/{}", more.baseline.as_deref().unwrap_or_default())
         }
+        Event::SimulatorProblem | Event::SimulatorRecovered => {
+            format!("sandbox/{}", more.baseline.as_deref().unwrap_or_default())
+        }
         Event::DeviceForeign | Event::DeviceForeignState | Event::DeviceForeignEnded => {
             format!("foreign/{slot}/{device}")
         }
@@ -60,6 +64,8 @@ pub(super) struct Standing {
     refused: HashMap<String, Noticed>,
     cleanup: HashMap<(String, String), Noticed>,
     lost: HashMap<(String, String), Noticed>,
+    /// Macs that said themselves that a simulator was not in its sandbox.
+    unsandboxed: HashMap<String, Noticed>,
     pools: HashMap<(String, String), InPool>,
     /// The pool each worker brought an event of last. Only a worker of a pool knows its word.
     members: HashMap<String, String>,
@@ -97,6 +103,7 @@ impl Standing {
         self.refused.remove(mac);
         self.cleanup.retain(|(id, _), _| id != mac);
         self.lost.retain(|(id, _), _| id != mac);
+        self.unsandboxed.remove(mac);
         self.pools.retain(|_, told| told.mac != mac);
         self.members.remove(mac);
         (self.untrusted).retain(|_, (subject, _)| subject.mac.as_deref() != Some(mac));
@@ -193,6 +200,18 @@ impl Standing {
                 self.cleanup.remove(&device());
             }
             Event::DeviceAbsent => keep(&mut self.lost, device(), stands()),
+            Event::SimulatorProblem if about_sandbox(reason) => {
+                keep(&mut self.unsandboxed, mac, stands());
+            }
+            Event::SimulatorRecovered if reason == Some("sandbox") => {
+                if self
+                    .unsandboxed
+                    .get(&mac)
+                    .is_some_and(|told| told.last <= at)
+                {
+                    self.unsandboxed.remove(&mac);
+                }
+            }
             Event::Draining => keep(&mut self.draining, mac, at),
             Event::Resumed => {
                 self.draining.remove(&mac);
@@ -217,22 +236,32 @@ impl Standing {
         detail: &Detail,
         noticed: Noticed,
     ) {
-        let (kind, part) = match event {
-            Event::PurgeFailed | Event::RecoveryFailed => {
-                (Kind::CleanupUnconfirmed, detail.device.as_deref())
+        let (sort, part) = match event {
+            Event::PurgeFailed | Event::RecoveryFailed => (
+                Sort::Alert(Kind::CleanupUnconfirmed),
+                detail.device.as_deref(),
+            ),
+            Event::TargetMissed => (
+                Sort::Alert(Kind::PoolBelowTarget),
+                detail.more.baseline.as_deref(),
+            ),
+            Event::SimulatorProblem if about_sandbox(detail.reason.as_deref()) => {
+                (Sort::SimulatorSandbox, detail.more.baseline.as_deref())
             }
-            Event::TargetMissed => (Kind::PoolBelowTarget, detail.more.baseline.as_deref()),
+            Event::SimulatorRecovered if detail.reason.as_deref() != Some("sandbox") => return,
             Event::DeviceForeign | Event::DeviceForeignState => {
-                (Kind::DeviceForeign, detail.device.as_deref())
+                (Sort::Alert(Kind::DeviceForeign), detail.device.as_deref())
             }
             Event::DevicePurged
             | Event::DeviceRecovered
             | Event::DeviceDeleted
             | Event::TargetMet
+            | Event::SimulatorRecovered
             | Event::DeviceForeignEnded => {
                 // The worker that made the device may have reported it under its own name. Any
                 // worker of the pool brings the end of it, and no Mac outside the pool does.
                 if event != Event::TargetMet
+                    && event != Event::SimulatorRecovered
                     && event != Event::DeviceForeignEnded
                     && let Some(gone) = &detail.device
                 {
@@ -258,10 +287,10 @@ impl Standing {
         let mut subject = Subject::of(detail);
         subject.part = part.map(str::to_owned);
         let told = InPool {
-            kind,
+            sort,
             mac: mac.to_owned(),
             subject,
-            count: detail.number.filter(|_| kind == Kind::PoolBelowTarget),
+            count: (detail.number).filter(|_| sort == Sort::Alert(Kind::PoolBelowTarget)),
             event: noticed,
         };
         keep(&mut self.pools, key, told);
@@ -298,10 +327,15 @@ impl Standing {
         self.lost.retain(|key, event| {
             known(&key.0) && now - event.at < LOST_FOR && !facts.inventory.listed.contains(key)
         });
+        self.unsandboxed
+            .retain(|mac, event| known(mac) && now - event.at < STANDS_FOR);
         // The supervisor says when a target is met or a device is gone, so those stay until then.
         self.pools.retain(|_, told| {
-            known(&told.mac)
-                && (told.kind != Kind::CleanupUnconfirmed || now - told.event.at < STANDS_FOR)
+            let ends = matches!(
+                told.sort,
+                Sort::Alert(Kind::CleanupUnconfirmed) | Sort::SimulatorSandbox
+            );
+            known(&told.mac) && (!ends || now - told.event.at < STANDS_FOR)
         });
         self.members.retain(|mac, _| known(mac));
         self.untrusted.retain(|_, (subject, event)| {
@@ -311,6 +345,12 @@ impl Standing {
         self.draining.retain(|mac, _| facts.paused.contains(mac));
         self.resting.retain(|mac| known(mac));
     }
+}
+
+/// Whether a problem of a simulator is that it was not in its sandbox (`"sandbox"` in a workers
+/// file), so that it was not offered.
+fn about_sandbox(reason: Option<&str>) -> bool {
+    reason.is_some_and(|reason| reason.starts_with("sandbox_"))
 }
 
 /// What the list needs beside [`Live`].
@@ -329,6 +369,7 @@ enum Sort {
     Alert(Kind),
     HostRefused,
     AlertFailed,
+    SimulatorSandbox,
     DeviceUnavailable,
     MacDrained,
 }
@@ -339,6 +380,7 @@ impl Sort {
             Sort::Alert(kind) => kind.name(),
             Sort::HostRefused => "host.refused",
             Sort::AlertFailed => "alert.failed",
+            Sort::SimulatorSandbox => "simulator.sandbox-failed",
             Sort::DeviceUnavailable => "device.unavailable",
             Sort::MacDrained => "mac.drained",
         }
@@ -357,6 +399,7 @@ impl Sort {
                     | Kind::BookingWaiting
                     | Kind::Test
             ),
+            Sort::SimulatorSandbox => true,
             Sort::HostRefused => true,
             _ => false,
         }
@@ -387,6 +430,7 @@ impl Sort {
             },
             Sort::HostRefused => "fleet-troubleshooting.md#what-a-host-refuses-to-trust",
             Sort::AlertFailed => "fleet-alerts.md#delivery",
+            Sort::SimulatorSandbox => "fleet-disposable-workers.md#simulators-in-a-sandbox",
             Sort::DeviceUnavailable => {
                 "fleet-troubleshooting.md#a-device-does-not-open-shows-no-picture-is-busy-or-the-session-ended"
             }
@@ -411,6 +455,7 @@ pub(super) fn guides() -> Vec<&'static str> {
     let others = [
         Sort::HostRefused,
         Sort::AlertFailed,
+        Sort::SimulatorSandbox,
         Sort::DeviceUnavailable,
         Sort::MacDrained,
     ];
@@ -424,7 +469,9 @@ impl Item {
             None => json!({ "kind": "resume" }),
         };
         let about_file = self.sort == Sort::Alert(Kind::SettingsRefused);
-        let about_baseline = self.sort == Sort::Alert(Kind::PoolBelowTarget);
+        // A single worker says it about its device, a supervisor about the baseline.
+        let about_baseline = self.sort == Sort::Alert(Kind::PoolBelowTarget)
+            || self.sort == Sort::SimulatorSandbox && self.subject.pool.is_some();
         let pool = self.subject.pool.as_ref();
         let part = self.subject.part.as_deref();
         json!({
@@ -519,11 +566,14 @@ impl Watch {
                 items.push(of_mac(Sort::Alert(kind), mac, Some(device), event));
             }
         }
+        for (mac, event) in &self.standing.unsandboxed {
+            items.push(of_mac(Sort::SimulatorSandbox, mac, None, event));
+        }
         for told in self.standing.pools.values() {
             let mut subject = told.subject.clone();
             subject.label = label(&told.mac, told.event.label.as_ref());
             items.push(Item {
-                sort: Sort::Alert(told.kind),
+                sort: told.sort,
                 subject,
                 name: None,
                 count: told.count,

@@ -60,6 +60,8 @@ they live in, and can then add each digest to the file:
 
 - A target can keep slots open for devices that do not exist yet, with `create` in place of a
   baseline. See [Slots that make a device on demand](#slots-that-make-a-device-on-demand).
+- A target of simulators can run them [in a sandbox](#simulators-in-a-sandbox) of macOS with
+  `"sandbox": true`.
 - One target can say `"learn_kinds"`: the supervisor then keeps a device of a kind that bookings asked
   for and nobody offered. See [Kinds learned from bookings](#kinds-learned-from-bookings).
 
@@ -206,6 +208,112 @@ launchctl disable gui/$(id -u)/com.example.tether-workers
 
 A disabled label refuses to load. Run `launchctl enable` with the same label before you
 bootstrap the agent again.
+
+### Simulators in a sandbox
+
+An app in a simulator is a process of the Mac's user, and reaches [what that user
+reaches](fleet-security.md#what-an-installed-build-can-reach). A target can keep its simulators in a
+sandbox of macOS instead:
+
+```json
+{ "baseline": "phone@1#<digest>", "ready": 1, "sandbox": true }
+{ "baseline": "tablet@1#<digest>", "ready": 1, "sandbox": { "ports": [8081, "3000-3010"] } }
+```
+
+Apps on such a device use the device's own files, the local network and the internet. The user's
+files, the Mac's programs, other processes, other simulators' data and the ports of the Mac's
+`localhost` are refused. What stays open is in the
+[security guide](fleet-security.md#simulators-in-a-sandbox): read it before you rely on the sandbox.
+It is a second layer and does not replace an account or a Mac of its own.
+
+- It is off unless the target asks for it, and goes with a baseline, a kind and a `create` target
+  for `ios` or `any`. With `any` it covers the simulators the slot makes, not the emulators. An
+  Android target is refused, and so is the `learn_kinds` target: the devices of learned kinds are not
+  in a sandbox.
+- `ports` names the ports of the Mac's `localhost` that apps may open, at most 32 ports and ranges
+  from 1024 on and 1024 ports together. They are fixed when the device boots. **Name `8081` for
+  Metro**, and every port that a holder's [`reverse` rule](fleet-files-and-ports.md#allow-only-some-ports)
+  is to use: another one is refused with `port_not_allowed`. A `forward` rule needs nothing here.
+  Every app on the simulator can reach whatever listens on a named port. Check each range and
+  leave out the hub, worker, adb server and emulator control ports. To let holders set port rules, include
+  `"ports"` in `limits.offer` in the workers file or start the worker with `--fleet-agent-ports`.
+  The Mac and the pool can restrict those ports further.
+- `--fleet-simulator-sandbox` and `--fleet-simulator-sandbox-ports 8081,3000-3010` do the same for a
+  worker you start by hand with `--fleet-simulator` or `--fleet-create`.
+- Use `--capabilities sandboxed` to require a sandbox. For a simulator that is off, starting,
+  stopping or still to be created, this means the worker requires the check before use.
+  The worker reports `booting` until the check and any saved app registration finish.
+  A simulator reported as `booted` has the capability only after passing the check for this boot.
+
+For an approved install from the hub, the Mac unpacks the simulator build into a private
+folder. The simulator can read the app there but cannot change it. The Mac removes the copy
+after the install, including when installation fails. Use a simulator build with one app
+and no links inside its bundle.
+
+The worker turns on application accessibility in the disposable simulator before it boots.
+This lets the home screen answer the first accessibility request. For a saved device the
+worker changes only the copy it created for the booking.
+
+**A simulator that is not in its sandbox is never offered.** macOS starts it without a sandbox, and
+without a word, when Tether's library cannot be loaded. So after every boot the Mac asks the kernel
+about each process of the device. A program on the device then tries to read a file, connect to
+undeclared loopback ports (over IPv4, over IPv6 and with an IPv4 address written as IPv6) and start
+a program on the Mac. If any of these actions succeeds or a process is outside the sandbox, the worker shuts the device down and exits.
+Every ten seconds the worker checks the processes again. If any process is outside the sandbox,
+the worker takes the device out of service and shuts it down.
+
+`worker status` gives the reason for the target and the slot. The supervisor logs
+`sandbox_failed`. The hub's [attention list](fleet-api.md#get-apioperationsattention) shows
+`simulator.sandbox-failed` once a [connected worker](#what-the-hub-learns-from-the-supervisor)
+delivers the report. If no worker can connect, check `worker status` on the Mac.
+A pool warning clears when any slot for that target reports a pass.
+The supervisor uses the order of reports. A worker can report a failed boot after shutting down
+the simulator, so a pass reported during that shutdown does not clear the later warning.
+A warning from a worker itself clears when that worker reports a pass. Both expire after a day.
+Run `worker check` or [`doctor workers`](fleet-cli.md#compare-a-worker-pool-with-its-records)
+to check for the library and the profile compiler before starting the pool. With `worker run`,
+the supervisor starts the worker. If either requirement is missing, the worker stops before
+making a device. The supervisor waits before trying again and stops the target after three
+[failed starts](#what-the-supervisor-does). This also applies to a sandboxed `any` worker,
+even when the request is for Android.
+
+| `problem` | What it says | What to do |
+| --- | --- | --- |
+| `sandbox_library_missing` | `TetherSimSandbox.dylib` is not next to Tether's programs | Install Tether again |
+| `sandbox_no_compiler` | This macOS does not take the profile | Update Tether, or leave the sandbox out |
+| `sandbox_too_many_ports` | More than 1024 ports together | Name fewer |
+| `sandbox_unusable_folder` | The simulator was still running, a folder is missing or unsafe, or the worker could not prepare or restore boot settings | Check the worker's state folder, the pool's `slots`, accessibility preferences and service settings for links, permissions or a damaged file |
+| `sandbox_process_outside`, `sandbox_no_process` | A process of the device was outside, or none was found | Usually a new macOS or Xcode: update Tether |
+| `sandbox_test_not_run`, `sandbox_test_reached`, `sandbox_test_failed` | The test on the device did not run, reached something of the Mac, or could not use the device's own files | As above |
+
+The sandbox uses functions of macOS that Apple does not document. If a macOS or Xcode change
+prevents the check from passing, the target stops offering simulators. A timeout after power on
+also takes an unchecked simulator out of service.
+
+Apps can still use the local network and the internet over IPv4; IPv6 is refused. They can read the
+user's global preferences, the arguments and environment of processes of the same user and shared memory with a known name.
+Use a separate macOS account for workloads you do not trust.
+
+The [security guide](fleet-security.md) describes what remains accessible. The sandbox grants
+no additional access to a holder. The Mac, the pool and the booking still have to allow each
+operation. Check the capabilities of the running device before using a tool.
+
+| Operation | On a simulator in a sandbox |
+| --- | --- |
+| Media import | Photos denies imports in the simulator sandbox. Tether refuses the request before copying a file. |
+| App installation and app defaults | Tether stages a temporary copy that the simulator can read and removes it after use. |
+| Launch | If the home screen does not recognize an installed app, Tether restarts the home screen on this simulator and tries once more. The simulator stays booted. |
+| Screen, live view, recording, elements, touch and text entry | Use the held simulator's screen and input services. |
+| App files, permissions, settings and language | Use the device's own data. Tether refuses paths through symbolic links. |
+| Crash reports | macOS writes them to the crash reports folder of the worker's user. Tether shows those of this device. |
+| Location, notifications and status bar | Use the simulator services available in the selected runtime and service tier. |
+| Face ID and Touch ID | Each request, including enrollment, needs [approval at the Mac](fleet-device-control.md), even with `--allow`. Workers started by `worker run` have nobody to ask and refuse it. |
+| View Inspector and Web Inspector | A hold offers the accessibility tree through `device elements`. It does not expose either inspector. |
+| Camera and microphone feeds | [Held devices](fleet-device-control.md) refuse feeds from the Mac. |
+| System logs | Unavailable. The runtime log reader refuses to run in a sandbox. The device omits `logs` and Tether refuses the request. |
+| Network capture and rules | A hold refuses direct traffic capture and changes to network conditions. For request details, run a flow with network evidence. |
+| Port forwarding | Declare each reverse port before boot. The booking's port restrictions still apply in both directions. |
+| Flows | Each step has the same requirements as the corresponding individual operation. |
 
 ### What the supervisor does
 
@@ -549,7 +657,9 @@ and the next ones are refused. A start that fails this way says that this user c
 `/dev/kvm`.
 
 Add the machine on the hub once for each slot with `tether-hub host add`, and save each token as
-for a Mac. Name only Android baselines, and keep approvals in the file, because nobody is there to
+for a Mac. Add `"offer": ["screen"]` to its `limits` to let the program that holds an emulator
+[show its live screen](fleet-device-control.md#show-a-held-device-in-your-own-program). Name only
+Android baselines, and keep approvals in the file, because nobody is there to
 answer (`create` targets need a Mac):
 
 ```json
@@ -620,6 +730,79 @@ On an x86_64 processor the emulators run x86_64 images, so the baseline names
 In a checkout of Tether, `Scripts/fixtures/fleet-linux-worker/run.sh` tries all of it on a machine you
 can spare: a hub, two slots, a CI job, a killed worker and, with `system`, the hardened units and the
 firewall table. Its first lines say what it needs and what it changes.
+
+### Android in a container, without KVM
+
+Many rented Linux machines have no `/dev/kvm`, and Google has no emulator for an ARM Linux machine.
+Such a machine can lend Android as a container on its own Docker engine instead. The workers file,
+leases, `status`, `recover`, drains and limits stay as above; only the baseline names a container
+image where the others name a system image.
+
+> **Use a machine you can spare, and lend it to people you trust.** Android's own `init` starts only
+> in a privileged container, and it shares the machine's kernel. A leased app is held in as on any
+> phone, but an app that breaks out of that has the whole machine. An emulator has a kernel of its
+> own in between: where KVM works, use one. See
+> [What a leased app reaches from a container](fleet-configuration.md#from-android-in-a-container).
+
+No worker does this by itself. It takes a baseline that names a container image, which only somebody
+on this machine makes with `baseline create`: neither a hub, an agent nor a target without a baseline
+can choose one.
+
+The machine needs:
+
+- **An image of Android 11 or later made for containers**, for its processor, that takes the settings
+  `androidboot.redroid_width`, `_height`, `_dpi` and `_gpu_mode` as arguments and has `nc`. Tether
+  has none of its own and downloads none: get the one you chose with `docker pull` and name it by its
+  digest, so that it cannot change under the same name.
+- **binder in its kernel.** `sudo modprobe binder_linux` loads it, and a file in
+  `/etc/modules-load.d` with the line `binder_linux` does so at each start. On Ubuntu it may be in
+  the package `linux-modules-extra-$(uname -r)`.
+- **Docker, reached from the account of the workers** (`sudo usermod -aG docker <account>`, then log
+  in again). Whoever may use the engine can become root on the machine, and so can this account. The
+  engine has to run on this machine and not be a rootless one.
+- **adb**, from the package `adb` or an Android SDK. Nothing else of the SDK, and no KVM.
+
+```sh
+sudo modprobe binder_linux
+docker pull example.com/android@sha256:<digest>
+tether-fleet worker setup ~/fleet/workers.json
+tether-fleet baseline create ~/fleet/pool box@1 \
+  --android phone@container/example.com/android@sha256:<digest>
+tether-fleet worker check ~/fleet/workers.json
+tether-fleet service install ~/fleet/workers.json
+```
+
+`worker check` says when the engine, binder, adb or the image is missing. Run the workers as a user
+unit, as here: the hardened system unit of `service print --system` keeps its account away from the
+engine.
+
+Android takes the machine it finds itself on for its phone. The worker changes, in each container,
+what Android's `init` does, and does not offer a device where that did not work:
+
+- The kernel's settings and what it says of the machine in `/sys` are read-only for Android, which
+  would change some of them for the whole machine until it restarts. It writes to its own loop
+  devices alone. One still changes:
+  `kernel.kptr_restrict` becomes 2, which hides more.
+- Android's services cannot set the machine's clock or load modules into its kernel.
+- Android sees no keyboard, sound card, graphics card or USB device of the machine, and none of the
+  kernel's tracing.
+
+Each lease gets a new container with a network and a data volume of its own, and all three are
+deleted with it. A killed worker leaves them, and `worker recover` removes them. What differs from an
+emulator:
+
+- A start takes 10 to 40 seconds with four processor threads. A container is given 3 GB of memory
+  unless the baseline says `--memory-mb`, and Android uses 1 to 1.5 GB of it.
+- An agent [never gets adb](fleet-files-and-ports.md#adb-on-a-held-emulator) on it. `worker check`
+  refuses `"offer": ["adb"]` for such a baseline.
+- Touches are made with one finger, through Android's `input`: a pinch is refused.
+- There is no console, so an agent cannot set a location or send a text message or a call.
+- The screen is drawn in software, and `traits.gpu` says so.
+- Its name in the list ends in "container)". An image without Google's translation runs native code
+  for the machine's own processor alone.
+
+In a checkout of Tether, `Scripts/fixtures/fleet-android-containers/run.sh` tries all of it with the
+image you name.
 
 ## A Windows PC
 
@@ -885,6 +1068,13 @@ records to point to the copy. This keeps the simulator from recreating folders o
 device that has already been deleted. If the worker cannot read or relocate the index, it leaves
 the copy closed for inspection.
 
+The simulator can still list installed apps at their old locations. When the saved device
+contains apps, the worker keeps the private, stopped copy in `FleetSeed` through the first
+boot. After any sandbox checks it installs the same apps over the existing ones, checks
+that iOS now locates the apps and their data on the new simulator, then removes the copy.
+It refuses the device if a bundle link leaves the app, the list of apps differs or an
+installation fails. Run `tether-fleet worker recover` if the worker was interrupted.
+
 The saved files are in `.tether-images` in the pool, readable by the worker's account alone, and never
 leave this Mac. A saved device is never started or changed: each worker compares the name, size, date and
 permissions of every file with the record while it copies them, and starts only the copy. On an APFS volume the copy is a clone, which
@@ -1144,7 +1334,7 @@ reports that as the capability `single_use`, `isolation=single_use` and
 
 | | New for each lease | Shared with the Mac and later leases |
 | --- | --- | --- |
-| iOS simulator | Its apps, app data, settings and keychain | The macOS account its apps run as, with that account's files, the runtime, the network and the kernel |
+| iOS simulator | Its apps, app data, settings and keychain | The macOS account its apps run as, with that account's files (unless it runs [in a sandbox](#simulators-in-a-sandbox)), the runtime, the network and the kernel |
 | Android emulator | Its disk: apps, data and settings | The emulator program, the system image, the SDK, ADB, the network and the macOS account that runs them |
 
 A worker that starts from a [saved device](#save-a-device-you-set-up) gives each lease a new copy of

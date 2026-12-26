@@ -79,6 +79,21 @@ struct DeviceMappingTests {
         #expect(record.descriptor.unavailabilityReason?.hasPrefix("Not connected") == true)
     }
 
+    @Test func aCabledDeviceThatCannotBeReachedIsNotToldToConnectACable() throws {
+        var phone = try device(Fixture.phoneID)
+        phone.properties?.connection?.state = "unavailable"
+        #expect(PhysicalMapping.record(for: phone)?.descriptor.canBePaired == false)
+        let cabled = try #require(PhysicalMapping.record(for: phone, isCabled: true)).descriptor
+        #expect(cabled.unavailabilityReason == DeviceDescriptor.cabledButNotReadyReason)
+        #expect(cabled.canBePaired)
+        // devicectl can leave the pairing out for a device this Mac does not know yet.
+        phone.properties?.connection?.pairingState = nil
+        phone.connectionProperties?.pairingState = nil
+        #expect(PhysicalMapping.record(for: phone, isCabled: true)?.descriptor.isNotPaired == true)
+        // The UDID as devicectl writes it and as USB reports it.
+        #expect(USBDeviceMonitor.serialNumber(forUDID: "00000000-00000000A001") == USBDeviceMonitor.serialNumber(forUDID: "0000000000000000a001"))
+    }
+
     @Test func simulatorsOnlyWhenAsked() throws {
         let simulator = try device(Fixture.simulatorID)
         #expect(PhysicalMapping.record(for: simulator) == nil)
@@ -261,7 +276,10 @@ struct DisplayMappingTests {
 
     @Test func lateScreenshotCannotOverwriteVideo() async throws {
         let info = DisplayInfo(pixelSize: CGSize(width: 20, height: 40), scale: 1)
-        let display = PollingDisplay(info: info) { throw CancellationError() }
+        let start = ContinuousClock.now
+        let elapsed = Mutex(Duration.zero)
+        let display = PollingDisplay(info: info, interval: .milliseconds(100), now: { start + elapsed.withLock { $0 } },
+                                     orientedSource: { throw CancellationError() })
         let image = try #require(IOSurface(properties: [.width: 20, .height: 40, .bytesPerElement: 4]))
         let video = try #require(IOSurface(properties: [.width: 20, .height: 40, .bytesPerElement: 4]))
         display.publish(video, video: true)
@@ -269,7 +287,7 @@ struct DisplayMappingTests {
         #expect(display.latestFrame?.surface === video)
         #expect(display.latestFrame?.sequence == 1)
         display.setLiveStream(true)
-        try await Task.sleep(for: .milliseconds(1100))
+        elapsed.withLock { $0 = .milliseconds(1100) }
         display.publish(image, video: false)
         #expect(display.latestFrame?.surface === video)
         #expect(display.latestFrame?.sequence == 1)

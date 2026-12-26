@@ -163,8 +163,8 @@ browsers until the server stops or five attempts fail.
 ### Mirror and control
 
 - **Unlock…** on a real iPhone or iPad with control set up opens the same keypad as the
-  [Mac app's mirror](devices.md#unlocking-an-iphone-or-ipad). Type the passcode, or check **Remember
-  Passcode** to save it on the Mac, with or without Touch ID, once it has unlocked the device. Digits go to
+  [Mac app's mirror](devices.md#unlocking-an-iphone-or-ipad). Type the passcode,
+  with **Keyboard** if it has letters, or check **Remember Passcode** to save it on the Mac, with or without Touch ID, once it has unlocked the device. Digits go to
   the device through the paired connection and are not kept. A saved passcode is used at the Mac
   and never sent to the page. The button is on the device's screen, only while the device is locked.
   - One saved with Touch ID asks for a fingerprint on the Mac's sensor, and the prompt names the
@@ -189,7 +189,7 @@ browsers until the server stops or five attempts fail.
 - A single device, a live grid of several devices, or a canvas of up to nine (below).
 - Trackpad and mouse scrolling are forwarded, a trackpad pinch zooms, and scrolling up from the
   bottom edge goes Home. With a mouse, hold Option (Alt) and drag to pinch with two fingers either
-  side of the centre of the screen.
+  side of the centre of the screen. Hold Shift too to move the two fingers together.
 - **Show Touches** draws your own taps and drags on the picture as marks that fade. It is on until
   turned off in Settings or More Actions.
 - The buttons on the sides of the drawn iPhone, iPad or Android device work: volume, lock or power,
@@ -448,6 +448,10 @@ canvas shows, which devices are on it and where, separately for each Mac it pair
 - Each canvas device streams at up to 60 frames a second, sized for how large it is drawn.
   Selecting another device keeps the streams running. Leaving the canvas or removing a device
   stops its stream. Several moving screens can use more bandwidth and encoding capacity.
+- A device that has been out of view for ten seconds, or in a hidden tab, stops streaming until it
+  comes back. It keeps its last picture meanwhile, and nothing else changes: you still hold it.
+  The Grid does the same. The selected device goes on while the page shows, and so does one with a
+  recording, a flow, a shared microphone or a touch in progress.
 - The host handles browser input in order on each device. A slow fold or screenshot on
   one device no longer holds up touches or keystrokes on the other devices. The host can
   process input for up to nine devices at once per browser connection.
@@ -842,10 +846,14 @@ backend](devices.md#android-emulator-streaming). This changes the connection bet
 and the Mac, separately from the browser's codec.
 
 If an established connection drops, the page tries to reconnect immediately. Repeated failures
-space out the retries, and coming back online prompts another attempt. A visible page also
-reconnects after eight unanswered one-second pings. During video streaming this drops to four
-if the page has received at least five pongs, the round trip is under 100 ms, no request
-is pending and no data arrives during those probes. Suspended timers do not count.
+space out the retries: a page in view waits at most 3 seconds between tries, so it is back soon
+after Tether or the Mac is, and 10 seconds after 10 minutes without an answer. A hidden page waits
+up to 30 seconds and tries at once when you return to it. The waits also grow to 30 seconds while
+the host answers but each new session is lost again. Coming back online prompts another attempt too.
+
+A visible page also reconnects after eight unanswered one-second pings. During video streaming this
+drops to four if the page has received at least five pongs, the round trip is under 100 ms, no
+request is pending and no data arrives during those probes. Suspended timers do not count.
 
 ## Reaching the page from another machine
 

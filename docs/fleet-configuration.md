@@ -412,6 +412,8 @@ the hub's) and `--mac-component-installs` (the Mac's `--component-installs`, for
 | `--component-installs <who>` | `TETHER_SERVE_COMPONENT_INSTALLS` | `off` | Who may have the hub install and remove [iOS runtimes and Android images](fleet-macs.md#from-the-hub) on this Mac: `off`, `administrators`, or `bookings`, which also lets [a booking that says so](fleet-macs.md#for-a-booking) have a system installed here. Not with `--demo` or a single-use worker. |
 | `--accept-android-licenses` | `TETHER_SERVE_ACCEPT_ANDROID_LICENSES` | off | With `--component-installs`: lets Tether accept, in your name, the licenses an Android image asks for. |
 | `--fleet-simulator`, `--fleet-emulator` | none | see [Adding Macs](fleet-macs.md#adding-macs) | With `--fleet-agents-only`: creates one private simulator (`<type>@<runtime>`) or emulator (`<profile>@<system image>`), retires it after the first lease and exits. See [Capacity and single-use workers](fleet-disposable-workers.md). |
+| `--fleet-simulator-sandbox` | none | off | With `--fleet-simulator`, or a `--fleet-create` that allows iOS: runs the simulator [in a sandbox](fleet-disposable-workers.md#simulators-in-a-sandbox) of macOS, and offers it only while it is in it. |
+| `--fleet-simulator-sandbox-ports <list>` | none | no port | With `--fleet-simulator-sandbox`: the ports of this Mac's `localhost` that its apps reach, such as `8081,3000-3010`. At most 32 entries from 1024 on and 1024 ports together. |
 | `--fleet-avd-idle-exit` | none | see [Capacity and single-use workers](fleet-disposable-workers.md) | Stops an Android emulator after it has been idle. |
 | `--fleet-baseline <name@version[#digest]>` | none | [Local baselines](fleet-disposable-workers.md#save-a-versioned-baseline) | Select one saved recipe or saved device in a private worker pool. Requires agent-only mode. Mutually exclusive with a direct simulator or emulator specification. |
 | `--fleet-create <rules>` | none | [Slots that make a device on demand](fleet-disposable-workers.md#slots-that-make-a-device-on-demand) | Start without a device and make one when a booking asks for it. The rules are the JSON of a `create` target, at most 4096 bytes; `tether-fleet worker run` passes them. Needs `--fleet-agents-only` and `--fleet-worker-pool`. Not with a baseline, `--fleet-worker-warm`, `--fleet-worker-idle` or `--fleet-worker-limit`. |
@@ -678,7 +680,9 @@ first; name the SMTP password's file in `TETHER_HUB_SMTP_PASSWORD_FILE`). It lea
 A Linux machine with KVM serves Android emulators to agents through the hub with one program,
 `tether-fleet`: no Tether app, no `tether` command and no Mac. The machine runs
 [a supervisor](fleet-disposable-workers.md#workers-on-a-linux-machine) that starts one
-`tether-fleet worker serve` per device. `doctor android --serve` says whether the machine is ready:
+`tether-fleet worker serve` per device. A machine without KVM can serve
+[Android in a container](fleet-disposable-workers.md#android-in-a-container-without-kvm), which this
+`doctor` does not look at; `worker check` does. `doctor android --serve` says whether the machine is ready:
 
 ```sh
 tether-fleet doctor android --serve
@@ -714,6 +718,7 @@ reads from `TETHER_HUB_TOKEN` only:
 | `--load-limit <percent>` | 80 | Give nobody the device above this processor or memory use, or `off`. The hub's own limit replaces it. |
 | `--memory-limit <percent>` | off | The same for memory alone, whatever the hub says. |
 | `--max-lease <duration>` | none | End a lease after this time even when its agent is busy. |
+| `--fleet-agent-screen` | off | Lets the program that holds the device show its live screen and touch it, over [a WebSocket of the hub](fleet-api.md#the-messages-of-a-screen-socket). The workers file sets it with `limits.offer`. |
 | `--json` | off | Write events as JSON lines, with the names a Mac's worker uses. |
 
 Nobody is at this machine to answer, so a tool that asks first on a Mac is refused unless `--allow`
@@ -755,8 +760,9 @@ the one in the emulator's announcement. The adb port of a `google_apis` or `defa
 nothing: whoever reaches it has a root shell in that emulator. Serve from a machine whose other
 users you trust. What a leased app reaches is another matter, below.
 
-`TETHER_ANDROID_AGENT_DEX` points at the UI tree reader when it is not beside the executable;
-without it the tree comes from `uiautomator`. On Linux, emulators draw in software
+`TETHER_ANDROID_AGENT_DEX` points at Tether's on-device program (`TetherAndroidAgent.dex`) when it is
+not beside the executable. Without it the UI tree comes from `uiautomator`, and the live screen is
+JPEG only: the device's row lists `screen` and not `screen_h264`. On Linux, emulators draw in software
 (`lavapipe`) unless a lease asks for the host's graphics. The emulator package brings Lavapipe
 with it, so the machine needs no graphics packages. Emulator 36.4.9 made it the default for
 software drawing, and the workers are checked with 37.3.10: update an older emulator. When an
@@ -834,6 +840,42 @@ table inet tether_fleet {
   device, run one emulator on that machine, or one machine per tenant.
 - To keep guests off your internal network too, put the machine in a network of its own. A rule by
   user has to leave the hub's address and the name server open.
+
+#### From Android in a container
+
+A worker whose baseline names [a container image](fleet-disposable-workers.md#android-in-a-container-without-kvm)
+has other limits, because its Android shares the kernel of the machine and runs in a privileged
+container. Root in it is root on the machine. So before it offers a device, the worker makes sure
+that nothing in this Android becomes root, and offers none where that does not hold:
+
+- The image's `su` is covered, and Android starts with `ro.debuggable=0`, so its adb daemon refuses
+  `adb root`.
+- The daemon accepts the key of this worker alone, and the dialog in which somebody could accept
+  another key is turned off.
+- No port is published. The worker reaches the daemon through the engine, and the port it opens on
+  the machine's loopback for its own adb server asks for that key.
+- Android cannot change the settings, the clock or the modules of the machine's kernel, nor see its
+  keyboards, sound cards, graphics cards and USB devices.
+
+What is left open: an app can write lines to the machine's kernel log, and it can open the device
+files that every account of a Linux machine can, such as `/dev/fuse` and `/dev/net/tun`.
+
+These are the limits of Android itself. A fault in Android or in the machine's kernel that gives an
+app root gives it the machine.
+
+What an app reaches from there:
+
+| | From a container |
+| --- | --- |
+| The machine's loopback (`localhost`) | Closed: the container has a loopback of its own. A Metro bundler on the machine has to listen on all its addresses. |
+| Another leased device | Closed: each container has a network of its own. |
+| The machine's addresses, and services that listen on all of them, such as SSH | Open. |
+| The local network and the internet | Open, as from the machine itself. |
+| The address where a cloud keeps a machine's credentials (`169.254.169.254`) | Open. |
+
+On a rented machine, turn off or restrict its metadata service and give the machine no role that
+matters. To close more, add rules to Docker's `DOCKER-USER` chain, which covers what containers send
+to other machines, and to the machine's `INPUT` chain, which covers the machine itself.
 
 ## `tether lend`
 
@@ -1062,7 +1104,7 @@ separate. See [One supervisor for a Mac's workers](fleet-disposable-workers.md#o
 | `limits.drain_grace` | `10m` | How long a held device keeps its lease during a drain, up to 24 hours. |
 | `limits.baseline_max_age` | none | Age at which a saved device counts as stale (`too_old`), in days or hours such as `30d` or `12h`, up to `3650d`. A warning only. |
 | `limits.approve` | none | Tools agents may use without approval on the Mac, as for `tether serve --allow`. |
-| `limits.offer` | none | What agents may use of the device they hold: `"files"`, `"ports"`, `"screen"` and `"adb"`, as [their options](#a-mac-that-joins-the-hub) on `tether serve`. `"adb"` goes to Android workers alone. Where the workers are `tether-fleet worker serve`, only `"adb"`. |
+| `limits.offer` | none | What agents may use of the device they hold: `"files"`, `"ports"`, `"screen"` and `"adb"`, as [their options](#a-mac-that-joins-the-hub) on `tether serve`. `"adb"` goes to Android workers alone. Where the workers are `tether-fleet worker serve`, only `"screen"` and `"adb"`. |
 | `save` | none | The names under which somebody who holds a device of this pool may [save it](fleet-disposable-workers.md#save-the-device-you-hold): up to 32, each a baseline's name without a version (`"shop"`) or the beginning of one (`"qa-*"`). Needs a Mac. |
 | `remote_remove` | `false` | Whether an administrator of the hub may have [a version removed](fleet-disposable-workers.md#remove-a-version-from-another-computer) that nothing here uses. |
 | `hub_updates` | `false` | Whether an administrator of the hub may have [this machine's Tether updated](fleet-operations.md#machines-that-only-run-workers) to a version they name, with every service of the installation the supervisor runs from. Needs a Mac and a workers service. |
@@ -1070,6 +1112,7 @@ separate. See [One supervisor for a Mac's workers](fleet-disposable-workers.md#o
 | `targets[].platform`, `targets[].model`, `targets[].os` | none | In place of `baseline`, all three together: `ios` or `android`, a device model or profile, and an OS version or API level. The recipe is made from what is installed. |
 | `targets[].create` | none | In place of a baseline: `platform` (`ios`, `android`, or `any` for [either](fleet-disposable-workers.md#slots-for-either-platform)), `models` and `os`, each a list of 1 to 32 patterns, for devices that are [made on demand](fleet-disposable-workers.md#slots-that-make-a-device-on-demand). With `any`, `limits.ios` and `limits.android` are at least 1 and together no less than `limits.total`. Each set of rules once. Needs a Mac. |
 | `targets[].learn_kinds` | none | Alone in one target, beside at least one other: `["ios"]`, `["android"]` or both. Keeps a started device of each [kind that bookings asked for often](fleet-disposable-workers.md#kinds-learned-from-bookings) and nobody offered. `ios` needs a Mac. |
+| `targets[].sandbox` | `false` | For simulators: `true`, or `{"ports": [8081, "3000-3010"]}`, runs them [in a sandbox](fleet-disposable-workers.md#simulators-in-a-sandbox) whose apps reach only these ports of the Mac's `localhost`. At most 32 ports and ranges from 1024 on, 1024 ports together. Not for Android or with `learn_kinds`. |
 | `targets[].slots` | required with `create` | How many workers wait for such a booking or serve one: 1 to 16. |
 | `targets[].ready` | required, not with `create` | Unused devices of this baseline to keep, 1 to 16; held devices do not count once every target has `ready` devices. |
 | `targets[].started` | 0 | How many free devices to boot ahead: a number up to `ready`, or `"learn"` (which counts held devices too). |

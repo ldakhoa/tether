@@ -310,6 +310,9 @@ of adb, of the emulators and of Tether stay refused when a list names them. Wher
 no device offers [`egress`](#lead-an-emulators-web-traffic-through-your-machine), which carries every
 port at once.
 
+A simulator [in a sandbox](fleet-disposable-workers.md#simulators-in-a-sandbox) narrows `reverse` once
+more: its apps reach only the ports its target names, so another one is refused the same way.
+
 The Mac checks both lists. A hub whose pool names ports therefore gives no ports to a Mac that runs a
 Tether version without this check. Without a list every port from 1024 is allowed, as before.
 
@@ -575,6 +578,7 @@ Mac, which answers that the hub needs an update, and a Mac without `--fleet-agen
 | `not_a_file` | A file is needed and you named a folder: `push_app` or `add_media` of a folder entry, `get` of a part of a folder, or a `push_app` or `pull_app` path where the app has a folder. | Name the file inside it. |
 | `not_a_folder` | A folder is needed and you named a file: an `.app` entry for `install` on a simulator that is a file, or a `push_app` or `pull_app` path that goes through a file of the app. | Name the folder, or correct the path. |
 | `unknown_app` | `push_app` or `pull_app` named an app that the Mac's list of installed apps does not have. When the Mac cannot read that list, the answer is `device_failed`. | Install the app, or check its identifier in the app list (`device_app`, action `list`). |
+| `sandbox_media` | Photos cannot import the entry in the simulator sandbox. | Use a simulator on a separate account without this option, or an emulator. |
 | `device_limit` | On an Android emulator, the file is larger than 64 MiB, or the `.apk` larger than 512 MiB. | Send a smaller file. |
 | "The channel ended before the Mac answered. Nothing was changed; ask again." | A `list` or `get` lost its channel. | Call it again. |
 | "End capture before changing the device through its files. …" | A flow capture is open. | End the capture first. |

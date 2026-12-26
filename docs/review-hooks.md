@@ -10,6 +10,13 @@ Webhooks are off by default. In the hub's state folder, beside `hub.sqlite3`, cr
 `review-hooks.json` and restart the hub. List only endpoints you operate or trust to receive
 review results for **every app**. Listing a URL permits registration; it doesn't subscribe it.
 
+In **Settings ▸ Webhooks**, administrators can expand the count of approved review destinations
+and enter an address under **Check a public destination**. The browser checks the format locally
+without contacting the receiver. For a new file, copy the JSON array below the field. If the
+hub already has approved destinations, append the single entry to the existing array. Keep
+the other entries and any private address settings intact. The hub operator must approve the
+change, save the file and restart the hub before anyone can register the webhook.
+
 ```json
 ["https://hooks.example.com/reviews"]
 ```
@@ -45,6 +52,10 @@ certificate authority must be in its trust store), and a name that does not end 
 `.internal`, `.localhost` or `.arpa`. It is the same word as in [alerts](fleet-alerts.md).
 
 ## Register a webhook
+
+Administrators can expand the destination count in **Settings ▸ Webhooks** to see
+the exact addresses loaded when the hub started. **Settings ▸ Hub ▸ Status** also shows whether
+the hub has a mail relay configured. Viewing these settings sends no messages.
 
 Administrators, developers and QA members can manage the team's registrations. In **Settings ▸
 Webhooks**, choose **New webhook**, enter the approved destination and choose whether to sign

@@ -3,6 +3,17 @@ import Synchronization
 import TetherCore
 import TetherSimulator
 
+/// The sandbox a slot's simulator has to be in, as the slot sees it.
+struct FleetSlotSandbox: Sendable {
+    /// Why the running simulator is not in its sandbox, or nil when it is.
+    var failure: @Sendable (DeviceID) async -> SimulatorSandboxFailure?
+    /// A checked boot of this slot's simulator succeeded.
+    var passed: @Sendable (DeviceID) -> Void
+    /// Tells the Mac's owner and the hub that the slot gave the simulator up. `wasRunning` is
+    /// false when it failed the check of its start.
+    var report: @Sendable (DeviceID, SimulatorSandboxFailure, _ wasRunning: Bool) -> Void
+}
+
 /// One private simulator behind a registry backend. A slot cannot adopt an existing
 /// device, even when its name matches. Retirement is terminal for this instance.
 actor FleetSimulatorSlot: DeviceBackend {
@@ -22,11 +33,29 @@ actor FleetSimulatorSlot: DeviceBackend {
     private var deletion = Deletion.pending
     private var operations = 0
     private var erasedMissingData = false
+    private let sandbox: FleetSlotSandbox?
+    private var savedApps: FleetSavedApps?
+    private enum Seed { case absent, present(FleetSimulatorSeed), unconfirmed }
+    private var seed: Seed
+    private var savedAppsPending: Bool { savedApps != nil }
+    private enum BootCheck { case idle, starting, rechecking }
+    private var bootCheck = BootCheck.idle
+    private var checkingBoot: Bool { bootCheck != .idle }
+    private var bootGeneration: UInt64 = 0
+    /// Set once the slot withdraws a simulator, including after an interrupted boot.
+    /// Read where a claim is admitted, outside this actor.
+    private let withdrawn = Mutex(false)
+    private nonisolated var lost: Bool { withdrawn.withLock { $0 } }
+    private let inventoryUpdates = Broadcaster<Void>(delivery: .latestOnly, replaysLatest: true)
 
     private init(
         source: any DeviceBackend, created: DeviceDescriptor, deviceSet: FleetDeviceSet?,
-        limits: FleetWorkerCapacity.Limits, syncs: @escaping @Sendable () -> Bool
+        limits: FleetWorkerCapacity.Limits, sandbox: FleetSlotSandbox?,
+        seed: FleetSimulatorSeed?, apps: FleetSavedApps?, syncs: @escaping @Sendable () -> Bool
     ) {
+        savedApps = apps
+        if let seed, apps != nil { self.seed = .present(seed) } else { self.seed = .absent }
+        self.sandbox = sandbox
         self.limits = limits
         self.syncs = syncs
         self.deviceSet = deviceSet
@@ -39,7 +68,8 @@ actor FleetSimulatorSlot: DeviceBackend {
     static func create(
         on source: any DeviceBackend, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID,
         deviceSet: FleetDeviceSet? = nil, seed: FleetSimulatorSeed? = nil,
-        limits: FleetWorkerCapacity.Limits = .standard, beforeProvisioning: () throws -> Void = {},
+        limits: FleetWorkerCapacity.Limits = .standard, sandbox: FleetSlotSandbox? = nil,
+        beforeProvisioning: () throws -> Void = {},
         syncs: @escaping @Sendable () -> Bool = { SimulatorPasteboardSync.isOn() }
     ) async throws -> FleetSimulatorSlot {
         let catalog = try await source.catalog()
@@ -65,20 +95,23 @@ actor FleetSimulatorSlot: DeviceBackend {
             throw error
         }
         // A copy of a saved device passes the same checks as a new one below.
-        let device = if let seed {
+        let (device, apps): (DeviceDescriptor, FleetSavedApps?) = if let seed {
             try await seed.create(name: name)
         } else {
-            try await source.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
+            (try await source.createDevice(name: name, templateID: templateID, runtimeID: runtimeID), nil)
         }
         guard !previous.contains(where: { $0.id == device.id }), !device.id.rawValue.isEmpty,
               device.name == name, device.backendID == source.id, device.kind == .simulator,
               device.platform == template.platform, device.osVersion == runtime.version,
               template.modelIdentifier == nil || device.modelIdentifier == template.modelIdentifier,
               device.state == .shutdown else {
+            if apps != nil { try await seed?.discard() }
             // Never attempt a compensating delete using an unverified provider response.
             throw DeviceError.operationFailed("Could not verify the new Fleet simulator \(name). Inspect the device set.")
         }
-        return FleetSimulatorSlot(source: source, created: device, deviceSet: deviceSet, limits: limits, syncs: syncs)
+        return FleetSimulatorSlot(
+            source: source, created: device, deviceSet: deviceSet, limits: limits, sandbox: sandbox,
+            seed: seed, apps: apps, syncs: syncs)
     }
 
     private func matches(_ device: DeviceDescriptor) -> Bool {
@@ -88,14 +121,36 @@ actor FleetSimulatorSlot: DeviceBackend {
     }
 
     private func visible(_ list: [DeviceDescriptor]) -> [DeviceDescriptor] {
-        guard !retired else { return [] }
+        guard !retired, !lost else { return [] }
         do { try deviceSet?.verifyDevice(created.id.rawValue) } catch { return [] }
         let rows = list.filter { $0.id == created.id }
-        return rows.count == 1 && matches(rows[0]) ? rows : []
+        guard rows.count == 1, var row = rows.first, matches(row) else { return [] }
+        // CoreSimulator can say booted before the check and app registration finish.
+        // Keep the cold offer while starting. A capability change ends the hub lease.
+        if bootCheck == .starting && row.state == .booted { row.state = .booting }
+        if sandbox != nil, created.inventoryCapabilities?.contains(.sandboxed) == true,
+           (bootCheck == .starting && row.state == .booting) || row.state == .shuttingDown {
+            row.inventoryCapabilities?.insert(.sandboxed)
+            row.inventoryCapabilities?.remove(.logs)
+        }
+        return [row]
     }
 
     func devices() async throws -> [DeviceDescriptor] {
-        visible(try await source.devices())
+        let started = checkingBoot
+        let rows = try await source.devices()
+        if started && !checkingBoot { return visible(try await source.devices()) }
+        return visible(rows)
+    }
+
+    // A notification queued during startup can arrive after the verified boot.
+    // Re-read it. A running device still has to supply its own sandbox evidence.
+    private func inventoryChange(_ list: [DeviceDescriptor]) async -> [DeviceDescriptor] {
+        let rows = visible(list)
+        guard sandbox != nil, !checkingBoot, let row = rows.first,
+              row.state == .booting || row.state == .booted,
+              row.inventoryCapabilities?.contains(.sandboxed) != true else { return rows }
+        return (try? await devices()) ?? visible(list)
     }
 
     func guestProcesses() async -> [pid_t] {
@@ -103,6 +158,7 @@ actor FleetSimulatorSlot: DeviceBackend {
     }
 
     func guestStopped() async -> Bool {
+        if lost, !retired { return true }
         guard !retired, operations == 0, !deleting, let rows = try? await source.devices() else { return false }
         let mine = visible(rows)
         return mine.count == 1 && mine[0].state == .shutdown
@@ -111,8 +167,22 @@ actor FleetSimulatorSlot: DeviceBackend {
     nonisolated func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task {
-                for await list in source.deviceChanges() {
-                    continuation.yield(await visible(list))
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask {
+                        for await list in self.source.deviceChanges() {
+                            continuation.yield(await self.inventoryChange(list))
+                        }
+                    }
+                    // A checked start can finish after the source's last booted report.
+                    // Withdrawal still removes the simulator before shutdown.
+                    group.addTask {
+                        for await _ in self.inventoryUpdates.stream() {
+                            if self.lost { continuation.yield([]) }
+                            else if let rows = try? await self.devices() { continuation.yield(rows) }
+                        }
+                    }
+                    await group.next()
+                    group.cancelAll()
                 }
                 continuation.finish()
             }
@@ -120,11 +190,13 @@ actor FleetSimulatorSlot: DeviceBackend {
         }
     }
 
-    private func begin(_ target: DeviceID) async throws {
-        guard target == created.id, !retired, try await devices().count == 1, !retired else {
+    @discardableResult
+    private func begin(_ target: DeviceID) async throws -> DeviceState {
+        guard target == created.id, !retired, let device = try await devices().first, !retired, !lost else {
             throw DeviceError.deviceNotFound(target.rawValue)
         }
         operations += 1
+        return device.state
     }
 
     // The worker may have waited hours since daemon startup. Re-read
@@ -133,7 +205,7 @@ actor FleetSimulatorSlot: DeviceBackend {
     nonisolated func verifyForClaim(warm _: Bool) throws {
         try deviceSet?.verifyForAccess(deviceID: created.id.rawValue)
         try checkPasteboard()
-        guard !retired else { throw DeviceError.deviceNotFound(created.id.rawValue) }
+        guard !retired, !lost else { throw DeviceError.deviceNotFound(created.id.rawValue) }
     }
 
     private nonisolated func checkPasteboard() throws {
@@ -147,21 +219,127 @@ actor FleetSimulatorSlot: DeviceBackend {
     }
 
     func boot(_ target: DeviceID, options: BootOptions) async throws {
-        try await begin(target)
+        let prior = try await begin(target)
         defer { operations -= 1 }
+        // A session can be requested as soon as CoreSimulator reports booted,
+        // before the sandbox check and the saved apps are ready.
+        if sandbox != nil || savedAppsPending {
+            guard operations == 1 else {
+                throw DeviceError.operationFailed("The Fleet simulator still has work in progress.")
+            }
+            bootCheck = prior == .booted && !savedAppsPending ? .rechecking : .starting
+            bootGeneration &+= 1
+        }
+        defer {
+            let starting = bootCheck == .starting
+            bootCheck = .idle
+            if starting && !lost && !retired { inventoryUpdates.send(()) }
+        }
         try Task.checkCancellation()
         try verifyForClaim(warm: false)
         if let deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory, limits: limits) }
-        try await source.boot(target, options: options)
-        try Task.checkCancellation()
-        try verifyForClaim(warm: false)
+        var bootCompleted = false
+        do {
+            try await source.boot(target, options: options)
+            bootCompleted = true
+            try Task.checkCancellation()
+            try verifyForClaim(warm: false)
+            if let savedApps {
+                try await restore(savedApps, on: target)
+                try await discardSeed()
+                try Task.checkCancellation()
+                try verifyForClaim(warm: false)
+                self.savedApps = nil
+            }
+            sandbox?.passed(target)
+        } catch let failure as SimulatorSandboxFailure {
+            await withdraw(failure, wasRunning: false)
+            throw failure
+        } catch {
+            // A timeout waiting for the home screen can leave a booted simulator whose
+            // sandbox check never ran. A confirmed cold device can still be repaired.
+            if (sandbox != nil || savedAppsPending), !retired {
+                let device = try? await devices().first
+                if (device?.state != .shutdown || (savedAppsPending && bootCompleted)), !retired {
+                    // A cancelled request or a late refusal of the claim also needs cleanup.
+                    // Neither says that the sandbox failed.
+                    let interrupted = bootCompleted || error is CancellationError || Task.isCancelled
+                    await withdraw(interrupted || sandbox == nil ? nil : .testNotRun, wasRunning: false)
+                }
+            }
+            throw error
+        }
+    }
+
+    // Never repeat a provider deletion that might have succeeded. Recovery
+    // inspects FleetSeed if the worker stops or deletion is not confirmed.
+    private func discardSeed() async throws {
+        switch seed {
+        case .absent: return
+        case .unconfirmed:
+            throw DeviceError.operationFailed("Unconfirmed FleetSeed removal. Inspect the slot before running tether-fleet worker recover.")
+        case .present(let copy):
+            seed = .unconfirmed
+            try await Task { try await copy.discard() }.value
+            seed = .absent
+        }
+    }
+
+    private func restore(_ apps: FleetSavedApps, on target: DeviceID) async throws {
+        // source.boot has already checked the sandbox, when present. No other
+        // session can open until this private session has closed.
+        let session = try await source.openSession(for: target)
+        do {
+            try await apps.register(in: session, freeDisk: limits.freeDisk) {
+                try Task.checkCancellation()
+                try self.verifyForClaim(warm: false)
+            }
+        } catch {
+            await session.invalidate()
+            throw error
+        }
+        await session.invalidate()
+    }
+
+    /// Looks at the running simulator again, for the whole life of the slot. One that has a
+    /// process outside its sandbox is taken from whoever holds it and shut down, and shut down
+    /// again at the next look when that did not work.
+    func checkSandbox() async {
+        guard !retired, !deleting else { return }
+        if !lost {
+            guard let sandbox else { return }
+            // A start checks by itself when it is done.
+            let observed = bootGeneration
+            guard operations == 0, let failure = await sandbox.failure(created.id),
+                observed == bootGeneration, !retired, !deleting, !lost else { return }
+            giveUp(failure, wasRunning: true)
+        }
+        guard let device = try? await source.devices().first(where: { $0.id == created.id }), matches(device),
+              device.state == .booted || device.state == .booting, !retired, !deleting else { return }
+        try? await source.shutdown(created.id)
+    }
+
+    private func withdraw(_ failure: SimulatorSandboxFailure?, wasRunning: Bool) async {
+        giveUp(failure, wasRunning: wasRunning)
+        // A cancelled boot or session must not cancel the shutdown.
+        await Task {
+            await checkSandbox()
+            if sandbox == nil { await checkSandbox() }
+        }.value
+    }
+
+    private func giveUp(_ failure: SimulatorSandboxFailure?, wasRunning: Bool) {
+        guard !lost else { return }
+        withdrawn.withLock { $0 = true }
+        inventoryUpdates.send(())
+        if let failure { sandbox?.report(created.id, failure, wasRunning) }
     }
 
     /// A slot's own simulator whose data folder is gone is erased, once, when the warm-up boot
     /// finds it so: the pool created it and nobody can hold it before the hub link starts. Any
     /// other device, and this one during a hold, gets the sentence that says how to erase it.
     func repairBeforeUse(after error: any Error) async throws -> Bool {
-        guard SimulatorServiceProblem.classify(error) == .deviceDataMissing, !erasedMissingData else { return false }
+        guard !savedAppsPending, SimulatorServiceProblem.classify(error) == .deviceDataMissing, !erasedMissingData else { return false }
         try await begin(created.id)
         defer { operations -= 1 }
         try verifyForClaim(warm: false)
@@ -186,15 +364,25 @@ actor FleetSimulatorSlot: DeviceBackend {
     func shutdown(_ target: DeviceID) async throws {
         try await begin(target)
         defer { operations -= 1 }
+        guard !checkingBoot else { throw DeviceError.operationFailed("The Fleet simulator is still starting.") }
         try await source.shutdown(target)
     }
 
     func openSession(for target: DeviceID) async throws -> any DeviceSession {
         try await begin(target)
         defer { operations -= 1 }
+        guard !checkingBoot, !savedAppsPending else {
+            throw DeviceError.operationFailed("The Fleet simulator is still starting. Try again when it is ready.")
+        }
         try Task.checkCancellation()
         try verifyForClaim(warm: false)
-        let session = try await source.openSession(for: target)
+        let session: any DeviceSession
+        do {
+            session = try await source.openSession(for: target)
+        } catch let failure as SimulatorSandboxFailure {
+            await withdraw(failure, wasRunning: true)
+            throw failure
+        }
         do {
             try Task.checkCancellation()
             try verifyForClaim(warm: false)
@@ -215,7 +403,7 @@ actor FleetSimulatorSlot: DeviceBackend {
         try await retire(removalTimeout: .seconds(120))
     }
 
-    func retire(removalTimeout: Duration) async throws {
+    func retire(removalTimeout: Duration, pollDelay: Duration = .milliseconds(100)) async throws {
         retirementStarted.withLock { $0 = true }
         guard deletion != .confirmed else { return }
         guard operations == 0, !deleting else {
@@ -223,6 +411,7 @@ actor FleetSimulatorSlot: DeviceBackend {
         }
         deleting = true
         defer { deleting = false }
+        try await discardSeed()
         if deletion == .pending {
             let rows = try await source.devices().filter { $0.id == created.id }
             guard rows.count == 1, matches(rows[0]) else {
@@ -255,7 +444,7 @@ actor FleetSimulatorSlot: DeviceBackend {
                 guard attempt < 3, inventory.count == 1, matches(inventory[0]) else {
                     throw DeviceError.operationFailed("The Fleet device set is still populated after deletion.")
                 }
-                try await Task.sleep(for: .milliseconds(100 << attempt))
+                try await Task.sleep(for: pollDelay * (1 << attempt))
             }
             try deviceSet.confirmRetirement()
         }

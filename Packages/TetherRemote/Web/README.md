@@ -505,6 +505,22 @@ last shows what waits in the network's own buffers, which the host cannot see. I
 target quickly to 85% of the rate that filled the link, and by 4% a second from there, until it is
 a tenth past that rate (`tether-remote/src/bitrate.rs`).
 
+A page of protocol version 18 also acknowledges every video frame as it comes (`VideoAck`), before
+it is decoded. The host then knows what is still on its way, also in relays and the network
+(`tether-remote/src/flight.rs`), and no longer judges the link by its own send queue or by the
+once-a-second report:
+
+- While more than a window's worth is on its way, or a frame has been for much longer than the link
+  needs, the host encodes no picture. It keeps the newest and sends it once there is room, so what is
+  shown is current and input replies do not wait behind old pictures. The window begins at 48 KB
+  and doubles with every round trip in which frames come in time.
+- When all frames have come over 100 ms late for half a second, the link is full. The target drops at
+  once to 85% of the rate at which they came, and the window to what the link holds in its own delay
+  and a tenth of a second. A stall that passes and delays that vary do not last that long.
+
+With an older page or an older host, neither side sends or expects acknowledgements, and the reports
+alone set the target.
+
 A link that stopped for a moment delivers what it held all at once. The browser's own decoder may
 work through such a burst until its oldest frame has waited 100 ms; the presenter shows only the
 newest. Past that, or with the software decoder past two waiting frames, the page drops frames and
@@ -702,8 +718,9 @@ When the host offers `passcode_keypad`, the toolbar of a connected real iPhone o
 **Unlock…**, the Mac app's keypad in a popover. Digits go to the device's own lock screen in the
 order they are clicked or typed on the keyboard; what is typed while a call is on its way goes out
 together in the next one. With **Remember Passcode** on, the digits are collected on the page, sent
-once when the code is complete and saved on the Mac after the unlock. A passcode that is already
-saved is used with **Unlock with Touch ID**, where the finger goes on the Mac's sensor, or **Unlock
+once when the code is complete and saved on the Mac after the unlock. A code that is not 4 or 6 digits
+long is complete with Return. **Keyboard** has a text field instead, for a passcode with letters,
+which is sent whole and then cleared. A passcode that is already saved is used with **Unlock with Touch ID**, where the finger goes on the Mac's sensor, or **Unlock
 with Saved Passcode**, which the Mac has to allow for browsers. **Ask Someone at the Mac** is the
 host's `request_unlock`; a host with only that tool has a button for it instead. While the device is
 locked, the same keypad also opens from a labelled **Unlock…** button at the top of its screen, except
@@ -1306,7 +1323,7 @@ measures a real simulator instead (`tether-remote-host --only <udid>` serves jus
 
 ```sh
 Scripts/bench-web.sh --build-only        # build first; the run itself never builds
-Scripts/with-simulator.sh <udid> Scripts/heavy.sh Scripts/bench-web.sh --simulator <udid>
+Scripts/with-simulator.sh <udid> Scripts/heavy.sh --alone Scripts/bench-web.sh --simulator <udid>
 ```
 
 The simulator must be named `TetherTest-...` and booted by `Scripts/with-simulator.sh`, which holds
@@ -1369,7 +1386,7 @@ In that shell, set `TETHER_BENCH_AGENT_DEVICE` to the agent-device executable bo
 export UDID="$TETHER_SIM_UDIDS"
 xcrun simctl install "$UDID" Packages/TetherViewProbe/Fixture/.build/Bench/ViewProbeFixture.app
 "$TETHER_BENCH_AGENT_DEVICE" open dev.tether.ViewProbeFixture --relaunch --launch-args crypto
-Scripts/heavy.sh Scripts/bench-web.sh touch --simulator "$UDID" --seconds 600 --warmup 3 \
+Scripts/heavy.sh --alone Scripts/bench-web.sh touch --simulator "$UDID" --seconds 600 --warmup 3 \
   --drag-rate 90 --out .reference/bench/touch.json --trace .reference/bench/touch
 exit
 ```

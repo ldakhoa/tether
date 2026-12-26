@@ -1,0 +1,32 @@
+[package]
+name = "tether-gateway"
+description = "Lets a device tool that speaks its own remote protocol use the devices of a Tether fleet."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes = "=1.12.2"
+http = "=1.6.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.0", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
+ring = "=0.17.14"
+serde_json.workspace = true
+tether-fleet-client = { path = "../tether-fleet-client" }
+tether-hub-link = { path = "../tether-hub-link" }
+tokio = { workspace = true, features = ["signal"] }
+uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+rawzip = "=0.5.3"
+tether-hub = { path = "../tether-hub" }
+tether-scratch = { path = "../tether-scratch" }
+tokio-util.workspace = true
+
+[lints]
+workspace = true

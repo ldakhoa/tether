@@ -138,7 +138,7 @@ async fn settle_times_out_cleanly_and_returns_the_changes_it_could_read() {
     assert_eq!(result["diff"]["added"][1]["ref"], "@e4");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn settle_waits_for_the_tree_and_display_token_to_stop_changing() {
     let h = Harness::new(vec![]);
     let phone = h.phone();
@@ -165,7 +165,7 @@ fn ticker(price: u32) -> UiElement {
     ])
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn settle_ends_when_only_text_keeps_changing() {
     let h = Harness::new(vec![]);
     let phone = h.phone();
@@ -184,7 +184,7 @@ async fn settle_ends_when_only_text_keeps_changing() {
     assert!((600..2_000).contains(&waited), "waited {waited} ms");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn settle_keeps_waiting_while_an_element_moves() {
     let h = Harness::new(vec![]);
     let phone = h.phone();
@@ -441,12 +441,12 @@ async fn assert_still_changing(case: &str, source: impl Fn(u32) -> UiElement) {
     assert_eq!(r["reason"], "timeout", "{case}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pixels_still_moving_static_tree() {
     assert_still_changing("frames_only", |_| screen("Welcome", "Continue", 250.0)).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn button_moves_sideways_and_changes_text() {
     assert_still_changing("moving_button", |i| {
         let mut tree = screen("Welcome", &format!("Next {i}"), 250.0);
@@ -456,12 +456,12 @@ async fn button_moves_sideways_and_changes_text() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn frames_after_one_text_change() {
     assert_still_changing("once", |i| ticker(if i == 0 { 900 } else { 901 })).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn slider_is_still_changing() {
     assert_still_changing("slider", |i| {
         let mut tree = screen("Welcome", "Continue", 250.0);
@@ -472,7 +472,7 @@ async fn slider_is_still_changing() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drifting_button_behind_ticker() {
     assert_still_changing("subpixel_drift", |i| {
         let mut tree = ticker(i);
@@ -482,7 +482,7 @@ async fn drifting_button_behind_ticker() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ticker_beside_webview_does_not_end_wait() {
     assert_still_changing("webview", |i| {
         let mut tree = ticker(i);
@@ -494,7 +494,7 @@ async fn ticker_beside_webview_does_not_end_wait() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn accessibility_hint_changes() {
     assert_still_changing("hint", |i| {
         let mut tree = screen("Welcome", "Continue", 250.0);
@@ -504,7 +504,7 @@ async fn accessibility_hint_changes() {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn changing_text_requires_explicit_opt_in() {
     let h = Harness::new(vec![]);
     let phone = h.phone();
@@ -514,7 +514,7 @@ async fn changing_text_requires_explicit_opt_in() {
     assert_eq!(r["reason"], "timeout");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tap_cannot_return_layout_quiet_during_loading() {
     let h = Harness::new(vec![]);
     let phone = h.phone();

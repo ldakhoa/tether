@@ -186,6 +186,35 @@ async fn nothing_of_a_device_with_retention_none_is_stored_and_its_deletion_is_c
         assert_eq!(code(&answer), (409, json!("nothing_kept")), "{route}");
     }
     ok(post(&format!("{run}/heartbeat"), json!({})).await);
+
+    // A result sent with a list of flows, which names the device or no device at all.
+    let named = json!({"status":"failed","durationMs":5,"steps":[],"deviceId":session,
+        "failureMessage":"A label of the screen."});
+    let mut unnamed = named.clone();
+    unnamed.as_object_mut().unwrap().remove("deviceId");
+    let runs = ok(setup.fleet.get("/api/v1/runs", &setup.cookie).await);
+    for result in [&named, &unnamed] {
+        let flows = json!([{"name":"Open"},{"name":"Pay","result":result}]);
+        let answer = post("/api/v1/runs", json!({"client":"test","flows":flows})).await;
+        assert_eq!(code(&answer), (409, json!("nothing_kept")));
+    }
+    let after = ok(setup.fleet.get("/api/v1/runs", &setup.cookie).await);
+    assert_eq!(after, runs);
+    let external =
+        json!({"client":"test","deferredCases":true,"flows":[{"name":"External command"}]});
+    let suite = ok(post("/api/v1/runs", external).await);
+    let suite = format!("/api/v1/runs/{}", suite["id"].as_str().unwrap());
+    let other = json!({"deviceId":"another","sessionId":"s"});
+    ok(post(&format!("{suite}/flows/0/start"), other).await);
+    let waiting = ok(setup.fleet.get(&suite, &setup.cookie).await);
+    let flows = json!([{"name":"Open","result":unnamed},{"name":"Pay","result":named}]);
+    let answer = post(&format!("{suite}/cases"), json!({"flows":flows})).await;
+    assert_eq!(code(&answer), (409, json!("nothing_kept")));
+    assert_eq!(
+        ok(setup.fleet.get(&suite, &setup.cookie).await),
+        waiting,
+        "a refused list changed the run"
+    );
     let kept = ok(setup.fleet.get(&run, &setup.cookie).await).to_string();
     assert!(!kept.contains(&session) && !kept.contains("A label of the screen."));
 

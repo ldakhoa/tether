@@ -216,6 +216,26 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         }
     }
 
+    @Test func aSandboxIsForSimulatorsThatTheWorkerMakes() throws {
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let dedicated = ["--hub", "https://fleet.example.com", "--fleet-agent-access", "--fleet-agents-only"]
+        let slot = dedicated + ["--fleet-simulator", "phone@runtime"]
+        let sandbox = ["--fleet-simulator-sandbox"]
+        #expect(try !DaemonOptions.parse(slot, environment: env).fleetSimulatorSandbox)
+        let plain = try DaemonOptions.parse(slot + sandbox, environment: env)
+        #expect(plain.fleetSimulatorSandbox && plain.fleetSimulatorSandboxPorts == nil)
+        let ports = sandbox + ["--fleet-simulator-sandbox-ports", "8081,3000-3010"]
+        #expect(try DaemonOptions.parse(slot + ports, environment: env).fleetSimulatorSandboxPorts == "8081,3000-3010")
+        let anything = ["--fleet-worker-pool", "/tmp/pool", "--fleet-create", #"{"platform":"any","models":["*"],"os":["*"]}"#]
+        #expect(try DaemonOptions.parse(dedicated + anything + sandbox, environment: env).fleetSimulatorSandbox)
+        let pixels = ["--fleet-worker-pool", "/tmp/pool", "--fleet-create", #"{"platform":"android","models":["*"],"os":["15"]}"#]
+        for invalid in [dedicated + sandbox, dedicated + pixels + sandbox, slot + ["--fleet-simulator-sandbox-ports", "8081"],
+                        slot + sandbox + ["--fleet-simulator-sandbox-ports", "80"],
+                        slot + sandbox + ["--fleet-simulator-sandbox-ports", "1024-2048"]] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(invalid, environment: env) }
+        }
+    }
+
     @Test func automationOnlyRequiresExplicitAccessAndDisablesBrowserPairing() throws {
         let hub = ["--hub", "https://fleet.example.com", "--fleet-agents-only"]
         let env = ["TETHER_HUB_TOKEN": "thub_host_test"]

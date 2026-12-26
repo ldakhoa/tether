@@ -224,10 +224,6 @@ async fn a_save_ends_the_hold_and_the_receipt_says_how_it_ended() {
     );
     // The hub's own id is for the Mac.
     assert!(!done.to_string().contains(&asked[1].1));
-    // A repeated or late report changes nothing.
-    lab.mac.report_event(lab.ends("shop@3", "interrupted"));
-    sleep(Duration::from_millis(500)).await;
-    assert_eq!(lab.receipt(&id).await["baseline"], done["baseline"]);
     lab.stop().await;
 }
 

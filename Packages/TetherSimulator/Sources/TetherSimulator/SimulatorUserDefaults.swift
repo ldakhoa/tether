@@ -119,7 +119,7 @@ extension SimulatorSession {
         try requireUserDefaults()
         let document = try SimulatorUserDefaults.importDocument(key: key, value: value)
         let location = try SimulatorUserDefaults.location(of: domain, in: try await userDefaultsLocations(of: bundleID))
-        let file = FileManager.default.temporaryDirectory.appending(path: "tether-defaults-\(UUID().uuidString).plist")
+        let file = (stagingDirectory ?? FileManager.default.temporaryDirectory).appending(path: "tether-defaults-\(UUID().uuidString).plist")
         do {
             try document.write(to: file, options: .atomic)
         } catch {

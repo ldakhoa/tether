@@ -765,6 +765,13 @@ pub enum ClientMessage {
         request_id: u32,
         request: StreamRequest,
     },
+    /// The client has this video frame and all before it (version 18). It goes out as the frame
+    /// comes in, before the frame is decoded: the host reads from it what is still on its way and
+    /// what the link carries. [`crate::ClientConnection`] sends it.
+    VideoAck {
+        stream_id: u32,
+        sequence: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -875,6 +882,7 @@ impl ClientMessage {
             {
                 5
             }
+            ClientMessage::VideoAck { .. } => 18,
             ClientMessage::ShowDeviceViews { .. } | ClientMessage::PreviewStream { .. } => 15,
             ClientMessage::TakeOverExact { .. } => 14,
             ClientMessage::ResumeSession { .. } => 13,

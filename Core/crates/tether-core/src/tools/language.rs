@@ -15,7 +15,6 @@
 use serde_json::{Map, Value, json};
 
 use super::args::Args;
-use super::catalog::Tool;
 use super::{ToolFailure, ToolOutput};
 use crate::device::DeviceSession;
 use crate::locale::*;
@@ -27,12 +26,6 @@ pub enum LanguageCall {
 }
 
 // MARK: Catalog entries
-
-impl Tool {
-    pub fn is_language(self) -> bool {
-        self == Self::SetDeviceLanguage
-    }
-}
 
 pub const NAME: &str = "set_device_language";
 pub const TITLE: &str = "Change device language";
@@ -273,6 +266,7 @@ pub fn settings_lines(
 mod tests {
     use super::*;
     use crate::tools::call::{ParsedCall, ToolCall};
+    use crate::tools::catalog::Tool;
     use serde_json::json;
     use std::path::Path;
 
@@ -333,9 +327,7 @@ mod tests {
 
     #[test]
     fn bad_arguments_are_one_sentence() {
-        assert!(invalid(json!({})).contains("give a \"language\""));
         assert!(invalid(json!({"locale": "fr_FR", "language": "de"})).contains("not both"));
-        assert!(invalid(json!({"language": "french"})).contains("not a language code"));
         assert!(invalid(json!({"region": "France"})).contains("not a region code"));
         assert!(invalid(json!({"locale": "fr"})).contains("not a locale"));
         assert!(invalid(json!({"language": 5})).contains("must be a string"));

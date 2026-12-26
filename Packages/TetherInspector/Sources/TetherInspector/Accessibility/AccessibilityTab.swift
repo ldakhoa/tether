@@ -274,6 +274,7 @@ private struct IssueDetails: View {
 private struct NavigatorSection: View {
     @Bindable var model: AccessibilityModel
     @FocusState private var isFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollViewReader { scroller in
@@ -297,7 +298,7 @@ private struct NavigatorSection: View {
             }
             .onChange(of: model.currentIndex) { _, index in
                 guard let index else { return }
-                withAnimation { scroller.scrollTo(index, anchor: .center) }
+                withAnimation(reduceMotion ? nil : .default) { scroller.scrollTo(index, anchor: .center) }
             }
         }
         .focusable()

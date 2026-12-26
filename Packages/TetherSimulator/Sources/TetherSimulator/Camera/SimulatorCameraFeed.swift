@@ -237,10 +237,13 @@ final class SimulatorCameraFeeds: Sendable {
         feed?.stop()
     }
 
+    /// Below the device's data folder.
+    static let folder = "tmp/dev.tether.camera"
+
     static func fileURL(udid: String, dataPath: String?) -> URL {
         let folder: URL
         if let dataPath {
-            folder = URL(filePath: dataPath, directoryHint: .isDirectory).appending(path: "tmp/dev.tether.camera", directoryHint: .isDirectory)
+            folder = URL(filePath: dataPath, directoryHint: .isDirectory).appending(path: Self.folder, directoryHint: .isDirectory)
         } else {
             folder = FileManager.default.temporaryDirectory.appending(path: "dev.tether.camera/\(udid)", directoryHint: .isDirectory)
         }

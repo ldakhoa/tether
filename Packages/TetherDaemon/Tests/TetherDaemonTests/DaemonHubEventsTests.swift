@@ -1,8 +1,27 @@
+import Dispatch
 import Foundation
 import Testing
+import TetherSimulator
 @testable import TetherDaemonCore
 
 @Suite struct DaemonHubEventsTests {
+    @Test func theSupervisorReadsTheReportTimeAsAStringOnlyForSandboxResults() throws {
+        for event in ["simulator_sandbox_failed", "simulator_sandbox_passed", "started"] {
+            let before = DispatchTime.now().uptimeNanoseconds
+            let line = try DaemonOutput.jsonLine(event, "Sandbox", fields: ["device": "Test"])
+            let after = DispatchTime.now().uptimeNanoseconds
+            #expect(line.last == 0x0A)
+            let fields = try JSONDecoder().decode([String: String].self, from: line)
+            #expect(fields["event"] == event && fields["device"] == "Test")
+            if event == "started" {
+                #expect(fields["reported_uptime_ns"] == nil)
+            } else {
+                let reported = try #require(fields["reported_uptime_ns"].flatMap { UInt64($0) })
+                #expect((before...after).contains(reported))
+            }
+        }
+    }
+
     @Test func passesOnTheFleetEventsWithTheirDeviceAndNothingElse() {
         let warmed = DaemonHubEvents.translate(
             "warmed",
@@ -16,6 +35,14 @@ import Testing
         let forwarded = DaemonHubEvents.translate(problem.0, fields: problem.2)
         #expect(forwarded?.event == "simulator_problem")
         #expect(forwarded?.reason == "service_version_unclear")
+        let sandbox = DaemonHubEvents.translate(
+            "simulator_sandbox_failed", fields: ["device": "Test", "problem": "sandbox_process_outside"]
+        )
+        #expect(sandbox?.event == "simulator_problem" && sandbox?.device == "Test" && sandbox?.reason == "sandbox_process_outside")
+        let passed = DaemonHubEvents.translate("simulator_sandbox_passed", fields: ["device": "Test"])
+        #expect(passed?.event == "simulator_recovered" && passed?.device == "Test" && passed?.reason == "sandbox")
+        // A hub keeps a code of at most 32 characters.
+        #expect(SimulatorSandboxFailure.allCases.allSatisfy { "sandbox_\($0.word)".utf8.count <= 32 })
         let stalled = DaemonHubEvents.translate("boot_stalled", fields: ["device": "Test", "stage": "bootstatus"])
         #expect(stalled?.event == "boot_stalled" && stalled?.device == "Test" && stalled?.reason == "bootstatus")
         let creation = DaemonHubEvents.translate("creation_stalled", fields: ["stage": "clone"])

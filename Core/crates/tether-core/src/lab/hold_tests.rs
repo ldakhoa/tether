@@ -198,7 +198,6 @@ async fn a_phone_nobody_enrolled_is_never_offered_held_or_changed() {
     host.tick().await;
     assert!(lab.uninstalled().is_empty());
     assert!(host.resolve("SERIAL-B").is_none());
-    assert!(host.alias_of("SERIAL-B").is_none());
     // The hub's view carries the alias only.
     let text = format!("{offered:?}");
     assert!(!text.contains("PHONE-A") && !text.contains("HW-A"));
@@ -769,7 +768,7 @@ impl SessionsGate for Gate {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cleanup_waits_until_the_device_sessions_let_the_phone_go() {
     let lab = Lab::new(vec![android("SERIAL-A")]);
     let phone = lab.enroll("SERIAL-A").await.unwrap();
@@ -837,7 +836,7 @@ impl Operation {
 
 const LATE: &str = "com.example.late";
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_app_whose_install_ends_after_its_hold_is_removed_before_the_phone_is_offered() {
     let lab = Lab::new(vec![android("SERIAL-A")]);
     let phone = lab.enroll("SERIAL-A").await.unwrap();

@@ -91,7 +91,7 @@ public struct BrowserUnlock: Sendable {
                 guard keys.count == names.count else { return nil }
                 self = .press(keys)
             case "enter" where extra.isSubset(of: ["code", "remember"]):
-                guard let text = object["code"] as? String, let code = Passcode(text), code.isNumeric, [4, 6].contains(text.count)
+                guard let text = object["code"] as? String, let code = Passcode(text), code.isTypeableOnLockScreen
                 else { return nil }
                 switch object["remember"] {
                 case nil: self = .enter(code, .no)

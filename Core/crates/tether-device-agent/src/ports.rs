@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use tether_core::model::DeviceKind;
 use tether_core::tools::ToolHost;
 use tether_hub_link::lease::Code;
+use tether_hub_link::lease::port_list::PortList;
 use tether_hub_link::lease::ports::broker::{Socket, SocketOwner};
 use tether_hub_link::lease::ports::emulator::{AdbLogin, Emulator};
 use tether_hub_link::lease::ports::simulator::Simulator;
@@ -26,6 +27,12 @@ pub trait DevicePorts: Send + Sync {
     /// Whether Tether or another tool of this machine needs loopback port `port`, also while
     /// nothing listens on it. Answers at once.
     fn reserves_port(&self, port: u16) -> bool;
+
+    /// The loopback ports an app in one of this machine's simulators reaches, when the simulators
+    /// run in a sandbox. None when nothing limits them.
+    fn sandbox_ports(&self) -> Option<PortList> {
+        None
+    }
 
     /// The loopback port the adb daemon of emulator `device` answers on, while it runs.
     async fn adb_port(&self, device: String) -> Option<u16>;
@@ -91,7 +98,10 @@ impl HeldPorts {
             let devices = self.tools.registry.devices(false).await;
             let held = devices.iter().find(|device| device.id == self.device.id);
             let way: Arc<dyn PortDevice> = match held.ok_or(Code::DeviceFailed)?.kind {
-                DeviceKind::Simulator => Arc::new(Simulator::new(self.device.clone())),
+                DeviceKind::Simulator => {
+                    let ports = self.device.ports.sandbox_ports();
+                    Arc::new(Simulator::new(self.device.clone()).reaching(ports))
+                }
                 DeviceKind::Emulator => Arc::new(Emulator::new(self.device.clone())),
                 DeviceKind::Physical => return Err(Code::Unsupported),
             };
@@ -127,6 +137,10 @@ impl PortDevice for HeldPorts {
             Some(egress) => egress.clear().await,
             None => Ok(()),
         }
+    }
+
+    async fn reachable(&self) -> Result<Option<PortList>, Code> {
+        self.way().await?.reachable().await
     }
 
     async fn check_forward(&self, port: u16) -> Result<(), Code> {
@@ -176,6 +190,9 @@ mod tests {
         fn reserves_port(&self, port: u16) -> bool {
             port == RESERVED
         }
+        fn sandbox_ports(&self) -> Option<PortList> {
+            Some(PortList::parse("8081").unwrap())
+        }
         async fn adb_port(&self, device: String) -> Option<u16> {
             self.0.lock().unwrap().push(format!("{device} adb"));
             None
@@ -210,9 +227,13 @@ mod tests {
         assert_eq!(refused, Some(Code::NothingListening));
         let asked = mac.0.lock().unwrap().clone();
         assert_eq!(asked, ["FAKE-IPHONE owns 8081", "FAKE-IPHONE owns 8081"]);
+        let reachable = simulator.reachable().await.unwrap().unwrap();
+        assert!(reachable.contains(8081) && !reachable.contains(3000));
         assert!(simulator.close().await);
 
         let (emulator, mac) = held(DeviceKind::Emulator, DevicePlatform::Android);
+        // An emulator has a loopback interface of its own.
+        assert_eq!(emulator.reachable().await, Ok(None));
         let refused = emulator.connect(8081).await.err();
         assert_eq!(refused, Some(Code::DeviceFailed));
         assert_eq!(*mac.0.lock().unwrap(), ["FAKE-IPHONE adb"]);

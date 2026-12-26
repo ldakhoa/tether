@@ -67,6 +67,13 @@ pub trait PortDevice: Send + Sync + 'static {
         Ok(())
     }
 
+    /// The ports of the device's own `localhost` that its apps reach at all, when something on
+    /// the Mac limits them: a simulator in a sandbox reaches only the ports named for it. None
+    /// for any. A reverse rule for another port would never carry a connection.
+    async fn reachable(&self) -> Result<Option<PortList>, Code> {
+        Ok(None)
+    }
+
     /// Whether the client may have a rule for `localhost:port` on the device.
     /// [`Self::connect`] checks again: what the port leads to can change while the rule is open.
     async fn check_forward(&self, port: u16) -> Result<(), Code>;
@@ -162,18 +169,32 @@ impl Ports {
     ) -> Option<Answer> {
         match head {
             Head::Reverse { port } => {
-                if let Some(refused) = self.not_allowed(port, pool) {
+                let sandbox = match self.device.reachable().await {
+                    Ok(sandbox) => sandbox,
+                    Err(code) => return Some(code.into()),
+                };
+                if let Some(refused) = self.not_allowed(port, pool, sandbox.as_ref()) {
                     return Some(refused);
                 }
                 self.reverse(stream, port, false, opener, stall).await
             }
             // All of a device's web traffic is more than the ports somebody named.
-            Head::Egress { .. } if self.own.is_some() || pool.is_some() => Some(Answer {
-                message: NO_EGRESS.into(),
-                ..Code::NotAllowed.into()
-            }),
-            Head::Egress { port } => self.reverse(stream, port, true, opener, stall).await,
-            Head::Forward { port } => match self.not_allowed(port, pool) {
+            Head::Egress { port } => {
+                let restricted = self.own.is_some()
+                    || pool.is_some()
+                    || match self.device.reachable().await {
+                        Ok(list) => list.is_some(),
+                        Err(code) => return Some(code.into()),
+                    };
+                if restricted {
+                    return Some(Answer {
+                        message: NO_EGRESS.into(),
+                        ..Code::NotAllowed.into()
+                    });
+                }
+                self.reverse(stream, port, true, opener, stall).await
+            }
+            Head::Forward { port } => match self.not_allowed(port, pool, None) {
                 Some(refused) => Some(refused),
                 None => self.forward(stream, port).await,
             },
@@ -182,12 +203,19 @@ impl Ports {
         }
     }
 
-    /// The refusal of a rule for `port` that the Mac's list or the pool's leaves out, naming
-    /// what each list allows. A port below [`MIN_DEVICE_PORT`] is refused as a wrong request.
-    fn not_allowed(&self, port: u16, pool: Option<&PortList>) -> Option<Answer> {
+    /// The refusal of a rule for `port` that the Mac's list, the pool's or the one of the
+    /// device's `sandbox` leaves out, naming what each list allows. A port below
+    /// [`MIN_DEVICE_PORT`] is refused as a wrong request.
+    fn not_allowed(
+        &self,
+        port: u16,
+        pool: Option<&PortList>,
+        sandbox: Option<&PortList>,
+    ) -> Option<Answer> {
         let lists = [
             ("This Mac allows", self.own.as_ref()),
             ("Its pool allows", pool),
+            ("The sandbox of this simulator allows", sandbox),
         ];
         let allows =
             |(_, list): &(&str, Option<&PortList>)| list.is_none_or(|list| list.contains(port));
@@ -327,7 +355,7 @@ impl Ports {
         pool: Option<&PortList>,
         linger: Duration,
     ) -> Option<Answer> {
-        if let Some(refused) = self.not_allowed(port, pool) {
+        if let Some(refused) = self.not_allowed(port, pool, None) {
             return Some(refused);
         }
         if port < MIN_DEVICE_PORT {

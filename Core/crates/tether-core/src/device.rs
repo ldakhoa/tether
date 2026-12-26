@@ -237,12 +237,7 @@ pub trait DeviceSession: Send + Sync {
     }
 
     async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
-        self.send_touch(TouchPhase::Began, from).await?;
-        if let Err(error) = move_finger(self, from, to, duration, std::convert::identity).await {
-            let _ = self.send_touch(TouchPhase::Cancelled, to).await;
-            return Err(error);
-        }
-        self.send_touch(TouchPhase::Ended, to).await
+        drag_touch(self, from, to, duration).await
     }
 
     /// One unbroken stroke through every point of `path`, at a steady speed over `duration`.
@@ -919,7 +914,9 @@ pub trait DeviceSession: Send + Sync {
     }
 }
 
-async fn hold_touch<S: DeviceSession + ?Sized>(
+/// Finger 0 down at `at`, held for `duration` and lifted: what [`DeviceSession::tap`] and
+/// [`DeviceSession::long_press`] do unless a session has a better way.
+pub async fn hold_touch<S: DeviceSession + ?Sized>(
     session: &S,
     at: Point,
     duration: Duration,
@@ -930,6 +927,22 @@ async fn hold_touch<S: DeviceSession + ?Sized>(
         return Err(error);
     }
     session.send_touch(TouchPhase::Ended, at).await
+}
+
+/// Finger 0 from `from` to `to` over `duration`: what [`DeviceSession::swipe`] does unless a
+/// session has a better way.
+pub async fn drag_touch<S: DeviceSession + ?Sized>(
+    session: &S,
+    from: Point,
+    to: Point,
+    duration: Duration,
+) -> DeviceResult<()> {
+    session.send_touch(TouchPhase::Began, from).await?;
+    if let Err(error) = move_finger(session, from, to, duration, std::convert::identity).await {
+        let _ = session.send_touch(TouchPhase::Cancelled, to).await;
+        return Err(error);
+    }
+    session.send_touch(TouchPhase::Ended, to).await
 }
 
 pub(crate) async fn controlled_swipe(
@@ -1038,11 +1051,6 @@ impl PinchPath {
             start_radius: clamp(base / factor),
             end_radius: clamp(base * factor),
         }
-    }
-
-    /// The scale the clamped path actually produces.
-    pub fn effective_scale(&self) -> f64 {
-        self.end_radius / self.start_radius
     }
 
     pub fn radius_at(&self, progress: f64) -> f64 {
@@ -1982,7 +1990,7 @@ mod tests {
         let screen = Some(Size::new(402.0, 874.0));
         let zoom_in = PinchPath::new(Point::new(201.0, 437.0), 2.0, screen);
         assert!(zoom_in.end_radius > zoom_in.start_radius);
-        assert!((zoom_in.effective_scale() - 2.0).abs() < 1e-9);
+        assert!((zoom_in.end_radius / zoom_in.start_radius - 2.0).abs() < 1e-9);
         let zoom_out = PinchPath::new(Point::new(201.0, 437.0), 0.5, screen);
         assert!(zoom_out.end_radius < zoom_out.start_radius);
         assert!(
@@ -2001,9 +2009,7 @@ mod tests {
             }
         }
         // A nonsense scale does not move the fingers.
-        assert_eq!(
-            PinchPath::new(Point::new(100.0, 100.0), f64::NAN, screen).effective_scale(),
-            1.0
-        );
+        let still = PinchPath::new(Point::new(100.0, 100.0), f64::NAN, screen);
+        assert_eq!(still.end_radius, still.start_radius);
     }
 }

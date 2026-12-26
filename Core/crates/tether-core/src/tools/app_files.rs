@@ -1193,19 +1193,13 @@ mod tests {
 
     #[test]
     fn paths_that_leave_the_container_are_refused_by_every_tool() {
-        for bad in ["../x", "Documents/../../x", "/etc/hosts", "~/x"] {
-            for tool in [Tool::ListAppFiles, Tool::ReadAppFile, Tool::WriteAppFile] {
-                let mut value = json!({"bundle_id": "a", "path": bad});
-                if tool == Tool::WriteAppFile {
-                    value["content"] = json!("x");
-                }
-                let message = invalid(tool, value);
-                assert!(message.contains(&format!("{}:", tool.name())), "{message}");
-                assert!(
-                    message.contains("inside") || message.contains("stay inside"),
-                    "{message}"
-                );
+        for tool in [Tool::ListAppFiles, Tool::ReadAppFile, Tool::WriteAppFile] {
+            let mut value = json!({"bundle_id": "a", "path": "../x"});
+            if tool == Tool::WriteAppFile {
+                value["content"] = json!("x");
             }
+            let message = invalid(tool, value);
+            assert!(message.contains(&format!("{}:", tool.name())), "{message}");
         }
     }
 

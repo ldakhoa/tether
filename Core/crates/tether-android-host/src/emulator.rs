@@ -600,7 +600,7 @@ pub fn arguments(name: &str, console_port: u16, grpc_port: u16, spec: &AvdSpec) 
 /// with the same command, seconds before the crash that would open a dialog. Android's question
 /// whether to close an app that does not respond is answered here, as nobody holds the device yet:
 /// the app ends, and Android starts its own ones again.
-async fn home_shows(adb: &Adb, serial: &str) -> Result<(), &'static str> {
+pub(crate) async fn home_shows(adb: &Adb, serial: &str) -> Result<(), &'static str> {
     let shows = match adb
         .shell(
             serial,
@@ -652,7 +652,7 @@ fn home_question(sandboxed: bool) -> String {
 
 /// Whether the screen shows more than one colour: a booted system that has not drawn yet sends
 /// a black picture.
-async fn screen_draws(adb: &Adb, serial: &str) -> bool {
+pub(crate) async fn screen_draws(adb: &Adb, serial: &str) -> bool {
     let Ok(data) = adb
         .exec(
             serial,
@@ -902,7 +902,7 @@ exec -a "$0" {program} "$0" "$@"
             .await
             .unwrap();
         announced(&emulator).await;
-        sleep(Duration::from_secs(1)).await;
+        sleep(Duration::from_millis(300)).await;
         assert!(calls.lock().unwrap().is_empty());
         emulator.stop(&world).await.unwrap();
     }

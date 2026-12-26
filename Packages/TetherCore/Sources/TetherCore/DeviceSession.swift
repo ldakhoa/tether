@@ -64,6 +64,9 @@ public struct DeviceCapabilities: OptionSet, Hashable, Sendable, Codable {
     public static let actionButton = DeviceCapabilities(rawValue: 1 << 17)
     /// `send(_:)` works: an Android emulator whose console is reachable.
     public static let emulatorEvents = DeviceCapabilities(rawValue: 1 << 18)
+    /// A running simulator passed the macOS sandbox check for this boot. A powered-off
+    /// simulator or a blueprint requires the check before use. Network access remains.
+    public static let sandboxed = DeviceCapabilities(rawValue: 1 << 19)
 }
 
 /// What `DeviceSession.hideKeyboard()` found.

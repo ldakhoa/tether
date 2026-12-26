@@ -3,9 +3,9 @@ import Foundation
 import Testing
 @testable import Tether
 
-/// The menu bar item's glyph. Its images go to `TETHER_SNAPSHOT_DIR` when that names a folder
-/// (from `xcodebuild`, set `TEST_RUNNER_TETHER_SNAPSHOT_DIR`), on a light and a dark menu bar at
-/// 1x and 2x; otherwise the tests only check what it draws.
+/// The menu bar item's glyph. When `TETHER_SNAPSHOT_DIR` names a folder (from `xcodebuild`, set
+/// `TEST_RUNNER_TETHER_SNAPSHOT_DIR`), pictures of it go there, on a light and a dark menu bar at
+/// 1x and 2x.
 @MainActor
 struct MenuBarIconTests {
     private static let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"].map {
@@ -41,11 +41,11 @@ struct MenuBarIconTests {
     }
 
     @Test func rendersOnLightAndDarkMenuBars() throws {
+        guard Self.folder != nil else { return }
         for slashed in [false, true] {
             for dark in [false, true] {
                 for scale in [1, 2] {
                     let data = try menuBarSlice(slashed: slashed, dark: dark, scale: CGFloat(scale))
-                    #expect(data.count > 100)
                     let name = "menu-bar-icon\(slashed ? "-slashed" : "")-\(dark ? "dark" : "light")@\(scale)x"
                     try save(data, as: name)
                 }

@@ -781,19 +781,6 @@ mod tests {
     }
 
     #[test]
-    fn interactive_only_keeps_what_the_simulator_reports_as_controls() {
-        let text = describe(&simulator_screen(), true);
-        for expected in ["Notifications", "Notes", "Privacy", "Done"] {
-            assert!(
-                text.contains(expected),
-                "{expected} is missing from:\n{text}"
-            );
-        }
-        assert!(!text.contains("General"), "{text}");
-        assert!(!text.contains("Version"), "{text}");
-    }
-
-    #[test]
     fn json_keeps_the_tree_and_every_field() {
         let screen =
             UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![

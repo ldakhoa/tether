@@ -2935,6 +2935,7 @@ dependencies = [
  "tether-device-agent",
  "tether-hub-link",
  "tether-net",
+ "tether-scratch",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -3004,6 +3005,29 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "unicode-normalization",
+ "uuid",
+]
+
+[[package]]
+name = "tether-gateway"
+version = "0.8.0"
+dependencies = [
+ "async-trait",
+ "base64",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rawzip",
+ "ring",
+ "serde_json",
+ "tether-fleet-client",
+ "tether-hub",
+ "tether-hub-link",
+ "tether-scratch",
+ "tokio",
+ "tokio-util",
  "uuid",
 ]
 

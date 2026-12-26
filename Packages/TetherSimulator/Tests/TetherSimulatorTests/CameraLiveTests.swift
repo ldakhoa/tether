@@ -156,7 +156,7 @@ struct CameraLiveTests {
 
     @Test func anAppLaunchedWithTheCameraSeesTheFeedAndOneWithoutSeesNoCamera() async throws {
         let built = try await CameraLiveFixtures.shared.build()
-        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        let session = try await LiveSimulator.backend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
         func cleanUp() async {
             _ = try? await session.simulateMedia(back: nil, front: nil, audio: nil, bundleID: nil, stop: true)
             try? await session.setCameraFeedMirrorMode(.auto)

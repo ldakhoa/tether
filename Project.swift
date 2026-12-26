@@ -107,6 +107,7 @@ let project = Project(
                 .pre(
                     script: """
                     set -euo pipefail
+                    if [[ "${CONFIGURATION}" != Release ]]; then export TETHER_RUST_FAST=1; fi
                     "${SRCROOT}/Scripts/build-core.sh"
                     """,
                     name: "Build Rust core",
@@ -274,6 +275,31 @@ let project = Project(
                     name: "Embed simulator camera library",
                     inputPaths: ["$(SRCROOT)/Packages/TetherSimulator/SimCamera/build/TetherSimCamera.dylib"],
                     outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/TetherSimCamera.dylib"]
+                ),
+                // The simulator sandbox: a library for the iOS Simulator that Tether loads into the
+                // simulators a Fleet worker keeps in a sandbox (Packages/TetherSimulator/SimSandbox).
+                .pre(
+                    script: """
+                    set -euo pipefail
+                    "${SRCROOT}/Scripts/build-sim-sandbox.sh"
+                    """,
+                    name: "Build simulator sandbox library",
+                    inputPaths: [
+                        "$(SRCROOT)/Packages/TetherSimulator/SimSandbox/TetherSimSandbox.c",
+                        "$(SRCROOT)/Scripts/build-sim-sandbox.sh",
+                    ],
+                    outputPaths: ["$(SRCROOT)/Packages/TetherSimulator/SimSandbox/build/TetherSimSandbox.dylib"]
+                ),
+                // `SimulatorSandboxLibrary.locate` finds it in the app's Resources.
+                .post(
+                    script: """
+                    set -euo pipefail
+                    cp -f "${SRCROOT}/Packages/TetherSimulator/SimSandbox/build/TetherSimSandbox.dylib" \
+                        "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/TetherSimSandbox.dylib"
+                    """,
+                    name: "Embed simulator sandbox library",
+                    inputPaths: ["$(SRCROOT)/Packages/TetherSimulator/SimSandbox/build/TetherSimSandbox.dylib"],
+                    outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/TetherSimSandbox.dylib"]
                 ),
                 // The view probe: a library for the iOS Simulator that Tether inserts only into an
                 // app the person relaunches from the View Inspector (Packages/TetherViewProbe). The

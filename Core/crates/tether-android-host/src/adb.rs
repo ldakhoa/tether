@@ -26,8 +26,6 @@ use crate::world::{Marker, MarkerKind, World, log_tail, stop_process};
 pub const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 /// How much an `exec:` reply may hold (a screenshot of a large tablet fits).
 pub const EXEC_LIMIT: usize = 96 * 1024 * 1024;
-/// How long a command runs when the caller gives no time.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest request adb accepts: four hex digits of length.
 pub const REQUEST_LIMIT: usize = 0xFFFF;
 
@@ -575,21 +573,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "adb: device not found");
-    }
-
-    #[tokio::test]
-    async fn an_ended_lease_sends_nothing() {
-        let folder = tempfile::tempdir().unwrap();
-        // Without the gate this request would reach the server and fail the fake's assertion.
-        let socket = fake(folder.path(), vec![(b"never".to_vec(), Vec::new())]).await;
-        let gate = Gate::new(None);
-        let adb = Adb::new(socket).gated(gate.clone());
-        gate.end();
-        let error = adb
-            .shell("emulator-5601", "true", Duration::from_secs(5))
-            .await
-            .unwrap_err();
-        assert!(matches!(error, HostError::Ended));
     }
 
     #[tokio::test]

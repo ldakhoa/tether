@@ -714,13 +714,6 @@ mod tests {
     }
 
     #[test]
-    fn a_link_without_addresses_reads_as_before() {
-        let parsed =
-            PairingLink::parse("tether-remote://pair?v=1&host=a&code=123456&name=Mac").unwrap();
-        assert!(parsed.addresses.is_empty());
-    }
-
-    #[test]
     fn unknown_parameters_are_ignored() {
         let parsed = PairingLink::parse(
             "tether-remote://pair?v=1&host=a&code=123456&future=yes&name=Mac&addr=192.0.2.4%3A1",

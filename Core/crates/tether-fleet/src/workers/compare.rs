@@ -16,7 +16,7 @@ use super::run::{load_slot, supervisor_running};
 use super::slots::{SlotRecord, State};
 use super::status::stalled;
 use super::store::DirLock;
-use super::{now_ms, paths};
+use super::{now_ms, paths, sandbox};
 use crate::doctor::{Check, Status};
 
 /// A supervisor reads what its workers say every second or so. A device that is made or removed
@@ -100,6 +100,7 @@ fn compare(file: &WorkersFile, path: &Path, guests: &dyn Guests) -> Vec<Finding>
             format!("What is on slot(s) {} fits the records.", fits.join(", ")),
         ));
     }
+    findings.extend(sandboxes(file));
     findings.extend(records(file));
     findings.extend(entries(&file.pool));
     findings
@@ -449,6 +450,37 @@ fn records(file: &WorkersFile) -> Vec<Finding> {
             )),
         })
         .collect()
+}
+
+/// For a file with simulators in a sandbox: whether this Mac has what that needs, and the slots
+/// whose last simulator was not in it.
+fn sandboxes(file: &WorkersFile) -> Vec<Finding> {
+    if file.targets.iter().all(|target| target.sandbox.is_none()) {
+        return Vec::new();
+    }
+    let id = "simulator_sandbox";
+    if let Err(refusal) = file.sandboxes() {
+        return vec![still(id, Status::Fail, refusal)];
+    }
+    if let Some(reason) = sandbox::missing(&file.daemon_program()) {
+        return vec![still(id, Status::Fail, sandbox::sentence(reason))];
+    }
+    let mut found = (1..=file.limits.total)
+        .filter_map(|slot| Some((slot, load_slot(file, slot).sandbox?)))
+        .map(|(slot, reason)| {
+            let says = format!("Slot {slot}: {}", sandbox::sentence(&reason));
+            still(id, Status::Warning, says)
+        })
+        .collect::<Vec<_>>();
+    if found.is_empty() {
+        found.push(still(
+            id,
+            Status::Ok,
+            "This Mac has what the simulator sandbox needs, and no slot's last simulator was \
+             outside it.",
+        ));
+    }
+    found
 }
 
 /// Entries of the pool folder that are neither its slots nor something Tether keeps there. They

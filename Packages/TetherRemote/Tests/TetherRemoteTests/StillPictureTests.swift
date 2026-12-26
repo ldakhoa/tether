@@ -38,11 +38,34 @@ extension EncoderHookTests {
             let decoder = VideoDecoder()
             for frame in frames { #expect(try decoder.decode(frame) != nil) }
 
-            try await Task.sleep(for: .milliseconds(600))
+            try await Task.sleep(for: .milliseconds(300))
             #expect(watched.frames.count == expected)
             // A change of the screen starts again.
             try loop.session().fakeDisplay.render(touch: CGPoint(x: 40, y: 40))
             _ = try await watched.frames(2 * expected)
+        }
+
+        @Test func aStillPictureIsSharpenedOnceALinkThatStalledGoesOn() async throws {
+            let loop = try await Loopback()
+            defer { loop.server.stop() }
+            let client = try await HoldingClient(loop, newestVersion: 18)
+            defer { client.channel.close() }
+            try client.send(.startStream(requestId: 1, request: StreamRequest(
+                deviceId: "FAKE-IPHONE", maxFps: 60, maxLongSide: SilentEncoderTests.widerMaxLongSide, codecs: [.h264]
+            )))
+            let expected = 1 + StreamPipeline.sharpenTimes
+            try await eventually("the first picture and its tries") { client.frames.count == expected }
+
+            // Nothing is known to have come for longer than the encoder is given.
+            client.holding.withLock { $0 = true }
+            try loop.session().fakeDisplay.render(touch: CGPoint(x: 40, y: 40))
+            // real-time: the stream counts this wait on its own clock, and it has to be over.
+            try await Task.sleep(for: StreamPipeline.sharpenWait + .milliseconds(700))
+            #expect((expected + 1 ..< 2 * expected).contains(client.frames.count), "\(client.frames.count) pictures")
+
+            client.holding.withLock { $0 = false }
+            client.answer()
+            try await eventually("the tries that waited") { client.frames.count == 2 * expected }
         }
 
         @Test func aKeyframeAskedForOnAStillScreenIsSharpenedAgain() async throws {
@@ -115,7 +138,7 @@ extension EncoderHookTests {
             let watched = EncoderLossTests.Watched(stream)
             // The first picture and every try but the dropped one.
             _ = try await watched.frames(StreamPipeline.sharpenTimes)
-            try await Task.sleep(for: .milliseconds(600))
+            try await Task.sleep(for: .milliseconds(300))
             #expect(given.value == 1 + StreamPipeline.sharpenTimes)
             #expect(watched.frames.count == StreamPipeline.sharpenTimes)
         }
@@ -129,7 +152,9 @@ extension EncoderHookTests {
             defer { client.close(.closedByClient) }
             let watched = EncoderLossTests.Watched(stream)
             _ = try await watched.frames(1)
-            try await Task.sleep(for: .milliseconds(1800))
+            // Short enough that tries spaced out with a growing delay would not all fit.
+            try await eventually("every try", timeout: .seconds(2)) { given.value >= 1 + StreamPipeline.sharpenTimes }
+            try await Task.sleep(for: .milliseconds(300))
             // The viewer has the picture, so nothing is owed to it after the tries.
             #expect(given.value == 1 + StreamPipeline.sharpenTimes)
             #expect(watched.frames.count == 1)

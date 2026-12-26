@@ -122,8 +122,6 @@ pub struct Recovery {
     /// Markers it kept for the next attempt: a process it could not stop, a process it cannot
     /// prove that uses the device, or files it could not delete.
     pub kept: Vec<String>,
-    /// Markers whose process is gone or was never proven; nothing else was touched for them.
-    pub forgotten: Vec<String>,
 }
 
 /// What [`World::retire`] did with one virtual device.
@@ -208,10 +206,6 @@ impl World {
         }
         let recovery = world.recover();
         Ok((world, recovery))
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     pub fn home(&self) -> PathBuf {
@@ -370,7 +364,6 @@ impl World {
                 let _ = fs::remove_file(self.adb_socket());
             }
             let _ = self.remove_marker(&marker);
-            recovery.forgotten.push(marker.name.clone());
         }
         // With the devices that have no marker: a worker that ended between making the device
         // and writing the marker, or a marker that could not be read.
@@ -384,6 +377,9 @@ impl World {
                 Ok(()) => recovery.deleted.push(name),
                 Err(_) => recovery.kept.push(name),
             }
+        }
+        if recovery.kept.is_empty() {
+            self.stop_leftovers();
         }
         for announcement in self.announcements() {
             // Announcements of processes that no longer run would otherwise pile up.
@@ -426,16 +422,35 @@ impl World {
                 "A process still uses the virtual device {name}."
             )))
         } else {
-            self.delete_avd(name).and_then(|()| match &marker {
-                Some(marker) => self.remove_marker(marker),
-                None => {
-                    // One that could not be read.
-                    let _ = fs::remove_file(self.markers().join(format!("emulator-{name}.json")));
-                    Ok(())
-                }
-            })
+            let folder = self.avd_home().join(format!("{name}.avd"));
+            let removed = crate::container::remove_left(&folder, name);
+            removed
+                .and_then(|()| self.delete_avd(name))
+                .and_then(|()| match &marker {
+                    Some(marker) => self.remove_marker(marker),
+                    None => {
+                        // One that could not be read.
+                        let _ =
+                            fs::remove_file(self.markers().join(format!("emulator-{name}.json")));
+                        Ok(())
+                    }
+                })
         };
         Retired { stopped, result }
+    }
+
+    /// Stops what the emulator and the adb server started and left behind, once both are gone.
+    /// The emulator's radio simulator (`netsimd`) outlives it by some seconds and writes its last
+    /// files into this folder, also when the folder has been removed meanwhile. Such a process is
+    /// known by its home, which no other program has. Waits for processes to end, so call it off
+    /// the async threads.
+    pub fn stop_leftovers(&self) {
+        let home = self.home().to_string_lossy().into_owned();
+        for process in ProcessIdentity::all() {
+            if process.variable("HOME").as_ref() == Some(&home) {
+                stop_process(&process, Duration::from_secs(3));
+            }
+        }
     }
 
     /// The names of the worker devices in the AVD folder.
@@ -726,7 +741,7 @@ mod tests {
         let (_dir, root) = root();
         let (world, recovery) = World::open(&root).unwrap();
         assert_eq!(recovery, Recovery::default());
-        for folder in [world.root().to_owned(), world.avd_home(), world.user_home()] {
+        for folder in [root.clone(), world.avd_home(), world.user_home()] {
             let mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{}", folder.display());
         }
@@ -932,6 +947,47 @@ mod tests {
         assert!(world.avd_home().join("Pixel_9_Pro_Fold.avd").exists());
         let _ = user.kill();
         let _ = user.wait();
+    }
+
+    /// macOS hides the environment of its own programs, so there is nothing to test it with.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recovery_stops_what_an_emulator_left_running_and_nothing_else() {
+        let (_dir, root) = root();
+        let (world, _) = World::open(&root).unwrap();
+        let start = |home: &Path| {
+            let child = std::process::Command::new("/bin/bash")
+                .args(["-c", "read line"])
+                .env("HOME", home)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            while ProcessIdentity::of(child.id() as i32)
+                .and_then(|process| process.variable("HOME"))
+                .is_none_or(|it| Path::new(&it) != home)
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            child
+        };
+        let mut left = start(&world.home());
+        let mut other = start(&root);
+        drop(world);
+        let (_world, _) = World::open(&root).unwrap();
+        // A process that ends has no arguments any more a moment before its parent is told.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let left_ended = loop {
+            let ended = left.try_wait().unwrap();
+            if ended.is_some() || std::time::Instant::now() >= deadline {
+                break ended;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let other_ended = other.try_wait().unwrap();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(left_ended.is_some(), "what the emulator left still runs");
+        assert!(other_ended.is_none(), "it stopped another program");
     }
 
     #[test]

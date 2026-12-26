@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "library/archives.rs"]
+mod archives;
 #[path = "library/devices.rs"]
 mod devices;
 #[path = "library/lease.rs"]
@@ -15,6 +17,7 @@ mod watch;
 
 use std::io::Write;
 
+use archives::{FORM, ios_archive, multipart, simulator_bundle};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use http::StatusCode;
@@ -23,8 +26,6 @@ use serde_json::{Value, json};
 use support::{Answer, Fleet};
 use tether_hub_link::{HubAddress, dial::Dialer};
 use tokio_tungstenite::tungstenite::Message;
-
-const FORM: &str = "multipart/form-data; boundary=TestBoundary";
 
 fn png() -> Vec<u8> {
     STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap()
@@ -60,75 +61,10 @@ fn apk_with(abis: &[&str]) -> Vec<u8> {
     archive.finish().unwrap()
 }
 
-/// Small synthetic simulator archive for testing metadata and transfer.
-fn simulator_bundle() -> Vec<u8> {
-    ios_archive("", 7, false)
-}
-
 /// The same app built for real devices, as the `.ipa` an export makes. Its profile and its
 /// signature are stand-ins: the hub reads neither.
 fn device_ipa() -> Vec<u8> {
     ios_archive("Payload/", 2, true)
-}
-
-fn ios_archive(folder: &str, platform: u32, signed: bool) -> Vec<u8> {
-    let plist = br#"<?xml version="1.0"?><plist version="1.0"><dict>
-      <key>CFBundleIdentifier</key><string>com.example.notes</string>
-      <key>CFBundleExecutable</key><string>Notes</string>
-      <key>MinimumOSVersion</key><string>18.0</string></dict></plist>"#;
-    let program: Vec<u8> = [
-        0xfeedfacf,
-        0x0100000c,
-        0,
-        2,
-        1,
-        24,
-        0,
-        0,
-        0x32,
-        24,
-        platform,
-        16 << 16,
-        0,
-        0,
-    ]
-    .into_iter()
-    .flat_map(u32::to_le_bytes)
-    .collect();
-    let mut archive = ZipArchiveWriter::new(Vec::new());
-    let mut files = vec![
-        ("Notes.app/Info.plist", 0o644, plist.as_slice()),
-        ("Notes.app/Notes", 0o755, program.as_slice()),
-    ];
-    if signed {
-        files.push(("Notes.app/embedded.mobileprovision", 0o644, b"profile"));
-    }
-    for (name, mode, bytes) in files {
-        let (mut entry, config) = archive
-            .new_file(format!("{folder}{name}"))
-            .unix_permissions(mode)
-            .start()
-            .unwrap();
-        let mut writer = config.wrap(&mut entry);
-        writer.write_all(bytes).unwrap();
-        let (_, description) = writer.finish().unwrap();
-        entry.finish(description).unwrap();
-    }
-    archive.finish().unwrap()
-}
-
-fn multipart(name: &str, bytes: &[u8], fields: &[(&str, &str)]) -> Vec<u8> {
-    let mut data = format!("--TestBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
-    data.extend_from_slice(bytes);
-    for (key, value) in fields {
-        write!(
-            data,
-            "\r\n--TestBoundary\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}"
-        )
-        .unwrap();
-    }
-    data.extend_from_slice(b"\r\n--TestBoundary--\r\n");
-    data
 }
 
 async fn send(fleet: &Fleet, cookie: &str, method: &str, path: &str, fields: Value) -> Answer {
@@ -2169,8 +2105,13 @@ async fn deferred_cases_expand_once_after_start_and_roll_back_invalid_lists() {
     let admin = admin(&fleet).await;
     let create =
         json!({"client":"test","deferredCases":true,"flows":[{"name":"External command"}]});
+    let mut early = create.clone();
+    early["flows"][0]["result"] = json!({"status":"passed","durationMs":1,"steps":[]});
+    let refused = send(&fleet, &admin, "POST", "/api/v1/runs", early).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     let run = ok(send(&fleet, &admin, "POST", "/api/v1/runs", create).await);
     assert_eq!(run["deferredCases"], true);
+    assert!(run.get("resultsStored").is_none());
     let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
     let route = format!("{path}/cases");
     let cases = json!({"flows":[{"name":"first"},{"name":"second"}]});
@@ -2192,6 +2133,10 @@ async fn deferred_cases_expand_once_after_start_and_roll_back_invalid_lists() {
     for bad in [
         json!([]),
         json!([{"name":"first"},{"name":"second"},{}]),
+        json!([
+            {"name":"first","result":{"status":"passed","durationMs":1,"steps":[]}},
+            {"name":"second","result":{"status":"maybe","durationMs":1,"steps":[]}},
+        ]),
         json!(vec![json!({"name":"ok"}); 501]),
     ] {
         assert_eq!(
@@ -2205,7 +2150,8 @@ async fn deferred_cases_expand_once_after_start_and_roll_back_invalid_lists() {
         assert_eq!(report["flows"][0]["status"], "running");
         assert_eq!(report["flows"][0]["name"], "External command");
     }
-    ok(send(&fleet, &admin, "POST", &route, cases.clone()).await);
+    let listed = ok(send(&fleet, &admin, "POST", &route, cases.clone()).await);
+    assert_eq!(listed, json!({"ok":true}));
     assert_eq!(
         send(&fleet, &admin, "POST", &route, cases).await.status,
         StatusCode::CONFLICT
@@ -2221,6 +2167,86 @@ async fn deferred_cases_expand_once_after_start_and_roll_back_invalid_lists() {
     let report = ok(fleet.get(&path, &admin).await);
     assert_eq!(report["flows"][0]["suiteRecording"], true);
     assert!(report["flows"][1]["suiteRecording"].is_null());
+}
+
+#[tokio::test]
+async fn results_sent_with_a_list_are_stored_like_results_posted_one_by_one() {
+    let mut fleet = Fleet::start("listed-results").await;
+    let admin = admin(&fleet).await;
+    let post = async |route: &str, body: Value| send(&fleet, &admin, "POST", route, body).await;
+    let device =
+        json!({"sessionId":"slot","deviceId":"device-a","deviceName":"Phone","platform":"ios"});
+    let with_device = |mut result: Value| {
+        for (key, value) in device.as_object().unwrap() {
+            result[key] = value.clone();
+        }
+        result
+    };
+    let step = json!({"name":"tap","status":"failed","durationMs":80,"message":"No reply","reach":"verified"});
+    let results = [
+        with_device(json!({"status":"passed","durationMs":200,"steps":[],
+            "videoPending":true,"suiteRecording":true})),
+        with_device(json!({"status":"failed","durationMs":90,"steps":[step],
+            "failureKind":"product","failureMessage":"Step 1 (tap) failed","screenshotMissed":true})),
+        with_device(
+            json!({"status":"skipped","durationMs":0,"steps":[],"skipReason":"tag-filter"}),
+        ),
+    ];
+    let names = ["first", "second", "third"];
+    let plain: Value = names.iter().map(|name| json!({"name":name})).collect();
+    let listed: Value = (names.iter().zip(&results))
+        .map(|(name, result)| json!({"name":name,"result":result}))
+        .collect();
+    let detail = async |path: &str| {
+        let mut run = ok(fleet.get(path, &admin).await);
+        for key in ["id", "createdAt"] {
+            assert!(run.as_object_mut().unwrap().remove(key).is_some());
+        }
+        run
+    };
+
+    // One by one.
+    let run = ok(post("/api/v1/runs", json!({"client":"test","flows":plain})).await);
+    assert!(run.get("resultsStored").is_none());
+    let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
+    for (index, result) in results.iter().enumerate() {
+        ok(post(&format!("{path}/flows/{index}"), result.clone()).await);
+    }
+    let expected = detail(&path).await;
+    assert_eq!(expected["failed"], 1);
+    assert_eq!(expected["flows"][1]["steps"][0]["message"], "No reply");
+    assert_eq!(expected["flows"][2]["device"]["deviceName"], "Phone");
+
+    // With the run. A bad entry leaves no run behind.
+    let mut bad = listed.clone();
+    bad[2]["result"]["status"] = json!("maybe");
+    let refused = post("/api/v1/runs", json!({"client":"test","flows":bad})).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let bare = json!([{"name":"first","result":"passed"}]);
+    let refused = post("/api/v1/runs", json!({"client":"test","flows":bare})).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let runs = ok(fleet.get("/api/v1/runs", &admin).await);
+    assert_eq!(runs["items"].as_array().unwrap().len(), 1);
+    let run = ok(post("/api/v1/runs", json!({"client":"test","flows":listed})).await);
+    assert_eq!(run["resultsStored"], true);
+    let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
+    assert_eq!(detail(&path).await, expected);
+
+    // With the test cases. A bad entry leaves the run waiting for them.
+    let external =
+        json!({"client":"test","deferredCases":true,"flows":[{"name":"External command"}]});
+    let run = ok(post("/api/v1/runs", external).await);
+    let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
+    ok(post(&format!("{path}/flows/0/start"), device.clone()).await);
+    let waiting = detail(&path).await;
+    let route = format!("{path}/cases");
+    let refused = post(&route, json!({"flows":bad})).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(detail(&path).await, waiting);
+    let answer = ok(post(&route, json!({"flows":listed})).await);
+    assert_eq!(answer, json!({"ok":true,"resultsStored":true}));
+    assert_eq!(detail(&path).await, expected);
+    fleet.stop().await;
 }
 
 #[tokio::test]

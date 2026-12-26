@@ -7,8 +7,8 @@ inputs:
 runs:
   using: composite
   steps:
-    # The Swift tests need optimized Rust code, not whole-program optimization, which takes most of
-    # the build. The standalone Release check builds with the profile people install.
+    # The Swift tests need lightly optimized Rust code. Whole-program optimization and the last
+    # level take most of the build. The standalone Release check builds what people install.
     - name: Build Rust faster than a release does
       shell: bash
       run: |
@@ -16,6 +16,7 @@ runs:
           echo CARGO_PROFILE_RELEASE_LTO=off
           echo CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
           echo CARGO_PROFILE_RELEASE_DEBUG=0
+          echo CARGO_PROFILE_RELEASE_OPT_LEVEL=1
         } >> "$GITHUB_ENV"
 
     - name: Identify the binding inputs on this runner
@@ -32,12 +33,13 @@ runs:
         # A path that only tests or other builds read must not cost a new build here.
         digest=$(git ls-tree -r -z HEAD -- Core rust-toolchain.toml Makefile .cargo \
           Scripts/build-core.sh Scripts/build-remote-core.sh Scripts/heavy.sh Scripts/lib \
-          Scripts/ci/bindings.py Packages/TetherRemote/Web Packages/TetherWebShared Fleet/Web \
+          Scripts/ci/bindings.py Scripts/ci/source_times.py Packages/TetherRemote/Web Packages/TetherWebShared Fleet/Web \
           .github/actions/mac-build/action.yml .github/actions/mac-build/bindings \
           .github/actions/mac-build/rust \
           | perl -0ne 'print unless m{\tCore/crates/[^/]+/tests/}' | shasum -a 256 | cut -d ' ' -f 1)
         node_version=$(node --version)
         npm_version=$(npm --version)
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
         echo "key=bindings-v3-$TOOLCHAIN-$digest-$node_version-$npm_version" >> "$GITHUB_OUTPUT"
 
     - uses: actions/cache/restore@v6
@@ -51,13 +53,16 @@ runs:
       if: steps.cache.outputs.cache-hit != 'true'
       with:
         toolchain: ${{ inputs.toolchain }}
+        revision: ${{ steps.inputs.outputs.digest }}
         save: 'false'
 
     - name: Build and package the Rust products
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
+        python3 -B Scripts/ci/source_times.py restore
         make bindings
+        python3 -B Scripts/ci/source_times.py record
         Scripts/heavy.sh python3 -B Scripts/ci/bindings.py pack "$RUNNER_TEMP/bindings.tar.gz"
 
     # Saved before the tests run, so a retry or the next push does not build again after a failure.
@@ -67,8 +72,12 @@ runs:
         path: ${{ runner.temp }}/bindings.tar.gz
         key: ${{ steps.inputs.outputs.key }}
 
+    # Pull requests start from the newest build of main. Their own would only push that one out of
+    # the repository's cache.
     - uses: actions/cache/save@v6
-      if: steps.cache.outputs.cache-hit != 'true' && steps.rust.outputs.cache-hit != 'true'
+      if: >-
+        steps.cache.outputs.cache-hit != 'true' && steps.rust.outputs.cache-hit != 'true'
+        && github.ref == 'refs/heads/main'
       with:
         path: |
           ~/.cargo/registry/index

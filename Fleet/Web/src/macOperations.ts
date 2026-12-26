@@ -46,7 +46,25 @@ const descriptions: Record<string, string> = {
   'settings.refused': 'Settings refused', 'history.failing': 'History unavailable',
   'host.refused': 'Mac refused a resource', 'device.unavailable': 'Device unavailable',
   'mac.drained': 'Bookings waiting on a paused Mac', 'alert.failed': 'Alert delivery failed',
+  'simulator.sandbox-failed': 'Simulator unavailable after a failed sandbox check',
 };
+
+const sandboxReasons = new Map([
+  ['sandbox_library_missing', 'The sandbox library is missing. Reinstall Tether on this Mac.'],
+  ['sandbox_no_compiler', 'This Mac cannot compile the sandbox profile. Check for a Tether update.'],
+  ['sandbox_too_many_ports', 'Reduce the sandbox port list to 1,024 ports or fewer.'],
+  ['sandbox_unusable_folder', 'Check that the simulator has stopped. Check the worker folders and saved device preferences for links, damage or incorrect permissions.'],
+  ['sandbox_process_outside', 'A simulator process ran outside the sandbox. Check for a Tether update.'],
+  ['sandbox_no_process', 'The worker found no simulator processes to check. Check for a Tether update.'],
+  ['sandbox_test_not_run', 'The worker could not run the sandbox test. Check for a Tether update.'],
+  ['sandbox_test_reached', 'The sandbox test reached a resource the Mac should have blocked. Check for a Tether update.'],
+  ['sandbox_test_failed', 'The simulator could not use its own files during the sandbox test. Check for a Tether update.'],
+]);
+
+export function issueReason({ kind, reason }: Pick<Issue, 'kind' | 'reason'>) {
+  if (kind !== 'simulator.sandbox-failed' || !reason) return reason;
+  return sandboxReasons.get(reason) ?? reason;
+}
 
 export function issueTitle({ kind, count }: Issue) {
   const title = Object.hasOwn(descriptions, kind) ? descriptions[kind] : kind;

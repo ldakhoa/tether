@@ -33,6 +33,18 @@ a Mac of your own the wrappers cost nothing.
   For an optional local check, use `Scripts/heavy.sh --try <command>`. If the lock is busy it
   exits with status 75 without running the command. Continue other work instead of retrying in
   a loop. Required checks use the normal blocking command.
+- Start anything that may wait or run for more than a minute as a background command and go on
+  with other work: the session is told when it ends. Do not watch its output with `sleep` in a
+  loop, which goes on sleeping after the command has finished. When `heavy.sh` has to wait, it
+  prints which command it waits for and how many are in line.
+- For a job of a few seconds on code that is already built, such as one filtered `swift test` or
+  `cargo test --lib`, use `Scripts/heavy.sh --quick <command>` with `-j 4` (`node --test` takes
+  `--test-concurrency=4`). It runs beside the heavy command instead of behind it, one quick job at
+  a time, and is stopped after two minutes. Cargo still makes it wait while another command
+  compiles into the same target folder. Never use it for a full build, a whole test suite or a
+  timing measurement; to measure time, use `Scripts/heavy.sh --alone <command>`, which keeps quick
+  jobs out. Commands that are not safe beside a build, such as `cargo test` without `--lib`, wait
+  their turn; `heavy.sh` lists the ones that are.
 - Boot simulators only through `Scripts/with-simulator.sh <udid>[,<udid>...] <command>`. It accepts
   only devices named `TetherTest-...`; create your own and delete only the UDIDs you created. Take
   the simulator slot first, then `heavy.sh`. A session runs alone; with `--shared` first, two run
@@ -45,7 +57,11 @@ a Mac of your own the wrappers cost nothing.
 - Run the CLI and MCP helper from this worktree's `Core/build/` after `make core`. The next
   build can replace executables in the shared target. Keep Swift `.build` and Xcode `Derived`
   local to each worktree.
-- Never run `cargo clean` on the shared cache or delete it. `make clean` keeps it intact.
+- Never run `cargo clean` on the shared cache or delete anything in it by hand. `make clean` keeps
+  it intact. When less than 30 GB is free on the disk, `heavy.sh` trims it with
+  `Scripts/trim-cargo-cache.py`. Dependencies and nearly all of what an existing checkout built
+  stay. Incremental state, and crates built on their own that name no checkout, may go and are
+  compiled again when needed.
   Once your branch is merged or dropped, remove the worktree you created
   (`git worktree remove <path>`, never `--force` over uncommitted work) and delete the temporary
   files and folders you wrote. Leave other sessions' worktrees and files alone.
@@ -57,8 +73,8 @@ set of checks, and `make test-packages PACKAGE=TetherCore` (with `FILTER=<test>`
 What `make check` runs, from the repository root:
 
 ```sh
-Scripts/heavy.sh Scripts/build-core.sh          # make core: Rust core and its Swift bindings
-Scripts/heavy.sh Scripts/build-remote-core.sh   # make remote-core: remote protocol and bindings
+TETHER_RUST_FAST=1 Scripts/heavy.sh Scripts/build-core.sh         # make core: Rust core and its Swift bindings
+TETHER_RUST_FAST=1 Scripts/heavy.sh Scripts/build-remote-core.sh  # make remote-core: remote protocol and bindings
 # make test-core, then make lint (Clippy and the formatting check):
 (cd Core && ../Scripts/heavy.sh cargo test -j 8 --workspace)
 (cd Core && ../Scripts/heavy.sh cargo clippy -j 8 --workspace --all-targets -- -D warnings)

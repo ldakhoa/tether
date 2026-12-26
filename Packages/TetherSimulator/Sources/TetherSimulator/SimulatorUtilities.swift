@@ -7,7 +7,8 @@ extension SimulatorSession: SimulatorUtilities {
         let utilities = SimulatorUtilityRunner(
             guest: SimulatorGuest(simctl: simctl, udid: device.id.rawValue), platform: device.platform,
             supports: { [biometricSensors] sensor in biometricSensors.contains(sensor) },
-            installedApps: { try await self.installedApps() }
+            installedApps: { try await self.installedApps() },
+            staging: stagingDirectory
         )
         return try await utilities.run(action: action, value: value, bundleID: bundleID)
     }
@@ -24,6 +25,8 @@ struct SimulatorUtilityRunner {
     let supports: @Sendable (SimulatorBiometric) -> Bool
     let installedApps: @Sendable () async throws -> [AppInfo]
     var helperDirectory = SimulatorUtilityHelper.cacheDirectory
+    /// Where a simulator in a sandbox can read files of the Mac; see `SimulatorStaging`.
+    var staging: URL?
 
     func run(action: String, value: String?, bundleID: String?) async throws -> String {
         guard platform == .iOS || platform == .iPadOS else {
@@ -144,7 +147,7 @@ struct SimulatorUtilityRunner {
     /// app groups and Keychain stay in place. No app-supplied path is ever removed on the Mac.
     private func clearApp(_ bundleID: String) async throws -> String {
         let files = FileManager.default
-        let package = files.temporaryDirectory.appending(path: "tether-\(UUID().uuidString).xcappdata", directoryHint: .isDirectory)
+        let package = (staging ?? files.temporaryDirectory).appending(path: "tether-\(UUID().uuidString).xcappdata", directoryHint: .isDirectory)
         try files.createDirectory(at: package, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: package) }
         try files.createDirectory(at: package.appending(path: "AppData"), withIntermediateDirectories: false)
@@ -159,7 +162,9 @@ struct SimulatorUtilityRunner {
 
     private func importContacts(_ path: String?) async throws -> String {
         let url = try await runBlocking { try Self.vCard(at: path) }
-        let result = try await guest.simctl.run(["addmedia", guest.udid, url.path], timeout: .seconds(120))
+        let staged = try await SimulatorStaging(directory: staging).copies(of: [url])
+        defer { staged.remove() }
+        let result = try await guest.simctl.run(["addmedia", guest.udid] + staged.paths, timeout: .seconds(120))
         if let problem = SimulatorAppActions.problem(in: result) {
             throw DeviceError.operationFailed("Could not import contacts. \(problem)")
         }

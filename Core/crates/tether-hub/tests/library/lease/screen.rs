@@ -1,6 +1,7 @@
 //! The screen of a booked device, from a program at the hub to a Mac that writes down its touches.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::{SinkExt, StreamExt};
 use tether_hub_link::dial::HubStream;
@@ -21,10 +22,12 @@ pub(super) struct Glass {
     down: Mutex<Vec<u8>>,
     log: Mutex<Vec<String>>,
     pictures: Mutex<Option<Arc<Pictures>>>,
+    /// Its device has no encoder for H.264.
+    jpeg_only: AtomicBool,
 }
 
 impl Glass {
-    fn write(&self, line: String) {
+    pub(super) fn write(&self, line: String) {
         self.log.lock().unwrap().push(line);
     }
 
@@ -56,6 +59,9 @@ impl ScreenDevice for Shown {
     }
 
     async fn open(&self, options: Options, pictures: Arc<Pictures>) -> Result<Box<dyn Feed>, End> {
+        if options.jpeg_fps.is_none() && self.0.jpeg_only.load(Ordering::SeqCst) {
+            return Err(End::H264NotOffered);
+        }
         pictures.format(Format {
             codec: match options.jpeg_fps {
                 Some(_) => Codec::Jpeg,
@@ -252,6 +258,55 @@ async fn pictures_and_touches_cross_the_hub_for_whoever_attached_the_booking() {
 }
 
 #[tokio::test]
+async fn text_buttons_scrolls_and_rotations_from_the_socket_reach_the_device() {
+    let (hub, token, glass, _mac, _folder) = started("screen-inputs", vec![Feature::Screen]).await;
+    let (path, attach) = hub.book(&token).await;
+    let _held = hub.attach(&attach, &token).await;
+    let mut socket = open(&hub, &format!("{path}/screen"), &token).await;
+    assert_eq!(said(&mut socket).await["type"], "hello");
+
+    for (seq, message) in [
+        json!({"type": "text", "text": "Lakeside"}),
+        json!({"type": "key", "key": "return"}),
+        json!({"type": "button", "button": "home"}),
+        json!({"type": "scroll", "direction": "down", "distance": 0.5}),
+        json!({"type": "orientation", "orientation": "landscape_left"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut message = message;
+        message["seq"] = json!(seq + 1);
+        tell(&mut socket, message).await;
+        let accepted = json!({"type": "accepted", "seq": seq + 1});
+        assert_eq!(said(&mut socket).await, accepted);
+    }
+    let reached = [
+        r#"type_text {"text":"Lakeside"}"#,
+        r#"press_key {"key":"return"}"#,
+        r#"press_button {"button":"home"}"#,
+        r#"scroll {"direction":"down","distance":0.5}"#,
+        r#"rotate {"orientation":"landscape_left"}"#,
+    ];
+    assert_eq!(glass.log()[1..], reached);
+
+    // What names no button does not reach the device, and neither does anything typed while a
+    // finger is down.
+    tell(&mut socket, json!({"type": "button", "seq": 6})).await;
+    assert_eq!(said(&mut socket).await["code"], "invalid_request");
+    tell(&mut socket, finger(7, "begin")).await;
+    assert_eq!(said(&mut socket).await["type"], "accepted");
+    tell(
+        &mut socket,
+        json!({"type": "text", "seq": 8, "text": "late"}),
+    )
+    .await;
+    let refused = said(&mut socket).await;
+    assert_eq!(refused["code"], "finger_down", "{refused}");
+    assert_eq!(glass.log()[1 + reached.len()..], ["Begin 0"]);
+}
+
+#[tokio::test]
 async fn a_finger_that_is_down_is_lifted_when_the_socket_or_the_hold_ends() {
     let (hub, token, glass, _mac, _folder) = started("screen-lift", vec![Feature::Screen]).await;
     let (path, attach) = hub.book(&token).await;
@@ -377,6 +432,145 @@ async fn a_mac_that_did_not_turn_it_on_and_a_pool_without_it_are_told_apart() {
     let grant = ask_for_channel(&mut held).await.unwrap();
     assert_eq!(grant.allow, vec![Feature::Files]);
     assert_eq!(glass.log(), Vec::<String>::new());
+}
+
+fn words(device: &Value) -> Vec<&str> {
+    let words = device["capabilities"].as_array().unwrap();
+    words.iter().filter_map(Value::as_str).collect()
+}
+
+#[tokio::test]
+async fn a_linux_worker_shows_its_emulator_once_its_operator_turned_it_on() {
+    for offered in [false, true] {
+        let hub = Hub::start(&format!("screen-linux-{offered}")).await;
+        let (worker_token, _) = hub.token("Worker", true).await;
+        let (token, _) = hub.token("Agent", false).await;
+        let folder = tempfile::tempdir().unwrap();
+        let features = offered.then_some(Feature::Screen);
+        let worker = LeaseMac::linux_worker(
+            folder.path().join("Leases"),
+            features.into_iter().collect(),
+            if offered { &[] } else { &["screen_h264"] },
+        );
+        worker.glass.jpeg_only.store(true, Ordering::SeqCst);
+        let _worker = hub.connect_linux(&worker_token, worker).await;
+        let android = json!({"platform": "android"});
+        let (path, attach) = hub.book_match(&token, android).await;
+        let mut held = hub.attach(&attach, &token).await;
+        // What needs a Mac says so, whatever else the machine offers.
+        assert_eq!(
+            ask_for_channel(&mut held).await.unwrap_err(),
+            lease::NOT_ON_LINUX
+        );
+        let listed = hub.devices(&token).await;
+        // It says that this one has no H.264, and nothing about a screen that is not there.
+        assert_eq!(words(&listed[0]).contains(&"screen"), offered);
+        assert!(!words(&listed[0]).contains(&"screen_h264"));
+        let screen = format!("{path}/screen");
+        if !offered {
+            let auth = format!("Bearer {token}");
+            let headers = [
+                ("authorization", auth.as_str()),
+                ("connection", "Upgrade"),
+                ("upgrade", "websocket"),
+                ("sec-websocket-version", "13"),
+                ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ];
+            let answer = hub.fleet.send("GET", &screen, &headers, "").await;
+            assert_eq!(answer.status, StatusCode::FORBIDDEN);
+            let said = answer.json()["error"].as_str().unwrap().to_owned();
+            assert!(said.contains("\"screen\" in limits.offer"), "{said}");
+            continue;
+        }
+        let mut socket = open(&hub, &screen, &token).await;
+        let ended = said(&mut socket).await;
+        assert_eq!(
+            (&ended["type"], &ended["code"]),
+            (&json!("ended"), &json!("h264_not_offered"))
+        );
+        assert!(next(&mut socket).await.is_none());
+        // The hold goes on, and JPEG is there.
+        let mut socket = None;
+        eventually("a socket for JPEG", async || {
+            let path = format!("{screen}?codec=jpeg");
+            socket = hub.dialer().open(&path, &token).await.ok();
+            socket.is_some()
+        })
+        .await;
+        assert_eq!(said(&mut socket.unwrap()).await["codec"], "jpeg");
+    }
+}
+
+/// Every device of a Mac gives H.264, also of one that does not know the word yet.
+#[tokio::test]
+async fn a_program_can_ask_for_a_device_that_shows_h264() {
+    let (hub, token, _, _mac, _folder) = started("screen-word", vec![Feature::Screen]).await;
+    let wanted =
+        |platform: &str| json!({"platform": platform, "capabilities": "screen,screen_h264"});
+    hub.book_match(&token, wanted("ios")).await;
+    let (worker_token, _) = hub.token("Linux", true).await;
+    let folder = tempfile::tempdir().unwrap();
+    let worker = LeaseMac::linux_worker(
+        folder.path().join("Leases"),
+        vec![Feature::Screen],
+        &["screen_h264"],
+    );
+    let _worker = hub.connect_linux(&worker_token, worker).await;
+    hub.book_match(&token, wanted("android")).await;
+}
+
+#[tokio::test]
+async fn two_members_watch_two_emulators_and_a_removed_one_loses_theirs() {
+    let hub = Hub::start("screen-members").await;
+    let member = crate::colleague(&hub.fleet, &hub.cookie, "qa").await;
+    let folder = tempfile::tempdir().unwrap();
+    let mut workers = Vec::new();
+    for name in ["One", "Two"] {
+        let (worker_token, _) = hub.token(name, true).await;
+        let worker = LeaseMac::linux_worker(
+            folder.path().join(name),
+            vec![Feature::Screen],
+            &["screen_h264"],
+        );
+        let glass = worker.glass.clone();
+        workers.push((glass, hub.connect_linux(&worker_token, worker).await));
+    }
+    let mut sockets = Vec::new();
+    for (cookie, name) in [(&member, "Theirs"), (&hub.cookie, "Mine")] {
+        let (token, _) = hub.token_of(cookie, name, false).await;
+        let android = json!({"platform": "android"});
+        let (path, attach) = hub.book_match(&token, android).await;
+        let held = hub.attach(&attach, &token).await;
+        let mut socket = open(&hub, &format!("{path}/screen"), &token).await;
+        assert_eq!(said(&mut socket).await["type"], "hello");
+        tell(&mut socket, finger(1, "begin")).await;
+        assert_eq!(said(&mut socket).await["type"], "accepted");
+        sockets.push((socket, held));
+    }
+    // Each has an emulator of their own.
+    for (glass, _) in &workers {
+        assert_eq!(glass.log(), ["open None", "Begin 0"]);
+    }
+    let account = ok(hub.fleet.get("/api/account", &hub.cookie).await);
+    let members = account["members"].as_array().unwrap();
+    let id = &members.iter().find(|one| one["name"] == "qa").unwrap()["id"];
+    let removal = json!({"action": "remove", "id": id});
+    ok(send(&hub.fleet, &hub.cookie, "POST", "/api/account", removal).await);
+    let (mut mine, _held) = sockets.pop().unwrap();
+    let (mut theirs, _) = sockets.pop().unwrap();
+    assert_eq!(said(&mut theirs).await["code"], "hold_ended");
+    assert!(next(&mut theirs).await.is_none());
+    let lifted = || {
+        let glasses = workers.iter();
+        glasses
+            .filter(|(glass, _)| glass.log().contains(&"lifted".to_owned()))
+            .count()
+    };
+    eventually("their finger is lifted", async || lifted() == 1).await;
+    // The other member's drag goes on.
+    tell(&mut mine, finger(2, "end")).await;
+    assert_eq!(said(&mut mine).await["type"], "accepted");
+    assert_eq!(lifted(), 1);
 }
 
 /// A token that is revoked loses the picture at once, in the middle of a drag.

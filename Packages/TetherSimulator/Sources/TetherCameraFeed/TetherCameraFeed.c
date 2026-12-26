@@ -59,7 +59,7 @@ struct tcf_writer {
 };
 
 tcf_writer *tcf_writer_open(const char *path, int *error) {
-    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
     if (fd < 0) {
         if (error) *error = errno;
         return NULL;

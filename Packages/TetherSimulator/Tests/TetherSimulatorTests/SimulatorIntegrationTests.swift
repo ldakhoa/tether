@@ -12,6 +12,15 @@ import TetherSimulatorBridge
 enum LiveSimulator {
     static let enabled = ProcessInfo.processInfo.environment["TETHER_SIM_TESTS"] == "1"
     static let udid = ProcessInfo.processInfo.environment["TETHER_SIM_UDID"].flatMap { $0.isEmpty ? nil : $0 }
+    /// Set when the simulator is in a sandbox that `tether-sim --sandbox=<ports>` booted it in,
+    /// with the same list of ports, which may be empty.
+    static let sandbox = ProcessInfo.processInfo.environment["TETHER_SIM_SANDBOX_PORTS"].map { text in
+        SimulatorSandbox(
+            ports: text.isEmpty ? [] : SimulatorSandbox.ports(from: text) ?? [],
+            directory: Tether.applicationSupportDirectory.appending(path: "SimulatorSandbox", directoryHint: .isDirectory))
+    }
+
+    static func backend() -> SimulatorBackend { SimulatorBackend(sandbox: sandbox) }
 }
 
 @Suite(.enabled(if: LiveSimulator.enabled, "set TETHER_SIM_TESTS=1 to run against real simulators"))
@@ -46,7 +55,7 @@ struct SimulatorBackendLiveTests {
     .enabled(if: LiveSimulator.enabled && LiveSimulator.udid != nil, "set TETHER_SIM_TESTS=1 and TETHER_SIM_UDID to a booted simulator"))
 struct SimulatorSessionLiveTests {
     func withSession(_ body: (SimulatorSession) async throws -> Void) async throws {
-        let backend = SimulatorBackend()
+        let backend = LiveSimulator.backend()
         let id = DeviceID(try #require(LiveSimulator.udid))
         let session = try await backend.openSimulatorSession(for: id)
         do {
@@ -142,6 +151,7 @@ struct SimulatorSessionLiveTests {
             #expect(await isReleased(hid), "The input connection stayed open after the tap.")
 
             // A key held down keeps the connection past the idle interval; lifting it lets it go.
+            hid.idleReleaseInterval = 0.2
             try await send { hid.sendKeyUsage(0xE1, down: true, completion: $0) }  // Left Shift
             try await Task.sleep(for: .seconds(hid.idleReleaseInterval * 2))
             #expect(hid.holdsInputConnection, "The input connection closed while a key was down.")

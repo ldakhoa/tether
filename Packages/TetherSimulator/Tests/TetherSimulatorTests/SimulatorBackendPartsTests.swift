@@ -97,6 +97,51 @@ struct AppIconTests {
             .write(to: app.appending(path: "Info.plist"))
         #expect(AppIcon.png(forBundleAt: app) == nil)
     }
+
+    @Test func anIconIsReadFromTheBundleAndNeverThroughALinkInIt() throws {
+        let folder = temporaryDirectory()
+        let app = folder.appending(path: "Real.app"), outside = folder.appending(path: "outside")
+        for one in [app, outside] { try FileManager.default.createDirectory(at: one, withIntermediateDirectories: true) }
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIconFiles": ["AppIcon"]], format: .xml, options: 0)
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+        try plist.write(to: outside.appending(path: "Info.plist"))
+        try png.write(to: outside.appending(path: "secret.png"))
+        let info = app.appending(path: "Info.plist"), icon = app.appending(path: "AppIcon.png")
+
+        try plist.write(to: info)
+        try png.write(to: icon)
+        #expect(AppIcon.png(forBundleAt: app) != nil)
+        // A device set on another disk is reached through a link, and that is fine.
+        let alias = folder.appending(path: "Alias.app")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: app)
+        #expect(AppIcon.png(forBundleAt: alias) != nil)
+
+        try FileManager.default.removeItem(at: icon)
+        try FileManager.default.createSymbolicLink(at: icon, withDestinationURL: outside.appending(path: "secret.png"))
+        #expect(AppIcon.png(forBundleAt: app) == nil)
+        try FileManager.default.removeItem(at: icon)
+        try png.write(to: icon)
+        try FileManager.default.removeItem(at: info)
+        try FileManager.default.createSymbolicLink(at: info, withDestinationURL: outside.appending(path: "Info.plist"))
+        #expect(AppIcon.png(forBundleAt: app) == nil)
+        // A pipe would keep the reader waiting for a writer.
+        try FileManager.default.removeItem(at: info)
+        try #require(mkfifo(info.path, 0o600) == 0)
+        #expect(AppIcon.png(forBundleAt: app) == nil)
+    }
+
+    @Test func whetherAnAppIsHiddenIsNeverReadThroughALink() throws {
+        let folder = temporaryDirectory().resolvingSymlinksInPath()
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["SBAppTags": ["hidden"]], format: .xml, options: 0)
+        for (name, linked) in [("Plain.app", false), ("Linked.app", true)] {
+            let app = folder.appending(path: name), info = app.appending(path: "Info.plist")
+            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+            let file = linked ? folder.appending(path: "outside.plist") : info
+            try plist.write(to: file)
+            if linked { try FileManager.default.createSymbolicLink(at: info, withDestinationURL: file) }
+            #expect(SimulatorSession.isHiddenApplication(executable: app.path + "/App") == !linked)
+        }
+    }
 }
 
 struct AppDataPackageTests {
@@ -186,6 +231,41 @@ struct CrashReportTests {
         #expect(SimulatorCrashReports.reports(for: udid, in: directory).first?.dateIsEstimated == true)
         #expect(SimulatorCrashReports.reports(for: udid, in: directory).map(\.processName) == ["Mine"])
     }
+
+    /// The bytes are searched before a report is decoded, so whatever `belongs` accepts in the
+    /// decoded text has to be found in the bytes.
+    @Test func looksForTheDeviceInTheBytes() throws {
+        let marker = "com.apple.CoreSimulator.SimDevice.\(udid)"
+        let invalid = Data([0xFF, 0xC3, 0x28, 0xE2, 0x82])
+        let url = URL(filePath: "/reports/x.ips")
+        func found(_ data: Data) -> Bool {
+            SimulatorCrashReports.mentions(udid, in: data)
+                && SimulatorCrashReports.report(name: "x.ips", url: url, prefix: data, udid: udid, modified: .distantPast) != nil
+        }
+        #expect(found(Data(marker.utf8)))
+        #expect(found(invalid + Data(marker.utf8) + invalid))
+        #expect(found(Data("/CoreSimulator/Devices/\(udid)/data".utf8)))
+        #expect(!SimulatorCrashReports.mentions(udid, in: Data()))
+        #expect(!SimulatorCrashReports.mentions(udid, in: Data(marker.lowercased().utf8)))
+        #expect(!SimulatorCrashReports.mentions(udid, in: Data(marker.dropLast().utf8)))
+        // The identifier alone is not enough: `belongs` still decides.
+        #expect(SimulatorCrashReports.mentions(udid, in: Data(udid.utf8)))
+        #expect(!found(Data(udid.utf8)))
+    }
+
+    @Test func readsOnlyTheStartOfAReport() throws {
+        let directory = temporaryDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let marker = "com.apple.CoreSimulator.SimDevice.\(udid)"
+        let header = "{\"bug_type\":\"309\"}\n"
+        func write(_ name: String, markerEndsAt end: Int) throws {
+            let padding = String(repeating: " ", count: end - header.utf8.count - marker.utf8.count)
+            try Data((header + padding + marker).utf8).write(to: directory.appending(path: name))
+        }
+        try write("Within-2026-12-03-215849.ips", markerEndsAt: SimulatorCrashReports.scanLength)
+        try write("Cut-2026-12-03-215849.ips", markerEndsAt: SimulatorCrashReports.scanLength + 1)
+        #expect(SimulatorCrashReports.reports(for: udid, in: directory).map(\.processName) == ["Within"])
+    }
 }
 
 struct SimulatorLogTests {
@@ -211,6 +291,11 @@ struct SimulatorLogTests {
         #expect(SimulatorLog.entry(fromLine: "Filtering the log data using \"x\"") == nil)
         #expect(SimulatorLog.entry(fromLine: #"{"eventType":"activityCreateEvent"}"#) == nil)
         #expect(SimulatorLog.level(fromMessageType: "Default") == .notice)
+    }
+
+    @Test func readsATimestampOfAnotherShape() {
+        #expect(SimulatorLog.parseTimestamp("2026-12-03 21:57:15.642+0800") == SimulatorLog.parseTimestamp("2026-12-03 21:57:15.642000+0800"))
+        #expect(SimulatorLog.parseTimestamp("2026-12-03 21:57:15.642000+08:00") != nil)
     }
 
     @Test func ringBufferKeepsTheNewestInOrder() {

@@ -378,6 +378,12 @@ pub enum ClientMessage {
         stream_id: u32,
         sequence: f64,
     },
+    /// The page has this video frame and all before it; needs version 18. The client sends it by
+    /// itself.
+    VideoAck {
+        stream_id: u32,
+        sequence: f64,
+    },
     /// Asks for `agents` events now and after every change; needs version 6.
     SubscribeAgents,
     /// Part of an app file for the host to install, after asking its person; needs version 9.
@@ -716,6 +722,13 @@ impl From<ClientMessage> for remote::ClientMessage {
                 stream_id,
                 sequence: micros(sequence),
             },
+            ClientMessage::VideoAck {
+                stream_id,
+                sequence,
+            } => R::VideoAck {
+                stream_id,
+                sequence: micros(sequence),
+            },
         }
     }
 }
@@ -951,6 +964,13 @@ impl From<remote::ClientMessage> for ClientMessage {
                 stream_id,
                 sequence,
             } => ClientMessage::FoldableModelAck {
+                stream_id,
+                sequence: sequence as f64,
+            },
+            R::VideoAck {
+                stream_id,
+                sequence,
+            } => ClientMessage::VideoAck {
                 stream_id,
                 sequence: sequence as f64,
             },

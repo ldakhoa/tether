@@ -233,7 +233,7 @@ impl From<HostError> for Failed {
 }
 
 /// Refuses when the machine has no room for an emulator with this much memory (in MiB).
-type RoomCheck = Box<dyn Fn(u32) -> Result<(), HostError> + Send + Sync>;
+pub(crate) type RoomCheck = Box<dyn Fn(u32) -> Result<(), HostError> + Send + Sync>;
 
 struct Inner {
     world: World,
@@ -476,6 +476,14 @@ impl AndroidHost {
         }
     }
 
+    /// The session of the device `id` while it runs, for its live pictures.
+    pub fn session_now(&self, id: &str) -> Result<Arc<AndroidSession>, DeviceError> {
+        match &*self.inner.phase() {
+            Phase::Running(held) if held.lease.id == id => Ok(held.session.clone()),
+            _ => Err(DeviceError::DeviceNotFound(id.into())),
+        }
+    }
+
     /// Ends the lease: no request of its session passes any more, the host waits a bounded
     /// time for those under way, stops the emulator and deletes the device. When the stop or
     /// the deletion fails the host keeps them (state [`HostState::Stuck`]) and a later call
@@ -537,6 +545,10 @@ impl AndroidHost {
         }
         if let Some(server) = self.adb.lock().await.take() {
             server.stop(&self.inner.world).await;
+        }
+        if result.is_ok() {
+            let inner = self.inner.clone();
+            let _ = tokio::task::spawn_blocking(move || inner.world.stop_leftovers()).await;
         }
         result
     }
@@ -828,12 +840,7 @@ impl Inner {
         })?;
         let image = self.sdk.image(request.image.as_deref(), abi)?;
         let profile = Profile::named(&request.profile)?;
-        if !(512..=65_536).contains(&request.memory_mb) {
-            return Err(HostError::Setup("Memory is 512 to 65536 MB.".into()));
-        }
-        if !(1..=16).contains(&request.cores) {
-            return Err(HostError::Setup("Cores are 1 to 16.".into()));
-        }
+        check_hardware(request)?;
         Ok(AvdSpec {
             image,
             profile,
@@ -942,6 +949,7 @@ impl Inner {
             grpc_token: Some(emulator.grpc_token().await?),
             console_port: Some(emulator.console_port()),
             console_token: self.world.console_token(),
+            touch_by_input: false,
             agent_dex: dex,
             gate: Gate::new(Some(emulator.verify()?)),
         })
@@ -1008,7 +1016,18 @@ impl Inner {
     }
 }
 
-async fn end_session(id: &str, session: &AndroidSession) {
+/// Refuses hardware no device gets.
+pub(crate) fn check_hardware(request: &LeaseRequest) -> Result<(), HostError> {
+    if !(512..=65_536).contains(&request.memory_mb) {
+        return Err(HostError::Setup("Memory is 512 to 65536 MB.".into()));
+    }
+    if !(1..=16).contains(&request.cores) {
+        return Err(HostError::Setup("Cores are 1 to 16.".into()));
+    }
+    Ok(())
+}
+
+pub(crate) async fn end_session(id: &str, session: &AndroidSession) {
     if !session.end(DRAIN_TIME).await {
         eprintln!(
             "warning: Requests to {id} were still under way after {} s; stopping it anyway.",
@@ -1149,7 +1168,7 @@ mod tests {
     #[tokio::test]
     async fn a_caller_that_gives_up_leaves_nothing_behind() {
         let folder = tempfile::tempdir().unwrap();
-        let host = host(folder.path(), Duration::from_secs(2));
+        let host = host(folder.path(), Duration::from_millis(600));
         // The caller stops waiting while the emulator starts.
         let gave_up =
             tokio::time::timeout(Duration::from_millis(300), host.lease(&request())).await;
@@ -1193,7 +1212,7 @@ mod tests {
     #[tokio::test]
     async fn files_that_cannot_be_deleted_are_kept_until_a_release_succeeds() {
         let folder = tempfile::tempdir().unwrap();
-        let host = Arc::new(host(folder.path(), Duration::from_secs(2)));
+        let host = Arc::new(host(folder.path(), Duration::from_millis(600)));
         let starting = {
             let host = host.clone();
             tokio::spawn(async move { host.lease(&request()).await })
@@ -1224,7 +1243,7 @@ mod tests {
     #[tokio::test]
     async fn a_prepared_device_waits_shut_down_and_survives_a_start_that_fails() {
         let folder = tempfile::tempdir().unwrap();
-        let host = host(folder.path(), Duration::from_secs(1));
+        let host = host(folder.path(), Duration::from_millis(300));
         let fill: Fill = Box::new(|device| {
             fs::write(device.join("userdata.img"), b"saved").map_err(|error| error.to_string())
         });
@@ -1462,7 +1481,15 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let host = Arc::new(host(folder.path(), Duration::from_secs(60)));
         let inner = host.inner.clone();
-        let _ = tokio::time::timeout(Duration::from_millis(500), host.lease(&request())).await;
+        // Give up once the emulator's process runs, so the start is past making the device.
+        let wanted = request();
+        tokio::select! {
+            _ = host.lease(&wanted) => panic!("the start ended"),
+            _ = eventually("the emulator's process", || {
+                let markers = inner.world.read_markers();
+                markers.iter().any(|marker| marker.process.is_some()).then_some(())
+            }) => {}
+        }
         assert!(matches!(*inner.phase(), Phase::Starting(None)));
         drop(host);
         let started = std::time::Instant::now();

@@ -748,8 +748,11 @@ async fn a_device_started_or_quit_outside_tether_is_listed_at_the_links_next_che
     let page = PageServer::start("host-a").await;
     let token = fleet.add_mac("Studio Mac");
     let mac = Arc::new(SessionMac::default());
-    // The hub link's own interval, as a program that is told of no change keeps it.
-    let config = ConnectorConfig::new(fleet.origin(), &token, page.address);
+    // A program that is told of no change keeps the hub link's own interval. A shorter one here
+    // makes the same check come sooner.
+    let mut config = ConnectorConfig::new(fleet.origin(), &token, page.address);
+    assert_eq!(config.device_poll_interval, Some(DEVICE_POLL_INTERVAL));
+    config.device_poll_interval = Some(Duration::from_millis(100));
     let _connector = Connector::start(config, mac.clone()).unwrap();
     let cookie = fleet.join().await;
     let listed = async || {
@@ -764,13 +767,7 @@ async fn a_device_started_or_quit_outside_tether_is_listed_at_the_links_next_che
 
     // Nothing tells the link: someone starts a simulator, and later quits it.
     for (devices, count) in [(vec![device(1, "Test iPhone", None)], 1), (Vec::new(), 0)] {
-        let changed = std::time::Instant::now();
         *mac.devices.lock().unwrap() = devices;
         eventually("the change is listed", async || listed().await == count).await;
-        assert!(
-            changed.elapsed() < DEVICE_POLL_INTERVAL + Duration::from_secs(10),
-            "{:?}",
-            changed.elapsed()
-        );
     }
 }

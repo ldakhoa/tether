@@ -605,6 +605,12 @@ pub enum ClientMessage {
         request_id: u32,
         request: StreamRequest,
     },
+    /// The client has this video frame and all before it; needs version 18. A client's connection
+    /// sends it by itself.
+    VideoAck {
+        stream_id: u32,
+        sequence: u64,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -1096,6 +1102,26 @@ impl RemoteBitrateController {
         locked(&self.inner).queue_limit_bytes()
     }
 
+    /// Follows the frames on their way to a client that acknowledges them (version 18).
+    pub fn follow_acknowledgements(&self) {
+        locked(&self.inner).follow_acknowledgements();
+    }
+
+    /// A frame of `bytes` goes to the client now.
+    pub fn sent(&self, sequence: u64, bytes: u64, now_us: u64) {
+        locked(&self.inner).sent(sequence, bytes, now_us);
+    }
+
+    /// The client has every frame up to `sequence`. The new target when it changed.
+    pub fn acknowledged(&self, sequence: u64, now_us: u64) -> Option<u32> {
+        locked(&self.inner).acknowledged(sequence, now_us)
+    }
+
+    /// Whether another frame would only wait behind those on their way to the client.
+    pub fn holds_frames(&self, now_us: u64) -> bool {
+        locked(&self.inner).holds_frames(now_us)
+    }
+
     /// The new target when it changed.
     pub fn observe(&self, now_us: u64, observation: LinkObservation) -> Option<u32> {
         locked(&self.inner).observe(now_us, observation)
@@ -1168,11 +1194,6 @@ pub fn remote_pairing_address_text(address: PairingAddress) -> String {
 #[uniffi::export]
 pub fn remote_max_pairing_addresses() -> u32 {
     tether_remote::pairing::MAX_PAIRING_ADDRESSES as u32
-}
-
-#[uniffi::export]
-pub fn remote_rejection_message(rejection: Rejection) -> String {
-    rejection.to_string()
 }
 
 #[uniffi::export]

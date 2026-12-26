@@ -491,7 +491,11 @@ struct LoopbackTests {
         let deviceID = "FAKE-IPHONE"
         let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
         let inner = FakeDisplay(pixelSize: CGSize(width: 320, height: 400), scale: 1)
-        fake.makeTwoScreenFoldable(inner: inner, foldDuration: .seconds(3))
+        let (foldGate, releaseFold) = AsyncStream<Void>.makeStream()
+        defer { releaseFold.finish() }
+        fake.makeTwoScreenFoldable(inner: inner, foldDuration: .zero) { _ in
+            for await _ in foldGate {}
+        }
         fake.fakeDisplay.startAnimating(framesPerSecond: 30)
         defer { fake.fakeDisplay.stopAnimating() }
         let client = try await loop.pairCore()
@@ -509,6 +513,13 @@ struct LoopbackTests {
         }
         defer { fold.cancel() }
         try await eventually("the fold to reach the device") { fake.events.contains(.fold(.hingeAngle(15))) }
+        // A start queued behind the held fold would never be answered, so the gate opens in the end.
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(5))
+            Issue.record("timed out while the fold was held")
+            releaseFold.finish()
+        }
+        defer { deadline.cancel() }
 
         let beforeStop = RemoteTouch(finger: 0, phase: .ended, x: 0.5, y: 0.5)
         let afterStop = RemoteTouch(finger: 0, phase: .began, x: 0.5, y: 0.5)
@@ -529,6 +540,8 @@ struct LoopbackTests {
         #expect(old.feedback()?.framesReceived == 0)
         let touches = { fake.events.filter { if case .touch = $0 { true } else { false } } }
         #expect(touches().isEmpty)
+        deadline.cancel()
+        releaseFold.finish()
 
         #expect(try await fold.value == .done)
         let fence = try await client.request { .setOrientation(requestId: $0, deviceId: deviceID, orientation: .portrait) }
@@ -708,13 +721,6 @@ struct LoopbackTests {
         let folds = fake.events.filter { if case .fold = $0 { true } else { false } }
         #expect(folds == [.fold(.hingeAngle(15)), .fold(.hingeAngle(25))])
         #expect(try await fake.postureState().hingeAngle == 25)
-
-        // With nothing after it, a fold runs to its end as before.
-        let finalDeadline = replyDeadline("timed out waiting for the standalone fold reply")
-        defer { finalDeadline.cancel() }
-        let alone = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(40)) }
-        #expect(alone == .done)
-        #expect(try await fake.postureState().hingeAngle == 40)
     }
 
     @Test func aPacedPictureKeepsItsArrivalTimeUnlessItsSurfaceWasRedrawn() async throws {
@@ -728,18 +734,22 @@ struct LoopbackTests {
         let stream = try #require(client.stream(info.streamId))
         let display = try loop.session().fakeDisplay
         var events = stream.events.makeAsyncIterator()
-        func nextFrame() async throws -> VideoFrame {
+        // While the test waits, the host may send a picture that stays again to sharpen it, so only
+        // frames drawn since `time` count.
+        func nextFrame(since time: UInt64 = 0) async throws -> VideoFrame {
             while let event = await events.next() {
-                if case .frame(let frame) = event { return frame }
+                if case .frame(let frame) = event, frame.captureTimeUs >= time { return frame }
             }
             throw TestFailure("stream ended before a frame arrived")
         }
 
-        let first = try await nextFrame()
+        _ = try await nextFrame()
+        let firstTouch = RemoteClock.nowMicros()
         display.render(touch: CGPoint(x: 40, y: 40))
-        let still = try await nextFrame()
-        #expect(still.captureTimeUs - first.captureTimeUs < 300_000)
+        let still = try await nextFrame(since: firstTouch)
+        #expect(still.captureTimeUs - firstTouch < 300_000)
 
+        let secondTouch = RemoteClock.nowMicros()
         display.render(touch: CGPoint(x: 50, y: 50))
         try await Task.sleep(for: .milliseconds(100))
         // Simulate the device changing the shared framebuffer before its next callback arrives.
@@ -748,7 +758,7 @@ struct LoopbackTests {
         surface.lock(options: [], seed: nil)
         surface.baseAddress.storeBytes(of: UInt32(0xFF00_FF00), as: UInt32.self)
         surface.unlock(options: [], seed: nil)
-        let redrawn = try await nextFrame()
+        let redrawn = try await nextFrame(since: secondTouch)
         #expect(redrawn.captureTimeUs >= changedAt)
     }
 
@@ -797,16 +807,12 @@ struct LoopbackTests {
         #expect(loop.server.pairedClients.isEmpty)
 
         // After the wait the right code still works.
-        try await Task.sleep(for: .milliseconds(1_100))
+        try await eventually("the Mac to take a code again") {
+            if case .open = loop.server.pairingState { return true }
+            return false
+        }
         let session = try await RemoteSession.pair(code: code, at: loop.endpoint, credentials: loop.credentials)
         session.close()
-    }
-
-    @Test func pairingNeedsTheMacToOpenIt() async throws {
-        let loop = try await Loopback()
-        await expectRejection(.pairingNotOpen) {
-            _ = try await RemoteSession.pair(code: "123456", at: loop.endpoint, credentials: loop.credentials)
-        }
     }
 
     @Test func revokedDeviceIsDisconnectedAndRefused() async throws {

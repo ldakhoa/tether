@@ -119,12 +119,6 @@ impl SharedCacheStatus {
             Self::RestartNeeded => "restart_needed",
         }
     }
-
-    pub fn parse(word: &str) -> Option<Self> {
-        [Self::Present, Self::Missing, Self::RestartNeeded]
-            .into_iter()
-            .find(|status| status.as_str() == word)
-    }
 }
 
 /// What an Apple simulator's host knows about how it runs. Every field keeps its default for a
@@ -366,6 +360,9 @@ impl Capabilities {
     pub const ACTION_BUTTON: Self = Self(1 << 17);
     /// An Android emulator with a reachable console.
     pub const EMULATOR_EVENTS: Self = Self(1 << 18);
+    /// A running simulator passed the macOS sandbox check for this boot. A powered-off
+    /// simulator or a blueprint requires the check before use. Network access remains.
+    pub const SANDBOXED: Self = Self(1 << 19);
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -938,15 +935,6 @@ pub struct EncodedScreenshot {
     /// native resolution.
     pub point_size: Size,
     pub scale: f64,
-}
-
-impl EncodedScreenshot {
-    pub fn native_pixel_size(&self) -> (u32, u32) {
-        (
-            (self.point_size.width * self.scale).round() as u32,
-            (self.point_size.height * self.scale).round() as u32,
-        )
-    }
 }
 
 // MARK: Diagnostics

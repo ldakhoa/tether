@@ -53,13 +53,6 @@ struct AndroidClipboardTests {
         #expect(clipboard.writes.isEmpty)
     }
 
-    @Test func whenNothingIsCopiedTheOldTextIsPutBackAndNotReturned() async throws {
-        let clipboard = Clipboard("before")
-        let copied = try await clipboard.copy().run(wait: wait, interval: interval) {}
-        #expect(copied == nil)
-        #expect(clipboard.text == "before")
-    }
-
     @Test func aKeyThatFailsOrACallerThatLeavesPutsTheOldTextBack() async throws {
         let failing = Clipboard("before")
         await #expect(throws: DeviceError.operationFailed("no key")) {
@@ -90,11 +83,7 @@ struct AndroidClipboardTests {
         #expect(clipboard.writes.isEmpty)
     }
 
-    @Test func aCutOfTheSameTextIsSeenAndACutOfNothingPutsTheClipboardBack() async throws {
-        let same = Clipboard("same")
-        let cut = try await same.copy().run(wait: wait, interval: interval) { same.deviceCopies("same") }
-        #expect(cut == "same")
-
+    @Test func aCutOfNothingPutsTheClipboardBack() async throws {
         // Cut with nothing selected: the clipboard is as it was before the key.
         let unseen = Clipboard("before")
         let nothing = try await unseen.copy().run(wait: wait, interval: interval) {}

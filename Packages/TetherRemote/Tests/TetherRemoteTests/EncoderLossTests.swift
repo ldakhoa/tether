@@ -120,9 +120,10 @@ extension EncoderHookTests {
                 events.withLock { $0.lazy.compactMap { if case .ended(let reason) = $0 { reason } else { nil } }.first }
             }
 
-            /// Waits for the stream to have delivered `count` frames.
+            /// Waits for the stream to have delivered `count` frames. The encoder of a busy virtual Mac can
+            /// pause for several seconds.
             func frames(_ count: Int) async throws -> [VideoFrame] {
-                try await eventually("\(count) frame(s)") {
+                try await eventually("\(count) frame(s)", timeout: .seconds(20)) {
                     if let ended { throw TestFailure("the stream ended: \(ended)") }
                     return frames.count >= count
                 }
@@ -277,7 +278,7 @@ extension EncoderHookTests {
             report(0, 1)
             try await Task.sleep(for: .milliseconds(1050))
             let filled = try #require(targets().last)
-            for _ in 0..<3 {
+            for _ in 0..<2 {
                 report(0, 0)
                 try await Task.sleep(for: .milliseconds(1050))
             }

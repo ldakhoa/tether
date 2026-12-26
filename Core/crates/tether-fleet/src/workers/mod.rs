@@ -15,6 +15,7 @@ mod plan;
 pub(crate) mod recover;
 mod removing;
 mod run;
+pub(crate) mod sandbox;
 mod saving;
 pub(crate) mod serve;
 mod slots;
@@ -219,6 +220,17 @@ fn warm_boot_slots(pool: &Path) -> Option<usize> {
     )
 }
 
+/// The end of a target's line, for a target whose simulators run in a sandbox.
+fn sandbox_words(sandbox: &serde_json::Value) -> String {
+    match sandbox::read(sandbox.clone()) {
+        Ok(Some(sandbox)) => format!(
+            ", each simulator in a sandbox (ports of this Mac it reaches: {})",
+            sandbox.ports
+        ),
+        _ => String::new(),
+    }
+}
+
 fn check(path: &Path, json: bool) -> Result<i32, String> {
     let mut file = WorkersFile::load(path)?;
     let mut problems = Vec::new();
@@ -253,6 +265,13 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     }
     if let Err(refusal) = file.learns() {
         problems.push(refusal.into());
+    }
+    if let Err(refusal) = file.sandboxes() {
+        problems.push(refusal.into());
+    } else if file.targets.iter().any(|target| target.sandbox.is_some())
+        && let Some(reason) = sandbox::missing(&file.daemon_program())
+    {
+        problems.push(sandbox::sentence(reason).into());
     }
     let learn_kinds = (file.learn_kinds.iter())
         .map(|platform| match platform {
@@ -290,7 +309,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
             }
             problems.extend(not_allowed(&file, target.id(), platform));
             targets.push(json!({"baseline": target.id(), "platform": platform,
-                "create": create.rules, "slots": target.slots}));
+                "create": create.rules, "slots": target.slots, "sandbox": target.sandbox}));
             continue;
         }
         if let Some(name) = target.automatic() {
@@ -309,6 +328,9 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
         match Baseline::load(&file.pool, &target.baseline) {
             Ok(baseline) => {
                 if let Err(refusal) = file.serves(baseline.platform()) {
+                    problems.push(format!("{} {refusal}", target.id()));
+                }
+                if let Err(refusal) = target.sandboxes(baseline.platform()) {
                     problems.push(format!("{} {refusal}", target.id()));
                 }
                 let stale = installed.stale(&baseline, max_age, now);
@@ -346,6 +368,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
                     Started::Learn { most } => json!({"learn": true, "most": most}),
                 };
                 targets.push(json!({"baseline": target.id(), "platform": platform, "ready": target.ready, "started": started,
+                    "sandbox": target.sandbox,
                     "kind": baseline.kind().as_str(), "stale": stale.map(|stale| stale.as_str())}));
             }
             Err(error) => problems.push(format!("Baseline {}: {error}", target.id())),
@@ -406,7 +429,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
     let arguments = child::arguments(
         &file,
         1,
-        file.targets[0].source(),
+        &file.targets[0],
         platform,
         file.targets[0].create.is_none(),
         file.timing()?.idle.as_secs(),
@@ -435,9 +458,10 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
             println!("Problem: {problem}");
         }
         for target in &targets {
+            let sandbox = sandbox_words(&target["sandbox"]);
             if target["create"].is_object() {
                 println!(
-                    "{} ({}): keep {} slot(s) open to make a device for a booking.",
+                    "{} ({}): keep {} slot(s) open to make a device for a booking{sandbox}.",
                     target["baseline"].as_str().unwrap_or(""),
                     target["platform"].as_str().unwrap_or(""),
                     target["slots"]
@@ -445,7 +469,7 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
                 continue;
             }
             println!(
-                "{} ({}): keep {} ready, started {}.",
+                "{} ({}): keep {} ready, started {}{sandbox}.",
                 target["baseline"].as_str().unwrap_or(""),
                 target["platform"].as_str().unwrap_or(""),
                 target["ready"],
@@ -548,6 +572,23 @@ fn machine_checks(file: &WorkersFile) -> Vec<Check> {
         .unwrap_or(Path::new("/"));
     let root = Path::new("/");
     let mut lines = crate::android::Sdk::locate().serve_checks(folder);
+    let (images, emulators) = android_sources(file);
+    if !emulators {
+        // A container needs no SDK, no system image and no KVM.
+        lines.retain(|line| matches!(line.id, "serve_disk" | "serve_memory"));
+    }
+    if !images.is_empty() {
+        let mut problems = if cfg!(target_os = "linux") {
+            tether_android_host::container::problems(&images)
+        } else {
+            vec!["Android in a container needs a Linux machine.".into()]
+        };
+        if file.limits.offer.contains(&Feature::Adb) {
+            problems.push(serve::NO_ADB.into());
+        }
+        let line = |problem| Check::new("serve_container", Status::Fail, problem);
+        lines.extend(problems.into_iter().map(line));
+    }
     lines.extend(
         wsl::folder_problem(root, file)
             .map(|problem| Check::new("serve_wsl", Status::Fail, problem)),
@@ -573,11 +614,28 @@ pub(crate) fn wsl_checks(path: &Path) -> Vec<Check> {
         .collect()
 }
 
+/// The container images the targets start Android from, and whether some target is an emulator. A
+/// baseline that is not there yet counts as an emulator.
+fn android_sources(file: &WorkersFile) -> (Vec<String>, bool) {
+    let mut images = Vec::new();
+    let mut emulators = file.targets.is_empty();
+    for target in &file.targets {
+        let baseline = Baseline::load(&file.pool, &target.baseline).ok();
+        match baseline.as_ref().and_then(Baseline::container) {
+            Some(image) => images.push(image.to_owned()),
+            None => emulators = true,
+        }
+    }
+    images.sort();
+    images.dedup();
+    (images, emulators)
+}
+
 /// What offering adb costs on a machine that cannot close an emulator's way to the machine from
 /// outside of Android.
 fn offline_for_adb(file: &WorkersFile) -> Option<&'static str> {
     use tether_android_host::Isolation;
-    let guest = Isolation::of(false) == Isolation::Guest;
+    let guest = Isolation::of(false) == Isolation::Guest && android_sources(file).1;
     (guest && file.limits.offer.contains(&Feature::Adb)).then_some(
         "limits.offer has adb, so the emulators here start without a network: a shell could remove \
          the rules that otherwise keep an app away from this machine. Apps that need a server do \
@@ -940,6 +998,41 @@ mod tests {
         assert_eq!(too_deep_for_adb(&file("/srv/tether")), None);
         let said = too_deep_for_adb(&file(&format!("/srv/{}", "x".repeat(90)))).unwrap();
         assert!(said.contains("too long for adb's socket"), "{said}");
+    }
+
+    #[test]
+    fn a_target_is_an_emulator_or_a_container() {
+        use std::os::unix::fs::PermissionsExt;
+        let pool = tempfile::tempdir().unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(pool.path(), private.clone()).unwrap();
+        std::fs::create_dir(pool.path().join("1")).unwrap();
+        std::fs::set_permissions(pool.path().join("1"), private).unwrap();
+        let image = format!("android@sha256:{}", "0".repeat(64));
+        let system = "phone@system-images/android-35/google_apis/x86_64/";
+        let container = format!("phone@container/{image}");
+        for (id, spec) in [
+            ("pixel@1", system),
+            ("box@1", &container),
+            ("box@2", &container),
+        ] {
+            Baseline::create(pool.path(), id, Platform::Android, spec).unwrap();
+        }
+        let sources = |names: &[&str]| {
+            let targets = names
+                .iter()
+                .map(|name| json!({"baseline": name, "ready": 1}));
+            let file: WorkersFile = serde_json::from_value(json!({
+                "version": 1, "hub": "https://hub.example.com", "pool": pool.path(),
+                "state": "/srv/state", "tokens": "/srv/tokens",
+                "targets": targets.collect::<Vec<_>>(),
+            }))
+            .unwrap();
+            android_sources(&file)
+        };
+        assert_eq!(sources(&["box@1", "box@2"]), (vec![image.clone()], false));
+        assert_eq!(sources(&["box@1", "pixel@1"]), (vec![image], true));
+        assert_eq!(sources(&["not-made-yet@1"]), (Vec::new(), true));
     }
 
     #[test]
