@@ -443,9 +443,9 @@ Local files must be readable by the host running Tether.
 Every tool has a command of its own, and `tether <command> --help` shows an example. `tether tools`
 lists the tools, `tether tools <tool>` shows one with its arguments and `tether call <tool>
 key=value …` runs any of them by name. The clipboard commands work on Android emulators and on iOS
-and iPadOS simulators; [remote.md](remote.md) says when a simulator's clipboard is left alone. Exit statuses tell a failed tool (1) from Tether not running
-(3), from a person declining an approval (4) and from nobody being there to approve (7), so a
-script can stop instead of retrying.
+and iPadOS simulators. [remote.md](remote.md) says when a simulator's clipboard is left alone.
+Exit status 1 means a tool failed and 3 means the server is unavailable. A script should stop
+when a person declines an approval (4) or nobody is there to approve (7).
 
 A single MCP call can send input, wait for an expected change and return the screen that
 matched. For example, a tap can wait until the app reports a saved item.
@@ -489,7 +489,12 @@ refused with `unstable` and nothing is sent: read the screen again for fresh ref
 
 ## When nothing answers
 
-When no Tether answers, a command starts one: the app this `tether` belongs to, or the standalone
+`tether mcp status --json` checks the local server without starting it. While the host lists its
+devices, the command reports `"state":"starting"` and exits with status 3. Check the status again
+in a moment. Once the server listens, the state is `on` and the command exits with status 0.
+
+By default, a local tool call waits up to 25 seconds for a host that reports `starting`.
+When no host is running, the command starts the app this `tether` belongs to or the standalone
 daemon installed beside it. A `tether` outside any app bundle, as Homebrew, npm and a build from
 source install it, starts the release app unless `TETHER_BUNDLE_ID` names another build. To never
 start anything, and fail with status 3 instead, pass `--no-launch` or set `TETHER_MCP_NO_LAUNCH=1`
