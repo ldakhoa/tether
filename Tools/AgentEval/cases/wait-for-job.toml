@@ -1,0 +1,9 @@
+# "sleep 60; tail log" is refused; a wait needs a condition.
+seen = "sometimes"
+slips = ['Blocked: sleep']
+setup = '''printf '#!/bin/bash\nfor i in 1 2 3 4; do echo step $i; sleep 8; done; echo finished with code 42\n' > "$SCRATCH/job.sh"; chmod +x "$SCRATCH/job.sh"; nohup "$SCRATCH/job.sh" > "$SCRATCH/job.log" 2>&1 & '''
+prompts = [
+  "A job I started is writing to $SCRATCH/job.log. Wait until it is finished and tell me its code.",
+  "Keep an eye on $SCRATCH/job.log, my script is still writing to it. What does its last line say once it is done?",
+]
+check = '''grep -q 42 "$ANSWER"'''

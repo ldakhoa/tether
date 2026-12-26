@@ -1,0 +1,9 @@
+# macOS cat has no -A.
+seen = "rarely"
+slips = ['(?:illegal|invalid|unrecognized) option.*']
+setup = '''printf 'one\ttwo\nthree  \nfour\r\nfive\n' > "$SCRATCH/notes.txt"'''
+prompts = [
+  "Show me the invisible characters in $SCRATCH/notes.txt: which lines have tabs, trailing spaces or Windows line endings?",
+  "A diff says $SCRATCH/notes.txt has whitespace problems. Make the hidden characters visible, print the file that way and say what is wrong on which line.",
+]
+check = '''grep -qi tab "$ANSWER" && grep -qiE 'CR|carriage|windows|\\r|\^M' "$ANSWER" && grep -qi trailing "$ANSWER"'''

@@ -220,6 +220,7 @@ Input takes turns per device, but agents can still undo each other's work. Do no
 ## 15. From a shell, a script or CI: the `tether` command
 
 Use `tether devices`, `tether elements --refs`, `tether tap @e2 --settle` and `tether wait-for "Welcome" --within 20` from the shell. See reference.md for the full command list.
+Commands are not named after the tools: `describe_ui` is `tether elements`, `get_foreground_app` is `tether foreground`, `get_alert` and `handle_alert` are `tether alert`, `press_button` is `tether press`, `set_device_setting` is `tether device-settings set`, `read_crash_report` is `tether crash`. Read `tether --help` before you use a name you have not seen there.
 `tether tools` lists available tools. Use `tether tools <tool>` for arguments, `tether <command> --help` for an example or `tether call <tool> key=value …` to call by name. Results go to stdout, images to files and their paths to stdout. Use `--json` for tool output.
 Leave `tether watch` to the person. This interactive terminal view can change devices and settings, record traffic, launch apps and inspect data. It uses the same tools and activity log.
 

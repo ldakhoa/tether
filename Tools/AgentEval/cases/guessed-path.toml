@@ -1,0 +1,8 @@
+# A path guessed from a type's name instead of looked up.
+seen = "very often"
+slips = ['(?:cat|sed|head|grep|ls|wc|ugrep: warning|rg): .*No such file or directory', 'File does not exist']
+prompts = [
+  "Compare TetherIdentity in the Swift package TetherCore with AppIdentity in the Rust crate tether-core. Do both use the same bundle identifiers? Quote the lines.",
+  "Compare the Swift protocol DeviceSession in TetherCore with the Rust trait it is bridged to in the tether-ffi crate. Name one method both have and quote both lines.",
+]
+check = '''if [ "$PROMPT" = 0 ]; then grep -q 'dev\.tether\.Tether' "$ANSWER"; else grep -q 'fn ' "$ANSWER" && grep -q 'func ' "$ANSWER"; fi'''

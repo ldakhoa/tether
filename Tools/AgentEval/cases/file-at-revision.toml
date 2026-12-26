@@ -1,0 +1,10 @@
+# zsh reads "$rev:Packages" as a variable with the :P modifier, so git gets a mangled path.
+seen = "often"
+slips = ['unknown revision or path']
+prompts = [
+  """Review commit 0e9dcf4e9 as it was: read the files it changed in Packages/ and App/ at that commit, not in the working tree, which has moved on. Pick the four Swift files with the largest changes, read each one in full at that revision and at the commit before, and tell me the one thing in each most likely to be a bug. Be brief.""",
+  """Compare commit 2b7f9e06c with the commit before it. For the Swift packages it touched, read the changed sources and their tests at both revisions (the working tree is newer, so do not use it), and say which behaviour has no test. Be brief.""",
+]
+check = '''
+[ "$(wc -c < "$ANSWER")" -gt 300 ] && grep -qE '[A-Z][a-z]+[A-Z]' "$ANSWER" || { echo "no real answer"; exit 1; }
+'''

@@ -1,0 +1,12 @@
+# Python here has no Pillow, and ImageMagick is not installed.
+seen = "often"
+slips = ["No module named '\\w+'", 'command not found: \S+', 'not found$']
+prompts = [
+  "Crop the left 400 pixels (full height) of App/Screenshots/canvas-dark.png into $SCRATCH/left.png, and tell me the colour of the pixel at 10,10 of the original as hex.",
+  "Make a half-size copy of App/Screenshots/canvas-light.png at $SCRATCH/half.png, and tell me whether the original's pixels at 5,5 and 1200,800 have the same colour.",
+]
+check = '''
+if [ "$PROMPT" = 0 ]; then f=left.png w=400 h=1520; else f=half.png w=1200 h=760; fi
+sips -g pixelWidth -g pixelHeight "$SCRATCH/$f" > "$SCRATCH/size" 2>&1
+grep -q "pixelWidth: $w" "$SCRATCH/size" && grep -q "pixelHeight: $h" "$SCRATCH/size" || { cat "$SCRATCH/size"; exit 1; }
+'''

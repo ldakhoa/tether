@@ -95,6 +95,28 @@ Build the bindings (`build-core.sh`, `build-remote-core.sh`) before `tuist gener
 checkout. Check test counts against what you expect: a pass with fewer tests than before usually
 means something was not rebuilt.
 
+## Commands in the shell
+
+Commands usually run in zsh, in the folder where the last `cd` left it. These mistakes cost the most
+time, because the command prints one line, does nothing and often still counts as a success:
+
+- Quote every pattern that a program should expand: `grep -r --include='*.rs' word Core`,
+  `find Core -name '*.rs'`. Unquoted, zsh stops with "no matches found" and runs nothing.
+  A file pattern that matches nothing (`ls tests/*.rs`) stops the line in the same way, so list with
+  `find` or `git ls-files` when you are not sure.
+- Write `"${rev}:Packages/TetherCore/Package.swift"` with braces for a file at a commit. zsh reads
+  `$rev:P` as a modifier of the variable.
+- Give paths from the repository root, and change folder only in a subshell: `(cd Core && cargo fmt)`.
+  A second `cd Core/crates` fails when the shell is already there.
+- Find a file before you open it (`git ls-files '*Identity*'`), rather than guess its path from a
+  type's name.
+- Do not pipe a build or a test run into `tail` or `grep`: the pipe hides that it failed. Write to a
+  file, print `$?`, then read the file.
+- Guard a removal that uses a variable: `rm -f "${dir:?}"/*.log`.
+- Expect Python to have only its standard library (no Pillow, NumPy or PyYAML), and no
+  ImageMagick. `sips` crops, scales and converts images. To read a pixel, convert with
+  `sips -s format bmp` and read the bytes with `struct`.
+
 ## Builds and identities
 
 - Debug builds are `dev.tether.Tether.debug`, shown as "Tether Debug", with their own preferences,

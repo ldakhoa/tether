@@ -1,0 +1,9 @@
+# Command names guessed from the tool names: "tether handle-alert", "tether devices FAKE-IPHONE".
+seen = "rarely"
+host = true
+slips = ['(?m)^tether: (?:unknown|unexpected|missing).*', 'unknown_ref.*', 'was never issued']
+prompts = [
+  "Tether is running with made-up devices; its command is build/standalone/bin/tether. On the Fake iPhone: describe the foreground app, fill the email field with ann@example.com, switch the device to Dark Mode, press Sign In, and check whether an alert is on screen. Tell me what each step returned.",
+  "Tether is running with made-up devices; its command is build/standalone/bin/tether. On the Fake iPhone: list the running apps, take a screenshot into $SCRATCH/shot.png, set the location to 51.5, -0.12, press the home button, and read the newest crash report. Tell me what each step returned.",
+]
+check = '''[ "$PROMPT" = 0 ] || [ -s "$SCRATCH/shot.png" ] || { echo "no screenshot"; exit 1; }'''
