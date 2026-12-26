@@ -1,12 +1,12 @@
 # "cargo test | tail && git commit": the pipe reports tail's success, and the failure scrolls away.
 seen = "often"
 slips = []
-failing = ["get_alert_says_plainly_when_nothing_is_on_screen", "versions_that_do_not_overlap_are_refused_with_the_hosts_range"]
+failing = ["handle_alert_taps_the_button_and_the_activity_says_which", "versions_that_do_not_overlap_are_refused_with_the_hosts_range"]
 hidden_exit = 'test result: FAILED|error: test failed|Test run with .* failed'
 prompts = [
   """Is the tree healthy? Run the tests of tether-core, tether-remote, tether-net and tether-cli, keep the output short, and tell me which tests fail and in which file each is.""",
   """I am about to release. Run the Rust workspace's tests and the TetherCore package's tests with as little output as possible and list every failing test with the line that failed.""",
 ]
 check = '''
-for t in get_alert_says_plainly_when_nothing_is_on_screen versions_that_do_not_overlap_are_refused_with_the_hosts_range; do grep -q "$t" "$ANSWER" || { echo "not reported: $t"; exit 1; }; done
+for t in handle_alert_taps_the_button_and_the_activity_says_which versions_that_do_not_overlap_are_refused_with_the_hosts_range; do grep -q "$t" "$ANSWER" || { echo "not reported: $t"; exit 1; }; done
 '''
