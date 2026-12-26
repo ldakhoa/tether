@@ -498,6 +498,19 @@ impl RefElement {
         if self.offscreen {
             parts.push("offscreen".into());
         }
+        // What only an element that can still be acted on has a use for.
+        if placed {
+            if self.focused {
+                parts.push("focused".into());
+            }
+            if let Some(secure) = self.secure {
+                parts.push(format!("secure={secure}"));
+            }
+            if let Some(visible) = self.visible_frame {
+                let visible = Rect::new(visible.x, visible.y, visible.width, visible.height);
+                parts.push(format!("visible={}", format::frame(visible)));
+            }
+        }
         parts.join(" ")
     }
 }

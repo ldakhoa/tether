@@ -72,7 +72,7 @@ async fn a_timed_out_tap_returns_an_error_with_the_latest_screen() {
     let output = h
         .call(
             "tap",
-            json!({"x":40,"y":170,"wait_for":{"label":"Done","timeout_ms":300},"return_ui":true}),
+            json!({"x":40,"y":170,"wait_for":{"label":"Done","timeout_ms":300},"return_ui":true,"format":"json"}),
         )
         .await
         .unwrap();
@@ -99,7 +99,7 @@ async fn the_refs_of_a_timed_out_screen_can_be_used_at_once() {
     let output = h
         .call(
             "tap",
-            json!({"x":40,"y":170,"wait_for":{"label":"Done","timeout_ms":100},"return_ui":true}),
+            json!({"x":40,"y":170,"wait_for":{"label":"Done","timeout_ms":100},"return_ui":true,"format":"json"}),
         )
         .await
         .unwrap();
@@ -123,7 +123,7 @@ async fn a_timed_out_tap_follows_interactive_only_and_text_format() {
     let output = h
         .call(
             "tap",
-            json!({"x":40,"y":170,"wait_for":wait,"return_ui":true,"interactive_only":true}),
+            json!({"x":40,"y":170,"wait_for":wait,"return_ui":true,"interactive_only":true,"format":"json"}),
         )
         .await
         .unwrap();
@@ -198,7 +198,7 @@ async fn a_wait_that_is_met_is_not_an_error_and_names_no_timeout() {
     let output = h
         .call(
             "tap",
-            json!({"x":40,"y":170,"wait_for":{"label":"Done","timeout_ms":300},"return_ui":true}),
+            json!({"x":40,"y":170,"wait_for":{"label":"Done","timeout_ms":300},"return_ui":true,"format":"json"}),
         )
         .await
         .unwrap();
@@ -218,7 +218,7 @@ async fn a_timed_out_step_stops_a_return_ui_batch_with_the_screen() {
             json!({"return_ui":true,"steps":[
                 {"tool":"tap","arguments":{"x":5,"y":5}},
                 {"tool":"tap","arguments":{"x":40,"y":170},"wait_for":{"label":"Done","timeout_ms":200}},
-                {"tool":"tap","arguments":{"x":6,"y":6}}
+                {"tool":"tap","arguments":{"x":6,"y":6,"format":"json"}}
             ]}),
         )
         .await
@@ -245,7 +245,7 @@ async fn a_timed_out_last_step_of_a_return_ui_batch_follows_interactive_only() {
         .call(
             "batch",
             json!({"return_ui":true,"steps":[
-                {"tool":"tap","arguments":{"x":40,"y":170,"interactive_only":true},"wait_for":{"label":"Done","timeout_ms":200}}
+                {"tool":"tap","arguments":{"x":40,"y":170,"interactive_only":true,"format":"json"},"wait_for":{"label":"Done","timeout_ms":200}}
             ]}),
         )
         .await
@@ -264,7 +264,7 @@ async fn a_step_that_asks_for_the_screen_gets_it_in_a_batch_without_return_ui() 
         .call(
             "batch",
             json!({"steps":[
-                {"tool":"tap","arguments":{"x":40,"y":170,"return_ui":true},"wait_for":{"label":"Done","timeout_ms":200}},
+                {"tool":"tap","arguments":{"x":40,"y":170,"return_ui":true,"format":"json"},"wait_for":{"label":"Done","timeout_ms":200}},
                 {"tool":"tap","arguments":{"x":6,"y":6}}
             ]}),
         )
@@ -313,7 +313,7 @@ async fn an_exhausted_repeat_until_returns_the_screen_in_a_return_ui_batch() {
     phone.set_trees_after_touches((2..10).map(|n| page(n, false)).collect());
     let steps = json!([
         {"tool":"tap","arguments":{"label":"Next"},"repeat_until":{"label":"Done","max_times":3}},
-        {"tool":"tap","arguments":{"x":5,"y":5}}
+        {"tool":"tap","arguments":{"x":5,"y":5,"format":"json"}}
     ]);
     let output = h
         .call("batch", json!({"return_ui":true,"steps":steps}))
@@ -359,7 +359,7 @@ async fn a_repeat_that_changed_nothing_still_shows_the_screen_it_stopped_on() {
         .call(
             "batch",
             json!({"return_ui":true,"steps":[
-                {"tool":"tap","arguments":{"label":"Next"},"repeat_until":{"label":"Done","max_times":5}}
+                {"tool":"tap","arguments":{"label":"Next","format":"json"},"repeat_until":{"label":"Done","max_times":5}}
             ]}),
         )
         .await
@@ -382,7 +382,10 @@ async fn standalone_wait_for_returns_the_screen_that_met_it_or_the_latest() {
     let phone = h.phone();
     phone.set_ui_tree(page(2, true));
     let met = h
-        .call("wait_for", json!({"label":"Done","return_ui":true}))
+        .call(
+            "wait_for",
+            json!({"label":"Done","return_ui":true,"format":"json"}),
+        )
         .await
         .unwrap();
     assert!(!met.is_error);
@@ -396,7 +399,7 @@ async fn standalone_wait_for_returns_the_screen_that_met_it_or_the_latest() {
     let out = h
         .call(
             "wait_for",
-            json!({"label":"Done","timeout_ms":300,"return_ui":true,"interactive_only":true}),
+            json!({"label":"Done","timeout_ms":300,"return_ui":true,"interactive_only":true,"format":"json"}),
         )
         .await
         .unwrap();

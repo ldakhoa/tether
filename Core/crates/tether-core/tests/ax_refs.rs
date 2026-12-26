@@ -265,7 +265,7 @@ async fn tap_returns_the_exact_matching_tree_and_usable_refs() {
     let answer = output(
         &h,
         "tap",
-        json!({"x":30,"y":170,"wait_for":{"value":"Saved"},"return_ui":true}),
+        json!({"x":30,"y":170,"wait_for":{"value":"Saved"},"return_ui":true,"format":"json"}),
     )
     .await;
     assert_eq!(answer["ui"]["elements"][0]["label"], "Ready");
@@ -313,7 +313,7 @@ async fn invalid_observation_never_taps_and_timeout_never_retaps() {
     let text = timed_out.joined_text();
     assert!(text.contains("Tapped"));
     assert!(text.contains("Timed out"));
-    assert!(text.contains("\"ui\""));
+    assert!(text.contains("@e"), "{text}");
     assert_eq!(phone.touches().len(), 2);
 }
 

@@ -232,8 +232,10 @@ steps may have run when a later line fails. Send only trusted, validated actions
 ```
 
 If the steps are known in advance, `tether batch steps.json` accepts an object like this.
-A failed condition stops the batch. The last action must support a JSON screen response.
+A failed condition stops the batch. The last action must be one that can return the screen.
 The first text block contains the verified final action and UI, followed by earlier results.
+The UI is text, one element per line; with `--json`, or `"format": "json"` on the last step, it
+is JSON.
 
 ```json
 {
@@ -252,8 +254,8 @@ on. `repeat_until` runs a step again until its condition holds, at most `max_tim
 condition is judged before the first run, so a step whose condition already holds runs zero times.
 After each run the screen is read until it has changed and come to rest; a run that leaves it
 unchanged stops the batch instead of sending the input again. With `return_ui`, a batch whose last
-step was skipped or repeated returns the live screen that decided it, with `"skipped": true` for a
-skipped step.
+step was skipped or repeated returns the live screen that decided it, marked `skipped=true`
+(`"skipped": true` in JSON) for a skipped step.
 
 ```json
 {
@@ -453,6 +455,9 @@ matched. For example, a tap can wait until the app reports a saved item.
 ```json
 {"identifier":"save","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}
 ```
+
+The returned screen is text, one element per line with its ref. Add `"format": "json"` to read
+it from a program.
 
 Wait only for something you have already seen on screen or that is documented, and never guess the
 labels of a screen you have not seen: without `wait_for`, `return_ui` returns whatever the next screen is.

@@ -184,8 +184,8 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
     the result, including in a batch. The same applies to a keyboard
     action or app installation. If control changes while a repeated step waits, the result
     can show the last input sent. It leaves out the condition, count and final screen.
-    A tap, double tap or long press with `settle` still defaults to JSON with
-    `screen_withheld`, even without `return_ui`. A call that reads the screen to decide
+    A tap, double tap or long press with `settle` and no `return_ui` still defaults to JSON
+    with `screen_withheld`. A call that reads the screen to decide
     what to touch (its target, the back button, the keyboard's keys, an alert's buttons) asks
     again between that read and its first input. The same check follows measuring the display,
     reading the orientation or hinge position, and waiting for the last touch before closing

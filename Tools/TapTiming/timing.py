@@ -129,7 +129,7 @@ class MCP:
 
     def tap(self, target, expected, full):
         reply = self.call(
-            "tap", **target, return_ui=full,
+            "tap", **target, return_ui=full, format="json",
             wait_for={"identifier": "status", "label": expected, "timeout_ms": 3000},
         )
         if full:
@@ -243,7 +243,8 @@ def measure_sequences(client, events, count, reverse, stream=None):
         steps = []
         for j, index in enumerate(order):
             condition = {"identifier": "status", "label": f"Step {step + j + 1} c{index}", "timeout_ms": 3000}
-            steps.append({"tool": "tap", "arguments": {"identifier": f"c{index}"}, "wait_for": condition})
+            arguments = {"identifier": f"c{index}", "format": "json"}
+            steps.append({"tool": "tap", "arguments": arguments, "wait_for": condition})
         offset = events.stat().st_size
         begin = time.perf_counter_ns()
         if isinstance(client, Driver):
@@ -311,7 +312,9 @@ def check_freshness(client, events):
         before = events.stat().st_size
         # Only Cancel defers its state change (450 ms in the stress fixture).
         options = {} if index != 6 else {"wait_for": {"identifier": "status", "label": expected}}
-        result = client.call("tap", ref=client.handles[f"c{index}"], return_ui=True, **options)
+        result = client.call(
+            "tap", ref=client.handles[f"c{index}"], return_ui=True, format="json", **options
+        )
         elements = result["ui"]["elements"]
         refs = {item.get("ref") for item in elements}
         if None in refs or len(refs) != len(elements):
@@ -344,7 +347,7 @@ def check_freshness(client, events):
 
 def first_response(client, handle, inline):
     if inline:
-        return client.call("tap", ref=handle, return_ui=True)["ui"]["elements"]
+        return client.call("tap", ref=handle, return_ui=True, format="json")["ui"]["elements"]
     client.text("tap", ref=handle)
     return client.call("describe_ui", refs=True, format="json")["elements"]
 
@@ -411,13 +414,19 @@ def check_webview(client):
     simctl("launch", "--terminate-running-process", client.device, "com.example.LakesideDemo",
            "-LakesideSignedIn", "YES", "-LakesideLanguage", "en")
     client.text("wait_for", identifier="save_favorite", timeout_ms=12000)
-    home = client.call("tap", identifier="back", wait_for={"identifier": "house_rules"}, return_ui=True)
+    back = {
+        "identifier": "back",
+        "wait_for": {"identifier": "house_rules"},
+        "return_ui": True,
+        "format": "json",
+    }
+    home = client.call("tap", **back)
     for inline in (True, False):
         opened = first_response(client, ref(home["ui"]["elements"], "identifier", "house_rules"), inline)
         verify(opened, False)
         changed = first_response(client, ref(opened, "label", "I agree"), inline)
         verify(changed, True)
-        home = client.call("tap", identifier="back", wait_for={"identifier": "house_rules"}, return_ui=True)
+        home = client.call("tap", **back)
         if any(e.get("label") in labels + before + after for e in home["ui"]["elements"]):
             raise RuntimeError("WebKit content survived navigation away from the page")
         print("Passed", "return_ui" if inline else "tap then describe_ui")

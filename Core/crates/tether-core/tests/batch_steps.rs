@@ -146,7 +146,7 @@ async fn a_skipped_last_step_still_returns_the_live_screen_for_return_ui() {
             "batch",
             json!({"return_ui":true,"steps":[
                 {"tool":"tap","arguments":{"label":"Continue"}},
-                {"tool":"tap","arguments":{"label":"Allow"},"when":{"label":"Allow"}}
+                {"tool":"tap","arguments":{"label":"Allow","format":"json"},"when":{"label":"Allow"}}
             ]}),
         )
         .await
@@ -261,7 +261,7 @@ async fn a_repeated_last_step_returns_the_screen_that_met_its_condition() {
         .call(
             "batch",
             json!({"return_ui":true,"steps":[
-                {"tool":"tap","arguments":{"label":"Next","interactive_only":true},"repeat_until":{"label":"Done","max_times":4}}
+                {"tool":"tap","arguments":{"label":"Next","interactive_only":true,"format":"json"},"repeat_until":{"label":"Done","max_times":4}}
             ]}),
         )
         .await

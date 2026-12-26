@@ -151,7 +151,8 @@ Tether may offer more tools than this file lists.
 - `describe_ui`: `interactive_only`, `format` (`text` | `json`), `refs` (default false),
   `include_offscreen` (default false, applies with refs). Ref mode lists elements in tree order
   with their refs, roles, frames and centers, and sets the baseline for your next diff on the
-  device. Local agents share one set of refs and a baseline. Each fleet agent has its own.
+  device. A text line also says focused, secure=true or secure=false for a text field, and
+  visible=(x,y w×h), the part that shows, for a clipped element. Local agents share one set of refs and a baseline. Each fleet agent has its own.
   A person's browser reads, flow replays and draft reviews stay separate. A ref issued to
   another holder fails with stale_ref. For taps, prefer a ref from the most recent snapshot
   or diff. The host keeps refs and diff baselines for up to 64 recently used devices.
@@ -198,8 +199,9 @@ Tether may offer more tools than this file lists.
   Choose `return_ui` for a ref snapshot (optionally `interactive_only`), or `return_diff`
   for changes from the last snapshot or diff. On a simulator or an Android emulator both wait up to
   about a second for the screen to stop moving, and the condition must still hold then. Without a
-  condition they return a fresh read, which can still show a page loading. Format defaults
-  to JSON. Use `settle` separately. A failed post-action check means input was sent: never repeat
+  condition they return a fresh read, which can still show a page loading. A screen returned by
+  `return_ui` is text, one element per line as `describe_ui` lists them with refs; `format: "json"`
+  gives it as JSON. A diff defaults to JSON. Use `settle` separately. A failed post-action check means input was sent: never repeat
   it blindly. With `return_ui` or `return_diff`, a timed-out `wait_for` is an error reply shaped like
   a success (the action, the timeout sentence naming the condition, and the latest screen or its
   changes, with fresh refs), so read it and carry on from that screen. Without them the error names the
@@ -224,7 +226,7 @@ Tether may offer more tools than this file lists.
   too little below it is refused with "under the bar at the top of the screen", and nothing is
   sent: scroll it into view first. `settle=true` adds the settle status and diff
   after the gesture, or the screen with fresh refs when `return_ui` is also set. It accepts `timeout_ms`
-  and `format` (default `json` with settle). Give one target kind: a selector with `x` and `y`, or with a
+  and `format` (default `json` with settle's diff, `text` with `return_ui`). Give one target kind: a selector with `x` and `y`, or with a
   `ref`, is refused and nothing is sent.
   On Android emulators, Tether can refuse a tap when a target has only one pixel visible. Scroll
   more of the target into view and read fresh refs.
@@ -283,8 +285,8 @@ Tether may offer more tools than this file lists.
   Arguments may also stand beside `tool`: `{"tool":"tap","ref":"@e2"}`.
   Supply `wait_for` on the step or inside its arguments once. It requires an action
   that supports postconditions. `return_ui` on the batch requests the final action’s
-  snapshot in the first JSON content block, always in JSON even when the last step says
-  `format` text (an explicit `return_ui` false on that step is refused). End on an action that supports it.
+  snapshot in the first content block, in the last step's `format`: text unless that step says
+  `json` (an explicit `return_ui` false on that step is refused). End on an action that supports it.
   A failed step stops the sequence. Nested batches, `request_user` and `unlock_device` are unavailable.
   If any step starts or stops a recording, network capture or rolling buffer, or sets
   network conditions, the whole batch belongs to the original device session. Even an earlier
@@ -296,10 +298,11 @@ Tether may offer more tools than this file lists.
   and after each run once the screen has changed and come to rest; a run that changes nothing
   stops the batch. Give `repeat_until` without the step's own `wait_for` or screen options.
   When the last step was skipped or repeated, `return_ui` returns the live screen that decided it,
-  with `"skipped": true` for a skipped one. When a step's `wait_for` or `repeat_until` runs out, the
+  marked skipped=true (`"skipped": true` in JSON) for a skipped one. When a step's `wait_for` or `repeat_until` runs out, the
   batch stops with an error; if the batch has `return_ui`, or that step asked for `return_ui`, the
-  first block is that step's JSON (for a repeat, what happened) with the latest screen and a
-  note of which step failed and which steps did not run.
+  first block is that step's answer (for a repeat, what happened) with the latest screen and a
+  stopped note of which step failed and which steps did not run. It takes the last step's
+  `format`; a step that asked for `return_ui` itself keeps its own.
 - `run_steps`: `commands`* (text, one command per line), `device`. Runs short commands on one
   device, each as the tool it stands for: `tap <target>`, `fill <target> "<text>"`,
   `type "<text>"`, back, hide_keyboard, `scroll <down|up|left|right> [until <target>]`,
@@ -360,7 +363,7 @@ Tether may offer more tools than this file lists.
   when you did not request the screen. If a
   `repeat_until` step loses control during its final check, the receipt can show its last input.
   The count and condition are withheld. A tap, double tap or long press with `settle=true`
-  defaults to JSON with a screen_withheld field, both alone and in a batch. Any call that
+  and no `return_ui` defaults to JSON with a screen_withheld field, both alone and in a batch. Any call that
   took a second or more, whether it succeeded or failed, fails once the device is taken with
   what it sent (`Sent input to field 1 of 2.`), under screen_withheld or outcome_withheld in
   JSON, but not the screen, its changes, anything else it read (an audit, an alert, a web page,
