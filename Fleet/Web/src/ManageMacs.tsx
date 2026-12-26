@@ -4,6 +4,7 @@ import { Input } from './components/ui/input.tsx';
 import { ConfirmChange, HubPanel, useHubRead } from './HubPanel.tsx';
 import { HubRefusal, message, segment } from './hubRequest.ts';
 import { agentStatus } from './macOperations.ts';
+import { SecretField } from './SecretField.tsx';
 import {
   addHost, hostsRoute, invitesRoute, planUpdate, removeHost, removeInvite, startUpdate, updateReason,
   type HostUpdate, type JoinInstructions, type ManagedHost, type UpdateRow,
@@ -11,7 +12,6 @@ import {
 
 function JoinToken({ receipt, close }: { receipt: JoinInstructions; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [copied, say] = useState('');
   useLayoutEffect(() => {
     const sheet = dialog.current!;
     sheet.showModal();
@@ -26,21 +26,13 @@ function JoinToken({ receipt, close }: { receipt: JoinInstructions; close: () =>
     <h2 id="joined-name">Join {receipt.host.name}</h2>
     <p className="my-3">{receipt.grants}</p>
     <p>Run this command in Terminal on that Mac. It asks which simulators and emulators to share.</p>
-    <Input className="my-3 font-mono" readOnly aria-label="Join command" autoComplete="off"
-      value={receipt.join.command} onFocus={event => event.target.select()} />
-    <div className="flex flex-wrap items-center gap-2">
-      <Button onClick={async () => {
-        try { await navigator.clipboard.writeText(receipt.join.command); say('Copied.'); }
-        catch { say('Select the command and copy it.'); }
-      }}>Copy command</Button>
-      <span role="status">{copied}</span>
-    </div>
+    <SecretField label="Join command" value={receipt.join.command} covered={receipt.join.command.replace(/'[^']*'/, "'••••••••••••'")} />
     <p className="my-3 text-xs text-secondary">It works once, within {Math.round(receipt.join.expires_in / 60)} minutes, and won’t be shown again.</p>
+    <p className="my-3 text-xs text-secondary">A new Mac needs Tether first: <code className="select-all">brew install --formula ldakhoa/tether/tether</code></p>
     <details className="my-3">
       <summary>Use the Tether app or a script instead</summary>
       <p className="mt-3">Enter this token in the app under Settings ▸ Remote ▸ Join Fleet. It stops working once the command above is run.</p>
-      <Input className="my-3 font-mono" readOnly aria-label="Mac token" autoComplete="off"
-        value={receipt.token} onFocus={event => event.target.select()} />
+      <SecretField label="Mac token" value={receipt.token} />
       <p>For a script, save it on the Mac in a file only you can read, and replace the file placeholder with that file’s path.</p>
       <code className="my-3 block">{receipt.command}</code>
     </details>

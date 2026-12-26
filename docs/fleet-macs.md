@@ -14,6 +14,9 @@ command to run on it. `tether hub host add "Studio Mac"` on the hub's computer p
 tether join 'https://fleet.example.com/join-mac#SECRET'
 ```
 
+The page keeps the secret part covered. **Copy** copies the whole command, and the eye button shows it.
+A new Mac needs the command-line tools first: `brew install --formula ldakhoa/tether/tether`.
+
 It lists the Mac's simulators and emulators. Tick the ones the fleet gets, press Return, and turn on
 what else you allow:
 

@@ -270,6 +270,11 @@ button.primary:disabled { opacity: .6; }
 .account dialog { max-width: min(480px, 95vw); background: var(--card); color: var(--text); border: 1px solid var(--separator); border-radius: 12px; padding: 20px; }
 .account dialog::backdrop { background: #0005; }
 .account dialog input { width: 100%; margin: 0 0 16px; }
+.account .secret-field { display: flex; align-items: center; gap: 8px; }
+.account .secret-field input { flex: 1; min-width: 0; margin: 0; }
+#secret .secret-field { margin: 0 0 16px; }
+.account #secret-show { display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; padding: 0; }
+#secret-show[aria-pressed="false"] .struck { display: none; }
 .account .capture-switch {
   padding: 0; border: 0; color: inherit; background: none; font: inherit; width: 100%;
 }
