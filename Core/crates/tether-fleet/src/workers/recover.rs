@@ -397,6 +397,7 @@ pub fn storage(
     unlogged_allowed: bool,
     guests: &dyn Guests,
 ) -> Result<Storage, String> {
+    super::serve::check_simulator_record(state)?;
     let owner = &place.name;
     let simulators = entries(&state.join(SIMULATORS))?;
     let emulators = entries(&state.join(EMULATORS))?;

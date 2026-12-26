@@ -675,6 +675,15 @@ first; name the SMTP password's file in `TETHER_HUB_SMTP_PASSWORD_FILE`). It lea
 `TETHER_FLEET_RUN`, `TETHER_FLEET_SESSION`, `TETHER_HUB_ADMIN_TOKEN_FILE`,
 `TETHER_HUB_API_TOKEN_FILE` and `TETHER_HUB_URL` belong to the commands a person runs.
 
+## A single-use simulator with an external launcher
+
+For the [experimental iPhone worker](fleet-disposable-workers.md#experimental-single-use-iphone-worker),
+run `tether-fleet worker serve` with `--x86sim <absolute executable path>`,
+`--x86sim-model <iPhone model>` and optionally `--x86sim-os <version>` in place of
+`--fleet-baseline`. Supply `--hub`, `--state-dir`, `--fleet-worker-pool` and `--idle`.
+The same pressure, approval and lease limits below apply. This worker refuses
+`--fleet-agent-adb` and `--fleet-agent-screen`.
+
 ## An Android worker without a Mac
 
 A Linux machine with KVM serves Android emulators to agents through the hub with one program,

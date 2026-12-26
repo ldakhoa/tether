@@ -255,12 +255,17 @@ impl Bench {
         let (output, lines) = events::tests::recorded();
         let (stopper, stops): (Stopper, Stops) = Stopper::new();
         let (sender, linked) = mpsc::unbounded_channel();
-        let held = Arc::new(android_baseline(&options.pool, &options.baseline).unwrap());
+        let Source::Android(selection) = &options.source else {
+            panic!("expected an Android baseline")
+        };
+        let held = Arc::new(android_baseline(&options.pool, selection).unwrap());
         let life = tokio::spawn(live(Worker {
             options,
             token: "token".into(),
-            held,
-            machine: machine.clone(),
+            provider: Provider::Android {
+                held,
+                machine: machine.clone(),
+            },
             output,
             stops,
             read: Arc::new(move || Readings {

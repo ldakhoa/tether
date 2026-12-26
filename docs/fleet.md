@@ -77,7 +77,7 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 | In a fleet | macOS | Linux | Windows |
 | --- | --- | --- | --- |
 | Run the hub | Yes | Yes | No |
-| Lend iOS, iPadOS and other Apple simulators | Yes | No | No |
+| Lend iOS, iPadOS and other Apple simulators | Yes | [Experimental iPhone worker for agents](fleet-disposable-workers.md#experimental-single-use-iphone-worker) | No |
 | Lend Android emulators to people in a browser | Yes | No | No |
 | Lend Android emulators to agents and CI | Yes | Yes, a new one for each lease | In [WSL 2](fleet-disposable-workers.md#a-windows-pc), as on Linux |
 | Lend real iPhones, iPads and Android phones | Yes | No | No |
@@ -98,6 +98,7 @@ HTTP API](fleet-api.md).
 | Its memory | Enough for the devices kept running at once. For agents, `--agent-devices auto` allows half the Mac's memory in GB, from 1 to 8 devices |
 | Its disk | Room for Xcode, runtimes, system images and the devices' data. There is no fixed minimum |
 | A Linux machine that serves Android to agents | KVM and an Android SDK with `platform-tools`, `emulator` and a system image for its processor |
+| An [experimental iPhone worker](fleet-disposable-workers.md#experimental-single-use-iphone-worker) for agents | x86-64 Linux, a separate launcher installation and an authorized iOS runtime |
 | A Windows PC that serves Android to agents | Windows 11 on an x86-64 processor with virtualization turned on, 16 GB of memory, and a WSL 2 distribution with what a Linux machine needs |
 | The hub | macOS or Linux. A Mac is not needed |
 | The hub's memory | There is no fixed minimum: watch the process on your own load |

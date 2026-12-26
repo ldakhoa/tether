@@ -685,8 +685,9 @@ tether-fleet worker check /var/lib/tether-fleet/workers.json
 tether-fleet worker run /var/lib/tether-fleet/workers.json
 ```
 
-`check` adds the lines of `doctor android --serve` that a worker needs. A target for iOS is refused
-with a sentence that says it needs a Mac. To keep the supervisor running, see
+`check` adds the lines of `doctor android --serve` that a worker needs. An iOS target in the
+workers file needs a Mac. The [experimental iPhone worker](#experimental-single-use-iphone-worker)
+runs separately. To keep the supervisor running, see
 [Workers of a Linux machine](fleet-operations.md#workers-of-a-linux-machine).
 
 What differs from a Mac:
@@ -803,6 +804,70 @@ emulator:
 
 In a checkout of Tether, `Scripts/fixtures/fleet-android-containers/run.sh` tries all of it with the
 image you name.
+
+## Experimental single-use iPhone worker
+
+An operator can run one iPhone simulator for one agent on an x86-64 Linux host with a
+separately installed x86Sim launcher and iOS runtime. Check that your use of the runtime,
+hardware and remote access is authorized under the applicable Apple agreements before
+provisioning a host. Tether supplies neither the launcher nor the runtime.
+
+Use a dedicated account and installation with a clean base device. The launcher can copy
+the base when creating a device. Keep personal devices, accounts and data out of that
+installation. Only run trusted builds. A disposable simulator does not isolate the host
+or its network from an app. The launcher receives typed text as a command argument.
+Keep secrets out of test input.
+
+Give the worker its own host token. Before connecting it, configure a
+[single_use pool grant](fleet-device-control.md#restrict-device-control-by-pool) for the
+tokens that should use it. A visible simulator can match an ordinary iOS booking without
+a tag. The `x86sim` tag lets a job request this provider specifically.
+
+With `TETHER_HUB_TOKEN` set privately on the host, choose a model and runtime already
+installed there. The pool needs local storage with extended attributes. Create the
+private directories once.
+
+```sh
+pool="$HOME/SimPool"
+mkdir -m 700 "$pool" "$pool/1"
+tether-fleet worker serve --hub https://fleet.example.com \
+  --state-dir "$HOME/SimWorker" --fleet-worker-pool "$pool" \
+  --x86sim /opt/bin/x86sim --x86sim-model "iPhone 17 Pro" --x86sim-os 27.2 \
+  --idle 10m --max-lease 30m --allow install_app,launch_app
+```
+
+The launcher must support schema 1 for device inventory, snapshots and app lists.
+Omit `--x86sim-os` to use the launcher's choice of installed runtime. The worker always
+boots before joining and requires an idle timeout. It checks the new device's identity,
+home screen, accessibility snapshot and picture before offering it. It takes a general
+or iOS slot that permits starting ahead. Only `worker serve` accepts this provider.
+The workers file and Android baseline commands are unchanged.
+
+On the client, with a device control token and hub URL configured, use the usual hold.
+
+```sh
+tether-fleet device connect phone --platform ios --tag x86sim --allow-screenshots
+tether-fleet device elements --name phone
+tether-fleet device screenshot phone.png --name phone
+tether-fleet device disconnect phone
+```
+
+The worker supports screenshots, accessible elements, taps, swipes, text and basic app
+operations. Use a simulator build and add `--allow-installs` to the hold to install it.
+Keep the screen in portrait at its initial size. Text starting with a dash, custom launch
+arguments, live screen control, adb, saved baselines and browser pairing are unavailable.
+
+The worker exits after one lease or the idle timeout. Start the command again for a new
+device. It never borrows from a launcher pool. It releases its Fleet slot only after
+deletion succeeds and both the inventory entry and the original directory are gone.
+
+If cleanup is uncertain, leave the slot occupied. Stop the worker and inspect the private
+`X86SimDevice` file in its state directory and the matching pool generation in the
+worker events. Check the launcher's inventory and device folders locally. Never delete a
+device based on a reused name. The Android recovery command cannot establish ownership of
+an external simulator. Resolve the device and any remaining processes manually before
+retiring the affected state directory and slot. If ownership is uncertain, keep both
+out of service.
 
 ## A Windows PC
 

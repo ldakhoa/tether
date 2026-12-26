@@ -1,4 +1,4 @@
-//! `tether-fleet worker serve`: one disposable Android device for one lease, on a machine that is
+//! `tether-fleet worker serve`: one disposable device for one lease, on a machine that is
 //! not a Mac. It is to `tether-fleet worker run` what `tether serve` is on a Mac: the same
 //! arguments, the same JSON events, the same pool folders and baselines, and the same rules for a
 //! drain, a release, a crash and a lost hub. It opens no local socket and no page; agents reach
@@ -13,6 +13,7 @@ mod options;
 mod screens;
 mod signals;
 mod slot;
+mod x86sim;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -32,8 +33,8 @@ use super::child::{MACHINE_VARIABLE, PAST_VARIABLE, TOKEN_VARIABLE};
 use super::recover::{EMULATORS, SEED, SIMULATORS};
 use super::{host, store};
 use events::Output;
-use life::{Machine, Worker};
-use options::Options;
+use life::{Machine, Provider, Worker};
+use options::{Options, Source};
 
 /// The emulator host's folder inside the worker's state. Short: the adb socket in it has a path
 /// limit.
@@ -130,6 +131,7 @@ fn take_state(state: &Path) -> Result<store::DirLock, String> {
     store::ensure_dir(state)?;
     let lock = store::DirLock::try_take(state)?
         .ok_or("Cannot lock the worker state directory. Use a separate directory per worker.")?;
+    check_simulator_record(state)?;
     for other in [SIMULATORS, EMULATORS, SEED] {
         if std::fs::symlink_metadata(state.join(other)).is_ok() {
             return Err(format!(
@@ -138,6 +140,15 @@ fn take_state(state: &Path) -> Result<store::DirLock, String> {
         }
     }
     Ok(lock)
+}
+
+/// An external simulator is outside the Android and CoreSimulator storage that recovery knows.
+pub(super) fn check_simulator_record(state: &Path) -> Result<(), String> {
+    if !matches!(state.join(x86sim::RECORD).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err("A simulator may still exist. Inspect the private X86SimDevice record and its pool slot before reuse.".into());
+    }
+    Ok(())
 }
 
 fn android_baseline(pool: &Path, selection: &str) -> Result<Held, String> {
@@ -161,13 +172,24 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
     let _state = take_state(&options.state).inspect_err(|_| {
         output.refused_root(&options.state);
     })?;
-    let held = android_baseline(&options.pool, &options.baseline).inspect_err(|_| {
-        output.refused_root(&options.pool);
-    })?;
-    if options.adb && held.baseline.container().is_some() {
-        return Err(NO_ADB.into());
-    }
-    let held = Arc::new(held);
+    let source = match &options.source {
+        Source::X86Sim(config) => {
+            if !matches!(options.state.join(WORLD).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err("Use a separate state directory for an external simulator.".into());
+            }
+            Source::X86Sim(config.clone())
+        }
+        Source::Android(selection) => {
+            let held = android_baseline(&options.pool, selection).inspect_err(|_| {
+                output.refused_root(&options.pool);
+            })?;
+            if options.adb && held.baseline.container().is_some() {
+                return Err(NO_ADB.into());
+            }
+            Source::Android(Arc::new(held))
+        }
+    };
     output.emit(
         "supervision",
         "Accepts release requests from a worker supervisor.",
@@ -183,14 +205,21 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
             &[],
         );
     } else if !stops.requested() {
-        life::forget_files(&options.state)?;
         let state = options.state.clone();
-        let host = open_machine(&state, held.baseline.container(), &output).await?;
+        life::forget_files(&state)?;
+        let provider = match source {
+            Source::X86Sim(config) => {
+                Provider::X86Sim(Arc::new(x86sim::Simulator::new(config, &state)?))
+            }
+            Source::Android(held) => Provider::Android {
+                machine: open_machine(&state, held.baseline.container(), &output).await?,
+                held,
+            },
+        };
         let outcome = life::live(Worker {
             options,
             token,
-            held,
-            machine: host.clone(),
+            provider: provider.clone(),
             output: output.clone(),
             stops,
             read: Arc::new({
@@ -204,16 +233,22 @@ async fn serve(options: Options, given: Given, output: Arc<Output>) -> Result<()
         })
         .await;
         // Also after a refusal that came before there was a device: the adb server runs.
-        let closed = host.retire().await;
-        if closed.is_ok() && host.is_empty() {
-            // The keys, tokens and logs of this device. A folder that cannot be removed holds no
-            // device any more, and the next worker opens it again.
-            if let Err(error) = remove_used_folder(&state.join(WORLD), HELPERS_END).await {
-                eprintln!("warning: The files of the last device could not be deleted: {error}");
+        if let Provider::Android { machine: host, .. } = provider {
+            let closed = host.retire().await;
+            if closed.is_ok() && host.is_empty() {
+                // The keys, tokens and logs of this device. A folder that cannot be removed holds no
+                // device any more, and the next worker opens it again.
+                if let Err(error) = remove_used_folder(&state.join(WORLD), HELPERS_END).await {
+                    eprintln!(
+                        "warning: The files of the last device could not be deleted: {error}"
+                    );
+                }
             }
+            outcome?;
+            closed?;
+        } else {
+            outcome?;
         }
-        outcome?;
-        closed?;
     }
     output.emit("stopped", "The worker stopped.", &[]);
     Ok(())
