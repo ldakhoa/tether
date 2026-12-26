@@ -475,6 +475,10 @@ NS_SWIFT_SENDABLE
 FOUNDATION_EXPORT uint64_t TSBTraceBegin(void);
 FOUNDATION_EXPORT void TSBTraceEnd(const char *stage, uint64_t begun);
 
+/// Unpacks the one application in an IPA into a new, empty directory owned by the caller.
+/// The caller removes the directory on success and failure.
+FOUNDATION_EXPORT NSURL *_Nullable TSBStageSimulatorApp(NSURL *archive, NSURL *directory, NSError **error);
+
 /// The profile as this Mac's kernel takes it. macOS has the compiler, but documents neither it nor
 /// the language of profiles; the error says what is wrong with the profile, or that this macOS
 /// has no such compiler.

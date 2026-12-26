@@ -245,6 +245,11 @@ It is a second layer and does not replace an account or a Mac of its own.
   The worker reports `booting` until the check and any saved app registration finish.
   A simulator reported as `booted` has the capability only after passing the check for this boot.
 
+For an approved install from the hub, the Mac unpacks the simulator build into a private
+folder. The simulator can read the app there but cannot change it. The Mac removes the copy
+after the install, including when installation fails. Use a simulator build with one app
+and no links inside its bundle.
+
 The worker turns on application accessibility in the disposable simulator before it boots.
 This lets the home screen answer the first accessibility request. For a saved device the
 worker changes only the copy it created for the booking.
