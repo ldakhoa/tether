@@ -122,6 +122,9 @@ export interface ConnectionCounters {
   receiveMaxUs: number;
 }
 
+/** The host reads nothing more from a page that asks for a stream while this many are starting. */
+const MAX_PENDING_STARTS = 9;
+
 export class Connection {
   #protocol: Protocol;
   #credentials: Credentials;
@@ -769,12 +772,22 @@ export class Connection {
     signal: AbortSignal,
     accept: (info: StreamInfo) => boolean,
     foreground = false,
+    returning = false,
   ): Promise<void> {
     const attempt = this.#attempt;
     // A new single-device view need not wait for a slow start on another device.
     // Allow one such overlap. Never race a replacement on the same device or let
     // rapid clicks build up unlimited abandoned captures. Grid pages drain as a group.
+    // A device that returns to view shows an old picture or none until its stream starts, so it waits
+    // only for its own abandoned start, and for a place among those the host works on at once.
     while (!signal.aborted) {
+      if (returning) {
+        const starts = [...this.#streamStarts];
+        const own = starts.filter(([owner, start]) => owner.aborted && start.deviceId === options.deviceId);
+        if (!own.length && starts.length < MAX_PENDING_STARTS) break;
+        await Promise.race((own.length ? own : starts).map(([, start]) => start.reply)).catch(() => {});
+        continue;
+      }
       const abandoned = [...this.#streamStarts].filter(([owner]) => owner.aborted);
       if (!abandoned.length || (foreground && abandoned.length === 1 && abandoned[0][1].deviceId !== options.deviceId)) break;
       const pending = abandoned.map(([, start]) => start.reply);
