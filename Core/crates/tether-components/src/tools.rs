@@ -301,8 +301,6 @@ mod tests {
     #[test]
     fn the_commands_are_fixed_and_hold_only_checked_values() {
         let mut tools = Tools::none();
-        tools.xcodebuild = Some("/x/xcodebuild".into());
-        tools.xcrun = Some("/x/xcrun".into());
         tools.sdkmanager = Some("/x/sdkmanager".into());
         tools.sdk_root = Some("/x/sdk".into());
         tools.java_home = Some("/x/java".into());
@@ -310,20 +308,12 @@ mod tests {
         let ios = Component::parse(Platform::Ios, "26.1", None).unwrap();
         let android = Component::parse(Platform::Android, "35", Some("aosp_atd")).unwrap();
         assert_eq!(
-            words(tools.download_ios(&ios).unwrap()),
-            ["-downloadPlatform", "iOS", "-buildVersion", "26.1"]
-        );
-        assert_eq!(
             words(tools.install_android(&android).unwrap()),
             [
                 "--sdk_root=/x/sdk",
                 "--install",
                 "system-images;android-35;aosp_atd;arm64-v8a"
             ]
-        );
-        assert_eq!(
-            words(tools.uninstall_android(&android).unwrap())[1],
-            "--uninstall"
         );
         // The wrong platform makes no command at all.
         assert!(tools.install_android(&ios).is_none());

@@ -27,6 +27,15 @@ pub(crate) struct Place {
 
 /// Notes a state folder and the disk space its owner keeps free. Safe to repeat.
 pub fn note_place(components: &Path, folder: &Path, keep_free: Option<u64>) -> Result<(), Refusal> {
+    note_place_within(components, folder, keep_free, LOCK_WAIT)
+}
+
+fn note_place_within(
+    components: &Path,
+    folder: &Path,
+    keep_free: Option<u64>,
+    wait: Duration,
+) -> Result<(), Refusal> {
     let store = Folder::open(components)?;
     let place = Place {
         folder: folder.to_owned(),
@@ -34,7 +43,7 @@ pub fn note_place(components: &Path, folder: &Path, keep_free: Option<u64>) -> R
     };
     // Held for the moment of a read and a write. Whoever has it longer hangs, and a daemon that
     // starts must not hang with it.
-    let deadline = Instant::now() + LOCK_WAIT;
+    let deadline = Instant::now() + wait;
     let _lock = loop {
         match Lock::try_take(&store, "places")? {
             Some(lock) => break lock,
@@ -86,4 +95,27 @@ pub(crate) fn read(store: &Folder) -> Places {
     found.simulator_sets.retain(|folder| folder.is_dir());
     found.avd_folders.retain(|folder| folder.is_dir());
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hanging_owner_of_the_places_holds_nobody_up() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("a/state");
+        let folder = root.path().join("workers");
+        fs::create_dir(&folder).unwrap();
+        note_place(&state, &folder, None).unwrap();
+        let held = fs::File::open(state.join("places.lock")).unwrap();
+        rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+        let started = Instant::now();
+        let wait = Duration::from_millis(100);
+        let refusal = note_place_within(&state, &folder, Some(1), wait).unwrap_err();
+        assert_eq!(refusal.reason, Reason::StateUnusable);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        drop(held);
+        note_place(&state, &folder, Some(1)).unwrap();
+    }
 }

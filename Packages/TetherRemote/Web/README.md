@@ -702,8 +702,9 @@ When the host offers `passcode_keypad`, the toolbar of a connected real iPhone o
 **Unlock…**, the Mac app's keypad in a popover. Digits go to the device's own lock screen in the
 order they are clicked or typed on the keyboard; what is typed while a call is on its way goes out
 together in the next one. With **Remember Passcode** on, the digits are collected on the page, sent
-once when the code is complete and saved on the Mac after the unlock. A passcode that is already
-saved is used with **Unlock with Touch ID**, where the finger goes on the Mac's sensor, or **Unlock
+once when the code is complete and saved on the Mac after the unlock. A code that is not 4 or 6 digits
+long is complete with Return. **Keyboard** has a text field instead, for a passcode with letters,
+which is sent whole and then cleared. A passcode that is already saved is used with **Unlock with Touch ID**, where the finger goes on the Mac's sensor, or **Unlock
 with Saved Passcode**, which the Mac has to allow for browsers. **Ask Someone at the Mac** is the
 host's `request_unlock`; a host with only that tool has a button for it instead. While the device is
 locked, the same keypad also opens from a labelled **Unlock…** button at the top of its screen, except

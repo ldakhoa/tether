@@ -34,7 +34,7 @@ struct QuitChildrenTests {
     @Test func aChildEndsEvenWhenTheRestOfQuittingHangs() async throws {
         let child = try await startSlowChild()
         let hanging = Task {
-            await LiveServices.stopChildren(children) { try? await Task.sleep(for: .seconds(60)) }
+            await LiveServices.stopChildren(children, grace: .milliseconds(100)) { try? await Task.sleep(for: .seconds(60)) }
         }
         defer { hanging.cancel() }
         #expect(await child.waitForExit(timeout: .seconds(10)) != nil)

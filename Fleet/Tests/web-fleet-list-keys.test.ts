@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import { listMove, recoverListFocus } from '../Web/src/listKeys.ts';
 import { commands, destinations } from '../Web/src/dashboard.ts';
@@ -76,6 +78,39 @@ test('row navigation leaves activation and tab order to the browser', () => {
   for (const key of ['Enter', 'Tab', ' ', 'Backspace', 'ArrowLeft', 'ArrowRight']) {
     assert.equal(listMove(keyEvent(key), false), null);
   }
+});
+
+test('Command or Control B folds the sidebar only on a wide page with nothing open over it', () => {
+  const page = readFileSync(new URL('../Web/src/main.tsx', import.meta.url), 'utf8');
+  const start = page.indexOf('const shortcut = (event: KeyboardEvent)');
+  const end = page.indexOf("addEventListener('keydown', shortcut)", start);
+  assert.ok(start >= 0 && end > start, 'the sidebar no longer declares its key handler where this test reads it');
+  const open = new Set<string>();
+  const wideLayout = { matches: true };
+  let folded = 0;
+  const shortcut = new Function('document', 'wideLayout', 'collapse', 'setSearching',
+    `${stripTypeScriptTypes(page.slice(start, end))}; return shortcut;`)(
+    { querySelector: (selector: string) => open.has(selector) ? {} : null }, wideLayout, () => { folded += 1; }, () => {});
+  const press = (changes: object) => {
+    const before = folded;
+    let prevented = false;
+    shortcut({ ...keyEvent('b'), preventDefault: () => { prevented = true; }, ...changes });
+    return [folded - before, prevented];
+  };
+  assert.deepEqual(press({ metaKey: true }), [1, true]);
+  assert.deepEqual(press({ ctrlKey: true, key: 'B' }), [1, true]);
+  assert.deepEqual(press({ metaKey: true, repeat: true }), [0, true]);
+  for (const changes of [{}, { metaKey: true, shiftKey: true }, { metaKey: true, altKey: true },
+    { metaKey: true, isComposing: true }, { metaKey: true, defaultPrevented: true }]) {
+    assert.deepEqual(press(changes), [0, false]);
+  }
+  for (const over of ['dialog[open]', '[role="menu"], [role="dialog"], [role="alertdialog"]']) {
+    open.add(over);
+    assert.deepEqual(press({ metaKey: true }), [0, false]);
+    open.clear();
+  }
+  wideLayout.matches = false;
+  assert.deepEqual(press({ metaKey: true }), [0, false]);
 });
 
 test('when a focused session ends the list regains focus unless another control or a dialog already has it', t => {

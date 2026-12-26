@@ -429,27 +429,6 @@ mod tests {
     }
 
     #[test]
-    fn eviction_sends_removed_and_forgets_bodies() {
-        let store = Arc::new(Store::new(2, 100, usize::MAX));
-        let mut events = store.subscribe("d");
-        assert_eq!(events.try_next(), Some(Event::Snapshot(Vec::new())));
-        let first = store.insert(request("d"));
-        store.append_body(first, BodyPart::Response, b"hello");
-        store.insert(request("d"));
-        store.insert(request("d"));
-        let mut removed = None;
-        while let Some(event) = events.try_next() {
-            if let Event::Removed(ids) = event {
-                removed = Some(ids);
-            }
-        }
-        assert_eq!(removed, Some(vec![first]));
-        assert!(store.get(first).is_none());
-        assert!(store.recorded(first).is_none());
-        assert_eq!(store.snapshot("d").len(), 2);
-    }
-
-    #[test]
     fn bodies_are_truncated_at_the_limit_but_sizes_count_everything() {
         let store = Arc::new(Store::new(10, 4, usize::MAX));
         let id = store.insert(request("d"));

@@ -149,7 +149,12 @@ async fn a_leased_emulator_runs_lakeside() {
         stopping.elapsed().as_secs_f64()
     ));
     host.shut_down().await.unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // The log below reads better once the world's processes have exited.
+    let in_world = env("TETHER_LIVE_WORLD");
+    let ending = Instant::now();
+    while ending.elapsed() < Duration::from_secs(3) && process_list().contains(&in_world) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     processes("after the lease and the host ended");
     assert!(host.devices(true).await.unwrap().is_empty());
     assert!(
@@ -605,14 +610,18 @@ async fn reversed(host: &AndroidHost) -> Result<(), String> {
     }
 }
 
-/// The processes that belong to this run or are of the kinds an emulator starts.
-fn processes(when: &str) {
-    let world = env("TETHER_LIVE_WORLD");
+fn process_list() -> String {
     let output = std::process::Command::new("/bin/ps")
         .args(["-axo", "pid=,ppid=,command="])
         .output()
         .unwrap();
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The processes that belong to this run or are of the kinds an emulator starts.
+fn processes(when: &str) {
+    let world = env("TETHER_LIVE_WORLD");
+    let text = process_list();
     log(format!("processes {when}:"));
     for line in text.lines().filter(|line| {
         line.contains(&world)

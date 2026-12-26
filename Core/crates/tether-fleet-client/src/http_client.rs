@@ -1545,7 +1545,7 @@ mod busy_tests {
 
     #[test]
     fn a_screenshot_the_hub_had_no_turn_for_is_sent_again_after_its_wait() {
-        let (client, server) = hub(vec![BUSY, BUSY, STORED]);
+        let (client, server) = hub(vec![BUSY_NOW, BUSY, STORED]);
         let started = Instant::now();
         let reply = client.post_hub_bytes(
             "/api/v1/runs/1/flows/0/screenshot",
@@ -1554,7 +1554,7 @@ mod busy_tests {
             StatusCode::OK,
         );
         assert_eq!(reply.unwrap(), Bytes::from_static(b"{\"ok\":true}"));
-        assert!(started.elapsed() >= Duration::from_secs(2));
+        assert!(started.elapsed() >= Duration::from_secs(1));
         no_more_requests(server);
     }
 

@@ -49,8 +49,8 @@ struct DeviceCanvasView: View {
                         .padding(.horizontal, 16)
                         .padding(.bottom, 4)
                     }
-                    .animation(.smooth(duration: 0.25), value: mirror?.notice)
-                    .animation(.smooth(duration: 0.25), value: window.capturesKeyboard)
+                    .motion(.smooth(duration: 0.25), value: mirror?.notice)
+                    .motion(.smooth(duration: 0.25), value: window.capturesKeyboard)
 
                 HStack(spacing: 10) {
                     DeviceCanvasControls(canvas: canvas)

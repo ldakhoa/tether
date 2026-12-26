@@ -66,7 +66,7 @@ export class DemoLockScreen {
       case 'press':
         return this.#press(args.keys);
       case 'enter':
-        if (typeof args.code !== 'string' || !/^(\d{4}|\d{6})$/.test(args.code)) return refused('A passcode has 4 or 6 digits.');
+        if (typeof args.code !== 'string' || !/^[ -~]{1,128}$/.test(args.code)) return refused('The Mac cannot type that passcode.');
         if (this.#fails) return refused('The device did not take the passcode.');
         if (!this.#accepts(args.code)) return later(this.#reply('still_locked'));
         if (args.remember === 'touch_id' || args.remember === 'without_touch_id') this.#saved = args.remember;

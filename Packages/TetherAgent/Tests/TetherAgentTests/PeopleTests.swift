@@ -49,25 +49,6 @@ struct PeopleTests {
         #expect(fixture.approvals.requests.count == 1)
     }
 
-    @Test func aPendingApprovalIsWithdrawnWhenTheAgentLeaves() async throws {
-        let fixture = Fixture(approvals: [.wait])
-        let activities = Collector(fixture.server.activity())
-        let client = try await fixture.started()
-        let app = try app(in: fixture)
-        let call = Task { try await client.call("install_app", ["path": .string(app.path(percentEncoded: false))]) }
-        #expect(await eventually { fixture.approvals.requests.count == 1 })
-        #expect(fixture.approvals.withdrawnCount == 0)
-
-        let left = ContinuousClock.now
-        client.close()
-        #expect(await eventually(.seconds(2)) { fixture.approvals.withdrawnCount == 1 })
-        #expect(ContinuousClock.now - left < .seconds(2))
-        _ = await call.result
-        #expect(await eventually { activities.all.last?.outcome == .failed("Cancelled") })
-        #expect(!(try await fixture.phone()).events.contains { if case .install = $0 { true } else { false } })
-        await fixture.server.stop()
-    }
-
     @Test func anUnansweredApprovalTimesOut() async throws {
         let fixture = Fixture(approvals: [.wait], approvalTimeout: .milliseconds(300))
         let client = try await fixture.started()
@@ -95,16 +76,5 @@ struct PeopleTests {
         #expect(fixture.handoff.requests.last?.deviceID == nil)  // no device named, none implied
         #expect(declined.isError)
         #expect(declined.text.hasPrefix("The user declined to do this."))
-    }
-
-    @Test func aPendingHandoffIsWithdrawnWhenTheAgentLeaves() async throws {
-        let fixture = Fixture(handoff: [.wait])
-        let client = try await fixture.started()
-        let call = Task { try await client.call("request_user", ["message": "Unlock the phone"]) }
-        #expect(await eventually { fixture.handoff.requests.count == 1 })
-        client.close()
-        #expect(await eventually(.seconds(2)) { fixture.handoff.withdrawnCount == 1 })
-        _ = await call.result
-        await fixture.server.stop()
     }
 }

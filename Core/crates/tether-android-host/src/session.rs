@@ -12,13 +12,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use image::{DynamicImage, ImageFormat as Codec, imageops::FilterType};
-use tether_core::app_actions::{PermissionChange, PrivacyService};
+use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use tether_core::device::DeviceSession;
+use tether_core::locale::{DeviceLocale, LocaleChange};
 use tether_core::model::{
     AppInfo, AppLaunchOptions, Capabilities, DeviceDescriptor, DeviceError, DeviceResult,
-    DisplayInfo, EmulatorEvent, EncodedScreenshot, HardwareButton, HidKey, ImageFormat,
-    ImageResolution, KeyPhase, KeyboardDismissal, LogEntry, LogFilter, Point, ScreenshotRequest,
-    Size, SystemAction, TouchPhase, TouchPoint, UiElement,
+    DeviceUtility, DiagnosticReport, DisplayInfo, EmulatorEvent, EncodedScreenshot, HardwareButton,
+    HidKey, ImageFormat, ImageResolution, KeyPhase, KeyboardDismissal, LogEntry, LogFilter, Point,
+    ScreenshotRequest, Size, SystemAction, TouchPhase, TouchPoint, UiElement,
 };
 use tether_core::orientation::DeviceOrientation;
 use tether_core::settings::{
@@ -32,6 +33,7 @@ use crate::adb::{Adb, EXEC_LIMIT, REQUEST_LIMIT};
 use crate::console::Console;
 use crate::gate::Gate;
 use crate::grpc::{Grpc, KeyEventType, Touch};
+use crate::guest::status_bar;
 use crate::parse::{self, AndroidKey, LogProcesses, shell_quoted};
 use crate::reader::{Agent, check};
 use crate::services::DeviceServices;
@@ -138,7 +140,10 @@ impl AndroidSession {
         let probe = check(
             &parts.adb,
             &parts.serial,
-            "wm size; wm density; dumpsys window displays | grep -m1 mCurrentRotation; echo api=$(getprop ro.build.version.sdk)",
+            &format!(
+                "wm size; wm density; {}; echo api=$(getprop ro.build.version.sdk)",
+                parse::ROTATIONS
+            ),
             Duration::from_secs(15),
             "reading the display",
         )
@@ -237,7 +242,45 @@ impl AndroidSession {
         )))
     }
 
-    async fn shell(&self, command: &str, limit: Duration) -> DeviceResult<crate::adb::ShellOutput> {
+    pub(crate) fn adb(&self) -> &Adb {
+        &self.adb
+    }
+
+    pub(crate) fn serial(&self) -> &str {
+        &self.serial
+    }
+
+    pub(crate) fn grpc(&self) -> Option<&Arc<Grpc>> {
+        self.grpc.as_ref()
+    }
+
+    pub(crate) fn gate(&self) -> &Arc<Gate> {
+        &self.gate
+    }
+
+    /// Whether this machine has Tether's on-device program.
+    pub(crate) fn has_helper(&self) -> bool {
+        self.agent.available()
+    }
+
+    /// Puts Tether's on-device program on the device unless it is there.
+    pub(crate) async fn deploy_helper(&self) -> Result<(), HostError> {
+        self.agent.deploy(&self.adb, &self.serial).await
+    }
+
+    pub(crate) fn forget_helper(&self) {
+        self.agent.forget();
+    }
+
+    pub(crate) fn api_level(&self) -> u32 {
+        self.api_level
+    }
+
+    pub(crate) async fn shell(
+        &self,
+        command: &str,
+        limit: Duration,
+    ) -> DeviceResult<crate::adb::ShellOutput> {
         Ok(self.adb.shell(&self.serial, command, limit).await?)
     }
 
@@ -322,10 +365,7 @@ impl AndroidSession {
 
     async fn read_orientation(&self) -> DeviceResult<DeviceOrientation> {
         let report = self
-            .shell(
-                "dumpsys window displays | grep -m1 -E 'mCurrentRotation=|mRotation=[0-3]'",
-                Duration::from_secs(10),
-            )
+            .shell(parse::ROTATIONS, Duration::from_secs(10))
             .await?;
         let rotation = report
             .succeeded()
@@ -502,6 +542,10 @@ pub fn android_permissions(service: PrivacyService, api_level: u32) -> Option<Ve
         PrivacyService::Motion if api_level >= 29 => {
             vec!["android.permission.ACTIVITY_RECOGNITION"]
         }
+        PrivacyService::Camera => vec!["android.permission.CAMERA"],
+        PrivacyService::Notifications if api_level >= 33 => {
+            vec!["android.permission.POST_NOTIFICATIONS"]
+        }
         PrivacyService::All => {
             let mut all: Vec<&'static str> = [
                 PrivacyService::Location,
@@ -510,6 +554,8 @@ pub fn android_permissions(service: PrivacyService, api_level: u32) -> Option<Ve
                 PrivacyService::Photos,
                 PrivacyService::Microphone,
                 PrivacyService::MediaLibrary,
+                PrivacyService::Camera,
+                PrivacyService::Notifications,
             ]
             .into_iter()
             .filter_map(|service| android_permissions(service, api_level))
@@ -620,7 +666,8 @@ impl DeviceSession for AndroidSession {
             | Capabilities::SYSTEM_ACTIONS
             | Capabilities::LOGS
             | Capabilities::ROTATION
-            | Capabilities::SETTINGS;
+            | Capabilities::SETTINGS
+            | Capabilities::DIAGNOSTIC_REPORTS;
         if self.grpc.is_some() {
             capabilities = capabilities | Capabilities::MULTI_TOUCH;
         }
@@ -1668,13 +1715,7 @@ impl DeviceSession for AndroidSession {
         };
         require_package(bundle_id)?;
         if change == PermissionChange::Reset {
-            return self
-                .check(
-                    &format!("pm reset-permissions {}", shell_quoted(bundle_id)),
-                    &format!("resetting permissions for {bundle_id}"),
-                )
-                .await
-                .map(drop);
+            return self.reset_permissions(service, bundle_id).await;
         }
         let Some(permissions) =
             android_permissions(service, self.api_level).filter(|list| !list.is_empty())
@@ -1712,6 +1753,52 @@ impl DeviceSession for AndroidSession {
             )));
         }
         Ok(())
+    }
+
+    async fn list_app_permissions(
+        &self,
+        bundle_id: Option<&str>,
+    ) -> DeviceResult<serde_json::Value> {
+        self.app_permissions(bundle_id).await
+    }
+
+    async fn set_status_bar_override(
+        &self,
+        status_bar: Option<&StatusBarOverride>,
+    ) -> DeviceResult<()> {
+        check(
+            &self.adb,
+            &self.serial,
+            &status_bar::commands(status_bar).join(" && "),
+            Duration::from_secs(20),
+            "updating the Android status bar",
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn simulate_memory_warning(&self) -> DeviceResult<()> {
+        self.warn_of_low_memory().await
+    }
+
+    async fn device_utility(&self, request: &DeviceUtility) -> DeviceResult<String> {
+        self.utility(request).await
+    }
+
+    async fn locale(&self) -> DeviceResult<DeviceLocale> {
+        self.device_locale().await
+    }
+
+    async fn set_locale(&self, _locale: &DeviceLocale) -> DeviceResult<LocaleChange> {
+        Err(self.language_is_fixed())
+    }
+
+    async fn diagnostic_reports(&self) -> DeviceResult<Vec<DiagnosticReport>> {
+        self.crash_reports().await
+    }
+
+    async fn read_diagnostic_report(&self, id: &str) -> DeviceResult<Vec<u8>> {
+        self.crash_report(id).await
     }
 
     async fn send_emulator_event(&self, event: &EmulatorEvent) -> DeviceResult<()> {
@@ -1859,9 +1946,12 @@ pub(crate) mod tests {
                 .len(),
             3
         );
-        assert!(android_permissions(PrivacyService::Camera, 35).is_none());
+        assert!(android_permissions(PrivacyService::Siri, 35).is_none());
+        assert!(android_permissions(PrivacyService::Notifications, 32).is_none());
         assert!(android_permissions(PrivacyService::Motion, 28).is_none());
         let all = android_permissions(PrivacyService::All, 35).unwrap();
+        assert!(all.contains(&"android.permission.CAMERA"));
+        assert!(all.contains(&"android.permission.POST_NOTIFICATIONS"));
         assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
@@ -1875,7 +1965,7 @@ pub(crate) mod tests {
 
     use crate::fake_adb::{FakeAdb, Reply};
 
-    const PROBE: &str =
+    pub(crate) const PROBE: &str =
         "Physical size: 1080x2340\nPhysical density: 440\n  mCurrentRotation=ROTATION_0\napi=35\n";
     const TREE: &str = "  mCurrentRotation=ROTATION_0\n<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\"><node index=\"0\" text=\"Sign in\" resource-id=\"\" class=\"android.widget.Button\" package=\"com.example.lakeside\" content-desc=\"\" clickable=\"true\" enabled=\"true\" bounds=\"[100,100][500,200]\" /></hierarchy>";
 
@@ -1915,7 +2005,11 @@ pub(crate) mod tests {
         (session, adb)
     }
 
-    fn parts(adb: &FakeAdb, grpc_port: Option<u16>, console_port: Option<u16>) -> SessionParts {
+    pub(crate) fn parts(
+        adb: &FakeAdb,
+        grpc_port: Option<u16>,
+        console_port: Option<u16>,
+    ) -> SessionParts {
         SessionParts {
             descriptor: descriptor(),
             adb: adb.adb(),
@@ -2075,11 +2169,17 @@ pub(crate) mod tests {
         let end = GeoLocation::new(59.0001, 18.0);
         session.play_route(&[start, end], 1000.0).await.unwrap();
         assert_eq!(session.state().simulated_location, Some(start));
-        for _ in 0..50 {
+        // Skip the second between steps. The clock runs again before the step's call, whose
+        // socket a paused clock would not wait for.
+        tokio::time::pause();
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        for _ in 0..500 {
             if session.state().simulated_location == Some(end) {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(session.state().simulated_location, Some(end));
         assert_eq!(calls.lock().unwrap().len(), 2);
@@ -2576,14 +2676,14 @@ pub(crate) mod tests {
         let error = session
             .change_permission(
                 PermissionChange::Grant,
-                PrivacyService::Camera,
+                PrivacyService::Siri,
                 Some("dev.tether.lakeside"),
             )
             .await
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "This device does not support changing the camera permission on Android."
+            "This device does not support changing the siri permission on Android."
         );
         let error = session
             .change_permission(PermissionChange::Grant, PrivacyService::Microphone, None)

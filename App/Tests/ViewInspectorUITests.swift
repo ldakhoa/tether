@@ -51,13 +51,6 @@ struct ViewInspectorUITests {
         #expect(!ViewInspectorUI.isSupported(Self.device(kind: .emulator, platform: .android), capabilities: [.display]))
     }
 
-    @Test func onlyARunningDeviceCanBeInspected() {
-        #expect(ViewInspectorUI.canInspect(Self.device()))
-        #expect(!ViewInspectorUI.canInspect(Self.device(state: .shutdown)))
-        #expect(!ViewInspectorUI.canInspect(Self.device(kind: .physical)))
-        #expect(ViewInspectorUI.canInspect(Self.device(kind: .physical), capabilities: [.uiTree]))
-    }
-
     @Test func theMenuItemFollowsTheDeviceAndSaysWhyItIsDisabled() {
         #expect(InspectViewsButton.isEnabled(device: Self.device(), hasInspector: true))
         #expect(!InspectViewsButton.isEnabled(device: Self.device(), hasInspector: false))

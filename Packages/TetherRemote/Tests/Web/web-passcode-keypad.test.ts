@@ -6,7 +6,7 @@ import { IPHONE_ID } from '../../Web/src/demo/screens.ts';
 import { requestedUnlock } from '../../Web/src/demo/storage.ts';
 import { flowInput } from '../../Web/src/lib/flowCapture.ts';
 import {
-  KEYS_PER_CALL, KeypadSession, LOCK_KEPT_MS, LOCK_RETRY_MS, LOCK_WATCH_MS, LockWatch, PASSCODE_KEYPAD_TOOL,
+  KEYS_PER_CALL, KeypadSession, LONGEST_PASSCODE, LOCK_KEPT_MS, LOCK_RETRY_MS, LOCK_WATCH_MS, LockWatch, PASSCODE_KEYPAD_TOOL,
   PasscodeDraft, UNLOCK_CHECK_MS, canUseKeypad, keypadControls, keypadKeyFor, readKeypadReply, screenButtonPlace,
 } from '../../Web/src/lib/passcodeKeypad.ts';
 import type { KeypadKey, KeypadRequest } from '../../Web/src/lib/passcodeKeypad.ts';
@@ -152,6 +152,50 @@ test('with Remember the code is collected, sent once when complete and forgotten
   await keypad.answer(reply('unlocked', { locked: false, saved: 'without_touch_id' }));
   assert.equal(keypad.closes, 1);
   assert.deepEqual(keypad.said, ['Unlocked Test iPhone. Its passcode is saved on the Mac.']);
+});
+
+test('a remembered code of another length is complete with Return', async () => {
+  const keypad = await opened();
+  keypad.session.setRemember(true);
+  assert.equal(keypadControls(keypad.state).returnDisabled, true, 'six digits go by themselves');
+  keypad.session.setLength(null);
+  assert.equal(keypadControls(keypad.state).returnDisabled, true, 'nothing to send');
+  keypad.session.press('return');
+  keypad.type('123456789');
+  assert.equal(keypad.calls.length, 1);
+  assert.equal(keypadControls(keypad.state).returnDisabled, false);
+  keypad.session.press('return');
+  assert.deepEqual(keypad.requests().at(-1), { action: 'enter', code: '123456789', remember: 'touch_id' });
+  assert.equal(keypad.state.count, 0);
+  await keypad.answer(reply('unlocked', { locked: false }));
+});
+
+test('a passcode with letters goes out whole, and is saved only when asked', async () => {
+  const keypad = await opened();
+  keypad.type('12');
+  await keypad.answer(reply('sent'));
+  await keypad.answer(reply('sent'));
+  keypad.session.setEntry('keyboard');
+  const before = keypad.calls.length;
+  for (const wrong of ['', 'pässword', 'a\tb', '4'.repeat(LONGEST_PASSCODE + 1)]) keypad.session.enter(wrong);
+  assert.equal(keypad.calls.length, before);
+  assert.match(keypad.state.notice, /US keyboard/);
+  keypad.session.enter('Lake side-7!');
+  assert.deepEqual(keypad.requests().at(-1), { action: 'enter', code: 'Lake side-7!' });
+  await keypad.answer(reply('still_locked'));
+  assert.match(keypad.state.notice, /Still locked/);
+  keypad.session.enter('Lake side-8!');
+  await keypad.answer(reply('unlocked', { locked: false }));
+  assert.deepEqual(keypad.said, ['Unlocked Test iPhone.']);
+
+  const saving = await opened();
+  saving.session.setEntry('keyboard');
+  saving.session.setRemember(true);
+  saving.session.enter('Lake side-7!');
+  assert.deepEqual(saving.requests().at(-1), { action: 'enter', code: 'Lake side-7!', remember: 'touch_id' });
+  assert.doesNotMatch(JSON.stringify(saving.state), /Lake/);
+  await saving.answer(reply('unlocked', { locked: false, saved: 'touch_id' }));
+  assert.deepEqual(saving.said, ['Unlocked Test iPhone. Its passcode is saved on the Mac.']);
 });
 
 test('without Touch ID on the Mac a passcode is saved without it', async () => {

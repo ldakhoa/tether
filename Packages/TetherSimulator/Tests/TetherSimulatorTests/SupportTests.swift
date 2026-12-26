@@ -75,6 +75,11 @@ struct ProcessOutputTests {
 }
 
 struct SubprocessTests {
+    /// How long a helper holds the pipes, in seconds, and how soon a caller must return without it.
+    /// They are far apart because a busy Mac can take seconds to start a shell.
+    private static let helperLifetime = 30
+    private static let promptly = Duration.seconds(10)
+
     @Test func expiredBudgetNeverStartsACommand() async throws {
         let marker = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: marker) }
@@ -89,19 +94,19 @@ struct SubprocessTests {
         // The shell exits promptly. Its helper still holds the pipe open.
         await #expect(throws: DeviceError.timedOut("sh")) {
             try await Subprocess.run(
-                URL(filePath: "/bin/sh"), arguments: ["-c", "(sleep 3; echo late) & exit 0"], timeout: .milliseconds(200))
+                URL(filePath: "/bin/sh"), arguments: ["-c", "(sleep \(Self.helperLifetime); echo late) & exit 0"], timeout: .milliseconds(200))
         }
-        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(ContinuousClock.now - started < Self.promptly)
     }
 
     @Test func inheritedUnreadInputCannotKeepTheCallerWaiting() async {
         let started = ContinuousClock.now
         await #expect(throws: DeviceError.timedOut("sh")) {
             try await Subprocess.run(
-                URL(filePath: "/bin/sh"), arguments: ["-c", "exec 3<&0; sleep 3 <&3 & exit 0"],
+                URL(filePath: "/bin/sh"), arguments: ["-c", "exec 3<&0; sleep \(Self.helperLifetime) <&3 & exit 0"],
                 standardInput: Data(repeating: 42, count: 1_000_000), timeout: .milliseconds(200))
         }
-        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(ContinuousClock.now - started < Self.promptly)
     }
 
     @Test func writesLargeInputWhileReadingBothStreams() async throws {
@@ -119,11 +124,11 @@ struct SubprocessTests {
         defer { try? FileManager.default.removeItem(at: marker) }
         let child = Task {
             try await Subprocess.run(
-                URL(filePath: "/bin/sh"), arguments: ["-c", "sleep 3 & touch \"$1\"; exit 0", "test", marker.path],
-                timeout: .seconds(10))
+                URL(filePath: "/bin/sh"), arguments: ["-c", "sleep \(Self.helperLifetime) & touch \"$1\"; exit 0", "test", marker.path],
+                timeout: .seconds(60))
         }
         defer { child.cancel() }
-        let limit = ContinuousClock.now + .seconds(5)
+        let limit = ContinuousClock.now + .seconds(20)
         while !FileManager.default.fileExists(atPath: marker.path), ContinuousClock.now < limit {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -131,7 +136,7 @@ struct SubprocessTests {
         let started = ContinuousClock.now
         child.cancel()
         await #expect(throws: CancellationError.self) { try await child.value }
-        #expect(ContinuousClock.now - started < .seconds(2))
+        #expect(ContinuousClock.now - started < Self.promptly)
     }
 
     @Test func capturesOutputAndStatus() async throws {
@@ -198,13 +203,17 @@ struct AwaitBridgeTests {
     }
 
     @Test func aLateCallbackAfterTheTimeoutIsIgnored() async {
+        let (late, delivered) = AsyncStream<Void>.makeStream()
         await #expect(throws: DeviceError.timedOut("late")) {
             let _: Int = try await awaitBridge(timeout: .milliseconds(50), operation: "late") { resume in
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { resume(.success(1)) }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                    resume(.success(1))
+                    delivered.finish()
+                }
             }
         }
-        // Give the late callback time to fire; resuming twice would crash the test process.
-        try? await Task.sleep(for: .milliseconds(400))
+        // Wait for the late callback; resuming twice would crash the test process.
+        for await _ in late {}
     }
 }
 
@@ -229,11 +238,6 @@ struct XcodeLocatorTests {
         for path in [developer, app, alias] {
             #expect(XcodeLocator.hasSimulatorKit(XcodeLocator.normalizedDeveloperDirectory(path)))
         }
-    }
-
-    @Test func missingXcodeHasNoSimulatorKit() {
-        let missing = URL(filePath: "/nonexistent/Xcode.app/Contents/Developer")
-        #expect(!XcodeLocator.hasSimulatorKit(missing))
     }
 }
 

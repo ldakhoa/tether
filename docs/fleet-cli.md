@@ -616,7 +616,9 @@ simulator can report `app_data` while stopped. Its display needs a live
 session, so filtering on `display` would exclude it. `abi_arm64` marks an emulator on a Mac with
 Apple silicon, which runs `arm64-v8a` native code only, and `abi_x86_64` one on a Linux machine
 with an Intel or AMD processor whose image runs no ARM code. Both come from the same measurement as
-the `abi` trait. Android requires a
+the `abi` trait. `screen_h264` marks a device whose
+[live screen](fleet-device-control.md#show-a-held-device-in-your-own-program) comes as H.264 and
+not only as JPEG. Android requires a
 configured hinge and a second display or display region for `foldable`.
 See the [provider vocabulary](../Fleet/PROVIDERS.md#device-features).
 

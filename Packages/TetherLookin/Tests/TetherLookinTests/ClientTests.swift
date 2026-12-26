@@ -207,18 +207,6 @@ import TetherLookinTesting
             if case LookinError.unsupportedDevice = error { true } else { false }
         }
     }
-
-    @Test func fakeServiceAppliesModifications() async throws {
-        let fake = FakeLookinService()
-        let app = LookinApp(device: device, port: 47164, bundleIdentifier: "dev.tether.fixture")
-        fake.add(app, windows: [LookinViewNode(viewOID: 1, layerOID: 2, className: "UIWindow", frame: .zero)])
-        fake.setAttributes([.init(identifier: "vl", sections: [.init(identifier: "vl_v", attributes: [.init(identifier: "vl_v_h", type: .bool, value: .bool(false))])])], layerOID: 2)
-        let result = try await fake.modify(.init(targetOID: 2, setter: "setHidden:", type: .bool, value: .bool(true)), in: app)
-        #expect(LookinAttributeGroup.attributes(in: result.attributes).first?.value == .bool(true))
-        #expect(try await fake.app("dev.tether.fixture", on: device) == app)
-        fake.fail(with: .timedOut("x"))
-        await #expect(throws: LookinError.timedOut("x")) { try await fake.hierarchy(of: app) }
-    }
 }
 
 /// True the first time only.

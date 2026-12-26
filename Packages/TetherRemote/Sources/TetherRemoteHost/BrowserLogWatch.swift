@@ -76,6 +76,9 @@ actor BrowserLogWatch {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     }
 
+    /// Whether a log feed is open: from a read until it is stopped or expires.
+    var isWatching: Bool { feed != nil }
+
     func stop(deviceID: String? = nil, id: UUID? = nil) {
         guard let feed, deviceID == nil || feed.session.device.id.rawValue == deviceID,
               id == nil || id == feed.id else { return }

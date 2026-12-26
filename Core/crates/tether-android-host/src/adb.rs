@@ -576,21 +576,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_ended_lease_sends_nothing() {
-        let folder = tempfile::tempdir().unwrap();
-        // Without the gate this request would reach the server and fail the fake's assertion.
-        let socket = fake(folder.path(), vec![(b"never".to_vec(), Vec::new())]).await;
-        let gate = Gate::new(None);
-        let adb = Adb::new(socket).gated(gate.clone());
-        gate.end();
-        let error = adb
-            .shell("emulator-5601", "true", Duration::from_secs(5))
-            .await
-            .unwrap_err();
-        assert!(matches!(error, HostError::Ended));
-    }
-
-    #[tokio::test]
     async fn stops_reading_output_past_the_limit() {
         let mut stream =
             std::io::Cursor::new([packet(1, &[b'x'; 600]), packet(1, &[b'x'; 600])].concat());

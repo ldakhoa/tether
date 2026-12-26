@@ -36,6 +36,8 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false, features = 
 rustix = { version = "=1.1.6", features = ["pty"] }
 tether-core = { workspace = true, features = ["testing"] }
 tether-hub = { path = "../tether-hub" }
+# "test-util" for a clock the tests can pause.
+tokio = { workspace = true, features = ["test-util"] }
 tokio-util.workspace = true
 
 [lints]

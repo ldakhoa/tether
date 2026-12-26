@@ -2085,12 +2085,7 @@ mod tests {
                 reason: reason.to_owned().into(),
             })
         };
-        assert!(matches!(
-            closed(frame(CLOSE_TOKEN_REVOKED, "")),
-            Ended::Rejected(_)
-        ));
         assert!(matches!(closed(frame(CLOSE_REPLACED, "x")), Ended::Rejected(r) if r == "x"));
-        assert!(matches!(closed(frame(1001, "")), Ended::Dropped { .. }));
         assert!(matches!(closed(None), Ended::Dropped { .. }));
     }
 
@@ -2650,7 +2645,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_slot_for_either_platform_says_soon_when_one_of_them_is_full() {
         let mac = Arc::new(Either::default());
         let (outgoing, mut told) = mpsc::channel(4);

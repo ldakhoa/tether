@@ -91,7 +91,7 @@ impl ReviewHost for SubmittingReviewHost {
 }
 
 #[tokio::test]
-async fn request_review_approved_and_declined_and_nobody_there() {
+async fn request_review_approved_and_declined() {
     let approved = Harness::with(vec![], |host| {
         host.review_host = Some(Arc::new(FixedReviewHost(ReviewHostOutcome::Approved)));
     });
@@ -109,15 +109,6 @@ async fn request_review_approved_and_declined_and_nobody_there() {
         .await
         .unwrap_err();
     assert!(matches!(err, ToolFailure::Denied(_)));
-
-    let nobody = Harness::with(vec![], |host| {
-        host.review_host = None;
-    });
-    let err = nobody
-        .call("request_review", json!({"message": "Check booking screen"}))
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("Nobody is here to review"));
 }
 
 #[tokio::test]

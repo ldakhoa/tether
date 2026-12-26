@@ -208,12 +208,14 @@ fn events_filter_by_event_and_by_mac_id_or_label() {
 #[test]
 fn events_keep_at_most_the_row_limit() {
     let database = database();
-    let batch: Vec<Record> = (0..1000)
-        .map(|n| record(n, Event::Connected, Detail::default()))
-        .collect();
-    for _ in 0..(events::MAX_ROWS / 1000 + 2) {
-        events::insert(&database, &batch).unwrap();
-    }
+    database
+        .execute(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ?1)
+             INSERT INTO ops_events (at, event) SELECT x, 'worker.connected' FROM n",
+            [events::MAX_ROWS + 1],
+        )
+        .unwrap();
+    events::insert(&database, &[record(0, Event::Connected, Detail::default())]).unwrap();
     let count: i64 = database
         .query_row("SELECT count(*) FROM ops_events", [], |row| row.get(0))
         .unwrap();
@@ -221,7 +223,7 @@ fn events_keep_at_most_the_row_limit() {
     let oldest: i64 = database
         .query_row("SELECT min(id) FROM ops_events", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(oldest, 2001);
+    assert_eq!(oldest, 3);
 }
 
 #[test]

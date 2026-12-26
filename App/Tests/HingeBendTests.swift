@@ -229,13 +229,17 @@ struct HingeBendSnapshotTests {
 
     @Test func theMirrorDrawsTheBentDevice() async throws {
         let size = CGSize(width: 1000, height: 760)
+        var views: [(angle: Double, view: MirrorNSView, display: FakeDisplay)] = []
         for angle in [180.0, 150, 130, 100, 60, 0] {
             let view = MirrorNSView(frame: CGRect(origin: .zero, size: size))
             view.configure(MirrorNSView.Configuration(device: foldable, orientation: .landscapeRight, hingeAngle: angle))
             let display = FakeDisplay(pixelSize: CGSize(width: innerScreen.width * 3, height: innerScreen.height * 3), scale: 3)
             view.show(display)
-            // The first frame reaches the view on a main-actor task.
-            try await Task.sleep(for: .milliseconds(100))
+            views.append((angle, view, display))
+        }
+        // The first frame reaches each view on a main-actor task.
+        try await Task.sleep(for: .milliseconds(100))
+        for (angle, view, _) in views {
             view.layout()
             let layer = try #require(view.layer)
             let image = try #require(Self.render(layer, size: size))
@@ -369,10 +373,21 @@ struct HingeBendSnapshotTests {
     /// screens during a fold does not.
     @Test(arguments: [false, true])
     func aFoldIsNotDrawnAsATurn(isFolding: Bool) async throws {
+        #expect(try await isTurning(isFolding: isFolding, reducesMotion: false) == !isFolding)
+    }
+
+    /// With Reduce Motion on, a device that turns is drawn in its new orientation at once.
+    @Test func aTurnIsNotAnimatedWithReduceMotion() async throws {
+        #expect(try await !isTurning(isFolding: false, reducesMotion: true))
+    }
+
+    /// Whether the mirror animates a change of orientation.
+    private func isTurning(isFolding: Bool, reducesMotion: Bool) async throws -> Bool {
         let size = CGSize(width: 1000, height: 760)
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
         let view = MirrorNSView(frame: CGRect(origin: .zero, size: size))
         window.contentView = view
+        view.reducesMotion = { reducesMotion }
         view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait))
         view.show(FakeDisplay(pixelSize: CGSize(width: innerScreen.width * 3, height: innerScreen.height * 3), scale: 3))
         try await Task.sleep(for: .milliseconds(100))
@@ -380,8 +395,8 @@ struct HingeBendSnapshotTests {
         view.configure(MirrorNSView.Configuration(device: foldable, orientation: .landscapeRight, isFolding: isFolding))
         view.layout()
         let turning = (view.layer?.sublayers ?? []).contains { $0.animation(forKey: "rotation") != nil }
-        #expect(turning == !isFolding)
         view.stop()
+        return turning
     }
 
     /// The grey level (0–255) of one pixel, counted from the top-left corner.

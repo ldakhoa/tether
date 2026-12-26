@@ -728,14 +728,15 @@ mod tests {
     fn heartbeat_cannot_extend_the_deadline_or_turn_timeout_into_success() {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "sleep 5"]);
-        let limit = Duration::from_millis(1500);
-        let result = supervise(
+        let limit = Duration::from_millis(300);
+        let result = supervise_at_interval(
             command,
             &CancellationToken::new(),
             limit,
             &mut false,
+            Duration::from_millis(100),
             |remaining| {
-                assert!(remaining <= Duration::from_millis(500));
+                assert!(remaining <= Duration::from_millis(200));
                 std::thread::sleep(remaining);
                 Err(LOST)
             },
@@ -750,7 +751,7 @@ mod tests {
             let mut command = Command::new("/bin/sh");
             command.current_dir(root.path()).args([
                 "-c",
-                "(trap '' TERM; touch started-$1; sleep 1; touch leaked-$1) & \
+                "(trap '' TERM; touch started-$1; sleep 0.5; touch leaked-$1) & \
                  while [ ! -f started-$1 ]; do sleep 0.01; done; exit $1",
                 "suite",
                 &code.to_string(),
@@ -766,7 +767,7 @@ mod tests {
                 Ok(code)
             );
         }
-        std::thread::sleep(Duration::from_millis(1200));
+        std::thread::sleep(Duration::from_millis(700));
         for code in [0, 7] {
             assert!(root.path().join(format!("started-{code}")).exists());
             assert!(!root.path().join(format!("leaked-{code}")).exists());

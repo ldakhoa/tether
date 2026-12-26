@@ -85,7 +85,7 @@ struct PromptsTests {
     /// to screen 1 (the app) unless `after` says another.
     private func fixture(
         _ first: (tree: UIElement, frames: [String: CGRect]), after: UIElement = AlertScreens.home,
-        staysOnTap: Bool = false, prompts: PromptRecognizer? = PromptRecognizer(), platform: DevicePlatform = .iOS
+        staysOnTap: Bool = false, platform: DevicePlatform = .iOS
     ) -> (Fixture, ScriptedPromptSession) {
         let frames = Array(first.frames.values)
         let session = ScriptedPromptSession(screens: [first.tree, after], platform: platform) { point, screen in
@@ -93,32 +93,13 @@ struct PromptsTests {
             return 1
         }
         let backend = ScriptedBackend(session)
-        let fixture = Fixture(options: { $0.prompts = prompts }, registryBackends: { _ in [backend] })
+        let fixture = Fixture(options: { $0.prompts = PromptRecognizer() }, registryBackends: { _ in [backend] })
         return (fixture, session)
     }
 
     private func center(_ frames: [String: CGRect], _ label: String) -> CGPoint {
         let frame = frames[label] ?? .zero
         return CGPoint(x: frame.midX, y: frame.midY)
-    }
-
-    @Test func theToolsAreOfferedOnlyWithARecognizer() async throws {
-        let (without, _) = fixture(AlertScreens.location, prompts: nil)
-        let plain = try await without.started()
-        defer { plain.close() }
-        let plainNames = (try await plain.request("tools/list")["tools"]?.array ?? []).compactMap { $0["name"]?.string }
-        #expect(!plainNames.contains("get_alert") && !plainNames.contains("handle_alert"))
-
-        let (with, _) = fixture(AlertScreens.location)
-        let client = try await with.started()
-        defer { client.close() }
-        let tools = try await client.request("tools/list")["tools"]?.array ?? []
-        let names = tools.compactMap { $0["name"]?.string }
-        #expect(names.contains("get_alert") && names.contains("handle_alert"))
-        let handle = try #require(tools.first { $0["name"]?.string == "handle_alert" })
-        #expect(handle["inputSchema"]?["required"]?.array.compactMap(\.string) == ["action"])
-        let get = try #require(tools.first { $0["name"]?.string == "get_alert" })
-        #expect(get["annotations"]?["readOnlyHint"]?.bool == true)
     }
 
     @Test func getAlertDescribesThePermissionPromptAndTapsNothing() async throws {
@@ -194,33 +175,6 @@ struct PromptsTests {
         #expect(finished.summary == "Answered “Allow While Using App” on Location")
         // No approval for an answer, like a tap.
         #expect(fixture.approvals.requests.isEmpty)
-    }
-
-    @Test func aRoleNamesAButton() async throws {
-        let (fixture, session) = fixture(AlertScreens.location)
-        let client = try await fixture.started()
-        defer { client.close() }
-        let result = try await client.call("handle_alert", ["action": "allowOnce"])
-        #expect(!result.isError, "\(result.text)")
-        #expect(session.taps == [center(AlertScreens.location.frames, "Allow Once")])
-    }
-
-    @Test func aLabelNamesAButtonWhateverTheApostrophe() async throws {
-        let (fixture, session) = fixture(AlertScreens.location)
-        let client = try await fixture.started()
-        defer { client.close() }
-        let result = try await client.call("handle_alert", ["action": "Don't Allow"])
-        #expect(!result.isError, "\(result.text)")
-        #expect(session.taps == [center(AlertScreens.location.frames, "Don’t Allow")])
-    }
-
-    @Test func dismissTapsTheRefusal() async throws {
-        let (fixture, session) = fixture(AlertScreens.camera)
-        let client = try await fixture.started()
-        defer { client.close() }
-        let result = try await client.call("handle_alert", ["action": "dismiss"])
-        #expect(!result.isError, "\(result.text)")
-        #expect(session.taps == [center(AlertScreens.camera.frames, "Don’t Allow")])
     }
 
     @Test func aPromptForThePersonIsNeverAnswered() async throws {

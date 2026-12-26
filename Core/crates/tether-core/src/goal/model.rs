@@ -274,16 +274,6 @@ pub(crate) fn json_line(line: &str) -> Result<serde_json::Value, String> {
 pub(crate) mod tests {
     use super::*;
 
-    /// A starter that never starts anything.
-    pub struct NoModel;
-
-    #[async_trait]
-    impl ModelStarter for NoModel {
-        async fn start(&self, _setup: &ModelSetup) -> Result<Box<dyn Conversation>, ModelError> {
-            Err(ModelError::Start("no model".into()))
-        }
-    }
-
     /// Feeds `lines` to `protocol` and gathers what it writes and reports.
     pub fn feed(protocol: &mut dyn Protocol, lines: &[&str]) -> Reaction {
         let mut all = Reaction::default();

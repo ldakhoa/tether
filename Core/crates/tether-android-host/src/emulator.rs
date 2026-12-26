@@ -902,7 +902,7 @@ exec -a "$0" {program} "$0" "$@"
             .await
             .unwrap();
         announced(&emulator).await;
-        sleep(Duration::from_secs(1)).await;
+        sleep(Duration::from_millis(300)).await;
         assert!(calls.lock().unwrap().is_empty());
         emulator.stop(&world).await.unwrap();
     }

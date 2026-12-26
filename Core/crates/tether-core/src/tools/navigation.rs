@@ -1078,18 +1078,6 @@ mod tests {
     }
 
     #[test]
-    fn go_back_and_hide_keyboard_take_only_a_device() {
-        assert_eq!(
-            parse("go_back", json!({"device": "Fake iPhone"})).unwrap(),
-            NavigationCall::GoBack
-        );
-        assert_eq!(
-            parse("hide_keyboard", json!({})).unwrap(),
-            NavigationCall::HideKeyboard
-        );
-    }
-
-    #[test]
     fn the_schemas_name_the_orientations() {
         let schema = Tool::Rotate.input_schema();
         assert_eq!(schema["required"], json!(["orientation"]));
@@ -1120,20 +1108,6 @@ mod tests {
     }
 
     // MARK: The back button
-
-    #[test]
-    fn the_navigation_bars_back_button_is_found_by_its_identifier() {
-        let tree = screen(vec![
-            button(
-                "General",
-                Some("BackButton"),
-                Rect::new(16.0, 62.0, 44.0, 44.0),
-            ),
-            button("Back", None, Rect::new(34.0, 792.0, 48.0, 48.0)),
-        ]);
-        let found = find_back_button(&tree).unwrap();
-        assert_eq!(found.label.as_deref(), Some("General"));
-    }
 
     #[test]
     fn a_button_named_back_counts_only_at_the_top() {

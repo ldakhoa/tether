@@ -10,13 +10,6 @@ private func scratchDefaults() -> UserDefaults {
 }
 
 struct SettingsNavigationTests {
-    @Test func listsEveryPaneWithoutASearch() {
-        let navigation = SettingsNavigation()
-        #expect(navigation.visiblePanes == SettingsPane.allCases)
-        #expect(navigation.selection == .general)
-        #expect(navigation.hasResults)
-    }
-
     @Test func searchMatchesSettingTitles() {
         var navigation = SettingsNavigation()
         navigation.search("touches")

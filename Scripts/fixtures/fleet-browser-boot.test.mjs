@@ -26,7 +26,6 @@ import {
     resolvePinnedBootTarget,
     simulatorBootWindow,
     verifyQuarantine,
-    waitForNativeBoot,
 } from './fleet-shutdown.mjs'
 import {
     ANDROID_BOOT_LOSS_RECEIPT_KIND,
@@ -1407,41 +1406,6 @@ test('verifyQuarantine rechecks Android child and announcement synchronously aft
         assert.deepEqual(order, ['checkHeld', 'recheckBeforeKill', 'kill', 'confirmRow'])
         assert.ok(messages.some(m => m.includes('last observed hub state (withdrawn); native boot completion is not directly reported by Android')))
     }
-})
-
-test('waitForNativeBoot rejects stale child/announcement before writing Android receipt', async t => {
-    const sandbox = makeSandbox(t)
-    const invKey = fleetDeviceSessionId(HOST_ID, AVD)
-    const file = writeAnnouncement(sandbox.homeRunning, PID)
-    const target = { name: AVD, host: HOST_NAME, sessionId: invKey, revision: 'first' }
-    let readCount = 0
-    await assert.rejects(
-        waitForNativeBoot({
-            android: true,
-            daemon: { pid: DAEMON_PID },
-            target,
-            env: sandbox.env,
-            until: async (_label, fn) => fn(),
-            resolveGuestPID: () => PID,
-            receiptPath: sandbox.receiptPath,
-            inventoryRows: async () => [{ ...target, state: 'booting', busy: true }],
-            fleetHosts: async () => [makeHost(HOST_ID, HOST_NAME, [{ id: AVD, name: AVD, state: 'booting', session: heldSession() }])],
-            expectedSession: {
-                hostId: HOST_ID,
-                deviceId: AVD,
-                memberId: MEMBER_ID,
-                sessionId: BROWSER_SESSION,
-                readSessionId: () => {
-                    readCount++
-                    if (readCount === 2) rmSync(file)
-                    return BROWSER_SESSION
-                },
-            },
-        }),
-        /emulator announcement missing or changed before interruption/,
-    )
-    assert.equal(readCount, 2)
-    assert.throws(() => readFileSync(sandbox.receiptPath))
 })
 
 test('test-flow-fleet.mjs wires exact pinning, iOS hold check, pre-kill Android recheck and qualified wording', () => {

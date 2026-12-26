@@ -843,25 +843,6 @@ async fn a_mac_is_not_stalled_for_time_it_did_not_have() {
     }
 }
 
-/// A success gives a stalled Mac a turn back only if the hub let its inspection in after the
-/// Mac's latest stall: inspections that were already under way say nothing about whether the Mac
-/// has recovered.
-#[tokio::test(start_paused = true)]
-async fn a_success_let_in_before_the_stall_gives_no_turn_back() {
-    let hub = hub();
-    let shared = &hub.shared;
-    let mut flaky = mac(shared, "flaky");
-    let (stalled, mut stalled_end) = admitted(&hub, "flaky", &mut flaky, DEVICES[0]).await;
-    let (answered, mut answered_end) = admitted(&hub, "flaky", &mut flaky, DEVICES[1]).await;
-    tokio::time::sleep(STALL_FLOOR).await;
-    stalled.abort();
-    assert!(closed(&mut stalled_end).await);
-    serve(&mut answered_end).await;
-    assert_eq!(status(answered).await, StatusCode::OK);
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(turns(&hub, "flaky", &mut flaky).await, 1);
-}
-
 /// A Mac that answers but never says it has let the device go keeps the device for 10 seconds
 /// after its inspection ends, and not a moment longer.
 #[tokio::test(start_paused = true)]

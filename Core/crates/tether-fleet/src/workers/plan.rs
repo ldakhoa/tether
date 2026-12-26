@@ -911,38 +911,31 @@ mod tests {
     }
 
     #[test]
-    fn filling_resumes_only_after_a_minute_of_normal_readings() {
+    fn filling_waits_out_the_fill_delay_after_the_last_start() {
         let world = World::new(
             file(json!({}), json!([{"baseline":"phone@1","ready":1}])),
             vec![Platform::Ios],
         );
-        let view = |normal_since| View {
-            file: &world.file,
-            platforms: &world.platforms,
-            slots: &world.slots,
-            targets: &world.targets,
-            learned: &world.learned,
-            readings: world.readings,
-            now: world.now,
-            fill_delay_ms: 10_000,
-            resume_after_ms: 60_000,
-            last_spawn: Some(world.now - 5_000),
-            normal_since,
-            draining: false,
-            pool_draining: false,
-            usable: &world.usable,
-            blocked: None,
-            pool_room: world.pool_room,
-        };
         assert_eq!(
-            view(Some(world.now - 30_000)).decide(),
-            Decision::Wait {
-                why: "readings_settling",
-                until: Some(world.now + 30_000)
+            View {
+                file: &world.file,
+                platforms: &world.platforms,
+                slots: &world.slots,
+                targets: &world.targets,
+                learned: &world.learned,
+                readings: world.readings,
+                now: world.now,
+                fill_delay_ms: 10_000,
+                resume_after_ms: 60_000,
+                last_spawn: Some(world.now - 5_000),
+                normal_since: Some(0),
+                draining: false,
+                pool_draining: false,
+                usable: &world.usable,
+                blocked: None,
+                pool_room: world.pool_room,
             }
-        );
-        assert_eq!(
-            view(Some(0)).decide(),
+            .decide(),
             Decision::Wait {
                 why: "fill_delay",
                 until: Some(world.now + 5_000)

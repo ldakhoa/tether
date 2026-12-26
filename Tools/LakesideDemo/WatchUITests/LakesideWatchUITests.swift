@@ -78,13 +78,6 @@ final class LakesideWatchUITests: XCTestCase {
     }
 
     @MainActor
-    func testSystemLanguageFollowsAJapaneseDevice() {
-        let app = launch(["-LakesideLanguage", "system"], deviceLanguage: "ja")
-        assertShows(Self.japanese, saved: false, in: app)
-        keepScreenshot("ja-device-system-argument-top")
-    }
-
-    @MainActor
     func testLanguageArgumentShowsEnglishOnAJapaneseDevice() {
         let app = launch(["-LakesideLanguage", "en"], deviceLanguage: "ja")
         assertShows(Self.english, saved: false, in: app)

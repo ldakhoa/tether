@@ -155,25 +155,47 @@ struct RecordingTimingTests {
     private func play(
         _ pictures: [NumberedPicture], to engine: RecordingEngine, in surface: IOSurface? = nil, together: Int = 1
     ) async throws -> [IOSurface] {
+        var longestGap = Duration.zero
+        return try await play(pictures, to: engine, in: surface, together: together, longestGap: &longestGap)
+    }
+
+    /// `longestGap` is the longest time between two pictures as they really came.
+    @discardableResult
+    private func play(
+        _ pictures: [NumberedPicture], to engine: RecordingEngine, in surface: IOSurface? = nil, together: Int = 1,
+        longestGap: inout Duration
+    ) async throws -> [IOSurface] {
         await engine.run()
         let start = HostClock.now
+        var last = ContinuousClock.now
         var surfaces: [IOSurface] = []
         for picture in pictures {
             let frame = picture.frame(start: start, in: surface)
             surfaces.append(frame.surface)
             await engine.ingest(frame)
+            let now = ContinuousClock.now
+            longestGap = max(longestGap, now - last)
+            last = now
             if picture.number.isMultiple(of: together) { try await Task.sleep(for: .milliseconds(4)) }
         }
         return surfaces
     }
 
-    /// Records the pictures and gives back what the movie shows.
+    /// Records the pictures and gives back what the movie shows. A recording shows a picture it holds back
+    /// when nothing newer comes for two pictures' time. On a Mac that stalled for that long, the movie is
+    /// right and says nothing about the times of the pictures, so they are recorded again.
     private func record(_ pictures: [NumberedPicture], together: Int = 1) async throws -> [(number: Int, time: Double)] {
-        try await withTemporaryDirectory { directory in
-            let (engine, url) = try makeEngine(in: directory)
-            try await play(pictures, to: engine, together: together)
-            _ = try await engine.stop(at: .now).get()
-            return try await shownPictures(in: url)
+        var movie: [(number: Int, time: Double)] = []
+        for _ in 0..<5 {
+            var longestGap = Duration.zero
+            movie = try await withTemporaryDirectory { directory in
+                let (engine, url) = try makeEngine(in: directory)
+                try await play(pictures, to: engine, together: together, longestGap: &longestGap)
+                _ = try await engine.stop(at: .now).get()
+                return try await shownPictures(in: url)
+            }
+            if longestGap < .milliseconds(30) { break }
         }
+        return movie
     }
 }

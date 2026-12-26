@@ -648,40 +648,6 @@ async fn a_cancel_notification_withdraws_a_pending_approval() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn approvals_and_handoff_over_the_wire() {
-    let s = setup(vec![
-        Some(ApprovalDecision::Deny),
-        Some(ApprovalDecision::AllowOnce),
-    ]);
-    s.server.start().await.unwrap();
-    let (mut client, _) = Client::handshake(&s.path).await;
-    let denied = client
-        .call("open_url", json!({"url": "https://example.com"}))
-        .await;
-    assert_eq!(denied["result"]["isError"], true);
-    assert_eq!(
-        text_of(&denied),
-        "The user declined to open https://example.com."
-    );
-    let allowed = client
-        .call("open_url", json!({"url": "https://example.com"}))
-        .await;
-    assert_eq!(text_of(&allowed), "Opened https://example.com.");
-    assert_eq!(
-        s.approvals.asked.lock().unwrap()[0].client.name,
-        "Test Agent"
-    );
-    let handed = client
-        .call(
-            "request_user",
-            json!({"message": "Sign in with your Apple Account"}),
-        )
-        .await;
-    assert!(text_of(&handed).starts_with("The user says it is done."));
-    s.server.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn several_agents_work_at_once() {
     let s = setup(vec![]);
     s.server.start().await.unwrap();

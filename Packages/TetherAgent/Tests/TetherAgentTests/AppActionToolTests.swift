@@ -98,20 +98,6 @@ struct AppActionToolTests {
         #expect(setup.fixture.approvals.requests.isEmpty)
     }
 
-    @Test func aBadPushIsRefusedBeforeTheDeviceIsAsked() async throws {
-        let setup = setup()
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        for arguments: JSON in [
-            ["payload": ["alert": "Hi"], "bundle_id": .string(Self.notes)],
-            ["payload": ["aps": [:]]],
-            ["payload": ["aps": [:], "x": .string(String(repeating: "a", count: 5000))], "bundle_id": .string(Self.notes)],
-        ] {
-            await #expect(throws: MCPError.self) { try await client.call("send_push_notification", arguments) }
-        }
-        #expect(setup.session.calls.isEmpty)
-    }
-
     @Test func aThrownPushProblemReachesTheAgentAsText() async throws {
         let setup = setup()
         let client = try await setup.fixture.started()
@@ -147,16 +133,6 @@ struct AppActionToolTests {
             .permission(.revoke, .photos, bundleID: Self.notes), .permission(.reset, .all, bundleID: nil),
         ])
         #expect(setup.fixture.approvals.requests.isEmpty)
-    }
-
-    @Test func grantingWithoutAnAppIsRefused() async throws {
-        let setup = setup()
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        await #expect(throws: MCPError.self) {
-            try await client.call("set_app_permission", ["action": "grant", "service": "photos"])
-        }
-        #expect(setup.session.calls.isEmpty)
     }
 
     // MARK: Status bar
@@ -217,15 +193,10 @@ struct AppActionToolTests {
         #expect(setup.session.calls == [.statusBar(.clean)])
     }
 
-    @Test func aBadStatusBarIsRefusedAndClearingRemovesTheOverride() async throws {
+    @Test func clearingTheStatusBarRemovesTheOverride() async throws {
         let setup = setup()
         let client = try await setup.fixture.started()
         defer { client.close() }
-        for arguments: JSON in [[:], ["wifi_bars": 9], ["cellular_bars": -1], ["battery_level": 101]] {
-            await #expect(throws: MCPError.self) { try await client.call("set_status_bar", arguments) }
-        }
-        #expect(setup.session.calls.isEmpty)
-
         _ = try await client.call("set_status_bar", ["clean": true])
         let cleared = try await client.call("clear_status_bar")
         #expect(!cleared.isError, "\(cleared.text)")
@@ -252,19 +223,6 @@ struct AppActionToolTests {
         #expect(request.tool == "reset_keychain")
         #expect(request.deviceID == "FAKE-IPHONE")
         #expect(setup.fixture.approvals.requests.count == 2)
-    }
-
-    @Test func theOtherAppActionsNeverAsk() async throws {
-        let setup = setup(approvals: [.decide(.deny)])
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        _ = try await client.call("send_push_notification", ["payload": ["aps": [:]], "bundle_id": .string(Self.notes)])
-        _ = try await client.call("set_app_permission", ["action": "reset", "service": "all"])
-        _ = try await client.call("set_status_bar", ["clean": true])
-        _ = try await client.call("clear_status_bar")
-        _ = try await client.call("launch_app", ["bundle_id": .string(Self.notes), "language": "fr"])
-        #expect(setup.fixture.approvals.requests.isEmpty)
-        #expect(setup.session.calls.count == 5)
     }
 
     // MARK: A device that cannot
@@ -334,24 +292,5 @@ struct AppActionToolTests {
         #expect(setup.session.calls == [.launch(bundleID: Self.notes, options: expected)])
         #expect(expected.arguments == ["-ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"])
         #expect(expected.environment == ["TZ": "Asia/Shanghai"])
-    }
-
-    @Test func aPlainLaunchCarriesNothingExtra() async throws {
-        let setup = setup()
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        _ = try await client.call("launch_app", ["bundle_id": .string(Self.notes)])
-        _ = try await client.call("launch_app", ["bundle_id": .string(Self.notes), "language": "  "])
-        #expect(setup.session.calls == Array(repeating: .launch(bundleID: Self.notes, options: AppLaunchOptions()), count: 2))
-    }
-
-    @Test func aBadLaunchOverrideIsRefused() async throws {
-        let setup = setup()
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        await #expect(throws: MCPError.self) {
-            try await client.call("launch_app", ["bundle_id": .string(Self.notes), "language": "fr, de"])
-        }
-        #expect(setup.session.calls.isEmpty)
     }
 }

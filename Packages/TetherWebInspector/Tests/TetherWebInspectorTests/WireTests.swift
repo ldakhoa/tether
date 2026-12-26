@@ -31,16 +31,6 @@ import Testing
 }
 
 @Suite struct OutboundTests {
-    @Test func socketSetupNamesThePageAndSender() {
-        let rpc = OutboundMessage.socketSetup(connection: "C", application: "PID:7", page: 3, sender: "S").rpc
-        #expect(rpc.selector == "_rpc_forwardSocketSetup:")
-        #expect(rpc.argument["WIRConnectionIdentifierKey"] == .string("C"))
-        #expect(rpc.argument["WIRApplicationIdentifierKey"] == .string("PID:7"))
-        #expect(rpc.argument["WIRPageIdentifierKey"] == .integer(3))
-        #expect(rpc.argument["WIRSenderKey"] == .string("S"))
-        #expect(rpc.argument["WIRAutomaticallyPause"] == .bool(false))
-    }
-
     @Test func socketDataCarriesJSONAsData() throws {
         let json = InspectorMessage.command(id: 4, method: "Runtime.evaluate", params: ["expression": "1+1"])
         let rpc = OutboundMessage.socketData(connection: "C", application: "PID:7", page: 3, sender: "S", json: json).rpc

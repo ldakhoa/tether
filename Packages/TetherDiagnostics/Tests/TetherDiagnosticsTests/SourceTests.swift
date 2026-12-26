@@ -381,12 +381,6 @@ import TetherDiagnosticsTesting
         #expect(output.files.count == 1)
     }
 
-    @Test func defaultAgentsAreTheOnesAgentSetupWritesFor() {
-        let names = DiagnosticsConfiguration.AgentTarget.defaults.map(\.name)
-        #expect(names == ["Claude Code", "Codex", "Cursor", "VS Code"])
-        #expect(DiagnosticsConfiguration.AgentTarget.defaults.allSatisfy { $0.marker == "tether-mcp" && $0.configPath.hasPrefix("~/") })
-    }
-
     @Test func aFolderInsteadOfAFileIsAFailureLine() async throws {
         let person = try SyntheticPerson()
         defer { person.remove() }

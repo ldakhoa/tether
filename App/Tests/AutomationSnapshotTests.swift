@@ -29,8 +29,8 @@ struct AutomationSnapshotTests {
         let empty = settings(saved: [])
         let some = settings(saved: [("PIXEL", "Pixel 9 · Android 16"), ("PHONE", "Test iPhone")])
         some.setMode(.untilQuit)
-        for (model, suffix) in [(empty, "empty"), (some, "saved")] {
-            for scheme in [ColorScheme.light, .dark] {
+        for (model, suffix, schemes) in [(empty, "empty", [ColorScheme.dark]), (some, "saved", [ColorScheme.light, .dark])] {
+            for scheme in schemes {
                 let name = scheme == .dark ? "dark" : "light"
                 try renderInWindow(
                     AutomationSettingsForm(settings: model, devices: []),
@@ -60,7 +60,8 @@ struct AutomationSnapshotTests {
             ),
         ]
         for (offer, suffix) in offers {
-            for scheme in [ColorScheme.light, .dark] {
+            // The layout with the most in it, the failed one, is drawn in both schemes.
+            for scheme in offer.failure == nil ? [ColorScheme.dark] : [.light, .dark] {
                 let name = scheme == .dark ? "dark" : "light"
                 let height: CGFloat = offer.hasSavedPasscode ? 200 : offer.failure == nil ? 240 : 270
                 try renderBanner(

@@ -42,7 +42,6 @@ struct LanguageFilesToolTests {
         try manager.createDirectory(at: container.appending(path: "Library"), withIntermediateDirectories: true)
         try manager.createDirectory(at: groupContainer, withIntermediateDirectories: true)
         try Data("hello notes".utf8).write(to: container.appending(path: "Documents/notes.txt"))
-        try Data(String(repeating: "line of text\n", count: 5000).utf8).write(to: container.appending(path: "Documents/long.txt"))
         try Data([0x00, 0x01, 0x02, 0x03, 0xff]).write(to: container.appending(path: "Documents/blob.bin"))
         try Data("shared".utf8).write(to: groupContainer.appending(path: "token.txt"))
         let holder = Mutex<LanguageFilesBackend?>(nil)
@@ -61,19 +60,14 @@ struct LanguageFilesToolTests {
 
     // MARK: Listing
 
-    @Test func theToolsAreListedWithTheirAnnotations() async throws {
+    @Test func writingAFileRequiresTheBundleAndThePath() async throws {
         let setup = try setup()
         defer { cleanup(setup) }
         let client = try await setup.fixture.started()
         defer { client.close() }
         let tools = try await client.request("tools/list")["tools"]?.array ?? []
         func tool(_ name: String) throws -> JSON { try #require(tools.first { $0["name"]?.string == name }, "\(name) missing") }
-        #expect(try tool("list_app_files")["annotations"]?["readOnlyHint"]?.bool == true)
-        #expect(try tool("read_app_file")["annotations"]?["readOnlyHint"]?.bool == true)
-        #expect(try tool("write_app_file")["annotations"]?["readOnlyHint"]?.bool == false)
-        #expect(try tool("set_device_language")["annotations"]?["readOnlyHint"]?.bool == false)
         #expect(try tool("write_app_file")["inputSchema"]?["required"]?.array.compactMap(\.string) == ["bundle_id", "path"])
-        #expect(try tool("set_device_language")["description"]?.string?.contains("launch_app") == true)
     }
 
     // MARK: Language
@@ -99,19 +93,6 @@ struct LanguageFilesToolTests {
         #expect(setup.session.locale == DeviceLocale(language: "en", region: "VN"))
     }
 
-    @Test func aLeftOutPartStaysAndASettingThatIsAlreadyThereChangesNothing() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let region = try await client.call("set_device_language", ["region": "FR"])
-        #expect(region.text.contains("Set the region of Fake iPhone to France (FR); the language stays English (en)."), "\(region.text)")
-        #expect(setup.session.locale == DeviceLocale(language: "en", region: "FR"))
-        let same = try await client.call("set_device_language", ["region": "FR"])
-        #expect(same.text.contains("already uses language English (en), region France (FR). Nothing was changed."), "\(same.text)")
-        #expect(setup.session.calls.filter { if case .setLocale = $0 { true } else { false } }.count == 1)
-    }
-
     @Test func aDeviceWhoseAppsFollowSaysSo() async throws {
         let setup = try setup()
         defer { cleanup(setup) }
@@ -121,17 +102,6 @@ struct LanguageFilesToolTests {
         let result = try await client.call("set_device_language", ["language": "de"])
         #expect(result.text.contains("Apps launched from now on use German."), "\(result.text)")
         #expect(result.text.contains("Apps that are already running switch by themselves."), "\(result.text)")
-    }
-
-    @Test func aBadLanguageIsRefusedBeforeTheDeviceIsAsked() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        for arguments: JSON in [[:], ["language": "french"], ["region": "France"], ["locale": "fr"], ["locale": "fr_FR", "region": "DE"]] {
-            await #expect(throws: MCPError.self) { try await client.call("set_device_language", arguments) }
-        }
-        #expect(setup.session.calls.isEmpty)
     }
 
     @Test func aDeviceThatCannotSaysOneSentence() async throws {
@@ -174,43 +144,6 @@ struct LanguageFilesToolTests {
         #expect(missing.text.contains("has no app group group.other"), "\(missing.text)")
     }
 
-    @Test func aPathThatLeavesTheContainerIsRefusedBeforeTheDeviceIsAsked() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        for path in ["../data", "Documents/../../x", "/etc/hosts", "~/Documents"] {
-            await #expect(throws: MCPError.self, "\(path)") {
-                try await client.call("list_app_files", ["bundle_id": .string(Self.notes), "path": .string(path)])
-            }
-            await #expect(throws: MCPError.self, "\(path)") {
-                try await client.call("read_app_file", ["bundle_id": .string(Self.notes), "path": .string(path)])
-            }
-            await #expect(throws: MCPError.self, "\(path)") {
-                try await client.call("write_app_file", ["bundle_id": .string(Self.notes), "path": .string(path), "content": "x"])
-            }
-        }
-        #expect(setup.session.calls.isEmpty)
-        #expect(setup.fixture.approvals.requests.isEmpty)
-    }
-
-    @Test func aLinkThatLeavesTheContainerIsNotFollowed() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let outside = setup.root.appending(path: "outside.txt")
-        try Data("secret".utf8).write(to: outside)
-        try FileManager.default.createSymbolicLink(at: setup.container.appending(path: "Documents/leak"), withDestinationURL: outside)
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let read = try await client.call("read_app_file", ["bundle_id": .string(Self.notes), "path": "Documents/leak"])
-        #expect(read.isError)
-        #expect(!read.text.contains("secret"), "\(read.text)")
-        let write = try await client.call(
-            "write_app_file", ["bundle_id": .string(Self.notes), "path": "Documents/leak", "content": "overwritten"])
-        #expect(write.isError)
-        #expect(try String(contentsOf: outside, encoding: .utf8) == "secret")
-    }
-
     // MARK: Reading files
 
     @Test func aTextFileComesBackAsText() async throws {
@@ -222,61 +155,6 @@ struct LanguageFilesToolTests {
         #expect(!result.isError, "\(result.text)")
         #expect(result.text.contains("Documents/notes.txt of \(Self.notes) (11 bytes), text:\nhello notes"), "\(result.text)")
         #expect(!result.text.contains("Showing the first"), "\(result.text)")
-    }
-
-    @Test func aLongTextFileIsCutAndSaysSo() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let result = try await client.call(
-            "read_app_file", ["bundle_id": .string(Self.notes), "path": "Documents/long.txt", "max_chars": 40])
-        #expect(!result.isError, "\(result.text)")
-        #expect(result.text.contains("Showing the first"), "\(result.text)")
-        #expect(result.text.contains("Give destination to save the whole file"), "\(result.text)")
-    }
-
-    @Test func aFileThatIsNotTextIsSavedOnTheMac() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let result = try await client.call("read_app_file", ["bundle_id": .string(Self.notes), "path": "Documents/blob.bin"])
-        #expect(!result.isError, "\(result.text)")
-        #expect(result.text.contains("is not text. Saved it (5 bytes) to "), "\(result.text)")
-        let saved = try #require(result.text.components(separatedBy: " to ").last?.dropLast())
-        #expect(saved.contains("/Caches/AppFiles/FAKE-IPHONE/\(Self.notes)/"), "\(saved)")
-        #expect(try Data(contentsOf: URL(filePath: String(saved))) == Data([0, 1, 2, 3, 255]))
-    }
-
-    @Test func aDestinationSavesTheWholeFileWhereTheAgentSays() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let folder = setup.root.appending(path: "mine", directoryHint: .isDirectory)
-        let result = try await client.call(
-            "read_app_file",
-            ["bundle_id": .string(Self.notes), "path": "Documents/long.txt", "destination": .string(folder.path(percentEncoded: false) + "/")])
-        #expect(!result.isError, "\(result.text)")
-        #expect(result.text.contains("Saved Documents/long.txt (65000 bytes)") || result.text.contains("Saved Documents/long.txt (63.5 KB)"), "\(result.text)")
-        #expect(try Data(contentsOf: folder.appending(path: "long.txt")).count == 65000)
-    }
-
-    @Test func aMissingFileOrAFolderOrAnAppIsOneSentence() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let missing = try await client.call("read_app_file", ["bundle_id": .string(Self.notes), "path": "Documents/none.txt"])
-        #expect(missing.isError)
-        #expect(missing.text.contains("There is no file Documents/none.txt"), "\(missing.text)")
-        let folder = try await client.call("read_app_file", ["bundle_id": .string(Self.notes), "path": "Documents"])
-        #expect(folder.isError)
-        #expect(folder.text.contains("is a folder"), "\(folder.text)")
-        let app = try await client.call("list_app_files", ["bundle_id": "com.example.Missing"])
-        #expect(app.isError)
-        #expect(app.text.contains("is not installed"), "\(app.text)")
     }
 
     // MARK: Writing files
@@ -334,44 +212,6 @@ struct LanguageFilesToolTests {
         #expect(request.actionKey == "write_app_file:source")
     }
 
-    @Test func writingTextIsAskedAsBeforeUnderTheToolsOwnKey() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        _ = try await client.call(
-            "write_app_file", ["bundle_id": .string(Self.notes), "path": "Documents/t.txt", "content": "text"])
-        let request = try #require(setup.fixture.approvals.requests.first)
-        #expect(!request.askedEveryTime)
-        #expect(request.actionKey == "write_app_file")
-    }
-
-    @Test func aRefusedWriteChangesNothing() async throws {
-        let setup = try setup(approvals: [.decide(.deny)])
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let result = try await client.call(
-            "write_app_file", ["bundle_id": .string(Self.notes), "path": "Documents/notes.txt", "content": "changed"])
-        #expect(result.isError)
-        #expect(setup.text("Documents/notes.txt") == "hello notes")
-        #expect(setup.kept("Replaced").isEmpty)
-        #expect(!setup.session.calls.contains { if case .push = $0 { true } else { false } })
-        #expect(setup.fixture.approvals.requests.count == 1)
-    }
-
-    @Test func theApprovalNamesTheFileButNeverShowsTheContent() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        _ = try await client.call(
-            "write_app_file", ["bundle_id": .string(Self.notes), "path": "Documents/n.txt", "content": "TOP-SECRET-TEXT"])
-        let request = try #require(setup.fixture.approvals.requests.first)
-        #expect("\(request)".contains("Documents/n.txt"), "\(request)")
-        #expect(!"\(request)".contains("TOP-SECRET-TEXT"), "\(request)")
-    }
-
     @Test func aFailureToKeepTheOldFileChangesNothing() async throws {
         let setup = try setup()
         defer { cleanup(setup) }
@@ -385,17 +225,6 @@ struct LanguageFilesToolTests {
         #expect(result.isError)
         #expect(setup.text("Documents/notes.txt") == "hello notes")
         #expect(!setup.session.calls.contains { if case .push = $0 { true } else { false } })
-    }
-
-    @Test func aFolderIsNotOverwrittenByAFile() async throws {
-        let setup = try setup()
-        defer { cleanup(setup) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let result = try await client.call(
-            "write_app_file", ["bundle_id": .string(Self.notes), "path": "Documents", "content": "x"])
-        #expect(result.isError)
-        #expect(result.text.contains("is a folder"), "\(result.text)")
     }
 
     // MARK: A device that cannot

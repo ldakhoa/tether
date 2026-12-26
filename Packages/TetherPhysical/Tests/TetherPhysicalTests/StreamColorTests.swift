@@ -20,8 +20,7 @@ struct StreamColorTests {
     ]
 
     static func pictures(_ profile: DeviceStreamProfile, primaries: String?) throws -> StreamFrame {
-        let encoder = try #require(SyntheticEncoder(width: screen.width, height: screen.height, tiles: profile.defaultTiles,
-                                                    chroma444: profile == .remoteDesktop, bitsPerSecond: 2_000_000, primaries: primaries))
+        let encoder = try StreamSimulationTests.encoder(screen, profile, megabits: 2, primaries: primaries)
         let units = try #require(encoder.frame(0, key: true))
         return StreamFrame(timestamp: 1, pictures: units.enumerated().map {
             StreamPicture(tile: $0.offset, units: $0.element, trailer: nil, isRandomAccess: true)
@@ -93,8 +92,7 @@ struct StreamColorTests {
     /// A frame that is not shown can be the last to bring a strip; the next picture has to show it.
     @Test(.enabled(if: HEVC444.works, HEVC444.reason))
     func aStripThatIsLeftOutKeepsItsLastPicture() throws {
-        let encoder = try #require(SyntheticEncoder(width: Self.screen.width, height: Self.screen.height, tiles: 4, chroma444: true,
-                                                    bitsPerSecond: 2_000_000))
+        let encoder = try StreamSimulationTests.encoder(Self.screen, .remoteDesktop, megabits: 2)
         encoder.unchanged = { $0 == 1 ? [1, 2] : [1, 2, 3] }
         let decoder = StreamDecoder(tiles: 4, screen: Self.screen)
         var seen: [[Int?]] = []

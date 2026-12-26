@@ -105,7 +105,7 @@ public final class BrowserRequests: Sendable {
         case enter(UUID, Passcode, remembering: Bool)
         case saved(UUID)
 
-        static let longestCode = 64
+        static let longestCode = Passcode.longestOnLockScreen
 
         init?(json: String) {
             guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
