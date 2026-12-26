@@ -284,6 +284,8 @@ pub struct LiveHost {
     components: Option<tether_components::Report>,
     supports_updates: bool,
     /// What the Mac last said about updates of its Tether.
+    /// The mark of the computer it runs on, from its hello. See [`computers`].
+    machine: Option<String>,
     updates: Option<tether_update::Report>,
     /// What a disposable worker's device was made from, and its pool's baselines.
     baselines: Option<tether_hub_link::baseline::report::Report>,
@@ -1003,6 +1005,7 @@ const SESSIONS_RETRY_SECONDS: i64 = 15;
 pub(crate) mod away;
 pub(crate) mod browser;
 mod changes;
+mod computers;
 mod creation;
 mod downloads;
 pub(crate) use creation::{Catalog, Creation};
@@ -1991,6 +1994,7 @@ impl Shared {
             supports_components: features.components,
             components: None,
             supports_updates: features.updates,
+            machine: None,
             updates: None,
             baselines: None,
             reports_baselines: features.baselines,

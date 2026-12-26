@@ -253,6 +253,24 @@ async fn attention_is_for_administrators_and_operations_tokens_only() {
 }
 
 #[tokio::test]
+async fn two_connections_of_one_computer_are_named_as_one_to_administrators_alone() {
+    let fleet = Fleet::start("one-computer").await;
+    let admin = admin(&fleet).await;
+    let qa = colleague(&fleet, &admin, "qa").await;
+    let page = PageServer::start("mac").await;
+    let mut macs = Vec::new();
+    for name in ["Desk", "Personal"] {
+        let token = fleet.add_mac(name);
+        let actions = Arc::new(TestMac::default());
+        macs.push(fleet.connect_actions(&token, &page, actions, true).await);
+    }
+    for id in ["desk", "personal"] {
+        assert_eq!(host(&fleet, &admin, id).await["computer"], "desk");
+        assert!(host(&fleet, &qa, id).await["computer"].is_null());
+    }
+}
+
+#[tokio::test]
 async fn a_device_that_left_is_shown_to_administrators_and_who_held_it_last() {
     let mut fleet = Fleet::start("recently-removed").await;
     let admin = admin(&fleet).await;

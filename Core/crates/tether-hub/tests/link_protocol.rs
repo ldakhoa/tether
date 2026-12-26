@@ -40,6 +40,7 @@ fn hello(protocol: u32) -> Message {
             protocol,
             tether_version: "0.0.0".into(),
             features: Vec::new(),
+            machine: None,
         })
         .unwrap(),
     )
@@ -178,6 +179,7 @@ async fn a_frame_the_hub_cannot_read_ends_that_link_only() {
             protocol: PROTOCOL_VERSION,
             tether_version: "0.0.0".into(),
             features: Vec::new(),
+            machine: None,
         })
         .unwrap(),
     ] {

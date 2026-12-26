@@ -89,6 +89,7 @@ async fn stalled(frame: Stall, cancel: bool) {
         ]
         .map(String::from)
         .into(),
+        machine: None,
     };
     if matches!(frame, Stall::BadHello) {
         client.send(Message::text("{")).await.unwrap();

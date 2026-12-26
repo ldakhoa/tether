@@ -1,5 +1,5 @@
-//! A mark that the worker connections of one computer share, so that a hub can tell that a Mac
-//! without room for one new device has none for its other slots either.
+//! A mark that the connections of one computer share, so that a hub can tell that a Mac without
+//! room for one new device has none for its other slots either, and counts its load once.
 //!
 //! It is a digest of the random number the kernel draws at each start. It names no hardware, says
 //! nothing about the computer and is another one after a restart.

@@ -294,9 +294,10 @@ impl Shared {
         };
         let hosts = lock(&self.hosts);
         let mut counts: HashMap<&str, usize> = HashMap::new();
-        let mut loads = Vec::new();
+        // Several connections of one computer report the same load: it counts once, by the latest.
+        let mut loads: HashMap<&str, LiveLoad> = HashMap::new();
         let mut connected = 0;
-        for host in known.iter().filter_map(|id| hosts.get(id)) {
+        for (id, host) in known.iter().filter_map(|id| Some((id, hosts.get(id)?))) {
             connected += 1;
             for device in &host.devices {
                 *counts.entry(host.counts_as(device)).or_default() += 1;
@@ -304,9 +305,13 @@ impl Shared {
             if let Some(load) = host.load
                 && load.received.elapsed() <= LOAD_STALE_AFTER
             {
-                loads.push(load.report);
+                let kept = loads.entry(host.computer().unwrap_or(id)).or_insert(load);
+                if load.received > kept.received {
+                    *kept = load;
+                }
             }
         }
+        let loads: Vec<LoadReport> = loads.into_values().map(|load| load.report).collect();
         let offline: usize = {
             let mut memory = lock(&self.remembered.0);
             memory.offline.retain(|id, _| known.contains(id));
@@ -378,10 +383,11 @@ impl Shared {
         }
     }
 
-    /// Adds what only administrators are shown of each Mac: where its events are, and the
-    /// prepared devices of a disposable worker.
+    /// Adds what only administrators are shown of each Mac: where its events are, the prepared
+    /// devices of a disposable worker, and which entries are one computer.
     pub(crate) fn attach_operations(&self, listing: &mut [Value]) {
         let hosts = lock(&self.hosts);
+        computers::attach(&hosts, listing);
         for row in listing {
             let Some(id) = row["id"].as_str().map(str::to_owned) else {
                 continue;
