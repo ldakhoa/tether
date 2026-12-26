@@ -136,7 +136,7 @@ final class DeviceCanvasNSView: NSView {
     }
 
     private func makeItem(_ id: DeviceID) -> Item {
-        let item = Item(id: id)
+        let item = Item()
         let mirrorView = item.mirrorView
         mirrorView.onDrawingSizeChange = { [weak self] size, isLive in
             // Not during the layout pass that reported it.
@@ -619,7 +619,6 @@ extension DeviceCanvasNSView {
     /// The views of one device on the canvas, and the mirror it counts itself a viewer of.
     @MainActor
     fileprivate final class Item {
-        let id: DeviceID
         let mirrorView = MirrorNSView()
         let overlayHost = CanvasOverlayHost(rootView: AnyView(EmptyView()))
         let label = CanvasNameLabel()
@@ -629,10 +628,6 @@ extension DeviceCanvasNSView {
         private var viewing: MirrorModel?
         private var hasOverlay = false
         private var overlayAtTop = false
-
-        init(id: DeviceID) {
-            self.id = id
-        }
 
         func update(_ member: Member, isSelected: Bool, canvas: DeviceCanvasNSView) {
             if member.mirror !== viewing {

@@ -26,8 +26,6 @@ final class CompactWindowController: NSObject, NSWindowDelegate {
         self.themes = themes
     }
 
-    var isShowing: Bool { window?.isVisible == true }
-
     /// Hides the main window and shows the device in a compact one. `activates` is false for
     /// launch-argument runs, which must not take focus.
     func enter(deviceID: DeviceID, activates: Bool = true) {

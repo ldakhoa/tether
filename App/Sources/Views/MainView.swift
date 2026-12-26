@@ -134,10 +134,6 @@ struct WindowAccessor: NSViewRepresentable {
 }
 
 extension DeviceDescriptor {
-    var subtitle: String {
-        "\(modelName) · \(platform.displayName) \(osVersion)"
-    }
-
     /// The title bar's second line: "iOS 27.1". How the device is reached is in the sidebar
     /// and the Info tab; leaving it out keeps the title short so the canvas's controls stay out
     /// of the overflow menu longer.
@@ -199,15 +195,6 @@ extension DeviceState {
         case .booted: "Booted"
         case .shuttingDown: "Shutting Down"
         case .unavailable: "Unavailable"
-        }
-    }
-
-    var indicatorColor: Color {
-        switch self {
-        case .booted: .green
-        case .booting, .shuttingDown: .orange
-        case .shutdown: .secondary
-        case .unavailable: .red
         }
     }
 }

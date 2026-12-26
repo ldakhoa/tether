@@ -83,7 +83,7 @@ struct FoldableMirrorTests {
     }
 
     @Test func everyPostureHasASymbolAndATitle() {
-        let symbols = Set(DevicePosture.allCases.map(PostureBarState.symbol))
+        let symbols = Set(DevicePosture.allCases.map { PostureBarState.symbol($0, foldAxis: .vertical) })
         let titles = Set(DevicePosture.allCases.map(PostureBarState.title))
         #expect(symbols.count == DevicePosture.allCases.count)
         #expect(titles.count == DevicePosture.allCases.count)

@@ -75,8 +75,4 @@ final class ActivityLog {
         guard let last = lastEventAt[deviceID], now.timeIntervalSince(last) < Self.recentWindow else { return nil }
         return latest
     }
-
-    func isRecentlyActive(_ deviceID: DeviceID, now: Date = .now) -> Bool {
-        currentActivity(on: deviceID, now: now) != nil
-    }
 }

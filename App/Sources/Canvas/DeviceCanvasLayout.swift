@@ -42,8 +42,6 @@ struct DeviceCanvasViewport: Equatable, Sendable {
     /// The view point the canvas's origin is drawn at.
     var offset: CGPoint
 
-    static let identity = DeviceCanvasViewport(zoom: 1, offset: .zero)
-
     /// The zoom the canvas can be pinched and stepped to; fitting many devices in a small window
     /// may go below the minimum.
     static let zoomRange: ClosedRange<CGFloat> = 0.05...4
@@ -121,8 +119,8 @@ struct DeviceCanvasViewport: Equatable, Sendable {
     }
 }
 
-/// The canvas's arithmetic, apart from any view: arranging devices in a row, placing a new one,
-/// resizing one by its corner, and finding what is under a point.
+/// The canvas's arithmetic, apart from any view: arranging devices in a row, placing a new one
+/// and resizing one by its corner.
 enum DeviceCanvasLayout {
     /// Canvas points between two devices in an arranged row.
     static let gap: CGFloat = 120
@@ -179,10 +177,5 @@ enum DeviceCanvasLayout {
             center: CGPoint(x: origin.x + size.width * scale / 2, y: origin.y + size.height * scale / 2),
             scale: scale
         )
-    }
-
-    /// The topmost of `frames` (later ones are drawn above earlier ones) that contains `point`.
-    static func index(at point: CGPoint, in frames: [CGRect]) -> Int? {
-        frames.indices.reversed().first { frames[$0].contains(point) }
     }
 }

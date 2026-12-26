@@ -17,7 +17,7 @@ private let innerCanvas = MirrorGeometry.canvasLayout(displaySize: innerScreen, 
 /// An open iPhone Duo drawn bent at its hinge: the maths, without layers.
 struct HingeBendTests {
     private func bend(_ angle: Double?) -> HingeBend? {
-        HingeBend(hingeAngle: angle, canvasSize: innerCanvas.canvas, hingeY: innerCanvas.screen.midY)
+        HingeBend(hingeAngle: angle, canvasSize: innerCanvas.canvas, hingePosition: innerCanvas.screen.midY, axis: .horizontal)
     }
 
     private func close(_ a: CGPoint?, _ b: CGPoint, tolerance: CGFloat = 0.01) -> Bool {
@@ -47,10 +47,10 @@ struct HingeBendTests {
         #expect(abs(half.halfTurn - (1 - 130.0 / 180) * HingeBend.closedHalfTurn * .pi / 180) < 0.0001)
         let center = CGPoint(x: innerCanvas.canvas.width / 2, y: innerCanvas.canvas.height / 2)
         // The Duo's bezels are even, so its hinge is the canvas's middle.
-        #expect(abs(half.hingeY - center.y) < 0.0001)
+        #expect(abs(half.hingePosition - center.y) < 0.0001)
         for offset in [CGFloat(10), 200, 470] {
-            let upper = half.projectedPoint(forFlat: CGPoint(x: 100, y: half.hingeY - offset))
-            let lower = half.projectedPoint(forFlat: CGPoint(x: 100, y: half.hingeY + offset))
+            let upper = half.projectedPoint(forFlat: CGPoint(x: 100, y: half.hingePosition - offset))
+            let lower = half.projectedPoint(forFlat: CGPoint(x: 100, y: half.hingePosition + offset))
             #expect(abs(upper.x - lower.x) < 0.0001)
             #expect(abs((center.y - upper.y) - (lower.y - center.y)) < 0.0001)
         }
@@ -65,15 +65,15 @@ struct HingeBendTests {
         // are drawn longer than the hinge, a few percent as in Device Hub's drawing.
         let outer = half.projectedPoint(forFlat: CGPoint(x: canvas.width, y: 0)).x
             - half.projectedPoint(forFlat: CGPoint(x: 0, y: 0)).x
-        let hinge = half.projectedPoint(forFlat: CGPoint(x: canvas.width, y: half.hingeY)).x
-            - half.projectedPoint(forFlat: CGPoint(x: 0, y: half.hingeY)).x
+        let hinge = half.projectedPoint(forFlat: CGPoint(x: canvas.width, y: half.hingePosition)).x
+            - half.projectedPoint(forFlat: CGPoint(x: 0, y: half.hingePosition)).x
         #expect(outer / hinge > 1.01 && outer / hinge < 1.05)
         // Closer still, the halves turn further and the V deepens.
         let right = try #require(bend(90))
         let rightOuter = right.projectedPoint(forFlat: CGPoint(x: canvas.width, y: 0)).x
             - right.projectedPoint(forFlat: CGPoint(x: 0, y: 0)).x
-        let rightHinge = right.projectedPoint(forFlat: CGPoint(x: canvas.width, y: right.hingeY)).x
-            - right.projectedPoint(forFlat: CGPoint(x: 0, y: right.hingeY)).x
+        let rightHinge = right.projectedPoint(forFlat: CGPoint(x: canvas.width, y: right.hingePosition)).x
+            - right.projectedPoint(forFlat: CGPoint(x: 0, y: right.hingePosition)).x
         #expect(rightOuter / rightHinge > outer / hinge)
     }
 
@@ -95,8 +95,8 @@ struct HingeBendTests {
         #expect(bend(-5) == closed)
         // The drawing never collapses to a line: each half is still seen at over half its flat height.
         let top = closed.projectedPoint(forFlat: CGPoint(x: 300, y: 0))
-        let hinge = closed.projectedPoint(forFlat: CGPoint(x: 300, y: closed.hingeY))
-        #expect(hinge.y - top.y > closed.hingeY / 2)
+        let hinge = closed.projectedPoint(forFlat: CGPoint(x: 300, y: closed.hingePosition))
+        #expect(hinge.y - top.y > closed.hingePosition / 2)
     }
 
 

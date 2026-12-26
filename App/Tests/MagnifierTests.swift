@@ -22,7 +22,6 @@ struct PixelSamplingTests {
                 let nativePoint = orientation.nativePoint(for: center, in: native)
                 let (r, g, b) = FramePixelsTests.color(x: Int(nativePoint.x), y: Int(nativePoint.y))
                 #expect(patch[x, y] == DevicePixel(red: r, green: g, blue: b), "upright (\(x), \(y)) in \(orientation)")
-                // The image path through Core Image agrees with the raw bytes.
                 #expect(pixels.pixel(atUpright: x, y) == patch[x, y])
             }
         }

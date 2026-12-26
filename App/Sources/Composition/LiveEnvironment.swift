@@ -171,7 +171,6 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         agentServer: server,
         serverAddress: server.socketURL,
         approvals: approvals,
-        reviews: reviewService,
         reviewCenter: reviewCenter,
         handoffs: handoffs,
         automation: automation,

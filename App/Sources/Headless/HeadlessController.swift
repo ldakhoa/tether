@@ -591,8 +591,6 @@ final class HeadlessController {
         return number
     }
 
-    func number(of key: Key) -> Int? { numbers[key] }
-
     private func requestFields(_ number: Int, _ id: UUID) -> [String: HeadlessEvent.Value] {
         ["number": .int(number), "id": .string(id.uuidString)]
     }

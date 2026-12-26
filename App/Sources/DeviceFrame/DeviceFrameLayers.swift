@@ -254,18 +254,8 @@ final class DeviceFrameLayers {
         let body = snapped?.bodyInContainer ?? geometry.bodyInCanvas.scaled(by: s)
         let offset = snapped?.localOffset ?? .zero
         for (button, layer) in zip(buttons, buttonLayers) {
-            var rect = geometry.buttonRect(button)
-            // A pressed button sinks into the body.
-            if pressed == button.control {
-                let travel = DeviceShape.buttonDepth * 0.45
-                switch button.edge {
-                case .left: rect.origin.x += travel
-                case .right: rect.origin.x -= travel
-                case .top: rect.origin.y += travel
-                }
-            }
-            var scaled = rect.scaled(by: s).offsetBy(dx: offset.x, dy: offset.y)
-            // Keep each button seamlessly attached to the snapped body edge.
+            var scaled = geometry.buttonRect(button).scaled(by: s).offsetBy(dx: offset.x, dy: offset.y)
+            // Keep each button seamlessly attached to the snapped body edge. A pressed one sinks into the body.
             let overlap = max(1, s)
             switch button.edge {
             case .left:

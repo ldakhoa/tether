@@ -50,20 +50,6 @@ final class HandoffCenter: HandoffProvider, PersonRequestList {
         items.first { $0.id == id }
     }
 
-    /// The requests for one device, oldest first.
-    func items(for deviceID: DeviceID) -> [Item] {
-        items.filter { $0.deviceID == deviceID }
-    }
-
-    /// Requests that name no device; the open window shows them.
-    var unassigned: [Item] {
-        items.filter { $0.deviceID == nil }
-    }
-
-    func hasRequest(for deviceID: DeviceID) -> Bool {
-        items.contains { $0.deviceID == deviceID }
-    }
-
     /// The request a device's sidebar row marks: its oldest, unless a window shows the device
     /// (its banner is on screen then).
     func badge(for deviceID: DeviceID, isShown: Bool) -> Item? {

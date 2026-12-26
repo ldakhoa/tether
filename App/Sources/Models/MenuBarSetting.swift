@@ -24,11 +24,4 @@ final class MenuBarSetting {
         isShown = shown
         store?.set(shown, forKey: Preferences.showInMenuBar)
     }
-
-    /// Whether closing the last window quits the app. Tether keeps running either way: with the
-    /// item shown it lives on in the menu bar, and without it in the Dock, as it always has, so
-    /// the MCP server and remote control outlive the window.
-    static func terminatesAfterLastWindowClosed(menuBarShown: Bool) -> Bool {
-        false
-    }
 }

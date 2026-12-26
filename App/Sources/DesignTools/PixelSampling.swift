@@ -13,9 +13,7 @@ struct DevicePixel: Equatable, Sendable {
 
 /// A square of device pixels around one pixel, upright, for the magnifier. Pixels past the
 /// screen's edge are nil.
-struct PixelPatch: Equatable {
-    /// The upright pixel at the patch's top-left corner; can lie off the screen.
-    var origin: (x: Int, y: Int)
+struct PixelPatch {
     var width: Int
     var height: Int
     /// Row by row from the top.
@@ -24,10 +22,6 @@ struct PixelPatch: Equatable {
     subscript(x: Int, y: Int) -> DevicePixel? {
         guard x >= 0, y >= 0, x < width, y < height else { return nil }
         return pixels[y * width + x]
-    }
-
-    static func == (a: Self, b: Self) -> Bool {
-        a.origin == b.origin && a.width == b.width && a.height == b.height && a.pixels == b.pixels
     }
 
     /// The patch as an image, one image pixel per device pixel, tagged with the display's colour
@@ -104,7 +98,7 @@ extension FramePixels {
                 )
             }
         }
-        return PixelPatch(origin: (originX, originY), width: width, height: height, pixels: pixels)
+        return PixelPatch(width: width, height: height, pixels: pixels)
     }
 
     /// 'BGRA', the layout displays deliver.
@@ -118,23 +112,14 @@ extension FramePixels {
 /// recent iPhones. The hex code designers paste into tools is sRGB, so the bytes are converted
 /// with ColorSync (relative colorimetric). A P3 colour outside sRGB is clipped to the nearest
 /// sRGB colour and `isOutsideSRGB` says so; the P3 figures stay exact.
-struct PickedColor: Equatable {
-    /// The framebuffer's bytes.
-    var device: DevicePixel
-    /// The colour space those bytes are in.
-    var colorSpaceName: String
-
+struct PickedColor {
     /// Components from 0 to 1, converted and clipped.
     var srgb: (red: Double, green: Double, blue: Double)
     var displayP3: (red: Double, green: Double, blue: Double)
     /// True when the colour lies outside sRGB, so the hex is the nearest sRGB colour.
     var isOutsideSRGB: Bool
 
-    static func == (a: Self, b: Self) -> Bool { a.device == b.device && a.colorSpaceName == b.colorSpaceName }
-
     init?(_ pixel: DevicePixel, colorSpace: CGColorSpace) {
-        device = pixel
-        colorSpaceName = (colorSpace.name as String?) ?? "sRGB"
         let components: [CGFloat] = [CGFloat(pixel.red) / 255, CGFloat(pixel.green) / 255, CGFloat(pixel.blue) / 255, 1]
         guard let color = CGColor(colorSpace: colorSpace, components: components),
               let extended = CGColorSpace(name: CGColorSpace.extendedSRGB),

@@ -162,11 +162,6 @@ final class DeviceListModel {
         return devices.first { $0.id == selection }
     }
 
-    /// The sections narrowed by the filter field.
-    var filteredSections: [DeviceSection] {
-        DeviceFilter.filter(sections, query: filterText)
-    }
-
     var bootedDevices: [DeviceDescriptor] {
         sections.flatMap(\.devices).filter(\.isBooted)
     }

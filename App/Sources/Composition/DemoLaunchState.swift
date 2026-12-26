@@ -27,7 +27,7 @@ import TetherCore
 ///   (see `DemoContent`).
 /// - `-DemoEmulatorSheet edit|duplicate|menu` opens the selected Android emulator's Edit… or
 ///   Duplicate… sheet, or a sheet picturing its context menu as a column of buttons (a real menu
-///   can't be photographed). `-DemoAndroid YES -DemoSelect "Test Pixel"` gives the demo one.
+///   can't be photographed). `-DemoAndroid YES -DemoSelect "Pixel 9"` gives the demo one.
 ///   Photograph it with `-DemoSnapshotWindow sheet`.
 /// - `-DemoNetworkMode proxy` opens the Network tab on the proxy's requests instead of app
 ///   metrics.

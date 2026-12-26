@@ -10,9 +10,6 @@ import TetherCore
 @MainActor
 final class ReviewCanvasTool: CanvasPointerTool {
     let session: ReviewSessionModel
-    /// Reported whenever the screen's layout changes so the SwiftUI note popover positions cleanly
-    /// next to the active annotation.
-    var onLayoutChange: ((_ screenRectInView: CGRect, _ scale: CGFloat) -> Void)?
 
     private enum DragState {
         case none
@@ -22,8 +19,6 @@ final class ReviewCanvasTool: CanvasPointerTool {
     }
 
     private var drag: DragState = .none
-    private weak var lastLayer: CALayer?
-    private var lastCanvas: CanvasToolContext?
 
     // Reusable layers for live hover and drag preview.
     private let hoverBoxLayer = CAShapeLayer()
@@ -174,8 +169,6 @@ final class ReviewCanvasTool: CanvasPointerTool {
     }
 
     func draw(in layer: CALayer, canvas: CanvasToolContext) {
-        lastLayer = layer
-        lastCanvas = canvas
         for sublayer in [hoverBoxLayer, hoverTagLayer, annotationsContainer, draftLayer] where sublayer.superlayer !== layer {
             layer.addSublayer(sublayer)
         }
@@ -193,8 +186,6 @@ final class ReviewCanvasTool: CanvasPointerTool {
         for sublayer in [hoverBoxLayer, hoverTagLayer, annotationsContainer, draftLayer] {
             sublayer.removeFromSuperlayer()
         }
-        lastLayer = nil
-        lastCanvas = nil
     }
 
     // MARK: Rendering

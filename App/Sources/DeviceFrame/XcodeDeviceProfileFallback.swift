@@ -150,7 +150,6 @@ enum XcodeDeviceProfileFallback {
             var ids = Set<String>([mid])
             for rep in (prof["representedModelIdentifiers"] as? [String] ?? []) { ids.insert(rep) }
             let ppi = CGFloat((d0["hdpi"] as? NSNumber)?.doubleValue ?? (scale == 3 ? 460 : 264))
-            let wideColor = ((d0["colorspace"] as? String) ?? "P3").uppercased() == "P3"
 
             let entry = DeviceCatalogEntry(
                 primaryIdentifier: mid,
@@ -162,7 +161,6 @@ enum XcodeDeviceProfileFallback {
                 pixelHeight: pxH,
                 scale: CGFloat(scale),
                 ppi: ppi,
-                wideColor: wideColor,
                 screenCornerRadius: screenRadius,
                 bodyCornerRadius: bodyRadius,
                 insetTop: chrome.top,

@@ -39,8 +39,6 @@ struct HingeBend: Equatable, Sendable {
     let axis: FoldAxis
     /// Position of the hinge line along the axis perpendicular to it (`y` for `.horizontal`, `x` for `.vertical`).
     let hingePosition: CGFloat
-    /// Legacy alias for horizontal folds.
-    var hingeY: CGFloat { hingePosition }
 
     /// How far each half turns out of the flat device's plane, in radians.
     let halfTurn: CGFloat
@@ -76,25 +74,12 @@ struct HingeBend: Equatable, Sendable {
         fitScale = fit
     }
 
-    /// Convenience initialiser for a horizontal fold at `y == hingeY`.
-    init?(hingeAngle: Double?, canvasSize: CGSize, hingeY: CGFloat) {
-        self.init(hingeAngle: hingeAngle, canvasSize: canvasSize, hingePosition: hingeY, axis: .horizontal)
-    }
-
     /// How dark the shaded half's shadow is, 0 (none) to 1.
     var shadowStrength: CGFloat {
         min(1, max(0, (Self.shadowStartAngle - angle) / (Self.shadowStartAngle - Self.shadowFullAngle)))
     }
 
     private var center: CGPoint { CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2) }
-
-    /// How far a flat point comes towards the eye once bent, in canvas points.
-    func depth(forFlat point: CGPoint) -> CGFloat {
-        switch axis {
-        case .horizontal: abs(point.y - hingePosition) * sin(halfTurn)
-        case .vertical: abs(point.x - hingePosition) * sin(halfTurn)
-        }
-    }
 
     /// Where a flat canvas point is seen on the bent device.
     func projectedPoint(forFlat point: CGPoint) -> CGPoint {
@@ -151,23 +136,12 @@ struct HingeBend: Equatable, Sendable {
 
     // MARK: Drawing with Core Animation
 
-    /// The perspective for the layer that holds both halves, whose anchor is the canvas's centre,
-    /// at `scale` view points per canvas point.
-    func perspective(scale: CGFloat) -> CATransform3D {
-        let span = axis == .vertical ? canvasSize.width : canvasSize.height
-        return Self.perspective(canvasSpan: span, scale: scale)
-    }
-
     /// The perspective for a canvas `canvasSpan` points across the hinge: it does not depend on the angle.
     static func perspective(canvasSpan: CGFloat, scale: CGFloat) -> CATransform3D {
         var transform = CATransform3DIdentity
         let distance = eyeDistance * canvasSpan * scale
         if distance > 0 { transform.m34 = -1 / distance }
         return transform
-    }
-
-    static func perspective(canvasHeight: CGFloat, scale: CGFloat) -> CATransform3D {
-        perspective(canvasSpan: canvasHeight, scale: scale)
     }
 
     /// The shrink of that layer, about the canvas's centre.

@@ -33,17 +33,13 @@ struct DesignToolsGeometryTests {
     }
 
     @Test(arguments: DeviceOrientation.allCases)
-    func theUprightScreenFillsTheScreensRectangleInTheView(orientation: DeviceOrientation) {
+    func theUprightScreenTurnsWithTheDevice(orientation: DeviceOrientation) {
         let geometry = MirrorGeometry(
             displaySize: Self.phone, shape: Self.island, orientation: orientation,
             bounds: CGRect(x: 0, y: 0, width: 1600, height: 1600), zoom: .scale(1.5)
         )
         let size = geometry.uprightScreenSize
         #expect(size == (orientation.isLandscape ? CGSize(width: 874, height: 402) : Self.phone))
-        let rect = geometry.viewRect(forUpright: CGRect(origin: .zero, size: size))
-        let screen = geometry.screenViewRect
-        #expect(abs(rect.minX - screen.minX) < 0.001 && abs(rect.minY - screen.minY) < 0.001)
-        #expect(abs(rect.width - screen.width) < 0.001 && abs(rect.height - screen.height) < 0.001)
     }
 
     @Test func oneDevicePointIsTheZoomInViewPointsWithAndWithoutTheFrame() {
@@ -56,19 +52,6 @@ struct DesignToolsGeometryTests {
             #expect(abs(b.x - a.x - 16) < 0.001)
             #expect(abs(b.y - a.y - 32) < 0.001)
         }
-    }
-
-    @Test func anElementFrameFromTheDeviceIsOutlinedWhereItIsDrawnInLandscape() {
-        // An element at the upright top-left of a landscape screen is drawn at the screen
-        // rectangle's top-left in the view, not where the native top-left corner went.
-        let geometry = MirrorGeometry(
-            displaySize: Self.phone, shape: Self.island, orientation: .landscapeLeft,
-            bounds: CGRect(x: 0, y: 0, width: 2000, height: 2000), zoom: .scale(1)
-        )
-        let frame = geometry.viewRect(forUpright: CGRect(x: 0, y: 0, width: 100, height: 44))
-        #expect(abs(frame.minX - geometry.screenViewRect.minX) < 0.001)
-        #expect(abs(frame.minY - geometry.screenViewRect.minY) < 0.001)
-        #expect(frame.size == CGSize(width: 100, height: 44))
     }
 
     // MARK: Grid
@@ -185,7 +168,6 @@ struct DesignToolsGeometryTests {
             let image = CGSize(width: 402 * multiple, height: 874 * multiple)
             #expect(DesignImageFit.rect(imageSize: image, screenSize: Self.phone) == CGRect(origin: .zero, size: Self.phone))
             #expect(DesignImageFit.aspectMatches(imageSize: image, screenSize: Self.phone))
-            #expect(DesignImageFit.resolutionMultiple(imageSize: image, screenSize: Self.phone) == Int(multiple))
         }
     }
 
@@ -335,35 +317,6 @@ struct FramePixelsTests {
     static func color(x: Int, y: Int) -> (UInt8, UInt8, UInt8) {
         let index = y * 4 + x
         return (index & 1 == 0 ? 0 : 255, index & 2 == 0 ? 0 : 255, index & 4 == 0 ? 0 : 255)
-    }
-
-    @Test(arguments: DeviceOrientation.allCases)
-    func aPixelIsReadAtTheUprightPointThatShowsIt(orientation: DeviceOrientation) throws {
-        let native = CGSize(width: 4, height: 2)
-        let pixels = FramePixels(surface: try Self.surface(), displaySize: native, orientation: orientation,
-                                 colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-        let upright = orientation.uprightSize(for: native)
-        for y in 0..<Int(upright.height) {
-            for x in 0..<Int(upright.width) {
-                let center = CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5)
-                let nativePoint = orientation.nativePoint(for: center, in: native)
-                let expected = Self.color(x: Int(nativePoint.x), y: Int(nativePoint.y))
-                let color = try #require(pixels.color(atUpright: center)?.usingColorSpace(.sRGB))
-                let read = (UInt8((color.redComponent * 255).rounded()), UInt8((color.greenComponent * 255).rounded()),
-                            UInt8((color.blueComponent * 255).rounded()))
-                #expect(read == expected, "upright (\(x), \(y)) in \(orientation)")
-            }
-        }
-    }
-
-    @Test func theUprightFrameOfALandscapeDeviceIsWiderThanTall() throws {
-        let pixels = FramePixels(surface: try Self.surface(), displaySize: CGSize(width: 4, height: 2),
-                                 orientation: .landscapeRight, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-        let image = try #require(pixels.image())
-        #expect(image.width == 2 && image.height == 4)
-        let part = try #require(pixels.image(ofUpright: CGRect(x: 0, y: 1, width: 2, height: 2)))
-        #expect(part.width == 2 && part.height == 2)
-        #expect(pixels.image(ofUpright: CGRect(x: 10, y: 10, width: 2, height: 2)) == nil)
     }
 }
 

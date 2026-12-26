@@ -10,14 +10,14 @@ import TetherSimulator
 /// bundle IDs) or Apple's own apps. For checking that the inspector fits its column.
 ///
 /// `-DemoDuo YES`: the demo also lists a booted iPhone Duo with the simulator's two screens, which
-/// folds as one does (`FakeBackend.sampleFoldable`), drawn with Xcode's model of it when this Mac
+/// folds as one does (`Lakeside.duo`), drawn with Xcode's model of it when this Mac
 /// has an Xcode that ships the model. For recording the fold (`-DemoFoldClip`).
 ///
 /// Outside the unit-test host every device is one of Lakeside's (`Lakeside`): its mirror shows
-/// Lakeside, and its apps, reports and log lines are Lakeside's. The names below are the test
-/// host's; the demo's are Lakeside's ("iPhone Duo", "Pixel 9", "Apple Watch Series 11 (46mm)").
+/// Lakeside, and its apps, reports and log lines are Lakeside's. The test host ignores these
+/// arguments.
 ///
-/// `-DemoAndroid YES`: the demo also lists a stopped Android emulator, "Test Pixel", for its
+/// `-DemoAndroid YES`: the demo also lists a stopped Android emulator, "Pixel 9", for its
 /// Edit… and Duplicate… sheets (`-DemoEmulatorSheet`). `-DemoAndroid running` lists it running,
 /// with two snapshots for the Settings tab's Snapshots card.
 ///
@@ -42,14 +42,6 @@ enum DemoContent {
         !options.isTestHost && (options.layout.opensDeviceCanvas || defaults.bool(forKey: canvasKey))
     }
 
-    /// The running watch `-DemoCanvas` lists.
-    static func watch(backendID: String = "fake") -> DeviceDescriptor {
-        DeviceDescriptor(
-            id: "FAKE-WATCH", name: "Fake Apple Watch", kind: .simulator, platform: .watchOS, osVersion: "27.0",
-            modelName: "Apple Watch Ultra 3 (49mm)", modelIdentifier: "Watch7,12", state: .booted, backendID: backendID
-        )
-    }
-
     /// Whether `-DemoAndroid` asks for the Android emulator.
     static func wantsAndroid(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
         !options.isTestHost && (defaults.bool(forKey: androidKey) || wantsRunningAndroid(options: options, defaults: defaults))
@@ -69,14 +61,6 @@ enum DemoContent {
             id: "Fresh_install", name: "Fresh install", createdAt: Date(timeIntervalSince1970: 1_764_000_000),
             sizeBytes: 1_874_219_008),
     ]
-
-    /// The stopped Android emulator `-DemoAndroid` lists. Its id is an AVD ID, as a real one's is.
-    static func androidEmulator(backendID: String = "fake") -> DeviceDescriptor {
-        DeviceDescriptor(
-            id: "Test_Pixel", name: "Test Pixel", kind: .emulator, platform: .android, osVersion: "16",
-            modelName: "Pixel 9", modelIdentifier: "pixel_9", state: .shutdown, backendID: backendID
-        )
-    }
 
     /// The frame rate `-DemoFramesPerSecond` asks for; nil keeps the demo's screens still.
     static func framesPerSecond(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Double? {
@@ -120,35 +104,24 @@ enum DemoContent {
         let lakeside = showsLakeside(options: options)
         var devices = lakeside ? Lakeside.devices() : FakeBackend.sampleDevices()
         if wantsDuo(options: options, defaults: defaults) {
-            devices.append(lakeside ? Lakeside.duo() : FakeBackend.sampleFoldable())
+            devices.append(Lakeside.duo())
         }
         let canvas = wantsCanvas(options: options, defaults: defaults)
         let running = canvas || wantsRunningAndroid(options: options, defaults: defaults)
         if canvas {
             if let iPad = devices.firstIndex(where: { $0.platform == .iPadOS }) { devices[iPad].state = .booted }
-            devices.insert(lakeside ? Lakeside.watch() : watch(), at: min(2, devices.count))
+            devices.insert(Lakeside.watch(), at: min(2, devices.count))
         }
         if canvas || wantsAndroid(options: options, defaults: defaults) {
-            var emulator = lakeside ? Lakeside.emulator() : androidEmulator()
+            var emulator = Lakeside.emulator()
             if running { emulator.state = .booted }
             devices.append(emulator)
         }
         let appearance = deviceAppearance(defaults: defaults)
         let fake = FakeBackend(devices: devices, simulatorAppActions: appActions) { device in
-            if lakeside {
-                let session = Lakeside.session(for: device, appearance: appearance)
-                if device.platform == .android, running { session.setSnapshots(androidSnapshots) }
-                return session
-            }
-            if device.platform == .watchOS {
-                return FakeSession(device: device, pixelSize: CGSize(width: 410, height: 502), scale: 2)
-            }
-            guard running, device.id.rawValue == "Test_Pixel" else { return nil }
-            // On the canvas the emulator has a Pixel's tall screen, to stand apart from the iPhone.
-            let session = canvas
-                ? FakeSession(device: device, pixelSize: CGSize(width: 1080, height: 2424), scale: 2.625)
-                : FakeSession(device: device)
-            session.setSnapshots(androidSnapshots)
+            guard lakeside else { return nil }
+            let session = Lakeside.session(for: device, appearance: appearance)
+            if device.platform == .android, running { session.setSnapshots(androidSnapshots) }
             return session
         }
         if let rate = framesPerSecond(options: options, defaults: defaults) {

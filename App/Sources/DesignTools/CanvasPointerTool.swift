@@ -1,5 +1,4 @@
 import AppKit
-import CoreImage
 import IOSurface
 import QuartzCore
 import TetherCore
@@ -110,61 +109,8 @@ struct FramePixels: @unchecked Sendable {
     let orientation: DeviceOrientation
     let colorSpace: CGColorSpace
 
-    private static let context = CIContext(options: [.cacheIntermediates: false])
-
     /// Surface pixels per device point.
     var pixelsPerPoint: CGFloat {
         displaySize.width > 0 ? CGFloat(surface.width) / displaySize.width : 1
-    }
-
-    /// The upright frame, or the part of it in `rect` (upright device points), at the device's
-    /// full resolution: one image pixel per device pixel, top-left origin. Nil when `rect` is
-    /// off the screen.
-    func image(ofUpright rect: CGRect? = nil) -> CGImage? {
-        let ppp = pixelsPerPoint
-        let native = CIImage(ioSurface: surface)
-        let upright = native.oriented(orientation.imageOrientationToUpright)
-        // Move the turned image back to the origin; Core Image's y axis points up.
-        let image = upright.transformed(by: CGAffineTransform(translationX: -upright.extent.minX, y: -upright.extent.minY))
-        let height = image.extent.height
-        var cropped = image.extent
-        if let rect {
-            let pixels = CGRect(x: rect.minX * ppp, y: rect.minY * ppp, width: rect.width * ppp, height: rect.height * ppp)
-                .integral
-            cropped = CGRect(x: pixels.minX, y: height - pixels.maxY, width: pixels.width, height: pixels.height)
-                .intersection(image.extent)
-        }
-        guard !cropped.isNull, !cropped.isEmpty else { return nil }
-        return Self.context.createCGImage(image, from: cropped, format: .RGBA8, colorSpace: colorSpace)
-    }
-
-    /// The colour of the device pixel under an upright device point, in the display's colour
-    /// space. Nil off the screen.
-    func color(atUpright point: CGPoint) -> NSColor? {
-        let ppp = pixelsPerPoint
-        let pixel = CGRect(x: (point.x * ppp).rounded(.down) / ppp, y: (point.y * ppp).rounded(.down) / ppp,
-                           width: 1 / ppp, height: 1 / ppp)
-        guard let image = image(ofUpright: pixel), image.width >= 1, image.height >= 1 else { return nil }
-        var bytes = [UInt8](repeating: 0, count: 4)
-        guard let context = CGContext(
-            data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        let components = bytes.map { CGFloat($0) / 255 }
-        guard let cgColor = CGColor(colorSpace: colorSpace, components: components) else { return nil }
-        return NSColor(cgColor: cgColor)
-    }
-}
-
-extension DeviceOrientation {
-    /// The `CIImage` orientation that turns the native picture upright.
-    var imageOrientationToUpright: CGImagePropertyOrientation {
-        switch quarterTurnsToUpright {
-        case 1: .right
-        case 2: .down
-        case 3: .left
-        default: .up
-        }
     }
 }

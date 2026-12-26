@@ -137,9 +137,6 @@ struct HandoffCenterTests {
         let laterOnA = center.raise(request("A", "Second on A"), title: "Face ID needed")
 
         #expect(center.items.map(\.id) == [onA, onB, anywhere, laterOnA])
-        #expect(center.items(for: "A").map(\.id) == [onA, laterOnA])
-        #expect(center.items(for: "B").map(\.id) == [onB])
-        #expect(center.unassigned.map(\.id) == [anywhere])
         // The sidebar marks the oldest request of a device no window shows.
         #expect(center.badge(for: "A", isShown: false)?.id == onA)
         #expect(center.badge(for: "A", isShown: true) == nil)
@@ -147,9 +144,8 @@ struct HandoffCenterTests {
 
         center.answer(onA, with: .done)
         #expect(center.badge(for: "A", isShown: false)?.id == laterOnA)
-        #expect(center.hasRequest(for: "B"))
         center.withdraw(onB)
-        #expect(!center.hasRequest(for: "B"))
+        #expect(center.items.map(\.id) == [anywhere, laterOnA])
         #expect(center.count == 2)
     }
 
