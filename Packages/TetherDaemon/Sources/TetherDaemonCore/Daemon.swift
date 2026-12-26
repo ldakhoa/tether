@@ -199,9 +199,9 @@ public enum Daemon {
         }
     }
 
-    private static func serve(
+    static func serve(
         _ options: DaemonOptions, state: URL, baseline: FleetBaseline?, output: DaemonOutput, stops: AsyncStream<Void>,
-        stop: AsyncStream<Void>.Continuation, shutdown: DaemonShutdown
+        stop: AsyncStream<Void>.Continuation, shutdown: DaemonShutdown, demoBackend: FakeBackend? = nil
     ) async throws -> Bool {
         let interactive = !options.detached && isatty(STDIN_FILENO) == 1
         let approvals = DaemonApprovals(
@@ -371,7 +371,7 @@ public enum Daemon {
             }
         } else {
             registry = DeviceRegistry(backends: backends(for: options, state: state, settings: settings, physical: physical,
-                                                         lab: lab, output: output),
+                                                         lab: lab, output: output, demoBackend: demoBackend),
                                       offer: options.offer, policy: options.servicePolicy,
                                       limits: options.limits, timeouts: options.timeouts,
                                       created: CreatedDeviceRecord(fileURL: state.appending(path: "CreatedDevices.json")), disk: disk,
@@ -1098,7 +1098,7 @@ public enum Daemon {
 
     static func backends(
         for options: DaemonOptions, state: URL, settings: DaemonAppControl, physical: DaemonPhysicalDevices?,
-        lab: DaemonLabPhones? = nil, output: DaemonOutput? = nil
+        lab: DaemonLabPhones? = nil, output: DaemonOutput? = nil, demoBackend: FakeBackend? = nil
     ) -> [any DeviceBackend] {
         // The demo's real phone stands for the real devices a Mac would list.
         func served(_ devices: [DeviceDescriptor]) -> [DeviceDescriptor] {
@@ -1111,6 +1111,7 @@ public enum Daemon {
             }
         }
         if options.demo {
+            if let demoBackend { return [demoBackend] }
             if options.iosOnly {
                 return [FakeBackend(devices: served(FakeBackend.sampleDevices().filter { $0.platform != .android }))]
             }

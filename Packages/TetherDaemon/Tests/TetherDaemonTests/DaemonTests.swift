@@ -1,6 +1,8 @@
 import Darwin
 import Foundation
 import Testing
+import TetherCoreTesting
+@testable import TetherDaemonCore
 
 @Test func demoServesMCPAndStopsOnSIGTERM() async throws {
     let daemon = try TestDaemon()
@@ -26,23 +28,45 @@ import Testing
 /// From the first word in its state file to the socket, the daemon says that it is starting, never
 /// that its server is off: an agent takes "off" for an answer and stops waiting.
 @Test func saysItIsStartingUntilItListens() async throws {
-    let daemon = try TestDaemon()
-    let file = URL(filePath: daemon.socket.path + ".state")
+    let directory = TestFiles.folder()
+    let socket = directory.appending(path: "mcp.sock")
+    let file = URL(filePath: socket.path + ".state")
+    let options = try DaemonOptions.parse(["--demo", "--detached", "--socket", socket.path], environment: [:])
+    // A fast demo can finish listing before the test gets its first turn to read the file.
+    let backend = FakeBackend()
+    backend.holdListings()
+    let (stops, stop) = AsyncStream<Void>.makeStream()
+    async let serving = Daemon.serve(
+        options, state: directory, baseline: nil, output: DaemonOutput(json: true),
+        stops: stops, stop: stop, shutdown: DaemonShutdown(), demoBackend: backend
+    )
+    defer {
+        backend.releaseListings()
+        stop.finish()
+    }
+
     let deadline = ContinuousClock.now + .seconds(30)
     var seen: [String] = []
-    while seen.last != "listening" {
+    while true {
         guard .now < deadline else { throw TestFailure("The daemon did not listen: \(seen)") }
         if let data = try? Data(contentsOf: file),
             let state = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let word = state["starting"] as? Bool == true ? "starting" : state["server"] as? String == "on" ? "listening" : "off"
+            if seen.isEmpty {
+                #expect(state["server"] as? String == "on")
+                #expect(!FileManager.default.fileExists(atPath: socket.path))
+                backend.releaseListings()
+            }
             if seen.last != word { seen.append(word) }
+            if word == "listening" { break }
         }
-        // real-time: reads a file that another process writes
-        try await Task.sleep(for: .milliseconds(1))
+        // real-time: the server publishes each state by replacing a file on disk.
+        try await Task.sleep(for: .milliseconds(5))
     }
     #expect(seen == ["starting", "listening"])
-    #expect(FileManager.default.fileExists(atPath: daemon.socket.path))
-    try await daemon.stop()
+    #expect(FileManager.default.fileExists(atPath: socket.path))
+    stop.finish()
+    _ = try await serving
     let state = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
     #expect(state?["server"] as? String == "off")
 }
