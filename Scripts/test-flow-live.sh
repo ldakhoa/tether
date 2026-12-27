@@ -11,7 +11,7 @@ package=Packages/TetherAgent
 expected=1
 export TETHER_ISOLATED_TEST_DEVICES=1
 case "$1" in
-    ios|ios-frame|ios-suite|ios-private-suite|services|keyboard|flutter|react-native)
+    ios|ios-frame|ios-suite|ios-private-suite|ios-import-suite|services|keyboard|flutter|react-native)
         platform=ios
         suite=TouchReachLiveTests
         if [[ $1 == flutter || $1 == react-native ]]; then
@@ -60,7 +60,7 @@ case "$1" in
             exit 64
         fi
         ;;
-    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, react-native, react-native-android, android, network, display, android-clipboard, android-pressure, android-idle, ios-frame, android-frame, ios-private-suite, ios-suite or android-suite.' >&2; exit 64 ;;
+    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, react-native, react-native-android, android, network, display, android-clipboard, android-pressure, android-idle, ios-frame, android-frame, ios-private-suite, ios-import-suite, ios-suite or android-suite.' >&2; exit 64 ;;
 esac
 
 export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
@@ -151,8 +151,8 @@ elif [[ $suite == FrameworkFieldTests ]]; then
     export TETHER_SIMULATOR_WEB_TEXT_APPS=''
     export TETHER_VIEWPROBE_LIBRARY="$PWD/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"
 fi
-if [[ $1 == ios-private-suite ]]; then
-    # Fleet creates both simulators in its own set. Hold the same machine-wide
+if [[ $1 == ios-private-suite || $1 == ios-import-suite ]]; then
+    # Fleet creates these simulators in its own set. Hold the same machine-wide
     # slot as with-simulator.sh without creating or booting a default device.
     export FLOW_IOS="$version" TETHER_SIM_HELD=1
     # Match with-simulator.sh's memory wait once before starting the private suite.

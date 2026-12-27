@@ -96,6 +96,11 @@ jobs:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
           TETHER_TEST_IOS_LOGIN: '1'
         run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Replay a reviewed Swift UI test against the iOS demo and check its verified flow
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
+        run: bash Scripts/test-flow-live.sh ios-import-suite
       - name: Check pool contention and stopped simulator provisioning and retirement
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
