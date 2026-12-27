@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Choice, FilterPopover, FilterTabs, SearchField } from './Filters.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
-import { ChevronRight, Ellipsis, Eye, Laptop, ListFilter, Monitor, RefreshCw, SlidersHorizontal, Star } from 'lucide-react';
+import { ChevronRight, Ellipsis, Eye, Laptop, ListFilter, Monitor, RefreshCw, SlidersHorizontal, Star, Tags } from 'lucide-react';
 import { useCallback, useId, useState, type ReactNode } from 'react';
 import { byComputer, hasDeviceFilters, sharedReading, toggleFavoritesOnly, type DeviceRow, type FleetView, type MacRow } from './dashboard.ts';
 import { SessionList } from './Sessions.tsx';
@@ -39,16 +39,16 @@ export function Device({ device, canOpen, checkbox, preview }: {
   const statusId = useId();
   const favoriteLabel = `Favorite ${device.name} on ${device.host}`;
   return (
-    <div role="listitem" className="device-row relative flex scroll-mb-20 items-center gap-3 px-(--card-inset) py-2 hover:bg-muted/60 has-checked:bg-selection">
+    <div role="listitem" className="device-row relative flex scroll-mb-20 items-center gap-3 px-(--card-inset) hover:bg-muted/60 has-checked:bg-selection">
       {checkbox ?? <div className="fleet-device-tile hidden shrink-0 sm:block" data-state={device.state}>
         <DeviceGlyphShape kind={deviceShape(device)} />
       </div>}
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5 lg:flex-row lg:items-center lg:gap-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-2 lg:flex-row lg:items-center lg:gap-4">
         <div className="device-identity min-w-0 flex-1 wrap-anywhere">
           <div className="font-medium">{device.name}</div>
           <div className="text-xs text-secondary">{device.detail}</div>
         </div>
-        <div className="text-xs lg:w-[28%]">
+        <div className="text-xs text-balance lg:w-[30%]">
           <div className="flex items-start gap-1.5" data-tone={device.status.tone}>
             <span className="fleet-dot" aria-hidden />
             <span id={statusId} className="min-w-0 wrap-anywhere">{device.status.text}</span>
@@ -97,9 +97,9 @@ export function WaitingSessions({ fleet }: { fleet: FleetView }) {
 function MacHeading({ name, state, connected, children }: {
   name: string; state: string; connected: boolean; children?: ReactNode;
 }) {
-  return <div className="flex items-center gap-2 py-3">
+  return <div className="flex items-center gap-2">
     <Monitor className="shrink-0 text-secondary" size={16} aria-hidden />
-    <div className="min-w-0 flex-1 wrap-anywhere">
+    <div className="min-w-0 flex-1 py-3 wrap-anywhere">
       <h3 className="text-sm font-semibold">{name}</h3>
       <MacState state={state} connected={connected} />
     </div>
@@ -225,7 +225,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
   return (
     <div className="fleet-devices">
       <div className="fleet-page-header">
-        <div className="flex min-w-14 flex-1 flex-wrap items-center gap-x-3">
+        <div className="flex min-w-14 flex-1 flex-wrap items-center gap-x-3" data-empty={fleet.allHidden || (filtered && !fleet.groups.length)}>
           <h1 tabIndex={-1}>Devices</h1>
           <p className="text-xs text-secondary" role="status">{fleet.total === 0 && !fleet.allHidden ? 'No devices' : fleet.found}</p>
         </div>
@@ -238,10 +238,12 @@ export function Overview({ fleet }: { fleet: FleetView }) {
             </DropdownMenuItem>)}
           </DropdownMenuContent>
         </DropdownMenu>}
-        {admin && <Button variant="outline" aria-expanded={tags} onClick={() => toggleTags(!tags)}>Device tags</Button>}
+        {admin && <Button variant="outline" className="device-tool" aria-label="Device tags" aria-expanded={tags} onClick={() => toggleTags(!tags)}>
+          <Tags className="hidden" size={15} aria-hidden /><span>Device tags</span>
+        </Button>}
         {selection.trigger}
         <Tooltip label="Refresh Devices">
-          <Button variant="outline" size="icon" aria-label="Refresh Devices" onClick={fleet.refresh}>
+          <Button variant="outline" size="icon" className="fleet-refresh" aria-label="Refresh Devices" onClick={fleet.refresh}>
             <RefreshCw size={15} strokeWidth={1.8} aria-hidden />
           </Button>
         </Tooltip>

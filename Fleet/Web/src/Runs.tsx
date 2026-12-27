@@ -655,7 +655,7 @@ function Listing({ results }: { results: RunList }) {
       Live updates <Switch checked={results.live} onCheckedChange={results.toggle} aria-label="Live updates" />
     </label>, toolbar)}
     {results.updates && <div className="fleet-bottom-action sticky bottom-4 z-10 order-last flex justify-center" role="status">
-      <Button className="shadow-md" size="sm" onClick={() => {
+      <Button className="before:shadow-md" size="sm" onClick={() => {
         flushSync(() => results.updates?.());
         const row = list.current?.querySelector<HTMLElement>('[data-list-key]');
         row?.focus({ preventScroll: true });

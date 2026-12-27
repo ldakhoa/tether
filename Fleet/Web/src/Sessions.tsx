@@ -27,7 +27,7 @@ function ConfirmSession({ row, transfer, close, confirm }: { row: ActiveSession;
       : 'This disconnects all browsers using this session. If the session started the device, it will shut down.'}</p>
     <div className="mt-5 flex justify-end gap-2">
       <Button variant="outline" onClick={close}>Cancel</Button>
-      <Button hub className={transfer ? undefined : 'bg-destructive text-white hover:bg-destructive/90'} onClick={confirm}>{transfer ? 'Take over' : 'End session'}</Button>
+      <Button hub variant={transfer ? undefined : 'destructive'} onClick={confirm}>{transfer ? 'Take over' : 'End session'}</Button>
     </div>
   </dialog>;
 }
@@ -239,7 +239,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
         <FilterTabs {...viewControl} />
         <Choice {...viewControl} />
       </div>}
-      <Tooltip label="Refresh Sessions"><Button variant="outline" size="icon" aria-label="Refresh Sessions" onClick={current === 'list' ? fleet.refresh : () => reload(n => n + 1)}>
+      <Tooltip label="Refresh Sessions"><Button variant="outline" size="icon" className="fleet-refresh" aria-label="Refresh Sessions" onClick={current === 'list' ? fleet.refresh : () => reload(n => n + 1)}>
         <RefreshCw size={15} aria-hidden />
       </Button></Tooltip>
     </div>

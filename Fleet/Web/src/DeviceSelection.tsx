@@ -148,10 +148,10 @@ export function useDeviceSelection(fleet: FleetView) {
 
   return {
     checkbox,
-    trigger: views && (selection || fleet.groups.length > 0) && <Button ref={trigger} size="sm" variant="outline"
+    trigger: views && (selection || fleet.groups.length > 0) && <Button ref={trigger} size="sm" variant="outline" className="device-tool"
       aria-label="Select devices" aria-pressed={!!selection} disabled={pending}
       onClick={() => selection ? close() : select(new Set())}>
-      <ListChecks size={15} aria-hidden />{selection ? 'Done' : 'Select'}
+      <ListChecks size={15} aria-hidden /><span>{selection ? 'Done' : 'Select'}</span>
     </Button>,
     bar: selection && <div role="group" aria-label="Selected devices" aria-busy={pending}
       className="fleet-bottom-action sticky bottom-3 z-[5] mx-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-border bg-popover p-1.5 text-xs shadow-lg sm:p-2">

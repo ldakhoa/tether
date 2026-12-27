@@ -437,7 +437,7 @@ function Workspace({ fleet }: { fleet: FleetView }) {
   const filters = createPortal(
     <div role="search" aria-label={runs ? 'Flow runs' : 'Builds'} className="fleet-list-tools flex flex-wrap items-center gap-2">
       {runs ? <>
-        <Filter field="run-status" label="Run status" all="All runs" />
+        <Filter field="run-status" label="Run status" all="All" />
         <Filter field="flow-name" label="Find a flow" />
         {document.getElementById('run-context') && <Filter field="run-context" label="Find runs by branch, commit, app, author or ID" />}
         <RunFilters key={fleet.runs && 'run' in fleet.runs ? 'detail' : 'list'} />

@@ -46,7 +46,7 @@ export interface ActiveSession {
 const exactSession = /^#sessions\/[^/?#\s]+\/[^/?#\s]+\/id-[^/?#\s]+$/;
 
 export const sessionFilters = [
-  { value: '', label: 'All sessions' }, { value: 'mine', label: 'My sessions' },
+  { value: '', label: 'All' }, { value: 'mine', label: 'Mine' },
   { value: 'waiting', label: 'Disconnected' }, { value: 'held', label: 'Connected' },
 ];
 

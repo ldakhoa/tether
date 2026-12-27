@@ -39,9 +39,16 @@ Reserve `text-caption` for phone tab labels and keycaps.
 
 Use whole Tailwind spacing steps (4px each). The page inset is 8px, the gap
 between sections is 12px and the card inset is 16px. Use `--page-inset`,
-`--section-gap` and `--card-inset` for those roles. Keep touch targets at least
-44px tall and center the content within them. Check phone and tablet widths with
-both short and wrapping labels.
+`--section-gap` and `--card-inset` for those roles.
+
+Buttons, filter tabs and toolbar fields share `--control-height` (28px) on
+desktop, tablet and phone. On touch screens, center that visible surface in
+a `--touch-target` (44px) hit area. The hit area already includes 8px of padding
+above and below the button. A single row measures 45px with its divider.
+
+Check the Devices page with device creation, tags and selection enabled. Compare
+it with Builds, which uses the hub's HTML buttons. Test the smallest phone
+width, check long status messages and tap near both edges of each control.
 
 ## Run with the hub
 
