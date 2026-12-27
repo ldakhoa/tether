@@ -40,7 +40,7 @@ function ConfirmChange({ change, cancel, confirm }: {
     </label>}
     <div className="mt-5 flex flex-wrap justify-end gap-2">
       <Button variant="outline" onClick={cancel}>Cancel</Button>
-      <Button className={action === 'remove' ? 'bg-destructive text-white hover:bg-destructive/90' : undefined}
+      <Button variant={action === 'remove' ? 'destructive' : undefined}
         onClick={event => confirm(event.currentTarget, emailLink)}>
         {action === 'remove' ? 'Remove member' : action === 'reset' ? 'Create reset link' : 'Change role'}
       </Button>

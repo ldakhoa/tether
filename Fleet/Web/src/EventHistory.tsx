@@ -67,7 +67,7 @@ function EventRows({ page, query, live, next, interrupted }: {
   </>;
 }
 
-function History() {
+export function EventHistory() {
   const [form, edit] = useState(defaults);
   const [query, setQuery] = useState(defaults);
   const [live, follow] = useState(false);
@@ -106,12 +106,4 @@ function History() {
       : <HubPanel read={read} label="events">{page => <EventRows page={page} query={query} live={live && !stopped}
         next={after => request({ ...query, after })} interrupted={interrupted} />}</HubPanel>}
   </>;
-}
-
-export function EventHistory() {
-  const [open, toggle] = useState(false);
-  return <section className="fleet-card mt-3 px-4 py-3">
-    <Button variant="outline" aria-expanded={open} onClick={() => toggle(!open)}>Event history</Button>
-    {open && <History />}
-  </section>;
 }

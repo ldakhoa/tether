@@ -61,7 +61,7 @@ function Editor({ views, draft, close }: { views: DeviceViews; draft: Draft; clo
           <Trash2 size={14} aria-hidden />
         </Button>}
         <Button data-cancel="" variant="outline" disabled={pending} onClick={close}>Cancel</Button>
-        <Button type="submit" className={remove ? 'bg-destructive text-white hover:bg-destructive/90' : undefined}
+        <Button type="submit" variant={remove ? 'destructive' : undefined}
           disabled={pending || stale || (!remove && !name.trim())}>
           {remove ? 'Delete view' : replace ? 'Update view' : 'Save view'}
         </Button>
@@ -93,7 +93,7 @@ export function ViewMenu({ fleet, views }: { fleet: FleetView; views: DeviceView
   }, [filters, active]);
   return <>
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger render={<Button ref={trigger} variant="outline" aria-keyshortcuts="Alt+V" aria-label={active ? `Device views: ${active.name}` : 'Device views'} />}>
+      <DropdownMenuTrigger render={<Button ref={trigger} variant="outline" className={active ? undefined : 'device-tool'} aria-keyshortcuts="Alt+V" aria-label={active ? `Device views: ${active.name}` : 'Device views'} />}>
         <Bookmark size={14} aria-hidden /><span className="max-w-32 truncate">{active?.name ?? 'Views'}</span><ChevronDown size={12} aria-hidden />
       </DropdownMenuTrigger>
       <DropdownMenuContent>

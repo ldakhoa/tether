@@ -126,7 +126,7 @@ function SettingRow({ row, change, value, error }: {
   return <div className="py-3 wrap-anywhere @max-md:py-2">
     <div className="flex items-center gap-x-3 @max-md:grid @max-md:grid-cols-[minmax(0,1fr)_auto]">
       <div className="min-w-0 flex-1">
-        <button type="button" className="flex min-h-7 items-center justify-self-start gap-1 rounded p-0 text-left text-[13px] hover:text-accent-text"
+        <button type="button" className="flex min-h-7 items-center justify-self-start gap-1 rounded p-0 text-left text-sm hover:text-accent-text"
           aria-expanded={expanded} aria-label={'Details for ' + name} onClick={() => expand(!expanded)}>
           {name}
           <ChevronRight className={'shrink-0 text-secondary ' + (expanded ? 'rotate-90' : '')} size={13} aria-hidden />

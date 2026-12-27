@@ -87,7 +87,7 @@ export function ConfirmChange({ title, action, children, close, confirm, disable
     <div className="mt-5 flex flex-wrap justify-end gap-2">
       <Button variant="outline" disabled={pending} onClick={close}>{failure ? 'Close' : 'Go back'}</Button>
       {!failure && <Button hub disabled={pending || disabled}
-        className={destructive ? 'bg-destructive text-white hover:bg-destructive/90' : undefined}
+        variant={destructive ? 'destructive' : undefined}
         onClick={async () => {
           if (pending) return;
           setPending(true);

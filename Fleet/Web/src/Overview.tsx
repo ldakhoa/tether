@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Choice, FilterPopover, FilterTabs, SearchField } from './Filters.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
-import { ChevronRight, Ellipsis, Eye, Laptop, ListFilter, Monitor, RefreshCw, SlidersHorizontal, Star } from 'lucide-react';
+import { ChevronRight, Ellipsis, Eye, Laptop, ListFilter, Monitor, RefreshCw, SlidersHorizontal, Star, Tags } from 'lucide-react';
 import { useCallback, useId, useState, type ReactNode } from 'react';
 import { byComputer, hasDeviceFilters, sharedReading, toggleFavoritesOnly, type DeviceRow, type FleetView, type MacRow } from './dashboard.ts';
 import { SessionList } from './Sessions.tsx';
@@ -39,16 +39,16 @@ export function Device({ device, canOpen, checkbox, preview }: {
   const statusId = useId();
   const favoriteLabel = `Favorite ${device.name} on ${device.host}`;
   return (
-    <div role="listitem" className="device-row relative flex scroll-mb-20 items-center gap-3 px-2.5 py-2 hover:bg-muted/60 has-checked:bg-selection sm:px-4">
+    <div role="listitem" className="device-row relative flex scroll-mb-20 items-center gap-3 px-(--card-inset) hover:bg-muted/60 has-checked:bg-selection">
       {checkbox ?? <div className="fleet-device-tile hidden shrink-0 sm:block" data-state={device.state}>
         <DeviceGlyphShape kind={deviceShape(device)} />
       </div>}
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5 lg:flex-row lg:items-center lg:gap-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-2 lg:flex-row lg:items-center lg:gap-4">
         <div className="device-identity min-w-0 flex-1 wrap-anywhere">
           <div className="font-medium">{device.name}</div>
           <div className="text-xs text-secondary">{device.detail}</div>
         </div>
-        <div className="text-xs lg:w-[28%]">
+        <div className="text-xs text-balance lg:w-[30%]">
           <div className="flex items-start gap-1.5" data-tone={device.status.tone}>
             <span className="fleet-dot" aria-hidden />
             <span id={statusId} className="min-w-0 wrap-anywhere">{device.status.text}</span>
@@ -97,9 +97,9 @@ export function WaitingSessions({ fleet }: { fleet: FleetView }) {
 function MacHeading({ name, state, connected, children }: {
   name: string; state: string; connected: boolean; children?: ReactNode;
 }) {
-  return <div className="flex items-center gap-3">
-    <Monitor className="text-secondary" size={22} aria-hidden />
-    <div className="min-w-0 flex-1 wrap-anywhere">
+  return <div className="flex items-center gap-2">
+    <Monitor className="shrink-0 text-secondary" size={16} aria-hidden />
+    <div className="min-w-0 flex-1 py-3 wrap-anywhere">
       <h3 className="text-sm font-semibold">{name}</h3>
       <MacState state={state} connected={connected} />
     </div>
@@ -108,7 +108,7 @@ function MacHeading({ name, state, connected, children }: {
 }
 
 function MacState({ state, connected }: { state: string; connected: boolean }) {
-  return <div className="flex items-start gap-1.5 text-xs text-secondary" data-tone={connected ? 'free' : ''}>
+  return <div className="flex items-start gap-1.5 text-xs text-balance text-secondary" data-tone={connected ? 'free' : ''}>
     <span className="fleet-dot" aria-hidden />{state}
   </div>;
 }
@@ -116,23 +116,23 @@ function MacState({ state, connected }: { state: string; connected: boolean }) {
 /** A Mac's readings, the first of them its load. */
 function MacReadings({ mac, more, noteId }: { mac: Omit<MacRow, 'open'>; more: string[][]; noteId?: string }) {
   const measurements = [['Load', mac.levelText], ['Processor', mac.cpu], ['Memory', mac.memory], ...more];
-  return <>
-    <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-separator pt-3 sm:grid-cols-4">
+  return <div className="border-t border-separator py-3">
+    <dl className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4">
       {measurements.map(([label, value], index) => (
         <div key={label} className="min-w-0">
           <dt className="text-xs text-secondary">{label}</dt>
-          <dd className="mt-0.5 truncate font-medium tabular-nums" title={value}>
+          <dd className="font-medium wrap-anywhere tabular-nums" title={value}>
             {index === 0 && <span className={`mark ${mac.level}`} aria-hidden />}{value}
           </dd>
         </div>
       ))}
     </dl>
     {mac.note && <p id={noteId} className={`mt-2 text-xs ${mac.over ? 'text-error' : 'text-secondary'}`}>{mac.note}</p>}
-  </>;
+  </div>;
 }
 
 function MacRescan({ mac }: { mac: Omit<MacRow, 'open'> }) {
-  return mac.rescan && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-separator pt-2 text-xs text-secondary">
+  return mac.rescan && <div className="resource-row text-xs text-secondary">
     <span role="status" className="min-w-28 flex-1">{mac.rescan.pending ? 'Requesting rescan…'
       : mac.rescan.wait ? `Rescan requested · retry in ${mac.rescan.wait}s` : 'Devices, runtimes and images'}</span>
     <Button hub variant="ghost" size="sm" aria-label={`Rescan devices and runtimes on ${mac.name}`}
@@ -143,13 +143,13 @@ function MacRescan({ mac }: { mac: Omit<MacRow, 'open'> }) {
 }
 
 function MacInventory({ inventory }: { inventory: MacRow['inventory'] }) {
-  return inventory && <details className="group mt-3 border-t border-separator pt-2 text-xs">
-    <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 font-medium text-secondary hover:text-foreground">
-      <ChevronRight size={14} className="group-open:rotate-90" aria-hidden />
+  return inventory && <details className="border-t border-separator text-xs">
+    <summary className="resource-disclosure text-secondary">
+      <ChevronRight size={16} aria-hidden />
       {inventory.label}
     </summary>
-    <div className="space-y-1.5 pt-1 pl-5 wrap-anywhere">
-      {inventory.available.length ? <ul className="space-y-1.5">
+    <div className="space-y-1 pb-3 pl-6 wrap-anywhere">
+      {inventory.available.length ? <ul className="m-0">
         {inventory.available.map(name => <li key={name}>{name}</li>)}
       </ul> : <p>No compatible runtimes or images.</p>}
       {inventory.missing.map(message => <p className="text-secondary" key={message}>{message}</p>)}
@@ -163,7 +163,7 @@ export function MacCard({ mac, children, noteId, availability, management }: {
   mac: Omit<MacRow, 'open'>; children: ReactNode; noteId?: string; availability?: string; management?: ReactNode;
 }) {
   return (
-    <div className="fleet-card px-4 py-3">
+    <div className="fleet-card resource-panel">
       <MacHeading name={mac.name} state={mac.state} connected={mac.connected}>{children}</MacHeading>
       <MacReadings mac={mac} noteId={noteId} more={[availability ? ['For this build', availability] : [freeLabel(mac), mac.free]]} />
       <MacRescan mac={mac} />
@@ -181,13 +181,13 @@ export function ComputerCard({ macs, open, management }: {
   const connected = macs.filter(mac => mac.connected);
   const lead = connected.find(mac => !mac.browserDisabled) ?? macs[0];
   return (
-    <div className="fleet-card px-4 py-3">
+    <div className="fleet-card resource-panel">
       <MacHeading name={lead.name} state={`One Mac · ${connected.length} of ${macs.length} connections active`}
         connected={connected.length > 0} />
       <MacReadings mac={reading} more={[]} />
-      <div className="mt-3 grid gap-3">
-        {macs.map(mac => <div key={mac.id} role="group" aria-label={mac.name} className="rounded-lg border border-separator px-3 py-2">
-          <div className="flex flex-wrap items-center gap-3">
+      <div className="grid gap-3 pb-3">
+        {macs.map(mac => <div key={mac.id} role="group" aria-label={mac.name} className="rounded-lg border border-separator px-3">
+          <div className="flex flex-wrap items-center gap-3 py-3">
             <div className="min-w-0 flex-1 basis-44 wrap-anywhere">
               <h4 className="text-sm font-medium">{mac.name}</h4>
               <MacState state={mac.state} connected={mac.connected} />
@@ -225,8 +225,8 @@ export function Overview({ fleet }: { fleet: FleetView }) {
   return (
     <div className="fleet-devices">
       <div className="fleet-page-header">
-        <div className="flex min-w-14 flex-1 flex-wrap items-center gap-x-3">
-          <h1 tabIndex={-1} className="text-lg font-semibold tracking-tight">Devices</h1>
+        <div className="flex min-w-14 flex-1 flex-wrap items-center gap-x-3" data-empty={fleet.allHidden || (filtered && !fleet.groups.length)}>
+          <h1 tabIndex={-1}>Devices</h1>
           <p className="text-xs text-secondary" role="status">{fleet.total === 0 && !fleet.allHidden ? 'No devices' : fleet.found}</p>
         </div>
         {available.length === 1 && <Button hub size="sm" onClick={available[0].create!}>New device…</Button>}
@@ -238,10 +238,12 @@ export function Overview({ fleet }: { fleet: FleetView }) {
             </DropdownMenuItem>)}
           </DropdownMenuContent>
         </DropdownMenu>}
-        {admin && <Button variant="outline" aria-expanded={tags} onClick={() => toggleTags(!tags)}>Device tags</Button>}
+        {admin && <Button variant="outline" className="device-tool" aria-label="Device tags" aria-expanded={tags} onClick={() => toggleTags(!tags)}>
+          <Tags className="hidden" size={15} aria-hidden /><span>Device tags</span>
+        </Button>}
         {selection.trigger}
         <Tooltip label="Refresh Devices">
-          <Button variant="outline" size="icon" aria-label="Refresh Devices" onClick={fleet.refresh}>
+          <Button variant="outline" size="icon" className="fleet-refresh" aria-label="Refresh Devices" onClick={fleet.refresh}>
             <RefreshCw size={15} strokeWidth={1.8} aria-hidden />
           </Button>
         </Tooltip>
@@ -255,7 +257,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
           onValueChange={availability => find({ ...finding, availability }, hidden)} />}
         <SearchField compact ariaLabel="Find devices" placeholder="Find devices…" value={finding.words}
           className="ml-auto" onChange={words => find({ ...finding, words }, hidden)} />
-        <div className="fleet-filter-actions flex min-w-0 flex-wrap items-center gap-1.5">
+        <div className="fleet-filter-actions flex min-w-0 flex-wrap items-center gap-1">
           <FilterPopover name="Add filter" icon={<ListFilter size={15} aria-hidden />} active={!!(finding.factor || finding.version || hidden)}>
             <label className="flex items-center justify-between gap-3">System
               <Choice ariaLabel="System" value={finding.version} options={[{ value: '', label: 'Any version' }, ...fleet.versions]}
@@ -294,7 +296,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
             <ChevronRight className="shrink-0 group-open:rotate-90" size={14} aria-hidden />
             {selection.checkbox(group.entries, `Select group ${group.label}`)}
             <span className="wrap-anywhere">{group.label}</span>
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal tabular-nums">{group.entries.length}</span>
+            <span className="rounded bg-muted px-2 py-0.5 text-xs font-normal tabular-nums">{group.entries.length}</span>
           </summary>
           <div className="fleet-rows fleet-card" role="list" aria-label={group.label}>
             {group.entries.map(device => <Device key={device.key} device={device} canOpen={fleet.canOpen} preview={showPreview}
@@ -320,19 +322,33 @@ function FleetAvailability() {
   const read = useHubRead<MemberOverview>('/api/account/overview', 0, 10000);
   return <HubPanel read={read} label="fleet availability">{value => {
     const { summary, states, work, readings } = fleetCounts(value);
-    return <details className="mb-3 border-b border-separator pb-3 text-sm">
-      <summary className="cursor-pointer py-2 font-medium">
-        {summary} <span className="ml-1 text-xs font-normal text-secondary">{work}</span>
+    return <details className="fleet-card resource-panel">
+      <summary className="resource-disclosure">
+        <ChevronRight size={16} aria-hidden />
+        <span className="flex flex-1 flex-wrap items-baseline justify-between gap-x-2">
+          {summary} <span className="text-xs font-normal text-secondary">{work}</span>
+        </span>
       </summary>
-      {!!value.devices.total && <dl className="grid grid-cols-2 gap-x-5 gap-y-2 py-2 text-xs sm:grid-cols-4">
+      {!!value.devices.total && <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-separator py-3 text-xs sm:grid-cols-4">
         {states.map(({ label, count }) => <div key={label} className="flex justify-between gap-2">
           <dt className="text-secondary">{label}</dt>
           <dd className="tabular-nums">{count}</dd>
         </div>)}
       </dl>}
-      <p className="text-xs text-secondary">{readings}</p>
+      <p className="pb-3 text-xs text-secondary">{readings}</p>
     </details>;
   }}</HubPanel>;
+}
+
+/** Mount the report only while open so closing it also stops any live requests. */
+function ResourceReport({ title, children }: { title: string; children: ReactNode }) {
+  const [open, toggle] = useState(false);
+  return <div>
+    <button type="button" className="resource-disclosure" aria-expanded={open} onClick={() => toggle(!open)}>
+      <ChevronRight size={16} aria-hidden />{title}
+    </button>
+    {open && children}
+  </div>;
 }
 
 export function MacResources({ fleet }: { fleet: FleetView }) {
@@ -341,24 +357,26 @@ export function MacResources({ fleet }: { fleet: FleetView }) {
   const open = (mac: MacRow) => <Button hub variant="outline" size="sm" aria-label={`Open Mac ${mac.name}`}
     disabled={!fleet.canOpen || !mac.connected || mac.browserDisabled} onClick={mac.open}>Open Mac</Button>;
   const cards = (control?: (id: string) => ReactNode) => (
-      <div className="grid gap-3">
+      <div className="grid grid-cols-1 gap-(--section-gap)">
         {computers.map(macs => macs.length > 1
           ? <ComputerCard key={macs[0].id} macs={macs} open={open} management={control} />
           : <MacCard key={macs[0].id} mac={macs[0]} management={control?.(macs[0].id)}>{open(macs[0])}</MacCard>)}
-        {!fleet.hosts.length && <p className="text-secondary">{fleet.role === 'admin' ? 'No Macs have been added to this fleet yet. Add one as shown under Devices.' : 'No Macs have been added to this fleet yet. Ask an administrator to add one.'}</p>}
+        {!fleet.hosts.length && <p className="px-(--card-inset) text-xs text-secondary">{fleet.role === 'admin' ? 'No Macs have been added to this fleet yet. Add one as shown under Devices.' : 'No Macs have been added to this fleet yet. Ask an administrator to add one.'}</p>}
       </div>
   );
   return (
-    <div className="mb-3 w-full">
+    <div className="fleet-resources">
       <div className="fleet-page-header justify-between">
-        <h2 className="text-lg font-semibold tracking-tight">Mac resources</h2>
+        <h2>Mac resources</h2>
         <span className="text-xs text-secondary">{connected} of {computers.length} connected</span>
       </div>
       {fleet.accounts && <FleetAvailability key={fleet.memberId} />}
       {fleet.accounts && fleet.role === 'admin'
         ? <MacOperations key={fleet.memberId}>{cards}</MacOperations> : cards()}
-      {fleet.accounts && fleet.role === 'admin' && <EventHistory key={fleet.memberId} />}
-      {fleet.accounts && fleet.role === 'admin' && <BookingUsage key={fleet.memberId} />}
+      {fleet.accounts && fleet.role === 'admin' && <div key={fleet.memberId} className="fleet-card resource-panel divide-y divide-separator">
+        <ResourceReport title="Event history"><EventHistory /></ResourceReport>
+        <ResourceReport title="Booking usage"><BookingUsage /></ResourceReport>
+      </div>}
     </div>
   );
 }

@@ -30,6 +30,36 @@ npm test
 - [Web Remote](../Packages/TetherRemote/Web/) owns the device page, stream and canvas.
   Its connection and pairing tests stay with that client.
 
+## Dashboard type and spacing
+
+Use the Fleet theme in [style.css](Web/src/style.css) for workspace content. Use
+`text-sm` (14/20) for headings, row titles and values, and `text-xs` (13/18) for
+supporting text and compact actions. Use weight and color to distinguish headings.
+Reserve `text-caption` for phone tab labels and keycaps.
+
+Use whole Tailwind spacing steps (4px each). The page inset is 8px, the gap
+between sections is 12px and the card inset is 16px. Use `--page-inset`,
+`--section-gap` and `--card-inset` for those roles.
+
+Buttons, filter tabs and toolbar fields share `--control-height` (28px) on
+desktop, tablet and phone. Center header controls in a `--touch-target` (44px)
+hit area on touch screens. It already includes 8px above and below the button.
+A single header row measures 45px with its divider.
+
+At tablet widths, use the same spacing as desktop. Each expanded sidebar link
+fills a 28px row with a 1px gap between links. Keep the collapsed sidebar links
+44px tall on touch screens and the phone tabs 48px tall. Full-width disclosure
+rows in Resources use 8px above and below the label on desktop and tablet.
+
+On tablets, adjacent icons in the sidebar and Devices controls share the 4px
+gap so each tap target is 32px wide. When the Devices filters stack, each row
+uses half the 8px gap for a 36px tall target. Check that tapping either side of
+a gap activates the intended control.
+
+Check the Devices page with device creation, tags and selection enabled. Compare
+it with Builds, which uses the hub's HTML buttons. Test the smallest phone
+width, check long status messages and tap near both edges of each control.
+
 ## Run with the hub
 
 On a Mac configured to build Tether, run `make standalone` and follow the

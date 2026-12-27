@@ -1,3 +1,4 @@
+import { ChevronRight } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
@@ -24,16 +25,18 @@ export function MacOperations({ children }: {
   }
   return <>
     <HubPanel read={issues} label="what needs attention">{({ items, total }) => total === 0
-      ? <p className="mb-3 text-xs text-secondary">Nothing needs attention.</p>
-      : <details className="fleet-card mb-3 px-4 py-3" open>
-        <summary className="cursor-pointer font-medium">Needs attention ({total})</summary>
+      ? <p className="px-(--card-inset) text-xs text-secondary">Nothing needs attention.</p>
+      : <details className="fleet-card resource-panel" open>
+        <summary className="resource-disclosure">
+          <ChevronRight size={16} aria-hidden />Needs attention ({total})
+        </summary>
         {total > items.length && <p className="py-2 text-xs text-secondary">Showing the first {items.length} of {total}.</p>}
-        <ul className="mt-2 max-h-72 divide-y divide-separator overflow-y-auto" tabIndex={0} aria-label="Needs attention">
+        <ul className="resource-issues max-h-72 overflow-y-auto" tabIndex={0} aria-label="Needs attention">
           {items.map((issue, index) => {
             const guide = guideLink(issue.action);
             const host = issue.host_id && byId.get(issue.host_id);
             return <li key={JSON.stringify([issue.kind, issue.host_id, issue.device_id, index])}
-              className="flex flex-wrap items-center gap-2 py-2 text-xs wrap-anywhere">
+              className="resource-row text-xs wrap-anywhere">
               <div className="min-w-0 flex-1 basis-44">
                 <span className={issue.severity === 'problem' ? 'text-error' : 'text-warning'}>
                   {issue.severity === 'problem' ? 'Problem' : 'Warning'}
@@ -42,7 +45,7 @@ export function MacOperations({ children }: {
                   issue.file, issue.pool, issue.slot != null && 'Slot ' + issue.slot, issue.baseline, issueReason(issue),
                   issue.since != null && 'Since ' + new Date(issue.since * 1000).toLocaleString()].filter(Boolean).join(' · ')}</p>
               </div>
-              {guide && <a className="fleet-inline-link text-accent-text hover:underline" href={guide}
+              {guide && <a className="text-accent-text hover:underline" href={guide}
                 target="_blank" rel="noreferrer">Read guide</a>}
               {issue.action.kind === 'resume' && host && host.agent_draining && button(host)}
             </li>;
@@ -50,11 +53,11 @@ export function MacOperations({ children }: {
         </ul>
       </details>}</HubPanel>
     <HubPanel read={hosts} label="agent access">{() => null}</HubPanel>
-    {notice && <p role="status" className="mb-2 text-xs wrap-anywhere">{notice}</p>}
+    {notice && <p role="status" className="px-(--card-inset) text-xs wrap-anywhere">{notice}</p>}
     {children(id => {
       const host = byId.get(id);
-      return host && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-separator pt-2">
-        <span className="text-xs text-secondary">{agentStatus(host)}</span>
+      return host && <div className="resource-row">
+        <span className="min-w-28 flex-1 text-xs text-balance text-secondary">{agentStatus(host)}</span>
         {button(host)}
       </div>;
     })}

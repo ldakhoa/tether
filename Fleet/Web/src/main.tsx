@@ -142,7 +142,7 @@ function JumpTo({ model, onDismiss, showShortcuts, enabled }: {
           dialog.current?.querySelector('input')?.focus();
         }}><X size={15} aria-hidden /></Button>
     </div>
-    <div id="jump-results" role="listbox" aria-label="Commands" className="relative max-h-[min(400px,55dvh)] overflow-auto px-1.5 pb-1.5">
+    <div id="jump-results" role="listbox" aria-label="Commands" className="relative max-h-[min(400px,55dvh)] overflow-auto px-2 pb-2">
       {selected >= 0 && <div className="command-highlight" aria-hidden />}
       {matches.map(({ key, label, icon, group, detail }, index) => {
         const Symbol = navigationIcons[icon] ?? Settings;
@@ -262,7 +262,7 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
             <Rail.Positioner side={compact ? 'right' : 'bottom'} sideOffset={compact ? 10 : 6} className="fleet-rail-tip pointer-events-none z-50">
               <Rail.Popup className="fleet-rail-popup overflow-hidden rounded-lg border border-border bg-popover text-xs font-medium whitespace-nowrap text-foreground shadow-lg">
                 <Rail.Viewport className="relative">
-                  <span className="rail-label flex h-[30px] min-w-[108px] items-center justify-between gap-3 px-2.5">{payload}</span>
+                  <span className="rail-label flex h-[30px] min-w-[108px] items-center justify-between gap-3 px-3">{payload}</span>
                 </Rail.Viewport>
               </Rail.Popup>
             </Rail.Positioner>
@@ -300,12 +300,12 @@ function AccountMenu({ model, enabled, showShortcuts, rail, compact, onOpenChang
       <ChevronDown size={12} className="text-muted-foreground" aria-hidden />
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start">
-      <div className="fleet-account-info mb-1 flex items-center gap-2.5 border-b border-border px-2 py-2.5">
+      <div className="fleet-account-info mb-1 flex items-center gap-2.5 border-b border-border px-2 py-2">
         {model.view !== 'settings' && accounts && model.memberId
           ? <MenuPicture key={model.memberId} name={member} member={model.memberId} />
           : <MemberPicture name={member} picture={model.view === 'settings' ? model.picture : null} />}
         <div className="min-w-0 wrap-anywhere">
-          <bdi className="block text-[13px] font-medium">{member}</bdi>
+          <bdi className="block text-sm font-medium">{member}</bdi>
           <div className="text-xs text-muted-foreground">{workspace && <><bdi>{workspace}</bdi> · </>}{roleName(model.role)}</div>
         </div>
       </div>
@@ -378,7 +378,7 @@ function RunFilters() {
         <Popover.Positioner align="end" sideOffset={6} className="z-50">
           <Popover.Popup className="fleet-filter-menu grid max-h-[var(--available-height)] w-80 max-w-[92vw] gap-0.5 overflow-y-auto rounded-xl border border-input bg-popover p-1 text-xs text-popover-foreground shadow-lg outline-none">
             <div className="flex items-center justify-between">
-              <Popover.Title className="text-[13px] font-medium">Filter runs</Popover.Title>
+              <Popover.Title className="text-sm font-medium">Filter runs</Popover.Title>
               <Popover.Close render={<Button variant="ghost" size="icon-sm" aria-label="Close filters" />}><X size={14} aria-hidden /></Popover.Close>
             </div>
             {fields.map(item => <label key={item.field} className="items-center gap-2">
@@ -419,7 +419,7 @@ function Workspace({ fleet }: { fleet: FleetView }) {
   if (fleet.view === 'resources') {
     return createPortal(<>
       <MacResources fleet={fleet} />
-      <h2 className="text-[13px] font-medium">Usage history</h2>
+      <h2 className="text-sm font-semibold">Usage history</h2>
       <div role="group" aria-label="Time range" className="fleet-tabs">
         {fleet.ranges.map(option => <Button key={option.value} size="sm" variant="tab" aria-pressed={option.value === fleet.range}
           disabled={option.disabled}
@@ -437,7 +437,7 @@ function Workspace({ fleet }: { fleet: FleetView }) {
   const filters = createPortal(
     <div role="search" aria-label={runs ? 'Flow runs' : 'Builds'} className="fleet-list-tools flex flex-wrap items-center gap-2">
       {runs ? <>
-        <Filter field="run-status" label="Run status" all="All runs" />
+        <Filter field="run-status" label="Run status" all="All" />
         <Filter field="flow-name" label="Find a flow" />
         {document.getElementById('run-context') && <Filter field="run-context" label="Find runs by branch, commit, app, author or ID" />}
         <RunFilters key={fleet.runs && 'run' in fleet.runs ? 'detail' : 'list'} />

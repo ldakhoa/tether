@@ -17,5 +17,5 @@ export function DropdownMenuContent({ children, side = 'bottom', align = 'end' }
 }
 
 export function DropdownMenuItem(props: Menu.Item.Props) {
-  return <Menu.Item data-slot="dropdown-menu-item" className="flex cursor-default items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] outline-none select-none data-highlighted:bg-accent data-disabled:opacity-50" {...props} />;
+  return <Menu.Item data-slot="dropdown-menu-item" className="flex cursor-default items-center gap-2 rounded-lg px-2 py-2 text-sm outline-none select-none data-highlighted:bg-accent data-disabled:opacity-50" {...props} />;
 }
