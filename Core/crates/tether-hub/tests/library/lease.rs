@@ -169,6 +169,11 @@ impl DeviceAgent for LeaseMac {
     }
 
     async fn call(&self, request: Request, _: CancellationToken) -> Reply {
+        if request.tool == "boot_device" && self.glass.refuse_start.load(Ordering::SeqCst) {
+            return Reply::Failed {
+                message: "The requested system image is unavailable.".into(),
+            };
+        }
         let typed = ["type_text", "press_key", "press_button", "scroll", "rotate"];
         if typed.contains(&request.tool.as_str()) {
             let arguments = json!(request.arguments);

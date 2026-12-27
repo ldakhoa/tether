@@ -1164,13 +1164,11 @@ impl Entry {
             "expiresAt":self.lifetime.as_ref().map(|l| l.unix_start+l.seconds() as i64),
             "revision":revision,"attachBy":self.attach_by,"reason":self.reason.clone().flatten(),
             "release":self.released.map(|(state, at)| json!({"state":state,"at":at}))});
-        if self.browser
+        receipt["browserScreen"] = (self.browser
             && self.status == "reserved"
             && self.handover.is_none()
-            && self.over().is_none()
-        {
-            receipt["browserScreen"] = true.into();
-        }
+            && self.over().is_none())
+        .into();
         // Only for a booking that named no wait and got the hub's, so that its holder knows how
         // long it may stay pending.
         if self.selection.until_my_turn {

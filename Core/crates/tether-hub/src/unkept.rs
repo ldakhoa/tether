@@ -107,6 +107,7 @@ pub const ROUTES: &[(&str, Decision)] = &[
     ("POST /api/v1/bookings/:id/handover/revoke", BOOKING),
     ("POST /api/v1/bookings/:id/close-run", BOOKING),
     ("POST /api/account/bookings/:id", BOOKING),
+    ("GET /api/account/bookings/:id/:tokenId/screen", Refused),
     ("POST /api/account/bookings/:id/cancel", BOOKING),
     ("POST /api/account/bookings/:id/renew", BOOKING),
     ("POST /api/account/bookings/:id/handover", BOOKING),

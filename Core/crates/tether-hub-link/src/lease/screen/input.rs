@@ -123,6 +123,7 @@ impl Input {
             Self::Touch { .. } | Self::Keyframe {} => return None,
             Self::Key { key } => ("press_key", json!({ "key": key })),
             Self::Text { text } => ("type_text", json!({ "text": text })),
+            Self::Button { button } if button == "back" => ("go_back", json!({})),
             Self::Button { button } => ("press_button", json!({ "button": button })),
             Self::Scroll {
                 direction,
@@ -197,6 +198,18 @@ mod tests {
             };
             assert_eq!(read(text, &mut last), refused, "{text}");
         }
+    }
+
+    #[test]
+    fn android_back_has_its_own_action() {
+        let request = Input::Button {
+            button: "back".into(),
+        }
+        .request()
+        .unwrap();
+        assert_eq!(request.tool, "go_back");
+        assert!(request.arguments.is_empty());
+        assert!(request.operation().is_some());
     }
 
     #[test]

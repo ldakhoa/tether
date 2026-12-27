@@ -7,6 +7,8 @@ import type { HostConfig } from './transport.ts';
 import { fleetRoute } from './deviceLink.ts';
 import type { SessionTarget } from './deviceLink.ts';
 import { nowUs } from './protocol.ts';
+import { BookedScreen, EMULATOR } from './bookedScreen.ts';
+import { MJPEG_PROTOCOL_VERSION } from './streamCodec.ts';
 import { bench } from './bench.ts';
 import { streamLatency } from './streamLatency.ts';
 import { flowInput } from './flowCapture.ts';
@@ -126,6 +128,8 @@ export interface ConnectionCounters {
 const MAX_PENDING_STARTS = 9;
 
 export class Connection {
+  #booking: string | null | undefined;
+  #screen?: BookedScreen;
   #protocol: Protocol;
   #credentials: Credentials;
   #listeners = new Map<string, Listener[]>();
@@ -169,7 +173,8 @@ export class Connection {
   sessionAccess?: Pick<PageSessions, 'view' | 'controlKey' | 'isTakingOver' | 'ending' | 'maySendInput'>;
   state: ConnectionState = { name: 'connecting', message: 'Connecting to Tether…' };
 
-  constructor(protocol: Protocol, credentials: Credentials) {
+  constructor(protocol: Protocol, credentials: Credentials, booking?: string | null) {
+    this.#booking = booking;
     this.#protocol = protocol;
     this.#credentials = credentials;
     bench?.setClock((hostUs) => this.#client?.hostToClientUs(hostUs));
@@ -226,11 +231,47 @@ export class Connection {
   }
 
   start(pairingCode: string | null = null): void {
+    if (this.#booking !== undefined) {
+      this.#openBooking();
+      return;
+    }
     this.#fallbackCode = pairingCode;
     void this.#begin(null);
   }
 
+  // Use the same device selection, mirror, decoder and input handlers as the Mac page.
+  // This reservation has exactly one attachment. Never retry it or fall back to pairing.
+  #openBooking(): void {
+    const path = this.#booking;
+    this.#booking = null;
+    const ended = (message: string) => {
+      this.#teardown();
+      this.#setState('unavailable', { message });
+    };
+    if (!path) return ended('Open a reserved emulator from My bookings.');
+    this.#setState('connecting', { message: 'Starting the emulator…' });
+    try {
+      this.#screen = new BookedScreen(path, {
+        ready: () => {
+          this.#established = true;
+          this.protocolVersion = MJPEG_PROTOCOL_VERSION;
+          const hostName = 'Fleet';
+          this.config = { hostName, hostId: EMULATOR, storageKey: '/booked/', fleetHub: true,
+            versions: { min: this.protocolVersion, max: this.protocolVersion } };
+          this.#setState('connected', { message: 'Connected to the emulator.', hostName });
+          this.#emit('established', { hostName, version: this.protocolVersion, storageKey: '/booked/' });
+          this.#emit('devices', { devices: [{ id: EMULATOR, name: 'Android emulator', platform: 'android',
+            kind: 'emulator', state: 'booted', canBoot: false } satisfies Device] });
+        },
+        notice: (type, value) => this.#emit(type, value),
+        frame: frame => this.#video.get(frame.streamId)?.(frame),
+        ended,
+      });
+    } catch { ended('Could not open the emulator. Check the booking and try again.'); }
+  }
+
   pair(code: string): void {
+    if (this.#booking !== undefined) return;
     this.#fallbackCode = null;
     void this.#begin(this.#protocol.normalizeCode(code) ?? null);
   }
@@ -629,6 +670,8 @@ export class Connection {
   }
 
   #teardown(): void {
+    this.#screen?.close();
+    this.#screen = undefined;
     this.#configRequest?.abort();
     this.#configRequest = null;
     clearTimeout(this.#handshakeTimer);
@@ -717,6 +760,7 @@ export class Connection {
   }
 
   send(message: unknown): boolean {
+    if (this.#screen) return this.#screen.send(message);
     if (!this.#established || !this.#client) return false;
     const { type, deviceId, touches, streamId } = message as {
       type?: string; deviceId?: string; touches?: { phase: string }[]; streamId?: number;
@@ -743,6 +787,7 @@ export class Connection {
   }
 
   #request(build: (requestId: number) => object, acceptStream?: PendingRequest['acceptStream']): Promise<RemoteResult> {
+    if (this.#booking !== undefined) return Promise.reject(new Error('This action is unavailable on a booked emulator.'));
     if (!this.#established) return Promise.reject(new Error('Not connected to Tether.'));
     const id = this.#nextRequestId;
     this.#nextRequestId = this.#nextRequestId >= 0xFFFF_FFFF ? 1 : this.#nextRequestId + 1;
@@ -774,6 +819,11 @@ export class Connection {
     foreground = false,
     returning = false,
   ): Promise<void> {
+    if (this.#booking !== undefined) {
+      if (!this.#screen || options.previewOnly) throw new Error('Open the emulator from My bookings.');
+      if (!signal.aborted) this.#screen.listen(options.deviceId, accept);
+      return;
+    }
     const attempt = this.#attempt;
     // A new single-device view need not wait for a slow start on another device.
     // Allow one such overlap. Never race a replacement on the same device or let

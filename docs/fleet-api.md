@@ -4045,7 +4045,7 @@ You send, each with a `seq` larger than the last one:
 | `{"type":"touch","seq":1,"touches":[{"finger":0,"phase":"begin","x":0.5,"y":0.25}]}` | Fingers 0 to 4 that change together. `phase` is `begin`, `move` or `end`. `x` and `y` run from 0 to 1 across the picture as it is sent. |
 | `{"type":"key","seq":2,"key":"return"}` | Presses and releases a key, as `press_key` names it, or a combination such as `cmd+a`. |
 | `{"type":"text","seq":3,"text":"hello"}` | Types up to 4096 characters. |
-| `{"type":"button","seq":4,"button":"home"}` | Presses a button, as `press_button` names it. |
+| `{"type":"button","seq":4,"button":"home"}` | Presses a button, as `press_button` names it. `back` uses `go_back`. |
 | `{"type":"scroll","seq":5,"direction":"down","distance":0.5}` | One scroll. `distance` is a part of the screen and can be left out. |
 | `{"type":"orientation","seq":6,"orientation":"landscape_left"}` | Turns the device, as `rotate` does. |
 | `{"type":"keyframe","seq":7}` | Asks for a key picture. |
@@ -4322,6 +4322,7 @@ booking.
 | items[].agentLabel | string? | As in a receipt. |
 | items[].meta | map? | As in a receipt. |
 | items[].handover | "open"\|"attached"\|null | As in a receipt. |
+| items[].browserScreen | boolean? | True when the dashboard can open this reserved emulator. |
 | items[].serviceTier | object | As in a receipt. |
 | items[].serviceTier.asked | object\|null | What the booking asked for. |
 | items[].serviceTier.asked.name | string | The tier. |
@@ -4402,6 +4403,7 @@ What other people hold is not here, for an administrator either: they have
 | items[].meta | map? | As in a receipt. |
 | items[].handover | "open"\|"attached"\|null | As in a receipt. |
 | items[].serviceTier | object | As in a receipt. |
+| items[].browserScreen | boolean? | True when the dashboard can open this reserved emulator. |
 | items[].serviceTier.asked | object\|null | What the booking asked for. |
 | items[].serviceTier.asked.name | string | The tier. |
 | items[].serviceTier.asked.keep | [string] | Features left on. |
@@ -4502,6 +4504,33 @@ list, until the hub forgets the receipt. This does not keep a terminal's place i
 | Field | Type | Meaning |
 | --- | --- | --- |
 | . | Booking | The receipt. |
+
+### `GET /api/account/bookings/:id/:tokenId/screen`
+
+Open the [device page](fleet-device-control.md#open-an-android-emulator-in-the-dashboard)
+for a reservation made on this dashboard. The same-origin WebSocket uses the signed-in
+member’s cookie and the public token id in the receipt. The hub attaches the booking once,
+starts the emulator if needed and speaks [the screen protocol](#the-messages-of-a-screen-socket)
+with JPEG pictures. Closing the connection ends the booking. No device token secret is sent to
+the page. This route cannot open a handed-over booking or one with retention `none`.
+
+**Callers:** members.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 101 | The page has attached. Wait for the screen hello or an explanation of why startup failed. |
+| 404 | No such booking for this member and device token. |
+| 409 | The booking no longer offers this screen, or its selection changed. |
+| 426 | Expected a WebSocket. |
+
+**Query**
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| sessionId | string | The reserved device’s session id. |
+| revision | string | Its revision, immediately after `sessionId`. |
 
 ### `GET /api/account/booking-stats`
 
@@ -7372,6 +7401,7 @@ so ask for the status again while it is `saving`; the booking's events do not te
 | serviceTier.reported | string\|null | The tier the device runs with, as its Mac says. |
 | serviceTier.confirmed | object\|null | What a `boot_device` of this booking started it with, like `asked`; `null` until one did. |
 | handover | "open"\|"attached"\|null | Whether the booking was [handed over](#post-apiv1bookingsidhandover), and whether the other attached. |
+| browserScreen | boolean? | True on an eligible dashboard reservation while the member can [open its screen](#get-apiaccountbookingsidtokenidscreen). |
 | grant | string\|null | How the Mac answered the claim; `ready` when it granted it. |
 | readyMs | integer\|null | Milliseconds until it was ready. |
 | grantedMs | integer\|null | Milliseconds the device was held, once ended. |

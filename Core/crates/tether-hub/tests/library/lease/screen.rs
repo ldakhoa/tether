@@ -19,6 +19,7 @@ use crate::support::Answer;
 /// The screen of the Mac's one device.
 #[derive(Default)]
 pub(super) struct Glass {
+    pub(super) refuse_start: AtomicBool,
     down: Mutex<Vec<u8>>,
     log: Mutex<Vec<String>>,
     pictures: Mutex<Option<Arc<Pictures>>>,
@@ -607,7 +608,16 @@ async fn a_revoked_token_loses_the_screen_and_the_finger_goes_up() {
 
 #[tokio::test]
 async fn dashboard_screen_takes_only_its_own_reserved_linux_emulator() {
-    let hub = Hub::start("dashboard-screen").await;
+    dashboard_screen("dashboard-screen", false).await;
+}
+
+#[tokio::test]
+async fn dashboard_screen_explains_a_refused_cold_start() {
+    dashboard_screen("dashboard-screen-refused", true).await;
+}
+
+async fn dashboard_screen(name: &str, refuse: bool) {
+    let hub = Hub::start(name).await;
     let (worker_token, _) = hub.token("Worker", true).await;
     let (token, id) = hub.token("Developer", false).await;
     let folder = tempfile::tempdir().unwrap();
@@ -662,6 +672,7 @@ async fn dashboard_screen_takes_only_its_own_reserved_linux_emulator() {
             .is_err()
     );
     assert!(glass.log().is_empty());
+    glass.refuse_start.store(refuse, Ordering::SeqCst);
     let mut socket = hub.fleet.socket(&url, cookie, None).await.unwrap();
     assert!(hub.fleet.socket(&url, cookie, None).await.is_err());
     let hello = tokio::time::timeout(Duration::from_secs(15), socket.next())
@@ -670,6 +681,16 @@ async fn dashboard_screen_takes_only_its_own_reserved_linux_emulator() {
         .unwrap()
         .unwrap();
     let hello: Value = serde_json::from_str(hello.to_text().unwrap()).unwrap();
+    if refuse {
+        assert_eq!(hello["type"], "ended");
+        assert_eq!(hello["code"], "action_failed");
+        assert_eq!(
+            hello["message"],
+            "The requested system image is unavailable."
+        );
+        assert!(glass.log().is_empty());
+        return;
+    }
     assert_eq!(hello["codec"], "jpeg");
     glass.pictures().picture(true, 1, &[1, 2, 3]);
     socket

@@ -32,6 +32,7 @@
 //! | `POST /api/hosts/<id>/capture` | the signed-in holder | confirm opt-in and current draft scope without sending any actions |
 //! | `POST /api/hosts/<id>/qa` | signed-in member | review a specific target and confirm each approved QA step once |
 //! | `GET /h/<id>/`, its files | a member | the hub's copy of the browser page |
+//! | `GET /booked/`, its files | a member | the same page for a dashboard booking |
 //! | `GET /h/<id>/config.json` | a member | Mac `<id>`'s settings for the page, as JSON |
 //! | `GET /h/<id>/ws` | a member | the page's WebSocket to Mac `<id>` |
 //! | `GET /h/<id>/downloads/<reference>` | a member | a file Mac `<id>` offered, as a download |
@@ -811,6 +812,19 @@ async fn route(
                 change_session(&shared, request, &id, true).await
             } else {
                 error(&shared, StatusCode::NOT_FOUND, "Nothing here.")
+            }
+        }
+        (method @ (Method::GET | Method::HEAD), path) if path.starts_with("/booked/") => {
+            // Only the hub's copy of the device page. No Mac, pairing, downloads or tool socket.
+            if member(&shared, request.headers()).is_none() {
+                secure(&shared, page::not_member(shared.fleet().has_accounts()))
+            } else {
+                page_file(
+                    &shared,
+                    &method,
+                    request.headers(),
+                    &path["/booked/".len()..],
+                )
             }
         }
         (_, path) if path.starts_with("/h/") => {

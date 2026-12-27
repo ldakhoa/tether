@@ -144,8 +144,9 @@ has a device control token for that pool.
    in **Required capabilities**. A booking with retention `none` cannot share a screen.
 2. Review the reservation. When it is ready, choose **Open emulator** within 15 seconds.
    This takes the booking's one connection. Leave the terminal command unused.
-3. Tap or drag on the live screen. Use **Back**, **Home** or the text field to control the device.
-   Closing the screen ends the booking. Signing out or losing access also ends the connection.
+3. The device page opens in this tab. Tap, drag, scroll or type on the live screen. Use the
+   toolbar for **Back**, **Home**, **Recents** and rotation. To finish, choose **End booking**.
+   Leaving the page, signing out or losing access also ends the connection.
 
 Only the signed-in owner can open a dashboard reservation this way. It cannot take over an
 agent's connection or a booking handed to someone else. The worker starts the selected emulator

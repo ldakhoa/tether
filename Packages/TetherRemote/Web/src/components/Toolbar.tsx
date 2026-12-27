@@ -18,6 +18,8 @@ import { Icon } from './Icon.tsx';
 import { McpPill } from './McpPill.tsx';
 
 interface ToolbarProps {
+  /** A dashboard booking offers only navigation, text, touches and turns. */
+  screenOnly?: boolean;
   microphoneStatus: 'off' | 'waiting' | 'live';
   device: Device | null;
   connected: boolean;
@@ -81,6 +83,7 @@ function RecordingTime({ startedAt }: { startedAt: number }) {
 }
 
 export function Toolbar({
+  screenOnly = false,
   device,
   connected,
   capabilities,
@@ -180,7 +183,7 @@ export function Toolbar({
                 <Icon name="android-recents" className="icon w-3.5 h-3.5" />
               </button>
             </MacTooltip>
-            <span className="w-px h-4 mx-0.5 bg-separator flex-none" aria-hidden="true" />
+            {!screenOnly && <span className="w-px h-4 mx-0.5 bg-separator flex-none" aria-hidden="true" />}
           </>
         ) : (
           <MacTooltip label="Home" shortcut={SHORTCUTS.home.symbols} side="top">
@@ -197,7 +200,7 @@ export function Toolbar({
           </MacTooltip>
         )}
 
-        {onRequestUnlock && (
+        {!screenOnly && onRequestUnlock && (
           <MacTooltip label={unlocking ? 'Waiting for the Mac…' : 'Request Unlock on Mac'} side="top">
             <button type="button" className="capsule-button" aria-label="Request Unlock on Mac"
               disabled={!connected || unlocking} onClick={onRequestUnlock}>
@@ -205,7 +208,7 @@ export function Toolbar({
             </button>
           </MacTooltip>
         )}
-        <MacTooltip label="Screenshot" shortcut={SHORTCUTS.screenshot.symbols} side="top">
+        {!screenOnly && <MacTooltip label="Screenshot" shortcut={SHORTCUTS.screenshot.symbols} side="top">
           <button
             id="button-screenshot"
             type="button"
@@ -216,9 +219,9 @@ export function Toolbar({
           >
             <Icon name="viewfinder" className="icon w-4 h-4" />
           </button>
-        </MacTooltip>
+        </MacTooltip>}
 
-        {canRecord && (
+        {!screenOnly && canRecord && (
           <MacTooltip
             label={recordLabel}
             shortcut={onDiscardRecording ? SESSION_RECORD.symbols : SHORTCUTS.record.symbols}
@@ -319,7 +322,7 @@ export function Toolbar({
           )}
         </div>
 
-        {device && <McpPill store={agents} deviceId={device.id} onShowAllActivity={onShowAgentActivity} />}
+        {!screenOnly && device && <McpPill store={agents} deviceId={device.id} onShowAllActivity={onShowAgentActivity} />}
       </div>
 
       <p

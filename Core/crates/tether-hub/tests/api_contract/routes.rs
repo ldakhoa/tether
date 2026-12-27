@@ -1394,6 +1394,22 @@ fn bookings() -> Vec<Route> {
             .call(Admin, &page, 400)
             .call(Developer, &receipt, 404),
     );
+    // The Linux worker in library/lease/screen.rs exercises the successful upgrade.
+    let screen = format!("{page}/{{devtoken_admin}}/screen?sessionId=one&revision=old");
+    routes.push(
+        Route::new("GET /api/account/bookings/:id/:tokenId/screen")
+            .probe(
+                "/api/account/bookings/absent/{devtoken}/screen?sessionId=one&revision=old",
+                json!({}),
+            )
+            .probe_upgrade()
+            .elsewhere(101)
+            .call(Admin, &screen, 426)
+            .call(Admin, &screen, 409)
+            .upgrade()
+            .call(Developer, &screen, 404)
+            .upgrade(),
+    );
     let figures = "/api/account/booking-stats?tokenId={devtoken_admin}";
     routes.push(
         Route::new("GET /api/account/booking-stats")

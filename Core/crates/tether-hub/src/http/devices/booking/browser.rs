@@ -1,7 +1,7 @@
 //! The dashboard can take the one attachment of a reservation it made. The browser
 //! speaks only the screen protocol. It never receives a device token or an agent socket.
 use super::*;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use tether_hub_link::lease::{Feature, activity, screen::Options};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -27,6 +27,9 @@ pub(in crate::http) fn page_screen(
     mut request: Request<Incoming>,
 ) -> Response<Body> {
     let headers = request.headers();
+    let Some(cookie) = crate::http::session_cookie(shared, headers) else {
+        return crate::http::not_member(shared);
+    };
     if !crate::http::same_origin(shared, headers) || headers.contains_key(header::AUTHORIZATION) {
         return error(
             shared,
@@ -34,9 +37,6 @@ pub(in crate::http) fn page_screen(
             "Open the screen on the signed-in dashboard.",
         );
     }
-    let Some(cookie) = crate::http::session_cookie(shared, headers) else {
-        return crate::http::not_member(shared);
-    };
     let Some(member) = shared.member(&cookie) else {
         return crate::http::not_member(shared);
     };
@@ -144,8 +144,14 @@ pub(super) async fn show(
     let open = async {
         let reply =
             agent::with_deadline(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)).await;
-        if !matches!(reply, Ok(Ok(Reply::Ready))) || !current() {
-            return None;
+        let failure = |message: &str| Err(message.to_owned());
+        if !current() {
+            return failure("This booking is no longer available.");
+        }
+        match reply {
+            Ok(Ok(Reply::Ready)) => {}
+            Ok(Ok(Reply::Failed { message })) => return Err(message),
+            _ => return failure("The worker did not grant this booking."),
         }
         let _ = m.grant.set(("ready", m.elapsed()));
         // A reserved worker may have created its emulator without starting it.
@@ -166,15 +172,21 @@ pub(super) async fn show(
             receive(&mut host, MAX_REPLY).await
         })
         .await;
-        if !matches!(result, Ok(Ok(Reply::Done { .. }))) || !current() {
-            return None;
+        if !current() {
+            return failure("This booking is no longer available.");
+        }
+        match result {
+            Ok(Ok(Reply::Done { .. })) => {}
+            Ok(Ok(Reply::Failed { message })) => return Err(message),
+            Err(_) => return failure("The worker timed out starting the emulator."),
+            _ => return failure("The worker could not start the emulator."),
         }
         let _ = m.boot_reply.set(start.elapsed().as_millis() as u64);
         let options = Options { jpeg_fps: Some(15) };
         shared
             .open_lease_screen(&target, options, page.cancelled.child_token())
             .await
-            .ok()
+            .map_err(|_| "The emulator screen is not available.".to_owned())
     };
     let socket = tokio::select! {
         biased;
@@ -182,8 +194,21 @@ pub(super) async fn show(
         () = left(&mut client) => return,
         result = open => result,
     };
-    let Some(socket) = socket.filter(|_| current()) else {
-        return;
+    let socket = match socket {
+        Ok(socket) if current() => socket,
+        Err(message) if current() => {
+            // The same failure the worker gives the holder on the attach socket. Bound
+            // the last message and never forward a successful tool's output.
+            let text: String = message.chars().take(1024).collect();
+            let end = json!({"type":"ended", "code":"action_failed", "message":text});
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1),
+                client.send(Message::text(end.to_string())),
+            )
+            .await;
+            return;
+        }
+        _ => return,
     };
     let _permit = socket.permit;
     let mac = WsByteStream::new(socket.socket).heeding(activity.clone());

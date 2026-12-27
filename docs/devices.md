@@ -6,7 +6,7 @@ sections below it say how simulators, emulators and foldables are managed.
 
 | | iOS simulator | Real iPhone or iPad | Android emulator | Real Android device |
 | --- | --- | --- | --- | --- |
-| Mirror, screenshots | Yes | Yes (over USB, the Mac app can play the device's sound: [Real iPhones and iPads](#real-iphones-and-ipads)) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB, [Fleet browser control on Linux and WSL 2](fleet-device-control.md#open-an-android-emulator-in-the-dashboard)) |
+| Mirror, screenshots | Yes | Yes (over USB, the Mac app can play the device's sound: [Real iPhones and iPads](#real-iphones-and-ipads)) | Yes (gRPC or 60 fps H.264, [Fleet browser control on Linux and WSL 2](fleet-device-control.md#open-an-android-emulator-in-the-dashboard)) | Yes (60 fps H.264 agent over ADB) |
 | [Share from the Mac app with a fleet](fleet-macs.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
 | [Unlock keypad](#unlocking-an-iphone-or-ipad) (Mac app, browser page, `tether serve`, `tether unlock`), and Remember Passcode with or without Touch ID | No | With control enabled; digits or letters, up to 128 characters | No | No |
