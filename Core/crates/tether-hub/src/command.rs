@@ -135,8 +135,10 @@ Usage:
   {program} host drain-agents <name>   Pause new agent and inspection grants
   {program} host resume-agents <name>  Allow new agent and inspection grants
   {program} host update <name>… | --all [--version <x.y.z>] [--now] [--detach] [--json]
-                                    Update Tether on Macs that allow it (tether serve
-                                    --hub-updates), one after the other, to the hub's version
+                                    Update one machine at a time, up to the hub's version.
+                                    Allow it with tether serve --hub-updates on a Mac, or
+                                    hub_updates in the workers file (including Linux and WSL 2).
+                                    Name any worker to update its whole machine.
   {program} host remove <name>      Remove a Mac; a connected one is disconnected
   {program} invite add <name>       Add an invite and print its join link (shown once)
   {program} invite list
@@ -256,7 +258,7 @@ pub enum Command {
         drain: bool,
     },
     HostRemove(String),
-    /// `host update`: Tether itself on the Macs of the running hub.
+    /// `host update`: Tether itself on the machines of the running hub.
     HostUpdate {
         operation: UpdateCommand,
         json: bool,

@@ -2,8 +2,8 @@
 // else, and when a unit does not work, the same programs run in the foreground, so that the steps
 // after it still show something.
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
-import { renameSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import * as customer from './customer.mjs'
@@ -157,19 +157,36 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
                 if (next) {
                     const previous = await show(fleet, WORKERS, 'MainPID')
                     assert.ok(Number(previous.MainPID) > 0)
-                    const answer = await fleet.hub(['host', 'update', names[0], '--version', next, '--json'], { seconds: 600, status: null })
+                    const request = () => fleet.hub(['host', 'update', names[0], '--version', next, '--json'], { seconds: 600, status: null })
+                    const hash = () => createHash('sha256').update(readFileSync(fleet.programs.fleet)).digest('hex')
+                    const original = hash()
+                    const bad = await request()
+                    const rejected = JSON.parse(bad.stdout)
+                    assert.equal(bad.status, 1)
+                    assert.equal(rejected.settled, true)
+                    assert.deepEqual(rejected.hosts.map(h => [h.result, h.reason]), [['failed', 'invalid_release']])
+                    assert.equal(hash(), original)
+                    assert.equal((await show(fleet, WORKERS, 'MainPID')).MainPID, previous.MainPID)
+                    assert.ok((await check(true)).every(h => h.tether_version === version))
+                    console.log('Wrong checksum rejected with original program, supervisor PID and both workers intact.')
+                    const answer = await request()
                     assert.ok(answer.stdout.trim(), fleet.scrubber.clean(answer.stderr || '').slice(-400))
                     const update = JSON.parse(answer.stdout)
                     assert.equal(update.settled, true)
                     assert.deepEqual(update.hosts.map(h => h.result), ['updated'], update.hosts[0]?.reason)
                     assert.equal(answer.status, 0)
                     assert.deepEqual(update.hosts[0].workers.map(h => h.name).sort(), names.sort())
+                    // The hub waits for one worker per target. These two slots have
+                    // the same target and boot strictly one after the other.
+                    await fleet.ready(slots, 900)
+                    assert.ok(fleet.mostStarts <= 1)
                     const after = await check(true)
                     assert.ok(after.every(h => h.tether_version === next && h.update_machine === current[0].update_machine))
                     const now = await show(fleet, WORKERS, 'ActiveState', 'MainPID')
                     assert.equal(now.ActiveState, 'active')
                     assert.ok(Number(now.MainPID) > 0)
                     assert.notEqual(now.MainPID, previous.MainPID)
+                    assert.notEqual(hash(), original)
                     assert.equal((await fleet.worker(['--version'])).stdout.trim(), 'tether-fleet ' + next)
                     console.log('Service restarted and every slot reconnected on the requested test version.')
                 }

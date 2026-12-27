@@ -804,7 +804,9 @@ tether-fleet update --check
 tether-hub host update "Build machine"
 ```
 
-The hub names a version. The machine downloads that release’s `SHA256SUMS` and archive for
+Update the hub first. It requests its own version unless you name an older one with
+`--version`. A worker at or above that version stays as it is.
+The machine downloads that release’s `SHA256SUMS` and archive for
 its own processor from the Tether repository, checks the digest and starts the program with
 `--version` before stopping any service. Only `bin/tether-fleet` is replaced. If the new service
 fails to come back, the unit runs the copy in `$XDG_STATE_HOME/tether-update/Previous`

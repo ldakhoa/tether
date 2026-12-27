@@ -264,7 +264,7 @@ async fn the_first_mac_that_fails_is_the_last_one_asked() {
 
     let (well, out, err) = program(&fleet, &["host", "update", "--all", "--json"]).await;
     assert!(!well, "{out}");
-    assert!(err.contains("5 of 5 Macs do not run"), "{err}");
+    assert!(err.contains("5 of 5 machines do not run"), "{err}");
     let view: Value = serde_json::from_str(&out).unwrap();
     let rows: Vec<(&str, &str)> = view["hosts"]
         .as_array()
@@ -323,7 +323,7 @@ async fn a_machine_with_workers_is_one_row_after_the_macs_and_is_asked_once() {
 
     let (well, out, err) = program(&fleet, &["host", "update", "--all"]).await;
     assert!(!well);
-    assert!(err.contains("2 of 4 Macs do not run"), "{err}");
+    assert!(err.contains("2 of 4 machines do not run"), "{err}");
     for line in [
         format!("Desk: updated from {OLD} to {HUB}."),
         format!("Rack 1, Rack 2: updated from {OLD} to {HUB}."),
@@ -385,7 +385,7 @@ async fn a_version_the_hub_does_not_run_or_a_mac_it_does_not_know_starts_nothing
     // Without waiting, the hub does the work alone.
     let (well, out, err) = program(&fleet, &["host", "update", "One", "--detach"]).await;
     assert!(
-        well && out.contains("The hub updates one Mac"),
+        well && out.contains("The hub updates one machine"),
         "{out}{err}"
     );
     eventually("the Mac is done", async || log.lock().unwrap().len() == 2).await;

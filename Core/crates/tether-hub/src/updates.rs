@@ -217,20 +217,20 @@ impl Row {
             State::Skipped(reason) | State::Refused(reason) => explain(&mut row, *reason),
             State::NotConnected => {
                 row["reason"] = json!(Code::HostOffline.word());
-                row["message"] = json!("The Mac is not connected. Nothing was sent to it.");
+                row["message"] = json!("The machine is offline. Nothing was sent to it.");
             }
             State::NoAnswer => {
                 row["reason"] = json!(Code::OutcomeUnknown.word());
                 row["message"] = json!(
-                    "The Mac did not say how it ended. It may still finish, and says so when it is \
-                     connected again."
+                    "The machine did not report a result. It may finish and report the result \
+                     when it reconnects."
                 );
             }
             State::TooLong => {
                 row["reason"] = json!(Code::OutcomeUnknown.word());
                 row["message"] = json!(
-                    "The Mac still said that it was working on it after two hours, so the hub went \
-                     on without it. It may still finish, and says so then."
+                    "The machine was still updating after two hours. The hub moved on. \
+                     The machine may still finish and report the result."
                 );
             }
             _ => {}
@@ -626,7 +626,7 @@ fn planned(shared: &Shared, ask: &Ask) -> Result<(Version, Vec<Row>), NotTaken> 
         .ok_or_else(|| NotTaken::invalid("Say which version: this hub is not a released one."))?;
     if own.is_some_and(|own| version > own) {
         return Err(NotTaken::invalid(format!(
-            "Update the hub first. It runs {}, and its Macs may not run a newer version.",
+            "Update the hub first. It runs {} and cannot request a newer version.",
             env!("CARGO_PKG_VERSION")
         )));
     }
@@ -679,8 +679,7 @@ pub(crate) fn begin(shared: &Arc<Shared>, ask: &Ask, by: &By) -> Result<Value, N
         return Err(NotTaken {
             status: StatusCode::CONFLICT,
             code: Code::Conflict,
-            message: "The hub already updates Macs, one after the other. See tether hub status."
-                .into(),
+            message: "The hub is already updating machines. See tether hub status.".into(),
         });
     }
     shared.notices.events.record_detail(

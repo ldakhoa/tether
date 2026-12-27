@@ -29,7 +29,25 @@ def serve(folder, root):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(root), **kwargs)
 
+        def do_GET(self):
+            if self.path.endswith("/SHA256SUMS"):
+                with self.server.change:
+                    if self.server.reject:
+                        self.server.reject = False
+                        # A syntactically valid manifest naming the right asset,
+                        # but with a checksum that does not match its bytes.
+                        original = next(root.rglob("SHA256SUMS")).read_bytes()
+                        data = b"0" * 64 + original[64:]
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
+            super().do_GET()
+
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FileServer)
+    server.change = threading.Lock()
+    server.reject = True
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     return server
 
