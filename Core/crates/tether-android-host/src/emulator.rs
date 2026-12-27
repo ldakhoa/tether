@@ -144,6 +144,12 @@ impl Emulator {
             // then stops the emulator properly.
             .process_group(0)
             .kill_on_drop(false);
+        // Leave time for Android and its video encoder on a small software-rendering host.
+        if spec.gpu.emulator_value() == "lavapipe"
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() == 4)
+        {
+            command.env("LP_NUM_THREADS", "2");
+        }
         without_core_dumps(&mut command);
         let mut child = match command.spawn() {
             Ok(child) => child,

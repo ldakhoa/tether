@@ -121,6 +121,20 @@ const processor = pid => {
     const fields = readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /, '').split(' ')
     return (Number(fields[11]) + Number(fields[12])) / 100
 }
+// Sample only the emulator started by this check. A thread can end between the two reads.
+function threads(pid) {
+    const sample = new Map()
+    for (const id of readdirSync(`/proc/${pid}/task`)) {
+        const task = `${pid}/task/${id}`
+        try {
+            const name = readFileSync(`/proc/${task}/comm`, 'utf8').trim()
+            sample.set(id, { name, used: processor(task) })
+        } catch (error) {
+            if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error
+        }
+    }
+    return sample
+}
 
 const [WIDE, HIGH] = [90, 200]
 /// A small grey copy of the last picture in `data`, however it is encoded.
@@ -246,6 +260,7 @@ try {
         const { pid } = emulator()
         const gfx = async suffix => rendered(await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings' + suffix)))
         await gfx(' reset')
+        const before = threads(pid)
         const [began, used, from] = [performance.now(), processor(pid), screen.pictures.length]
         const answers = []
         const delays = []
@@ -261,6 +276,10 @@ try {
         const seconds = (performance.now() - began) / 1000
         const during = screen.pictures.slice(from)
         const emulatorCpu = (processor(pid) - used) / seconds
+        const busy = [...threads(pid)].map(([id, { name, used }]) =>
+            [name, Math.round(100 * (used - (before.get(id)?.used ?? 0)) / seconds)])
+            .sort((a, b) => b[1] - a[1]).slice(0, 12)
+        say('      busy threads (% of one CPU) ' + JSON.stringify(busy))
         const frames = await gfx('')
         say('      scroll ' + JSON.stringify({ ...intervals(during, seconds), seconds: +seconds.toFixed(2),
             appFrames: frames, pictures: during.length, emulatorCpu: +emulatorCpu.toFixed(2) }))
