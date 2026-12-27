@@ -89,7 +89,7 @@ pub struct LeaseRequest {
     /// `android-35`, `android-35;google_apis` or a full package path; the best installed image
     /// when `None`.
     pub image: Option<String>,
-    /// `phone`, `pixel-9`, `small-phone` or `tablet`.
+    /// `phone`, `phone-live`, `pixel-9`, `small-phone` or `tablet`.
     pub profile: String,
     pub memory_mb: u32,
     pub cores: u32,

@@ -1375,6 +1375,9 @@ returns one. Use its complete `pin` with `--fleet-baseline` and
 Keep the same dedicated account, permissions, host token and retirement checks.
 A missing or changed pin is a refusal. Never substitute another version.
 A baseline saves only provider inputs. Install the approved build separately.
+On a Linux emulator worker, a `phone-live` baseline draws fewer pixels than `phone`
+at the same size in dp. Ask for its exact pin only when that display is wanted.
+Keep `phone` for comparisons of pixels and checks that depend on density.
 
 Use `--device-sessions` with `--session-grace
 <duration>` (keep each device for one holder at a time, as a joined Mac always does; every agent is

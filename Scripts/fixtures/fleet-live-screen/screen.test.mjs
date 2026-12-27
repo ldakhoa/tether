@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { intervals, motion } from './timing.mjs'
 import { compare, jpegSize, picture, units } from './screen.mjs'
 
 test('reads the header of a picture', () => {
@@ -32,4 +33,23 @@ test('tells a black picture and another one from the same', () => {
     const board = Buffer.from([0, 200, 0, 200])
     assert.deepEqual(compare(board, Buffer.from([200, 0, 200, 0])), { apart: 200, spread: 100 })
     assert.throws(() => compare(board, Buffer.alloc(3)))
+})
+
+test('counts changes since the preceding still, without counting repeated frames or slight noise', () => {
+    const grey = Buffer.from([15, 15, 15, 16, 18, 18, 18, 18, 0, 0])
+    const pictures = [2, 4, 12.4, 21, 32].map(at => ({ at }))
+    const swipes = [{ started: 3, ended: 15 }, { started: 15, ended: 32 }, { started: 32, ended: 35 }]
+    assert.deepEqual(motion(grey, 2, pictures, 1, swipes), { changed: 2, nextChangeMs: [9, null, 0] })
+    assert.throws(() => motion(grey.subarray(2), 2, pictures, 1, swipes))
+    assert.throws(() => motion(grey, 2, pictures, 0, swipes))
+})
+
+test('compare frame spacing on independent clocks and account for omitted pictures', () => {
+    assert.deepEqual(intervals([
+        { number: 3, micros: 1000000, at: 10 },
+        { number: 4, micros: 1100000, at: 120 },
+        { number: 6, micros: 1400000, at: 420 },
+        { number: 7, micros: 1510000, at: 521 },
+    ], 0.5), { fps: 8, workerMs: 110, clientMs: 110, skipped: 1 })
+    assert.deepEqual(intervals([], 1), { fps: 0, workerMs: null, clientMs: null, skipped: 0 })
 })
