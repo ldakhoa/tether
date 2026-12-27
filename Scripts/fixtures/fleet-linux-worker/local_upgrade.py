@@ -60,7 +60,7 @@ def check():
 
         def build(version, locked):
             run(["cargo", "build", "--offline", *locked, "-j", "4", "-p", "tether-fleet",
-                 "--bin", "tether-fleet", "--target-dir", target], cwd=core, check=True)
+                 *([] if locked else ["-p", "tether-hub"]), "--bins", "--target-dir", target], cwd=core, check=True)
             name = subprocess.check_output([binary, "--version"], text=True).strip()
             assert name == "tether-fleet " + version, name
 
@@ -69,6 +69,10 @@ def check():
         version = "0.8.1"
         change(core / "Cargo.toml", 'version = "0.8.0"\n', f'version = "{version}"\n')
         build(version, [])
+        # A hub can only request updates up to its own version.
+        hub = folder / "tether-hub"
+        shutil.copy2(target / "debug/tether-hub", hub)
+        assert subprocess.check_output([hub, "--version"], text=True).strip() == "tether-hub " + version
         root = folder / "files"
         release = root / "releases/download" / ("v" + version)
         release.mkdir(parents=True)
@@ -95,7 +99,7 @@ def check():
             thread.start()
             try:
                 result = run(["Scripts/fixtures/fleet-linux-worker/run.sh", "account"],
-                             env={**os.environ, "CHECK_LOCAL_UPGRADE": version})
+                             env={**os.environ, "CHECK_LOCAL_UPGRADE": version, "CHECK_HUB": str(hub)})
             finally:
                 server.shutdown()
                 thread.join()

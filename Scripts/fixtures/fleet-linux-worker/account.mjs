@@ -158,6 +158,7 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
                     const previous = await show(fleet, WORKERS, 'MainPID')
                     assert.ok(Number(previous.MainPID) > 0)
                     const answer = await fleet.hub(['host', 'update', names[0], '--version', next, '--json'], { seconds: 600, status: null })
+                    assert.ok(answer.stdout.trim(), fleet.scrubber.clean(answer.stderr || '').slice(-400))
                     const update = JSON.parse(answer.stdout)
                     assert.equal(update.settled, true)
                     assert.deepEqual(update.hosts.map(h => h.result), ['updated'], update.hosts[0]?.reason)
