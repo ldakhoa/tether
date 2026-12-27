@@ -14,6 +14,9 @@ export GITHUB_STEP_SUMMARY=$CHECK_OUT/summary.md
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 for _ in {1..30}; do systemctl --user show-environment > /dev/null 2>&1 && break; sleep 1; done
 if [[ ${1:-} == screen ]]; then
+    # On nested virtualisation the larger guest can put up a System UI timeout
+    # over Settings. This profile still exercises a full 1280-pixel video stream.
+    export CHECK_PROFILE=small-phone
     export CHECK_HUB=$CHECK_BUILT/tether-hub CHECK_FLEET=$CHECK_BUILT/tether-fleet
     export CHECK_DEX=$CHECK_BUILT/agent.dex CHECK_OUT=$HOME/out/screen
     exec node "$here/../fleet-live-screen/check.mjs"

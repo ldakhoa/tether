@@ -37,6 +37,7 @@ mkdirSync(out, { recursive: true })
 const folder = mkdtempSync(join(process.env.HOME, '.live-'))
 const [pool, state, tokens, workers] = ['pool', 'state', 'tokens', 'workers.json'].map(name => join(folder, name))
 const origin = 'http://127.0.0.1:48641'
+const profile = process.env.CHECK_PROFILE || 'phone'
 const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64'
 const env = {
     HOME: folder, PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C.UTF-8',
@@ -197,7 +198,7 @@ try {
             targets: [{ baseline: 'pixel@1', ready: 1, started: 1 }],
         }), { mode: 0o600 })
         await command(fleet, 'worker', 'setup', workers)
-        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `phone@system-images/android-35/google_apis/${abi}/`)
+        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `${profile}@system-images/android-35/google_apis/${abi}/`)
         const { problems } = JSON.parse(await command(fleet, 'worker', 'check', workers, '--json'))
         assert.deepEqual(problems, [])
         const lines = JSON.parse(await command(fleet, 'doctor', 'android', '--serve', '--json')).android
@@ -314,7 +315,9 @@ try {
         assert.deepEqual([format.width, format.height], portrait)
         turned = shown(screen, 'turned')
         assert.ok(compare(turned, turned).spread > 3)
-        return `turned in ${(ms / 1000).toFixed(1)} s: ${await front()}`
+        const display = await front()
+        assert.doesNotMatch(display, /Application (Not Responding|Error):/)
+        return `turned in ${(ms / 1000).toFixed(1)} s: ${display}`
     })
     await step('a drag on a turned device goes where the picture shows it', async () => {
         const moved = []
