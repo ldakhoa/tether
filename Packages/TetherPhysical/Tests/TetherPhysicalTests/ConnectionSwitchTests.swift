@@ -1276,17 +1276,20 @@ struct ConnectionSwitchTests {
     @Test func aLockedFoldableKeepsTheCaptureThatHasItsSound() async throws {
         let captures = FakeCaptureSource()
         let phone = try await StreamingPhone(capture: captures, stream: FakeStreamSource(size: (704, 1000)), locked: true, panel: "inner") {
-            $0.captureFirstPicture = .milliseconds(300)
+            // From the unlocking on the picture has this long to come through, also on a busy Mac.
+            $0.captureFirstPicture = .seconds(3)
         }
         phone.session.setAudioPreviewEnabled(true, preferred: true)
         #expect(try await phone.reaches { captures.last?.previewsAudio == true })
         let capture = try #require(captures.last)
-        try await Task.sleep(for: .milliseconds(700))
+        let first = DisplayFrame(surface: try picture(width: 201, height: 285), sequence: 1)
+        // real-time: longer than a capture may show nothing, which must not count while it is locked.
+        try await Task.sleep(for: .milliseconds(3500))
         #expect(captures.openCount == 1)
         #expect(capture.previewsAudio)
 
         phone.deviceCtl.setLocked(false)
-        capture.video.send(DisplayFrame(surface: try picture(width: 201, height: 285), sequence: 1))
+        capture.video.send(first)
         #expect(try await phone.reaches { phone.session.mirrorDescription == "Screen capture · USB" })
         try await Task.sleep(for: .milliseconds(600))
         #expect(captures.openCount == 1)
