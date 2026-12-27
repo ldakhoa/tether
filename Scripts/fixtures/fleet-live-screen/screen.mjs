@@ -122,6 +122,13 @@ export class Screen {
             const onDevice = home ? compare(device, home.device).apart : 0
             const onScreen = home ? compare(shown, home.shown).apart : 0
             last = [apart, spread, onDevice, onScreen].map(n => n.toFixed(1)).join(', ')
+            if (this.sample) {
+                const bands = bytes => Array.from({ length: 5 }, (_, i) => {
+                    const width = bytes.length / 5
+                    return Math.round(bytes.subarray(i * width, (i + 1) * width).reduce((sum, b) => sum + b, 0) / width)
+                }).join('/')
+                this.sample(`      ${home ? 'drawer' : 'home'} ${Math.round(performance.now() - limit + 15000)} ms, frame ${this.pictures.at(-1)?.number}, bands ${bands(device)} vs ${bands(shown)}, metrics ${last}`)
+            }
             if (performance.now() > limit) break
             if (spread > 3 && apart < 6 && (!home || (onDevice > 5 && onScreen > 5))) {
                 if (previous && compare(device, previous.device).apart < 1 && compare(shown, previous.shown).apart < 1)

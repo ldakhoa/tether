@@ -203,7 +203,8 @@ try {
             targets: [{ baseline: 'pixel@1', ready: 1, started: 1 }],
         }), { mode: 0o600 })
         await command(fleet, 'worker', 'setup', workers)
-        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `${profile}@system-images/android-35/google_apis/${abi}/`)
+        const tag = process.env.CHECK_AOSP === '1' ? 'default' : 'google_apis'
+        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `${profile}@system-images/android-35/${tag}/${abi}/`)
         const { problems } = JSON.parse(await command(fleet, 'worker', 'check', workers, '--json'))
         assert.deepEqual(problems, [])
         const lines = JSON.parse(await command(fleet, 'doctor', 'android', '--serve', '--json')).android
@@ -430,6 +431,7 @@ try {
             const socket = new WebSocket(url, { headers: { origin, cookie } })
             socket.binaryType = 'arraybuffer'
             const viewer = new Screen()
+            viewer.sample = say
             const frames = viewer.pictures
             const answers = new Map()
             socket.onclose = () => { viewer.closed = true }

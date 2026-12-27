@@ -142,6 +142,12 @@ jobs:
           $guest = '-d', $env:DISTRIBUTION, '--cd', '~', '--exec'
           wsl @guest sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg
           wsl @guest bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh screen
+      - name: Compare the launcher on stock Android 35 with the same worker
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' && github.event_name == 'workflow_dispatch' }}
+        timeout-minutes: 25
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          wsl -d $env:DISTRIBUTION --cd '~' --exec env CHECK_AOSP=1 bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh screen
       - name: Take the logs out of the distribution
         if: always()
         run: |

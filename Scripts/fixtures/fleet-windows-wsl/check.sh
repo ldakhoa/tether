@@ -18,6 +18,7 @@ for _ in {1..30}; do systemctl --user show-environment > /dev/null 2>&1 && break
 if [[ ${1:-} == screen ]]; then
     export CHECK_HUB=$CHECK_BUILT/tether-hub CHECK_FLEET=$CHECK_BUILT/tether-fleet
     export CHECK_DEX=$CHECK_BUILT/agent.dex CHECK_OUT=$HOME/out/screen
+    if [[ ${CHECK_AOSP:-} == 1 ]]; then export CHECK_OUT=$HOME/out/stock; fi
     exec node "$here/../fleet-live-screen/check.mjs"
 fi
 # On these nested guests Android sometimes shows a system alert over the
