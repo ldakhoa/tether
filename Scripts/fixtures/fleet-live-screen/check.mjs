@@ -95,7 +95,7 @@ function emulator() {
         const at = args.findIndex(arg => arg === '-port' || arg === '-ports')
         const port = Number(args[at + 1]?.split(',')[0])
         const mine = readFileSync(`/proc/${pid}/environ`, 'utf8').includes(folder)
-        if (at > 0 && mine) return { pid, port }
+        if (at > 0 && mine) return { pid, port, gpu: args.includes('-gpu') ? args[args.indexOf('-gpu') + 1] : null }
     }
     throw new Error('no emulator of this check runs')
 }
@@ -232,6 +232,18 @@ try {
             assert.equal(done.status, 'done', `${tool}: ${JSON.stringify(done)}`)
         }
     })
+
+    // Report the selected driver independently of the command line. Names only, never paths.
+    if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
+        const { pid, gpu } = emulator()
+        const release = readFileSync(join(sdk, 'emulator/source.properties'), 'utf8').match(/Pkg.Revision\s*=\s*([\d.]+)/)?.[1]
+        const maps = readFileSync(`/proc/${pid}/maps`, 'utf8')
+        const libraries = [...new Set(maps.split('\n').map(line => line.split('/').at(-1))
+            .filter(name => /^(lib|vk_)[\w.-]*(vulkan|swiftshader|lvp|lavapipe|angle|gles|egl)[\w.-]*\.so/i.test(name)))]
+        const info = await command(...adb('exec-out',
+            "dumpsys SurfaceFlinger | grep -i '^GLES:'; dumpsys gfxinfo com.android.settings | grep -i 'Pipeline='; getprop ro.hardware.vulkan"))
+        say('      renderer ' + JSON.stringify({ release, gpu, libraries, details: info.trim().split('\n') }))
+    }
 
     // --- H.264 ---
     let upright
@@ -412,9 +424,6 @@ try {
 
     // Repeat on the same display and load, including the speed the dashboard requests.
     if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
-        const info = await command(...adb('exec-out',
-            "dumpsys SurfaceFlinger | grep -i -m1 '^GLES:'; dumpsys gfxinfo com.android.settings | grep -i -m1 'Pipeline='; getprop ro.hardware.vulkan"))
-        say('      renderer ' + info.trim().split('\n').join(', '))
         for (const query of ['?codec=jpeg&fps=15', '']) {
             await reopen(query)
             await still(screen)

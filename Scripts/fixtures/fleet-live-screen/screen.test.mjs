@@ -41,6 +41,7 @@ test('read frame timings in milliseconds by name and leave missing stages out', 
         '0,12000000,19000000,20000000,23000000,82000000,\n1,1,2,3,4,5,'
     assert.deepEqual(rendering(rows),
         { drawMs: 1, syncMs: 3, issueMs: null, swapMs: null, gpuMs: null, totalMs: 70 })
+    assert.deepEqual(rendering(rows.replace('Flags,', '  Flags,FrameTimelineVsyncId,').replace('0,12', '0,55,12')), rendering(rows))
     assert.deepEqual(rendering('No profile data.'), {})
 })
 

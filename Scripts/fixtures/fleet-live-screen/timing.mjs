@@ -24,8 +24,8 @@ export function rendered(output) {
 
 // Android's per-frame timestamps are nanoseconds on the device. The stages overlap.
 export function rendering(output) {
-    const lines = output.split(/\r?\n/)
-    const first = lines.findIndex(line => line.startsWith('Flags,IntendedVsync,'))
+    const lines = output.split(/\r?\n/).map(line => line.trim())
+    const first = lines.findIndex(line => line.startsWith('Flags,') && line.includes(',IntendedVsync,'))
     if (first < 0) return {}
     const columns = lines[first].split(',')
     const rows = lines.slice(first + 1).filter(line => line.startsWith('0,')).map(line => line.split(',').map(Number))
