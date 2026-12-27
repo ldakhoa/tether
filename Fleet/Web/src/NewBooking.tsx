@@ -1,3 +1,4 @@
+import { OpenEmulator } from './EmulatorScreen.tsx';
 import { CopyCommand } from './EmptyDevices.tsx';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Button } from './components/ui/button.tsx';
@@ -37,6 +38,7 @@ function Follow({ last, refresh }: { last: Last; refresh: number }) {
     <h3 className="font-medium">Last booking · {last.id}</h3>
     <HubPanel read={read} label="your booking receipt">{row => <>
       <p role="status">{receiptMessage(row)}</p>
+      <OpenEmulator key={last.id} id={last.id} token={last.tokenId} row={row} />
       {awaitingTerminal(row.status) && !row.handover && <CopyCommand command={attachCommand(last.id)!} />}
     </>}</HubPanel>
   </section>;
@@ -143,7 +145,8 @@ function Form({ owner, tokens, refresh, result, offline }: Controls & { tokens: 
           </label>}
           <label><input type="checkbox" name="discard" /> Require deletion after use and keep no session content</label>
         </div>
-        <p className="detail">Copy the command during review. Run it as soon as the hub accepts the request. It connects when the device is ready.</p>
+        {platform === 'android' && <p className="detail">For browser control, require <code>screen</code> under Device requirements and choose a Linux or WSL 2 pool. Select Open emulator when reserved.</p>}
+        <p className="detail">For terminal access, copy the command during review. Run it as soon as the hub accepts the request. It connects when the device is ready.</p>
       </fieldset>
       {error && <p className="text-error" role="alert">{error}</p>}
       {!review && result?.state === 'refused' && <p role="alert" className="text-error">{result.error}</p>}
@@ -171,7 +174,8 @@ function Form({ owner, tokens, refresh, result, offline }: Controls & { tokens: 
       {review.body.create && <p>A new device may be created and deleted after your hold.</p>}
       {review.body.retention && <p>Only a disposable device qualifies. Live sharing and recordings are disabled. The hub counts the booking and reports whether deletion was confirmed.</p>}
       {review.body.allowDownload && <p>The Mac may download and install this system during the queue wait. Cancelling the booking will not stop the installation.</p>}
-      <p>Copy now. Run with this token as soon as the hub accepts your request. The command waits for the device. There are 15 seconds to connect once reserved.</p>
+      {review.body.platform === 'android' && !review.body.retention && <p>On a Linux or WSL 2 worker offering its screen, choose Open emulator within 15 seconds of reservation.</p>}
+      <p>For terminal access, copy now. Run with this token as soon as the hub accepts your request. The command waits for the device. There are 15 seconds to connect once reserved.</p>
       <CopyCommand command={attachCommand(review.id)!} />
     </ConfirmChange>}
   </div>;

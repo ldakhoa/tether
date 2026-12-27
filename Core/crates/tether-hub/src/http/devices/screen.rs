@@ -222,7 +222,7 @@ pub(super) async fn open(
 
 /// Pass messages both ways until one side ends or `over` resolves, and say why to a client that
 /// is still there.
-async fn pass<C, M>(client: C, mac: M, over: impl Future<Output = ()>)
+pub(super) async fn pass<C, M>(client: C, mac: M, over: impl Future<Output = ()>)
 where
     C: Stream<Item = tungstenite::Result<Message>> + Sink<Message, Error = tungstenite::Error>,
     M: AsyncRead + AsyncWrite,

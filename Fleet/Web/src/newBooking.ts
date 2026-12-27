@@ -121,6 +121,7 @@ export function preparation(row: Preparation & { status: string }) {
 }
 
 export interface Receipt extends Preparation {
+  browserScreen?: boolean; sessionId?: string | null; revision?: string | null;
   status: string; code?: string | null; reason?: string | null; queuePosition?: number | null;
   attachBy?: number | null; handover?: string | null;
   release?: { state: string } | null;

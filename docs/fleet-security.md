@@ -224,6 +224,11 @@ secrets of your other servers, so treat it like the file.
   confirm each hold with the hub before the Mac sends a picture or accepts input; older Macs or
   hubs, and pairings made at the Mac itself, rely on the Mac alone. See
   [One person per device](fleet-sessions.md#one-person-per-device).
+- **Dashboard reservations on Linux and WSL 2.** The signed-in owner can take the one
+  connection of an eligible [emulator reservation](fleet-device-control.md#open-an-android-emulator-in-the-dashboard).
+  This uses the device token's pool permissions. As with the agent screen socket, the hub relays
+  the pictures and input in the clear inside the two transport connections. Use a trusted hub
+  and HTTPS. There is no Mac pairing or saved browser access.
 - **Between holders.** Before the next person gets a device, the Mac withdraws the last
   session's calls and stops the recording or network capture it started. A simulator or emulator
   that the session started is shut down; one that was already running stays running, and a real

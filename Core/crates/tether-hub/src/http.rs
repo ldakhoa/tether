@@ -744,6 +744,11 @@ async fn route(
             "/api/account/devices/explain" | "/api/account/catalog" | "/api/account/baselines",
         ) => devices::own_devices(&shared, &request).await,
         (Method::GET, path)
+            if path.starts_with("/api/account/bookings/") && path.ends_with("/screen") =>
+        {
+            devices::page_screen(&shared, request)
+        }
+        (Method::GET, path)
             if path == "/api/account/booking-stats"
                 || path.starts_with("/api/account/bookings/") =>
         {

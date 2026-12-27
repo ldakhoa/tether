@@ -118,6 +118,7 @@ impl HostActions for LeaseMac {
         if self.android {
             devices[0].platform = "android".into();
             devices[0].kind = "emulator".into();
+            devices[0].model = Some("Test Phone".into());
         }
         devices
     }

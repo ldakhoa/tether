@@ -1,3 +1,4 @@
+import { OpenEmulator } from './EmulatorScreen.tsx';
 import { CopyCommand } from './EmptyDevices.tsx';
 import { NewBooking } from './NewBooking.tsx';
 import { attachCommand, awaitingTerminal, connectBy, preparation } from './newBooking.ts';
@@ -260,6 +261,7 @@ export function PersonalBookings({ refresh, owner }: { refresh: number; owner: s
                 <CopyCommand command={attachCommand(row.requestId)!} />}
             </>}
             actions={booked && <>
+              <OpenEmulator row={row} id={row.requestId} token={row.token.id} />
               <Handover row={row} choose={handover.choose} />
               {canRenew(row) && <Button hub variant="outline" aria-haspopup="dialog" aria-label={'Renew ' + name} onClick={() => choose({ row, change: 'renew' })}>Renew…</Button>}
               <Button hub variant="outline" aria-haspopup="dialog" aria-label={'Cancel ' + name} onClick={() => choose({ row, change: 'cancel' })}>Cancel…</Button>

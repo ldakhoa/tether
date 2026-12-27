@@ -15,6 +15,8 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+mod browser;
+pub(in crate::http) use browser::page_screen;
 mod choosing;
 mod events;
 mod handover;
@@ -922,6 +924,7 @@ impl Entry {
             code: None,
             created,
             attach: None,
+            browser: false,
             attach_by: None,
             stop,
             finished: false,
@@ -959,6 +962,8 @@ struct Entry {
     created: i64,
     attach_by: Option<i64>,
     attach: Option<oneshot::Sender<Request<Incoming>>>,
+    /// Made on the dashboard and, once reserved, eligible for a screen there.
+    browser: bool,
     stop: CancellationToken,
     finished: bool,
     granted_ms: Option<u64>,
@@ -1159,6 +1164,13 @@ impl Entry {
             "expiresAt":self.lifetime.as_ref().map(|l| l.unix_start+l.seconds() as i64),
             "revision":revision,"attachBy":self.attach_by,"reason":self.reason.clone().flatten(),
             "release":self.released.map(|(state, at)| json!({"state":state,"at":at}))});
+        if self.browser
+            && self.status == "reserved"
+            && self.handover.is_none()
+            && self.over().is_none()
+        {
+            receipt["browserScreen"] = true.into();
+        }
         // Only for a booking that named no wait and got the hub's, so that its holder knows how
         // long it may stay pending.
         if self.selection.until_my_turn {
@@ -2236,6 +2248,7 @@ fn checked(
     {
         return Err(Box::new(no_such_booking(shared)));
     }
+    let from_page = asking.owner.is_some();
     let target = match selection.named() {
         Some((session, revision)) => {
             let here = visible(shared, hash, false)
@@ -2534,6 +2547,7 @@ fn checked(
             }
         },
     );
+    entry.browser = from_page && !selection.keeps_nothing();
     if let Wanted::Any(choice) = &target {
         entry.none = choice.none();
         // Claiming a saved turn lets later bookings compete immediately. They must see
@@ -3099,6 +3113,7 @@ async fn hold(
         entry.attach_by = Some(now() + 15);
         entry.attach = Some(sender);
         entry.about = Some(about(&target.summary));
+        entry.browser &= browser::offered(shared, target);
         if entry.choosing {
             entry.choosing = false;
             entry.places.clear();
@@ -3131,16 +3146,21 @@ async fn hold(
         let mut request = receiver.await.ok()?;
         let permit = request.extensions().get::<ConnectionPermit>().cloned();
         let knows_limits = super::knows_limits(request.headers());
+        let page = request.extensions_mut().remove::<browser::Page>();
         let upgraded = hyper::upgrade::on(&mut request).await.ok()?;
         let socket = WebSocketStream::from_raw_socket(
             TokioIo::new(upgraded),
             Role::Server,
-            Some(websocket_config()),
+            Some(if page.is_some() {
+                tether_hub_link::lease::screen::socket_config()
+            } else {
+                websocket_config()
+            }),
         )
         .await;
-        Some((permit, knows_limits, Circuit::new(socket)))
+        Some((permit, knows_limits, socket, page))
     };
-    let (_permit, knows_limits, mut client) = tokio::select! {
+    let (_permit, knows_limits, mut client, page) = tokio::select! {
         biased;
         _ = lease.disconnected.cancelled() => return ("unavailable", shared.gone(host)),
         result = tokio::time::timeout_at(deadline,attach) => match result {
@@ -3192,7 +3212,7 @@ async fn hold(
     let attached = async {
         let circuit = tokio::select! {
             biased;
-            _ = client.read_u8() => return ("ended", Code::HoldEnded),
+            () = browser::left(&mut client) => return ("ended", Code::HoldEnded),
             result = lease.open() => match result {
                 Ok(c) => c,
                 Err(_) => return ("unconfirmed", Code::OutcomeUnknown),
@@ -3228,16 +3248,21 @@ async fn hold(
             entry.attach_ms = Some(attach_start.elapsed().as_millis() as u64);
             entry.note(shared);
         }
-        let _ = relay(
-            shared,
-            hash,
-            target,
-            RelayMode::Booking(&measurements, knows_limits),
-            &lease,
-            client,
-            Circuit::new(circuit.socket),
-        )
-        .await;
+        let host = Circuit::new(circuit.socket);
+        if let Some(page) = page {
+            browser::show(shared, page, &measurements, &lease, client, host).await;
+        } else {
+            let _ = relay(
+                shared,
+                hash,
+                target,
+                RelayMode::Booking(&measurements, knows_limits),
+                &lease,
+                Circuit::new(client),
+                host,
+            )
+            .await;
+        }
         ("ended", Code::HoldEnded)
     };
     tokio::select! {
