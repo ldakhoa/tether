@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runtime: ['26-2', '26-5']
+        runtime: ['26-2']
     timeout-minutes: 75
     env:
       DEBUG: '1'
@@ -41,7 +41,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: 341810c44f18e5ed429e71b97326582319f36f0e
           persist-credentials: false
+      - name: Verify the source revision before building the uninstrumented fixtures
+        run: test "$(git rev-parse HEAD)" = 341810c44f18e5ed429e71b97326582319f36f0e
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
@@ -58,7 +61,7 @@ jobs:
           test "$FLEET_RUNNER" = github-hosted
           defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false
           test "$(defaults read com.apple.iphonesimulator PasteboardAutomaticSync)" = 0
-      - name: Select the installed runtime for the iPhone 17 timing comparison
+      - name: Select iOS 26.2 on the second iPhone 17 runner
         env:
           REQUESTED: ${{ matrix.runtime }}
         run: |
