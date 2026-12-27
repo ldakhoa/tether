@@ -104,6 +104,10 @@ struct KeyboardFixturePreparationTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         _ = try await AccessibilityFixtureApp.build(in: root.appending(path: "native"))
         _ = try await AccessibilityFixtureApp.build(in: root.appending(path: "web"), identifier: webFixtureIdentifier, fixture: webTypingFixture)
+        // Build the reader before the disposable VM has a running guest.
+        if ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted" {
+            _ = try await SimulatorAccessibilityHelper.ensureBuilt(in: SimulatorAccessibilityHelper.cacheDirectory)
+        }
     }
 }
 
@@ -153,6 +157,10 @@ struct SimulatorReplayKeyboardLiveTests {
         let app = try await keyboardApp(in: root, web: false)
         try await SimulatorSessionLiveTests().withSession { session in
             try await prepareForTyping(session.guest)
+            let began = ContinuousClock.now
+            let ready = await session.startAccessibilityReader()
+            print("Keyboard reader", ready, began.duration(to: .now))
+            try #require(ready)
             try await session.installApp(at: app)
             var options = AppLaunchOptions()
             options.arguments = ["--check-typing", "--open-keyboard"]
@@ -200,6 +208,7 @@ struct SimulatorReplayKeyboardLiveTests {
                         break
                     }
                 }
+                // real-time: wait for the simulator to present the field at the hit point.
                 try await Task.sleep(for: .milliseconds(300))
             }
             let frame = try #require(field).frame
@@ -209,6 +218,7 @@ struct SimulatorReplayKeyboardLiveTests {
                 while true {
                     let found = try await session.uiTree().flattened()
                     if accept(found) || ContinuousClock.now >= deadline { return found }
+                    // real-time: UIKit publishes the edited field to accessibility asynchronously.
                     try await Task.sleep(for: .milliseconds(100))
                 }
             }
