@@ -47,7 +47,7 @@ def build(built, folder):
     change(updater / "package/release.rs", '"https://github.com/ldakhoa/tether/releases"',
            f'"https://127.0.0.1:{port}/releases"')
     change(updater / "package.rs", '"--disable",\n            "--proto",',
-           '"--disable", "--cacert", "/home/keeper/.local/check/server.pem", "--proto",')
+           '"--disable", "--cacert", "/var/tmp/tether-wsl-test/server.pem", "--proto",')
     run(["cargo", "build", "--locked", "-j", "4", "-p", "tether-fleet"], cwd=core, check=True)
     shutil.copy2(core / "target/debug/tether-fleet", built / "tether-fleet")
     for path, expected in [(built / "tether-fleet", "0.8.0"), (built / "tether-hub", version),
@@ -56,7 +56,7 @@ def build(built, folder):
 
 
 def check(built, folder):
-    assert "microsoft" in os.uname().release.lower() and Path.home() == Path("/home/keeper")
+    assert "microsoft" in os.uname().release.lower() and Path.home().name == "keeper"
     local = Path.home() / ".local"
     bin_dir = local / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -80,7 +80,7 @@ def check(built, folder):
         expected = hashlib.sha256(archive.extractfile("bin/tether-fleet").read()).digest()
     assert hashlib.sha256(installed.read_bytes()).digest() != expected
     with serve(folder, root, port) as server:
-        cert_dir = local / "check"
+        cert_dir = Path("/var/tmp/tether-wsl-test")
         cert_dir.mkdir(mode=0o700)
         shutil.copy2(folder / "server.pem", cert_dir / "server.pem")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
