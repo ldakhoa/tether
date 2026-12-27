@@ -172,7 +172,7 @@ const MOVED = 1
 const middle = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
 
 // Decode after timing, without inventing frames to match a fixed playback rate.
-function changed(pictures, from) {
+function changed(pictures, from, swipes) {
     const index = pictures.slice(0, from).findLastIndex(one => one.key || one.codec === 'jpeg')
     if (index < 0) return null
     const data = pictures.slice(index)
@@ -182,11 +182,15 @@ function changed(pictures, from) {
     const size = WIDE * HIGH
     assert.equal(grey.length, data.length * size)
     const frame = n => grey.subarray(n * size, (n + 1) * size)
-    let count = 0
+    const changedAt = []
     for (let n = from - index; n < data.length; n++) {
-        if (compare(frame(n - 1), frame(n)).apart > 0.5) count++
+        if (compare(frame(n - 1), frame(n)).apart > 0.5) changedAt.push(data[n].at)
     }
-    return count
+    const seen = swipes.flatMap(({ started, ended }) => {
+        const first = changedAt.find(at => at >= started && at < ended)
+        return first === undefined ? [] : [Math.round(first - started)]
+    })
+    return { unique: changedAt.length, seen }
 }
 
 let device
@@ -228,9 +232,7 @@ try {
             targets: [{ baseline: 'pixel@1', ready: 1, started: 1 }],
         }), { mode: 0o600 })
         await command(fleet, 'worker', 'setup', workers)
-        const cores = process.env.CHECK_CORES
-        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `phone@system-images/android-35/google_apis/${abi}/`,
-            ...(cores ? ['--cores', cores] : []))
+        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `phone@system-images/android-35/google_apis/${abi}/`)
         const { problems } = JSON.parse(await command(fleet, 'worker', 'check', workers, '--json'))
         assert.deepEqual(problems, [])
         const lines = JSON.parse(await command(fleet, 'doctor', 'android', '--serve', '--json')).android
@@ -262,7 +264,9 @@ try {
             .filter(name => /^(lib|vk_)[\w.-]*(vulkan|swiftshader|lvp|lavapipe|angle|gles|egl)[\w.-]*\.so/i.test(name)))]
         const info = await command(...adb('exec-out',
             "dumpsys gfxinfo com.android.settings | grep -i 'Pipeline='; cmd gpu vkjson | grep -i deviceName | head -c 160; nproc"))
-        say('      renderer ' + JSON.stringify({ release, gpu, libraries }))
+        const features = readFileSync(join(sdk, 'emulator/lib/advancedFeatures.ini'), 'utf8')
+            .split('\n').filter(s => /^(AsyncComposeSupport|HostComposition|Vulkan|GLAsyncSwap)\s*=/.test(s))
+        say('      renderer ' + JSON.stringify({ release, gpu, features, repeats: process.env.CHECK_REPEATS, libraries }))
         say('      renderer ' + info.trim().split('\n').reverse().join(', '))
     }
 
@@ -297,6 +301,7 @@ try {
         const [began, used, from] = [performance.now(), processor(pid), screen.pictures.length]
         const answers = []
         const delays = []
+        const swipes = []
         for (let round = 0; round < 6; round++) {
             const [low, high] = round % 2 ? [0.35, 0.75] : [0.75, 0.35]
             const touched = performance.now()
@@ -305,6 +310,7 @@ try {
             await screen.until('a picture of the scroll', 10, () => screen.pictures.length > seen)
             delays.push(screen.pictures[seen].at - touched)
             await pause(400)
+            swipes.push({ started: touched, ended: performance.now() })
         }
         const seconds = (performance.now() - began) / 1000
         const during = screen.pictures.slice(from)
@@ -315,11 +321,17 @@ try {
         say('      busy threads (% of one CPU) ' + JSON.stringify(busy))
         const stats = await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings framestats'))
         const frames = rendered(stats)
-        const unique = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
-            ? changed(screen.pictures.slice(0, from + during.length), from) : undefined
-        say('      scroll ' + JSON.stringify({ codec: screen.hello.codec, ...intervals(during, seconds), unique,
+        const visible = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
+            ? changed(screen.pictures.slice(0, from + during.length), from, swipes) : undefined
+        say('      scroll ' + JSON.stringify({ codec: screen.hello.codec, ...intervals(during, seconds), ...visible,
             ...rendering(stats), seconds: +seconds.toFixed(2),
             appFrames: frames, pictures: during.length, emulatorCpu: +emulatorCpu.toFixed(2) }))
+        if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
+            const cpu = await command(...adb('exec-out', 'dumpsys cpuinfo'))
+            const system = [...cpu.matchAll(/^\s*([\d.]+)% \d+\/(com\.android\.settings|mediaserver|media\.swcodec|dex2oat\w*|surfaceflinger|app_process\w*|system_server|com\.google\.android\.gms|com\.android\.systemui|installd):/gm)]
+                .map(([, percentage, name]) => [name, +percentage])
+            say('      busy threads guest ' + JSON.stringify(system.slice(0, 9)))
+        }
         const numbers = `${(during.length / seconds).toFixed(1)} pictures a second, ` +
             `${Math.round(during.reduce((sum, one) => sum + one.data.length, 0) / 1024 / seconds)} KiB/s, ` +
             `a touch is answered in ${middle(answers).toFixed(0)} ms (slowest ${Math.max(...answers).toFixed(0)}), ` +
