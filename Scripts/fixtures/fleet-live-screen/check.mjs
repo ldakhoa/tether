@@ -10,6 +10,7 @@
 // and an Android SDK (ANDROID_HOME) with platform-tools, emulator and the image
 // system-images;android-35;google_apis;<x86_64 or arm64-v8a>. CHECK_OUT names a folder for the logs
 // and pictures (default: build/fleet-live-screen); tokens are never written there.
+import { intervals, rendered } from './timing.mjs'
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -243,6 +244,8 @@ try {
 
     await step('one finger scrolls, and the pictures follow', async () => {
         const { pid } = emulator()
+        const gfx = async suffix => rendered(await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings' + suffix)))
+        await gfx(' reset')
         const [began, used, from] = [performance.now(), processor(pid), screen.pictures.length]
         const answers = []
         const delays = []
@@ -257,11 +260,15 @@ try {
         }
         const seconds = (performance.now() - began) / 1000
         const during = screen.pictures.slice(from)
+        const emulatorCpu = (processor(pid) - used) / seconds
+        const frames = await gfx('')
+        say('      scroll ' + JSON.stringify({ ...intervals(during, seconds), seconds: +seconds.toFixed(2),
+            appFrames: frames, pictures: during.length, emulatorCpu: +emulatorCpu.toFixed(2) }))
         const numbers = `${(during.length / seconds).toFixed(1)} pictures a second, ` +
             `${Math.round(during.reduce((sum, one) => sum + one.data.length, 0) / 1024 / seconds)} KiB/s, ` +
             `a touch is answered in ${middle(answers).toFixed(0)} ms (slowest ${Math.max(...answers).toFixed(0)}), ` +
             `a picture after ${middle(delays).toFixed(0)} ms, ` +
-            `the emulator uses ${((processor(pid) - used) / seconds).toFixed(1)} of ${cpus().length} processors`
+            `the emulator uses ${emulatorCpu.toFixed(1)} of ${cpus().length} processors`
         await screen.drag([0.5, 0.8], [0.5, 0.2])
         await still(screen)
         const scrolled = shown(screen, 'scrolled')

@@ -33,3 +33,17 @@ test('tells a black picture and another one from the same', () => {
     assert.deepEqual(compare(board, Buffer.from([200, 0, 200, 0])), { apart: 200, spread: 100 })
     assert.throws(() => compare(board, Buffer.alloc(3)))
 })
+
+import { intervals, rendered } from './timing.mjs'
+
+test('compare frame spacing on independent clocks and account for omitted pictures', () => {
+    assert.deepEqual(intervals([
+        { number: 3, micros: 1000000, at: 10 },
+        { number: 4, micros: 1100000, at: 120 },
+        { number: 6, micros: 1400000, at: 420 },
+        { number: 7, micros: 1510000, at: 521 },
+    ], 0.5), { fps: 8, workerMs: 110, clientMs: 110, skipped: 1 })
+    assert.deepEqual(intervals([], 1), { fps: 0, workerMs: null, clientMs: null, skipped: 0 })
+    assert.equal(rendered('Total frames rendered: 47\nJanky frames: 30'), 47)
+    assert.equal(rendered('No profile data.'), null)
+})
