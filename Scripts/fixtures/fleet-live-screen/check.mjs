@@ -10,7 +10,7 @@
 // and an Android SDK (ANDROID_HOME) with platform-tools, emulator and the image
 // system-images;android-35;google_apis;<x86_64 or arm64-v8a>. CHECK_OUT names a folder for the logs
 // and pictures (default: build/fleet-live-screen); tokens are never written there.
-import { intervals, rendered } from './timing.mjs'
+import { intervals, rendered, rendering } from './timing.mjs'
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -256,7 +256,7 @@ try {
         return `${width} × ${height}`
     })
 
-    await step('one finger scrolls, and the pictures follow', async () => {
+    const scroll = async () => {
         const { pid } = emulator()
         const gfx = async suffix => rendered(await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings' + suffix)))
         await gfx(' reset')
@@ -280,14 +280,20 @@ try {
             [name, Math.round(100 * (used - (before.get(id)?.used ?? 0)) / seconds)])
             .sort((a, b) => b[1] - a[1]).slice(0, 12)
         say('      busy threads (% of one CPU) ' + JSON.stringify(busy))
-        const frames = await gfx('')
-        say('      scroll ' + JSON.stringify({ ...intervals(during, seconds), seconds: +seconds.toFixed(2),
+        const stats = await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings framestats'))
+        const frames = rendered(stats)
+        say('      scroll ' + JSON.stringify({ codec: screen.hello.codec, ...intervals(during, seconds),
+            ...rendering(stats), seconds: +seconds.toFixed(2),
             appFrames: frames, pictures: during.length, emulatorCpu: +emulatorCpu.toFixed(2) }))
         const numbers = `${(during.length / seconds).toFixed(1)} pictures a second, ` +
             `${Math.round(during.reduce((sum, one) => sum + one.data.length, 0) / 1024 / seconds)} KiB/s, ` +
             `a touch is answered in ${middle(answers).toFixed(0)} ms (slowest ${Math.max(...answers).toFixed(0)}), ` +
             `a picture after ${middle(delays).toFixed(0)} ms, ` +
             `the emulator uses ${emulatorCpu.toFixed(1)} of ${cpus().length} processors`
+        return numbers
+    }
+    await step('one finger scrolls, and the pictures follow', async () => {
+        const numbers = await scroll()
         await screen.drag([0.5, 0.8], [0.5, 0.2])
         await still(screen)
         const scrolled = shown(screen, 'scrolled')
@@ -403,6 +409,20 @@ try {
         assert.ok(screen.pictures.length - rest <= 1, `${screen.pictures.length - rest} pictures of a still screen`)
         return `${rate.toFixed(1)} pictures a second`
     })
+
+    // Repeat on the same display and load, including the speed the dashboard requests.
+    if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
+        const info = await command(...adb('exec-out',
+            "dumpsys SurfaceFlinger | grep -i -m1 '^GLES:'; dumpsys gfxinfo com.android.settings | grep -i -m1 'Pipeline='; getprop ro.hardware.vulkan"))
+        say('      renderer ' + info.trim().split('\n').join(', '))
+        for (const query of ['?codec=jpeg&fps=15', '']) {
+            await reopen(query)
+            await still(screen)
+            for (let i = 0; i < 3; i++) {
+                await step('repeat the scroll with ' + screen.hello.codec, scroll)
+            }
+        }
+    }
 
     // --- The end of the hold ---
     await step('the hold ends in the middle of a drag, and the next device is a new one', async () => {

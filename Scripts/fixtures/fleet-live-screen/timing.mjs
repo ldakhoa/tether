@@ -21,3 +21,23 @@ export function rendered(output) {
     const match = output.match(/Total frames rendered:\s*(\d+)/)
     return match ? Number(match[1]) : null
 }
+
+// Android's per-frame timestamps are nanoseconds on the device. The stages overlap.
+export function rendering(output) {
+    const lines = output.split(/\r?\n/)
+    const first = lines.findIndex(line => line.startsWith('Flags,IntendedVsync,'))
+    if (first < 0) return {}
+    const columns = lines[first].split(',')
+    const rows = lines.slice(first + 1).filter(line => line.startsWith('0,')).map(line => line.split(',').map(Number))
+    const median = (from, to) => {
+        const values = rows.map(row => (row[columns.indexOf(to)] - row[columns.indexOf(from)]) / 1e6)
+            .filter(n => n >= 0 && n < 10000).sort((a, b) => a - b)
+        return values.length ? Math.round(values[Math.floor(values.length / 2)]) : null
+    }
+    return {
+        drawMs: median('DrawStart', 'SyncQueued'), syncMs: median('SyncQueued', 'SyncStart'),
+        issueMs: median('SyncStart', 'SwapBuffers'), swapMs: median('SwapBuffers', 'SwapBuffersCompleted'),
+        gpuMs: median('IssueDrawCommandsStart', 'GpuCompleted'),
+        totalMs: median('IntendedVsync', 'FrameCompleted'),
+    }
+}

@@ -34,7 +34,15 @@ test('tells a black picture and another one from the same', () => {
     assert.throws(() => compare(board, Buffer.alloc(3)))
 })
 
-import { intervals, rendered } from './timing.mjs'
+import { intervals, rendered, rendering } from './timing.mjs'
+
+test('read frame timings in milliseconds by name and leave missing stages out', () => {
+    const rows = 'Flags,IntendedVsync,DrawStart,SyncQueued,SyncStart,FrameCompleted,\n' +
+        '0,12000000,19000000,20000000,23000000,82000000,\n1,1,2,3,4,5,'
+    assert.deepEqual(rendering(rows),
+        { drawMs: 1, syncMs: 3, issueMs: null, swapMs: null, gpuMs: null, totalMs: 70 })
+    assert.deepEqual(rendering('No profile data.'), {})
+})
 
 test('compare frame spacing on independent clocks and account for omitted pictures', () => {
     assert.deepEqual(intervals([
