@@ -153,6 +153,25 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
                 assert.equal(result.settled, true)
                 assert.deepEqual(result.hosts.map(h => h.result), ['current'])
                 assert.deepEqual(result.hosts[0].workers.map(h => h.name).sort(), names.sort())
+                const next = process.env.CHECK_LOCAL_UPGRADE
+                if (next) {
+                    const previous = await show(fleet, WORKERS, 'MainPID')
+                    assert.ok(Number(previous.MainPID) > 0)
+                    const answer = await fleet.hub(['host', 'update', names[0], '--version', next, '--json'], { seconds: 600, status: null })
+                    const update = JSON.parse(answer.stdout)
+                    assert.equal(update.settled, true)
+                    assert.deepEqual(update.hosts.map(h => h.result), ['updated'], update.hosts[0]?.reason)
+                    assert.equal(answer.status, 0)
+                    assert.deepEqual(update.hosts[0].workers.map(h => h.name).sort(), names.sort())
+                    const after = await check(true)
+                    assert.ok(after.every(h => h.tether_version === next && h.update_machine === current[0].update_machine))
+                    const now = await show(fleet, WORKERS, 'ActiveState', 'MainPID')
+                    assert.equal(now.ActiveState, 'active')
+                    assert.ok(Number(now.MainPID) > 0)
+                    assert.notEqual(now.MainPID, previous.MainPID)
+                    assert.equal((await fleet.worker(['--version'])).stdout.trim(), 'tether-fleet ' + next)
+                    console.log('Service restarted and every slot reconnected on the requested test version.')
+                }
             } finally {
                 await change(config)
             }

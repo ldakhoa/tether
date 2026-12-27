@@ -37,7 +37,7 @@ jobs:
   worker:
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 65
     strategy:
       # Each part shows something of its own, also when the other one fails.
       fail-fast: false
@@ -132,7 +132,11 @@ jobs:
             install -m 0755 Core/target/debug/tether-fleet "$CHECK_FLEET"
             export CHECK_UPDATES=1
           fi
-          Scripts/fixtures/fleet-linux-worker/run.sh "$PART"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$PART" = account ]; then
+            python3 -IB Scripts/fixtures/fleet-linux-worker/local_upgrade.py
+          else
+            Scripts/fixtures/fleet-linux-worker/run.sh "$PART"
+          fi
       - name: Keep the logs, without tokens
         if: always()
         uses: actions/upload-artifact@v7
