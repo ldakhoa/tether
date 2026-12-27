@@ -911,6 +911,10 @@ main #entry button { width: 100%; margin-top: 4px; }
   &::before { background: var(--selection); border-color: var(--input); box-shadow: none; }
 }
 #fleet-sessions { container: sessions / inline-size; }
+.session-grace { padding-inline: 8px; }
+@container sessions (max-width: 780px) {
+  .fleet-filters .session-grace { order: 1; flex-basis: 100%; padding: 4px 0; }
+}
 .session-views [data-slot="native-select-wrapper"] { display: none; }
 .session-views select { height: var(--control-height); @apply text-xs font-medium; }
 @container sessions (max-width: 640px) {

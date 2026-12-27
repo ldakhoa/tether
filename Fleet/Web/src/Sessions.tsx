@@ -202,6 +202,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
   const detail = selected && !recovery;
   const visible = detail ? rows.filter(row => selected === row.href) : results;
   const neighbors = detail ? sessionNeighbors(results, selected, now) : null;
+  const policy = grace && <p className="session-grace text-xs text-balance text-secondary">Disconnect grace period: {grace}</p>;
   return <div ref={panel} className={selected ? 'flex flex-col gap-3 pt-3' : ''} onKeyDown={event => {
     if (!selected || document.querySelector('dialog[open], [role="menu"], [role="dialog"], [role="listbox"]')) return;
     const move = listMove(event.nativeEvent, false, shortcuts);
@@ -231,9 +232,9 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
     <div className="fleet-page-header">
       <div className="flex flex-1 flex-wrap items-baseline gap-x-3">
         <h1 ref={heading} tabIndex={-1} className="outline-none">{recovery ? 'Waiting for you' : 'Sessions'}</h1>
-        <p className="text-xs text-secondary" role="status">
-          {current === 'grid' ? 'Watch shared agent sessions without taking control.' : current === 'list' && <>{visible.length} {visible.length === 1 ? 'session' : 'sessions'}{grace && ` · Disconnect grace period: ${grace}`}</>}
-        </p>
+        {current === 'list' && <p className="text-xs text-secondary" role="status">
+          {visible.length} {visible.length === 1 ? 'session' : 'sessions'}
+        </p>}
       </div>
       {!selected && fleet.accounts && <div className="session-views">
         <FilterTabs {...viewControl} />
@@ -247,9 +248,13 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
       : current === 'bookings' ? <AllBookings key={fleet.memberId} refresh={refresh} />
       : current === 'history' ? <SessionHistory key={fleet.memberId} refresh={refresh} admin={fleet.role === 'admin'} />
       : current === 'mine' ? <PersonalBookings key={fleet.memberId} owner={fleet.memberId} refresh={refresh} />
-      : current === 'grid' ? <div className="pt-3"><LiveGrid key={fleet.memberId} refresh={refresh} /></div> : <>
-    {!selected && <div role="search" aria-label="Sessions" className="fleet-filters">
+      : current === 'grid' ? <div className="pt-3">
+        <p className="px-2 pb-2 text-xs text-secondary">Watch shared agent sessions without taking control.</p>
+        <LiveGrid key={fleet.memberId} refresh={refresh} />
+      </div> : <>
+    {selected ? policy : <div role="search" aria-label="Sessions" className="fleet-filters">
       <FilterTabs value={filter} options={sessionFilters} ariaLabel="Filter sessions" onValueChange={filter => change({ words, filter })} />
+      {policy}
       <SearchField compact className="ml-auto" value={words} ariaLabel="Find a session" placeholder="Find sessions…" onChange={words => change({ filter, words: words.slice(0, 500) })} />
       {(filter || words) && <CopyLink key={back} kind="view" name="filtered sessions" url={new URL('/' + back, location.origin).href} />}
     </div>}
