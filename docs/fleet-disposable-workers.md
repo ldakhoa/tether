@@ -729,7 +729,9 @@ three samples each of JPEG at up to 15 fps and H.264. `changedFps` counts visibl
 per second. `fps` also counts repeated frames.
 For a local run set `CHECK_SCROLL=1` and `CHECK_PROFILE=phone-live` or
 `CHECK_PROFILE=phone` as described in
-[the check](../Scripts/fixtures/fleet-live-screen/check.mjs).
+[the check](../Scripts/fixtures/fleet-live-screen/check.mjs). Use the same
+Android 35 image for both runs. Set `CHECK_AOSP=1` for the stock `default`
+image or leave it unset for `google_apis`.
 
 ### Join with one command
 
