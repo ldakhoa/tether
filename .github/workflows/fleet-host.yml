@@ -33,6 +33,8 @@ jobs:
           package-manager-cache: false
           node-version: 26
       - run: python3 -B Scripts/ci/fleet_checks.py linux
+      - name: Check network filter packaging with mock signing and notarization
+        run: bash Scripts/fixtures/network-filter.test.sh
 
   demo:
     name: Packages and demo fleet
