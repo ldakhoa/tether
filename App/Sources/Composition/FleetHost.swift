@@ -9,8 +9,11 @@ import TetherRemoteHost
 struct FleetEnrollment: Codable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     let origin: String
     private let token: String
+    /// The simulators and emulators the fleet gets; nil shares all of them, as an enrollment does
+    /// that was saved before they could be chosen.
+    var devices: Set<DeviceOffer.Chosen>?
 
-    init(address: String, token: String) throws {
+    init(address: String, token: String, devices: Set<DeviceOffer.Chosen>? = nil) throws {
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = "thub_host_"
         let body = token.dropFirst(prefix.count)
@@ -20,12 +23,15 @@ struct FleetEnrollment: Codable, Sendable, CustomStringConvertible, CustomDebugS
         }
         origin = try HubLink.origin(of: address)
         self.token = token
+        self.devices = devices
     }
+
+    var offer: DeviceOffer { DeviceOffer(chosen: devices) }
 
     var description: String { origin }
     var debugDescription: String { description }
 
-    func validated() throws -> Self { try Self(address: origin, token: token) }
+    func validated() throws -> Self { try Self(address: origin, token: token, devices: devices) }
 
     func display(_ text: String) -> String {
         String(text.replacingOccurrences(of: token, with: "[redacted]")
@@ -73,8 +79,8 @@ actor FleetHost: AgentDeviceHolds {
     private var connection: FleetConnection?
     private var closed = false
     private var stopping = false
-    /// The link that was there when Tether began to quit.
-    private var left: (any FleetLink)?
+    /// The connection that was there when Tether began to quit.
+    private var left: FleetConnection?
     /// Connections that stopped while they still had something to clean up on a device (a call
     /// that outlived its wait, a cleanup that failed and is being tried again). Each stays
     /// responsible for those devices, and only those are refused until it is done with them.
@@ -126,7 +132,7 @@ actor FleetHost: AgentDeviceHolds {
         if quitting { closed = true }
         guard let connection else { return }
         stopping = true
-        if quitting { left = connection.link }
+        if quitting { left = connection }
         access.valid.withLock { $0 = false }
         self.connection = nil
         connection.usb?.reset()
@@ -142,9 +148,10 @@ actor FleetHost: AgentDeviceHolds {
     }
 
     /// Tether shut `devices` down for its owner while it quits. The fleet hears of it after the
-    /// next start.
+    /// next start, of the devices it had.
     func stoppedAtQuit(_ devices: [String]) async {
-        await left?.keepStops(of: devices)
+        guard let left else { return }
+        await left.link.keepStops(of: devices.filter { left.sharedID($0) != nil })
     }
 
     func agentCall(deviceID: String) async -> String? {
@@ -230,6 +237,8 @@ actor FleetHost: AgentDeviceHolds {
 
 struct FleetHosting: Sendable {
     let host: FleetHost
+    /// Uses up a link and returns the host token it stands for.
+    var exchange: @Sendable (FleetJoinLink) async throws -> String = { try await $0.exchange() }
     let make: @Sendable (FleetEnrollment) async throws -> FleetConnection
 
     static func live(
@@ -240,9 +249,9 @@ struct FleetHosting: Sendable {
             let state = Tether.identity.bundleSupportDirectory()
             try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let shutdownStore = try SessionShutdownStore(state: state)
-            let usb = FleetUSBDevices(registry: registry)
+            let usb = FleetUSBDevices(registry: registry, offer: enrollment.offer)
             await registry.observeLifecycle(usb)
-            let devices = DeviceRegistry(backends: backends + [usb], stops: registry.stops)
+            let devices = DeviceRegistry(backends: backends + [usb], offer: enrollment.offer, stops: registry.stops)
             await devices.start()
             await devices.refresh()
             let sharing = await HostSessions(registry: devices, shutdownStore: shutdownStore, deviceScope: usb.scope)
@@ -250,7 +259,7 @@ struct FleetHosting: Sendable {
             usb.bind(to: devices, sessions: sessions)
             let remote = LiveRemoteControl(
                 registry: devices, store: MemorySecureStore(),
-                toolRunner: AgentToolRunner(server: server, fleetRegistry: registry), sessions: sessions
+                toolRunner: AgentToolRunner(server: server, fleetRegistry: registry, managesDevices: enrollment.devices == nil), sessions: sessions
             )
             do {
                 let link = try enrollment.link(

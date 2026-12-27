@@ -647,7 +647,7 @@ public final class HubLink: Sendable {
         state.withLock { $0.generation == generation && !$0.stopped }
     }
 
-    fileprivate var offersManagement: Bool { server.offersBrowserTools }
+    fileprivate var offersManagement: Bool { server.offersDeviceManagement }
 
     fileprivate func forgetPairings(ofMembersNotIn members: Set<String>) {
         server.forgetMemberPairings(notIn: members)

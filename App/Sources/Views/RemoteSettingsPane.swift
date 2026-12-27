@@ -154,7 +154,9 @@ private struct FleetSection: View {
     let remote: RemoteModel
     let fleet: FleetModel
     let themes: ThemeStore
+    @Environment(AppModel.self) private var model
     @State private var joining = false
+    @State private var choosing = false
     @State private var leaving = false
 
     private func holdExtra(_ extra: HubLink.HoldExtras) -> Binding<Bool> {
@@ -170,6 +172,12 @@ private struct FleetSection: View {
                 }
                 .tint(ThemeStyle(.accent))
                 .disabled(!remote.canJoinFleet && !fleet.isEnabled)
+                LabeledContent {
+                    Button("Choose…") { choosing = true }
+                } label: {
+                    Text("Shared Devices")
+                    Text(FleetDeviceChoice(fleet.devices).summary(of: model.devices.devices))
+                }
                 if fleet.isEnabled {
                     Toggle(isOn: Binding(get: { fleet.allowsAgents }, set: { remote.setAllowsFleetAgents($0) })) {
                         Text("Allow Fleet Agents")
@@ -241,12 +249,16 @@ private struct FleetSection: View {
             if !remote.canJoinFleet {
                 Text("Turn on Allow Remote Control in Settings to join a fleet. Access for this run alone is not enough.")
             } else if fleet.origin != nil {
-                Text("Every member can pair without asking you. Only simulators and emulators are shared by default. Changing fleet access disconnects remote clients. \(storage)")
+                Text("Every member can pair without asking you. Real devices are private unless you share one. Changing fleet access disconnects remote clients. \(storage)")
             }
         }
         .task { fleet.load() }
         .sheet(isPresented: $joining) {
             JoinFleetSheet(remote: remote, fleet: fleet, storage: storage)
+                .tetherTheme(themes, tintsControls: false)
+        }
+        .sheet(isPresented: $choosing) {
+            FleetDevicesSheet(remote: remote, fleet: fleet)
                 .tetherTheme(themes, tintsControls: false)
         }
         .confirmationDialog("Leave this fleet?", isPresented: $leaving) {
@@ -283,7 +295,7 @@ private struct FleetUSBRows: View {
                     }
                 } label: {
                     Label(choice.device.name, systemImage: "cable.connector")
-                    Text("USB · \(choice.device.platform.rawValue) \(choice.device.osVersion) · …\(choice.device.id.rawValue.suffix(4))")
+                    Text("USB · \(choice.device.platform.displayName) \(choice.device.osVersion) · …\(choice.device.id.rawValue.suffix(4))")
                 }
             }
             .confirmationDialog("Share this USB device?", isPresented: Binding(
@@ -311,25 +323,102 @@ private struct JoinFleetSheet: View {
     let fleet: FleetModel
     let storage: String
     @Environment(\.dismiss) private var dismiss
+    @State private var link = ""
+    @State private var usesToken = false
     @State private var address = ""
     @State private var token = ""
+    @State private var choice = FleetDeviceChoice(nil)
+
+    private var isFilled: Bool { usesToken ? !address.isEmpty && !token.isEmpty : !link.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Join Fleet").font(.headline)
-            Text("Only join a hub you trust. Every member can pair without asking you, see this Mac’s load and use its simulators and emulators. Real devices stay private unless you share them individually.")
+            Text("Only join a hub you trust. Every member can pair without asking you, see this Mac’s load and use the devices you share here. Real devices stay private unless you share them individually.")
             Text("Joining disconnects remote clients and uses separate pairings. Your browser permissions still apply. \(storage)")
                 .foregroundStyle(.theme.secondaryText)
-            Text("Before copying the token, turn off Edit ▸ Automatically Sync Pasteboard in Simulator. Otherwise members can paste your Mac’s clipboard.")
+            Text("Before copying the link, turn off Edit ▸ Automatically Sync Pasteboard in Simulator. Otherwise members can paste your Mac’s clipboard.")
             if remote.allowsBrowserTools && remote.allowsBrowserNetworkCapture {
                 Label("Network capture is on. Members can read passwords and tokens in recorded requests.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.theme.warning)
             }
             Form {
-                TextField("Hub Address", text: $address, prompt: Text("https://fleet.example.com"))
-                    .autocorrectionDisabled()
-                SecureField("Host Token", text: $token)
-                    .privacySensitive()
+                if usesToken {
+                    TextField("Hub Address", text: $address, prompt: Text(verbatim: "https://fleet.example.com"))
+                        .autocorrectionDisabled()
+                    SecureField("Host Token", text: $token)
+                        .privacySensitive()
+                } else {
+                    SecureField("Join Link", text: $link, prompt: Text("The link or command from Add computer"))
+                        .privacySensitive()
+                }
+                Toggle("Use a host token instead", isOn: $usesToken)
+                    .padding(.bottom, 8)
+                FleetDevicePicker(choice: $choice)
+            }
+            .disabled(fleet.isJoining)
+            if let failure = fleet.failure {
+                Text(failure).foregroundStyle(.theme.error)
+            }
+            HStack {
+                if fleet.isJoining {
+                    ProgressView().controlSize(.small)
+                }
+                Spacer()
+                // A link that is on its way to the hub cannot be called back.
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(fleet.isJoining)
+                Button("Join Fleet", action: join)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.themeProminent)
+                    .disabled(!remote.canJoinFleet || !isFilled || fleet.isJoining)
+            }
+        }
+        // The text wraps instead of being cut off when the sheet is offered less height.
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(20)
+        .frame(width: 460)
+        .interactiveDismissDisabled(fleet.isJoining)
+        .onDisappear(perform: forget)
+    }
+
+    private func join() {
+        if usesToken {
+            if remote.joinFleet(address: address, token: token, devices: choice.devices) { dismiss() }
+        } else {
+            Task {
+                if await remote.joinFleet(link: link, devices: choice.devices) { dismiss() }
+            }
+        }
+    }
+
+    private func forget() {
+        link = ""
+        token = ""
+    }
+}
+
+/// Changes what a Mac that has joined shares.
+private struct FleetDevicesSheet: View {
+    let remote: RemoteModel
+    let fleet: FleetModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var choice: FleetDeviceChoice
+
+    init(remote: RemoteModel, fleet: FleetModel) {
+        self.remote = remote
+        self.fleet = fleet
+        _choice = State(initialValue: FleetDeviceChoice(fleet.devices))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Shared Devices").font(.headline)
+            Text("Every member of the fleet can use these without asking you. Changing them disconnects remote clients and turns off Allow Fleet Agents.")
+                .foregroundStyle(.theme.secondaryText)
+            Form {
+                FleetDevicePicker(choice: $choice)
             }
             if let failure = fleet.failure {
                 Text(failure).foregroundStyle(.theme.error)
@@ -338,20 +427,18 @@ private struct JoinFleetSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Join Fleet") {
-                    if remote.joinFleet(address: address, token: token) {
-                        token = ""
-                        dismiss()
-                    }
+                Button("Share") {
+                    if remote.setFleetDevices(choice.devices) { dismiss() }
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.themeProminent)
-                .disabled(!remote.canJoinFleet || address.isEmpty || token.isEmpty)
+                .disabled(choice.devices == fleet.devices)
             }
         }
+        // The text wraps instead of being cut off when the sheet is offered less height.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(20)
         .frame(width: 460)
-        .onDisappear { token = "" }
     }
 }
 

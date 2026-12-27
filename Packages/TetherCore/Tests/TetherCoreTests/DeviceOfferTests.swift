@@ -55,6 +55,32 @@ import TetherCoreTesting
         ("unpair", { try await $0.unpairDevice($1) }),
     ]
 
+    /// The ID of an emulator is often its plain name, which a simulator may have as well, and
+    /// which another emulator can get once the first is deleted.
+    @Test func aTickedDeviceIsNotMistakenForAnother() throws {
+        func device(_ id: DeviceID, _ kind: DeviceKind, identity: String? = nil) -> DeviceDescriptor {
+            var device = DeviceDescriptor(
+                id: id, name: "Checkout", kind: kind, platform: kind == .emulator ? .android : .iOS, osVersion: "18.0",
+                modelName: "Test Model", state: .shutdown, backendID: "fake")
+            device.emulatorIdentity = identity
+            return device
+        }
+        let emulator = device("Checkout", .emulator, identity: "first")
+        let simulator = device("00000000-0000-0000-0000-00000000A001", .simulator)
+        let offer = DeviceOffer(chosen: [try #require(DeviceOffer.Chosen(emulator))])
+        #expect(offer.includes(emulator))
+        #expect(!offer.includes(device("Checkout", .emulator, identity: "second")))
+        #expect(!offer.includes(device("Checkout", .emulator)))
+        #expect(!offer.includes(simulator))
+        #expect(DeviceOffer(chosen: [try #require(DeviceOffer.Chosen(simulator))]).includes(simulator))
+        #expect(DeviceOffer.Chosen(device("Checkout", .emulator)) == nil)
+
+        #expect(offer.includes(device("REAL", .physical)), "Real devices are chosen elsewhere")
+        #expect(!offer.includes(newDevice: "Checkout", kind: .simulator))
+        #expect(!offer.includes(newDevicesFor: .android) && !offer.includes(newDevicesFor: .iOS))
+        #expect(!DeviceOffer(chosen: []).includes(emulator))
+    }
+
     @Test func aHiddenDeviceIsAnsweredLikeOneThatDoesNotExist() async throws {
         let backend = FakeBackend(devices: FakeBackend.sampleDevices() + [Self.pixel])
         let before = try await backend.devices()

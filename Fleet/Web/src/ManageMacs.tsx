@@ -16,7 +16,7 @@ const systems = [{ value: 'mac', label: 'Mac' }, { value: 'linux', label: 'Linux
 /// What to do with the command on each system, and what the computer needs before it.
 const steps: Record<string, { does: string; first: ReactNode }> = {
   mac: {
-    does: 'Run this command in Terminal on that Mac. It asks which simulators and emulators to share.',
+    does: 'Run this command in Terminal on that Mac, or paste it in the Tether app under Settings ▸ Remote ▸ Join Fleet. Either asks which simulators and emulators to share.',
     first: <>A new Mac needs Tether first: <code className="select-all">brew install --formula ldakhoa/tether/tether</code></>,
   },
   linux: {
@@ -55,8 +55,8 @@ function JoinToken({ receipt, close }: { receipt: JoinInstructions; close: () =>
     <p className="my-3 text-xs text-secondary">It works once, within {Math.round(receipt.join.expires_in / 60)} minutes, and won’t be shown again.</p>
     <p className="my-3 text-xs text-secondary">{shown.first}</p>
     {system === 'mac' && <details className="my-3">
-      <summary>Use the Tether app or a script instead</summary>
-      <p className="mt-3">Enter this token in the app under Settings ▸ Remote ▸ Join Fleet. It stops working once the command above is run.</p>
+      <summary>Use a token instead</summary>
+      <p className="mt-3">For a script, or an older Tether app under Settings ▸ Remote ▸ Join Fleet. It stops working once the link above is used.</p>
       <SecretField label="Mac token" value={receipt.token} />
       <p>For a script, save it on the Mac in a file only you can read, and replace the file placeholder with that file’s path.</p>
       <code className="my-3 block">{receipt.command}</code>

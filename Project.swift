@@ -83,6 +83,9 @@ let project = Project(
                 "NSAudioCaptureUsageDescription": "Tether sends a simulator's sound to the browser you paired while it listens, and keeps the simulator silent on this Mac meanwhile.",
                 "NSHumanReadableCopyright": "",
                 "NSPrincipalClass": "NSApplication",
+                // Joining a fleet with a link asks the hub over HTTPS, or over http when the hub
+                // runs on this Mac.
+                "NSAppTransportSecurity": ["NSAllowsLocalNetworking": true],
                 // The updater's feed and the key updates are signed with, from the build settings
                 // below. Automatic checks start on, without asking first.
                 "SUFeedURL": "$(TETHER_UPDATE_FEED_URL)",

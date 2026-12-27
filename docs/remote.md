@@ -111,21 +111,31 @@ install one. Older Macs and Macs that cannot report a catalog omit this section.
 
 ### Joining a fleet
 
-1. Ask the hub administrator to run `tether hub host add "Studio Mac"` and give you this Mac’s
-   host token privately. This is not a member invitation or an API token. Before copying it,
+1. Ask the hub administrator to choose **Add computer** in the dashboard’s **Settings → Hub**, or to
+   run `tether hub host add "Studio Mac"`, and to give you the `tether join` command privately. Its
+   link works once, within an hour. Before copying it,
    turn off **Edit ▸ Automatically Sync Pasteboard** in Simulator so a member cannot paste
    [your Mac’s clipboard](fleet-sessions.md#simulators-and-the-macs-clipboard) in a shared simulator.
 2. In the Mac app, open **Settings ▸ Remote** and turn on **Allow Remote Control**. An agent
    turning it on for this run does not count. You need neither **Allow on This Network** nor
    **Allow over Tailscale** for the hub.
-3. Choose **Join Fleet…**. Enter the hub’s origin (for example `https://fleet.example.com`, or
-   `http://127.0.0.1:48640` for a hub on this Mac) and put the token in **Host Token**, never
-   in the address. Choose **Join Fleet**. **Fleet Status** shows the name the hub gave this Mac
-   or why the connection failed and whether Tether will retry.
+3. Choose **Join Fleet…** and paste the command or its link in **Join Link**. Choose whether the
+   fleet gets all simulators and emulators, also new ones, or only the ones you tick. Then choose
+   **Join Fleet**. **Fleet Status** shows the name the hub gave this Mac or why the connection failed
+   and whether Tether will retry.
+
+With **Use a host token instead**, enter the hub’s origin (for example `https://fleet.example.com`, or
+`http://127.0.0.1:48640` for a hub on this Mac) and the host token that is shown beside the command. It
+is not a member invitation or an API token.
+
+**Shared Devices** changes the choice later. A device you leave out is in no list of the fleet. While
+only chosen ones are shared, nobody in the fleet can make or delete a simulator or an emulator on this
+Mac, and an emulator you make again under the name of a deleted one has to be chosen again. Changing
+the choice connects again and turns **Allow Fleet Agents** off.
 
 **Join only a hub you trust.** Every member can pair a browser without asking you. Members see
-the Mac’s load and its simulators and emulators. Real devices are private by default. The browser permissions
-in Remote still apply: check the debugging tools, network capture (which can reveal credentials),
+the Mac’s load and the simulators and emulators you share. Real devices are private by default.
+The browser permissions in Remote still apply: check the debugging tools, network capture (which can reveal credentials),
 device sound and browser microphones before joining. [One person per device](fleet-sessions.md#one-person-per-device) applies
 to these remote clients and local agents. Switching fleet access on or off disconnects remote
 clients. While it’s on, even direct remote connections use the fleet’s device list and separate,

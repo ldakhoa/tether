@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TetherCore
 import TetherHubLink
 import TetherRemoteHost
 
@@ -7,6 +8,8 @@ import TetherRemoteHost
 @Observable
 final class FleetModel {
     static let account = "fleet-enrollment"
+    /// Written and removed to see whether the store takes a token.
+    private static let trialAccount = "fleet-enrollment-trial"
 
     private let hosting: FleetHosting
     private let secrets: any RemoteSecureStore
@@ -18,6 +21,10 @@ final class FleetModel {
     private(set) var usbDevices: [FleetUSBDevices.Choice] = []
     @ObservationIgnored private var usb: FleetUSBDevices?
     private(set) var origin: String?
+    /// The simulators and emulators the fleet gets; nil is all of them.
+    private(set) var devices: Set<DeviceOffer.Chosen>?
+    /// Whether a link is being used now.
+    private(set) var isJoining = false
     private(set) var failure: String?
     private(set) var status = "Off"
     private(set) var health = RemoteModel.Health.off
@@ -49,6 +56,7 @@ final class FleetModel {
         do {
             let saved = try secrets.codable(FleetEnrollment.self, for: Self.account)?.validated()
             origin = saved?.origin
+            devices = saved?.devices
             needsRemoval = false
             if saved == nil, isEnabled {
                 setEnabled(false)
@@ -64,10 +72,52 @@ final class FleetModel {
         }
     }
 
-    func join(address: String, token: String) -> Bool {
+    /// Joins with a link, which works once: what could fail on this Mac is tried before it is used.
+    func join(link text: String, devices: Set<DeviceOffer.Chosen>?) async -> Bool {
+        guard !isJoining else { return false }
+        isJoining = true
+        defer { isJoining = false }
+        failure = nil
+        let link: FleetJoinLink
+        do {
+            link = try FleetJoinLink(text)
+        } catch {
+            failure = error.localizedDescription
+            return false
+        }
+        do {
+            try secrets.set(Data(), for: Self.trialAccount)
+            try secrets.remove(Self.trialAccount)
+        } catch {
+            failure = "This Mac could not save a host token, so the link was not used. Check Keychain access and try again."
+            return false
+        }
+        do {
+            return join(address: link.origin, token: try await hosting.exchange(link), devices: devices)
+        } catch {
+            failure = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Changes which simulators and emulators the fleet gets. The next connection offers them.
+    func setDevices(_ devices: Set<DeviceOffer.Chosen>?) -> Bool {
+        guard var enrollment = read() else { return false }
+        enrollment.devices = devices
+        do {
+            try secrets.setCodable(enrollment, for: Self.account)
+        } catch {
+            failure = "Could not save the choice, so the fleet gets the same devices as before. Check Keychain access and try again."
+            return false
+        }
+        self.devices = devices
+        return true
+    }
+
+    func join(address: String, token: String, devices: Set<DeviceOffer.Chosen>? = nil) -> Bool {
         let enrollment: FleetEnrollment
         do {
-            enrollment = try FleetEnrollment(address: address, token: token)
+            enrollment = try FleetEnrollment(address: address, token: token, devices: devices)
         } catch {
             failure = error.localizedDescription
             return false
@@ -79,6 +129,7 @@ final class FleetModel {
             return false
         }
         origin = enrollment.origin
+        self.devices = devices
         needsRemoval = false
         setEnabled(true)
         return true
@@ -100,6 +151,7 @@ final class FleetModel {
         do {
             try secrets.remove(Self.account)
             origin = nil
+            devices = nil
             needsRemoval = false
         } catch {
             needsRemoval = true

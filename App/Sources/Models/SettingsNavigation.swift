@@ -157,7 +157,7 @@ extension SettingsItem {
         "Lets paired iPhones and iPads on this network see and control your devices."
     )
     static let pairDevice = SettingsItem("Pair a Device", "Shows a code and a QR code to enter on the iPhone or iPad.")
-    static let fleet = SettingsItem("Fleet", "Join a fleet with the hub address and this Mac’s host token.")
+    static let fleet = SettingsItem("Fleet", "Join a fleet with a link, and choose the simulators and emulators it gets.")
     static let browserSavedPasscodes = SettingsItem(
         "Let Browsers Use Saved Passcodes",
         "Every paired browser can unlock an iPhone or iPad with a passcode saved on this Mac without Touch ID. When off, only a browser where you entered it with Remember on can. One saved with Touch ID always asks for your finger here."

@@ -106,7 +106,7 @@ pub(crate) fn write_host(
     writeln!(out)?;
     writeln!(
         out,
-        "Run this on that Mac. It works once, within an hour, and is shown only now:"
+        "Run this on that Mac, or paste it in the Tether app under Settings ▸ Remote ▸ Join Fleet. It works once, within an hour, and is shown only now:"
     )?;
     writeln!(out)?;
     let link = link(origin, secret);
@@ -121,7 +121,7 @@ pub(crate) fn write_host(
     writeln!(out)?;
     writeln!(
         out,
-        "For the Tether app, or a script, use this token instead. It stops working once tether join is run:"
+        "For a script, or an older Tether app, use this token instead. It stops working once the link is used:"
     )?;
     writeln!(out)?;
     writeln!(out, "  {token}")?;

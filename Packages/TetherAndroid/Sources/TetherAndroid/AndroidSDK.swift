@@ -287,6 +287,13 @@ public struct AVD: Sendable, Hashable {
         return Data(SHA256.hash(data: Data(key.utf8))).base64EncodedString()
     }
 
+    /// As `generation(of:)`, without the number of the volume, which can change when the Mac
+    /// restarts.
+    static func identity(of folder: URL) -> String? {
+        guard let folder = DeviceFootprint(folder: folder.resolvingSymlinksInPath()) else { return nil }
+        return Data(SHA256.hash(data: Data("\(folder.inode):\(folder.created)".utf8))).base64EncodedString()
+    }
+
     /// A pointer we cannot read may still describe an installed device. A readable
     /// but malformed or orphaned pointer must not hide the other emulators.
     static func load(iniURL: URL, avdHome: URL, sdkRoot: URL, fileManager: FileManager = .default) throws -> AVD? {

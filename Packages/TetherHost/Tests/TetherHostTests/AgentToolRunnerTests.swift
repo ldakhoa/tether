@@ -5,7 +5,7 @@ import TetherAgent
 import TetherAgentTesting
 import TetherCore
 import TetherCoreTesting
-import TetherHost
+@testable import TetherHost
 @testable import TetherRemoteHost
 
 /// The runner Tether.app and the daemon share: the app keeps its server and, as a Fleet host,
@@ -763,6 +763,23 @@ struct AgentToolRunnerTests {
         let fleet = AgentToolRunner(server: server, fleetRegistry: registry)
         try await fleet.validateLogDevice("FAKE-IPHONE")
         await #expect(throws: RemoteToolRefusal.self) { try await fleet.validateLogDevice("FAKE-PHONE") }
+    }
+
+    @Test func aMacThatSharesChosenDevicesLetsNobodyMakeOrDeleteOne() async throws {
+        let folder = Self.scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let registry = await Self.registry()
+        let server = Self.makeServer(registry: registry, folder: folder)
+        let every = await AgentToolRunner(server: server, fleetRegistry: registry).tools().map(\.name)
+        #expect(AgentToolRunner.managementTools.isSubset(of: every), "The names are those of the core")
+
+        let runner = AgentToolRunner(server: server, fleetRegistry: registry, managesDevices: false)
+        #expect(!runner.managesDevices)
+        #expect(await runner.tools().map(\.name) == every.filter { !AgentToolRunner.managementTools.contains($0) })
+        for (tool, device) in [("create_simulator", ""), ("clone_simulator", "FAKE-IPHONE"), ("duplicate_emulator", "FAKE-IPHONE"), ("delete_simulator", "FAKE-IPHONE")] {
+            let refusal = await #expect(throws: RemoteToolRefusal.self) { try await runner.call(Self.call(tool, on: device)) }
+            #expect(refusal?.message.contains("made or deleted") == true)
+        }
     }
 
     @Test func aFleetHostRefusesARealDeviceBeforeTheCore() async throws {

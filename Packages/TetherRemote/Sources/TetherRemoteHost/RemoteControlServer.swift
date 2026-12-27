@@ -1569,6 +1569,9 @@ public final class RemoteControlServer: Sendable {
     /// allowed.
     public var offersBrowserTools: Bool { toolRunner != nil && allowsBrowserTools }
 
+    /// Whether those tools can make and delete simulators and emulators.
+    public var offersDeviceManagement: Bool { offersBrowserTools && toolRunner?.managesDevices == true }
+
     /// Allows or stops browser calls to the debugging tools, connected or not. A page asks which
     /// tools there are when it connects and again when a call is refused, so it hides its panel
     /// once they are off; a call already running finishes.

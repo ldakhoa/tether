@@ -26,6 +26,25 @@ enum Fixture {
 }
 
 struct AVDTests {
+    /// A saved choice of an emulator is for this one, and not for a later one with its name.
+    @Test func anEmulatorMadeAgainUnderTheSameNameHasAnotherIdentity() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let folder = root.appending(path: "Checkout.avd", directoryHint: .isDirectory)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        let first = try #require(AVD.identity(of: folder))
+        try Data("hw.ramSize=2048".utf8).write(to: folder.appending(path: "config.ini"))
+        #expect(AVD.identity(of: folder) == first, "An edit keeps it")
+
+        // Kept beside it, so that the new folder cannot get the old one's file number.
+        try files.moveItem(at: folder, to: root.appending(path: "Old.avd"))
+        #expect(AVD.identity(of: folder) == nil)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        #expect(try #require(AVD.identity(of: folder)) != first)
+    }
+
     @Test func reviewOpensOnlyTheSavedInstallation() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appending(path: "TetherTest-Review-\(UUID().uuidString)")

@@ -89,11 +89,12 @@ struct FleetModelTests {
 
         init(
             store: FakeFleetStore = FakeFleetStore(), defaults: UserDefaults? = nil, enabled: Bool = true,
-            startError: String? = nil, usb: FleetUSBDevices? = nil
+            startError: String? = nil, usb: FleetUSBDevices? = nil,
+            exchange: @escaping @Sendable (FleetJoinLink) async throws -> String = { _ in throw RemoteRefusal("No hub.") }
         ) {
             shared = FakeRemoteControl(startError: startError)
             let connection = FleetConnection(service: shared, link: link, sessions: sessions, usb: usb)
-            let hosting = FleetHosting(host: host) { _ in connection }
+            let hosting = FleetHosting(host: host, exchange: exchange) { _ in connection }
             fleet = FleetModel(hosting: hosting, secrets: store, preferences: defaults)
             remote = RemoteModel(service: direct, store: defaults, enabled: enabled, fleet: fleet)
         }
@@ -120,6 +121,120 @@ struct FleetModelTests {
         }
         #expect(SecretStorage.adHocBuild.fleetStore() is MemorySecureStore)
         #expect(SecretStorage.memory.fleetStore() is MemorySecureStore)
+    }
+
+    @Test func readsAJoinLinkAndTheCommandAroundIt() throws {
+        let link = address + "/join-mac#a-secret_1"
+        for text in [link, " \(link)\n", "'\(link)'", "tether join '\(link)'", "tether-fleet join \"\(link)\""] {
+            #expect(try FleetJoinLink(text).origin == address)
+        }
+        #expect(!String(reflecting: try FleetJoinLink(link)).contains("a-secret_1"))
+        for text in ["", token, address, address + "/join-mac", address + "/join-mac#", address + "/join#a-secret_1", link + "?x=1", link + " extra"] {
+            #expect(throws: RemoteRefusal.self) { try FleetJoinLink(text) }
+        }
+        // The secret must not cross the network in the clear, nor go to an address with a user in it.
+        for text in ["http://fleet.example.com/join-mac#a", "https://user@fleet.example.com/join-mac#a", address + "/x/join-mac#a"] {
+            #expect(throws: HubLinkError.self) { try FleetJoinLink(text) }
+        }
+    }
+
+    @Test func readsTheHubsAnswerToALink() throws {
+        let joined = #"{"host": {"id": "mac", "name": "Test Mac"}, "token": "\#(token)"}"#
+        #expect(try FleetJoinLink.token(status: 200, answer: Data(joined.utf8)) == token)
+        for (status, answer, told) in [
+            (200, "{}", "Update Tether"), (404, "", "host token"), (502, "<html>", "502"),
+            (403, #"{"error": "This link\u001b does not work any more."}"#, "does not work any more"),
+        ] {
+            let refusal = #expect(throws: RemoteRefusal.self) {
+                try FleetJoinLink.token(status: status, answer: Data(answer.utf8))
+            }
+            let said = refusal?.localizedDescription ?? ""
+            #expect(said.contains(told))
+            #expect(!said.contains("\u{1b}"))
+        }
+    }
+
+    @Test func joinsWithALinkAndSharesOnlyWhatWasChosen() async throws {
+        let store = FakeFleetStore()
+        let used = Mutex<[String]>([])
+        let token = token
+        let fixture = Fixture(store: store) { link in
+            used.withLock { $0.append(link.origin) }
+            return token
+        }
+        let link = address + "/join-mac#a-secret_1"
+        #expect(await !fixture.remote.joinFleet(link: "not a link", devices: nil))
+        // A store that takes no token is found before the link is used up.
+        store.locked.withLock { $0 = true }
+        #expect(await !fixture.remote.joinFleet(link: link, devices: nil))
+        #expect(fixture.fleet.failure?.contains("was not used") == true)
+        #expect(used.withLock { $0 }.isEmpty)
+        store.locked.withLock { $0 = false }
+
+        #expect(await fixture.remote.joinFleet(link: link, devices: [.init("FAKE-IPHONE")]))
+        #expect(used.withLock { $0 } == [address])
+        #expect(await eventually { fixture.link.starts.withLock { $0 } == 1 })
+        #expect(fixture.fleet.origin == address)
+        #expect(fixture.fleet.devices == [.init("FAKE-IPHONE")])
+        let saved = try #require(try store.memory.codable(FleetEnrollment.self, for: FleetModel.account)).validated()
+        #expect(saved.offer == DeviceOffer(chosen: [.init("FAKE-IPHONE")]))
+        #expect(await !fixture.remote.joinFleet(link: link, devices: nil), "It has joined already")
+        #expect(used.withLock { $0 }.count == 1)
+    }
+
+    @Test func aChangedChoiceReconnectsAndLeavingForgetsIt() async throws {
+        let store = FakeFleetStore()
+        let fixture = Fixture(store: store)
+        #expect(fixture.remote.joinFleet(address: address, token: token))
+        #expect(fixture.fleet.devices == nil)
+        #expect(await eventually { fixture.link.starts.withLock { $0 } == 1 })
+        #expect(fixture.remote.setFleetDevices(nil))
+        #expect(fixture.link.stops.withLock { $0 } == 0, "Nothing changed")
+        store.locked.withLock { $0 = true }
+        #expect(!fixture.remote.setFleetDevices([]))
+        #expect(fixture.fleet.devices == nil)
+        store.locked.withLock { $0 = false }
+        #expect(fixture.remote.setFleetDevices([.init("FAKE-IPAD")]))
+        #expect(await eventually { fixture.link.starts.withLock { $0 } == 2 })
+        #expect(fixture.link.stops.withLock { $0 } == 1)
+        #expect(fixture.fleet.isEnabled && !fixture.fleet.allowsAgents)
+        // While fleet access is paused, a change is kept for the next time.
+        fixture.remote.setFleetEnabled(false)
+        #expect(fixture.remote.setFleetDevices([]))
+        #expect(!fixture.fleet.isEnabled)
+        #expect(fixture.fleet.devices == [])
+        fixture.remote.leaveFleet()
+        #expect(fixture.fleet.devices == nil)
+    }
+
+    @Test func anEnrollmentFromBeforeTheChoiceSharesEverything() throws {
+        let old = try JSONDecoder().decode(FleetEnrollment.self, from: Data(#"{"origin": "\#(address)", "token": "\#(token)"}"#.utf8))
+        #expect(try old.validated().devices == nil)
+        #expect(old.offer.includes(FakeBackend.sampleDevices()[0]))
+    }
+
+    @Test func theListTellsTwinsApartAndLeavesRealDevicesOut() {
+        let devices = FakeBackend.sampleDevices()
+        let phone = devices[0]
+        let twin = DeviceDescriptor(
+            id: "TWIN-0002", name: phone.name, kind: .simulator, platform: phone.platform, osVersion: phone.osVersion,
+            modelName: phone.modelName, state: .shutdown, backendID: phone.backendID)
+        let rows = FleetDevicePicker.Row.rows(devices)
+        #expect(rows.map(\.id) == devices.filter { $0.kind != .physical }.map(\.id.rawValue))
+        #expect(!rows.contains { $0.detail.contains("…") })
+        #expect(FleetDevicePicker.Row.rows(devices + [twin]).filter { $0.name == phone.name }.allSatisfy { $0.detail.contains("…") })
+        let emulator = DeviceDescriptor(
+            id: "Test_Emulator", name: "Test Emulator", kind: .emulator, platform: .android, osVersion: "16",
+            modelName: "Test Emulator", state: .shutdown, backendID: phone.backendID)
+        #expect(FleetDevicePicker.Row.rows([emulator]).map(\.detail) == ["Android 16"])
+        #expect(FleetDeviceChoice(nil).devices == nil)
+        #expect(FleetDeviceChoice([]).devices == [])
+        #expect(FleetDevicePicker.Row.rows([emulator])[0].choice == nil, "Nothing tells it from a later one")
+
+        // A chosen device that was deleted counts no more.
+        let choice = FleetDeviceChoice([.init(phone.id), .init("DELETED")])
+        #expect(choice.summary(of: devices) == "1 simulator or emulator")
+        #expect(choice.summary(of: []) == "No simulators or emulators")
     }
 
     @Test func requiresPersistentRemoteConsentAndNeverStartsOnAgentRequest() async throws {
@@ -520,6 +635,18 @@ struct FleetModelTests {
         await host.stoppedAtQuit(["phone"])
         #expect(link.quit.withLock { $0 } == ["leave", "keep", "phone"])
         #expect(link.stops.withLock { $0 } == 1)
+
+        // A simulator the fleet did not have is not named to it.
+        let registry = DeviceRegistry(backends: [FakeBackend(devices: FakeBackend.sampleDevices())])
+        await registry.refresh()
+        let usb = FleetUSBDevices(registry: registry, offer: DeviceOffer(chosen: [.init("FAKE-IPHONE")]))
+        await registry.observeLifecycle(usb)
+        let (chosen, some) = (FleetHost(), FakeFleetLink())
+        try await chosen.activate(
+            FleetConnection(service: FakeRemoteControl(), link: some, sessions: DeviceSessions { _ in }, usb: usb))
+        await chosen.stop(quitting: true)
+        await chosen.stoppedAtQuit(["FAKE-IPAD", "FAKE-IPHONE"])
+        #expect(some.quit.withLock { $0 } == ["leave", "keep", "FAKE-IPHONE"])
 
         // Turning fleet access off is no quit: the link is told nothing more.
         let (other, next) = (FleetHost(), FakeFleetLink())
