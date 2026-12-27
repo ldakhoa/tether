@@ -5,7 +5,7 @@ import TetherAgent
 import TetherAgentTesting
 import TetherCore
 import TetherCoreTesting
-import TetherHost
+@testable import TetherHost
 @testable import TetherRemoteHost
 
 /// The runner Tether.app and the daemon share: the app keeps its server and, as a Fleet host,

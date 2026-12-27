@@ -223,6 +223,10 @@ struct FleetModelTests {
         #expect(rows.map(\.id) == devices.filter { $0.kind != .physical }.map(\.id.rawValue))
         #expect(!rows.contains { $0.detail.contains("…") })
         #expect(FleetDevicePicker.Row.rows(devices + [twin]).filter { $0.name == phone.name }.allSatisfy { $0.detail.contains("…") })
+        let emulator = DeviceDescriptor(
+            id: "Test_Emulator", name: "Test Emulator", kind: .emulator, platform: .android, osVersion: "16",
+            modelName: "Test Emulator", state: .shutdown, backendID: phone.backendID)
+        #expect(FleetDevicePicker.Row.rows([emulator]).map(\.detail) == ["Android 16"])
         #expect(FleetDeviceChoice(nil).identifiers == nil)
         #expect(FleetDeviceChoice([]).identifiers == [])
     }

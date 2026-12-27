@@ -294,7 +294,7 @@ private struct FleetUSBRows: View {
                     }
                 } label: {
                     Label(choice.device.name, systemImage: "cable.connector")
-                    Text("USB · \(choice.device.platform.rawValue) \(choice.device.osVersion) · …\(choice.device.id.rawValue.suffix(4))")
+                    Text("USB · \(choice.device.platform.displayName) \(choice.device.osVersion) · …\(choice.device.id.rawValue.suffix(4))")
                 }
             }
             .confirmationDialog("Share this USB device?", isPresented: Binding(
@@ -343,7 +343,7 @@ private struct JoinFleetSheet: View {
             }
             Form {
                 if usesToken {
-                    TextField("Hub Address", text: $address, prompt: Text("https://fleet.example.com"))
+                    TextField("Hub Address", text: $address, prompt: Text(verbatim: "https://fleet.example.com"))
                         .autocorrectionDisabled()
                     SecureField("Host Token", text: $token)
                         .privacySensitive()
@@ -352,10 +352,10 @@ private struct JoinFleetSheet: View {
                         .privacySensitive()
                 }
                 Toggle("Use a host token instead", isOn: $usesToken)
+                    .padding(.bottom, 8)
+                FleetDevicePicker(choice: $choice)
             }
             .disabled(fleet.isJoining)
-            FleetDevicePicker(choice: $choice)
-                .disabled(fleet.isJoining)
             if let failure = fleet.failure {
                 Text(failure).foregroundStyle(.theme.error)
             }
@@ -374,6 +374,8 @@ private struct JoinFleetSheet: View {
                     .disabled(!remote.canJoinFleet || !isFilled || fleet.isJoining)
             }
         }
+        // The text wraps instead of being cut off when the sheet is offered less height.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(20)
         .frame(width: 460)
         .interactiveDismissDisabled(fleet.isJoining)
@@ -414,7 +416,9 @@ private struct FleetDevicesSheet: View {
             Text("Shared Devices").font(.headline)
             Text("Every member of the fleet can use these without asking you. Changing them disconnects remote clients and turns off Allow Fleet Agents.")
                 .foregroundStyle(.theme.secondaryText)
-            FleetDevicePicker(choice: $choice)
+            Form {
+                FleetDevicePicker(choice: $choice)
+            }
             if let failure = fleet.failure {
                 Text(failure).foregroundStyle(.theme.error)
             }
@@ -430,6 +434,8 @@ private struct FleetDevicesSheet: View {
                 .disabled(choice.identifiers == fleet.devices)
             }
         }
+        // The text wraps instead of being cut off when the sheet is offered less height.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(20)
         .frame(width: 460)
     }
