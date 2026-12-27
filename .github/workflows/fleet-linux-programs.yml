@@ -49,6 +49,9 @@ jobs:
         run: |
           if [[ $GITHUB_EVENT_NAME != workflow_dispatch ]]; then
             echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          elif [[ $TAG =~ ^v0+\.(0*[0-7]\.[0-9]+|0*8\.0+)$ ]]; then
+            echo '::error::Fleet Linux programs require a tag newer than v0.8.0.'
+            exit 1
           elif [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "ref=refs/tags/$TAG" >> "$GITHUB_OUTPUT"
           else
