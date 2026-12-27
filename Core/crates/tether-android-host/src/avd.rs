@@ -23,7 +23,7 @@ pub struct Profile {
     pub density: u32,
 }
 
-pub const PROFILES: [Profile; 4] = [
+pub const PROFILES: [Profile; 5] = [
     Profile {
         name: "phone",
         device: "pixel_5",
@@ -31,6 +31,15 @@ pub const PROFILES: [Profile; 4] = [
         width: 1080,
         height: 2340,
         density: 440,
+    },
+    // Same aspect ratio and size in dp as phone, fewer pixels for the CPU to draw.
+    Profile {
+        name: "phone-live",
+        device: "pixel_5",
+        display_name: "Pixel 5 Live",
+        width: 648,
+        height: 1404,
+        density: 264,
     },
     Profile {
         name: "pixel-9",
@@ -260,6 +269,35 @@ mod tests {
         assert!(pointer.contains("target=android-35\n"));
         world.delete_avd(&name).unwrap();
         assert!(!avd.folder.exists());
+    }
+
+    #[test]
+    fn the_live_profile_preserves_the_layout_and_changes_the_raster() {
+        let phone = Profile::named("phone").unwrap();
+        let live = Profile::named("phone-live").unwrap();
+        assert_eq!(
+            (phone.width, phone.height, phone.density),
+            (1080, 2340, 440)
+        );
+        assert_eq!((live.width, live.height, live.density), (648, 1404, 264));
+        assert_eq!(live.width * phone.density, phone.width * live.density);
+        assert_eq!(live.height * phone.density, phone.height * live.density);
+        assert_ne!(live.display_name, phone.display_name);
+        let folder = tempfile::tempdir().unwrap();
+        let sdk = crate::sdk::tests::fake_sdk(&folder.path().join("sdk"));
+        let mut request = spec(&sdk);
+        request.profile = live;
+        let avd = config(&new_name(true), &request);
+        for entry in [
+            "hw.lcd.width=648",
+            "hw.lcd.height=1404",
+            "hw.lcd.density=264",
+        ] {
+            assert!(avd.lines().any(|line| line == entry), "{entry}");
+        }
+        if cfg!(target_os = "linux") {
+            assert!(avd.lines().any(|line| line == "hw.gpu.mode=lavapipe"));
+        }
     }
 
     #[test]

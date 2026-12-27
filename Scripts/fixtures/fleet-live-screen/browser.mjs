@@ -2,8 +2,9 @@
 // from the hub build. Use a fresh profile and sign in as the fixture's only member.
 import assert from 'node:assert/strict'
 import { compare, pause } from './screen.mjs'
+import { observe } from './display.mjs'
 
-export async function dashboard({ origin, password, until, reserve, captured, small }) {
+export async function dashboard({ origin, password, until, reserve, captured, small, settings, profile, say }) {
     let path = ''
     const request = async (route, body, method = body ? 'POST' : 'GET') => {
         const reply = await fetch('http://127.0.0.1:48642' + path + route, {
@@ -77,6 +78,32 @@ export async function dashboard({ origin, password, until, reserve, captured, sm
             const again = await matches()
             return again && compare(home, again).apart < 4
         })
+        await settings()
+        await until('Settings in the browser and Android', 25, async () => {
+            const page = await matches()
+            return page && compare(home, page).apart > 5
+        })
+        await pause(1500)
+        await script(`(${observe.toString()})(arguments[0])`, canvas)
+        const drags = []
+        for (let i = 0; i < 6; i++) {
+            const [start, end] = i % 2 ? [-0.15, 0.25] : [0.25, -0.15]
+            drags.push(move(start, 0), { type: 'pointerDown', button: 0 },
+                move(end, 320), { type: 'pointerUp', button: 0 }, { type: 'pause', duration: 400 })
+        }
+        for (let round = 0; round < 5; round++) {
+            const visible = round % 2 === 0
+            await script('window.measure.start(arguments[0])', visible)
+            await request('/actions', { actions: [{
+                type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: drags,
+            }] })
+            const result = await script('return window.measure.end()')
+            say('browser scroll ' + JSON.stringify({ profile, round, ...result }))
+            assert.ok(result.draws >= 2 && (!visible || result.changes >= 2))
+            await pause(1500)
+        }
+        await script('window.measure.stop()')
+        await until('the last scrolled page to match', 20, matches)
         await click('End booking')
         assert.ok(await wait('Sessions again', 'location.pathname === "/" && location.hash === "#sessions"'))
     } finally {

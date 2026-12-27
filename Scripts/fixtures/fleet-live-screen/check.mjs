@@ -421,7 +421,14 @@ try {
             })
         }
         if (process.env.CHECK_WEB) {
-            await dashboard({ origin, password, until, reserve, captured, small })
+            const settings = async () => {
+                const { pid } = emulator()
+                const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')
+                assert.equal(args[args.indexOf('-gpu') + 1], 'lavapipe')
+                await command(...adb('shell', 'am', 'start', '-W', '-a', 'android.settings.SETTINGS'))
+                await until('Settings to be in front', 30, async () => (await resumed()).startsWith('com.android.settings/'))
+            }
+            await dashboard({ origin, password, until, reserve, captured, small, settings, profile, say })
         } else {
             await swipe(await reserve())
         }

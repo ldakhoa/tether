@@ -29,7 +29,7 @@ jobs:
   screen:
     name: Live screen of a Linux emulator
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -97,7 +97,7 @@ jobs:
           docker cp "$page:/src/Packages/TetherRemote/Sources/TetherRemoteHost/Web" "$RUNNER_TEMP/web"
           echo "CHECK_WEB=$RUNNER_TEMP/web" >> "$GITHUB_ENV"
       - name: Watch and touch an emulator
-        timeout-minutes: 20
+        timeout-minutes: 38
         env:
           CHECK_HUB: Core/target/debug/tether-hub
           CHECK_FLEET: Core/target/debug/tether-fleet
@@ -109,7 +109,10 @@ jobs:
             driver=$!
             trap 'kill "$driver" || true' EXIT
           fi
-          node Scripts/fixtures/fleet-live-screen/check.mjs
+          test -n "$CHECK_WEB"
+          for entry in 1:phone 2:phone-live 3:phone-live 4:phone; do
+            CHECK_PROFILE="${entry#*:}" CHECK_OUT="$CHECK_OUT/${entry%:*}" node Scripts/fixtures/fleet-live-screen/check.mjs
+          done
       - name: Keep the logs and pictures, without tokens
         if: always()
         uses: actions/upload-artifact@v7

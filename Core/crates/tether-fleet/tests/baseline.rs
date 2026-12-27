@@ -80,6 +80,24 @@ fn numbered_baselines_are_explicit_private_and_immutable() {
 }
 
 #[test]
+fn only_a_linux_worker_can_make_a_live_emulator_recipe() {
+    let dir = pool();
+    let root = dir.path();
+    let spec = "phone-live@system-images/android-35/google_apis/x86_64/";
+    let create = |name: &str, image: &str, ok| run(root, "create", &[name, "--android", image], ok);
+    create("demo@1", "phone-live@image", false);
+    let recipe = create("demo@1", spec, cfg!(target_os = "linux"));
+    if cfg!(target_os = "linux") {
+        assert_eq!(recipe["spec"], spec);
+        let pin = recipe["pin"].as_str().unwrap();
+        assert_eq!(run(root, "show", &[pin], true), recipe);
+        create("demo@1", EMULATOR, false);
+    } else {
+        assert_eq!(run(root, "list", &[], true)["items"], serde_json::json!([]));
+    }
+}
+
+#[test]
 fn baseline_input_never_reads_guest_storage_or_accepts_shell_commands() {
     let dir = pool();
     let root = dir.path();
