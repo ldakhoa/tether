@@ -3,7 +3,7 @@
 // after it still show something.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { renameSync, writeFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import * as customer from './customer.mjs'
@@ -122,6 +122,43 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
         assert.ok(fleet.mostStarts <= 1, `${fleet.mostStarts} started at once`)
         return measure(fleet)
     })
+    if (LINUX && process.env.CHECK_UPDATES === '1') {
+        await run('updates', 'the hub follows permission changes for all workers of one user service', { needs: ['workers-unit', 'ready'] }, async () => {
+            const names = Array.from({ length: slots }, (_, i) => `slot-${i + 1}`)
+            const config = JSON.parse(await fleet.read(fleet.file))
+            const change = async file => {
+                await fleet.write(fleet.file + '.next', JSON.stringify(file))
+                renameSync(fleet.file + '.next', fleet.file)
+            }
+            const check = async allowed => {
+                const local = await fleet.json(fleet.worker(['worker', 'check', fleet.file, '--json']))
+                assert.equal(local.hub_updates, allowed)
+                return until(`the hub to report takes_updates=${allowed}`, 40, async () => {
+                    const { hosts } = await fleet.json(fleet.hub(['status', '--json']))
+                    const rows = hosts.filter(h => names.includes(h.name) && h.connected)
+                    const machine = rows[0]?.update_machine
+                    return rows.length === slots && typeof machine === 'string' && machine.length > 0 &&
+                        rows.every(h => h.update_machine === machine && h.takes_updates === allowed) && rows
+                }, 2000)
+            }
+            const before = await check(false)
+            try {
+                await change({ ...config, hub_updates: true })
+                const current = await check(true)
+                assert.equal(current[0].update_machine, before[0].update_machine)
+                // Ask for the version already installed. No download or service restart is needed.
+                const version = current[0].tether_version
+                assert.ok(version && current.every(h => h.tether_version === version))
+                const result = await fleet.json(fleet.hub(['host', 'update', names[0], '--version', version, '--json']))
+                assert.equal(result.settled, true)
+                assert.deepEqual(result.hosts.map(h => h.result), ['current'])
+                assert.deepEqual(result.hosts[0].workers.map(h => h.name).sort(), names.sort())
+            } finally {
+                await change(config)
+            }
+            await check(false)
+        })
+    }
     await run('listed', 'the list says what the machine is, and nothing that belongs to it', { needs: ['ready'] }, async () => {
         const { stdout } = await fleet.client(['devices', 'list', '--platform', 'android', '--capabilities', 'single_use', '--json'],
             { env: { TETHER_HUB_URL: fleet.origin } })
@@ -236,12 +273,15 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
             const link = /tether-fleet join '([^']+)'/.exec(stdout)?.[1]
             assert.ok(link, 'host add printed no link')
             fleet.scrubber.add(link.split('#')[1])
-            await fleet.worker(['join', link, '--android', '35', '--yes', '--json'], joined)
+            const updates = process.env.CHECK_UPDATES === '1'
+            const allow = updates ? ['--allow', 'installs,updates'] : []
+            await fleet.worker(['join', link, '--android', '35', ...allow, '--yes', '--json'], joined)
             const status = await until('the joined machine to have a device', 600, async () => {
                 const status = await fleet.json(fleet.worker(['join', 'status', '--json'], { ...joined, status: null }))
                 assert.equal(status.running, true, 'it does not run')
                 return status.ready === 1 && status
             }, 2000)
+            assert.equal(status.allowed.includes('updates'), updates)
             await fleet.connect('from-join')
             await fleet.answers('from-join')
             await fleet.client(['device', 'disconnect', 'from-join'])
