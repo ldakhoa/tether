@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { waitForKeyboardGuest } from './keyboard-ready.mjs'
+import { spareCores, waitForKeyboardGuest, waitForKeyboardHost } from './keyboard-ready.mjs'
 
 const id = '12345678-1234-1234-1234-123456789ABC'
 const name = 'TetherTest-Flow-12345678-ABC'
@@ -62,4 +62,27 @@ test('fail on an unrelated command error and reject a late third response', asyn
     const guest = fixture([...Array(41).fill(6000), 800, 800, 400])
     await assert.rejects(guest.start(), /readiness timed out/)
     assert.equal(guest.probes.at(-1), 400)
+})
+
+test('do not treat a missing CPU sample or a changing CPU count as a spare core', () => {
+    const start = { count: 3, idle: 500, total: 1500 }
+    assert.equal(spareCores(start, start), 0)
+    assert.equal(spareCores(start, { count: 4, idle: 700, total: 1800 }), 0)
+    assert.equal(spareCores(start, { count: 3, idle: 1000, total: 1800 }), 0)
+    assert.equal(spareCores(start, { count: 3, idle: 600, total: 1800 }), 1)
+})
+
+test('wait for five samples after the last busy interval and stop at the ceiling', async () => {
+    let time = 0
+    const wait = async ms => { time += ms }
+    let idle = 0
+    const sample = () => {
+        if (time !== 15000) idle += 5000
+        return { count: 3, total: time * 3, idle }
+    }
+    assert.equal(await waitForKeyboardHost(sample, () => time, wait), 40000)
+    time = 0
+    await assert.rejects(waitForKeyboardHost(() => ({ count: 3, total: time * 3, idle: time / 2 }),
+        () => time, wait), /No spare CPU/)
+    assert.equal(time, 1200000)
 })

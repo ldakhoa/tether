@@ -232,9 +232,7 @@ struct SimulatorReplayKeyboardLiveTests {
             let web = try await keyboardApp(in: root, web: true)
             try await session.installApp(at: web)
             try await session.launchApp(bundleID: webFixtureIdentifier, options: AppLaunchOptions())
-            let page = ContinuousClock.now
             try await waitForWebState("webReady", in: session, within: .seconds(90))
-            print("First page", page.duration(to: .now))
             try await session.uninstallApp(bundleID: webFixtureIdentifier)
         }
     }
@@ -377,14 +375,7 @@ struct SimulatorReplayKeyboardLiveTests {
             }
             try await waitFor("webReady")
             await #expect(throws: DeviceError.self) { try await session.typeText("unfocused") }
-            let target = CGPoint(x: 112, y: 170)
-            let beforeTap = ContinuousClock.now
-            let current = try? await session.uiTree().flattened()
-            let hit = try? await session.accessibilityHitTest(at: target)
-            print("Web target", current?.count ?? 0, current?.contains { $0.label == "Sample code" && $0.frame.contains(target) } == true,
-                  hit != nil, hit?.label == "Sample code", hit?.role == "TextField", hit?.frame.contains(target) == true,
-                  beforeTap.duration(to: .now))
-            try await session.tap(at: target)
+            try await session.tap(at: CGPoint(x: 112, y: 170))
             try await waitFor("webFocus")
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) { try await session.typeText("refuse") }
             await #expect(throws: Never.self) { try await session.typeText("accepted") }
@@ -428,22 +419,11 @@ struct SimulatorReplayKeyboardLiveTests {
     }
 
     private func waitForWebState(_ status: String, in session: SimulatorSession, within limit: Duration) async throws {
-        let began = ContinuousClock.now
-        let deadline = began + limit
+        let deadline = ContinuousClock.now + limit
         var transition = KeyboardTransition()
         while ContinuousClock.now < deadline {
-            let snapshot = try? await session.uiTree().flattened()
-            let found = snapshot?.contains { $0.identifier == status } == true
-            if status == "webFocus" || status == "webReady" {
-                let state = ["webReady", "webFocus", "webBlur", "touchedCode", "touchedOther"].map { label in
-                    snapshot?.contains { $0.identifier == label } == true ? 1 : 0
-                }
-                print("Web marker", status, snapshot?.count ?? 0, state, began.duration(to: .now))
-                if transition.stable(found) { return }
-            } else if found {
-                print("Web edit observed", status, began.duration(to: .now))
-                return
-            }
+            let found = (try? await session.uiTree().flattened().contains { $0.identifier == status }) == true
+            if status == "webFocus" ? transition.stable(found) : found { return }
             // real-time: WebKit reports its state through the fixture's accessibility labels.
             try await Task.sleep(for: .milliseconds(250))
         }

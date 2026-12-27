@@ -44,15 +44,9 @@ public enum SimulatorTextInput {
             hello.bundleIdentifier == bundleID, !Task.isCancelled else { return .unavailable }
         // An older probe must refuse replacement, never treat it as an ordinary insertion.
         let method = replace ? "replaceText" : "insertText"
-        let measure = ProcessInfo.processInfo.environment["TETHER_SIM_CHECK_KEYBOARD_START"] == "1"
-        let began = ContinuousClock.now
         guard let response = try? await connection.request(
             method, params: ["text": .string(text), "web": .bool(web)], timeout: .seconds(3), operation: "typing"),
-            let reply = try? response.result(Reply.self) else {
-            if measure { print("Edit timing", method, web, "no reply", began.duration(to: .now)) }
-            return .unknown
-        }
-        if measure { print("Edit timing", method, web, reply.status.rawValue, began.duration(to: .now)) }
+            let reply = try? response.result(Reply.self) else { return .unknown }
         return reply.status
     }
 }

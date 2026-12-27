@@ -43,7 +43,7 @@ SwiftUI binding, including controls that override Paste and a delegate that edit
 itself. A local WKWebView fixture checks focus changes, cancellation, length limits, page
 resets, multiline text and password entry. Both apps exercise direct replacement, including
 edits the app refuses. A canceled web edit must preserve the selection as well as the text.
-The test then verifies that resetting the last keyboard on the disposable iPhone simulator
+Another test verifies that resetting the last keyboard on the disposable iPhone simulator
 leaves its language list intact. These tests use no pasteboard.
 
 With Flutter on `PATH`, run `make test-flow-flutter FLOW_IOS=26-3`. The test
@@ -89,9 +89,12 @@ run them again while the label is present. When starting the workflow manually, 
 `frame` for the same checks or `keyboard` to run `make test-flow-keyboard` on its own.
 The workflow selects the newest installed iOS runtime (26 or later) that supports
 iPhone 17 and fails if none match.
-On a hosted runner, the keyboard suite waits for the disposable iPhone to respond
-and runs one extra test. It opens the first keyboard without typing, checks focus
-and removes the fixture. The three editing and reset tests keep their own time limits.
+
+On a hosted runner, the keyboard suite builds the accessibility reader before boot
+and waits for the guest to answer preference queries. It checks keyboard reset
+before opening either app. One extra test opens the first keyboard, checks focus
+and waits for the first WebKit page without typing. It removes both apps. The
+editing tests use fresh installations and keep their original time limits.
 
 The **Fleet virtual devices** workflow runs the live checks on manual dispatch from the
 default branch only. It is off unless the repository variable `TETHER_DEVICE_CI` is `1`. Use
