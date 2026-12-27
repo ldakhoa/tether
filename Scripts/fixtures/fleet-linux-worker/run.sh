@@ -27,7 +27,6 @@
 # Variables, all optional:
 #   CHECK_OUT          folder for the logs, without tokens (default: build/fleet-linux-worker)
 #   CHECK_SLOTS        emulators at once, 1 or 2 (default 2; 1 on a Mac)
-#   CHECK_AOSP         1 for the stock Android 35 image instead of Google APIs
 #   CHECK_MINUTES      no step starts after this time (default 25)
 #   CHECK_FOLDER       where the private folder of the run goes (default: your home folder)
 #   CHECK_BUILT        a folder made with "build", in place of the next ones
@@ -52,10 +51,8 @@ system=$(uname -s)
   [[ $part == build || -x $ANDROID_HOME/emulator/emulator && -x $ANDROID_HOME/platform-tools/adb ]] ||
   fail 'ANDROID_HOME does not name an Android SDK with an emulator and platform-tools.'
 case "$(uname -m)" in x86_64) abi=x86_64 ;; arm64|aarch64) abi=arm64-v8a ;; *) fail 'This processor runs no emulator.' ;; esac
-tag=google_apis
-if [[ ${CHECK_AOSP:-} == 1 ]]; then tag=default; fi
-[[ $part == build || -d $ANDROID_HOME/system-images/android-35/$tag/$abi ]] ||
-  fail "Install the image system-images;android-35;$tag;$abi first."
+[[ $part == build || -d $ANDROID_HOME/system-images/android-35/google_apis/$abi ]] ||
+  fail "Install the image system-images;android-35;google_apis;$abi first."
 for tool in node python3 jq zip; do command -v "$tool" >/dev/null || fail "$tool is missing."; done
 
 if [[ -n ${CHECK_BUILT:-} ]]; then
