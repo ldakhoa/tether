@@ -333,8 +333,8 @@ try {
         for (const [from, to] of [[0.8, 0.2], [0.2, 0.8], [0.2, 0.8]]) {
             const [before, own] = [shown(screen), captured({ turned: true })]
             await screen.drag([from, 0.5], [to, 0.5])
-            await still(screen)
-            const [after, now] = [shown(screen), captured({ turned: true })]
+            const now = await screen.afterDrag(own, () => captured({ turned: true }))
+            const after = shown(screen)
             moved.push(compare(after, before).apart)
             itself.push(compare(now, own).apart)
             behind.push(compare(before, own).apart, compare(after, now).apart)
@@ -401,24 +401,22 @@ try {
         const account = await fetch(origin + '/api/account', { headers: { cookie } })
         assert.equal(account.status, 200)
         const tokenId = (await account.json()).tokens.find(one => one.name === 'Watcher').id
-        const booking = new URL('/api/account/bookings/' + bookingId(), origin)
-        const reserve = async () => {
+        const web = process.env.CHECK_WEB
+        const id = web ? await dashboard({ origin, password, until, captured, small }) : bookingId()
+        const booking = new URL('/api/account/bookings/' + id, origin)
+        if (!web) {
             const response = await fetch(booking, {
                 method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
                 body: JSON.stringify({ platform: 'android', baseline: 'pixel@1', tokenId, capabilities: 'screen',
                     create: false, allowDownload: false, leaseSeconds: 300, waitSeconds: 120 }),
             })
             assert.equal(response.status, 200)
-            return until('a dashboard reservation', 130, async () => {
+            const row = await until('a dashboard reservation', 130, async () => {
                 const answer = await fetch(booking + '?tokenId=' + tokenId, { headers: { cookie } })
                 const receipt = await answer.json()
                 return receipt.browserScreen && receipt
             })
-        }
-        if (process.env.CHECK_WEB) {
-            await dashboard({ origin, password, until, reserve, captured, small })
-        } else {
-            await swipe(await reserve())
+            await swipe(row)
         }
         await until('the end of the dashboard booking', 60, async () => {
             const answer = await fetch(booking + '?tokenId=' + tokenId, { headers: { cookie } })

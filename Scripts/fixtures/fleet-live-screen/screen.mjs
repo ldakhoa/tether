@@ -91,6 +91,23 @@ export class Screen {
         }
     }
 
+    /// The last drag can reach the display after the H.264 stream goes quiet.
+    /// Take the first stable pair, even if the picture later fails the comparison.
+    async afterDrag(before, capture, wait = pause) {
+        const limit = performance.now() + 15_000
+        let previous = before
+        while (performance.now() < limit) {
+            const count = this.pictures.length
+            await wait(1500)
+            if (this.closed || this.ended) throw new Error('the socket ended after a drag')
+            const current = capture()
+            if (performance.now() > limit) break
+            if (this.pictures.length === count && previous.equals(current)) return current
+            previous = current
+        }
+        throw new Error('the screen did not settle after a drag within 15 s')
+    }
+
     /// A quiet socket alone cannot tell whether a slow Android guest has finished scrolling.
     /// Compare independent device captures around the full sample, keeping the socket open.
     async checkIdle(capture, wait = pause) {
