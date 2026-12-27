@@ -177,7 +177,7 @@ struct FleetModelTests {
         #expect(fixture.fleet.origin == address)
         #expect(fixture.fleet.devices == ["FAKE-IPHONE"])
         let saved = try #require(try store.memory.codable(FleetEnrollment.self, for: FleetModel.account)).validated()
-        #expect(saved.offer == DeviceOffer(devices: ["FAKE-IPHONE"], leavesRealDevicesOut: true))
+        #expect(saved.offer == DeviceOffer(virtualIDs: ["FAKE-IPHONE"]))
         #expect(await !fixture.remote.joinFleet(link: link, devices: nil), "It has joined already")
         #expect(used.withLock { $0 }.count == 1)
     }
@@ -625,6 +625,18 @@ struct FleetModelTests {
         await host.stoppedAtQuit(["phone"])
         #expect(link.quit.withLock { $0 } == ["leave", "keep", "phone"])
         #expect(link.stops.withLock { $0 } == 1)
+
+        // A simulator the fleet did not have is not named to it.
+        let registry = DeviceRegistry(backends: [FakeBackend(devices: FakeBackend.sampleDevices())])
+        await registry.refresh()
+        let usb = FleetUSBDevices(registry: registry, offer: DeviceOffer(virtualIDs: ["FAKE-IPHONE"]))
+        await registry.observeLifecycle(usb)
+        let (chosen, some) = (FleetHost(), FakeFleetLink())
+        try await chosen.activate(
+            FleetConnection(service: FakeRemoteControl(), link: some, sessions: DeviceSessions { _ in }, usb: usb))
+        await chosen.stop(quitting: true)
+        await chosen.stoppedAtQuit(["FAKE-IPAD", "FAKE-IPHONE"])
+        #expect(some.quit.withLock { $0 } == ["leave", "keep", "FAKE-IPHONE"])
 
         // Turning fleet access off is no quit: the link is told nothing more.
         let (other, next) = (FleetHost(), FakeFleetLink())

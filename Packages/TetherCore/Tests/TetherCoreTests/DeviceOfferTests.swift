@@ -55,6 +55,22 @@ import TetherCoreTesting
         ("unpair", { try await $0.unpairDevice($1) }),
     ]
 
+    /// The ID of an emulator is often its plain name, which a simulator may have as well.
+    @Test func aTickedDeviceIsNotMistakenForOneWithItsIDAsName() {
+        func device(_ id: DeviceID, _ kind: DeviceKind) -> DeviceDescriptor {
+            DeviceDescriptor(
+                id: id, name: "Checkout", kind: kind, platform: kind == .emulator ? .android : .iOS, osVersion: "18.0",
+                modelName: "Test Model", state: .shutdown, backendID: "fake")
+        }
+        let offer = DeviceOffer(virtualIDs: ["Checkout"])
+        #expect(offer.includes(device("Checkout", .emulator)))
+        #expect(!offer.includes(device("00000000-0000-0000-0000-00000000A001", .simulator)))
+        #expect(offer.includes(device("REAL", .physical)), "Real devices are chosen elsewhere")
+        #expect(!offer.includes(newDevice: "Checkout", kind: .simulator))
+        #expect(!offer.includes(newDevicesFor: .android) && !offer.includes(newDevicesFor: .iOS))
+        #expect(!DeviceOffer(virtualIDs: []).includes(device("Checkout", .emulator)))
+    }
+
     @Test func aHiddenDeviceIsAnsweredLikeOneThatDoesNotExist() async throws {
         let backend = FakeBackend(devices: FakeBackend.sampleDevices() + [Self.pixel])
         let before = try await backend.devices()

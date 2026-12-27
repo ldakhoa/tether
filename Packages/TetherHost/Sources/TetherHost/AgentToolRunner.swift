@@ -10,6 +10,9 @@ public final class AgentToolRunner: RemoteAppLogRunner {
     private let unlock: BrowserUnlock?
     private let requests: BrowserRequests?
     private let fleetRegistry: DeviceRegistry?
+    private let makesDevices: Bool
+    /// The tools that leave a new simulator or emulator on the Mac.
+    static let makingTools: Set<String> = ["create_simulator", "clone_simulator", "duplicate_emulator"]
     private let isAttended: @Sendable () async -> Bool
     private let validateLog: @Sendable (String) async throws -> Void
 
@@ -20,14 +23,16 @@ public final class AgentToolRunner: RemoteAppLogRunner {
 
     /// The runner for Tether.app, which keeps `server` alive. With `fleetRegistry`, every call
     /// that names a device must name a simulator or emulator in it, and app logs are followed only
-    /// then.
+    /// then. Without `makesDevices` the tools that make one are neither listed nor run: the fleet
+    /// gets chosen devices only, so nobody there could use or delete a new one.
     public init(
-        server: TetherAgentServer, fleetRegistry: DeviceRegistry? = nil, unlock: BrowserUnlock? = nil, requests: BrowserRequests? = nil
+        server: TetherAgentServer, fleetRegistry: DeviceRegistry? = nil, makesDevices: Bool = true, unlock: BrowserUnlock? = nil, requests: BrowserRequests? = nil
     ) {
         self.unlock = fleetRegistry == nil ? unlock : nil
         self.requests = fleetRegistry == nil ? requests : nil
         self.server = { server }
         self.fleetRegistry = fleetRegistry
+        self.makesDevices = makesDevices
         isAttended = { true }
         validateLog = { deviceID in
             guard let fleetRegistry else { throw CancellationError() }
@@ -48,6 +53,7 @@ public final class AgentToolRunner: RemoteAppLogRunner {
         self.requests = requests
         self.server = { [weak server] in server }
         fleetRegistry = nil
+        makesDevices = true
         self.isAttended = isAttended
         validateLog = { [weak server] _ in
             guard server != nil else { throw CancellationError() }
@@ -79,7 +85,7 @@ public final class AgentToolRunner: RemoteAppLogRunner {
         // the network tools on the person's capture permission.
         let attended = await isAttended()
         var tools = (server()?.remoteTools(networkCapture: true) ?? [])
-            .filter { attended || !$0.asksThePerson }
+            .filter { (attended || !$0.asksThePerson) && (makesDevices || !Self.makingTools.contains($0.name)) }
             .map { RemoteTool(name: $0.name, title: $0.title) }
         if let unlock, server() != nil { tools += unlock.tools(attended: attended) }
         if let requests, server() != nil { tools.append(requests.tool) }
@@ -104,6 +110,9 @@ public final class AgentToolRunner: RemoteAppLogRunner {
         let server: TetherAgentServer
         do {
             server = try liveServer()
+            if !makesDevices, Self.makingTools.contains(call.tool) {
+                throw RemoteToolRefusal("This Mac shares only the devices its owner chose, so no new ones can be made on it.")
+            }
             if let fleetRegistry, !call.deviceID.isEmpty {
                 try await Self.checkFleetDevice(call.deviceID, in: fleetRegistry)
             }

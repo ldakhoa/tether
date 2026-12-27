@@ -23,31 +23,33 @@ public struct DeviceOffer: Sendable, Equatable {
     /// offers all of them.
     public var devices: [String]?
     public var virtualDevices: VirtualDevices
-    /// Whether `devices` names simulators and emulators only. A real device is then offered
-    /// whatever the list says, as whoever makes the registry has already chosen it.
-    public var leavesRealDevicesOut: Bool
+    /// The IDs of the only simulators and emulators offered, for a list a person ticked: another
+    /// device that has one of them as its name is not meant. Nil sets no such limit. It says
+    /// nothing about real devices, and nothing can be created while it is set, as the ID of a new
+    /// device is not known yet.
+    public var virtualIDs: Set<DeviceID>?
 
-    public init(devices: [String]? = nil, virtualDevices: VirtualDevices = .all, leavesRealDevicesOut: Bool = false) {
+    public init(devices: [String]? = nil, virtualDevices: VirtualDevices = .all, virtualIDs: Set<DeviceID>? = nil) {
         self.devices = devices
         self.virtualDevices = virtualDevices
-        self.leavesRealDevicesOut = leavesRealDevicesOut
+        self.virtualIDs = virtualIDs
     }
 
     public func includes(_ device: DeviceDescriptor) -> Bool {
         guard virtualDevices.includes(device.kind) else { return false }
-        if leavesRealDevicesOut, device.kind == .physical { return true }
+        if device.kind != .physical, let virtualIDs, !virtualIDs.contains(device.id) { return false }
         return devices?.contains { Self.entry($0, names: device) } ?? true
     }
 
     /// Whether any device this Mac may create for `platform` could be offered.
     public func includes(newDevicesFor platform: DevicePlatform) -> Bool {
-        virtualDevices.includes(platform == .android ? .emulator : .simulator)
+        virtualIDs == nil && virtualDevices.includes(platform == .android ? .emulator : .simulator)
     }
 
     /// Whether a device that is about to get this name would be offered. Its ID is not known yet,
     /// so only the names decide.
     public func includes(newDevice name: String, kind: DeviceKind) -> Bool {
-        virtualDevices.includes(kind) && devices?.contains { Self.same($0, name) } ?? true
+        (virtualIDs == nil || kind == .physical) && virtualDevices.includes(kind) && devices?.contains { Self.same($0, name) } ?? true
     }
 
     /// The entries no device of `listed` answers to, as they were written.

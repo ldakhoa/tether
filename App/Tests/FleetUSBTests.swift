@@ -60,7 +60,7 @@ struct FleetUSBTests {
         }
         let local = DeviceRegistry(backends: [backend])
         await local.refresh()
-        let offer = DeviceOffer(devices: ["FAKE-IPHONE"], leavesRealDevicesOut: true)
+        let offer = DeviceOffer(virtualIDs: ["FAKE-IPHONE"])
         let usb = FleetUSBDevices(registry: local, offer: offer)
         await local.observeLifecycle(usb)
         #expect(usb.scope("FAKE-IPHONE") == .full)

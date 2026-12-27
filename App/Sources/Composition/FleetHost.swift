@@ -26,7 +26,7 @@ struct FleetEnrollment: Codable, Sendable, CustomStringConvertible, CustomDebugS
         self.devices = devices
     }
 
-    var offer: DeviceOffer { DeviceOffer(devices: devices, leavesRealDevicesOut: true) }
+    var offer: DeviceOffer { DeviceOffer(virtualIDs: devices.map { Set($0.map { DeviceID($0) }) }) }
 
     var description: String { origin }
     var debugDescription: String { description }
@@ -79,8 +79,8 @@ actor FleetHost: AgentDeviceHolds {
     private var connection: FleetConnection?
     private var closed = false
     private var stopping = false
-    /// The link that was there when Tether began to quit.
-    private var left: (any FleetLink)?
+    /// The connection that was there when Tether began to quit.
+    private var left: FleetConnection?
     /// Connections that stopped while they still had something to clean up on a device (a call
     /// that outlived its wait, a cleanup that failed and is being tried again). Each stays
     /// responsible for those devices, and only those are refused until it is done with them.
@@ -132,7 +132,7 @@ actor FleetHost: AgentDeviceHolds {
         if quitting { closed = true }
         guard let connection else { return }
         stopping = true
-        if quitting { left = connection.link }
+        if quitting { left = connection }
         access.valid.withLock { $0 = false }
         self.connection = nil
         connection.usb?.reset()
@@ -148,9 +148,10 @@ actor FleetHost: AgentDeviceHolds {
     }
 
     /// Tether shut `devices` down for its owner while it quits. The fleet hears of it after the
-    /// next start.
+    /// next start, of the devices it had.
     func stoppedAtQuit(_ devices: [String]) async {
-        await left?.keepStops(of: devices)
+        guard let left else { return }
+        await left.link.keepStops(of: devices.filter { left.sharedID($0) != nil })
     }
 
     func agentCall(deviceID: String) async -> String? {
@@ -258,7 +259,7 @@ struct FleetHosting: Sendable {
             usb.bind(to: devices, sessions: sessions)
             let remote = LiveRemoteControl(
                 registry: devices, store: MemorySecureStore(),
-                toolRunner: AgentToolRunner(server: server, fleetRegistry: registry), sessions: sessions
+                toolRunner: AgentToolRunner(server: server, fleetRegistry: registry, makesDevices: enrollment.devices == nil), sessions: sessions
             )
             do {
                 let link = try enrollment.link(
