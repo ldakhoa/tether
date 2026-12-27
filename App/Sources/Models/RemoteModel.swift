@@ -221,9 +221,31 @@ final class RemoteModel {
     private var wantsFleet: Bool { canJoinFleet && fleet?.isEnabled == true }
 
     @discardableResult
-    func joinFleet(address: String, token: String) -> Bool {
-        guard canJoinFleet, let fleet, !fleet.isEnabled, fleet.join(address: address, token: token) else { return false }
+    func joinFleet(address: String, token: String, devices: [String]? = nil) -> Bool {
+        guard canJoinFleet, let fleet, !fleet.isEnabled,
+              fleet.join(address: address, token: token, devices: devices) else { return false }
         transition(to: true)
+        return true
+    }
+
+    func joinFleet(link: String, devices: [String]?) async -> Bool {
+        guard canJoinFleet, let fleet, !fleet.isEnabled, await fleet.join(link: link, devices: devices) else { return false }
+        // The link is used up. When remote control was turned off meanwhile, the Mac keeps its
+        // place in the fleet and connects once someone turns both on.
+        if canJoinFleet { transition(to: true) } else { fleet.setEnabled(false) }
+        return true
+    }
+
+    /// Changes which devices the fleet gets, and connects again when it is on.
+    @discardableResult
+    func setFleetDevices(_ devices: [String]?) -> Bool {
+        guard let fleet else { return false }
+        guard devices != fleet.devices else { return true }
+        guard fleet.setDevices(devices) else { return false }
+        if wantsFleet {
+            setFleetEnabled(false)
+            setFleetEnabled(true)
+        }
         return true
     }
 

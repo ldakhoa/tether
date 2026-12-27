@@ -52,6 +52,34 @@ struct FleetUSBTests {
         }
     }
 
+    /// A simulator that was not chosen is as private as a real device, and sharing a real device
+    /// does not depend on the list.
+    @Test func onlyChosenSimulatorsAreShared() async throws {
+        let backend = FakeBackend(devices: FakeBackend.sampleDevices() + [Self.phone()]) {
+            FakeSession(device: $0, pixelSize: CGSize(width: 360, height: 720), scale: 2)
+        }
+        let local = DeviceRegistry(backends: [backend])
+        await local.refresh()
+        let offer = DeviceOffer(devices: ["FAKE-IPHONE"], leavesRealDevicesOut: true)
+        let usb = FleetUSBDevices(registry: local, offer: offer)
+        await local.observeLifecycle(usb)
+        #expect(usb.scope("FAKE-IPHONE") == .full)
+        #expect(usb.scope("FAKE-IPAD") == .unavailable)
+        #expect(usb.remoteID(for: "FAKE-IPAD") == nil)
+
+        try #require(usb.share(try #require(usb.choices.first)))
+        let fleet = DeviceRegistry(backends: [backend, usb], offer: offer)
+        await fleet.refresh()
+        let alias = try #require(usb.remoteID(for: "TEST-PHONE"))
+        let listed = await fleet.devices().map(\.id.rawValue)
+        #expect(listed.contains("FAKE-IPHONE") && listed.contains(alias))
+        #expect(!listed.contains("FAKE-IPAD"))
+        await #expect(throws: (any Error).self) { try await fleet.boot("FAKE-IPAD") }
+        await #expect(throws: (any Error).self) {
+            _ = try await fleet.cloneSimulator("FAKE-IPHONE", name: "Another")
+        }
+    }
+
     @Test func onlyUnambiguousReadyUSBHardwareIsOffered() async throws {
         var wireless = Self.phone("WIRELESS")
         wireless.connection = .wifi

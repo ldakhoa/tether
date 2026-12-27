@@ -23,14 +23,19 @@ public struct DeviceOffer: Sendable, Equatable {
     /// offers all of them.
     public var devices: [String]?
     public var virtualDevices: VirtualDevices
+    /// Whether `devices` names simulators and emulators only. A real device is then offered
+    /// whatever the list says, as whoever makes the registry has already chosen it.
+    public var leavesRealDevicesOut: Bool
 
-    public init(devices: [String]? = nil, virtualDevices: VirtualDevices = .all) {
+    public init(devices: [String]? = nil, virtualDevices: VirtualDevices = .all, leavesRealDevicesOut: Bool = false) {
         self.devices = devices
         self.virtualDevices = virtualDevices
+        self.leavesRealDevicesOut = leavesRealDevicesOut
     }
 
     public func includes(_ device: DeviceDescriptor) -> Bool {
         guard virtualDevices.includes(device.kind) else { return false }
+        if leavesRealDevicesOut, device.kind == .physical { return true }
         return devices?.contains { Self.entry($0, names: device) } ?? true
     }
 

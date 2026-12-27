@@ -98,15 +98,22 @@ The same page previews updates for selected Macs. Check which workers update tog
 before starting. By default each Mac waits until its agents finish. Use **Latest update**
 to check progress after reopening the page.
 
+### Join from the Mac app
+
+In **Settings ▸ Remote**, turn on **Allow Remote Control**, choose **Join Fleet…** and paste the command
+or its link. The same sheet lets you choose which simulators and emulators the fleet gets. See
+[Joining a fleet](remote.md#joining-a-fleet).
+
 ### Join with a token
 
 The dialog that shows the command, and `tether hub host add`, also show a token, once. It stops
 working once the command is run, so use one or the other. Give the token privately to the person
 operating that Mac. In Tether's
-**Settings ▸ Remote**, enable **Allow Remote Control**, choose **Join Fleet…**, and enter the
-hub address and that host token. Neither LAN nor Tailscale access is required. Use **Allow Fleet
-Access** to pause or resume. See [Joining a fleet](remote.md#joining-a-fleet) for pairing changes,
-token storage and which devices are shared.
+**Settings ▸ Remote**, enable **Allow Remote Control**, choose **Join Fleet…**, turn on **Use a host
+token instead**, and enter the hub address and that host token. Neither LAN nor Tailscale access is
+required. Use **Allow Fleet Access** to pause or resume. See
+[Joining a fleet](remote.md#joining-a-fleet) for pairing changes, token storage and which devices are
+shared.
 
 Alternatively, to run a standalone host (including the [experimental Intel source
 build](standalone.md#intel-macs)), keep the token in a file only you can read and start:

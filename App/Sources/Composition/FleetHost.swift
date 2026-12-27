@@ -9,8 +9,11 @@ import TetherRemoteHost
 struct FleetEnrollment: Codable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     let origin: String
     private let token: String
+    /// The identifiers of the simulators and emulators the fleet gets; nil shares all of them, as
+    /// an enrollment does that was saved before they could be chosen.
+    var devices: [String]?
 
-    init(address: String, token: String) throws {
+    init(address: String, token: String, devices: [String]? = nil) throws {
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = "thub_host_"
         let body = token.dropFirst(prefix.count)
@@ -20,12 +23,15 @@ struct FleetEnrollment: Codable, Sendable, CustomStringConvertible, CustomDebugS
         }
         origin = try HubLink.origin(of: address)
         self.token = token
+        self.devices = devices
     }
+
+    var offer: DeviceOffer { DeviceOffer(devices: devices, leavesRealDevicesOut: true) }
 
     var description: String { origin }
     var debugDescription: String { description }
 
-    func validated() throws -> Self { try Self(address: origin, token: token) }
+    func validated() throws -> Self { try Self(address: origin, token: token, devices: devices) }
 
     func display(_ text: String) -> String {
         String(text.replacingOccurrences(of: token, with: "[redacted]")
@@ -230,6 +236,8 @@ actor FleetHost: AgentDeviceHolds {
 
 struct FleetHosting: Sendable {
     let host: FleetHost
+    /// Uses up a link and returns the host token it stands for.
+    var exchange: @Sendable (FleetJoinLink) async throws -> String = { try await $0.exchange() }
     let make: @Sendable (FleetEnrollment) async throws -> FleetConnection
 
     static func live(
@@ -240,9 +248,9 @@ struct FleetHosting: Sendable {
             let state = Tether.identity.bundleSupportDirectory()
             try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let shutdownStore = try SessionShutdownStore(state: state)
-            let usb = FleetUSBDevices(registry: registry)
+            let usb = FleetUSBDevices(registry: registry, offer: enrollment.offer)
             await registry.observeLifecycle(usb)
-            let devices = DeviceRegistry(backends: backends + [usb], stops: registry.stops)
+            let devices = DeviceRegistry(backends: backends + [usb], offer: enrollment.offer, stops: registry.stops)
             await devices.start()
             await devices.refresh()
             let sharing = await HostSessions(registry: devices, shutdownStore: shutdownStore, deviceScope: usb.scope)

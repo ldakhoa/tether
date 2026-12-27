@@ -35,12 +35,15 @@ final class FleetUSBDevices: DeviceBackend, DeviceLifecycleObserver {
     let id = FleetUSBDevices.backendID
     let displayName = "Shared USB Devices"
     private let registry: DeviceRegistry
+    /// The simulators and emulators the fleet gets. Any other is as private as a real device.
+    private let offer: DeviceOffer
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true, initial: [])
     private let options = Broadcaster<[Choice]>(delivery: .latestOnly, replaysLatest: true, initial: [])
 
-    init(registry: DeviceRegistry) {
+    init(registry: DeviceRegistry, offer: DeviceOffer = .everything) {
         self.registry = registry
+        self.offer = offer
     }
 
     func bind(to devices: DeviceRegistry, sessions: DeviceSessions) {
@@ -75,7 +78,7 @@ final class FleetUSBDevices: DeviceBackend, DeviceLifecycleObserver {
                 && [.iOS, .iPadOS, .android].contains($0.platform)
         }
         state.withLock { state in
-            state.virtual = Set(unique.filter { $0.kind != .physical }.map(\.id))
+            state.virtual = Set(unique.filter { $0.kind != .physical && offer.includes($0) }.map(\.id))
             let next = eligible.map { device in
                 if device.id != closing, let existing = state.choices.first(where: { $0.device == device }) { return existing }
                 return Choice(device: device)
