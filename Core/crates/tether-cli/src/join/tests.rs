@@ -59,7 +59,8 @@ impl Person for Bench {
 
 impl Bench {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        // The path of a socket has to be short, and the temporary folder of a Mac has a long one.
+        let root = tempfile::tempdir_in("/tmp").unwrap();
         let program = root.path().join("bin/tether");
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
         std::fs::create_dir_all(root.path().join("home")).unwrap();

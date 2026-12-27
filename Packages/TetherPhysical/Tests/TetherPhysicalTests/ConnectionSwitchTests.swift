@@ -1276,17 +1276,20 @@ struct ConnectionSwitchTests {
     @Test func aLockedFoldableKeepsTheCaptureThatHasItsSound() async throws {
         let captures = FakeCaptureSource()
         let phone = try await StreamingPhone(capture: captures, stream: FakeStreamSource(size: (704, 1000)), locked: true, panel: "inner") {
-            $0.captureFirstPicture = .milliseconds(300)
+            // From the unlocking on the picture has this long to come through, also on a busy Mac.
+            $0.captureFirstPicture = .seconds(3)
         }
         phone.session.setAudioPreviewEnabled(true, preferred: true)
         #expect(try await phone.reaches { captures.last?.previewsAudio == true })
         let capture = try #require(captures.last)
-        try await Task.sleep(for: .milliseconds(700))
+        let first = DisplayFrame(surface: try picture(width: 201, height: 285), sequence: 1)
+        // real-time: longer than a capture may show nothing, which must not count while it is locked.
+        try await Task.sleep(for: .milliseconds(3500))
         #expect(captures.openCount == 1)
         #expect(capture.previewsAudio)
 
         phone.deviceCtl.setLocked(false)
-        capture.video.send(DisplayFrame(surface: try picture(width: 201, height: 285), sequence: 1))
+        capture.video.send(first)
         #expect(try await phone.reaches { phone.session.mirrorDescription == "Screen capture · USB" })
         try await Task.sleep(for: .milliseconds(600))
         #expect(captures.openCount == 1)
@@ -1524,12 +1527,14 @@ struct ConnectionSwitchTests {
     @Test func theSharperProfileComesBackAtAStillMoment() async throws {
         let stream = FakeStreamSource([.loses(0.2)])
         let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) {
-            $0.streamRetry = .seconds(1)
+            // Ended below: a busy Mac may take longer than a short pause to start the other profile.
+            $0.streamRetry = .seconds(3600)
             $0.streamSteady = .milliseconds(500)
         }
         #expect(try await phone.reaches { phone.session.mirrorDescription.contains("of packets lost") && stream.startCount == 2 && phone.streams })
         #expect(stream.profiles == [.remoteDesktop, .standard])
-        // After this the pause is over, and the picture still moves: changing over would be seen.
+        // The pause is over, and the picture still moves: changing over would be seen.
+        try await phone.endStreamPauses(of: 1)
         try await Task.sleep(for: .milliseconds(2500))
         #expect(stream.profiles == [.remoteDesktop, .standard])
         #expect(phone.streams)
