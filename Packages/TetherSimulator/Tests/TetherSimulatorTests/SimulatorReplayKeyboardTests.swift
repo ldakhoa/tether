@@ -143,6 +143,40 @@ struct SimulatorReplayKeyboardLiveTests {
         throw DeviceError.operationFailed("The test iPhone did not enable accessibility.")
     }
 
+    // Opening the first keyboard on a hosted runner can take longer than
+    // a normal tap. Check that separately in an installation with no edits.
+    // The tests below still find and tap an unfocused field in a fresh app.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TETHER_SIM_CHECK_KEYBOARD_START"] == "1"), .timeLimit(.minutes(5)))
+    func checksTheFirstKeyboardInTheSimulator() async throws {
+        try await requireDisposableDevice()
+        let root = try #require(keyboardFixtures)
+        let app = try await keyboardApp(in: root, web: false)
+        try await SimulatorSessionLiveTests().withSession { session in
+            try await prepareForTyping(session.guest)
+            try await session.installApp(at: app)
+            var options = AppLaunchOptions()
+            options.arguments = ["--check-typing", "--open-keyboard"]
+            try await session.launchApp(bundleID: AccessibilityFixtureApp.bundleID, options: options)
+            let deadline = ContinuousClock.now + .seconds(170)
+            var presented = false
+            var consecutive = 0
+            while ContinuousClock.now < deadline {
+                if !presented, let tree = try? await session.uiTree() {
+                    presented = tree.flattened().contains { $0.identifier == "codeField" }
+                }
+                if presented {
+                    let field = await session.pasteField()
+                    consecutive = field?.identifier == "codeField" ? consecutive + 1 : 0
+                    if consecutive == 3 { break }
+                }
+                // real-time: the simulator starts the keyboard and updates accessibility on its own clock.
+                try await Task.sleep(for: .seconds(1))
+            }
+            try #require(consecutive == 3)
+            try await session.uninstallApp(bundleID: AccessibilityFixtureApp.bundleID)
+        }
+    }
+
     @Test(.timeLimit(.minutes(3))) func distinguishesRejectedAndAcceptedTyping() async throws {
         try await requireDisposableDevice()
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-typing-\(UUID().uuidString)")
@@ -155,11 +189,17 @@ struct SimulatorReplayKeyboardLiveTests {
             var options = AppLaunchOptions()
             options.arguments = ["--check-typing"]
             try await session.launchApp(bundleID: AccessibilityFixtureApp.bundleID, options: options)
+            session.prepareForInput()
             let deadline = ContinuousClock.now + .seconds(30)
             var field: UIElement?
             while ContinuousClock.now < deadline {
-                field = try? await session.uiTree().flattened().first { $0.identifier == "codeField" }
-                if field != nil { break }
+                if let candidate = try? await session.uiTree().flattened().first(where: { $0.identifier == "codeField" }) {
+                    let center = CGPoint(x: candidate.frame.midX, y: candidate.frame.midY)
+                    if let hit = try? await session.accessibilityHitTest(at: center), hit.identifier == "codeField" {
+                        field = candidate
+                        break
+                    }
+                }
                 try await Task.sleep(for: .milliseconds(300))
             }
             let frame = try #require(field).frame
