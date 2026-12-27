@@ -131,56 +131,38 @@ struct SimulatorReplayKeyboardLiveTests {
         try #require(device.name.hasPrefix("TetherTest-Flow-") && device.platform == .iOS && device.state == .booted)
     }
 
-    private func skipKeyboardIntroduction(_ guest: SimulatorGuest) async throws {
+    private func prepareForTyping(_ guest: SimulatorGuest) async throws {
         try await guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "DidShowContinuousPathIntroduction", "-bool", "YES"],
                               operation: "to skip the swipe typing introduction on the disposable simulator")
         // Prepare this new guest before UIKit and WebKit read their settings.
-        for attempt in 1...2 {
-            let changed = await GuestPreparation.accessibility.prepare(guest)
+        for _ in 1...2 {
+            await GuestPreparation.accessibility.prepare(guest)
             let enabled = try await guest.readBool(domain: SimulatorGuest.accessibilityDomain, key: "ApplicationAccessibilityEnabled")
-            print("Accessibility ready", attempt, changed, enabled == true)
             if enabled == true { return }
         }
         throw DeviceError.operationFailed("The test iPhone did not enable accessibility.")
     }
 
     @Test(.timeLimit(.minutes(3))) func distinguishesRejectedAndAcceptedTyping() async throws {
-        let began = ContinuousClock.now
         try await requireDisposableDevice()
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-typing-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let app = try await keyboardApp(in: directory, web: false)
-        print("Native fixture ready", began.duration(to: .now))
         try await SimulatorSessionLiveTests().withSession { session in
-            try await skipKeyboardIntroduction(session.guest)
-            print("Native preferences ready", began.duration(to: .now))
+            try await prepareForTyping(session.guest)
             try await session.installApp(at: app)
-            print("Native installed", began.duration(to: .now))
             var options = AppLaunchOptions()
             options.arguments = ["--check-typing"]
             try await session.launchApp(bundleID: AccessibilityFixtureApp.bundleID, options: options)
-            print("Native launched", began.duration(to: .now))
             let deadline = ContinuousClock.now + .seconds(30)
             var field: UIElement?
             while ContinuousClock.now < deadline {
-                do {
-                    let nodes = try await session.uiTree().flattened()
-                    field = nodes.first { $0.identifier == "codeField" }
-                    let matches = nodes.filter { ["secureField", "codeField", "closeButton", "boundField"].contains($0.identifier ?? "") }
-                    print("Native read", nodes.count, "matches", matches.count, "alert", nodes.contains { $0.role == "Alert" }, began.duration(to: .now))
-                } catch {
-                    print("Native read failed", String(describing: type(of: error)), began.duration(to: .now))
-                }
+                field = try? await session.uiTree().flattened().first { $0.identifier == "codeField" }
                 if field != nil { break }
                 try await Task.sleep(for: .milliseconds(300))
             }
-            if field == nil {
-                let app = try? await session.foregroundApp()
-                print("Native foreground", app == nil ? "absent" : app?.bundleID == AccessibilityFixtureApp.bundleID ? "fixture" : app?.isSystemApp == true ? "system" : "other")
-            }
             let frame = try #require(field).frame
-            print("Native field ready", began.duration(to: .now))
             /// The tree once `accept` takes it, or the last one read when it never does.
             func elements(until accept: ([UIElement]) -> Bool) async throws -> [UIElement] {
                 let deadline = ContinuousClock.now + .seconds(10)
@@ -199,7 +181,6 @@ struct SimulatorReplayKeyboardLiveTests {
                 focused = await session.pasteField()
             }
             try #require(focused?.identifier == "codeField")
-            print("Native focus ready", began.duration(to: .now))
             await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
                 try await session.typeText("0000")
             }
@@ -253,7 +234,6 @@ struct SimulatorReplayKeyboardLiveTests {
     }
 
     @Test(.timeLimit(.minutes(3))) func verifiesWebEditsInsideTheFocusedPage() async throws {
-        let began = ContinuousClock.now
         try await requireDisposableDevice()
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-web-typing-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -262,11 +242,10 @@ struct SimulatorReplayKeyboardLiveTests {
         let app = try await keyboardApp(in: directory, web: true)
         try await SimulatorSessionLiveTests().withSession { session in
             try #require(session.directTyping?.webBundles == [identifier])
-            try await skipKeyboardIntroduction(session.guest)
+            try await prepareForTyping(session.guest)
             try await session.installApp(at: app)
             try await session.launchApp(bundleID: identifier, options: AppLaunchOptions())
             func waitFor(_ status: String) async throws {
-                print("Waiting for", status, began.duration(to: .now))
                 let deadline = ContinuousClock.now + .seconds(20)
                 while ContinuousClock.now < deadline {
                     if let tree = try? await session.uiTree(), tree.flattened().contains(where: { $0.identifier == status }) { return }
@@ -320,17 +299,13 @@ struct SimulatorReplayKeyboardLiveTests {
     }
 
     @Test(.timeLimit(.minutes(2))) func resetsTheDisposableSimulatorsSelectionWithoutChangingLanguages() async throws {
-        let began = ContinuousClock.now
         try await requireDisposableDevice()
         try await SimulatorSessionLiveTests().withSession { session in
             let original = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
-            print("Read language settings", began.duration(to: .now))
             try await session.guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "KeyboardLastUsed", "-string", "emoji"],
                                           operation: "to select a test keyboard")
             try #require(try await session.hasRecentKeyboard())
-            print("Selected keyboard", began.duration(to: .now))
             try await session.resetRecentKeyboard()
-            print("Cleared keyboard", began.duration(to: .now))
             #expect(try await !session.hasRecentKeyboard())
             #expect(try await session.guest.readDefault(domain: "-g", key: "AppleLanguages") == original)
         }

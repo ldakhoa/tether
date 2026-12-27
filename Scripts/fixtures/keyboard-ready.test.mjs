@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { waitForKeyboardGuest } from './keyboard-ready.mjs'
+
+const id = '12345678-1234-1234-1234-123456789ABC'
+const name = 'TetherTest-Flow-12345678-ABC'
+const env = {
+    GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted', TETHER_ISOLATED_TEST_DEVICES: '1',
+    TETHER_SIM_HELD: '1', TETHER_HEAVY_HELD: '1', TETHER_SIM_KEYBOARD_TESTS: '1',
+    TETHER_SIM_UDID: id, TETHER_SIM_UDIDS: id,
+}
+const target = { name, udid: id, dataPath: `/tmp/set/${id}/data`, state: 'Booted' }
+
+function fixture(times, row = () => target) {
+    let elapsed = 0
+    const probes = []
+    function run(program, args, options) {
+        assert.equal(program, '/usr/bin/xcrun')
+        if (args[1] === 'list') {
+            assert.deepEqual(args, ['simctl', 'list', 'devices', '-j'])
+            return JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-5': [row(probes.length)] } })
+        }
+        assert.deepEqual(args, ['simctl', 'spawn', id, 'launchctl', 'list'])
+        assert.equal(options.stdio, 'ignore')
+        probes.push(options.timeout)
+        const value = times.shift()
+        if (value instanceof Error) throw value
+        assert.ok(Number.isFinite(value))
+        elapsed += value
+    }
+    return {
+        probes,
+        start: () => waitForKeyboardGuest(name, env, run, () => elapsed, ms => { elapsed += ms }),
+    }
+}
+
+test('a slow guest or a probe timeout resets the three consecutive responses', async () => {
+    const timeout = Object.assign(new Error(), { code: 'ETIMEDOUT' })
+    const guest = fixture([200, 300, 1000, 600, timeout, 500, 700, 800])
+    assert.equal(await guest.start(), 7 * 4000 + 4100)
+    assert.equal(guest.probes.length, 8)
+})
+
+test('no probes without one selected test device under both locks on a hosted runner', async () => {
+    for (const key of Object.keys(env)) {
+        let called = false
+        await assert.rejects(waitForKeyboardGuest(name, { ...env, [key]: '' }, () => { called = true }), /both locks/)
+        assert.equal(called, false)
+    }
+})
+
+test('recheck the iPhone and its device set before every guest command', async () => {
+    for (const change of [{ name: 'other' }, { state: 'Shutdown' }, { dataPath: `/tmp/other/${id}/data` }]) {
+        const guest = fixture([100], index => index ? { ...target, ...change } : target)
+        await assert.rejects(guest.start(), /identity changed|Booted|set changed/)
+        assert.equal(guest.probes.length, 1)
+    }
+})
+
+test('fail on an unrelated command error and reject a late third response', async () => {
+    await assert.rejects(fixture([new Error('private details')]).start(), /^Error: Cannot check keyboard simulator responsiveness$/)
+    const guest = fixture([...Array(41).fill(6000), 800, 800, 400])
+    await assert.rejects(guest.start(), /readiness timed out/)
+    assert.equal(guest.probes.at(-1), 400)
+})
