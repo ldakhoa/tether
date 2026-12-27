@@ -123,6 +123,9 @@ enum AccessibilityFixtureApp {
             override func viewDidAppear(_ animated: Bool) {
                 super.viewDidAppear(animated)
                 code.accessibilityIdentifier = "codeField"
+                if CommandLine.arguments.contains("--open-keyboard") {
+                    code.becomeFirstResponder()
+                }
             }
 
             func textFieldDidBeginEditing(_ textField: UITextField) {

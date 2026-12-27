@@ -143,6 +143,52 @@ struct SimulatorReplayKeyboardLiveTests {
         throw DeviceError.operationFailed("The test iPhone did not enable accessibility.")
     }
 
+    private func describeFocus(_ session: SimulatorSession, _ app: String) async {
+        let current = try? await session.foregroundApp()?.bundleID
+        do {
+            let nodes = try await session.uiTree().flattened()
+            let ids = nodes.compactMap(\.identifier)
+            print("Got \(nodes.count) elements, \(ids.count) IDs. Expected fixture is frontmost: \(current == app).")
+            for label in ["codeField", "codeEditing", "codeWaiting", "webReady", "webFocus"] where ids.contains(label) {
+                print("Fixture reported \(label).")
+            }
+        } catch {
+            print("No accessibility tree. Expected fixture is frontmost: \(current == app).")
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TETHER_SIM_CHECK_KEYBOARD_START"] == "1"), .timeLimit(.minutes(5)))
+    func checksTheFirstKeyboardInTheSimulator() async throws {
+        try await requireDisposableDevice()
+        let root = try #require(keyboardFixtures)
+        let app = try await keyboardApp(in: root, web: false)
+        try await SimulatorSessionLiveTests().withSession { session in
+            try await prepareForTyping(session.guest)
+            try await session.installApp(at: app)
+            var options = AppLaunchOptions()
+            options.arguments = ["--check-typing", "--open-keyboard"]
+            try await session.launchApp(bundleID: AccessibilityFixtureApp.bundleID, options: options)
+            let began = ContinuousClock.now
+            let deadline = began + .seconds(170)
+            var count = 0
+            var report = began
+            while ContinuousClock.now < deadline {
+                let field = await session.pasteField()
+                count = field?.identifier == "codeField" ? count + 1 : 0
+                if count == 3 { break }
+                if report <= ContinuousClock.now {
+                    print("Waiting for the first keyboard after \(began.duration(to: ContinuousClock.now)).")
+                    await describeFocus(session, AccessibilityFixtureApp.bundleID)
+                    report = ContinuousClock.now + .seconds(15)
+                }
+                try await Task.sleep(for: .seconds(1))
+            }
+            print("First keyboard responses \(count) after \(began.duration(to: ContinuousClock.now)).")
+            try #require(count == 3)
+            try await session.uninstallApp(bundleID: AccessibilityFixtureApp.bundleID)
+        }
+    }
+
     @Test(.timeLimit(.minutes(3))) func distinguishesRejectedAndAcceptedTyping() async throws {
         try await requireDisposableDevice()
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-typing-\(UUID().uuidString)")
@@ -190,8 +236,7 @@ struct SimulatorReplayKeyboardLiveTests {
                 focused = await session.pasteField()
             }
             if focused?.identifier != "codeField" {
-                let ids = try? await session.uiTree().flattened().compactMap(\.identifier)
-                print("The keyboard fixture reports editing \(ids?.contains("codeEditing") == true), waiting \(ids?.contains("codeWaiting") == true).")
+                await describeFocus(session, AccessibilityFixtureApp.bundleID)
             }
             try #require(focused?.identifier == "codeField")
             await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
@@ -264,6 +309,7 @@ struct SimulatorReplayKeyboardLiveTests {
                     if let tree = try? await session.uiTree(), tree.flattened().contains(where: { $0.identifier == status }) { return }
                     try await Task.sleep(for: .milliseconds(250))
                 }
+                await describeFocus(session, webFixtureIdentifier)
                 throw DeviceError.operationFailed("Web fixture did not reach \(status)")
             }
             try await waitFor("webReady")
