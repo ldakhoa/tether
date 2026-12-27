@@ -96,7 +96,7 @@ jobs:
           CHECK_OUT: ${{ runner.temp }}/fleet-live-screen
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            for profile in phone-live phone phone phone-live; do
+            for profile in phone phone-live phone-live phone; do
               CHECK_PROFILE=$profile CHECK_OUT="$CHECK_OUT/$profile-$SECONDS" node Scripts/fixtures/fleet-live-screen/check.mjs
             done
           else

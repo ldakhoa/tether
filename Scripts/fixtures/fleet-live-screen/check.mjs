@@ -267,33 +267,8 @@ try {
         const features = readFileSync(join(sdk, 'emulator/lib/advancedFeatures.ini'), 'utf8')
             .split('\n').filter(s => /^(AsyncComposeSupport|HostComposition|Vulkan|GLAsyncSwap)\s*=/.test(s))
         say('      renderer ' + JSON.stringify({ release, gpu, features, profile: process.env.CHECK_PROFILE, libraries }))
-        const avd = await command(...adb('exec-out', 'cat /proc/uptime; dumpsys SurfaceFlinger | grep -ioE "ANDROID_EMU_[a-z0-9_]*(async|compose)[a-z0-9_]*" | sort -u'))
-        say('      busy threads boot ' + avd.split('\n').join(', ').slice(0, 180))
         say('      renderer ' + info.trim().split('\n').reverse().join(', '))
     }
-
-    // --- H.264 ---
-    let upright
-    const portrait = []
-    await step('H.264: whole pictures, a key picture first and one on request', async () => {
-        screen = await Screen.open(origin, token, id)
-        const { codec, width, height, orientation, fingers } = screen.hello
-        assert.deepEqual([codec, orientation, fingers], ['h264', 'portrait', 5])
-        assert.ok(width < height && height <= 1280, `${width} × ${height}`)
-        portrait.push(width, height)
-        await screen.until('the first picture', 15, () => screen.pictures.length)
-        const [first] = screen.pictures
-        assert.ok(first.key)
-        assert.deepEqual([7, 8, 5].filter(unit => !units(first.data).includes(unit)), [])
-        await still(screen)
-        const before = screen.pictures.length
-        await screen.accepted({ type: 'keyframe' })
-        await screen.until('a key picture on request', 10, () => screen.pictures.slice(before).some(one => one.key))
-        upright = shown(screen, 'portrait')
-        const { spread } = compare(upright, upright)
-        assert.ok(spread > 3, `a picture of one colour (${spread.toFixed(1)})`)
-        return `${width} × ${height}`
-    })
 
     let cachedOffset
     const scroll = async () => {
@@ -344,6 +319,58 @@ try {
             `the emulator uses ${emulatorCpu.toFixed(1)} of ${cpus().length} processors`
         return numbers
     }
+    const calibrate = async () => {
+        cachedOffset = undefined
+        if (screen.hello.codec === 'jpeg') {
+            const samples = []
+            for (let j = 0; j < 3; j++) {
+                const index = screen.pictures.length
+                await screen.accepted({ type: 'keyframe' })
+                const echo = await screen.until('a cached JPEG', 5, () => screen.pictures[index])
+                samples.push(echo.at - echo.micros / 1000)
+            }
+            cachedOffset = Math.min(...samples)
+        }
+    }
+    if (process.env.CHECK_PROFILE) {
+        await step('scroll with the dashboard codec on the first screen', async () => {
+            screen = await Screen.open(origin, token, id, '?codec=jpeg&fps=15')
+            await screen.until('a first JPEG', 15, () => screen.pictures.length)
+            await still(screen)
+            await calibrate()
+            const numbers = await scroll()
+            await still(screen)
+            assert.ok(compare(shown(screen), captured()).apart < 6)
+            cachedOffset = undefined
+            screen.close()
+            await until('the first socket to close', 10, () => screen.closed)
+            return numbers
+        })
+    }
+
+    // --- H.264 ---
+    let upright
+    const portrait = []
+    await step('H.264: whole pictures, a key picture first and one on request', async () => {
+        screen = await until('the H.264 socket', 20, () => Screen.open(origin, token, id))
+        const { codec, width, height, orientation, fingers } = screen.hello
+        assert.deepEqual([codec, orientation, fingers], ['h264', 'portrait', 5])
+        assert.ok(width < height && height <= 1280, `${width} × ${height}`)
+        portrait.push(width, height)
+        await screen.until('the first picture', 15, () => screen.pictures.length)
+        const [first] = screen.pictures
+        assert.ok(first.key)
+        assert.deepEqual([7, 8, 5].filter(unit => !units(first.data).includes(unit)), [])
+        await still(screen)
+        const before = screen.pictures.length
+        await screen.accepted({ type: 'keyframe' })
+        await screen.until('a key picture on request', 10, () => screen.pictures.slice(before).some(one => one.key))
+        upright = shown(screen, 'portrait')
+        const { spread } = compare(upright, upright)
+        assert.ok(spread > 3, `a picture of one colour (${spread.toFixed(1)})`)
+        return `${width} × ${height}`
+    })
+
     await step('one finger scrolls, and the pictures follow', async () => {
         const numbers = await scroll()
         await screen.drag([0.5, 0.8], [0.5, 0.2])
@@ -467,17 +494,7 @@ try {
         for (const query of ['?codec=jpeg&fps=15', '']) {
             await reopen(query)
             await still(screen)
-            cachedOffset = undefined
-            if (screen.hello.codec === 'jpeg') {
-                const samples = []
-                for (let j = 0; j < 3; j++) {
-                    const index = screen.pictures.length
-                    await screen.accepted({ type: 'keyframe' })
-                    const echo = await screen.until('a cached JPEG', 5, () => screen.pictures[index])
-                    samples.push(echo.at - echo.micros / 1000)
-                }
-                cachedOffset = Math.min(...samples)
-            }
+            await calibrate()
             for (let i = 0; i < 3; i++) {
                 await step('repeat the scroll with ' + screen.hello.codec, scroll)
             }
