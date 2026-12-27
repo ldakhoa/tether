@@ -1524,12 +1524,14 @@ struct ConnectionSwitchTests {
     @Test func theSharperProfileComesBackAtAStillMoment() async throws {
         let stream = FakeStreamSource([.loses(0.2)])
         let phone = try await StreamingPhone(capture: FakeCaptureSource(), stream: stream) {
-            $0.streamRetry = .seconds(1)
+            // Ended below: a busy Mac may take longer than a short pause to start the other profile.
+            $0.streamRetry = .seconds(3600)
             $0.streamSteady = .milliseconds(500)
         }
         #expect(try await phone.reaches { phone.session.mirrorDescription.contains("of packets lost") && stream.startCount == 2 && phone.streams })
         #expect(stream.profiles == [.remoteDesktop, .standard])
-        // After this the pause is over, and the picture still moves: changing over would be seen.
+        // The pause is over, and the picture still moves: changing over would be seen.
+        try await phone.endStreamPauses(of: 1)
         try await Task.sleep(for: .milliseconds(2500))
         #expect(stream.profiles == [.remoteDesktop, .standard])
         #expect(phone.streams)
