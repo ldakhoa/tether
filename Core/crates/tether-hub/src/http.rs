@@ -1459,6 +1459,7 @@ async fn fleet(shared: &Arc<Shared>, headers: &HeaderMap) -> Response<Body> {
             "device_views": fleet.team.device_views(&member.key),
             "manual_capture": fleet.team.capture_period(&member.key).is_some(),
             "max_build_bytes": library::build_limit(),
+            "max_unpacked_build_bytes": library::unpacked_build_limit(shared),
             "max_recording_bytes": library::recording_limit(shared),
             "session_grace_seconds": fleet.team.disconnect_grace().unwrap_or(shared.session_grace.as_secs()),
             "default_grace_seconds": shared.session_grace.as_secs(),

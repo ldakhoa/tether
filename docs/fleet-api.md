@@ -2883,6 +2883,7 @@ hidden devices the team set.
 | device_views[].filters.group | string | Grouping, or empty. |
 | manual_capture | boolean | Whether your sessions are recorded. |
 | max_build_bytes | integer | The largest build the hub takes. |
+| max_unpacked_build_bytes | integer | What the files in a build may add up to once unpacked. |
 | max_recording_bytes | integer | The size at which the page is to save a browser recording. |
 | session_grace_seconds | integer | How long a lost session is kept. |
 | default_grace_seconds | integer | The hub's default for it. |

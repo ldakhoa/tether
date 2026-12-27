@@ -25,6 +25,7 @@ buildLibrary = (() => {
   let transfer = null;
   let takeDrop = null;
   let maxBuildBytes = 0;
+  let maxUnpackedBytes = 0;
   const cancel = get('library-cancel');
   const progress = get('build-progress');
   const percent = get('build-percent');
@@ -314,16 +315,16 @@ buildLibrary = (() => {
       let packed = null;
       let problem = null;
       try {
-        packed = await appArchive.pack(folder, tooLarge);
-        // Packing does not compress, so a ZIP made elsewhere can be within the limit.
-        if (!packed) problem = `${folder.name} exceeds the hub’s limit of ${uploadSize(maxBuildBytes)} uncompressed. A ZIP made in Finder may fit.`;
+        packed = await appArchive.pack(folder, count => maxUnpackedBytes > 0 && count > maxUnpackedBytes);
+        if (!packed) problem = `${folder.name} exceeds the hub’s limit of ${uploadSize(maxUnpackedBytes)} for an unpacked app. Choose a smaller build.`;
+        else if (tooLarge(packed.size)) problem = overLimit();
       } catch {
         problem = `Couldn’t read ${folder.name}. Compress it in Finder and choose the ZIP.`;
       }
       // Another file was chosen, or the dialog closed, in the meantime.
       if (packing !== folder || !area.isConnected) return;
       packing = null;
-      if (packed) {
+      if (!problem) {
         const chosen = new DataTransfer();
         chosen.items.add(packed);
         file.files = chosen.files;
@@ -989,7 +990,9 @@ buildLibrary = (() => {
     generation++;
     testing = null;
     clearTimeout(debounce);
-    maxBuildBytes = Number.isSafeInteger(fleet?.max_build_bytes) && fleet.max_build_bytes > 0 ? fleet.max_build_bytes : 0;
+    const limit = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
+    maxBuildBytes = limit(fleet?.max_build_bytes);
+    maxUnpackedBytes = limit(fleet?.max_unpacked_build_bytes);
     if (transfer || !visible || member !== fleet?.member_id || role !== fleet?.role || !fleet) {
       submit = null;
       transfer?.abort();
