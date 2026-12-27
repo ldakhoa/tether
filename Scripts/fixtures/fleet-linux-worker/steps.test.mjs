@@ -1,12 +1,34 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { Fleet } from './fleet.mjs'
 import { commandsInUnit, emulatorHelper, final, firewallTable, Scrubber, shownWords, Steps, until } from './steps.mjs'
 
 const quiet = options => {
     const lines = []
     return { lines, steps: new Steps({ say: line => lines.push(line), ...options }) }
 }
+
+test('the worker uses the requested emulator profile and defaults to phone', async t => {
+    const old = process.env.CHECK_PROFILE
+    t.after(() => {
+        if (old === undefined) delete process.env.CHECK_PROFILE
+        else process.env.CHECK_PROFILE = old
+    })
+    const images = []
+    const fleet = {
+        programs: {}, write() {}, json: Fleet.prototype.json,
+        worker(args) {
+            if (args[1] === 'create') images.push(args.at(-1))
+            return { text: 'pixel@1', stdout: '{"problems":[]}' }
+        },
+    }
+    delete process.env.CHECK_PROFILE
+    await Fleet.prototype.setUp.call(fleet, { slots: 1, abi: 'x86_64' })
+    process.env.CHECK_PROFILE = 'small-phone'
+    await Fleet.prototype.setUp.call(fleet, { slots: 1, abi: 'x86_64' })
+    assert.deepEqual(images, ['phone', 'small-phone'].map(name => `${name}@system-images/android-35/google_apis/x86_64/`))
+})
 
 test('a failed step skips only what needs it, and the run counts as failed', async () => {
     const { lines, steps } = quiet()

@@ -376,9 +376,16 @@ try {
         const rate = came / ((performance.now() - began) / 1000)
         // How many a machine manages depends on its graphics; the limit does not.
         assert.ok(came >= 2 && rate <= 11, `${came} pictures, ${rate.toFixed(1)} a second`)
-        await still(screen)
+        // A slow guest can pause mid-fling. Require a full quiet interval
+        // before measuring the next one, and fail if it never settles.
+        await until('the last JPEG scroll to settle', 30, async () => {
+            const count = screen.pictures.length
+            await pause(3000)
+            return screen.pictures.length === count
+        })
         const rest = screen.pictures.length
         await pause(3000)
+        assert.ok(!screen.closed && !screen.ended, 'the JPEG socket ended while idle')
         assert.ok(screen.pictures.length - rest <= 1, `${screen.pictures.length - rest} pictures of a still screen`)
         return `${rate.toFixed(1)} pictures a second`
     })

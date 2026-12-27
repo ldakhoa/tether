@@ -196,8 +196,9 @@ export class Fleet {
             targets: [{ baseline: 'pixel@1', ready: slots, started: slots }],
         }, null, 2))
         await this.worker(['worker', 'setup', this.file])
+        const profile = process.env.CHECK_PROFILE || 'phone'
         await this.worker(['baseline', 'create', this.pool, 'pixel@1', '--android',
-            `phone@system-images/android-35/google_apis/${abi}/`])
+            `${profile}@system-images/android-35/google_apis/${abi}/`])
         const baselines = await this.worker(['baseline', 'list', this.pool])
         if (!baselines.text.includes('pixel@1')) throw new Error(`baseline list: ${baselines.text}`)
         const report = await this.json(this.worker(['worker', 'check', this.file, '--json']))
