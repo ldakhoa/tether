@@ -83,6 +83,39 @@ export async function flows(fleet, steps, { apk }) {
     })
 }
 
+// Android can ask about System UI even after the last action succeeded. Only
+// tap the system's Wait button on this lease. Never type again to check a value.
+const hasAlert = elements => elements.some(e => e.identifier === 'android:id/alertTitle')
+const asking = elements => hasAlert(elements) && elements.some(e => e.identifier === WAIT && e.enabled)
+
+async function elementsOf(fleet, name) {
+    return JSON.parse((await fleet.device(name, ['elements'])).stdout).elements
+}
+
+async function waitForAndroid(fleet, name, notes) {
+    const tap = await fleet.device(name, ['tap', '--id', WAIT], { status: null })
+    const elements = await elementsOf(fleet, name)
+    if (tap.status === 0) {
+        notes.push('Android asked, and was told to wait.')
+    } else {
+        // If the dialog went away between the read and the tap, require
+        // the actual form to have returned before continuing.
+        assert.ok(tap.status === 1 && !hasAlert(elements) && elements.some(e => e.role === 'Button' && e.label === 'Sign in'),
+            `Could not select Android's Wait button: ${tap.text.slice(0, 500)}`)
+        notes.push('Android stopped asking before the tap.')
+    }
+    return elements
+}
+
+export async function verifyTyped(fleet, name, notes) {
+    let elements = await elementsOf(fleet, name)
+    for (let left = 5; left && asking(elements); left--) {
+        elements = await waitForAndroid(fleet, name, notes)
+    }
+    assert.ok(!hasAlert(elements) && elements.some(e => e.role === 'TextField' && e.value === TYPED),
+        `the text is not on the screen:\n${JSON.stringify(elements).slice(0, 1500)}`)
+}
+
 /// Runs a flow on a leased device. When it fails, the error says what the device shows and what
 /// Android wrote about its keyboard, because the worker tells a customer only that a step failed.
 ///
@@ -95,14 +128,13 @@ export async function runFlow(fleet, name, file) {
             await fleet.device(name, ['flow', file])
             return notes
         } catch (error) {
-            const { text } = await fleet.device(name, ['elements'], { status: null })
-            await fleet.device(name, ['screenshot', join(fleet.logs, `${name}-failed.png`), '--force'], { status: null })
-            const words = shownWords(text)
-            if (left && words.includes(WAIT)) {
-                await fleet.device(name, ['tap', '--id', WAIT])
-                notes.push(`Android asked, and was told to wait: ${words.join(' | ').slice(0, 300)}`)
+            const { text, stdout, status } = await fleet.device(name, ['elements'], { status: null })
+            if (left && status === 0 && asking(JSON.parse(stdout).elements)) {
+                await waitForAndroid(fleet, name, notes)
                 continue
             }
+            await fleet.device(name, ['screenshot', join(fleet.logs, `${name}-failed.png`), '--force'], { status: null })
+            const words = shownWords(text)
             const android = await fleet.slotOf(name).then(held => fleet.shell(held, KEYBOARD), other => other.message)
                 .catch(other => other.message)
             const screen = (words.join(' | ') || text).slice(0, 700)
@@ -127,8 +159,7 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         const file = join(fleet.folder, 'sign-in.yaml')
         await fleet.device(name, ['install', fleet.build])
         const notes = await runFlow(fleet, name, file)
-        const { text } = await fleet.device(name, ['elements'])
-        assert.ok(text.includes(TYPED), `the text is not on the screen:\n${text.slice(0, 1500)}`)
+        await verifyTyped(fleet, name, notes)
         const picture = join(fleet.logs, 'typed.png')
         await fleet.device(name, ['screenshot', picture, '--force'])
         const bytes = readFileSync(picture)
