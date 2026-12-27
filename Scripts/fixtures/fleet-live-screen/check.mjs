@@ -333,7 +333,7 @@ try {
         for (const [from, to] of [[0.8, 0.2], [0.2, 0.8], [0.2, 0.8]]) {
             const [before, own] = [shown(screen), captured({ turned: true })]
             await screen.drag([from, 0.5], [to, 0.5])
-            const now = await screen.afterDrag(own, () => captured({ turned: true }))
+            const now = await screen.settled(own, () => captured({ turned: true }))
             const after = shown(screen)
             moved.push(compare(after, before).apart)
             itself.push(compare(now, own).apart)
@@ -429,19 +429,25 @@ try {
             url.search = new URLSearchParams({ sessionId: row.sessionId, revision: row.revision })
             const socket = new WebSocket(url, { headers: { origin, cookie } })
             socket.binaryType = 'arraybuffer'
-            const frames = []
+            const viewer = new Screen()
+            const frames = viewer.pictures
             const answers = new Map()
+            socket.onclose = () => { viewer.closed = true }
             socket.onmessage = ({ data }) => {
                 if (typeof data !== 'string') frames.push(picture(data))
                 else {
                     const message = JSON.parse(data)
+                    if (message.type === 'ended') viewer.ended = message
                     if (message.seq) answers.set(message.seq, message.type)
                 }
             }
             try {
                 await until('an emulator picture in the dashboard', 150, () => frames.length)
                 assert.equal(frames[0].codec, 'jpeg')
-                const before = shown({ pictures: frames })
+                const home = await viewer.settled(captured(), captured)
+                const before = shown(viewer)
+                const { spread, apart } = compare(before, home)
+                assert.ok(spread > 3 && apart < 6, 'the dashboard does not show the Android launcher')
                 let seq = 0
                 for (let n = 0; n <= 12; n++) {
                     const phase = n === 0 ? 'begin' : n === 12 ? 'end' : 'move'
@@ -451,9 +457,11 @@ try {
                 }
                 await until('the swipe', 15, () => answers.size === seq)
                 assert.ok([...answers.values()].every(answer => answer === 'accepted'))
-                await still({ pictures: frames })
-                const moved = compare(before, shown({ pictures: frames })).apart
-                assert.ok(moved > MOVED, 'the home screen did not change after swiping up')
+                const drawer = await viewer.settled(home, captured, { changed: shot => compare(shot, home).apart > MOVED })
+                const after = shown(viewer)
+                const moved = compare(before, after).apart
+                assert.ok(moved > MOVED, 'the dashboard did not change after swiping up')
+                assert.ok(compare(after, drawer).apart < 6, 'the dashboard fell behind Android after swiping up')
             } finally {
                 socket.close()
             }
