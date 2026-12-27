@@ -86,11 +86,14 @@ export async function dashboard({ origin, password, until, reserve, captured, sm
         })
         await script(`(${observe.toString()})(arguments[0])`, canvas)
         const swipe = async down => {
-            const [from, to] = down ? [-0.16, 0.28] : [0.28, -0.16]
+            const [from, to] = down ? [-0.15, 0.25] : [0.25, -0.15]
+            // A single pointerMove with duration can deliver just one event. Feed the
+            // same twelve positions that the worker-only control drags through.
+            const motion = Array.from({ length: 12 }, (_, i) => move(from + (to - from) * (i + 1) / 12, 24))
             await request('/actions', { actions: [{
                 type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' },
                 actions: [move(from, 0), { type: 'pointerDown', button: 0 },
-                    move(to, 320), { type: 'pointerUp', button: 0 }],
+                    ...motion, { type: 'pointerUp', button: 0 }],
             }] })
             await pause(400)
         }
@@ -114,6 +117,7 @@ export async function dashboard({ origin, password, until, reserve, captured, sm
             say('browser scroll ' + JSON.stringify({ profile, round, ...result }))
             assert.equal(result.pointerdown, 6)
             assert.equal(result.pointerup, 6)
+            assert.ok(result.pointermove >= 36)
             assert.ok(result.draws >= 2 && (!visible || result.changes >= 2))
             await pause(1500)
         }
