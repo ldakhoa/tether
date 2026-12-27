@@ -39,6 +39,7 @@ for (const [target, products] of distributions) {
 
 // Code a crate carries from elsewhere under terms its own license files do not state.
 const bundled = {
+  'jpeg-encoder': 'This software is based in part on the work of the Independent JPEG Group.',
   'libsqlite3-sys': 'It contains SQLite (https://sqlite.org), whose authors have dedicated it to the public domain: https://sqlite.org/copyright.html',
 };
 

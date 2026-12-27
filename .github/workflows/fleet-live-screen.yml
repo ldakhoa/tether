@@ -86,7 +86,12 @@ jobs:
             fleet-live-screen-optimized-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Build the hub and the worker
         working-directory: Core
-        run: cargo build --locked -j 4 -p tether-hub -p tether-fleet --bins
+        run: |
+          TETHER_COMPARE_RGB=1 cargo build --locked -j 4 -p tether-hub -p tether-fleet --bins
+          install -Dm 0755 target/debug/tether-fleet "$RUNNER_TEMP/original/tether-fleet"
+          cargo build --locked -j 4 -p tether-hub -p tether-fleet --bins
+          install -Dm 0755 target/debug/tether-fleet "$RUNNER_TEMP/direct/tether-fleet"
+          if cmp -s "$RUNNER_TEMP/original/tether-fleet" "$RUNNER_TEMP/direct/tether-fleet"; then exit 1; fi
       - name: Watch and touch an emulator
         timeout-minutes: 32
         env:
@@ -96,8 +101,8 @@ jobs:
           CHECK_OUT: ${{ runner.temp }}/fleet-live-screen
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            for profile in phone-live phone phone phone-live; do
-              CHECK_PROFILE=$profile CHECK_OUT="$CHECK_OUT/$profile-$SECONDS" node Scripts/fixtures/fleet-live-screen/check.mjs
+            for method in original direct direct original; do
+              CHECK_METHOD=$method CHECK_FLEET="$RUNNER_TEMP/$method/tether-fleet" CHECK_OUT="$CHECK_OUT/$method-$SECONDS" node Scripts/fixtures/fleet-live-screen/check.mjs
             done
           else
             node Scripts/fixtures/fleet-live-screen/check.mjs

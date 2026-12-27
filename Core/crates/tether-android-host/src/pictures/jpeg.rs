@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use image::{ImageBuffer, Rgba, RgbaImage, imageops};
+use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
@@ -70,7 +71,7 @@ fn shot(message: &Bytes) -> Option<Shot> {
     let (width, height) = (number(&format, 3)?, number(&format, 4)?);
     let rotation = part(&format, 2).and_then(|rotation| number(&rotation, 1));
     let pixels = part(message, 4)?;
-    let size = u64::from(width) * u64::from(height) * 4;
+    let size = (u64::from(width) * u64::from(height)).checked_mul(4)?;
     (size > 0 && size == pixels.len() as u64).then_some(Shot {
         width,
         height,
@@ -93,6 +94,21 @@ fn encode(shot: &Shot) -> Option<((u32, u32), Vec<u8>)> {
         Some(turned) => (turned.width(), turned.height(), &turned.as_raw()[..]),
         None => (shot.width, shot.height, &shot.pixels[..]),
     };
+    if option_env!("TETHER_COMPARE_RGB").is_none() {
+        // Encode the emulator's four channels directly. Retain full chroma for small coloured text.
+        let mut data = Vec::new();
+        let mut encoder = Encoder::new(&mut data, QUALITY);
+        encoder.set_sampling_factor(SamplingFactor::F_1_1);
+        encoder
+            .encode(
+                pixels,
+                width.try_into().ok()?,
+                height.try_into().ok()?,
+                ColorType::Rgba,
+            )
+            .ok()?;
+        return Some(((width, height), data));
+    }
     let mut rgb = Vec::with_capacity(pixels.len() / 4 * 3);
     for pixel in pixels.as_chunks::<4>().0 {
         rgb.extend_from_slice(&pixel[..3]);
@@ -156,5 +172,72 @@ pub(super) async fn run(
             shot: Some(shot),
             jpeg: Some((size, jpeg)),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_one_pixel_colour_stripes_and_ignores_alpha_in_every_orientation() {
+        let size = (29, 43);
+        let original = RgbaImage::from_fn(size.0, size.1, |x, y| {
+            let alpha = (x + 3 * y) as u8;
+            match (x % 2, y < 16) {
+                (0, true) => Rgba([255, 0, 0, alpha]),
+                (1, true) => Rgba([0, 0, 255, alpha]),
+                _ => Rgba([0, 255, 0, alpha]),
+            }
+        });
+        for rotation in 0..4 {
+            let frame = match rotation {
+                0 => original.clone(),
+                1 => imageops::rotate90(&original),
+                2 => imageops::rotate180(&original),
+                _ => imageops::rotate270(&original),
+            };
+            let mut shot = Shot {
+                width: frame.width(),
+                height: frame.height(),
+                rotation,
+                pixels: frame.into_raw().into(),
+            };
+            let (actual, data) = encode(&shot).unwrap();
+            assert_eq!(actual, size);
+            let image = image::load_from_memory_with_format(&data, image::ImageFormat::Jpeg)
+                .unwrap()
+                .to_rgb8();
+            assert_eq!(image.dimensions(), size);
+            assert!(image.get_pixel(12, 8)[0] > 200);
+            assert!(image.get_pixel(13, 8)[2] > 200);
+            assert!(image.get_pixel(28, 42)[1] > 200);
+            let mut pixels = shot.pixels.to_vec();
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+            shot.pixels = pixels.into();
+            assert_eq!(encode(&shot).unwrap().1, data);
+        }
+    }
+
+    #[test]
+    fn rejects_truncated_or_impossible_pixel_buffers() {
+        for (width, height) in [(0, 1), (2, 1), (u32::MAX, u32::MAX)] {
+            let mut writer = ProtoWriter::default();
+            writer.message(1, |format| {
+                format.varint(3, u64::from(width));
+                format.varint(4, u64::from(height));
+            });
+            writer.bytes(4, &[0; 4]);
+            assert!(shot(&writer.data.into()).is_none());
+        }
+        let wide = Shot {
+            width: 65536,
+            height: 1,
+            rotation: 0,
+            pixels: vec![0; 65536 * 4].into(),
+        };
+        assert!(encode(&wide).is_none());
     }
 }

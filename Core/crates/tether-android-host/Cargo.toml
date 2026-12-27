@@ -14,6 +14,7 @@ bytes = "=1.12.2"
 h2 = "=0.4.21"
 http = "=1.6.0"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+jpeg-encoder = { version = "=0.7.1", features = ["simd"] }
 libc.workspace = true
 quick-xml = "=0.42.0"
 serde.workspace = true

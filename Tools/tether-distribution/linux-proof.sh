@@ -120,6 +120,7 @@ fi
 tar -xzf "$NAME"
 test -s LICENSE
 grep -q 'musl libc' RUST-NOTICES.txt
+grep -q 'This software is based in part on the work of the Independent JPEG Group.' RUST-NOTICES.txt
 [ "$(./bin/tether-fleet --version)" = "tether-fleet $VERSION" ]
 
 hub=https://hub.fleet.test
