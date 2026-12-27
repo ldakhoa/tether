@@ -94,7 +94,14 @@ jobs:
           CHECK_FLEET: Core/target/debug/tether-fleet
           CHECK_DEX: Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex
           CHECK_OUT: ${{ runner.temp }}/fleet-live-screen
-        run: node Scripts/fixtures/fleet-live-screen/check.mjs
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            for cores in 2 4 2; do
+              CHECK_CORES=$cores CHECK_OUT="$CHECK_OUT/$cores-$SECONDS" node Scripts/fixtures/fleet-live-screen/check.mjs
+            done
+          else
+            node Scripts/fixtures/fleet-live-screen/check.mjs
+          fi
       - name: Keep the logs and pictures, without tokens
         if: always()
         uses: actions/upload-artifact@v7

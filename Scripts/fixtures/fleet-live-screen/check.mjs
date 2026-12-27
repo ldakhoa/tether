@@ -171,6 +171,24 @@ const still = async screen => {
 const MOVED = 1
 const middle = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
 
+// Decode after timing, without inventing frames to match a fixed playback rate.
+function changed(pictures, from) {
+    const index = pictures.slice(0, from).findLastIndex(one => one.key || one.codec === 'jpeg')
+    if (index < 0) return null
+    const data = pictures.slice(index)
+    const grey = execFileSync('ffmpeg', ['-v', 'error', '-f', data[0].codec === 'jpeg' ? 'mjpeg' : 'h264',
+        '-i', '-', '-vf', `scale=${WIDE}:${HIGH},format=gray`, '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
+        { input: Buffer.concat(data.map(one => one.data)), maxBuffer: 1 << 27 })
+    const size = WIDE * HIGH
+    assert.equal(grey.length, data.length * size)
+    const frame = n => grey.subarray(n * size, (n + 1) * size)
+    let count = 0
+    for (let n = from - index; n < data.length; n++) {
+        if (compare(frame(n - 1), frame(n)).apart > 0.5) count++
+    }
+    return count
+}
+
 let device
 let screen
 let failure
@@ -210,7 +228,9 @@ try {
             targets: [{ baseline: 'pixel@1', ready: 1, started: 1 }],
         }), { mode: 0o600 })
         await command(fleet, 'worker', 'setup', workers)
-        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `phone@system-images/android-35/google_apis/${abi}/`)
+        const cores = process.env.CHECK_CORES
+        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `phone@system-images/android-35/google_apis/${abi}/`,
+            ...(cores ? ['--cores', cores] : []))
         const { problems } = JSON.parse(await command(fleet, 'worker', 'check', workers, '--json'))
         assert.deepEqual(problems, [])
         const lines = JSON.parse(await command(fleet, 'doctor', 'android', '--serve', '--json')).android
@@ -228,12 +248,6 @@ try {
         assert.equal(booking.status, 'reserved')
         device = await attach(origin, token, id, booking)
         for (const [tool, args] of [['boot_device'], ['launch_app', { bundle_id: 'com.android.settings' }]]) {
-            // On the private test guest, try drawing the Settings app through Vulkan directly.
-            if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && tool === 'launch_app') {
-                const driver = await command(...adb('exec-out',
-                    'cmd gpu vkjson | grep -i deviceName | head -c 160; setprop debug.hwui.renderer skiavk; am force-stop com.android.settings'))
-                say('      renderer device ' + driver.trim().slice(0, 200))
-            }
             const done = await device.call(tool, args)
             assert.equal(done.status, 'done', `${tool}: ${JSON.stringify(done)}`)
         }
@@ -247,7 +261,7 @@ try {
         const libraries = [...new Set(maps.split('\n').map(line => line.split('/').at(-1))
             .filter(name => /^(lib|vk_)[\w.-]*(vulkan|swiftshader|lvp|lavapipe|angle|gles|egl)[\w.-]*\.so/i.test(name)))]
         const info = await command(...adb('exec-out',
-            "dumpsys SurfaceFlinger | grep -i '^GLES:'; dumpsys gfxinfo com.android.settings | grep -i 'Pipeline='; getprop ro.hardware.vulkan"))
+            "dumpsys gfxinfo com.android.settings | grep -i 'Pipeline='; cmd gpu vkjson | grep -i deviceName | head -c 160; nproc"))
         say('      renderer ' + JSON.stringify({ release, gpu, libraries }))
         say('      renderer ' + info.trim().split('\n').reverse().join(', '))
     }
@@ -301,7 +315,9 @@ try {
         say('      busy threads (% of one CPU) ' + JSON.stringify(busy))
         const stats = await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings framestats'))
         const frames = rendered(stats)
-        say('      scroll ' + JSON.stringify({ codec: screen.hello.codec, ...intervals(during, seconds),
+        const unique = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
+            ? changed(screen.pictures.slice(0, from + during.length), from) : undefined
+        say('      scroll ' + JSON.stringify({ codec: screen.hello.codec, ...intervals(during, seconds), unique,
             ...rendering(stats), seconds: +seconds.toFixed(2),
             appFrames: frames, pictures: during.length, emulatorCpu: +emulatorCpu.toFixed(2) }))
         const numbers = `${(during.length / seconds).toFixed(1)} pictures a second, ` +
