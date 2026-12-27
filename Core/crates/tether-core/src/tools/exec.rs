@@ -3025,6 +3025,11 @@ async fn type_text(
                 }
             })
             .await?;
+    } else if clear && typing == TypingRoute::Direct {
+        // Only the app can say whether it accepts a direct edit. Never send Delete first.
+        session
+            .type_text_routed(text, TypingRoute::DirectReplace)
+            .await?;
     } else {
         if clear {
             clear_with_layout(session, KeyboardLayout::Us, executor, &device).await?;
@@ -3077,7 +3082,9 @@ async fn type_text(
             "Sent the keystrokes for {shown}. This device cannot report which element has keyboard focus and the screen could not be read to check, so it is not confirmed that any field received the text."
         )
     };
-    let sentence = if clear && !text.is_empty() {
+    let sentence = if clear && typing == TypingRoute::Direct && !dropped {
+        "Replaced the focused field.".to_owned()
+    } else if clear && !text.is_empty() && typing != TypingRoute::Direct {
         format!("Cleared the field first. {sentence}")
     } else {
         sentence

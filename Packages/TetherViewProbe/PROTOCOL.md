@@ -11,13 +11,16 @@ For [direct typing](../../docs/remote.md#direct-unicode-typing), the host sets
 `TETHER_VIEWPROBE_TYPING_HOST` to its PID and uses a separate private `tether-typing`
 socket directory without discovery files. Both ends check the peer PID. The client
 checks the simulator UDID, process ID, bundle ID, protocol version and `typingOnly: true`
-in `hello` before sending text. In this mode the only other method is `insertText`,
-with a `text` string of up to 256 KiB in UTF-8. The inspector rejects this method.
+in `hello` before sending text. The typing host accepts `insertText` for the selection
+and `replaceText` for the entire field. Both take a `text` string of up to 256 KiB in
+UTF-8. Only `replaceText` accepts an empty string. The inspector rejects both methods.
+An older typing host rejects the unknown method. The client never retries with an insertion.
 
 An optional boolean `web` defaults to false. When true and the first responder belongs
 to a WKWebView, a fixed script in an isolated content world receives text as an argument.
 It checks the top document URL, focus and editability, dispatches a cancelable
-`beforeinput` and checks the resulting value after insertion. The socket worker waits
+`beforeinput` and checks the resulting value after insertion. A replacement of a nonempty
+field needs a verifiable selection over the full value before a single edit. The socket worker waits
 up to 1.5 seconds for the callback. A timeout gives `unknown` and cannot undo an edit.
 
 The app checks the active window, first responder and UIKit edit permission on the main

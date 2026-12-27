@@ -1757,12 +1757,18 @@ impl DeviceSession for FakeSession {
                 self.device.platform,
                 DevicePlatform::Ios | DevicePlatform::IpadOs
             );
-        if route == TypingRoute::Direct && !simulator {
+        if matches!(route, TypingRoute::Direct | TypingRoute::DirectReplace) && !simulator {
             return Err(DeviceError::Unsupported(
                 "direct typing outside an iOS or iPadOS simulator".into(),
             ));
         }
         self.state().typing_routes.push(route);
+        if route == TypingRoute::DirectReplace {
+            if let Some(message) = self.state().typing_failure.clone() {
+                return Err(DeviceError::OperationFailed(message));
+            }
+            return self.replace_text(text).await;
+        }
         self.type_text(text).await
     }
 

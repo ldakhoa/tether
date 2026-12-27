@@ -305,6 +305,11 @@ other apps, web views, or when it cannot identify the foreground app or active f
 If delivery is uncertain, check the field before retrying. Tether never resends the text
 automatically. US keyboard input and explicit clipboard actions are unchanged.
 
+When a tool or flow explicitly asks for direct typing with `clear`, the helper asks the
+app to replace the whole field in one edit. A refusal does not trigger a separate Delete.
+In a web view the helper must be able to verify the full selection before replacing a
+nonempty field. Some inputs, including email fields, may not expose that selection.
+
 Flutter and React Native text fields in the same trusted apps can also receive
 Unicode directly. After 200 ms, the helper checks the original Flutter text
 client or React Native field again. This gives the app time to apply a formatter

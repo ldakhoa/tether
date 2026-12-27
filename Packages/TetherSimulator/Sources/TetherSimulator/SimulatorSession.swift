@@ -767,7 +767,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
                 throw DeviceError.operationFailed("Typing with keys enters US keyboard characters only. Use auto typing for this text.")
             }
             try await typeKeys(text, strokes)
-        case .direct:
+        case .direct, .directReplace:
             guard device.platform == .iOS || device.platform == .iPadOS else {
                 throw DeviceError.unsupported("direct typing outside an iOS or iPadOS simulator")
             }
@@ -783,7 +783,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             try checkOpen()
             try Task.checkCancellation()
             let outcome = await SimulatorTextInput.insert(text, simulator: device.id.rawValue, bundleID: app.bundleID,
-                                                          processID: pid, web: web)
+                                                          processID: pid, web: web, replace: route == .directReplace)
             try Task.checkCancellation()
             try DirectTyping.confirm(web && outcome == .unsupported ? .unavailable : outcome)
         }

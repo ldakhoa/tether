@@ -290,22 +290,34 @@ static void TVPConfirmFrameworkEdit(UIView *view, UIWindow *window, NSNumber *cl
     });
 }
 
-static NSString *TVPInsertFlutterText(UIView *view, NSString *text, void (^finish)(NSString *)) {
+// A replacement is one edit against the original responder. In particular there
+// is no empty intermediate value for a delegate to accept before refusing text.
+static UITextRange *TVPEditRange(id<UITextInput> input, UITextRange *selection, BOOL replace) {
+    if (!selection || !replace) return selection;
+    return [input textRangeFromPosition:input.beginningOfDocument toPosition:input.endOfDocument];
+}
+
+static void TVPEdit(id<UITextInput> input, UITextRange *range, NSString *text, BOOL replace) {
+    if (replace) [input replaceRange:range withText:text];
+    else [input insertText:text];
+}
+
+static NSString *TVPInsertFlutterText(UIView *view, NSString *text, BOOL replace, void (^finish)(NSString *)) {
     if (![view conformsToProtocol:@protocol(UITextInput)]) return @"unsupported";
     id<UITextInput> input = (id<UITextInput>)view;
     UIWindow *window = view.window;
     NSNumber *client = TVPFlutterClient(view);
-    UITextRange *selection = input.selectedTextRange;
-    if (!client || !selection || input.markedTextRange || !window.isKeyWindow) return @"unavailable";
+    UITextRange *range = TVPEditRange(input, input.selectedTextRange, replace);
+    if (!client || !range || input.markedTextRange || !window.isKeyWindow) return @"unavailable";
     NSString *before = TVPInputValue(input);
     if (!before) return @"unavailable";
-    BOOL same = [[input textInRange:selection] isEqualToString:text];
-    [input insertText:text];
+    BOOL same = [[input textInRange:range] isEqualToString:text];
+    TVPEdit(input, range, text, replace);
     TVPConfirmFrameworkEdit(view, window, client, before, same, finish);
     return nil;
 }
 
-static NSString *TVPInsertText(NSString *text, BOOL web, void (^finish)(NSString *)) {
+static NSString *TVPInsertText(NSString *text, BOOL web, BOOL replace, void (^finish)(NSString *)) {
     UIApplication *application = UIApplication.sharedApplication;
     if (application.applicationState != UIApplicationStateActive) return @"unavailable";
     UIWindow *window = nil;
@@ -325,9 +337,9 @@ static NSString *TVPInsertText(NSString *text, BOOL web, void (^finish)(NSString
             [stack addObjectsFromArray:view.subviews];
             continue;
         }
-        if (web && TVPInsertWebText(view, text, finish)) return nil;
+        if (web && TVPInsertWebText(view, text, replace, finish)) return nil;
         if ([view isKindOfClass:NSClassFromString(@"FlutterTextInputView")]) {
-            return TVPInsertFlutterText(view, text, finish);
+            return TVPInsertFlutterText(view, text, replace, finish);
         }
         BOOL field = [view isKindOfClass:UITextField.class];
         if (!field && ![view isKindOfClass:UITextView.class]) return @"unsupported";
@@ -336,15 +348,16 @@ static NSString *TVPInsertText(NSString *text, BOOL web, void (^finish)(NSString
         if (input.markedTextRange || view.window != window) return @"unavailable";
         NSString *before = [(field ? ((UITextField *)view).text : ((UITextView *)view).text) copy] ?: @"";
         UITextRange *selection = input.selectedTextRange;
-        if (!selection) return @"unavailable";
-        BOOL same = [[input textInRange:selection] isEqualToString:text];
-        BOOL allowed = TVPAllowsEdit(input, selection, text, field);
+        UITextRange *range = TVPEditRange(input, selection, replace);
+        if (!range) return @"unavailable";
+        BOOL same = [[input textInRange:range] isEqualToString:text];
+        BOOL allowed = TVPAllowsEdit(input, range, text, field);
         NSString *current = (field ? ((UITextField *)view).text : ((UITextView *)view).text) ?: @"";
         if (![before isEqualToString:current]) return @"unknown";
         if (!allowed || (field ? !((UITextField *)view).enabled : !((UITextView *)view).editable)) return @"refused";
         if (!view.isFirstResponder || !window.isKeyWindow || view.window != window || input.markedTextRange ||
             application.applicationState != UIApplicationStateActive || ![selection isEqual:input.selectedTextRange]) return @"unknown";
-        [input insertText:text];
+        TVPEdit(input, range, text, replace);
         if ([view isKindOfClass:NSClassFromString(@"RCTUITextField")] ||
             [view isKindOfClass:NSClassFromString(@"RCTUITextView")]) {
             TVPConfirmFrameworkEdit(view, window, nil, before, same, finish);
@@ -363,16 +376,17 @@ static TVPReply *TVPHandle(NSString *method, NSDictionary *params, NSInteger *ag
     }
     __block NSError *error = nil;
     if (TVPTypingHost) {
-        if (![method isEqualToString:@"insertText"]) return [TVPReply error:TVPMakeError(@"unknownMethod", @"Typing only.")];
+        BOOL replace = [method isEqualToString:@"replaceText"];
+        if (!replace && ![method isEqualToString:@"insertText"]) return [TVPReply error:TVPMakeError(@"unknownMethod", @"Typing only.")];
         NSString *text = params[@"text"];
-        if (![text isKindOfClass:NSString.class] || !text.length || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 262144)
+        if (![text isKindOfClass:NSString.class] || (!text.length && !replace) || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 262144)
             return [TVPReply error:TVPMakeError(@"badRequest", @"Invalid text.")];
         __block NSString *status = @"unknown";
         __block NSString *deferredResult = nil;
         dispatch_semaphore_t completed = dispatch_semaphore_create(0);
         if (!TVPRunOnMain(1, ^{
             @try {
-                status = TVPInsertText(text, TVPBool(params, @"web", NO), ^(NSString *result) {
+                status = TVPInsertText(text, TVPBool(params, @"web", NO), replace, ^(NSString *result) {
                     deferredResult = result;
                     dispatch_semaphore_signal(completed);
                 });

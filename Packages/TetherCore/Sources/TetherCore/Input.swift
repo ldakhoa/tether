@@ -12,6 +12,8 @@ public enum TouchPhase: String, Sendable, Codable {
 public enum TypingRoute: String, Sendable, Codable {
     /// Inserted from inside the app, on a simulator whose operator listed the app.
     case direct
+    /// Replace the whole field from inside the app, without first clearing it with keys.
+    case directReplace
     /// Keystrokes only.
     case keys
 }

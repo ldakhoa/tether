@@ -31,11 +31,16 @@ let webTypingFixture = #"""
                 const field = document.querySelector('input'), notes = document.querySelector('textarea');
                 field.onfocus = () => report('webFocus');
                 field.onbeforeinput = event => {
-                  if (event.data === 'refuse') event.preventDefault();
+                  if (event.data === 'refuse') {
+                    if (field.value === 'accepted') report('webKept');
+                    event.preventDefault();
+                  }
                   if (event.data === 'redirect') notes.focus();
                 };
                 field.oninput = () => {
                   if (field.value === 'accepted') report('webASCII');
+                  if (field.value === 'đổi') report('webReplaced');
+                  if (field.value === '') report('webCleared');
                   if (field.value === 'acceptedĐặng 東京🙂') report('webUnicode');
                   if (field.value.endsWith('reset')) field.value = 'acceptedĐặng 東京🙂';
                 };

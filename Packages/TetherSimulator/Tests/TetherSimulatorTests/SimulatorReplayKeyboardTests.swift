@@ -92,6 +92,17 @@ struct SimulatorReplayKeyboardLiveTests {
                 .first { $0.identifier == "codeField" }
             #expect(code?.value == "1234")
             try #require(session.directTyping?.bundles.contains(AccessibilityFixtureApp.bundleID) == true)
+            // The delegate refuses '0'. It must see a single edit with the original value intact.
+            await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
+                try await session.typeText("é0", route: .directReplace)
+            }
+            let preserved = try await session.uiTree().flattened().first { $0.identifier == "codeField" }
+            #expect(preserved?.value == "1234")
+            try await session.typeText("đổi", route: .directReplace)
+            let changed = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "đổi" } }
+            #expect(changed.contains { $0.identifier == "codeField" && $0.value == "đổi" })
+            try await session.typeText("", route: .directReplace)
+            try await session.typeText("1234", route: .direct)
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
                 try await session.typeText("é0")
             }
@@ -150,6 +161,16 @@ struct SimulatorReplayKeyboardLiveTests {
             try await waitFor("webFocus")
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) { try await session.typeText("refuse") }
             await #expect(throws: Never.self) { try await session.typeText("accepted") }
+            try await waitFor("webASCII")
+            await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
+                try await session.typeText("refuse", route: .directReplace)
+            }
+            try await waitFor("webKept")
+            try await session.typeText("đổi", route: .directReplace)
+            try await waitFor("webReplaced")
+            try await session.typeText("", route: .directReplace)
+            try await waitFor("webCleared")
+            try await session.typeText("accepted", route: .direct)
             try await waitFor("webASCII")
             await #expect(throws: Never.self) { try await session.typeText("Đặng 東京🙂") }
             try await waitFor("webUnicode")

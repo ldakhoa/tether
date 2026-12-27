@@ -82,7 +82,13 @@ jobs:
       - name: Build the daemon, bindings and both CLIs
         id: build
         run: make standalone-cli fleet-cli
+      - name: Check direct replacement and refusals in native fields and WebKit
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
+        run: make test-flow-keyboard
       - name: Verify iOS owner handoff, authenticated Watch frames, touch and keyboard readback
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
           TETHER_TEST_FLEET_RACE: '1'

@@ -9,7 +9,9 @@ static NSString *const TVPWebEdit =
      "if (!(field instanceof HTMLTextAreaElement) && !(field instanceof HTMLInputElement && "
      "['text', 'tel', 'search', 'url', 'email', 'password'].includes(field.type))) return 'unsupported';"
      "if (field.readOnly || field.matches(':disabled')) return 'refused';"
-     "const before = field.value, start = field.selectionStart, end = field.selectionEnd;"
+     "const before = field.value, first = field.selectionStart, last = field.selectionEnd;"
+     "const start = replace ? 0 : first, end = replace ? before.length : last;"
+     "if (replace && before.length && first === null) return 'unsupported';"
      "const inserted = text.replace(/\\r\\n?/g, '\\n');"
      "if (field instanceof HTMLInputElement && inserted.includes('\\n')) return 'refused';"
      "const length = before.length - (end - start) + inserted.length;"
@@ -17,9 +19,15 @@ static NSString *const TVPWebEdit =
      "const identical = start !== null && end - start === inserted.length && before.startsWith(inserted, start);"
      "const event = new InputEvent('beforeinput', {bubbles:true, composed:true, cancelable:true, inputType:'insertText', data:text});"
      "const allowed = field.dispatchEvent(event);"
-     "if (!focused() || field.value !== before || field.selectionStart !== start || field.selectionEnd !== end) return 'unknown';"
+     "if (!focused() || field.value !== before || field.selectionStart !== first || field.selectionEnd !== last) return 'unknown';"
      "if (!allowed || field.readOnly || field.matches(':disabled')) return 'refused';"
-     "if (Date.now() > deadline || !document.execCommand('insertText', false, text)) return 'unknown';"
+     "if (replace && !before.length && !text) return 'identical';"
+     "if (replace && before.length) {"
+     "  field.setSelectionRange(0, before.length);"
+     "  if (!focused() || field.value !== before || field.selectionStart !== 0 || field.selectionEnd !== before.length ||"
+     "      field.readOnly || field.matches(':disabled')) return 'unknown';"
+     "}"
+     "if (Date.now() > deadline || !document.execCommand(text ? 'insertText' : 'delete', false, text)) return 'unknown';"
      "await new Promise(resolve => setTimeout(resolve, 32));"
      "if (!focused()) return 'unknown';"
      "const after = field.value;"
@@ -31,7 +39,7 @@ static NSString *const TVPWebEdit =
      "if (before.charCodeAt(index) !== after.charCodeAt(index + length - before.length)) return 'unknown';"
      "return 'changed';";
 
-BOOL TVPInsertWebText(UIView *responder, NSString *text, void (^finish)(NSString *status)) {
+BOOL TVPInsertWebText(UIView *responder, NSString *text, BOOL replace, void (^finish)(NSString *status)) {
     UIView *view = responder;
     while (view && ![view isKindOfClass:WKWebView.class]) view = view.superview;
     if (!view) return NO;
@@ -41,7 +49,7 @@ BOOL TVPInsertWebText(UIView *responder, NSString *text, void (^finish)(NSString
         finish(@"unavailable");
         return YES;
     }
-    NSDictionary *arguments = @{@"text": text, @"address": web.URL.absoluteString,
+    NSDictionary *arguments = @{@"text": text, @"replace": @(replace), @"address": web.URL.absoluteString,
                                 @"deadline": @(NSDate.date.timeIntervalSince1970 * 1000 + 1000)};
     [web callAsyncJavaScript:TVPWebEdit arguments:arguments inFrame:nil
               inContentWorld:[WKContentWorld worldWithName:@"dev.tether.typing"]
