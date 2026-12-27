@@ -274,13 +274,15 @@ struct SimulatorReplayKeyboardLiveTests {
             }
             try await session.tap(at: CGPoint(x: frame.midX, y: frame.midY))
             let focusDeadline = ContinuousClock.now + .seconds(10)
-            var focused = await session.pasteField()
-            while focused?.identifier != "codeField" && ContinuousClock.now < focusDeadline {
+            var consecutive = 0
+            while ContinuousClock.now < focusDeadline {
+                let focused = await session.pasteField()
+                consecutive = focused?.identifier == "codeField" ? consecutive + 1 : 0
+                if consecutive == 3 { break }
                 // real-time: the booted simulator updates accessibility focus on its own clock.
                 try await Task.sleep(for: .milliseconds(250))
-                focused = await session.pasteField()
             }
-            try #require(focused?.identifier == "codeField")
+            try #require(consecutive == 3)
             await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
                 try await session.typeText("0000")
             }
@@ -315,13 +317,24 @@ struct SimulatorReplayKeyboardLiveTests {
             let changed = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "đổi" } }
             #expect(changed.contains { $0.identifier == "codeField" && $0.value == "đổi" })
             try await session.typeText("", route: .directReplace)
+            let cleared = try await elements { $0.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty } }
+            try #require(cleared.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty })
             try await session.typeText("1234", route: .direct)
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
                 try await session.typeText("é0")
             }
+            let insertion = try await elements { $0.contains { $0.identifier == "refusedInsertion" } }
+            print("Insertion snapshot", insertion.count, insertion.contains { $0.identifier == "codeField" }, insertion.contains { $0.identifier == "otherRefusal" })
+            try #require(insertion.contains { $0.identifier == "refusedInsertion" })
+            try #require(insertion.contains { $0.identifier == "codeField" && $0.value == "1234" })
             try await session.typeText("Đặng 東京🙂")
-            let actual = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234Đặng 東京🙂" } }
-                .first { $0.identifier == "codeField" }?.value
+            let edited = try await elements { tree in
+                let fields = tree.filter { $0.identifier == "codeField" }
+                let matches = fields.contains { $0.value == "1234Đặng 東京🙂" }
+                print("Unicode snapshot", tree.count, fields.count, fields.first?.value != nil, matches)
+                return matches
+            }
+            let actual = edited.first { $0.identifier == "codeField" }?.value
             #expect(actual == "1234Đặng 東京🙂")
             await #expect(throws: DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")) {
                 try await session.typeText("é!")

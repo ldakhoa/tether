@@ -166,9 +166,14 @@ enum AccessibilityFixtureApp {
                 }
                 if string == "é0" {
                     let original = textField.text == "1234"
-                    let whole = range == NSRange(location: 0, length: 4)
-                    let first = status.accessibilityIdentifier == "rejectedZeros4"
-                    status.accessibilityIdentifier = original && whole && first ? "refusedReplacement" : "otherRefusal"
+                    switch (status.accessibilityIdentifier, range.location, range.length) {
+                    case ("rejectedZeros4", 0, 4) where original:
+                        status.accessibilityIdentifier = "refusedReplacement"
+                    case ("refusedReplacement", 4, 0) where original:
+                        status.accessibilityIdentifier = "refusedInsertion"
+                    default:
+                        status.accessibilityIdentifier = "otherRefusal"
+                    }
                 }
                 if !string.isEmpty && string.allSatisfy({ $0 == "0" }) {
                     rejectedZeros += string.count
