@@ -412,7 +412,21 @@ async fn serves_its_own_page_whatever_the_mac_sends() {
 
     // The page and its files are the hub's, byte for byte, under the page's policy with the
     // hub's own WebSocket source.
+    let anonymous = fleet.send("GET", "/booked/", &[], Bytes::new()).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    for name in ["ws", "config.json", "downloads/example"] {
+        let answer = fleet.get(&format!("/booked/{name}"), &cookie).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{name}");
+    }
+    assert_eq!(
+        fleet
+            .get("/booked/assets/index-AbC123.js", &cookie)
+            .await
+            .body,
+        SCRIPT.as_bytes()
+    );
     for path in [
+        "/booked/",
         "/h/studio-mac/",
         "/h/studio-mac/index.html",
         "/h/studio-mac/?device=A",

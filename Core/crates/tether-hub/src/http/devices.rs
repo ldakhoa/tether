@@ -36,6 +36,7 @@ use crate::{fleet::CircuitError, library, secrets};
 
 mod admitting;
 mod booking;
+pub(super) use booking::page_screen;
 pub(super) use booking::{ADMINISTERED as ADMINISTERED_BOOKINGS, administer as administer_booking};
 pub(crate) use booking::{Bookings, Ended as BookingEnded, released as watch_release, saves_ended};
 mod channel;

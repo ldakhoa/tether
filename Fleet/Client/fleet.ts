@@ -231,6 +231,8 @@ export interface Receipt {
   label?: string | null;
   /** `open` while a handover's secret can attach, `attached` once it did. */
   handover?: 'open' | 'attached' | null;
+  /** The signed-in holder can open this reserved emulator from the dashboard. */
+  browserScreen?: boolean;
   /** Only from create, when metadata was sent: 'ignored' by a hub without an admission program. */
   metadata?: 'used' | 'ignored';
   requestId: string;

@@ -2,6 +2,7 @@
 // mirror, input controller, responsive sidebar, toolbar, debugging tools and dialogs together.
 
 import { DeviceGlyphLight } from '../../../TetherWebShared/DeviceGlyph.tsx';
+import { EMULATOR, takeOpening } from './lib/bookedScreen.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { flushSync } from 'react-dom';
@@ -245,12 +246,15 @@ const MEDIUM_LAYOUT = '(max-width: 959px)';
 /** Too short for the sidebar to stay beside the canvas, whatever the width. */
 const SHORT_LAYOUT = SHORT_WINDOW;
 
-const management = globalThis.location ? linkedManagement(location) : null;
+// Read the fragment exactly once. The pairing reader also clears non-pairing fragments.
+const { booking, pairing: initialPairingCode } = takeOpening(takePairingCode);
+const booked = booking !== undefined;
+const management = !booked && globalThis.location ? linkedManagement(location) : null;
 const linkedBuildId = globalThis.location ? linkedBuild(location) : null;
 const buildLink = globalThis.location && fleetRoute(location.pathname) && new URLSearchParams(location.search).has('build');
 const initialSession = globalThis.location ? linkedSession(location) : null;
 /** The device this window was opened for with Open in New Window, read once as the page loads. */
-const linkedDevice = management ? null : takeLinkedDevice();
+const linkedDevice = booked ? EMULATOR : management ? null : takeLinkedDevice();
 
 function readSelection() {
   if (linkedDevice) return linkedDevice;
@@ -341,9 +345,6 @@ function readClampedWidth(key: string, fallback: number, min: number, max: numbe
 function screenshotName(deviceName: string) {
   return `${captureName(deviceName)}.png`;
 }
-
-// Read before anything slow, so the pairing code leaves the address bar at once.
-const initialPairingCode = typeof location !== 'undefined' ? takePairingCode() : null;
 
 function followVisibility(listener: () => void): () => void {
   document.addEventListener('visibilitychange', listener);
@@ -506,7 +507,7 @@ function RemoteApp() {
   const [extraHighlights, setExtraHighlights] = useState<Array<{ rect: Rect; severity?: AccessibilitySeverity }>>([]);
   const [theme, setTheme] = useState(readThemeSettings);
   const glass = useWindowGlass(theme);
-  const [streamCodec, setStreamCodec] = useState(readStreamCodec);
+  const [streamCodec, setStreamCodec] = useState(() => booked ? 'mjpeg' as const : readStreamCodec());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [screenshotFrame, setScreenshotFrame] = useState(readScreenshotFrame);
   const streamCodecRef = useRef(streamCodec);
@@ -601,7 +602,7 @@ function RemoteApp() {
   const toolNamesRef = useRef(toolNameSet);
   toolNamesRef.current = toolNameSet;
   const canReview = toolNameSet.has('save_review');
-  const canGoBack = toolNameSet.has('go_back');
+  const canGoBack = booked || toolNameSet.has('go_back');
   const canOpenURL = toolNameSet.has('open_url');
   const canHideKeyboard = toolNameSet.has('hide_keyboard');
   const canSendClipboardNow = canSendClipboard(toolNameSet);
@@ -887,7 +888,7 @@ function RemoteApp() {
     canvasDeselectedRef.current = false;
     selectId(id);
     try {
-      if (remembersSelection(id)) localStorage.setItem(SELECTION_KEY, id);
+      if (!booked && remembersSelection(id)) localStorage.setItem(SELECTION_KEY, id);
     } catch {
       // Storage unavailable.
     }
@@ -1002,7 +1003,7 @@ function RemoteApp() {
       protocolRef.current = protocol;
 
       const credentials = new Credentials(protocol.generateIdentity);
-      const connection = new Connection(protocol, credentials);
+      const connection = new Connection(protocol, credentials, booking);
       // A build review can name an existing hold, but opening it must not resume that hold.
       connection.resumeTarget = buildLink && initialSession !== 'invalid' ? null : initialSession;
       connectionRef.current = connection;
@@ -1745,6 +1746,10 @@ function RemoteApp() {
     if (!mirror?.deviceId || !connection || !protocol) return;
     const turn = direction === 'left' ? protocol.rotatedLeft : protocol.rotatedRight;
     const orientation = turn(mirror.orientation);
+    if (booked) {
+      connection.send({ type: 'setOrientation', deviceId: mirror.deviceId, orientation });
+      return;
+    }
     try {
       await connection.request((requestId) => ({
         type: 'setOrientation', requestId, deviceId: mirror.deviceId, orientation,
@@ -2802,6 +2807,10 @@ function RemoteApp() {
     const device = selectedDeviceRef.current;
     const connection = connectionRef.current;
     if (!device || !connection) return;
+    if (booked) {
+      connection.send({ type: 'button', deviceId: device.id, button: 'back' });
+      return;
+    }
     try {
       const result = await connection.request((requestId) => callToolMessage(requestId, device.id, 'go_back', {}));
       replyText(result, 'back reply');
@@ -3100,6 +3109,10 @@ function RemoteApp() {
     const mirror = mirrorRef.current;
     const connection = connectionRef.current;
     if (!mirror?.deviceId || !connection || mirror.orientation === orientation) return;
+    if (booked) {
+      connection.send({ type: 'setOrientation', deviceId: mirror.deviceId, orientation });
+      return;
+    }
     try {
       await connection.request((requestId) => ({
         type: 'setOrientation', requestId, deviceId: mirror.deviceId, orientation,
@@ -3204,6 +3217,7 @@ function RemoteApp() {
   // the page while the keyboard is captured, as the Mac app's menu keys do.
   const runShortcutRef = useRef<(action: ShortcutAction) => void>(() => {});
   runShortcutRef.current = (action) => {
+    if (booked && !['home', 'rotateLeft', 'rotateRight'].includes(action)) return;
     const available = shortcutAvailable(action, {
       shown: !gridActive && !viewInspectorOpen,
       connected,
@@ -3352,6 +3366,7 @@ function RemoteApp() {
   );
   const toolbar = (
     <Toolbar
+      screenOnly={booked}
       microphoneStatus={microphoneStatus}
       device={selectedDevice}
       connected={deviceConnected}
@@ -3401,7 +3416,7 @@ function RemoteApp() {
         } as CSSProperties}
       >
         {glass.layer}
-        <Sidebar
+        {!booked && <Sidebar
           hostName={hostName}
           fleet={fleet}
           devices={devices}
@@ -3423,10 +3438,25 @@ function RemoteApp() {
           sidebarRef={sidebarRef}
           hideButtonRef={hideSidebarButtonRef}
           onResizeStart={(event) => startPanelResize('sidebar', event)}
-        />
+        />}
 
         <main className="relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
-          <Titlebar
+          {booked ? (
+            <header className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+              <h1 className="font-semibold">Android emulator</h1>
+              {connected && <form className="flex items-center gap-2" onSubmit={event => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                if (connectionRef.current?.send({ type: 'text', deviceId: EMULATOR, text: new FormData(form).get('text') }))
+                  form.reset();
+              }}>
+                <input aria-label="Text to type" name="text" required maxLength={4096} autoComplete="off"
+                  className="min-w-0 rounded-md border border-input-border bg-input-bg px-2 py-1" placeholder="Type on device" />
+                <button className="text-accent" type="submit">Send</button>
+              </form>}
+              <a className="text-accent" href="/#sessions">{connected ? 'End booking' : 'Back to Sessions'}</a>
+            </header>
+          ) : <Titlebar
             menuTools={menuTools}
             repeatVolume={fleet && !canvasActive}
             held={gridActive ? null : selectedHeld}
@@ -3503,7 +3533,7 @@ function RemoteApp() {
             onToggleInspector={toggleTools}
             onOpenSettings={() => setSettingsOpen(true)}
             fleetHome={fleet ? { label: 'Back to Devices', href: FLEET_DEVICES_URL } : undefined}
-          />
+          />}
 
           {hasStream && !gridActive && <SessionIndicators statistics={statisticsStore} session={session} />}
           <SessionBar device={gridActive ? null : selectedDevice} onEnd={() => {
@@ -3742,7 +3772,7 @@ function RemoteApp() {
           }} />
         </main>
 
-        <ToolsPanel
+        {!booked && <ToolsPanel
           offeredTools={offeredTools}
           open={!gridActive && toolsOpen}
           reviewBuildId={reviewEnded ? null : sharedBuild}
@@ -3812,7 +3842,7 @@ function RemoteApp() {
             onPendingUpdated: updateReviewPendingList,
             onBeginPendingRead: beginReviewPendingRead,
           } : null}
-        />
+        />}
       </div>
 
       {import.meta.env.DEV && (

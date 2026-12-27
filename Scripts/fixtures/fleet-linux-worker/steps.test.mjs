@@ -1,12 +1,42 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { runFlow, verifyTyped } from './customer.mjs'
+import { Fleet } from './fleet.mjs'
 import { commandsInUnit, emulatorHelper, final, firewallTable, Scrubber, shownWords, Steps, until } from './steps.mjs'
 
 const quiet = options => {
     const lines = []
     return { lines, steps: new Steps({ say: line => lines.push(line), ...options }) }
 }
+
+test('the worker uses the requested emulator profile and defaults to phone', async t => {
+    const old = process.env.CHECK_PROFILE
+    const aosp = process.env.CHECK_AOSP
+    t.after(() => {
+        if (old === undefined) delete process.env.CHECK_PROFILE
+        else process.env.CHECK_PROFILE = old
+        if (aosp === undefined) delete process.env.CHECK_AOSP
+        else process.env.CHECK_AOSP = aosp
+    })
+    const images = []
+    const fleet = {
+        programs: {}, write() {}, json: Fleet.prototype.json,
+        worker(args) {
+            if (args[1] === 'create') images.push(args.at(-1))
+            return { text: 'pixel@1', stdout: '{"problems":[]}' }
+        },
+    }
+    delete process.env.CHECK_PROFILE
+    delete process.env.CHECK_AOSP
+    await Fleet.prototype.setUp.call(fleet, { slots: 1, abi: 'x86_64' })
+    process.env.CHECK_PROFILE = 'small-phone'
+    await Fleet.prototype.setUp.call(fleet, { slots: 1, abi: 'x86_64' })
+    assert.deepEqual(images, ['phone', 'small-phone'].map(name => `${name}@system-images/android-35/google_apis/x86_64/`))
+    process.env.CHECK_AOSP = '1'
+    await Fleet.prototype.setUp.call(fleet, { slots: 1, abi: 'x86_64' })
+    assert.equal(images.at(-1), 'small-phone@system-images/android-35/default/x86_64/')
+})
 
 test('a failed step skips only what needs it, and the run counts as failed', async () => {
     const { lines, steps } = quiet()
@@ -84,4 +114,103 @@ test('the firewall table of the guide takes the port of a hub on the same machin
     assert.match(table, /tcp dport \{ 5600-5681, 8600-8780, 48640 \} accept/)
     assert.match(table, /\n {4}reject\n {2}\}\n\}$/)
     assert.throws(() => firewallTable('nothing here'), /no table/)
+})
+
+const dialog = [{ identifier: 'android:id/alertTitle' }, { identifier: 'android:id/aerr_wait', enabled: true }]
+const form = [{ role: 'Button', label: 'Sign in' }, { role: 'TextField', value: 'someone@example.com' }]
+function screenCheck(screens, tapStatus = 0) {
+    const actions = []
+    return {
+        actions,
+        async device(name, args) {
+            assert.equal(name, 'one')
+            actions.push(args.join(' '))
+            if (args[0] === 'elements') {
+                const stdout = JSON.stringify({ elements: screens.shift() })
+                return { stdout, text: stdout, status: 0 }
+            }
+            assert.deepEqual(args, ['tap', '--id', 'android:id/aerr_wait'])
+            return { text: 'tap', status: tapStatus }
+        },
+    }
+}
+
+test('a system dialog after typing is dismissed on the same lease without repeating input', async () => {
+    for (const status of [0, 1]) {
+        const fleet = screenCheck([dialog, form], status)
+        const notes = []
+        await verifyTyped(fleet, 'one', notes)
+        assert.deepEqual(fleet.actions, ['elements', 'tap --id android:id/aerr_wait', 'elements'])
+        assert.equal(notes.length, 1)
+    }
+    const clear = screenCheck([form])
+    await verifyTyped(clear, 'one', [])
+    assert.deepEqual(clear.actions, ['elements'])
+})
+
+test('missing or repeated text and a persistent system dialog still fail the worker check', async () => {
+    for (const field of [{ label: 'someone@example.com' }, { role: 'TextField', value: 'someone@example.com'.repeat(2) }]) {
+        const fleet = screenCheck([dialog, [field]])
+        await assert.rejects(verifyTyped(fleet, 'one', []), /text is not on the screen/)
+    }
+    const blocked = screenCheck([[dialog[0], ...form]])
+    await assert.rejects(verifyTyped(blocked, 'one', []), /text is not on the screen/)
+    assert.deepEqual(blocked.actions, ['elements'])
+    const covered = screenCheck(Array(6).fill(dialog))
+    await assert.rejects(verifyTyped(covered, 'one', []), /text is not on the screen/)
+    assert.equal(covered.actions.filter(a => a.startsWith('tap')).length, 5)
+    for (const [status, after] of [[1, dialog], [1, []], [2, form]]) {
+        await assert.rejects(verifyTyped(screenCheck([dialog, after], status), 'one', []), /Could not select/)
+    }
+})
+
+test('a label that looks like a Wait button cannot prompt a tap', async () => {
+    const fleet = screenCheck([[dialog[0], { label: 'android:id/aerr_wait', enabled: true }]])
+    await assert.rejects(verifyTyped(fleet, 'one', []), /text is not on the screen/)
+    assert.deepEqual(fleet.actions, ['elements'])
+})
+
+const failedFlow = names => 'tether-fleet: ' + JSON.stringify({
+    name: 'Fill in the form', status: 'failed',
+    steps: names.map((name, i) => ({ name, status: i === names.length - 1 ? 'failed' : 'passed' })),
+}) + '\n'
+
+test('a flow stopped while finding the button can continue after the Android dialog disappears before the tap', async () => {
+    const fleet = screenCheck([dialog, [form[0]]], 1)
+    const read = fleet.device.bind(fleet)
+    let attempts = 0
+    fleet.device = async (name, args) => {
+        if (args[0] !== 'flow') return read(name, args)
+        if (++attempts > 1) return { status: 0 }
+        const stderr = failedFlow(['launch', 'visible'])
+        return { status: 1, stderr, text: stderr }
+    }
+    const notes = await runFlow(fleet, 'one', 'sign-in.yaml')
+    assert.equal(attempts, 2)
+    assert.equal(notes.length, 1)
+    assert.deepEqual(fleet.actions, ['elements', 'tap --id android:id/aerr_wait', 'elements'])
+})
+
+test('an Android alert never causes a second attempt when the edit may already have happened', async () => {
+    const before = ['launch', 'visible', 'tap']
+    for (const stderr of [failedFlow([...before, 'type']), failedFlow(['type', 'visible']),
+        failedFlow(['launch', 'visible']).replace('"failed"', '"passed"'),
+        failedFlow(['launch']).replace('"steps"', '"attempts":[{}],"steps"'),
+        failedFlow(['launch', 'visible']) + 'extra', 'tether-fleet: {', 'lost connection']) {
+        const fleet = screenCheck([dialog, form])
+        const read = fleet.device.bind(fleet)
+        fleet.logs = '/unused'
+        fleet.slotOf = async () => { throw Error('no diagnostic shell') }
+        let attempts = 0
+        fleet.device = async (name, args, options) => {
+            if (args[0] === 'screenshot') return
+            if (args[0] !== 'flow') return read(name, args)
+            if (++attempts !== 1) return { status: 0 }
+            assert.equal(options.status, null)
+            return { status: 1, stderr, text: stderr }
+        }
+        await assert.rejects(runFlow(fleet, 'one', 'sign-in.yaml'), /on the screen/)
+        assert.equal(attempts, 1)
+        assert.deepEqual(fleet.actions, ['elements'])
+    }
 })

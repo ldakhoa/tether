@@ -19,6 +19,7 @@ use crate::support::Answer;
 /// The screen of the Mac's one device.
 #[derive(Default)]
 pub(super) struct Glass {
+    pub(super) refuse_start: AtomicBool,
     down: Mutex<Vec<u8>>,
     log: Mutex<Vec<String>>,
     pictures: Mutex<Option<Arc<Pictures>>>,
@@ -603,4 +604,120 @@ async fn a_revoked_token_loses_the_screen_and_the_finger_goes_up() {
         glass.log().last().is_some_and(|line| line == "lifted")
     })
     .await;
+}
+
+#[tokio::test]
+async fn dashboard_screen_takes_only_its_own_reserved_linux_emulator() {
+    dashboard_screen("dashboard-screen", false).await;
+}
+
+#[tokio::test]
+async fn dashboard_screen_explains_a_refused_cold_start() {
+    dashboard_screen("dashboard-screen-refused", true).await;
+}
+
+async fn dashboard_screen(name: &str, refuse: bool) {
+    let hub = Hub::start(name).await;
+    let (worker_token, _) = hub.token("Worker", true).await;
+    let (token, id) = hub.token("Developer", false).await;
+    let folder = tempfile::tempdir().unwrap();
+    let worker = LeaseMac::linux_worker(folder.path().join("Leases"), vec![Feature::Screen], &[]);
+    let glass = worker.glass.clone();
+    let _worker = hub.connect_linux(&worker_token, worker).await;
+    eventually("the emulator is listed", async || {
+        !hub.devices(&token).await.is_empty()
+    })
+    .await;
+    let path = format!(
+        "/api/account/bookings/{}-{}",
+        chrono::Utc::now().timestamp(),
+        uuid::Uuid::new_v4()
+    );
+    let body = json!({"tokenId": id, "device":"Test Phone", "platform":"android", "capabilities":"screen",
+        "create":false, "allowDownload":false, "leaseSeconds":60, "waitSeconds":60});
+    ok(send(&hub.fleet, &hub.cookie, "POST", &path, body).await);
+    let mut row = Value::Null;
+    eventually("the booking is ready", async || {
+        row = ok(hub
+            .fleet
+            .get(&format!("{path}?tokenId={id}"), &hub.cookie)
+            .await);
+        row["status"] == "reserved"
+    })
+    .await;
+    assert_eq!(row["browserScreen"], true, "{row}");
+    let url = format!(
+        "{path}/{id}/screen?sessionId={}&revision={}",
+        row["sessionId"].as_str().unwrap(),
+        row["revision"].as_str().unwrap()
+    );
+    let cookie = Some(hub.cookie.as_str());
+    assert!(hub.fleet.socket(&url, None, None).await.is_err());
+    assert!(
+        hub.fleet
+            .socket(&url, cookie, Some("https://example.com"))
+            .await
+            .is_err()
+    );
+    assert!(
+        hub.fleet
+            .socket(&format!("{url}0"), cookie, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        hub.fleet
+            .socket(&url.replace(&id, "other"), cookie, None)
+            .await
+            .is_err()
+    );
+    assert!(glass.log().is_empty());
+    glass.refuse_start.store(refuse, Ordering::SeqCst);
+    let mut socket = hub.fleet.socket(&url, cookie, None).await.unwrap();
+    assert!(hub.fleet.socket(&url, cookie, None).await.is_err());
+    let hello = tokio::time::timeout(Duration::from_secs(15), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let hello: Value = serde_json::from_str(hello.to_text().unwrap()).unwrap();
+    if refuse {
+        assert_eq!(hello["type"], "ended");
+        assert_eq!(hello["code"], "action_failed");
+        assert_eq!(
+            hello["message"],
+            "The requested system image is unavailable."
+        );
+        assert!(glass.log().is_empty());
+        return;
+    }
+    assert_eq!(hello["codec"], "jpeg");
+    glass.pictures().picture(true, 1, &[1, 2, 3]);
+    socket
+        .send(Message::text(finger(1, "begin").to_string()))
+        .await
+        .unwrap();
+    let mut picture = false;
+    let mut touched = false;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !(picture && touched) {
+            match socket.next().await.unwrap().unwrap() {
+                Message::Binary(data) => picture = data[PICTURE_HEADER..] == [1, 2, 3],
+                Message::Text(text) => {
+                    touched = serde_json::from_str::<Value>(&text).unwrap()["type"] == "accepted"
+                }
+                Message::Ping(_) => (),
+                other => panic!("{other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(glass.log().contains(&"Begin 0".into()));
+    hub.revoke(&id).await;
+    eventually("revocation lifts the finger", async || {
+        glass.log().contains(&"lifted".into())
+    })
+    .await;
+    assert!(hub.fleet.socket(&url, cookie, None).await.is_err());
 }

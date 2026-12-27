@@ -66,6 +66,7 @@ interface Connection {
 }
 
 export interface MyBooking extends Connection, Preparation {
+  browserScreen?: boolean; revision?: string | null; retention?: 'none';
   handover?: 'open' | 'attached' | null;
   kind: 'booking';
   requestId: string;

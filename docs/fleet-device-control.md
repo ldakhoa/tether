@@ -133,6 +133,25 @@ policy with the state directory. Removing the file and unsetting the environment
 variable restores unrestricted pool selection after a restart, and not before:
 a file that disappears while the hub runs leaves its rules in force.
 
+## Open an Android emulator in the dashboard
+
+On a [Linux or WSL 2 worker](fleet-disposable-workers.md#workers-on-a-linux-machine), offer
+`screen` in the workers file and allow it in the device pool. Sign in with an account that
+has a device control token for that pool.
+
+1. In **Sessions → My bookings**, choose **Book a device**, the token, Android and the device
+   model or saved device. Choose the worker pool and enter `screen` under **Device requirements**
+   in **Required capabilities**. A booking with retention `none` cannot share a screen.
+2. Review the reservation. When it is ready, choose **Open emulator** within 15 seconds.
+   This takes the booking's one connection. Leave the terminal command unused.
+3. The device page opens in this tab. Tap, drag, scroll or type on the live screen. Use the
+   toolbar for **Back**, **Home**, **Recents** and rotation. To finish, choose **End booking**.
+   Leaving the page, signing out or losing access also ends the connection.
+
+Only the signed-in owner can open a dashboard reservation this way. It cannot take over an
+agent's connection or a booking handed to someone else. The worker starts the selected emulator
+if needed. The hub relays the screen and input without giving the browser a device token.
+
 ## Control a virtual device from an agent
 
 Use a trusted hub and a test account. The hub relays unredacted screen contents and input. Your

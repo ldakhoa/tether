@@ -119,10 +119,10 @@ and shows its history on the fleet page. To take a Mac out of agent work for mai
 `tether hub host drain-agents <name>`, and `resume-agents` afterwards. `host remove` disconnects
 it for good.
 
-Devices that people control in a browser are hosted by Macs only. A Linux machine with KVM can
+Macs serve the full device page. A Linux machine with KVM can
 [serve Android emulators to agents](fleet-disposable-workers.md#workers-on-a-linux-machine), each
 for one lease, and a Windows PC does the same [inside WSL 2](fleet-disposable-workers.md#a-windows-pc).
-Both [join with one command](fleet-disposable-workers.md#join-with-one-command).
+Both [join with one command](fleet-disposable-workers.md#join-with-one-command). When the worker and its pool allow live screens, a member can also [open a reserved emulator in the dashboard](fleet-device-control.md#open-an-android-emulator-in-the-dashboard).
 
 ## How it works
 

@@ -91,6 +91,75 @@ export class Screen {
         }
     }
 
+    /// The last drag can reach the display after the H.264 stream goes quiet.
+    /// Take the first stable pair, even if the picture later fails the comparison.
+    async afterDrag(before, capture, wait = pause) {
+        const limit = performance.now() + 15_000
+        let previous = before
+        while (performance.now() < limit) {
+            const count = this.pictures.length
+            await wait(1500)
+            if (this.closed || this.ended) throw new Error('the socket ended after a drag')
+            const current = capture()
+            if (performance.now() > limit) break
+            if (this.pictures.length === count && previous.equals(current)) return current
+            previous = current
+        }
+        throw new Error('the screen did not settle after a drag within 15 s')
+    }
+
+    // The Android launcher can keep drawing the clock and status bar. Check
+    // the position on both displays twice, separately from the idle test.
+    async dashboardPicture(capture, display, home, wait = pause) {
+        const limit = performance.now() + 15_000
+        let previous
+        let last
+        while (performance.now() < limit) {
+            if (this.closed || this.ended) throw new Error('the dashboard socket ended')
+            const device = capture()
+            const shown = display()
+            const { apart, spread } = compare(shown, device)
+            const onDevice = home ? compare(device, home.device).apart : 0
+            const onScreen = home ? compare(shown, home.shown).apart : 0
+            last = [apart, spread, onDevice, onScreen].map(n => n.toFixed(1)).join(', ')
+            if (performance.now() > limit) break
+            if (spread > 3 && apart < 6 && (!home || (onDevice > 5 && onScreen > 5))) {
+                if (previous && compare(device, previous.device).apart < 1 && compare(shown, previous.shown).apart < 1)
+                    return { device, shown }
+                previous = { device, shown }
+            } else {
+                previous = undefined
+            }
+            await wait(1000)
+        }
+        throw new Error(`No matching ${home ? 'drawer' : 'launcher'} within 15 s (gap, spread, Android and dashboard movement: ${last})`)
+    }
+
+    /// A quiet socket alone cannot tell whether a slow Android guest has finished scrolling.
+    /// Compare independent device captures around the full sample, keeping the socket open.
+    async checkIdle(capture, wait = pause) {
+        let moved = 0
+        const limit = performance.now() + 30_000
+        while (performance.now() < limit) {
+            const last = this.pictures.length
+            await wait(3000)
+            if (this.closed || this.ended) throw new Error('the JPEG socket ended while settling')
+            if (last !== this.pictures.length) continue
+            const before = capture()
+            const rest = this.pictures.length
+            await wait(3000)
+            if (this.closed || this.ended) throw new Error('the JPEG socket ended while idle')
+            const count = this.pictures.length - rest
+            if (!before.equals(capture())) {
+                moved++
+                continue
+            }
+            if (count > 1) throw new Error(`${count} pictures of a still screen`)
+            return { count, moved }
+        }
+        throw new Error('the last JPEG scroll did not settle within 30 s')
+    }
+
     /// Waits until `look` gives something back.
     async until(what, seconds, look) {
         const limit = performance.now() + seconds * 1000

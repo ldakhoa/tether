@@ -33,6 +33,8 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # As on Linux, use an optimized worker for the live JPEG encoder.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
       JOBS: "4"
     steps:
       - uses: actions/checkout@v7
@@ -55,10 +57,17 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           Scripts/fixtures/fleet-linux-worker/run.sh build "$RUNNER_TEMP/fleet/built"
           install -m 0755 "$(command -v node)" "$RUNNER_TEMP/fleet/built/node"
+      - name: Build the hub web root for the manual Windows browser check
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          docker build --target page -f Tools/tether-distribution/hub/Dockerfile -t local-device-page .
+          page=$(docker create local-device-page)
+          trap 'docker rm "$page"' EXIT
+          docker cp "$page:/src/Packages/TetherRemote/Sources/TetherRemoteHost/Web" "$RUNNER_TEMP/fleet/web"
       - name: Pack them with the check, as Linux files
         run: |
           # From git, not from a checkout on Windows, which may change the ends of the lines.
-          git archive HEAD Scripts/fixtures .github/actions/fleet-flow docs | tar -x -C "$RUNNER_TEMP/fleet"
+          git archive HEAD Scripts/fixtures .github/actions/fleet-flow docs Fleet/Client | tar -x -C "$RUNNER_TEMP/fleet"
           tar -czf "$RUNNER_TEMP/fleet.tar.gz" -C "$RUNNER_TEMP/fleet" .
           ls -l "$RUNNER_TEMP/fleet/built" "$RUNNER_TEMP/fleet.tar.gz"
       - uses: actions/upload-artifact@v7
@@ -118,6 +127,7 @@ jobs:
           # From here on it starts like a distribution that a person set up.
           wsl --terminate $env:DISTRIBUTION
       - name: Install the Android SDK in the distribution
+        id: sdk
         timeout-minutes: 20
         run: wsl -d $env:DISTRIBUTION --cd '~' --exec bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/sdk.sh
       - name: What the distribution is
@@ -129,6 +139,30 @@ jobs:
           CHECK_MINUTES: "45"
           WSLENV: CHECK_MINUTES:GITHUB_ACTIONS
         run: wsl -d $env:DISTRIBUTION --cd '~' --exec bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh
+      - name: Check the agent and dashboard screen sockets in WSL 2
+        # The screen check uses its own hub, worker and emulator. A failed CI flow
+        # must still fail this job, but need not hide the result of the screen check.
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' && github.event_name != 'schedule' }}
+        timeout-minutes: 25
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $guest = '-d', $env:DISTRIBUTION, '--cd', '~', '--exec'
+          wsl @guest sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $binary = Join-Path $env:CHROMEWEBDRIVER 'chromedriver.exe'
+            & $binary --version
+            $driver = Start-Process -FilePath $binary -ArgumentList '--port=48642' -PassThru -NoNewWindow
+            try {
+              Start-Sleep -Seconds 1
+              if ($driver.HasExited) { throw 'ChromeDriver did not start on Windows.' }
+              wsl @guest env CHECK_WINDOWS_BROWSER=1 CHECK_WEB=/opt/fleet-check/web bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh screen
+              if ($LASTEXITCODE -ne 0) { throw 'Windows browser check failed.' }
+            } finally {
+              if (-not $driver.HasExited) { $driver.Kill() }
+            }
+          } else {
+            wsl @guest bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh screen
+          }
       - name: Take the logs out of the distribution
         if: always()
         run: |
