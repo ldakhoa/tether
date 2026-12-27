@@ -22,6 +22,18 @@ const KEYBOARD = 'uptime; settings get secure default_input_method; ' +
 const MISSING = flow('Look for a button that is not there', `launch: ${APP}`,
     'visible: {label: Sign in, within: 60}', 'visible: {label: Not in this app, within: 3}')
 
+// A quiet guest may still have a startup dialog over the launcher. Ask the
+// guest's UI reader about that one fresh screen. Keep the XML on the device.
+const HOME = `
+    out=$(mktemp /data/local/tmp/tether-home-XXXXXX) || exit 1
+    trap 'rm -f "$out"' EXIT
+    if ! timeout 15 uiautomator dump "$out" >/dev/null 2>&1; then echo unavailable
+    elif grep -q 'resource-id="android:id/aerr_' "$out"; then echo dialog
+    elif grep -q 'package="[^"]*launcher[^"]*"' "$out"; then echo launcher
+    else echo other
+    fi
+`
+
 // A nested AVD can show its launcher while Android is still using both
 // virtual CPUs for startup. Wait before leasing so the step timeouts still apply.
 // On Windows a cold API 35 guest took over seven minutes to drop below two
@@ -35,6 +47,11 @@ export async function readyForFlow(fleet, { wait = delay, now = () => performanc
     assert.ok(device && generation, 'missing emulator identity')
     const { pid } = await fleet.emulator(device) ?? {}
     assert.ok(Number.isSafeInteger(pid) && pid > 0, 'missing emulator process')
+    async function verify() {
+        const current = await fleet.record(slot)
+        assert.ok(current.state === 'ready' && current.generation === generation && current.device === device &&
+            (await fleet.emulator(device))?.pid === pid, 'emulator changed during startup')
+    }
     const start = now()
     let before = usage(pid)
     let at = start
@@ -52,10 +69,12 @@ export async function readyForFlow(fleet, { wait = delay, now = () => performanc
             report = measured + 30_000
         }
         if (spare === 3 && measured - start <= limit) {
-            const current = await fleet.record(slot)
-            assert.ok(current.state === 'ready' && current.generation === generation && current.device === device &&
-                (await fleet.emulator(device))?.pid === pid, 'emulator changed during startup')
-            return
+            await verify()
+            const state = await fleet.shell({ slot, device }, HOME)
+            await verify()
+            console.log('WSL home:', ['unavailable', 'dialog', 'launcher', 'other'].includes(state) ? state : 'unknown')
+            if (state === 'launcher' && now() - start <= limit) return
+            spare = 0
         }
         before = used
         at = measured
