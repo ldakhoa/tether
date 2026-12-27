@@ -4,7 +4,40 @@ import Testing
 import TetherCore
 @testable import TetherSimulator
 
+// The keyboard and its accessory bar may still be moving after the field
+// receives focus. Check the marker within the original observation window.
+private struct KeyboardTransition {
+    private var since: ContinuousClock.Instant?
+    private(set) var confirmed = false
+
+    mutating func stable(_ observed: Bool, at now: ContinuousClock.Instant = .now) -> Bool {
+        guard observed, let since else {
+            self.since = observed ? now : nil
+            confirmed = false
+            return false
+        }
+        // real-time: use the same settling interval as the live keyboard fixture.
+        confirmed = since.duration(to: now) >= .milliseconds(2500)
+        return confirmed
+    }
+}
+
 struct SimulatorReplayKeyboardTests {
+    @Test func keyboardNeedsAnUninterruptedFocusMarker() {
+        var transition = KeyboardTransition()
+        let start = ContinuousClock.now
+        func ready(_ present: Bool, after delay: Duration) -> Bool {
+            transition.stable(present, at: start + delay)
+        }
+        #expect(!ready(true, after: .zero))
+        #expect(!ready(true, after: .milliseconds(2499)))
+        #expect(!ready(false, after: .milliseconds(2500)))
+        #expect(!ready(true, after: .seconds(3)))
+        #expect(ready(true, after: .milliseconds(5500)))
+        #expect(!ready(false, after: .seconds(6)))
+        #expect(!transition.confirmed)
+    }
+
     private func guest(command: String = "read", status: Int32 = 1, output: String = "", error: String = "") -> SimulatorGuest {
         let id = UUID().uuidString
         let simctl = Simctl(developerDirectory: URL(filePath: "/Developer")) { _, arguments, _, timeout in
@@ -105,7 +138,8 @@ struct KeyboardFixturePreparationTests {
         _ = try await AccessibilityFixtureApp.build(in: root.appending(path: "native"))
         _ = try await AccessibilityFixtureApp.build(in: root.appending(path: "web"), identifier: webFixtureIdentifier, fixture: webTypingFixture)
         // Build the reader before the disposable VM has a running guest.
-        if ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted" {
+        let env = ProcessInfo.processInfo.environment
+        if env["GITHUB_ACTIONS"] == "true" && env["RUNNER_ENVIRONMENT"] == "github-hosted" {
             _ = try await SimulatorAccessibilityHelper.ensureBuilt(in: SimulatorAccessibilityHelper.cacheDirectory)
         }
     }
@@ -147,43 +181,16 @@ struct SimulatorReplayKeyboardLiveTests {
         throw DeviceError.operationFailed("The test iPhone did not enable accessibility.")
     }
 
-    // Like the live input fixture, allow a hardware keyboard transition to
-    // settle inside the original observation window. Losing the marker resets
-    // the interval, never the deadline. This does not send any input.
-    private struct KeyboardTransition {
-        private var since: ContinuousClock.Instant?
-        private(set) var confirmed = false
-
-        mutating func stable(_ observed: Bool) -> Bool {
-            guard observed else {
-                since = nil
-                return false
-            }
-            guard let since else {
-                self.since = .now
-                return false
-            }
-            // real-time: the keyboard and its accessory bar can move after focus changes.
-            confirmed = since.duration(to: .now) >= .milliseconds(2500)
-            return confirmed
-        }
-    }
-
     // Check the guest preferences service before launching either keyboard fixture.
     @Test(.timeLimit(.minutes(2))) func resetsTheDisposableSimulatorsSelectionWithoutChangingLanguages() async throws {
         try await requireDisposableDevice()
         try await SimulatorSessionLiveTests().withSession { session in
             let original = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
-            let began = ContinuousClock.now
             try await session.guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "KeyboardLastUsed", "-string", "emoji"],
                                           operation: "to select a test keyboard")
-            print("Selected fixture keyboard", began.duration(to: .now))
             try #require(try await session.hasRecentKeyboard())
-            print("Confirmed selection", began.duration(to: .now))
             try await session.resetRecentKeyboard()
-            print("Cleared selection", began.duration(to: .now))
             #expect(try await !session.hasRecentKeyboard())
-            print("Confirmed reset", began.duration(to: .now))
             #expect(try await session.guest.readDefault(domain: "-g", key: "AppleLanguages") == original)
         }
     }
@@ -198,10 +205,7 @@ struct SimulatorReplayKeyboardLiveTests {
         let app = try await keyboardApp(in: root, web: false)
         try await SimulatorSessionLiveTests().withSession { session in
             try await prepareForTyping(session.guest)
-            let began = ContinuousClock.now
-            let ready = await session.startAccessibilityReader()
-            print("Keyboard reader", ready, began.duration(to: .now))
-            try #require(ready)
+            try #require(await session.startAccessibilityReader())
             try await session.installApp(at: app)
             var options = AppLaunchOptions()
             options.arguments = ["--check-typing", "--open-keyboard"]
@@ -228,9 +232,9 @@ struct SimulatorReplayKeyboardLiveTests {
             let web = try await keyboardApp(in: root, web: true)
             try await session.installApp(at: web)
             try await session.launchApp(bundleID: webFixtureIdentifier, options: AppLaunchOptions())
-            let webStart = ContinuousClock.now
+            let page = ContinuousClock.now
             try await waitForWebState("webReady", in: session, within: .seconds(90))
-            print("First page", webStart.duration(to: .now))
+            print("First page", page.duration(to: .now))
             try await session.uninstallApp(bundleID: webFixtureIdentifier)
         }
     }
@@ -295,12 +299,9 @@ struct SimulatorReplayKeyboardLiveTests {
             try #require(transition.confirmed)
             try #require(rejected.contains { $0.identifier == "rejectedZeros4" })
             try #require(rejected.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty })
-            let typeStarted = ContinuousClock.now
-            await #expect(throws: Never.self) { try await session.typeText("1234") }
-            print("Keyboard response", typeStarted.duration(to: .now))
+            try await session.typeText("1234")
             let code = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234" } }
                 .first { $0.identifier == "codeField" }
-            print("Keyboard delivered digits", code?.value == "1234", typeStarted.duration(to: .now))
             try #require(code?.value == "1234")
             try #require(session.directTyping?.bundles.contains(AccessibilityFixtureApp.bundleID) == true)
             // The delegate refuses '0'. It must see a single edit with the original value intact.
@@ -312,10 +313,10 @@ struct SimulatorReplayKeyboardLiveTests {
             }
             try #require(refusal.contains { $0.identifier == "refusedReplacement" })
             let preserved = try #require(refusal.first { $0.identifier == "codeField" })
-            #expect(preserved.value == "1234")
+            try #require(preserved.value == "1234")
             try await session.typeText("đổi", route: .directReplace)
             let changed = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "đổi" } }
-            #expect(changed.contains { $0.identifier == "codeField" && $0.value == "đổi" })
+            try #require(changed.contains { $0.identifier == "codeField" && $0.value == "đổi" })
             try await session.typeText("", route: .directReplace)
             let cleared = try await elements { $0.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty } }
             try #require(cleared.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty })
@@ -323,18 +324,14 @@ struct SimulatorReplayKeyboardLiveTests {
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
                 try await session.typeText("é0")
             }
-            let insertion = try await elements { $0.contains { $0.identifier == "refusedInsertion" } }
-            print("Insertion snapshot", insertion.count, insertion.contains { $0.identifier == "codeField" }, insertion.contains { $0.identifier == "otherRefusal" })
+            let insertion = try await elements { tree in
+                tree.contains { $0.identifier == "refusedInsertion" } && tree.contains { $0.identifier == "codeField" }
+            }
             try #require(insertion.contains { $0.identifier == "refusedInsertion" })
             try #require(insertion.contains { $0.identifier == "codeField" && $0.value == "1234" })
             try await session.typeText("Đặng 東京🙂")
-            let edited = try await elements { tree in
-                let fields = tree.filter { $0.identifier == "codeField" }
-                let matches = fields.contains { $0.value == "1234Đặng 東京🙂" }
-                print("Unicode snapshot", tree.count, fields.count, fields.first?.value != nil, matches)
-                return matches
-            }
-            let actual = edited.first { $0.identifier == "codeField" }?.value
+            let actual = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234Đặng 東京🙂" } }
+                .first { $0.identifier == "codeField" }?.value
             #expect(actual == "1234Đặng 東京🙂")
             await #expect(throws: DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")) {
                 try await session.typeText("é!")
@@ -380,7 +377,14 @@ struct SimulatorReplayKeyboardLiveTests {
             }
             try await waitFor("webReady")
             await #expect(throws: DeviceError.self) { try await session.typeText("unfocused") }
-            try await session.tap(at: CGPoint(x: 112, y: 170))
+            let target = CGPoint(x: 112, y: 170)
+            let beforeTap = ContinuousClock.now
+            let current = try? await session.uiTree().flattened()
+            let hit = try? await session.accessibilityHitTest(at: target)
+            print("Web target", current?.count ?? 0, current?.contains { $0.label == "Sample code" && $0.frame.contains(target) } == true,
+                  hit != nil, hit?.label == "Sample code", hit?.role == "TextField", hit?.frame.contains(target) == true,
+                  beforeTap.duration(to: .now))
+            try await session.tap(at: target)
             try await waitFor("webFocus")
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) { try await session.typeText("refuse") }
             await #expect(throws: Never.self) { try await session.typeText("accepted") }
@@ -424,11 +428,22 @@ struct SimulatorReplayKeyboardLiveTests {
     }
 
     private func waitForWebState(_ status: String, in session: SimulatorSession, within limit: Duration) async throws {
-        let deadline = ContinuousClock.now + limit
+        let began = ContinuousClock.now
+        let deadline = began + limit
         var transition = KeyboardTransition()
         while ContinuousClock.now < deadline {
-            let found = (try? await session.uiTree().flattened().contains { $0.identifier == status }) == true
-            if status == "webFocus" ? transition.stable(found) : found { return }
+            let snapshot = try? await session.uiTree().flattened()
+            let found = snapshot?.contains { $0.identifier == status } == true
+            if status == "webFocus" || status == "webReady" {
+                let state = ["webReady", "webFocus", "webBlur", "touchedCode", "touchedOther"].map { label in
+                    snapshot?.contains { $0.identifier == label } == true ? 1 : 0
+                }
+                print("Web marker", status, snapshot?.count ?? 0, state, began.duration(to: .now))
+                if transition.stable(found) { return }
+            } else if found {
+                print("Web edit observed", status, began.duration(to: .now))
+                return
+            }
             // real-time: WebKit reports its state through the fixture's accessibility labels.
             try await Task.sleep(for: .milliseconds(250))
         }

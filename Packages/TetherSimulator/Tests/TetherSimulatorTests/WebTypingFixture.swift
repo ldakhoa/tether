@@ -26,10 +26,13 @@ let webTypingFixture = #"""
                 <meta name="viewport" content="width=device-width,initial-scale=1">
                 <style>input,textarea{display:block;width:270px;height:50px;font-size:18px;margin-bottom:30px}</style>
                 <!-- Render the writing systems used by the form before the first edit. -->
-                <input autocomplete="off" autocapitalize="none" spellcheck="false" autocorrect="off" maxlength="32"><textarea autocorrect="off" placeholder="Ghi chú · メモ 📝"></textarea><input type="password" autocomplete="current-password">
+                <input aria-label="Sample code" autocomplete="off" autocapitalize="none" spellcheck="false" autocorrect="off" maxlength="32"><textarea autocorrect="off" placeholder="Ghi chú · 東京 🙂"></textarea><input type="password" autocomplete="current-password">
                 <script>
                 const report = state => webkit.messageHandlers.fixture.postMessage(state);
                 const field = document.querySelector('input'), notes = document.querySelector('textarea');
+                document.addEventListener('touchstart', event => {
+                  if (document.activeElement !== field && !field.value) report(event.target === field ? 'touchedCode' : 'touchedOther');
+                }, {once:true, passive:true});
                 field.onfocus = () => report('webFocus');
                 field.onblur = () => { if (!field.value) report('webBlur'); };
                 field.onbeforeinput = event => {
@@ -67,7 +70,7 @@ let webTypingFixture = #"""
                 const password = document.querySelector('input[type=password]');
                 password.onfocus = () => report('passwordFocus');
                 password.oninput = () => { if (password.value === '試験🙂') report('passwordAccepted'); };
-                // Let WebKit show the first frame before inviting a tap 92 by 30 points into the view.
+                // After the first frame, check the tap point relative to the web view.
                 requestAnimationFrame(() => requestAnimationFrame(() => {
                   if (document.elementFromPoint(92, 30) === field) report('webReady');
                 }));
