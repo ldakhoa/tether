@@ -18,6 +18,14 @@ use crate::{Noted, Outcome, Progress, Reason, Stage, Version, copy, supervised};
 
 const POLL: Duration = Duration::from_secs(1);
 
+/// The supervisor's count (missing when it has no current status) and the worker processes
+/// that reported. A replacement worker needs time to hear from the hub in its own right.
+#[derive(Default, PartialEq, Eq)]
+struct Workers {
+    supervisors: Vec<(u32, Option<usize>)>,
+    links: Vec<u32>,
+}
+
 /// How a service tells that it is up; the program that runs the update builds it from the
 /// installed unit.
 pub type SignOf<'a> = dyn Fn(Kind, &Installed) -> Result<Sign<'static>, String> + 'a;
@@ -533,9 +541,10 @@ impl Machine<'_> {
 
     fn wait_for_holds(&self, state: &State) -> Result<(), Failure> {
         let mut waited = Duration::ZERO;
+        let mut quiet = None;
         loop {
             let mut free = true;
-            let mut connected = 0;
+            let mut workers = Workers::default();
             for managed in state.services.iter().filter(|service| service.on) {
                 let Some(service) = managed.service() else {
                     continue;
@@ -543,22 +552,15 @@ impl Machine<'_> {
                 let Ok(installed) = ops::unchanged(self.context, &service) else {
                     continue;
                 };
-                if self.pid(&service).is_none() {
+                let Some(pid) = self.pid(&service) else {
                     continue;
-                }
+                };
                 if state.package.method == Method::Linux {
-                    // A supervisor's first pass can precede the worker links' first poll.
-                    // An empty Links folder cannot tell us that all holds have ended.
-                    match self.targets(&service) {
-                        Some(targets) => {
-                            connected += targets.connected;
-                            free &= !targets.held;
-                        }
-                        None if waited >= self.limits.pause => {
-                            return Err(plain(Reason::CannotPause));
-                        }
-                        None => free = false,
-                    }
+                    let report = supervised::targets(&installed, pid);
+                    free &= !report.as_ref().is_some_and(|targets| targets.held);
+                    workers
+                        .supervisors
+                        .push((pid, report.map(|targets| targets.connected)));
                 } else if service.kind == Kind::Workers {
                     free &= self.workers_are_free(&state.progress.id, waited);
                 }
@@ -599,7 +601,7 @@ impl Machine<'_> {
                 }
             }
             if state.package.method == Method::Linux {
-                free &= self.workers_paused(state, connected, waited)?;
+                free &= self.workers_paused(state, workers, waited, &mut quiet)?;
             }
             if free {
                 return Ok(());
@@ -617,20 +619,21 @@ impl Machine<'_> {
     fn workers_paused(
         &self,
         state: &State,
-        connected: usize,
+        mut workers: Workers,
         waited: Duration,
+        quiet: &mut Option<(Workers, Duration)>,
     ) -> Result<bool, Failure> {
         let links = self.folder.links(&|pid| self.context.system.alive(pid));
-        let mut heard = 0;
+        let connected: Option<usize> = workers.supervisors.iter().map(|(_, count)| *count).sum();
         let mut pending = false;
         let mut free = true;
         for note in links.iter().filter(|note| note.worker && note.connected) {
+            workers.links.push(note.pid);
             match &note.noted {
                 Some(Noted {
                     id,
                     holds: Some(holds),
                 }) if note.pauses && id == &state.progress.id => {
-                    heard += 1;
                     free &= *holds == 0;
                 }
                 _ => pending = true,
@@ -638,13 +641,26 @@ impl Machine<'_> {
         }
         // The hub's request reached at least one worker. A resumed wait may have stopped it.
         let requested = state.progress.by_hub && state.tries == 1;
-        if pending || heard < connected || (requested && heard == 0) {
-            if waited >= self.limits.pause {
-                return Err(plain(Reason::CannotPause));
-            }
-            return Ok(false);
+        if !pending
+            && connected.is_some_and(|count| workers.links.len() >= count)
+            && (!requested || !workers.links.is_empty())
+        {
+            // Acknowledged holds count against the hour, never the silence timeout.
+            *quiet = None;
+            return Ok(free);
         }
-        Ok(free)
+        // Directory iteration has no stable order. Reordering the same notes does not
+        // buy another minute, whereas a newly connected worker gets its own chance.
+        workers.links.sort_unstable();
+        let since = match quiet {
+            Some((previous, since)) if *previous == workers => *since,
+            _ => waited,
+        };
+        if waited - since >= self.limits.pause {
+            return Err(plain(Reason::CannotPause));
+        }
+        *quiet = Some((workers, since));
+        Ok(false)
     }
 
     /// Whether no agent holds a device of the workers here, by the hub's own count for each. A

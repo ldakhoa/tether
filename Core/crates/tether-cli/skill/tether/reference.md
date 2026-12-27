@@ -1423,7 +1423,7 @@ only when the operator asks: they delete devices and end leases.
 Android emulators without the Mac app. It changes and starts nothing.
 On Linux and WSL 2, `tether-fleet update --check --json` reports the installed and latest versions.
 The worker account must have `~/.local/bin/tether-fleet` and a systemd user service to update.
-Only if the owner asks, include `updates` in the full `tether-fleet join --allow` list to let hub
+Only if the owner asks, include "updates" in the full `tether-fleet join --allow` list to let hub
 administrators update that installation and restart its workers. Preserve any other permissions the
 owner wants to keep. An update with `--now` ends active holds and needs explicit approval.
 

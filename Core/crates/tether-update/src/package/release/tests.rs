@@ -2,6 +2,7 @@ use super::*;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use std::os::unix::fs::symlink;
+use std::time::Duration;
 
 const VERSION: &str = "1.2.3";
 const SCRIPT: &[u8] = b"#!/bin/sh\necho tether-fleet 1.2.3\n";
@@ -204,12 +205,22 @@ fn the_user_install_covers_no_other_program_and_refuses_links_and_writable_direc
     assert_eq!(Package::linux(&program, &home), Err(Reason::NotOwned));
 }
 
+/// What the supervisor and the hub say on one pass. The last answer continues.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reply {
+    Held,
+    Free,
+    MissingLink,
+    MissingStatus,
+    Connecting,
+}
+
 /// Real update state and archives, a stand-in for systemd and the supervisor's reports.
 struct Linux {
     manager: Fake,
     folder: Folder,
     state: PathBuf,
-    holds: Option<u64>,
+    replies: Vec<Reply>,
     reconnects: bool,
 }
 
@@ -245,21 +256,33 @@ impl System for Linux {
         let id = Service::new(Kind::Workers, None).unit_name(&Identity::release());
         if let Some(pid) = self.manager.job(&id).and_then(|job| job.pid) {
             self.status(pid, false);
-            if let Some(holds) = self.holds {
-                self.folder
-                    .write_link(&LinkNote {
-                        pid,
-                        connected: true,
-                        since: now(),
-                        pauses: true,
-                        worker: true,
-                        noted: Some(Noted {
-                            id: "a1".to_owned(),
-                            holds: Some(holds),
-                        }),
-                    })
-                    .unwrap();
+            if self.folder.state().unwrap().unwrap().progress.stage != Stage::Waiting {
+                return;
             }
+            let seconds = self.manager.slept.lock().unwrap().as_secs();
+            let index = (seconds.saturating_sub(1) as usize).min(self.replies.len() - 1);
+            let reply = self.replies[index];
+            match reply {
+                Reply::MissingLink => {
+                    self.folder.remove_link(pid);
+                    return;
+                }
+                Reply::MissingStatus => fs::remove_file(&self.state).unwrap(),
+                _ => {}
+            }
+            self.folder
+                .write_link(&LinkNote {
+                    pid,
+                    connected: true,
+                    since: now(),
+                    pauses: true,
+                    worker: true,
+                    noted: (reply != Reply::Connecting).then(|| Noted {
+                        id: "a1".to_owned(),
+                        holds: Some(u64::from(reply == Reply::Held)),
+                    }),
+                })
+                .unwrap();
         }
     }
 
@@ -273,11 +296,40 @@ impl System for Linux {
 
 #[test]
 fn a_hub_update_waits_for_the_hold_and_rolls_back_when_the_device_does_not_reconnect() {
-    for (holds, reconnects, failure) in [
-        (Some(0), true, None),
-        (None, true, Some(Reason::CannotPause)),
-        (Some(1), true, Some(Reason::HoldsRemain)),
-        (Some(0), false, Some(Reason::NotJoined)),
+    use Reply::*;
+    for (replies, reconnects, failure) in [
+        (&[Free][..], true, None),
+        (&[MissingLink], true, Some(Reason::CannotPause)),
+        (&[Held], true, Some(Reason::HoldsRemain)),
+        (&[Free], false, Some(Reason::NotJoined)),
+        // One agent holds its device longer than the pause timeout. Its single-use
+        // worker exits before the next poll. The replacement needs its own reply.
+        (&[Held, Held, Held, MissingLink, Free], true, None),
+        (
+            &[
+                Held,
+                Held,
+                Held,
+                MissingLink,
+                MissingLink,
+                Connecting,
+                Connecting,
+                Free,
+            ],
+            true,
+            None,
+        ),
+        (&[Held, Held, Held, MissingStatus, Free], true, None),
+        (
+            &[Held, Held, Held, MissingLink],
+            true,
+            Some(Reason::CannotPause),
+        ),
+        (
+            &[Held, Held, Held, Connecting],
+            true,
+            Some(Reason::CannotPause),
+        ),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -297,7 +349,7 @@ fn a_hub_update_waits_for_the_hold_and_rolls_back_when_the_device_does_not_recon
             manager: Fake::new(),
             folder: folder.clone(),
             state: root.join("status.json"),
-            holds,
+            replies: replies.to_vec(),
             reconnects,
         };
         let context = Context {
@@ -338,7 +390,7 @@ fn a_hub_update_waits_for_the_hold_and_rolls_back_when_the_device_does_not_recon
             variable: &|name| (name == "HOME").then(|| root.to_string_lossy().into_owned()),
             sign: &|_, _| Ok(Sign::steady()),
             limits: Limits {
-                holds: Duration::from_secs(6),
+                holds: Duration::from_secs(9),
                 pause: Duration::from_secs(2),
                 answer: Duration::from_secs(10),
                 steady: Duration::from_secs(1),
@@ -396,11 +448,27 @@ esac
             panic!("updater did not finish")
         });
         let state = folder.state().unwrap().unwrap();
-        assert_eq!(state.progress.reason, failure, "{state:?}");
+        assert_eq!(state.progress.reason, failure, "{replies:?}: {state:?}");
         assert!(!staged(&folder).exists());
         let running = ops::unchanged(&context, &service).unwrap().program;
         let pid = context.manager().query(&id).running().unwrap();
-        assert_eq!(pid == original, holds != Some(0));
+        assert_eq!(
+            pid == original,
+            matches!(failure, Some(Reason::CannotPause | Reason::HoldsRemain))
+        );
+        if failure == Some(Reason::CannotPause) {
+            let quiet_from = replies.iter().take_while(|reply| **reply == Held).count() as u64;
+            let expected = if quiet_from == 0 {
+                2
+            } else {
+                quiet_from + 1 + 2
+            };
+            assert_eq!(
+                system.manager.slept.lock().unwrap().as_secs(),
+                expected,
+                "{replies:?}"
+            );
+        }
         if failure.is_some() {
             assert_eq!(state.progress.outcome, Some(Outcome::Failed));
             assert_eq!(machine.version_at(&running), Version::parse("1.2.2"));

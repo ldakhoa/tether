@@ -6,14 +6,11 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
-use tether_components::Cancel;
-use tether_components::run::{Patience, query};
+use tether_components::run::new_program_version;
 
 use crate::{Reason, Version, state::Folder};
 
@@ -132,18 +129,7 @@ pub fn stage(
     let bytes = program(&archive).ok_or(Reason::InvalidRelease)?;
     let path = staged(folder);
     replace(&path, &bytes)?;
-    // Use the same time and output bounds as for a release lookup. A broken executable
-    // must not keep the machine waiting indefinitely, or see the service's environment.
-    let mut command = Command::new(&path);
-    command
-        .arg("--version")
-        .env_clear()
-        .current_dir(folder.path());
-    let answer = query(
-        Some(command),
-        1024,
-        &Patience::new(&Cancel::default(), Duration::ZERO),
-    );
+    let answer = new_program_version(&path, folder.path());
     if answer.as_deref() != Some(format!("tether-fleet {version}\n").as_bytes()) {
         let _ = fs::remove_file(path);
         return Err(Reason::InvalidRelease);
