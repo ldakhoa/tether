@@ -156,11 +156,18 @@ The observation of absence has expired even if the device ID is unchanged.
 
 ## Device Router
 
-Fleet spreads device selection across the **client**, **hub** and **Mac**. The
+Fleet spreads device selection across the **client**, **hub** and **host**. The
 client says which devices are interchangeable. The hub decides which eligible
-request goes first. The Mac owns the device and checks permission to act.
+request goes first. The host owns the device and checks permission to act.
 Device Router is the name for this cooperation. There is no additional process
 to start. A waiting ticket lasts only for the live request.
+
+The [experimental iPhone worker](fleet-disposable-workers.md#experimental-single-use-iphone-worker)
+joins as a `single_use` host. Its `x86sim` tag lets clients select it. Pool grants
+control which agents see it. The adapter in `tether-fleet/src/workers/serve/x86sim`
+binds one Fleet device ID to the directory it created. It cancels input when the
+hold ends and verifies deletion before returning the slot. The next worker creates
+a different simulator with a new ID.
 
 ### Who may choose a different device?
 

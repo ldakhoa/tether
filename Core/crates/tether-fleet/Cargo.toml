@@ -24,6 +24,7 @@ tether-service = { path = "../tether-service" }
 tether-update = { path = "../tether-update" }
 # "signal" for `worker serve`, which ends its device before it goes.
 tokio = { workspace = true, features = ["signal"] }
+tokio-util.workspace = true
 # Reads a client's TOML configuration before and after `setup agent` changes it.
 toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 uuid.workspace = true
@@ -38,7 +39,6 @@ tether-core = { workspace = true, features = ["testing"] }
 tether-hub = { path = "../tether-hub" }
 # "test-util" for a clock the tests can pause.
 tokio = { workspace = true, features = ["test-util"] }
-tokio-util.workspace = true
 
 [lints]
 workspace = true

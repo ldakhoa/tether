@@ -33,6 +33,21 @@ pub const OPTIONS: &[Opt] = &[
         "name@version",
         "The Android baseline of the pool to make the device from.",
     ),
+    Opt::value(
+        "x86sim",
+        "path",
+        "Experimental. Absolute path to x86sim for a new single-use iPhone instead of an Android baseline. Requires --idle and --x86sim-model.",
+    ),
+    Opt::value(
+        "x86sim-model",
+        "model",
+        "Installed iPhone model, such as iPhone 17 Pro.",
+    ),
+    Opt::value(
+        "x86sim-os",
+        "version",
+        "Optional installed iOS version for --x86sim.",
+    ),
     Opt::flag(
         "fleet-worker-warm",
         "Start the device before joining the hub. Needs --idle.",
@@ -105,12 +120,19 @@ const ACCEPTED: &[Opt] = &[
     Opt::flag("fleet-agents-only", ""),
 ];
 
+/// The worker either locks the selected Android baseline or uses the external launcher.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source<B = String> {
+    Android(B),
+    X86Sim(super::x86sim::Config),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
     pub hub: String,
     pub state: PathBuf,
     pub pool: PathBuf,
-    pub baseline: String,
+    pub source: Source,
     pub warm: bool,
     pub idle: Option<Duration>,
     pub warm_pressure: PressureLimit,
@@ -129,10 +151,9 @@ pub struct Options {
 pub fn help() -> String {
     let mut text = String::from(
         "Usage: tether-fleet worker serve --hub <origin> --state-dir <path> \
-         --fleet-worker-pool <path>\n       --fleet-baseline <name@version> [options]\n\n\
-         Makes one Android device from a baseline, joins the hub, gives the device to one agent, \
-         deletes it\nand ends. tether-fleet worker run starts one for each slot of a workers file \
-         and keeps them ready.\n",
+         --fleet-worker-pool <path>\n       (--fleet-baseline <name@version> | --x86sim <path> --x86sim-model <model> --idle <duration>) [options]\n\n\
+         Makes one disposable device, joins the hub, gives the device to one agent, \
+         deletes it and ends.\nOnly worker serve accepts --x86sim.\n",
     );
     for option in OPTIONS {
         let value = option.value.map(|v| format!(" <{v}>")).unwrap_or_default();
@@ -187,7 +208,27 @@ impl Options {
             }
             (one, other) => one.or(other),
         };
-        let warm = parsed.has("fleet-worker-warm");
+        let source = if parsed.value("x86sim").is_some() {
+            for name in ["fleet-baseline", "fleet-agent-adb", "fleet-agent-screen"] {
+                if parsed.has(name) || parsed.value(name).is_some() {
+                    return Err(format!("--x86sim cannot be used with --{name}."));
+                }
+            }
+            if idle.is_none() {
+                return Err("--x86sim requires --idle (or --fleet-worker-idle).".into());
+            }
+            Source::X86Sim(super::x86sim::Config::new(
+                folder("x86sim")?,
+                needed("x86sim-model")?,
+                parsed.value("x86sim-os"),
+            )?)
+        } else {
+            if parsed.value("x86sim-model").is_some() || parsed.value("x86sim-os").is_some() {
+                return Err("Use --x86sim to select a simulator worker.".into());
+            }
+            Source::Android(needed("fleet-baseline")?.to_owned())
+        };
+        let warm = matches!(source, Source::X86Sim(_)) || parsed.has("fleet-worker-warm");
         if warm && idle.is_none() {
             return Err("--fleet-worker-warm requires --fleet-worker-idle (or --idle).".into());
         }
@@ -195,7 +236,7 @@ impl Options {
             hub: needed("hub")?.to_owned(),
             state: folder("state-dir")?,
             pool: folder("fleet-worker-pool")?,
-            baseline: needed("fleet-baseline")?.to_owned(),
+            source,
             warm,
             idle,
             warm_pressure: parsed.value("warm-pressure").map_or(

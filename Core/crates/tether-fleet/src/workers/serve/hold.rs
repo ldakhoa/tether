@@ -39,6 +39,11 @@ pub trait Guest: Send + Sync {
     fn runs(&self, id: &str) -> bool;
     /// It is shut down and can start.
     fn is_off(&self, id: &str) -> bool;
+    /// Revoke pending input synchronously when the hold expires.
+    fn end_access(&self) {}
+    fn restart_refusal(&self) -> &'static str {
+        NO_RESTART
+    }
 }
 
 impl Guest for AndroidHost {
@@ -237,6 +242,7 @@ impl Holds {
     }
 
     fn finish(&self, state: &mut State) {
+        self.guest.end_access();
         state.stage = Stage::Over;
         state.start = None;
         self.standing
@@ -387,7 +393,7 @@ impl Holds {
             HoldRequest::Renew if renew() => HoldAnswer::Granted,
             HoldRequest::Renew => self.refused(NOT_HELD),
             HoldRequest::BeginFlowStart => self.begin(owner),
-            HoldRequest::BeginFlowRestart => self.refused(NO_RESTART),
+            HoldRequest::BeginFlowRestart => self.refused(self.guest.restart_refusal()),
             HoldRequest::VerifyBooted => verified(self.guest.runs(&self.device)),
             HoldRequest::VerifyShutdown => verified(self.guest.is_off(&self.device)),
         }
@@ -414,7 +420,7 @@ impl AgentHost for Holds {
             return self.sentence(self.refused(NOT_HELD));
         }
         if restart {
-            return self.sentence(self.refused(NO_RESTART));
+            return self.sentence(self.refused(self.guest.restart_refusal()));
         }
         let mut state = self.lock(Instant::now());
         let problem = self.start_problem(&mut state, &owner)?;

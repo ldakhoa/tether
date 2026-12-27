@@ -108,7 +108,7 @@ Local host tools, without --hub:
   baseline prepare|save <pool> <name@version>  Set up one device and save it for every worker
   pool status|drain|resume <absolute-path>  Manage local worker admission (--json)
   worker check|setup|run|status|forget|recover|empty <file>  Keep disposable workers ready
-  worker serve             Serve one Android emulator for one lease, without a Mac (run starts it)
+  worker serve             Serve one disposable Android device or an opt-in iOS simulator for one lease
   service install|status|start|stop|restart|logs|print|remove <workers-file>
                            Run the workers of this machine as a service
   update [--check]         Update a Linux workers service from a release (see update --help)

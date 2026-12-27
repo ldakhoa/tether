@@ -116,3 +116,68 @@ fn a_supervisor_without_a_mac_refuses_a_simulator_before_it_starts_anything() {
     assert!(!refused.status.success());
     assert!(text(&refused).contains("need a Mac"), "{}", text(&refused));
 }
+
+#[test]
+fn simulator_selection_is_explicit_and_excludes_android_services() {
+    let home = tempfile::tempdir().unwrap();
+    let base = [
+        "worker",
+        "serve",
+        "--json",
+        "--hub",
+        "http://127.0.0.1:9",
+        "--state-dir",
+        "/tmp/unused-state",
+        "--fleet-worker-pool",
+        "/tmp/unused-pool",
+        "--idle",
+        "30s",
+    ];
+    let sim = [
+        "--x86sim",
+        "/opt/bin/x86sim",
+        "--x86sim-model",
+        "iPhone 17 Pro",
+    ];
+    let no_idle = tether_fleet(home.path(), &[&base[..base.len() - 2], &sim].concat());
+    assert_eq!(no_idle.status.code(), Some(2));
+    assert!(
+        event(&no_idle)["message"]
+            .as_str()
+            .unwrap()
+            .contains("requires --idle")
+    );
+    for (args, reason) in [
+        (vec!["--x86sim-model", "iPhone 17 Pro"], "Use --x86sim"),
+        (vec!["--x86sim", "/opt/bin/x86sim"], "needs --x86sim-model"),
+        (
+            [&sim[..], &["--fleet-baseline", "pixel@1"]].concat(),
+            "--fleet-baseline",
+        ),
+        (
+            [&sim[..], &["--fleet-agent-adb"]].concat(),
+            "--fleet-agent-adb",
+        ),
+        (
+            [&sim[..], &["--fleet-agent-screen"]].concat(),
+            "--fleet-agent-screen",
+        ),
+        (
+            [&sim[..], &["--x86sim-os", "latest"]].concat(),
+            "--x86sim-os",
+        ),
+        (vec!["--x86sim", "relative"], "absolute path"),
+        (
+            vec!["--x86sim", "/opt/bin/x86sim", "--x86sim-model", "iPad"],
+            "iPhone",
+        ),
+    ] {
+        let output = tether_fleet(home.path(), &[&base[..], &args].concat());
+        assert_eq!(output.status.code(), Some(2));
+        let error = event(&output);
+        assert!(
+            error["message"].as_str().unwrap().contains(reason),
+            "{error}"
+        );
+    }
+}

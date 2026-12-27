@@ -16,7 +16,7 @@ use tether_core::model::DeviceState;
 use tether_core::review::ReviewStore;
 use tether_core::tools::{HostPaths, ToolHost};
 use tether_device_agent::{AdbHost, DeviceScreens};
-use tether_fleet_client::worker::Held;
+use tether_fleet_client::worker::{Held, Platform};
 use tether_hub_link::UpdateOptions;
 use tether_hub_link::baseline::report::{Reporter, android_sdk};
 use tether_hub_link::connector::{Connector, ConnectorConfig};
@@ -37,6 +37,7 @@ use super::options::Options;
 use super::screens::Screens;
 use super::signals::Stops;
 use super::slot::{Permit, PoolSlot, draining};
+use super::x86sim::Simulator;
 use crate::workers::plan::Readings;
 use crate::workers::store;
 
@@ -248,12 +249,52 @@ fn room(readings: &Readings, system: HostSystem) -> Result<(), String> {
 
 type Read = Arc<dyn Fn() -> Readings + Send + Sync>;
 
+/// A provider owns exactly one device. Android SDK requests and baseline files stay on
+/// the Android side of this boundary.
+#[derive(Clone)]
+pub enum Provider {
+    Android {
+        held: Arc<Held>,
+        machine: Arc<dyn Machine>,
+    },
+    X86Sim(Arc<Simulator>),
+}
+
+impl Provider {
+    fn guest(&self) -> Arc<dyn Guest> {
+        match self {
+            Self::Android { machine, .. } => machine.clone(),
+            Self::X86Sim(sim) => sim.clone(),
+        }
+    }
+
+    fn backend(&self) -> Arc<dyn DeviceBackend> {
+        match self {
+            Self::Android { machine, .. } => machine.clone().backend(),
+            Self::X86Sim(sim) => Arc::new(super::x86sim::Backend(sim.clone())),
+        }
+    }
+
+    fn crashed(&self, id: &str) -> bool {
+        match self {
+            Self::Android { machine, .. } => machine.crashed(id),
+            Self::X86Sim(sim) => !sim.runs(id),
+        }
+    }
+
+    async fn retire(&self) -> Result<(), String> {
+        match self {
+            Self::Android { machine, .. } => machine.retire().await,
+            Self::X86Sim(sim) => sim.retire().await,
+        }
+    }
+}
+
 /// What one worker works with.
 pub struct Worker {
     pub options: Options,
     pub token: String,
-    pub held: Arc<Held>,
-    pub machine: Arc<dyn Machine>,
+    pub provider: Provider,
     pub output: Arc<Output>,
     pub stops: Stops,
     /// The machine's memory pressure and free disk, now.
@@ -372,7 +413,7 @@ impl Lookout {
             return Some((Cause::Released, None));
         }
         // Two readings in a row, so that one odd answer costs nobody a device.
-        self.down = if self.warm && worker.machine.crashed(device) {
+        self.down = if self.warm && worker.provider.crashed(device) {
             self.down + 1
         } else {
             0
@@ -443,14 +484,19 @@ async fn may_start_ahead(worker: &Worker, system: HostSystem) -> Result<bool, St
 pub async fn live(worker: Worker) -> Result<(), String> {
     let system = HostSystem::here();
     let releases_before = worker.stops.releases();
-    let request = request(&worker.held, worker.options.adb);
-    worker.machine.check(&request)?;
+    let platform = match &worker.provider {
+        Provider::Android { held, machine } => {
+            machine.check(&request(held, worker.options.adb))?;
+            Platform::Android
+        }
+        Provider::X86Sim(_) => Platform::Ios,
+    };
     if worker.options.warm && !may_start_ahead(&worker, system).await? {
         return Ok(());
     }
     room(&(worker.read)(), system)?;
     let options = &worker.options;
-    let place = PoolSlot::reserve(&options.pool, &options.state, options.warm)?;
+    let place = PoolSlot::reserve(&options.pool, &options.state, platform, options.warm)?;
     if let Err(problem) = place.verify_admission() {
         // Nothing has been made yet: only this worker's own untouched place goes back.
         place.release()?;
@@ -473,7 +519,7 @@ pub async fn live(worker: Worker) -> Result<(), String> {
         cause: None,
     };
     let mut link = None;
-    let lived = life.use_device(&request, &mut link).await;
+    let lived = life.use_device(&mut link).await;
     let ended = life.end().await;
     if let Some(link) = link {
         link.event_outbox().drained(FLUSH).await;
@@ -483,36 +529,57 @@ pub async fn live(worker: Worker) -> Result<(), String> {
 }
 
 impl Life {
-    async fn use_device(
-        &mut self,
-        request: &LeaseRequest,
-        link: &mut Option<Connector>,
-    ) -> Result<(), String> {
-        let made = self.make(request).await?;
-        let id = made.descriptor.id.clone();
-        let mut device = made.descriptor.clone();
-        let measured = if self.worker.options.warm {
-            let Some(measured) = self.warm_up(&id).await? else {
-                return Ok(());
-            };
-            device.state = DeviceState::Booted;
-            Some(measured)
-        } else {
-            None
+    async fn use_device(&mut self, link: &mut Option<Connector>) -> Result<(), String> {
+        let (mut row, screens) = match &self.worker.provider {
+            Provider::Android { held, machine } => {
+                let made = self.make(held, machine.as_ref()).await?;
+                let mut device = made.descriptor;
+                let measured = if self.worker.options.warm {
+                    let Some(measured) = self.warm_up(machine.start(&device.id)).await? else {
+                        return Ok(());
+                    };
+                    device.state = DeviceState::Booted;
+                    Some(measured)
+                } else {
+                    None
+                };
+                let screens = self
+                    .worker
+                    .options
+                    .screen
+                    .then(|| machine.clone().screens())
+                    .flatten();
+                (
+                    row(
+                        &device,
+                        &made.image,
+                        &made.image.app_abis(),
+                        measured.as_ref(),
+                    ),
+                    screens,
+                )
+            }
+            Provider::X86Sim(sim) => {
+                noticed(sim.create(), SLOW_CREATION, || {
+                    self.story.say(
+                        "creation_stalled",
+                        "Creating the device takes unusually long.",
+                        &[("stage", "create")],
+                    );
+                })
+                .await?;
+                self.provisioned(sim.device());
+                let Some(row) = self.warm_up(sim.start()).await? else {
+                    return Ok(());
+                };
+                (row, None)
+            }
         };
+        let id = row.id.clone();
         self.place.verify_admission()?;
         if self.worker.stops.requested() {
             return Ok(());
         }
-        let screens = (self.worker.options.screen)
-            .then(|| self.worker.machine.clone().screens())
-            .flatten();
-        let mut row = row(
-            &device,
-            &made.image,
-            &made.image.app_abis(),
-            measured.as_ref(),
-        );
         if screens.as_ref().is_some_and(|(_, encodes)| *encodes) {
             row.capabilities.insert(SCREEN_H264);
         }
@@ -564,6 +631,13 @@ impl Life {
         let mut starting = None::<tokio::time::Instant>;
         let mut told_slow = false;
         let mut claimed = false;
+        let loss = async {
+            match &self.worker.provider {
+                Provider::X86Sim(sim) => sim.wait_for_loss(Duration::from_secs(10)).await,
+                Provider::Android { .. } => std::future::pending().await,
+            }
+        };
+        tokio::pin!(loss);
         let mut stops = self.worker.stops.clone();
         loop {
             tokio::select! {
@@ -584,6 +658,12 @@ impl Life {
                     if now.over {
                         break;
                     }
+                }
+                () = &mut loss => {
+                    holds.end();
+                    self.story.say("worker_crashed", "The simulator stopped responding. Retiring it.", &[]);
+                    self.cause = Some(Cause::Crashed);
+                    break;
                 }
                 _ = second.tick() => {
                     let now = tokio::time::Instant::now();
@@ -624,8 +704,8 @@ impl Life {
         Ok(())
     }
 
-    async fn make(&self, request: &LeaseRequest) -> Result<Made, String> {
-        let held = &self.worker.held;
+    async fn make(&self, held: &Arc<Held>, machine: &dyn Machine) -> Result<Made, String> {
+        let request = request(held, self.worker.options.adb);
         let copied = Arc::new(Mutex::new(None));
         let fill: Option<Fill> = held.baseline.image().map(|_| {
             let (held, copied) = (held.clone(), copied.clone());
@@ -635,17 +715,13 @@ impl Life {
                 Ok(())
             }) as Fill
         });
-        let made = noticed(
-            self.worker.machine.make(request, fill),
-            SLOW_CREATION,
-            || {
-                self.story.say(
-                    "creation_stalled",
-                    "Creating the device takes unusually long.",
-                    &[("stage", "create")],
-                );
-            },
-        )
+        let made = noticed(machine.make(&request, fill), SLOW_CREATION, || {
+            self.story.say(
+                "creation_stalled",
+                "Creating the device takes unusually long.",
+                &[("stage", "create")],
+            );
+        })
         .await?;
         if let Some(copy) = copied
             .lock()
@@ -665,7 +741,11 @@ impl Life {
                 ],
             );
         }
-        let device = &made.descriptor;
+        self.provisioned(&made.descriptor);
+        Ok(made)
+    }
+
+    fn provisioned(&self, device: &tether_core::model::DeviceDescriptor) {
         *self
             .story
             .device
@@ -676,11 +756,13 @@ impl Life {
             &format!("Created {} ({}).", device.name, device.id),
             &[],
         );
-        Ok(made)
     }
 
     /// Starts the device in its turn; `None` when the worker was stopped meanwhile.
-    async fn warm_up(&self, id: &str) -> Result<Option<Measured>, String> {
+    async fn warm_up<T>(
+        &self,
+        start: impl Future<Output = Result<T, String>>,
+    ) -> Result<Option<T>, String> {
         let mut stops = self.worker.stops.clone();
         let queued = Instant::now();
         let turn = tokio::select! {
@@ -689,7 +771,6 @@ impl Life {
             turn = self.place.warm_boot() => turn?,
         };
         let began = Instant::now();
-        let start = self.worker.machine.start(id);
         tokio::pin!(start);
         let mut slow = std::pin::pin!(tokio::time::sleep(SLOW_START));
         let mut told = false;
@@ -719,11 +800,15 @@ impl Life {
     fn holds(&self, device: &str, watch: Arc<LoadWatch>) -> Arc<Holds> {
         let options = &self.worker.options;
         let (place, read, system) = (self.place.clone(), self.worker.read.clone(), self.system);
-        let (machine, warm, id) = (self.worker.machine.clone(), options.warm, device.to_owned());
+        let (machine, warm, id) = (
+            self.worker.provider.guest(),
+            options.warm,
+            device.to_owned(),
+        );
         Holds::new(Parts {
             device: device.to_owned(),
             system: self.system,
-            guest: self.worker.machine.clone(),
+            guest: self.worker.provider.guest(),
             load: Box::new(move || watch.latest(LOAD_FRESH_FOR).map(|reading| reading.report)),
             ready: Box::new(move || {
                 place.verify_admission().is_ok()
@@ -749,7 +834,7 @@ impl Life {
         let worker = &self.worker;
         let files = private(&worker.options.state, FILES)?;
         let mut tools = ToolHost::new(
-            DeviceRegistry::new(vec![worker.machine.clone().backend()]),
+            DeviceRegistry::new(vec![worker.provider.backend()]),
             Arc::new(Approvals {
                 allowed: worker.options.allowed.clone(),
                 output: worker.output.clone(),
@@ -761,23 +846,31 @@ impl Life {
         tools.headless = true;
         tools.reviews = Arc::new(ReviewStore::new(files.join("Reviews")));
         tools.paths = HostPaths::for_home(files);
+        let (adb, runtimes, baselines) = match &worker.provider {
+            Provider::Android { held, machine } => (
+                worker.options.adb.then(|| machine.clone().adb()),
+                machine.versions(),
+                Some((
+                    worker.options.pool.clone(),
+                    Reporter::new(
+                        worker.options.pool.clone(),
+                        Some(held.baseline.clone()),
+                        android_sdk(),
+                    ),
+                )),
+            ),
+            Provider::X86Sim(sim) => (None, vec![format!("iOS {}", sim.device().os_version)], None),
+        };
         Ok(Host::new(HostParts {
             system: self.system,
             hub: worker.options.hub.clone(),
             holds,
             tools: Arc::new(tools),
-            adb: worker.options.adb.then(|| worker.machine.clone().adb()),
+            adb,
             device,
             leases: private(&worker.options.state, LEASES)?,
-            runtimes: worker.machine.versions(),
-            baselines: Some((
-                worker.options.pool.clone(),
-                Reporter::new(
-                    worker.options.pool.clone(),
-                    Some(worker.held.baseline.clone()),
-                    android_sdk(),
-                ),
-            )),
+            runtimes,
+            baselines,
             screens,
             output: worker.output.clone(),
         }))
@@ -823,7 +916,7 @@ impl Life {
             self.story
                 .say("retiring", "Deleting the disposable device.", &[]);
         }
-        let mut gone = noticed(self.worker.machine.retire(), SLOW_CLEANUP, || {
+        let mut gone = noticed(self.worker.provider.retire(), SLOW_CLEANUP, || {
             self.story.say(
                 "cleanup_stalled",
                 "Deleting the device takes unusually long.",

@@ -29,7 +29,7 @@ use super::hold::Holds;
 
 const NO_PAIRING: &str = "This Mac serves automation only, so nobody can pair a browser with it.";
 const NO_SESSIONS: &str = "This Mac serves automation only. End the agent's lease instead.";
-const NOT_CLEAN: &str = "The emulator of this worker could not be stopped or deleted.";
+const NOT_CLEAN: &str = "The device of this worker could not be stopped or deleted.";
 
 /// What the worker knows of its device once it runs. A device that has not started says nothing
 /// of it: the hub takes a row that changes for another device.
@@ -200,7 +200,7 @@ pub struct Host {
     pub device: DeviceSummary,
     /// Where the holds are written down, so a build cut off by a crash is known afterwards.
     pub leases: PathBuf,
-    /// The Android versions this machine has images for.
+    /// The runtimes this worker can report to the hub.
     pub runtimes: Vec<String>,
     /// The pool and who reports its saved devices and recipes, for a worker of a pool that has
     /// them.
@@ -366,7 +366,7 @@ impl HostActions for Host {
             Some(DeviceState::Booted | DeviceState::ShuttingDown) | None
         );
         let starting = !running && (state == Some(DeviceState::Booting) || self.holds.starting());
-        Some(MacCapacity {
+        let mut capacity = MacCapacity {
             android: PlatformCapacity {
                 running: running.into(),
                 starting: starting.into(),
@@ -379,7 +379,11 @@ impl HostActions for Host {
                 ..Default::default()
             },
             ..Default::default()
-        })
+        };
+        if self.device.kind == "simulator" {
+            std::mem::swap(&mut capacity.android, &mut capacity.ios);
+        }
+        Some(capacity)
     }
 
     fn reports_runtimes(&self) -> bool {

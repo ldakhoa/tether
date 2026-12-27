@@ -3,6 +3,9 @@
 What Tether can do with each kind of device, cell by cell. The README has a
 [shorter version of this table](../README.md#what-works-where); this one is the reference, and the
 sections below it say how simulators, emulators and foldables are managed.
+The iOS simulator column describes a Mac. Fleet's [experimental single-use iPhone
+worker](fleet-disposable-workers.md#experimental-single-use-iphone-worker) offers agents
+screenshots, elements, taps, swipes, text and basic app operations only.
 
 | | iOS simulator | Real iPhone or iPad | Android emulator | Real Android device |
 | --- | --- | --- | --- | --- |

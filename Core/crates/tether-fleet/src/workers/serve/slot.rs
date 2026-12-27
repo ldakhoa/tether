@@ -13,7 +13,7 @@ use rustix::fs::{
     mkdirat, renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
-use tether_fleet_client::worker::private_dir;
+use tether_fleet_client::worker::{Platform, private_dir};
 
 use crate::workers::marker::{self, Identity};
 use crate::workers::paths::POOL_DRAIN;
@@ -75,9 +75,13 @@ impl Restrictions {
         Ok(rules)
     }
 
-    /// Whether an Android worker may use the slot.
-    fn admits(self, warm: bool) -> bool {
-        !self.ios && !(warm && self.on_demand)
+    /// Whether this worker may use the slot.
+    fn admits(self, platform: Platform, warm: bool) -> bool {
+        let excluded = match platform {
+            Platform::Android => self.ios,
+            Platform::Ios => self.android,
+        };
+        !excluded && !(warm && self.on_demand)
     }
 
     /// The least flexible slot goes first, which keeps general ones for work that needs them.
@@ -189,9 +193,14 @@ pub struct PoolSlot {
 }
 
 impl PoolSlot {
-    /// Takes the first free place an Android worker may have. The caller holds the lock of
+    /// Takes the first free place a worker may have. The caller holds the lock of
     /// `state`, the worker's own folder.
-    pub fn reserve(root: &Path, state: &Path, warm: bool) -> Result<Self, String> {
+    pub fn reserve(
+        root: &Path,
+        state: &Path,
+        platform: Platform,
+        warm: bool,
+    ) -> Result<Self, String> {
         let generation = uuid::Uuid::new_v4().to_string();
         let state_id = identity(&folder(CWD, state)?)?;
         let pool = folder(CWD, root)?;
@@ -207,7 +216,7 @@ impl PoolSlot {
             let slot = folder(&pool, &name)?;
             check_prior(state_id, &slot, &name)?;
             let rules = Restrictions::read(&slot)?;
-            if rules.admits(warm) {
+            if rules.admits(platform, warm) {
                 candidates.push((number, slot, rules));
             }
         }
@@ -430,8 +439,8 @@ mod tests {
     fn a_place_is_taken_as_the_supervisor_reads_it_and_free_after_the_release() {
         let pool = Pool::new(&[(1, &[]), (2, &[])]);
         let (first, second) = (pool.state("a"), pool.state("b"));
-        let one = PoolSlot::reserve(&pool.path(), &first, false).unwrap();
-        let two = PoolSlot::reserve(&pool.path(), &second, false).unwrap();
+        let one = PoolSlot::reserve(&pool.path(), &first, Platform::Android, false).unwrap();
+        let two = PoolSlot::reserve(&pool.path(), &second, Platform::Android, false).unwrap();
         assert_eq!((one.number, two.number), (1, 2));
         let found = marker::for_state(&pool.path(), &first).unwrap().unwrap();
         let record = found.record.unwrap();
@@ -441,14 +450,15 @@ mod tests {
         assert_eq!(record.marker, found.marker);
         assert_eq!(record.slot, found.slot);
         assert!(DirLock::held(&pool.path().join("1")).unwrap());
-        let full = PoolSlot::reserve(&pool.path(), &pool.state("c"), false).unwrap_err();
+        let full = PoolSlot::reserve(&pool.path(), &pool.state("c"), Platform::Android, false)
+            .unwrap_err();
         assert!(full.starts_with("No free Fleet worker slot."), "{full}");
         one.verify_admission().unwrap();
         one.release().unwrap();
         assert!(marker::for_state(&pool.path(), &first).unwrap().is_none());
         assert!(!DirLock::held(&pool.path().join("1")).unwrap());
         assert_eq!(
-            PoolSlot::reserve(&pool.path(), &first, false)
+            PoolSlot::reserve(&pool.path(), &first, Platform::Android, false)
                 .unwrap()
                 .number,
             1
@@ -459,15 +469,16 @@ mod tests {
     fn a_worker_that_vanished_keeps_its_place_and_cannot_start_again_in_the_same_state() {
         let pool = Pool::new(&[(1, &[]), (2, &[])]);
         let state = pool.state("a");
-        drop(PoolSlot::reserve(&pool.path(), &state, false).unwrap());
+        drop(PoolSlot::reserve(&pool.path(), &state, Platform::Android, false).unwrap());
         assert!(marker::for_state(&pool.path(), &state).unwrap().is_some());
-        let again = PoolSlot::reserve(&pool.path(), &state, false).unwrap_err();
+        let again = PoolSlot::reserve(&pool.path(), &state, Platform::Android, false).unwrap_err();
         assert!(
             again.contains("already reserved in Fleet pool slot 1"),
             "{again}"
         );
         // Another worker goes round it.
-        let other = PoolSlot::reserve(&pool.path(), &pool.state("b"), false).unwrap();
+        let other =
+            PoolSlot::reserve(&pool.path(), &pool.state("b"), Platform::Android, false).unwrap();
         assert_eq!(other.number, 2);
     }
 
@@ -479,7 +490,9 @@ mod tests {
             (3, &[marker::ON_DEMAND, marker::ANDROID_ONLY]),
             (4, &[marker::ANDROID_ONLY]),
         ]);
-        let take = |name: &str, warm| PoolSlot::reserve(&pool.path(), &pool.state(name), warm);
+        let take = |name: &str, warm| {
+            PoolSlot::reserve(&pool.path(), &pool.state(name), Platform::Android, warm)
+        };
         // The slot that can do least goes first; a started device keeps off the on-demand ones.
         let cold = take("a", false).unwrap();
         let warm = take("b", true).unwrap();
@@ -498,12 +511,29 @@ mod tests {
     }
 
     #[test]
+    fn a_warm_iphone_respects_platform_and_on_demand_reservations() {
+        let pool = Pool::new(&[
+            (1, &[marker::ANDROID_ONLY]),
+            (2, &[marker::ON_DEMAND]),
+            (3, &[]),
+            (4, &[marker::IOS_ONLY]),
+        ]);
+        let take =
+            |name: &str| PoolSlot::reserve(&pool.path(), &pool.state(name), Platform::Ios, true);
+        assert_eq!(take("a").unwrap().number, 4);
+        assert_eq!(take("b").unwrap().number, 3);
+        assert!(take("c").is_err());
+    }
+
+    #[test]
     fn a_draining_pool_takes_nobody_and_lets_those_inside_leave() {
         let pool = Pool::new(&[(1, &[]), (2, &[])]);
-        let inside = PoolSlot::reserve(&pool.path(), &pool.state("a"), false).unwrap();
+        let inside =
+            PoolSlot::reserve(&pool.path(), &pool.state("a"), Platform::Android, false).unwrap();
         ensure_dir(&pool.path().join(POOL_DRAIN)).unwrap();
         assert!(draining(&pool.path()).unwrap() && inside.draining().unwrap());
-        let closed = PoolSlot::reserve(&pool.path(), &pool.state("b"), false).unwrap_err();
+        let closed = PoolSlot::reserve(&pool.path(), &pool.state("b"), Platform::Android, false)
+            .unwrap_err();
         assert_eq!(closed, "The Fleet worker pool is draining.");
         assert!(inside.verify_admission().is_err());
         inside.verify().unwrap();
@@ -517,7 +547,8 @@ mod tests {
     #[test]
     fn a_folder_that_was_replaced_is_never_released() {
         let pool = Pool::new(&[(1, &[])]);
-        let slot = PoolSlot::reserve(&pool.path(), &pool.state("a"), false).unwrap();
+        let slot =
+            PoolSlot::reserve(&pool.path(), &pool.state("a"), Platform::Android, false).unwrap();
         let place = pool.path().join("1");
         std::fs::rename(&place, pool.path().join("old")).unwrap();
         ensure_dir(&place).unwrap();
@@ -527,19 +558,24 @@ mod tests {
         assert!(place.join(marker::OCCUPIED).exists());
         // A pool others can read is no pool.
         std::fs::set_permissions(pool.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(PoolSlot::reserve(&pool.path(), &pool.state("b"), false).is_err());
+        assert!(
+            PoolSlot::reserve(&pool.path(), &pool.state("b"), Platform::Android, false).is_err()
+        );
     }
 
     #[tokio::test]
     async fn devices_that_start_in_the_background_take_turns() {
         let pool = Pool::new(&[(1, &[]), (2, &[])]);
-        let one = PoolSlot::reserve(&pool.path(), &pool.state("a"), true).unwrap();
+        let one =
+            PoolSlot::reserve(&pool.path(), &pool.state("a"), Platform::Android, true).unwrap();
         assert!(one.warm_boot().await.unwrap().is_none(), "no limit");
         one.release().unwrap();
         ensure_dir(&pool.path().join(WARM_BOOTS)).unwrap();
         ensure_dir(&pool.path().join(WARM_BOOTS).join("1")).unwrap();
-        let one = PoolSlot::reserve(&pool.path(), &pool.state("a"), true).unwrap();
-        let two = PoolSlot::reserve(&pool.path(), &pool.state("b"), true).unwrap();
+        let one =
+            PoolSlot::reserve(&pool.path(), &pool.state("a"), Platform::Android, true).unwrap();
+        let two =
+            PoolSlot::reserve(&pool.path(), &pool.state("b"), Platform::Android, true).unwrap();
         let turn = one.warm_boot().await.unwrap().unwrap();
         let late = two.warm_boot_within(Duration::ZERO).await.unwrap_err();
         assert!(late.starts_with("Timed out"), "{late}");

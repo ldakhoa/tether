@@ -1199,6 +1199,13 @@ tether-fleet borrow "Pixel 9" -- npm run e2e
   `tether join status` says which and what is allowed. It opens them to everyone in that fleet, so join, change or leave only when asked.
   A Linux machine, or a Windows PC in WSL 2, does the same with `tether-fleet join LINK`: it lends new Android emulators.
 
+If the operator offers the experimental single-use iPhone worker, request it with
+`tether-fleet device connect ci --platform ios --tag x86sim --allow-screenshots`.
+Keep the screen in portrait and keep secrets out of typed text. Use screenshots,
+elements, taps, swipes and basic app operations. Disconnect
+with `tether-fleet device disconnect ci`. The worker deletes that simulator. Never
+start a launcher, provision a runtime or fall back to another device on a failed booking.
+
 For limits, filters and reservations of your own, `tether-fleet device connect NAME` books one Fleet device and holds it in a background process, so
 each later command is one action. It reads the hub from `TETHER_HUB_URL` or `--hub`, and the device
 control token only from `TETHER_HUB_API_TOKEN`.
