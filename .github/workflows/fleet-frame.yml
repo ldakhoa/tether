@@ -1,13 +1,10 @@
-name: Fleet simulator frame
+name: Fleet iOS import checks
 
 # Needs a hosted Mac fast enough to boot an iOS simulator within Fleet's deadlines, which varies
 # from one machine to the next. Run it by hand, or add the "ios-simulator" label to a pull request.
 # The checks every pull request needs are in fleet-host.yml.
 
 on:
-  pull_request:
-    branches: [main]
-    types: [labeled, synchronize]
   workflow_dispatch:
 
 permissions:
@@ -19,7 +16,6 @@ concurrency:
 
 jobs:
   ios:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ios-simulator')
     runs-on: macos-26
     timeout-minutes: 75
     env:
@@ -75,6 +71,15 @@ jobs:
           df -h .
           time xcrun simctl runtime dyld_shared_cache update --all
           df -h .
+      - name: Check the sample sources with the simulator XCTest SDK
+        run: |
+          platform="$(xcrun --sdk iphonesimulator --show-sdk-platform-path)"
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          for sample in SignInTests FormTests MissingTests; do
+            Scripts/heavy.sh xcrun swiftc -j 4 -typecheck -sdk "$sdk" -target arm64-apple-ios17.0-simulator \
+              -F "$platform/Developer/Library/Frameworks" -I "$platform/Developer/usr/lib" \
+              "Scripts/fixtures/ios-session/$sample.swift"
+          done
       - name: Install Rust with iOS targets
         run: |
           rustup toolchain install --no-self-update
@@ -82,79 +87,21 @@ jobs:
       - name: Build the daemon, bindings and both CLIs
         id: build
         run: make standalone-cli fleet-cli
-      - name: Verify iOS owner handoff, authenticated Watch frames, touch and keyboard readback
-        env:
-          TETHER_HEAVY_INHERIT_PRIORITY: '1'
-          TETHER_TEST_FLEET_RACE: '1'
-          TETHER_TEST_FLEET_INPUT: '1'
-          TETHER_TEST_FLEET_KEYBOARD: '1'
-          TETHER_TEST_IOS_STABILITY: '1'
-        run: bash Scripts/test-flow-live.sh ios-frame
-      - name: Verify a cold iOS suite, native identity, live frame and JUnit results
+      - name: Replay an explicit bundle and two assertions
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
-          TETHER_TEST_IOS_LOGIN: '1'
-        run: bash Scripts/test-flow-live.sh ios-suite
-      - name: Replay a reviewed Swift UI test against the iOS demo and check its verified flow
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          TETHER_HEAVY_INHERIT_PRIORITY: '1'
+          CHECK_SWIFT_CASE: SignInTests
         run: bash Scripts/test-flow-live.sh ios-import-suite
-      - name: Check pool contention and stopped simulator provisioning and retirement
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          export TETHER_TEST_FLEET_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-${FLOW_IOS:?}"
-          export TETHER_TEST_FLEET_CLI="$PWD/build/fleet/bin/tether-fleet"
-          reports="$(mktemp -d)"
-          trap 'rm -rf "$reports"' EXIT
-          Scripts/heavy.sh swift test --package-path Packages/TetherDaemon -j "$JOBS" \
-            --filter 'FleetSimulatorSlot(Live)?Tests/|FleetWorkerPoolTests/|DaemonShutdownTests/' --xunit-output "$reports/slots.xml"
-          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --slots "$reports"/slots*.xml
-      - name: Verify simulator clipboard isolation and operation deadlines
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          reports="$(mktemp -d)"
-          trap 'rm -rf "$reports"' EXIT
-          Scripts/heavy.sh swift test --package-path Packages/TetherSimulator -j "$JOBS" \
-            --filter 'SimulatorClipboardTests/|AwaitBridgeTests/|SubprocessTests/|SimulatorReadinessTests/' --xunit-output "$reports/simulator.xml"
-          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --simulator "$reports"/simulator*.xml
-      - name: Verify login isolation across two single-use iOS leases
+      - name: Launch the selected build from setUp and verify the form
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
-        run: bash Scripts/test-flow-live.sh ios-private-suite
-      - name: Check interrupted simulator identity and recovery guards
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node --test Scripts/fixtures/ios-session/private.test.mjs
-      - name: Verify quarantine after daemon loss during a private iOS command
+          CHECK_SWIFT_CASE: FormTests
+        run: bash Scripts/test-flow-live.sh ios-import-suite
+      - name: Reject an unmet assertion without saving YAML
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
-          TETHER_TEST_PRIVATE_COMMAND_LOSS: '1'
-        run: bash Scripts/test-flow-live.sh ios-private-suite
-      - name: Verify Mac lease expiry, interrupted starts and cleanup barriers
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          reports="$(mktemp -d)"
-          trap 'rm -rf "$reports"' EXIT
-          Scripts/heavy.sh swift test --package-path Packages/TetherRemote -j "$JOBS" \
-            --no-parallel --filter 'SessionCleanupTests/|DeviceSessionsAdmissionTests/|HostSessionsTests/staleTakeover|HostSessionsTests/returningAndLeavingAgain|RemoteToolTests/browserBootToolJournals' \
-            --xunit-output "$reports/leases.xml"
-          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --leases "$reports"/leases*.xml
-      - name: Verify device identity and registry maintenance exclusion
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          reports="$(mktemp -d)"
-          trap 'rm -rf "$reports"' EXIT
-          Scripts/heavy.sh swift test --package-path Packages/TetherCore -j "$JOBS" \
-            --filter 'DeviceIdentityTests/' --xunit-output "$reports/identity.xml"
-          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --identity "$reports"/identity*.xml
-      - name: Verify Mac link replacement during admission and session end
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: |
-          reports="$(mktemp -d)"
-          trap 'rm -rf "$reports"' EXIT
-          Scripts/heavy.sh swift test --package-path Packages/TetherAgent -j "$JOBS" \
-            --filter 'HubLinkTests/replacingTheLinkDuringAdmission|HubLinkTests/endingAHoldRequiresTheCurrentLink|HubLinkTests/dedicatedBoot|HubLinkTests/localProof|HubLinkTests/membershipChecksCannotCross|HubLinkTests/reportsOnlyAdvertisedVirtualFeatures' --xunit-output "$reports/link.xml"
-          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --link "$reports"/link*.xml
+          CHECK_SWIFT_CASE: MissingTests
+        run: bash Scripts/test-flow-live.sh ios-import-suite

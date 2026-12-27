@@ -833,7 +833,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 await checkSwiftImport({ directory, origin, control, target, start, until, uploadFixture, progress })
                 await confirmRetirement()
                 assert.ok(ios.emptySet(privateSet))
-                progress('The verified flow passed and the private iPhone was removed')
+                progress('Confirmed the expected import result and removal of the private iPhone')
                 return
             }
             const first = await externalSuite(target)
