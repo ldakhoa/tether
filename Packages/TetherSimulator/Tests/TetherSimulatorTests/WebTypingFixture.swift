@@ -31,6 +31,7 @@ let webTypingFixture = #"""
                 const report = state => webkit.messageHandlers.fixture.postMessage(state);
                 const field = document.querySelector('input'), notes = document.querySelector('textarea');
                 field.onfocus = () => report('webFocus');
+                field.onblur = () => { if (!field.value) report('webBlur'); };
                 field.onbeforeinput = event => {
                   if (event.data === '5678' && field.value.length - (field.selectionEnd - field.selectionStart) + event.data.length > 4) {
                     event.preventDefault();

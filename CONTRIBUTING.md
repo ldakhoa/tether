@@ -43,7 +43,7 @@ SwiftUI binding, including controls that override Paste and a delegate that edit
 itself. A local WKWebView fixture checks focus changes, cancellation, length limits, page
 resets, multiline text and password entry. Both apps exercise direct replacement, including
 edits the app refuses. A canceled web edit must preserve the selection as well as the text.
-The test then verifies that resetting the last keyboard on the disposable iPhone simulator
+Another test verifies that resetting the last keyboard on the disposable iPhone simulator
 leaves its language list intact. These tests use no pasteboard.
 
 With Flutter on `PATH`, run `make test-flow-flutter FLOW_IOS=26-3`. The test

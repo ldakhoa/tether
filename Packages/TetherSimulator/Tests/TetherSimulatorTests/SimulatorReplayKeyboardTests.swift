@@ -4,7 +4,40 @@ import Testing
 import TetherCore
 @testable import TetherSimulator
 
+// The keyboard and its accessory bar may still be moving after the field
+// receives focus. Check the marker within the original observation window.
+private struct KeyboardTransition {
+    private var since: ContinuousClock.Instant?
+    private(set) var confirmed = false
+
+    mutating func stable(_ observed: Bool, at now: ContinuousClock.Instant = .now) -> Bool {
+        guard observed, let since else {
+            self.since = observed ? now : nil
+            confirmed = false
+            return false
+        }
+        // real-time: use the same settling interval as the live keyboard fixture.
+        confirmed = since.duration(to: now) >= .milliseconds(2500)
+        return confirmed
+    }
+}
+
 struct SimulatorReplayKeyboardTests {
+    @Test func keyboardNeedsAnUninterruptedFocusMarker() {
+        var transition = KeyboardTransition()
+        let start = ContinuousClock.now
+        func ready(_ present: Bool, after delay: Duration) -> Bool {
+            transition.stable(present, at: start + delay)
+        }
+        #expect(!ready(true, after: .zero))
+        #expect(!ready(true, after: .milliseconds(2499)))
+        #expect(!ready(false, after: .milliseconds(2500)))
+        #expect(!ready(true, after: .seconds(3)))
+        #expect(ready(true, after: .milliseconds(5500)))
+        #expect(!ready(false, after: .seconds(6)))
+        #expect(!transition.confirmed)
+    }
+
     private func guest(command: String = "read", status: Int32 = 1, output: String = "", error: String = "") -> SimulatorGuest {
         let id = UUID().uuidString
         let simctl = Simctl(developerDirectory: URL(filePath: "/Developer")) { _, arguments, _, timeout in
@@ -243,24 +276,31 @@ struct SimulatorReplayKeyboardLiveTests {
             }
             try await session.tap(at: CGPoint(x: frame.midX, y: frame.midY))
             let focusDeadline = ContinuousClock.now + .seconds(10)
-            var focused = await session.pasteField()
-            while focused?.identifier != "codeField" && ContinuousClock.now < focusDeadline {
+            var consecutive = 0
+            while ContinuousClock.now < focusDeadline {
+                let focused = await session.pasteField()
+                consecutive = focused?.identifier == "codeField" ? consecutive + 1 : 0
+                if consecutive == 3 { break }
                 // real-time: the booted simulator updates accessibility focus on its own clock.
                 try await Task.sleep(for: .milliseconds(250))
-                focused = await session.pasteField()
             }
-            try #require(focused?.identifier == "codeField")
+            try #require(consecutive == 3)
             await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
                 try await session.typeText("0000")
             }
             // A warning alone cannot tell a refusal from a simulator still delivering key events.
-            let rejected = try await elements { $0.contains { $0.identifier == "rejectedZeros4" } }
+            var transition = KeyboardTransition()
+            let rejected = try await elements { tree in
+                transition.stable(tree.contains { $0.identifier == "rejectedZeros4" } &&
+                                  tree.contains { $0.identifier == "codeField" })
+            }
+            try #require(transition.confirmed)
             try #require(rejected.contains { $0.identifier == "rejectedZeros4" })
             try #require(rejected.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty })
             try await session.typeText("1234")
             let code = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234" } }
                 .first { $0.identifier == "codeField" }
-            #expect(code?.value == "1234")
+            try #require(code?.value == "1234")
             try #require(session.directTyping?.bundles.contains(AccessibilityFixtureApp.bundleID) == true)
             // The delegate refuses '0'. It must see a single edit with the original value intact.
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
@@ -271,15 +311,22 @@ struct SimulatorReplayKeyboardLiveTests {
             }
             try #require(refusal.contains { $0.identifier == "refusedReplacement" })
             let preserved = try #require(refusal.first { $0.identifier == "codeField" })
-            #expect(preserved.value == "1234")
+            try #require(preserved.value == "1234")
             try await session.typeText("đổi", route: .directReplace)
             let changed = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "đổi" } }
-            #expect(changed.contains { $0.identifier == "codeField" && $0.value == "đổi" })
+            try #require(changed.contains { $0.identifier == "codeField" && $0.value == "đổi" })
             try await session.typeText("", route: .directReplace)
+            let cleared = try await elements { $0.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty } }
+            try #require(cleared.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty })
             try await session.typeText("1234", route: .direct)
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
                 try await session.typeText("é0")
             }
+            let insertion = try await elements { tree in
+                tree.contains { $0.identifier == "refusedInsertion" } && tree.contains { $0.identifier == "codeField" }
+            }
+            try #require(insertion.contains { $0.identifier == "refusedInsertion" })
+            try #require(insertion.contains { $0.identifier == "codeField" && $0.value == "1234" })
             try await session.typeText("Đặng 東京🙂")
             let actual = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234Đặng 東京🙂" } }
                 .first { $0.identifier == "codeField" }?.value
@@ -373,8 +420,10 @@ struct SimulatorReplayKeyboardLiveTests {
 
     private func waitForWebState(_ status: String, in session: SimulatorSession, within limit: Duration) async throws {
         let deadline = ContinuousClock.now + limit
+        var transition = KeyboardTransition()
         while ContinuousClock.now < deadline {
-            if let tree = try? await session.uiTree(), tree.flattened().contains(where: { $0.identifier == status }) { return }
+            let found = (try? await session.uiTree().flattened().contains { $0.identifier == status }) == true
+            if status == "webFocus" ? transition.stable(found) : found { return }
             // real-time: WebKit reports its state through the fixture's accessibility labels.
             try await Task.sleep(for: .milliseconds(250))
         }
