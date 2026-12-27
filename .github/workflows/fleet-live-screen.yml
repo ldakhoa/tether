@@ -17,6 +17,12 @@ on:
       - "Scripts/fixtures/fleet-live-screen/**"
       - ".github/workflows/fleet-live-screen.yml"
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Live input or the combined source checks
+        type: choice
+        options: [input, together]
+        default: input
 
 permissions:
   contents: read
@@ -26,7 +32,131 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  combined:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'together'
+    name: Check the eight proposals together on a temporary runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      JOBS: "4"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: 82715c42989a00ec0790dcaa911ef2b621b5e21d
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - name: Reproduce the shared file digests
+        id: assemble
+        shell: python
+        run: |
+          import hashlib
+          from pathlib import Path
+          import subprocess
+          import tempfile
+
+          base = '82715c42989a00ec0790dcaa911ef2b621b5e21d'
+          # Each proposal, followed by the version of main that it changes.
+          proposals = [
+              (241, '1bba50f05266134f8d57b4812482eba89d24c0ef', '33068890a112c20175f7f389f4eeb317865400d4'),
+              (253, 'b672a9620908e4f8321531d3ae48034e523ab068', '45b036630c2ffc5170e5020078515f9a74af0e69'),
+              (254, 'feff751422ad01e2dfd8625d52f68f27609be0d4', '27704119386a0afa2fcbffb55e19ae818fdd0337'),
+              (255, '89c61908c8c3103f2f9d3cea9e44b33a22c21c66', '27704119386a0afa2fcbffb55e19ae818fdd0337'),
+              (256, '8f655d8149f2c641ac2cf8b1416b7b2cc3d07210', '27704119386a0afa2fcbffb55e19ae818fdd0337'),
+              (257, '5641d3df6ac5ac3ca84a38d8002da899fe99a417', '45b036630c2ffc5170e5020078515f9a74af0e69'),
+              (258, '29edea9a3a48d13bda2df9cdc0ea644bdd4252b8', '82715c42989a00ec0790dcaa911ef2b621b5e21d'),
+              (259, '37932e50dc10459d3b65b6d044e355153a8eb975', '82715c42989a00ec0790dcaa911ef2b621b5e21d'),
+          ]
+          expected = {
+              'Core/crates/tether-cli/skill/tether/SKILL.md': '0ccc962d347ff285646cb4fbc69541b0119a10640d34c55539430bdac9f4bf0e',
+              '.github/workflows/fleet-frame.yml': 'a17c0154af3403168b622125880d98f7935ddfaf02db9095728616a5460ccd05',
+              'Scripts/test-flow-live.sh': '3481ce684c53a914b24ea2ced53814cb489366750467bf303bd6b771a74c145c',
+              '.github/workflows/fleet-live-screen.yml': 'e166eb9f379e059a0f3d0b352dabce86ffe7150ce39a06dca8884461d8ddd845',
+              'Scripts/fixtures/fleet-live-screen/check.mjs': '12669728492bf92be98df74c701c11c18d5491165380f5c36a412444933b0c8f',
+          }
+
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+
+          assert git('rev-parse', 'HEAD').decode().strip() == base
+          refs = sorted({oid for _, rev, old in proposals for oid in (rev, old)} - {base})
+          subprocess.run(['git', 'fetch', '--no-tags', '--depth=1', 'https://github.com/ldakhoa/tether.git', *refs], check=True)
+          # Read the individual file changes in the temporary checkout. Do not create a commit.
+          modified = set()
+          with tempfile.TemporaryDirectory() as scratch:
+              parts = [Path(scratch) / str(i) for i in range(3)]
+              def combine(current, original, incoming):
+                  if current == original:
+                      return incoming
+                  if incoming in (current, original):
+                      return current
+                  for path, data in zip(parts, (current, original, incoming)):
+                      path.write_bytes(data)
+                  return git('merge-file', '-p', *map(str, parts))
+              for number, revision, old in proposals:
+                  print('Checking', number, revision[:9], flush=True)
+                  for line in git('diff', '--name-status', '--no-renames', old, revision).decode().splitlines():
+                      kind, filename = line.split('\t')
+                      file = Path(filename)
+                      assert kind in ('M','A') and not file.is_absolute() and '.git' not in file.parts
+                      assert file.resolve().is_relative_to(Path.cwd()) and not file.is_symlink()
+                      mode = git('ls-tree', revision, '--', filename).split()[0]
+                      assert mode in (b'100644', b'100755')
+                      incoming = git('show', revision + ':' + filename)
+                      if kind == 'A':
+                          assert not file.exists()
+                          file.parent.mkdir(parents=True, exist_ok=True)
+                          content = incoming
+                      else:
+                          main = git('show', base + ':' + filename)
+                          incoming = combine(main, git('show', old + ':' + filename), incoming)
+                          content = combine(file.read_bytes(), main, incoming)
+                      file.write_bytes(content)
+                      file.chmod(0o755 if mode == b'100755' else 0o644)
+                      modified.add(filename)
+          for filename, digest in expected.items():
+              assert hashlib.sha256(Path(filename).read_bytes()).hexdigest() == digest, filename
+          print('Files changed:', len(modified), 'Shared files with identical digests:', len(expected))
+          assert len(modified) == 150
+          subprocess.run(['git','add','--', *sorted(modified)], check=True)
+          subprocess.run(['git','diff','--cached','--check'], check=True)
+      - name: Check the combined scripts and reports
+        run: |
+          if ! command -v xmllint; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libxml2-utils
+          fi
+          bash -n Scripts/test-flow-live.sh
+          node --check Scripts/fixtures/fleet-live-screen/check.mjs
+          python3 -B Scripts/fixtures/test_flow_simulator.py
+          python3 -B Scripts/fixtures/test_check_fleet_slots.py
+          node --test --test-concurrency=4 Scripts/fixtures/*.test.mjs Scripts/fixtures/*/*.test.mjs
+      - name: Install Rust from rust-toolchain.toml
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
+        run: rustup toolchain install --no-self-update
+      - uses: actions/cache/restore@v6
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          restore-keys: |
+            core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Run the workspace checks
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
+        run: |
+          df -h .
+          Scripts/check.sh
+
   screen:
+    if: inputs.suite != 'together'
     name: Live screen of a Linux emulator
     runs-on: ubuntu-24.04
     timeout-minutes: 40
