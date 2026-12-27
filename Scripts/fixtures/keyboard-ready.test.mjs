@@ -11,7 +11,7 @@ const env = {
 }
 const target = { name, udid: id, dataPath: `/tmp/set/${id}/data`, state: 'Booted' }
 
-function fixture(times, row = () => target, spare = []) {
+function fixture(times, row = () => target) {
     let elapsed = 0
     const probes = []
     function run(program, args, options) {
@@ -28,12 +28,9 @@ function fixture(times, row = () => target, spare = []) {
         assert.ok(Number.isFinite(value))
         elapsed += value
     }
-    let total = 0
-    let idle = 0
-    const sample = () => ({ idle: idle += spare.shift() ?? 100, total: total += 300, count: 3 })
     return {
         probes,
-        start: () => waitForKeyboardGuest(name, env, run, () => elapsed, ms => { elapsed += ms }, sample),
+        start: () => waitForKeyboardGuest(name, env, run, () => elapsed, ms => { elapsed += ms }),
     }
 }
 
@@ -42,12 +39,6 @@ test('a slow guest or a probe timeout resets the three consecutive responses', a
     const guest = fixture([200, 300, 1000, 600, timeout, 500, 700, 800])
     assert.equal(await guest.start(), 7 * 4000 + 4100)
     assert.equal(guest.probes.length, 8)
-})
-
-test('a fast guest on a saturated host still waits for CPU for the keyboard tests', async () => {
-    const guest = fixture([300, 300, 300, 300, 300, 300], undefined, [0, 100, 120, 90, 110, 100, 100])
-    assert.equal(await guest.start(), 5 * 4000 + 6 * 300)
-    assert.equal(guest.probes.length, 6)
 })
 
 test('no probes without one selected test device under both locks on a hosted runner', async () => {
@@ -68,7 +59,7 @@ test('recheck the iPhone and its device set before every guest command', async (
 
 test('fail on an unrelated command error and reject a late third response', async () => {
     await assert.rejects(fixture([new Error('private details')]).start(), /^Error: Cannot check keyboard simulator responsiveness$/)
-    const guest = fixture([...Array(119).fill(6000), 800, 800, 400])
+    const guest = fixture([...Array(41).fill(6000), 800, 800, 400])
     await assert.rejects(guest.start(), /readiness timed out/)
     assert.equal(guest.probes.at(-1), 400)
 })

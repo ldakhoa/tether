@@ -155,13 +155,22 @@ struct SimulatorReplayKeyboardLiveTests {
             var options = AppLaunchOptions()
             options.arguments = ["--check-typing"]
             try await session.launchApp(bundleID: AccessibilityFixtureApp.bundleID, options: options)
+            session.prepareForInput()
             let deadline = ContinuousClock.now + .seconds(30)
             var field: UIElement?
+            var displayed = 0
             while ContinuousClock.now < deadline {
-                field = try? await session.uiTree().flattened().first { $0.identifier == "codeField" }
-                if field != nil { break }
+                if let candidate = try? await session.uiTree().flattened().first(where: { $0.identifier == "codeField" }) {
+                    displayed += 1
+                    let center = CGPoint(x: candidate.frame.midX, y: candidate.frame.midY)
+                    if let hit = try? await session.accessibilityHitTest(at: center), hit.identifier == "codeField" {
+                        field = candidate
+                        break
+                    }
+                }
                 try await Task.sleep(for: .milliseconds(300))
             }
+            print("The app presented its code field \(displayed) times. Hit test succeeded: \(field != nil).")
             let frame = try #require(field).frame
             /// The tree once `accept` takes it, or the last one read when it never does.
             func elements(until accept: ([UIElement]) -> Bool) async throws -> [UIElement] {
@@ -179,6 +188,10 @@ struct SimulatorReplayKeyboardLiveTests {
                 // real-time: the booted simulator updates accessibility focus on its own clock.
                 try await Task.sleep(for: .milliseconds(250))
                 focused = await session.pasteField()
+            }
+            if focused?.identifier != "codeField" {
+                let ids = try? await session.uiTree().flattened().compactMap(\.identifier)
+                print("The keyboard fixture reports editing \(ids?.contains("codeEditing") == true), waiting \(ids?.contains("codeWaiting") == true).")
             }
             try #require(focused?.identifier == "codeField")
             await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
