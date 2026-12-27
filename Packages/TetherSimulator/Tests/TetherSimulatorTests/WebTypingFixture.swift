@@ -25,7 +25,8 @@ let webTypingFixture = #"""
             web.loadHTMLString("""
                 <meta name="viewport" content="width=device-width,initial-scale=1">
                 <style>input,textarea{display:block;width:270px;height:50px;font-size:18px;margin-bottom:30px}</style>
-                <input autocomplete="off" autocapitalize="none" spellcheck="false" autocorrect="off" maxlength="32"><textarea autocorrect="off"></textarea><input type="password" autocomplete="current-password">
+                <!-- Render the writing systems used by the form before the first edit. -->
+                <input autocomplete="off" autocapitalize="none" spellcheck="false" autocorrect="off" maxlength="32"><textarea autocorrect="off" placeholder="Ghi chú · メモ 📝"></textarea><input type="password" autocomplete="current-password">
                 <script>
                 const report = state => webkit.messageHandlers.fixture.postMessage(state);
                 const field = document.querySelector('input'), notes = document.querySelector('textarea');

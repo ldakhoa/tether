@@ -262,6 +262,10 @@ struct SimulatorReplayKeyboardLiveTests {
             await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
                 try await session.typeText("0000")
             }
+            // A warning alone cannot tell a refusal from a simulator still delivering key events.
+            let rejected = try await elements { $0.contains { $0.identifier == "rejectedZeros4" } }
+            try #require(rejected.contains { $0.identifier == "rejectedZeros4" })
+            try #require(rejected.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty })
             try await session.typeText("1234")
             let code = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234" } }
                 .first { $0.identifier == "codeField" }
