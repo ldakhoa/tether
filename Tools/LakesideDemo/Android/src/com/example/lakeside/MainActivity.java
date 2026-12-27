@@ -622,6 +622,21 @@ public final class MainActivity extends Activity {
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, EditorInfo.IME_ACTION_NEXT);
         email.setText(state.email);
         email.addTextChangedListener(new Watcher(value -> state.email = value));
+        // Announce only the expected test states, never a user's field contents.
+        email.addOnLayoutChangeListener((v, left, top, right, bottom, l, t, r, b) -> v.post(() -> {
+            int[] pos = new int[2];
+            v.getLocationOnScreen(pos);
+            android.util.Log.i("TestField", "box " + (pos[0] + v.getWidth() / 2) + " " +
+                (pos[1] + v.getHeight() / 2) + " " + v.getRootView().getWidth() + " " + v.getRootView().getHeight());
+        }));
+        email.addTextChangedListener(new Watcher(value -> {
+            if ("a".equals(value)) android.util.Log.i("TestField", "first");
+            if ("ab".equals(value)) android.util.Log.i("TestField", "pair");
+            if ("ađổi".equals(value)) email.postDelayed(() -> {
+                if (email.hasFocus() && "ađổi".contentEquals(email.getText()))
+                    android.util.Log.i("TestField", "unicode");
+            }, 1000);
+        }));
         add(content, email, MATCH, dp(50), 18);
 
         EditText password = field("Password", R.id.password,

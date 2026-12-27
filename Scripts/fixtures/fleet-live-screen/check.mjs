@@ -401,7 +401,7 @@ try {
         const account = await fetch(origin + '/api/account', { headers: { cookie } })
         assert.equal(account.status, 200)
         const tokenId = (await account.json()).tokens.find(one => one.name === 'Watcher').id
-        const booking = new URL('/api/account/bookings/' + bookingId(), origin)
+        let booking = new URL('/api/account/bookings/' + bookingId(), origin)
         const reserve = async () => {
             const response = await fetch(booking, {
                 method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
@@ -416,7 +416,19 @@ try {
             })
         }
         if (process.env.CHECK_WEB) {
-            await dashboard({ origin, password, until, reserve, captured, small })
+            const owned = emulator().pid
+            const android = (...args) => {
+                assert.equal(emulator().pid, owned)
+                return command(...adb(...args))
+            }
+            const application = async () => {
+                await android('install', file('CHECK_APK'))
+                await android('shell', 'am', 'start', '-W', 'com.example.lakeside/.MainActivity')
+            }
+            const inputs = () => android('logcat', '-d', '-v', 'raw', 'TestField:I', '*:S')
+            const id = await dashboard({ origin, password, until, captured, small, application, inputs, say })
+            assert.match(id, /^\d{10}-[0-9a-f-]{36}$/)
+            booking = new URL('/api/account/bookings/' + id, origin)
         } else {
             await swipe(await reserve())
         }

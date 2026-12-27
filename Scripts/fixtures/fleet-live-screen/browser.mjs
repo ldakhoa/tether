@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { compare, pause } from './screen.mjs'
 
-export async function dashboard({ origin, password, until, reserve, captured, small }) {
+export async function dashboard({ origin, password, until, captured, small, application, inputs, say }) {
     let path = ''
     const request = async (route, body, method = body ? 'POST' : 'GET') => {
         const reply = await fetch('http://127.0.0.1:48642' + path + route, {
@@ -26,7 +26,7 @@ export async function dashboard({ origin, password, until, reserve, captured, sm
         until(label, seconds, () => script('return ' + expression))
     const click = async label => {
         const button = await wait(label,
-            `[...document.querySelectorAll('button, a')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && b.offsetWidth)`)
+            `[...document.querySelectorAll('button, a, summary')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && b.offsetWidth && !b.disabled)`)
         await request('/element/' + button[element] + '/click', {})
     }
     try {
@@ -41,10 +41,33 @@ export async function dashboard({ origin, password, until, reserve, captured, sm
         await wait('the signed-in dashboard', 'location.pathname === "/"')
         await request('/url', { url: origin + '/#sessions' })
         await wait('the session views', 'document.querySelector(".session-views button")')
-        // A reservation lasts only 15 seconds. Open My bookings as soon as it is granted.
-        await reserve()
         await click('My bookings')
+        await click('Book a device')
+        await wait('the booking form', 'document.querySelector("input[name=saved]")?.offsetWidth')
+        await script(`
+            const token = [...document.querySelectorAll('option')].find(one => one.textContent.startsWith('Watcher · '))
+            if (!token) throw Error('Missing fixture token')
+            token.selected = true
+            token.closest('select').dispatchEvent(new Event('change', { bubbles: true }))
+            const platform = document.querySelector('select[name=platform]')
+            platform.value = 'android'
+            platform.dispatchEvent(new Event('change', { bubbles: true }))
+            document.querySelector('input[name=saved]').click()
+        `)
+        await wait('the saved device field', 'document.querySelector("input[name=baseline]")?.offsetWidth')
+        await click('Device requirements')
+        await script(`
+            const form = document.querySelector('input[name=baseline]').form
+            form.elements.baseline.value = 'pixel@1'
+            form.elements.leaseSeconds.value = '300'
+            form.elements.capabilities.value = 'screen'
+        `)
+        await click('Review booking…')
+        await click('Reserve device')
+        const booking = await wait('the accepted reservation',
+            `[...document.querySelectorAll('h3')].find(h => h.textContent.startsWith('Last booking · '))?.textContent.split(' · ')[1]`)
         await click('Open emulator')
+        say('The signed-in member selected Android, a saved device and screen, reviewed the request and opened it.')
         await wait('the device page', 'location.pathname === "/booked/" && !location.hash')
         const canvas = await wait('the first portrait picture',
             'document.querySelector("#screen:not([hidden])")?.offsetHeight && document.querySelector("#screen:not([hidden])")', 150)
@@ -77,8 +100,43 @@ export async function dashboard({ origin, password, until, reserve, captured, sm
             const again = await matches()
             return again && compare(home, again).apart < 4
         })
+        await application()
+        const [, x, y, w, h] = await until('the email field on Android', 30,
+            async () => (await inputs()).match(/box (\d+) (\d+) (\d+) (\d+)/))
+        await until('the app on both screens', 20, async () => {
+            const app = await matches()
+            return app && compare(home, app).apart > 5
+        })
+        await request('/actions', { actions: [{
+            type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' },
+            actions: [{ type: 'pointerMove', origin: canvas, x: Math.round((x / w - 0.5) * size.width),
+                y: Math.round((y / h - 0.5) * size.height), duration: 0 },
+                { type: 'pointerDown', button: 0 }, { type: 'pause', duration: 110 }, { type: 'pointerUp', button: 0 }],
+        }] })
+        await pause(2500)
+        const key = value => request('/actions', { actions: [{
+            type: 'key', id: 'keyboard', actions: [{ type: 'keyDown', value }, { type: 'keyUp', value }],
+        }] })
+        await key('a')
+        await until('the first letter', 15, async () => (await inputs()).includes('first'))
+        await key('b')
+        await until('both letters', 15, async () => (await inputs()).includes('pair'))
+        await key('\uE003')
+        await until('a single Backspace', 15, async () => /pair[\s\S]*first/.test(await inputs()))
+        say('Chrome tapped the email field, typed two keys and pressed Backspace. The Android field confirmed all three edits.')
+        // Construct an event on this isolated page without accessing the system clipboard.
+        assert.equal(await script(`
+            const data = new DataTransfer()
+            data.setData('text/plain', 'đổi')
+            return !document.activeElement.dispatchEvent(new ClipboardEvent('paste', {
+                clipboardData: data, bubbles: true, cancelable: true
+            }))
+        `), true)
+        await until('the final text in the focused Android field', 25, async () => (await inputs()).includes('unicode'))
+        say('The focused Android field confirmed exactly the letter and the three Vietnamese letters one second after the paste event.')
         await click('End booking')
         assert.ok(await wait('Sessions again', 'location.pathname === "/" && location.hash === "#sessions"'))
+        return booking
     } finally {
         await request('', undefined, 'DELETE')
     }

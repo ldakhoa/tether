@@ -72,6 +72,10 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -accel-check
       - name: Build Tether's on-device program
         run: JAVA_HOME="${JAVA_HOME_17_X64:?}" Scripts/build-android-agent.sh --force
+      - name: Build the sign-in fixture with input checks
+        run: |
+          JAVA_HOME="${JAVA_HOME_17_X64:?}" Tools/LakesideDemo/build-android.sh "$RUNNER_TEMP/input-app"
+          echo "CHECK_APK=$RUNNER_TEMP/input-app/LakesideDemo.apk" >> "$GITHUB_ENV"
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
       - uses: actions/cache@v6
