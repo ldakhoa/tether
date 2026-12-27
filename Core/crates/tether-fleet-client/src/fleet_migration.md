@@ -33,6 +33,12 @@ assertions, use flow run with --promote-import ORIGINAL.yml, --hub, --build
 and --capabilities single_use. Confirm the promoted path in the result.
 This requires an approved worker and build. A suggestion is never proof.
 
+For a Swift XCTestCase with one test, look for draft.steps in the offline
+report. Review the launch, build, literal IDs and each existence check.
+A visible check may miss an off-screen element. Only with permission, use
+flow run on the report with --promote-import SOURCE, --reviewed-import
+CHECKSUM and the single-use requirements above. Never run Swift source.
+
 For a single code test a trusted helper may propose staging every gap if the
 request includes canStage. Review repair.draft against every original line.
 Verify the initial launch, IDs, visibility and any missing setup with the

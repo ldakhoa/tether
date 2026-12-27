@@ -32,11 +32,33 @@ fn identifier<'source>(text: &'source str, prefix: &str) -> Option<&'source str>
 }
 
 fn apple(line: &str) -> Option<Value> {
-    let (query, action) = if let Some(query) = line
+    let mut within = None;
+    let (query, action) = if let Some(assertion) = line
         .strip_prefix("XCTAssertTrue(")
-        .and_then(|rest| rest.strip_suffix(".exists)"))
+        .and_then(|rest| rest.strip_suffix(')'))
     {
-        (query, "visible")
+        if let Some(query) = assertion.strip_suffix(".exists") {
+            (query, "visible")
+        } else {
+            let (query, timeout) = assertion
+                .strip_suffix(')')?
+                .split_once(".waitForExistence(timeout:")?;
+            let literal = timeout.trim();
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            let whole = match literal.split_once('.') {
+                Some((whole, decimal)) if digits(decimal) => whole,
+                _ => literal,
+            };
+            if !digits(whole) {
+                return None;
+            }
+            let seconds: f64 = literal.parse().ok()?;
+            if !(0.001..=600.0).contains(&seconds) {
+                return None;
+            }
+            within = Some(seconds);
+            (query, "visible")
+        }
     } else if let Some(query) = line.strip_suffix(".doubleTap()") {
         (query, "double_tap")
     } else {
@@ -58,7 +80,14 @@ fn apple(line: &str) -> Option<Value> {
     ) {
         return None;
     }
-    Some(json!({(action):{"id":identifier(literal, "")?}}))
+    if !literal.starts_with('"') {
+        return None;
+    }
+    let mut selector = json!({"id":identifier(literal, "")?});
+    if let Some(seconds) = within {
+        selector["within"] = json!(seconds);
+    }
+    Some(json!({(action):selector}))
 }
 
 fn espresso(line: &str) -> Option<Value> {
@@ -221,7 +250,7 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
             ),
             "",
         );
-    } else if let Some(text) = source {
+    } else if let Some(text) = &source {
         for (offset, raw) in text.lines().enumerate() {
             if converter.stopped {
                 break;
@@ -308,8 +337,15 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
         checks = 0;
     }
     let files = vec![paths.source.clone()];
-    let report = json!({"version":1,"source":{"format":format,"files":files,"revisions":[revision]},"complete":false,
+    let mut report = json!({"version":1,"source":{"format":format,"files":files,"revisions":[revision]},"complete":false,
         "testLines":tests,"assertions":{"source":converter.assertions,"converted":0,"candidates":checks,"estimated":true},"items":converter.items});
+    if format == "xcuitest"
+        && !converter.stopped
+        && let Some(text) = source
+        && let Some(draft) = super::stage::swift_case(&text, &report)
+    {
+        report["draft"] = draft;
+    }
     Outcome {
         paths,
         files,

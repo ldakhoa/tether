@@ -124,6 +124,94 @@ fn source_reports_suggest_native_steps_but_never_claim_replay() {
 }
 
 #[test]
+fn a_swift_case_has_a_draft_only_with_a_single_launch_and_a_complete_check() {
+    let case = r#"// A plain UI test
+import XCTest
+
+@MainActor
+final class HomeTests: XCTestCase {
+    let app = XCUIApplication()
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        app.launch()
+    }
+
+    func testHome() {
+        app.buttons["next"].doubleTap()
+        XCTAssertTrue(app.staticTexts["home"].exists)
+    }
+}
+"#;
+    let suite = Suite::new();
+    suite.write("main.swift", case);
+    let preview = suite.review("xcuitest", &["main.swift", "--preview"], 1);
+    assert!(preview.stdout.contains("draft available for review"));
+    assert!(!suite.0.join(".tether").exists());
+    for action in ["written", "unchanged"] {
+        let run = suite.review("xcuitest", &["main.swift", "--resume", "--json"], 1);
+        assert_eq!(run.json()["flows"][0]["action"], action);
+        assert_eq!(run.json()["flows"][0]["hasDraft"], true);
+        let report = suite.report();
+        assert_eq!(report["complete"], false);
+        assert_eq!(report["assertions"]["converted"], 0);
+        assert_eq!(report["draft"]["platform"], "ios");
+        assert_eq!(
+            report["draft"]["steps"],
+            json!(["launch",{"double_tap":{"id":"next"}},{"visible":{"id":"home"}}])
+        );
+        assert!(!suite.0.join(OUTPUT).exists());
+    }
+    for (from, to) in [
+        ("app.launch()", ""),
+        ("app.launch()", "app.launch()\napp.launch()"),
+        (
+            "app.launch()",
+            "app.launchArguments = [\"PrivateMarker\"]\napp.launch()",
+        ),
+        (
+            "let app = XCUIApplication()",
+            "let app = XCUIApplication(bundleIdentifier: bundle)",
+        ),
+        (
+            "let app = XCUIApplication()",
+            "let app = XCUIApplication(bundleIdentifier: \"invalid\")",
+        ),
+        ("let app = XCUIApplication()", ""),
+        ("func testHome()", "func helper()"),
+        ("continueAfterFailure = false", "configureApp()"),
+        ("continueAfterFailure = false", "if ready { app.launch() }"),
+        ("app.launch()", "app.launch()\n}\nfunc testTwo() {"),
+        ("app.launch()", "app.launch()\n/* hidden */"),
+        ("app.launch()", "app.launch()\n// comment\rprepare()"),
+        (
+            "app.launch()",
+            "app.launch()\napp.textFields[\"name\"].typeText(\"PrivateMarker\")",
+        ),
+        ("XCTAssertTrue(app.staticTexts[\"home\"].exists)", ""),
+        ("XCTAssertTrue", "XCTAssertFalse"),
+        (".exists", ".waitForExistence(timeout: budget)"),
+        (".exists", ".waitForExistence(timeout: 601)"),
+        (".exists", ".waitForExistence(timeout: 0)"),
+        (".exists", ".waitForExistence(timeout: .5)"),
+        (".exists", ".waitForExistence(timeout: 1.)"),
+        (
+            ".exists",
+            ".waitForExistence(timeout: 3), \"PrivateMarker\"",
+        ),
+        ("doubleTap()", "tap(); configureApp()"),
+        ("doubleTap()", "tap()\nXCTAssertEqual(value, 1)"),
+        ("doubleTap()", "tap()\nif needWait {"),
+    ] {
+        suite.write("main.swift", &case.replace(from, to));
+        suite.review("xcuitest", &["main.swift", "--overwrite"], 1);
+        let report = suite.report();
+        assert!(report.get("draft").is_none(), "{from} -> {to}: {report}");
+        assert!(!report.to_string().contains("PrivateMarker"));
+        assert!(!suite.0.join(OUTPUT).exists());
+    }
+}
+
+#[test]
 fn code_review_omits_inputs_dynamic_expressions_and_block_contents() {
     let suite = Suite::new();
     suite.write(

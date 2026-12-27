@@ -794,6 +794,9 @@ With explicit permission, `--repair-agent /trusted/local/program --yes` asks for
 gap review. It runs with your OS permissions. Use only an approved offline adapter.
 The default limit becomes one new report, with `--agent-timeout` in seconds.
 Review every suggestion in the report against the original assertions. No automatic replay.
+A single Swift UI test in an `XCTestCase` can have `draft.steps` in its offline
+`flow import --from xcuitest HomeTests.swift` report without a helper. Exit 1 still
+means review is needed. Match the test target to the chosen iOS build before replay.
 For one code test, review a staged proposal with the person first. Check all IDs, setup and
 assertions, including existence versus visibility. With their approval, use
 `flow run .tether/import/home.report.json --promote-import home.py --reviewed-import CHECKSUM`

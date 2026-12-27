@@ -434,6 +434,14 @@ fn finish(parsed: &Parsed, as_json: bool, token: Option<&str>) -> Result<i32, Pr
         if outcome.report["complete"] == true {
             continue;
         }
+        if outcome.report["draft"]["steps"][0]["launch"]["bundle_id"]
+            .as_str()
+            .is_some_and(|bundle| bundle != app)
+        {
+            return Err(
+                "The selected build is for a different app than this test launches.".into(),
+            );
+        }
         let units = units::units(outcome).ok_or_else(|| {
             format!(
                 "Cannot read {} as a source.",
