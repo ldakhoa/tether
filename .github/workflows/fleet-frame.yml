@@ -9,12 +9,18 @@ on:
     branches: [main]
     types: [labeled, synchronize]
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Simulator checks to run
+        type: choice
+        options: [frame, keyboard]
+        default: frame
 
 permissions:
   contents: read
 
 concurrency:
-  group: fleet-frame-${{ github.ref }}
+  group: fleet-frame-${{ github.ref }}-${{ inputs.suite || 'frame' }}
   cancel-in-progress: true
 
 jobs:
@@ -76,13 +82,21 @@ jobs:
           time xcrun simctl runtime dyld_shared_cache update --all
           df -h .
       - name: Install Rust with iOS targets
+        if: inputs.suite != 'keyboard'
         run: |
           rustup toolchain install --no-self-update
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
       - name: Build the daemon, bindings and both CLIs
         id: build
+        if: inputs.suite != 'keyboard'
         run: make standalone-cli fleet-cli
+      - name: Check direct replacement and refusals in native fields and WebKit
+        if: inputs.suite == 'keyboard'
+        env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
+        run: make test-flow-keyboard
       - name: Verify iOS owner handoff, authenticated Watch frames, touch and keyboard readback
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
           TETHER_TEST_FLEET_RACE: '1'

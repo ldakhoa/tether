@@ -25,17 +25,40 @@ let webTypingFixture = #"""
             web.loadHTMLString("""
                 <meta name="viewport" content="width=device-width,initial-scale=1">
                 <style>input,textarea{display:block;width:270px;height:50px;font-size:18px;margin-bottom:30px}</style>
-                <input autocomplete="off" autocapitalize="none" spellcheck="false" autocorrect="off" maxlength="32"><textarea autocorrect="off"></textarea><input type="password" autocomplete="current-password">
+                <!-- Render the writing systems used by the form before the first edit. -->
+                <input autocomplete="off" autocapitalize="none" spellcheck="false" autocorrect="off" maxlength="32"><textarea autocorrect="off" placeholder="Ghi chú · メモ 📝"></textarea><input type="password" autocomplete="current-password">
                 <script>
                 const report = state => webkit.messageHandlers.fixture.postMessage(state);
                 const field = document.querySelector('input'), notes = document.querySelector('textarea');
                 field.onfocus = () => report('webFocus');
+                field.onblur = () => { if (!field.value) report('webBlur'); };
                 field.onbeforeinput = event => {
-                  if (event.data === 'refuse') event.preventDefault();
+                  if (event.data === '5678' && field.value.length - (field.selectionEnd - field.selectionStart) + event.data.length > 4) {
+                    event.preventDefault();
+                  }
+                  if (field.value === '5678' && event.inputType === 'deleteContentBackward' && event.data === null &&
+                      field.selectionStart === 0 && field.selectionEnd === 4) {
+                    event.preventDefault();
+                    setTimeout(() => {
+                      if (field.value === '5678' && field.selectionStart === 1 && field.selectionEnd === 3 &&
+                          field.selectionDirection === 'backward') report('webDeleteRefused');
+                    }, 0);
+                  }
+                  if (event.data === 'refuse') {
+                    if (field.value === 'accepted') report('webKept');
+                    event.preventDefault();
+                  }
                   if (event.data === 'redirect') notes.focus();
                 };
                 field.oninput = () => {
                   if (field.value === 'accepted') report('webASCII');
+                  if (field.value === '1234') report('webDigits');
+                  if (field.value === '5678') setTimeout(() => {
+                    field.setSelectionRange(1, 3, 'backward');
+                    report('webSelected');
+                  }, 0);
+                  if (field.value === 'đổi') report('webReplaced');
+                  if (field.value === '') report('webCleared');
                   if (field.value === 'acceptedĐặng 東京🙂') report('webUnicode');
                   if (field.value.endsWith('reset')) field.value = 'acceptedĐặng 東京🙂';
                 };
@@ -44,7 +67,10 @@ let webTypingFixture = #"""
                 const password = document.querySelector('input[type=password]');
                 password.onfocus = () => report('passwordFocus');
                 password.oninput = () => { if (password.value === '試験🙂') report('passwordAccepted'); };
-                report('webReady');
+                // After the first frame, check the tap point relative to the web view.
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                  if (document.elementFromPoint(92, 30) === field) report('webReady');
+                }));
                 </script>
                 """, baseURL: nil)
         }

@@ -6,6 +6,7 @@ use common::Harness;
 use serde_json::json;
 use tether_core::device::TypingRoute;
 use tether_core::model::{DeviceKind, DevicePlatform};
+use tether_core::testing::FakeEvent;
 
 #[tokio::test]
 async fn a_chosen_route_reaches_the_simulator_and_auto_stays_the_default() {
@@ -66,6 +67,50 @@ async fn direct_typing_is_refused_off_a_simulator_and_with_a_keyboard_layout() {
         .await;
     assert!(layout.is_err(), "direct typing takes no keyboard layout");
     assert!(host.phone().typing_routes().is_empty());
+}
+
+#[tokio::test]
+async fn direct_replacement_is_one_edit_even_for_an_empty_value() {
+    for text in ["東京", ""] {
+        let host = Harness::new(vec![]);
+        let said = host
+            .text(
+                "type_text",
+                json!({"text":text,"typing":"direct","clear":true}),
+            )
+            .await;
+        assert_eq!(said, "Replaced the focused field.");
+        assert_eq!(host.phone().typing_routes(), [TypingRoute::DirectReplace]);
+        assert_eq!(host.phone().events(), [FakeEvent::ReplaceText(text.len())]);
+    }
+}
+
+#[tokio::test]
+async fn refusing_direct_replacement_sends_no_select_all_delete_or_return() {
+    let host = Harness::new(vec![]);
+    host.phone()
+        .set_typing_failure(Some("Direct typing was refused."));
+    let refused = host
+        .call(
+            "type_text",
+            json!({
+                "text": "new", "typing": "direct", "clear": true, "submit": true
+            }),
+        )
+        .await;
+    let said = match refused {
+        Ok(output) => {
+            assert!(output.is_error, "{}", output.joined_text());
+            output.joined_text()
+        }
+        Err(failure) => failure.to_string(),
+    };
+    assert!(said.contains("Direct typing was refused."), "{said}");
+    assert!(
+        host.phone().events().is_empty(),
+        "{:?}",
+        host.phone().events()
+    );
 }
 
 #[tokio::test]

@@ -1828,7 +1828,9 @@ impl Tool {
                     ),
                     (
                         "clear",
-                        boolean("Empty the focused field before typing. Default false."),
+                        boolean(
+                            "Replace the focused field. Direct typing requests one edit without sending Delete first. Default false.",
+                        ),
                     ),
                     (
                         "submit",

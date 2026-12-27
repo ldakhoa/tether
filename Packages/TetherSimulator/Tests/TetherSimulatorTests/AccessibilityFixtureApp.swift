@@ -117,11 +117,23 @@ enum AccessibilityFixtureApp {
         }
 
         final class CodeViewController: UIViewController, UITextFieldDelegate {
+            private let field = TypingField(frame: CGRect(x: 30, y: 120, width: 260, height: 48))
+            private let status = UILabel(frame: CGRect(x: 30, y: 80, width: 260, height: 32))
+            private var rejectedZeros = 0
+
+            override func viewDidAppear(_ animated: Bool) {
+                super.viewDidAppear(animated)
+                field.accessibilityIdentifier = "codeField"
+                if CommandLine.arguments.contains("--open-keyboard") {
+                    field.becomeFirstResponder()
+                }
+            }
+
             override func viewDidLoad() {
                 super.viewDidLoad()
                 view.backgroundColor = .white
-                let field = TypingField(frame: CGRect(x: 30, y: 120, width: 260, height: 48))
-                field.accessibilityIdentifier = "codeField"
+                status.text = "Code"
+                view.addSubview(status)
                 field.autocorrectionType = .no
                 field.borderStyle = .roundedRect
                 field.delegate = self
@@ -151,6 +163,21 @@ enum AccessibilityFixtureApp {
                 if string == "é!" {
                     textField.text = "handled"
                     return false
+                }
+                if string == "é0" {
+                    let original = textField.text == "1234"
+                    switch (status.accessibilityIdentifier, range.location, range.length) {
+                    case ("rejectedZeros4", 0, 4) where original:
+                        status.accessibilityIdentifier = "refusedReplacement"
+                    case ("refusedReplacement", 4, 0) where original:
+                        status.accessibilityIdentifier = "refusedInsertion"
+                    default:
+                        status.accessibilityIdentifier = "otherRefusal"
+                    }
+                }
+                if !string.isEmpty && string.allSatisfy({ $0 == "0" }) {
+                    rejectedZeros += string.count
+                    status.accessibilityIdentifier = "rejectedZeros" + String(rejectedZeros)
                 }
                 return !string.contains("0")
             }

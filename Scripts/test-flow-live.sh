@@ -119,6 +119,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 name="TetherTest-Flow-$(uuidgen | cut -c1-12)"
+if [[ $1 == keyboard ]]; then
+    export TETHER_KEYBOARD_FIXTURES="$scratch/keyboard"
+    Scripts/heavy.sh swift test --package-path "$package" --skip-build -j "$jobs" --filter KeyboardFixturePreparationTests
+    for kind in native web; do
+        test -x "$TETHER_KEYBOARD_FIXTURES/$kind/TetherA11yFixture.app/TetherA11yFixture"
+    done
+fi
 test_command=(Scripts/heavy.sh swift test --package-path "$package" --skip-build -j "$jobs"
     --filter "$suite" --xunit-output "$scratch/results.xml")
 if [[ $1 == *-frame || $1 == *-suite ]]; then
@@ -169,6 +176,15 @@ elif [[ $platform == ios ]]; then
     if [[ $1 == services ]]; then
         TETHER_SIM_TESTS=1 TETHER_SIM_SERVICE_TESTS=1 TETHER_SIM_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
     elif [[ $1 == keyboard || $suite == FrameworkFieldTests ]]; then
+        if [[ $1 == keyboard && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+            expected=4
+            test_command=(Scripts/heavy.sh /bin/bash -ec '
+                node Scripts/fixtures/keyboard-ready.mjs "$1"
+                export TETHER_SIM_CHECK_KEYBOARD_START=1
+                shift
+                exec "$@"
+            ' keyboard "$name" "${test_command[@]:1}")
+        fi
         TETHER_SIM_TESTS=1 TETHER_SIM_KEYBOARD_TESTS=1 TETHER_SIM_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
     else
         TETHER_REACH_LIVE_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"

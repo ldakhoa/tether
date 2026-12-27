@@ -4,7 +4,8 @@ import Testing
 @testable import TetherViewProbe
 
 struct SimulatorTextInputTests {
-    @Test(arguments: ["bundle", "pid", "peer", "device", "inspector", "version", "closed", "success", "web"])
+    @Test(arguments: ["bundle", "pid", "peer", "device", "inspector", "version", "closed", "success", "web",
+                      "replace", "replaceBundle", "replaceWeb", "clear", "oldProbe"])
     func verifiesDestinationBeforeSendingOnce(scenario: String) async throws {
         let folder = try TemporaryFolder()
         defer { folder.remove() }
@@ -19,19 +20,26 @@ struct SimulatorTextInputTests {
                     """))]
             }
             if scenario == "closed" { return [.close] }
+            if scenario == "oldProbe" {
+                return [.reply(ScriptedProbe.error(request.id, code: "unknownMethod", message: "Typing only."))]
+            }
             return [.reply(ScriptedProbe.result(request.id, #"{"status":"changed"}"#))]
         }
         defer { probe.stop() }
-        let outcome = await SimulatorTextInput.insert("é🙂", simulator: testDevice.id,
-            bundleID: scenario == "bundle" ? "other" : "dev.tether.fixture", processID: peer, folder: folder.socketFolder,
-            web: scenario == "web")
+        let replacing = ["replace", "clear", "oldProbe", "replaceBundle", "replaceWeb"].contains(scenario)
+        let web = scenario == "web" || scenario == "replaceWeb"
+        let wrongBundle = scenario == "bundle" || scenario == "replaceBundle"
+        let text = scenario == "clear" ? "" : "é🙂"
+        let outcome = await SimulatorTextInput.insert(text, simulator: testDevice.id,
+            bundleID: wrongBundle ? "other" : "dev.tether.fixture", processID: peer, folder: folder.socketFolder,
+            web: web, replace: replacing)
         let methods = probe.requests.map(\.method)
         switch scenario {
-        case "success", "closed", "web":
-            #expect(methods == ["hello", "insertText"])
-            #expect(probe.requests.last?.params["text"] as? String == "é🙂")
-            #expect(probe.requests.last?.params["web"] as? Bool == (scenario == "web"))
-            #expect(outcome == (scenario == "closed" ? .unknown : .changed))
+        case "success", "closed", "web", "replace", "replaceWeb", "clear", "oldProbe":
+            #expect(methods == ["hello", replacing ? "replaceText" : "insertText"])
+            #expect(probe.requests.last?.params["text"] as? String == text)
+            #expect(probe.requests.last?.params["web"] as? Bool == web)
+            #expect(outcome == (scenario == "closed" || scenario == "oldProbe" ? .unknown : .changed))
         default:
             #expect(methods == (scenario == "peer" ? [] : ["hello"]))
             #expect(outcome == .unavailable)

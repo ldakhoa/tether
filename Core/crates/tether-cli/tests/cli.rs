@@ -1069,7 +1069,7 @@ fn shows_one_tool_with_its_arguments() {
     for expected in [
         "Arguments (key=value after the name in `tether call type_text`, or --args '<json>'):",
         "  text  string, required\n      The text to type.",
-        "  clear  boolean, optional\n      Empty the focused field before typing.",
+        "  clear  boolean, optional\n      Replace the focused field. Direct typing requests one edit without sending Delete first.",
         "  submit  boolean, optional",
     ] {
         assert!(ran.stdout.contains(expected), "{expected}\n{}", ran.stdout);

@@ -251,7 +251,12 @@ final class SessionAdapter: FfiSessionHost {
         try await prepareScreen()
         let start = Date()
         try await bridging {
-            try await session.typeText(text, route: route == .direct ? .direct : .keys)
+            let edit: TypingRoute = switch route {
+            case .direct: .direct
+            case .directReplace: .directReplace
+            case .keys: .keys
+            }
+            try await session.typeText(text, route: edit)
         }
         await observe(.key, action: "Type text", at: start, end: Date())
     }

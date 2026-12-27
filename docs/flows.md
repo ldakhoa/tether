@@ -1644,7 +1644,10 @@ simulator of this Mac or a held fleet device. A hold takes the same choice with
 default. `keys` presses US keyboard keys, so it refuses other characters and never pastes.
 `direct` hands the text to the field itself: it works only for the app under test on an iPhone or
 iPad simulator whose Mac operator listed that app in `TETHER_SIMULATOR_TEXT_APPS`, and is refused
-elsewhere with nothing typed. A step that also clears the field may have emptied it by then.
+elsewhere with nothing typed. With `direct` and `clear: true`, the app receives one replacement.
+Tether never sends Select All or Delete first. If the app is not on the list or refuses the
+edit, Tether does not clear the field. A web field must allow its selection to be checked before
+replacing a nonempty value. If the result is uncertain, check the field before trying again.
 
 `ime_action` asks an Android 11+ emulator for the focused field's own keyboard action. On
 an iPhone or iPad simulator it needs a visible keyboard with one enabled, recognizable action

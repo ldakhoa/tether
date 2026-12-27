@@ -22,13 +22,14 @@ public enum SimulatorTextInput {
         return result
     }
 
-    public static func insert(_ text: String, simulator: String, bundleID: String, processID: Int32, web: Bool = false) async -> Outcome {
-        await insert(text, simulator: simulator, bundleID: bundleID, processID: processID, folder: folder, web: web)
+    public static func insert(_ text: String, simulator: String, bundleID: String, processID: Int32,
+                              web: Bool = false, replace: Bool = false) async -> Outcome {
+        await insert(text, simulator: simulator, bundleID: bundleID, processID: processID, folder: folder, web: web, replace: replace)
     }
 
     static func insert(_ text: String, simulator: String, bundleID: String, processID: Int32,
-                       folder: ViewProbeSocketFolder, web: Bool = false) async -> Outcome {
-        guard !Task.isCancelled, processID > 0, !text.isEmpty, text.utf8.count <= 262144 else { return .unavailable }
+                       folder: ViewProbeSocketFolder, web: Bool = false, replace: Bool = false) async -> Outcome {
+        guard !Task.isCancelled, processID > 0, replace || !text.isEmpty, text.utf8.count <= 262144 else { return .unavailable }
         let path = folder.socketPath(for: .simulator(simulator), processID: processID)
         guard let connection = try? await ProbeConnection.open(
             path: path, timeout: .seconds(1), maximumFrameLength: 16384, expectedPID: processID
@@ -41,8 +42,10 @@ public enum SimulatorTextInput {
             hello.typingOnly == true, hello.protocol == 1, hello.processID == processID,
             hello.simulatorUDID?.caseInsensitiveCompare(simulator) == .orderedSame,
             hello.bundleIdentifier == bundleID, !Task.isCancelled else { return .unavailable }
+        // An older probe must refuse replacement, never treat it as an ordinary insertion.
+        let method = replace ? "replaceText" : "insertText"
         guard let response = try? await connection.request(
-            "insertText", params: ["text": .string(text), "web": .bool(web)], timeout: .seconds(3), operation: "typing"),
+            method, params: ["text": .string(text), "web": .bool(web)], timeout: .seconds(3), operation: "typing"),
             let reply = try? response.result(Reply.self) else { return .unknown }
         return reply.status
     }

@@ -141,6 +141,8 @@ pub enum TypingRoute {
     Auto,
     /// Inserted from inside the app, on a simulator whose operator listed the app.
     Direct,
+    /// Replace the whole field in the same in-app edit that checks whether it may type.
+    DirectReplace,
     /// Keystrokes only.
     Keys,
 }
@@ -380,7 +382,7 @@ pub trait DeviceSession: Send + Sync {
     /// normally unless direct typing was asked for.
     async fn type_text_routed(&self, text: &str, route: TypingRoute) -> DeviceResult<()> {
         match route {
-            TypingRoute::Direct => Err(DeviceError::Unsupported(
+            TypingRoute::Direct | TypingRoute::DirectReplace => Err(DeviceError::Unsupported(
                 "direct typing outside an iOS or iPadOS simulator".into(),
             )),
             TypingRoute::Auto | TypingRoute::Keys => self.type_text(text).await,

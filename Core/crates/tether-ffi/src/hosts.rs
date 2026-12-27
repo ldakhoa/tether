@@ -901,6 +901,7 @@ impl DeviceSession for SessionAdapter {
         let route = match route {
             TypingRoute::Auto => return self.type_text(text).await,
             TypingRoute::Direct => FfiTypingRoute::Direct,
+            TypingRoute::DirectReplace => FfiTypingRoute::DirectReplace,
             TypingRoute::Keys => FfiTypingRoute::Keys,
         };
         let _span = trace::span("input_dispatch");
