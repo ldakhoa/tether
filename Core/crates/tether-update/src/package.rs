@@ -201,10 +201,15 @@ impl Package {
                 return Err(Reason::NotOwned);
             }
         }
+        let manager = PathBuf::from("/usr/bin/curl");
+        // The unit tests own a miniature filesystem, including the downloader.
+        // Check that file and its directory before planning and again before installing.
+        #[cfg(test)]
+        let manager = home.join(manager.strip_prefix("/").unwrap());
         Self {
             method: Method::Linux,
             prefix,
-            manager: "/usr/bin/curl".into(),
+            manager,
             staged: None,
         }
         .checked(&bin)
