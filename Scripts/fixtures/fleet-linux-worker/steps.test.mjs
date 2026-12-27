@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { runFlow, verifyTyped } from './customer.mjs'
+import { readyForFlow, runFlow, verifyTyped } from './customer.mjs'
 import { Fleet } from './fleet.mjs'
 import { commandsInUnit, emulatorHelper, final, firewallTable, Scrubber, shownWords, Steps, until } from './steps.mjs'
 
@@ -163,16 +163,91 @@ test('a label that looks like a Wait button cannot prompt a tap', async () => {
     assert.deepEqual(fleet.actions, ['elements'])
 })
 
-test('a failed flow can continue after the Android dialog disappears before the tap', async () => {
-    const fleet = screenCheck([dialog, form], 1)
+const failedFlow = names => 'tether-fleet: ' + JSON.stringify({
+    name: 'Fill in the form', status: 'failed',
+    steps: names.map((name, i) => ({ name, status: i === names.length - 1 ? 'failed' : 'passed' })),
+}) + '\n'
+
+test('a flow stopped while finding the button can continue after the Android dialog disappears before the tap', async () => {
+    const fleet = screenCheck([dialog, [form[0]]], 1)
     const read = fleet.device.bind(fleet)
     let attempts = 0
     fleet.device = async (name, args) => {
         if (args[0] !== 'flow') return read(name, args)
-        if (++attempts === 1) throw Error('covered')
+        if (++attempts > 1) return { status: 0 }
+        const stderr = failedFlow(['launch', 'visible'])
+        return { status: 1, stderr, text: stderr }
     }
     const notes = await runFlow(fleet, 'one', 'sign-in.yaml')
     assert.equal(attempts, 2)
     assert.equal(notes.length, 1)
     assert.deepEqual(fleet.actions, ['elements', 'tap --id android:id/aerr_wait', 'elements'])
+})
+
+test('an Android alert never causes a second attempt when the edit may already have happened', async () => {
+    const before = ['launch', 'visible', 'tap']
+    for (const stderr of [failedFlow([...before, 'type']), failedFlow(['type', 'visible']),
+        failedFlow(['launch', 'visible']).replace('"failed"', '"passed"'),
+        failedFlow(['launch']).replace('"steps"', '"attempts":[{}],"steps"'),
+        failedFlow(['launch', 'visible']) + 'extra', 'tether-fleet: {', 'lost connection']) {
+        const fleet = screenCheck([dialog, form])
+        const read = fleet.device.bind(fleet)
+        fleet.logs = '/unused'
+        fleet.slotOf = async () => { throw Error('no diagnostic shell') }
+        let attempts = 0
+        fleet.device = async (name, args, options) => {
+            if (args[0] === 'screenshot') return
+            if (args[0] !== 'flow') return read(name, args)
+            if (++attempts !== 1) return { status: 0 }
+            assert.equal(options.status, null)
+            return { status: 1, stderr, text: stderr }
+        }
+        await assert.rejects(runFlow(fleet, 'one', 'sign-in.yaml'), /on the screen/)
+        assert.equal(attempts, 1)
+        assert.deepEqual(fleet.actions, ['elements'])
+    }
+})
+
+test('wait for the same disposable WSL emulator to have spare CPU before submitting a flow', async t => {
+    const old = process.env.CHECK_WSL_LOAD
+    t.after(() => {
+        if (old === undefined) delete process.env.CHECK_WSL_LOAD
+        else process.env.CHECK_WSL_LOAD = old
+    })
+    t.mock.method(console, 'log', () => {})
+    const first = { generation: 'first', device: 'test-phone', state: 'ready' }
+    let current = first
+    const replies = ['dialog', 'unavailable', 'launcher']
+    const fleet = {
+        ready: () => [{ slot: 1 }],
+        shell: (target, command) => {
+            assert.deepEqual(target, { slot: 1, device: first.device })
+            assert.match(command, /uiautomator dump/)
+            assert.ok(replies.length)
+            return replies.shift()
+        },
+        record: slot => { assert.equal(slot, 1); return current },
+        emulator: device => { assert.equal(device, first.device); return { pid: 12 } },
+    }
+    let time = 0
+    let total = 0
+    const cores = [2.3, 1.1, 0.9, 1.5, 1.2, 1.4, 0.8, 0.8, 0.9, 0.8, 0.7, 0.7, 0.7]
+    const check = {
+        usage: pid => { assert.equal(pid, 12); return total },
+        now: () => time,
+        wait: ms => { total += ms * cores.shift(); time += ms },
+    }
+    delete process.env.CHECK_WSL_LOAD
+    await readyForFlow(fleet, check)
+    assert.equal(time, 0)
+    process.env.CHECK_WSL_LOAD = '1'
+    await readyForFlow(fleet, check)
+    assert.equal(time, 39_000)
+    assert.equal(replies.length, 0)
+    await assert.rejects(readyForFlow(fleet, { ...check, wait: ms => { time += ms; total += 2 * ms } }), /did not settle/)
+    assert.equal(time, 39_000 + 8 * 60_000)
+    await assert.rejects(readyForFlow(fleet, { ...check, wait: ms => {
+        time += ms
+        current = { ...first, generation: 'next' }
+    } }), /emulator changed/)
 })

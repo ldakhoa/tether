@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { APP } from './fleet.mjs'
 import { shownWords, until } from './steps.mjs'
 
@@ -20,6 +21,72 @@ const KEYBOARD = 'uptime; settings get secure default_input_method; ' +
     'logcat -d -t 6000 | grep -iE "Timeout waiting for IME|ANR in|not responding|am_kill|Killing|Force stopping|has died|installPackage|inputmethod.*(Start proc|died)|Fatal signal|FATAL" | cut -c1-200 | tail -n 14'
 const MISSING = flow('Look for a button that is not there', `launch: ${APP}`,
     'visible: {label: Sign in, within: 60}', 'visible: {label: Not in this app, within: 3}')
+
+// A quiet guest may still have a startup dialog over the launcher. Ask the
+// guest's UI reader about that one fresh screen. Keep the XML on the device.
+const HOME = `
+    out=$(mktemp /data/local/tmp/tether-home-XXXXXX) || exit 1
+    trap 'rm -f "$out"' EXIT
+    if ! timeout 15 uiautomator dump "$out" >/dev/null 2>&1; then echo unavailable
+    elif grep -q 'resource-id="android:id/aerr_' "$out"; then echo dialog
+    elif grep -q 'package="[^"]*launcher[^"]*"' "$out"; then echo launcher
+    else echo other
+    fi
+`
+
+// A nested AVD can show its launcher while Android is still using both
+// virtual CPUs for startup. Wait before leasing so the step timeouts still apply.
+// On Windows a cold API 35 guest took over seven minutes to drop below two
+// cores. Three samples below 1.5 leave half a core for the app and keyboard.
+export async function readyForFlow(fleet, { wait = delay, now = () => performance.now(), usage = cpuTime } = {}) {
+    const [offered] = await fleet.ready(1)
+    if (process.env.CHECK_WSL_LOAD !== '1') return
+    const limit = 8 * 60_000
+    const slot = offered.slot
+    const { device, generation } = await fleet.record(slot)
+    assert.ok(device && generation, 'missing emulator identity')
+    const { pid } = await fleet.emulator(device) ?? {}
+    assert.ok(Number.isSafeInteger(pid) && pid > 0, 'missing emulator process')
+    async function verify() {
+        const current = await fleet.record(slot)
+        assert.ok(current.state === 'ready' && current.generation === generation && current.device === device &&
+            (await fleet.emulator(device))?.pid === pid, 'emulator changed during startup')
+    }
+    const start = now()
+    let before = usage(pid)
+    let at = start
+    let spare = 0
+    let report = 0
+    while (now() - start < limit) {
+        await wait(3000)
+        const used = usage(pid)
+        const measured = now()
+        const cores = (used - before) / (measured - at)
+        assert.ok(Number.isFinite(cores) && cores >= 0, 'invalid emulator CPU sample')
+        spare = cores < 1.5 ? spare + 1 : 0
+        if (measured >= report || spare === 3) {
+            console.log(`WSL startup after ${Math.round((measured - start) / 1000)} s: ${cores.toFixed(2)} cores`)
+            report = measured + 30_000
+        }
+        if (spare === 3 && measured - start <= limit) {
+            await verify()
+            const state = await fleet.shell({ slot, device }, HOME)
+            await verify()
+            console.log('WSL home:', ['unavailable', 'dialog', 'launcher', 'other'].includes(state) ? state : 'unknown')
+            if (state === 'launcher' && now() - start <= limit) return
+            spare = 0
+        }
+        before = used
+        at = measured
+    }
+    throw new Error('The WSL emulator did not settle before the flow')
+}
+
+function cpuTime(pid) {
+    // Linux /proc reports user and system time in hundredths of a second.
+    const fields = readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /, '').split(' ')
+    return (Number(fields[11]) + Number(fields[12])) * 10
+}
 
 /// The flow action's own script, with what a job gives it. Returns its exit status, the JUnit
 /// report and the other outputs.
@@ -61,6 +128,7 @@ export async function flows(fleet, steps, { apk }) {
     })
 
     await steps.run('ci-pass', 'a CI job uploads its build, runs a flow and gets a JUnit report', { needs: ['ready', 'login'] }, async () => {
+        if (process.env.CHECK_WSL_LOAD === '1') await readyForFlow(fleet)
         const job = await action(fleet, 'ci-pass', { FLOWS: join(fleet.folder, 'sign-in.yaml'), UPLOAD: apk })
         fleet.build = job.outputs['build-id']
         assert.equal(job.status, 0, job.text)
@@ -71,7 +139,7 @@ export async function flows(fleet, steps, { apk }) {
 
     await steps.run('ci-fail', 'a second CI job whose expectation fails ends with 1 and says which', { needs: ['ready', 'login'] }, async () => {
         // The job waits five minutes for a device at most, and a slow machine needs longer to start one.
-        await fleet.ready(1)
+        await readyForFlow(fleet)
         const job = await action(fleet, 'ci-fail', {
             FLOWS: join(fleet.folder, 'missing.yaml'), ...fleet.build ? { BUILD: fleet.build } : { UPLOAD: apk },
         })
@@ -116,30 +184,39 @@ export async function verifyTyped(fleet, name, notes) {
         `the text is not on the screen:\n${JSON.stringify(elements).slice(0, 1500)}`)
 }
 
-/// Runs a flow on a leased device. When it fails, the error says what the device shows and what
-/// Android wrote about its keyboard, because the worker tells a customer only that a step failed.
-///
-/// On a slow machine Android asks whether to wait for one of its own apps, and that covers the app of
-/// the flow. A customer waits and goes on, so this does too. Returns what was asked.
+// Only the fixed sign-in flow runs here. If its report is missing, incomplete
+// or already reached type, the app may have received input. Never submit it again.
+function stoppedBeforeTyping({ status, stderr }) {
+    const prefix = 'tether-fleet: '
+    if (status !== 1 || !stderr?.startsWith(prefix)) return false
+    try {
+        const report = JSON.parse(stderr.slice(prefix.length))
+        const before = ['launch', 'visible', 'tap']
+        const steps = report.steps
+        return report.name === 'Fill in the form' && report.status === 'failed' && !report.attempts?.length &&
+            Array.isArray(steps) && steps.length > 0 && steps.length <= before.length &&
+            steps.every((step, i) => step.name === before[i] && step.status === (i + 1 === steps.length ? 'failed' : 'passed'))
+    } catch { return false }
+}
+
+/// Runs a flow on a leased device. A system alert that interrupted startup can
+/// be dismissed before restarting. An uncertain edit always fails the check.
 export async function runFlow(fleet, name, file) {
     const notes = []
     for (let left = 5; ; left--) {
-        try {
-            await fleet.device(name, ['flow', file])
-            return notes
-        } catch (error) {
-            const { text, stdout, status } = await fleet.device(name, ['elements'], { status: null })
-            if (left && status === 0 && asking(JSON.parse(stdout).elements)) {
-                await waitForAndroid(fleet, name, notes)
-                continue
-            }
-            await fleet.device(name, ['screenshot', join(fleet.logs, `${name}-failed.png`), '--force'], { status: null })
-            const words = shownWords(text)
-            const android = await fleet.slotOf(name).then(held => fleet.shell(held, KEYBOARD), other => other.message)
-                .catch(other => other.message)
-            const screen = (words.join(' | ') || text).slice(0, 700)
-            throw new Error(`${error.message.slice(0, 900)}\non the screen:\n${screen}\nin Android:\n${android.slice(-2200)}`)
+        const result = await fleet.device(name, ['flow', file], { status: null })
+        if (result.status === 0) return notes
+        const { text, stdout, status } = await fleet.device(name, ['elements'], { status: null })
+        if (left && stoppedBeforeTyping(result) && status === 0 && asking(JSON.parse(stdout).elements)) {
+            await waitForAndroid(fleet, name, notes)
+            continue
         }
+        await fleet.device(name, ['screenshot', join(fleet.logs, `${name}-failed.png`), '--force'], { status: null })
+        const words = shownWords(text)
+        const android = await fleet.slotOf(name).then(held => fleet.shell(held, KEYBOARD), other => other.message)
+            .catch(other => other.message)
+        const screen = (words.join(' | ') || text).slice(0, 700)
+        throw new Error(`flow exit ${result.status ?? result.signal}: ${result.text.slice(-900)}\non the screen:\n${screen}\nin Android:\n${android.slice(-2200)}`)
     }
 }
 
@@ -147,7 +224,7 @@ export async function runFlow(fleet, name, file) {
 export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one', needs = ['ready', 'login'] }) {
     await steps.run('clean', 'a new lease finds a device without the app of the jobs before it', { needs }, async () => {
         // A slot that is starting its next device is not listed yet, and a connect does not wait for it.
-        await fleet.ready(1)
+        await readyForFlow(fleet)
         await fleet.connect(name)
         const held = await fleet.slotOf(name)
         const { status } = await fleet.device(name, ['launch', APP], { status: null })
