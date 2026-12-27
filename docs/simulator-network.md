@@ -147,9 +147,27 @@ extension and the shared app group named by the team prefix followed by the exte
 The containing app also needs System Extension installation. Set `TETHER_DEVELOPMENT_TEAM`,
 `TETHER_SIGN_IDENTITY` (Developer ID Application), `TETHER_FILTER_APP_PROFILE` and
 `TETHER_FILTER_SERVICE_PROFILE` (paths to the matching provisioning profiles). Keep them outside
-the repository. Increment `TETHER_FILTER_BUILD` for each release, then run
-`Scripts/build-network-filter.sh --sign`. Notarize and staple the resulting app before distribution.
-The script does not install it.
+the repository. Increment `TETHER_FILTER_BUILD` for each release. With no mode the script exits
+before building.
+
+Run `Scripts/build-network-filter.sh --sign` to sign the extension first and then its containing
+app. Before signing, the script decodes both profiles and checks their expiry, team, app IDs
+and network filter permissions. It rejects profiles restricted to test devices or permitting
+debugging, and checks the manager's installation permission and any group restrictions.
+Signing requests a secure timestamp from Apple. This mode checks both signatures and leaves
+a local app without submitting it for notarization.
+
+To prepare a distribution ZIP, explicitly set `TETHER_FILTER_BUILD` and set
+`TETHER_NOTARY_PROFILE` to a Keychain profile for `notarytool` in addition to the signing
+variables. Once authorized to sign and submit to Apple, run
+`Scripts/build-network-filter.sh --sign-and-notarize` on the release Mac. It builds and signs
+a fresh app, waits for acceptance, staples the ticket and packs the app again. It extracts the
+new ZIP, checks both signatures, validates the ticket and runs Gatekeeper before printing the
+path to `Tether Network.zip`. If signing or notarization fails, the script reports the stage
+and discards the temporary package. It never installs or publishes the app.
+
+Run `Scripts/heavy.sh bash Scripts/fixtures/network-filter.test.sh` on a Mac to check the
+release steps with mock tools. Linux CI runs the same fixture without Apple credentials.
 
 The control connection requires matching Apple team signatures in both directions. The host must
 be the release Mac app or a separately signed `tether-daemon` with signing identifier
