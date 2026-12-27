@@ -189,17 +189,62 @@ test('a published version is never pushed again, and a second run completes its 
     assert.doesNotMatch(s.calls(), /^(push|load) /m)
 })
 
-test('an image that cannot be asked about, or lacks a processor type, is left alone', t => {
-    const unknown = image(t, '1.2.3', ['v1.2.3'], { REGISTRY_ERROR: 'ERROR: unexpected status: 500 Internal Server Error' })
-    const failed = unknown.publish()
-    assert.equal(failed.status, 1)
-    assert.match(failed.stderr, /cannot tell whether/)
-    assert.doesNotMatch(unknown.calls(), /^(push|load) |imagetools create/m)
+test('an explicitly missing manifest or package allows the first push', t => {
+    for (const reason of ['manifest unknown', 'name unknown']) {
+        const s = image(t, '1.2.3', ['v1.2.3'], {
+            REGISTRY_ERROR: 'ERROR: registry.example.com/owner/tether-hub:1.2.3: ' + reason,
+        })
+        const result = s.publish()
+        assert.equal(result.status, 0, result.stderr)
+        assert.ok(s.tags().includes('1.2.3'))
+    }
+})
 
+test('a failed registry lookup cannot authorize a first push', t => {
+    for (const error of [
+        '500 Internal Server Error', '403 Forbidden', 'denied', 'denied: package not found',
+        'registry.example.com/owner/tether-hub:1.2.2: not found',
+    ]) {
+        const s = image(t, '1.2.3', ['v1.2.3'], { REGISTRY_ERROR: 'ERROR: ' + error })
+        const failed = s.publish()
+        assert.equal(failed.status, 1, error)
+        assert.match(failed.stderr, /cannot tell whether/)
+        assert.doesNotMatch(s.calls(), /^(push|load|tag) |imagetools create/m)
+    }
+})
+
+test('an image that lacks a processor type is left alone', t => {
     const half = image(t, '1.2.3', ['v1.2.3'])
     writeFileSync(join(half.folder, 'registry', '1.2.3'), 'amd64\n')
     const refused = half.publish()
     assert.equal(refused.status, 1)
     assert.match(refused.stderr, /without both processor types/)
     assert.doesNotMatch(half.calls(), /^(push|load) |imagetools create/m)
+})
+
+test('before checkout, only manual runs require a release newer than v0.8.0', t => {
+    const workflow = readFileSync(join(scripts, '../../.github/workflows/fleet-linux-programs.yml'), 'utf8')
+    const beforeCheckout = workflow.split('      - uses: actions/checkout@')[0]
+    const check = beforeCheckout.split('        run: |\n')[1]
+    assert.ok(check)
+    const output = join(stand(t).folder, 'output')
+    function run(tag, event = 'workflow_dispatch') {
+        writeFileSync(output, '')
+        const result = spawnSync('bash', ['-e', '-c', check], {
+            encoding: 'utf8',
+            env: { TAG: tag, GITHUB_EVENT_NAME: event, GITHUB_SHA: 'abc123', GITHUB_OUTPUT: output },
+        })
+        return { ...result, ref: readFileSync(output, 'utf8').trim() }
+    }
+    for (const tag of ['v0.0.0', 'v0.7.99', 'v0.8.0']) {
+        const result = run(tag)
+        assert.equal(result.status, 1, tag)
+        assert.match(result.stdout, /newer than v0\.8\.0/)
+        assert.equal(result.ref, '')
+    }
+    assert.equal(run('v0.9.0-rc1').status, 1)
+    for (const tag of ['v0.8.1', 'v0.10.0', 'v1.0.0']) {
+        assert.equal(run(tag).ref, 'ref=refs/tags/' + tag)
+    }
+    assert.equal(run('', 'pull_request').ref, 'ref=abc123')
 })

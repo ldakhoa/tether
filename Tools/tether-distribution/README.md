@@ -58,7 +58,7 @@ registry that lasts as long as the job.
 
 To add them to a release that exists, run the workflow by hand (Actions ▸ Fleet Linux programs ▸
 Run workflow) with the release's tag, such as `v0.9.0`, and tick **publish**. Without the tick it
-does everything except publishing. The tag must match the version in `Core/Cargo.toml`.
+does everything except publishing. The tag must be newer than `v0.8.0` and match the version in `Core/Cargo.toml`.
 
 - The archives and `SHA256SUMS` are added to the release. Nothing there is replaced: a file with
   the same content counts as done, and one with other content stops the upload. When an upload
@@ -72,8 +72,37 @@ does everything except publishing. The tag must match the version in `Core/Cargo
   processor types also stay visible as `<version>-amd64` and `<version>-arm64`. For a release
   that was a draft during the run, publish it and then re-run the image job within seven days, to
   set `<major>.<minor>` and `latest`.
-- The first push creates the package as private. Make it public once, in the package's settings on
-  GitHub.
+- The first push creates a private package. Check its visibility before announcing the release.
+
+### First publication when the registry denies a lookup
+
+A permission error stops the image job, even if the archives are already available. A denial
+cannot establish whether a version exists. Ask the package owner to check **Packages** on
+GitHub. If `tether-hub` already exists, skip creation and check access below.
+
+If the owner confirms the package is absent and approves its creation, download the
+`image-amd64` artifact of the successful rehearsal for the intended release tag. Extract
+`hub-amd64.tar` into an empty folder. On a clean Docker host,
+[sign in to the Container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+as a publisher for that namespace. Set `OWNER` to the lowercase account or organization name
+and `SHA` to the full commit of the release tag, as resolved by **Source and version**. The following commands
+publish one processor type under a separate setup tag, leaving the release tags alone.
+
+```sh
+set -eu
+docker load -i hub-amd64.tar
+test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' tether-hub:proof)" = "${SHA:?}"
+setup="ghcr.io/${OWNER:?}/tether-hub:setup-$SHA"
+docker tag tether-hub:proof "$setup"
+docker push "$setup"
+```
+
+In the package's **Package settings → Manage Actions access**, add the repository running
+**Fleet Linux programs** and grant **Write**. Check the
+[package permissions](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
+Re-run the failed image job while the artifacts are available, or run the workflow for the
+same tag with **publish** selected after approval. Verify both architectures on the version
+tag before making the package public.
 
 ## Prepare a release
 

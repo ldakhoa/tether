@@ -53,11 +53,15 @@ if docker buildx imagetools inspect "$repo:$version" > /dev/null 2> "$scratch/er
   fi
   exit 0
 fi
-# Anything but "there is no such image" stops here: it could hide an image that must stay.
-grep -qiE 'not found|manifest unknown|name unknown|denied|403 forbidden' "$scratch/error" || {
-  cat "$scratch/error" >&2
-  fail "cannot tell whether $repo:$version is published"
-}
+# GHCR can deny a lookup before the first push or when an existing package is private.
+# Only accept Buildx's missing-image message for the exact reference we inspected.
+error=$(<"$scratch/error")
+case ${error#ERROR: } in
+  "$repo:$version: not found" | "$repo:$version: manifest unknown" | "$repo:$version: name unknown") ;;
+  *)
+    cat "$scratch/error" >&2
+    fail "cannot tell whether $repo:$version is published" ;;
+esac
 
 digests=()
 for i in 0 1; do
