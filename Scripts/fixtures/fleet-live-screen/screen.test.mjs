@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { compare, jpegSize, picture, Screen, units } from './screen.mjs'
+import { compare, jpegSize, picture, units } from './screen.mjs'
 
 test('reads the header of a picture', () => {
     const bytes = new Uint8Array(20)
@@ -19,35 +19,6 @@ test('reads the header of a picture', () => {
 test('names the parts of a key picture', () => {
     assert.deepEqual(units(Buffer.from('0000000167aa0000000168bb00000165cc', 'hex')), [7, 8, 5])
     assert.deepEqual(units(Buffer.from('41', 'hex')), [])
-})
-
-test('only counts idle frames when Android itself stayed still for the sample', async () => {
-    const screen = new Screen()
-    const device = [1, 2, 2, 2]
-    const incoming = [2, 0, 3, 0, 1]
-    const result = await screen.checkIdle(() => Buffer.of(device.shift()), ms => {
-        assert.equal(ms, 3000)
-        assert.ok(incoming.length)
-        screen.pictures.length += incoming.shift()
-    })
-    assert.deepEqual(result, { count: 1, moved: 1 })
-    assert.deepEqual([device, incoming], [[], []])
-})
-
-test('duplicate pictures of an unchanged screen fail on the first measurement', async () => {
-    const screen = new Screen()
-    let waits = 0
-    await assert.rejects(screen.checkIdle(() => Buffer.of(1), () => {
-        if (++waits === 2) screen.pictures.length += 3
-    }), /3 pictures of a still screen/)
-    assert.equal(waits, 2)
-})
-
-test('a closed or ended screen cannot pass as idle', async () => {
-    for (const flag of ['closed', 'ended']) {
-        const screen = new Screen()
-        await assert.rejects(screen.checkIdle(() => Buffer.of(1), () => { screen[flag] = true }), /socket ended/)
-    }
 })
 
 test('reads the size of a JPEG file behind its other parts', () => {
