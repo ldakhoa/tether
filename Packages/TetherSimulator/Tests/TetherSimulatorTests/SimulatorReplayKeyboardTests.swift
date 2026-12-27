@@ -79,6 +79,11 @@ struct SimulatorReplayKeyboardLiveTests {
     }
 
     private func skipKeyboardIntroduction(_ guest: SimulatorGuest) async throws {
+        // Enable accessibility before UIKit and WebKit start. On a new iPhone the
+        // first preference write may otherwise race the first read of the field.
+        await GuestPreparation.accessibility.prepare(guest)
+        let enabled = try await guest.readBool(domain: SimulatorGuest.accessibilityDomain, key: "ApplicationAccessibilityEnabled")
+        try #require(enabled == true)
         try await guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "DidShowContinuousPathIntroduction", "-bool", "YES"],
                               operation: "to skip the swipe typing introduction on the disposable simulator")
     }
@@ -93,16 +98,30 @@ struct SimulatorReplayKeyboardLiveTests {
         print("Native fixture ready", began.duration(to: .now))
         try await SimulatorSessionLiveTests().withSession { session in
             try await skipKeyboardIntroduction(session.guest)
+            print("Native preferences ready", began.duration(to: .now))
             try await session.installApp(at: app)
+            print("Native installed", began.duration(to: .now))
             var options = AppLaunchOptions()
             options.arguments = ["--check-typing"]
             try await session.launchApp(bundleID: AccessibilityFixtureApp.bundleID, options: options)
+            print("Native launched", began.duration(to: .now))
             let deadline = ContinuousClock.now + .seconds(30)
             var field: UIElement?
             while ContinuousClock.now < deadline {
-                field = try? await session.uiTree().flattened().first { $0.identifier == "codeField" }
+                do {
+                    let nodes = try await session.uiTree().flattened()
+                    field = nodes.first { $0.identifier == "codeField" }
+                    let matches = nodes.filter { ["secureField", "codeField", "closeButton", "boundField"].contains($0.identifier ?? "") }
+                    print("Native read", nodes.count, "matches", matches.count, "alert", nodes.contains { $0.role == "Alert" }, began.duration(to: .now))
+                } catch {
+                    print("Native read failed", String(describing: type(of: error)), began.duration(to: .now))
+                }
                 if field != nil { break }
                 try await Task.sleep(for: .milliseconds(300))
+            }
+            if field == nil {
+                let app = try? await session.foregroundApp()
+                print("Native foreground", app == nil ? "absent" : app?.bundleID == AccessibilityFixtureApp.bundleID ? "fixture" : app?.isSystemApp == true ? "system" : "other")
             }
             let frame = try #require(field).frame
             print("Native field ready", began.duration(to: .now))
