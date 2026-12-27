@@ -69,18 +69,18 @@ jobs:
               (241, '1bba50f05266134f8d57b4812482eba89d24c0ef', '33068890a112c20175f7f389f4eeb317865400d4'),
               (253, 'b672a9620908e4f8321531d3ae48034e523ab068', '45b036630c2ffc5170e5020078515f9a74af0e69'),
               (254, 'feff751422ad01e2dfd8625d52f68f27609be0d4', '27704119386a0afa2fcbffb55e19ae818fdd0337'),
-              (255, '896b3fd315991347e7be0eff6a92c7ce4017916a', '27704119386a0afa2fcbffb55e19ae818fdd0337'),
+              (255, 'a3adb3ea2ff680e678dd4099c82cef5441f4bb7c', '27704119386a0afa2fcbffb55e19ae818fdd0337'),
               (256, '8f655d8149f2c641ac2cf8b1416b7b2cc3d07210', '27704119386a0afa2fcbffb55e19ae818fdd0337'),
               (257, '5641d3df6ac5ac3ca84a38d8002da899fe99a417', '45b036630c2ffc5170e5020078515f9a74af0e69'),
-              (258, 'cf88d479c230706839239d813666f663b0261efc', '82715c42989a00ec0790dcaa911ef2b621b5e21d'),
-              (259, '37932e50dc10459d3b65b6d044e355153a8eb975', '82715c42989a00ec0790dcaa911ef2b621b5e21d'),
+              (258, '341810c44f18e5ed429e71b97326582319f36f0e', '82715c42989a00ec0790dcaa911ef2b621b5e21d'),
+              (259, 'abf0b8afff729adb9c9560358e86820760122e07', '82715c42989a00ec0790dcaa911ef2b621b5e21d'),
           ]
           expected = {
               'Core/crates/tether-cli/skill/tether/SKILL.md': '0ccc962d347ff285646cb4fbc69541b0119a10640d34c55539430bdac9f4bf0e',
               '.github/workflows/fleet-frame.yml': 'a17c0154af3403168b622125880d98f7935ddfaf02db9095728616a5460ccd05',
               'Scripts/test-flow-live.sh': '497f8421dcc4d4742fd9389a11295ecdbaac6a1acb9cf7e2cd5ff4eddf3d9403',
               '.github/workflows/fleet-live-screen.yml': 'e166eb9f379e059a0f3d0b352dabce86ffe7150ce39a06dca8884461d8ddd845',
-              'Scripts/fixtures/fleet-live-screen/check.mjs': '5227e247e39fe7e1838aef6864bccb5c82c5eebcb9aaed1b904e210a6c10daea',
+              'Scripts/fixtures/fleet-live-screen/check.mjs': '9106278a19880b9a68f044f2da7bd06f634513a31d20bcd1b30e9f9ae82ab49d',
           }
 
           def git(*args):
@@ -125,7 +125,7 @@ jobs:
           for filename, digest in expected.items():
               assert hashlib.sha256(Path(filename).read_bytes()).hexdigest() == digest, filename
           print('Files changed:', len(modified), 'Shared files with identical digests:', len(expected))
-          assert len(modified) == 153
+          assert len(modified) == 155
           subprocess.run(['git','add','--', *sorted(modified)], check=True)
           subprocess.run(['git','diff','--cached','--check'], check=True)
       - name: Check the combined scripts
