@@ -295,6 +295,7 @@ struct SimulatorReplayKeyboardLiveTests {
             try await prepareForTyping(session.guest)
             try await session.installApp(at: app)
             try await session.launchApp(bundleID: identifier, options: AppLaunchOptions())
+            session.prepareForInput()
             func waitFor(_ status: String) async throws {
                 let deadline = ContinuousClock.now + .seconds(20)
                 while ContinuousClock.now < deadline {
@@ -352,11 +353,34 @@ struct SimulatorReplayKeyboardLiveTests {
         try await requireDisposableDevice()
         try await SimulatorSessionLiveTests().withSession { session in
             let original = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
+            if ProcessInfo.processInfo.environment["TETHER_SIM_CHECK_KEYBOARD_START"] == "1" {
+                // Recheck the preferences service after WebKit shuts down, before setting up a keyboard.
+                let deadline = ContinuousClock.now + .seconds(60)
+                var consecutive = 0
+                while consecutive < 3 && ContinuousClock.now < deadline {
+                    let began = ContinuousClock.now
+                    let next = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
+                    try #require(next == original)
+                    let elapsed = began.duration(to: .now)
+                    print("Language check", elapsed)
+                    consecutive = elapsed < .seconds(1) ? consecutive + 1 : 0
+                    if consecutive < 3 {
+                        // real-time: the simulator preferences service runs outside the test process.
+                        try await Task.sleep(for: .seconds(1))
+                    }
+                }
+                try #require(consecutive == 3)
+            }
+            let began = ContinuousClock.now
             try await session.guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "KeyboardLastUsed", "-string", "emoji"],
                                           operation: "to select a test keyboard")
+            print("Selected fixture keyboard", began.duration(to: .now))
             try #require(try await session.hasRecentKeyboard())
+            print("Confirmed selection", began.duration(to: .now))
             try await session.resetRecentKeyboard()
+            print("Cleared selection", began.duration(to: .now))
             #expect(try await !session.hasRecentKeyboard())
+            print("Confirmed reset", began.duration(to: .now))
             #expect(try await session.guest.readDefault(domain: "-g", key: "AppleLanguages") == original)
         }
     }

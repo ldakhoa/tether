@@ -65,7 +65,10 @@ let webTypingFixture = #"""
                 const password = document.querySelector('input[type=password]');
                 password.onfocus = () => report('passwordFocus');
                 password.oninput = () => { if (password.value === '試験🙂') report('passwordAccepted'); };
-                report('webReady');
+                // Let WebKit show the first frame before inviting a tap 92 by 30 points into the view.
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                  if (document.elementFromPoint(92, 30) === field) report('webReady');
+                }));
                 </script>
                 """, baseURL: nil)
         }
