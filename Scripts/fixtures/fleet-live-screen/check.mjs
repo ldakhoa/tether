@@ -237,6 +237,11 @@ try {
         assert.deepEqual(problems, [])
         const lines = JSON.parse(await command(fleet, 'doctor', 'android', '--serve', '--json')).android
         assert.equal(lines.find(line => line.id === 'serve_helper')?.status, 'ok')
+        if (process.env.CHECK_COMPOSE === 'on') {
+            const home = join(state, 'slots/1/daemon/FleetWorld/home/.android')
+            mkdirSync(home, { recursive: true, mode: 0o700 })
+            writeFileSync(join(home, 'advancedFeatures.ini'), 'AsyncComposeSupport = on\n', { mode: 0o600, flag: 'wx' })
+        }
         start('supervisor', fleet, 'worker', 'run', workers, '--json')
     })
 
@@ -266,7 +271,9 @@ try {
             "dumpsys gfxinfo com.android.settings | grep -i 'Pipeline='; cmd gpu vkjson | grep -i deviceName | head -c 160; nproc"))
         const features = readFileSync(join(sdk, 'emulator/lib/advancedFeatures.ini'), 'utf8')
             .split('\n').filter(s => /^(AsyncComposeSupport|HostComposition|Vulkan|GLAsyncSwap)\s*=/.test(s))
-        say('      renderer ' + JSON.stringify({ release, gpu, features, repeats: process.env.CHECK_REPEATS, libraries }))
+        say('      renderer ' + JSON.stringify({ release, gpu, features, compose: process.env.CHECK_COMPOSE, libraries }))
+        const avd = await command(...adb('exec-out', 'cat /proc/uptime; dumpsys SurfaceFlinger | grep -ioE "ANDROID_EMU_[a-z0-9_]*(async|compose)[a-z0-9_]*" | sort -u'))
+        say('      busy threads boot ' + avd.split('\n').join(', ').slice(0, 180))
         say('      renderer ' + info.trim().split('\n').reverse().join(', '))
     }
 
@@ -293,6 +300,7 @@ try {
         return `${width} × ${height}`
     })
 
+    let cachedOffset
     const scroll = async () => {
         const { pid } = emulator()
         const gfx = async suffix => rendered(await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings' + suffix)))
@@ -323,7 +331,9 @@ try {
         const frames = rendered(stats)
         const visible = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
             ? changed(screen.pictures.slice(0, from + during.length), from, swipes) : undefined
-        say('      scroll ' + JSON.stringify({ codec: screen.hello.codec, ...intervals(during, seconds), ...visible,
+        const jpegMs = cachedOffset && during.length ? Math.round(middle(during.map(frame =>
+            frame.at - frame.micros / 1000 - cachedOffset))) : undefined
+        say('      scroll ' + JSON.stringify({ codec: screen.hello.codec, ...intervals(during, seconds), ...visible, jpegMs,
             ...rendering(stats), seconds: +seconds.toFixed(2),
             appFrames: frames, pictures: during.length, emulatorCpu: +emulatorCpu.toFixed(2) }))
         if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
@@ -462,6 +472,17 @@ try {
         for (const query of ['?codec=jpeg&fps=15', '']) {
             await reopen(query)
             await still(screen)
+            cachedOffset = undefined
+            if (screen.hello.codec === 'jpeg') {
+                const samples = []
+                for (let j = 0; j < 3; j++) {
+                    const index = screen.pictures.length
+                    await screen.accepted({ type: 'keyframe' })
+                    const echo = await screen.until('a cached JPEG', 5, () => screen.pictures[index])
+                    samples.push(echo.at - echo.micros / 1000)
+                }
+                cachedOffset = Math.min(...samples)
+            }
             for (let i = 0; i < 3; i++) {
                 await step('repeat the scroll with ' + screen.hello.codec, scroll)
             }

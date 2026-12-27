@@ -96,14 +96,8 @@ jobs:
           CHECK_OUT: ${{ runner.temp }}/fleet-live-screen
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            mkdir -p "$RUNNER_TEMP"/{on,off}
-            cp "$CHECK_DEX" "$RUNNER_TEMP/on/TetherAndroidAgent.dex"
-            sed -i '/format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER/d' Packages/TetherAndroid/Agent/src/dev/tether/agent/Main.java
-            JAVA_HOME="${JAVA_HOME_17_X64:?}" Scripts/build-android-agent.sh --force
-            cp "$CHECK_DEX" "$RUNNER_TEMP/off/TetherAndroidAgent.dex"
-            if cmp -s "$RUNNER_TEMP/"{on,off}/TetherAndroidAgent.dex; then exit 1; fi
-            for repeats in off on off; do
-              CHECK_REPEATS=$repeats CHECK_DEX="$RUNNER_TEMP/$repeats/TetherAndroidAgent.dex" CHECK_OUT="$CHECK_OUT/$repeats-$SECONDS" node Scripts/fixtures/fleet-live-screen/check.mjs
+            for compose in default on default; do
+              CHECK_COMPOSE=$compose CHECK_OUT="$CHECK_OUT/$compose-$SECONDS" node Scripts/fixtures/fleet-live-screen/check.mjs
             done
           else
             node Scripts/fixtures/fleet-live-screen/check.mjs
