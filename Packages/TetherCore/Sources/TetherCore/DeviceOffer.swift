@@ -23,33 +23,58 @@ public struct DeviceOffer: Sendable, Equatable {
     /// offers all of them.
     public var devices: [String]?
     public var virtualDevices: VirtualDevices
-    /// The IDs of the only simulators and emulators offered, for a list a person ticked: another
-    /// device that has one of them as its name is not meant. Nil sets no such limit. It says
-    /// nothing about real devices, and nothing can be created while it is set, as the ID of a new
-    /// device is not known yet.
-    public var virtualIDs: Set<DeviceID>?
+    /// The only simulators and emulators offered, for a list a person ticked. Nil sets no such
+    /// limit. It says nothing about real devices, and nothing can be created while it is set, as
+    /// nobody has ticked a new device yet.
+    public var chosen: Set<Chosen>?
 
-    public init(devices: [String]? = nil, virtualDevices: VirtualDevices = .all, virtualIDs: Set<DeviceID>? = nil) {
+    /// A simulator or emulator someone ticked. Another device that has its ID as a name is not
+    /// meant, nor is an emulator that was made later with the ID of one that was deleted.
+    public struct Chosen: Codable, Hashable, Sendable {
+        public var id: DeviceID
+        /// `DeviceDescriptor.emulatorIdentity`; nil for a simulator, whose ID is never used again.
+        public var emulatorIdentity: String?
+
+        public init(_ id: DeviceID, emulatorIdentity: String? = nil) {
+            self.id = id
+            self.emulatorIdentity = emulatorIdentity
+        }
+
+        /// Nil for a device that cannot be told from a later one with its ID, and for a real one.
+        public init?(_ device: DeviceDescriptor) {
+            switch device.kind {
+            case .physical: return nil
+            case .simulator: self.init(device.id)
+            case .emulator:
+                guard let identity = device.emulatorIdentity else { return nil }
+                self.init(device.id, emulatorIdentity: identity)
+            }
+        }
+    }
+
+    public init(devices: [String]? = nil, virtualDevices: VirtualDevices = .all, chosen: Set<Chosen>? = nil) {
         self.devices = devices
         self.virtualDevices = virtualDevices
-        self.virtualIDs = virtualIDs
+        self.chosen = chosen
     }
 
     public func includes(_ device: DeviceDescriptor) -> Bool {
         guard virtualDevices.includes(device.kind) else { return false }
-        if device.kind != .physical, let virtualIDs, !virtualIDs.contains(device.id) { return false }
+        if device.kind != .physical, let chosen {
+            guard let device = Chosen(device), chosen.contains(device) else { return false }
+        }
         return devices?.contains { Self.entry($0, names: device) } ?? true
     }
 
     /// Whether any device this Mac may create for `platform` could be offered.
     public func includes(newDevicesFor platform: DevicePlatform) -> Bool {
-        virtualIDs == nil && virtualDevices.includes(platform == .android ? .emulator : .simulator)
+        chosen == nil && virtualDevices.includes(platform == .android ? .emulator : .simulator)
     }
 
     /// Whether a device that is about to get this name would be offered. Its ID is not known yet,
     /// so only the names decide.
     public func includes(newDevice name: String, kind: DeviceKind) -> Bool {
-        (virtualIDs == nil || kind == .physical) && virtualDevices.includes(kind) && devices?.contains { Self.same($0, name) } ?? true
+        (chosen == nil || kind == .physical) && virtualDevices.includes(kind) && devices?.contains { Self.same($0, name) } ?? true
     }
 
     /// The entries no device of `listed` answers to, as they were written.

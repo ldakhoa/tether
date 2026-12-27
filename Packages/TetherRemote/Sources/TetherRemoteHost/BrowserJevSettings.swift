@@ -49,6 +49,7 @@ public struct BrowserJevSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAp
     }
 
     public func askingTools() async -> Set<String> { await base.askingTools() }
+    public var managesDevices: Bool { base.managesDevices }
 
     public func validateLogDevice(_ deviceID: String) async throws {
         try await base.validateLogDevice(deviceID)

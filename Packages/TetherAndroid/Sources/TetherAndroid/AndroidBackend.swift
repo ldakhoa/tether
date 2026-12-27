@@ -303,6 +303,7 @@ public final class AndroidBackend: DeviceBackend {
         // The same name may be running from another AVD home or a console-only listing.
         if emulator == nil || emulator?.avdGeneration == installed {
             descriptor.emulatorGeneration = installed
+            descriptor.emulatorIdentity = AVD.identity(of: avd.folderURL)
             descriptor.facts = facts(for: avd, guest: answer)
         } else {
             // Another AVD's configuration says nothing about this guest.

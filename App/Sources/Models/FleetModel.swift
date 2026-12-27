@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TetherCore
 import TetherHubLink
 import TetherRemoteHost
 
@@ -20,8 +21,8 @@ final class FleetModel {
     private(set) var usbDevices: [FleetUSBDevices.Choice] = []
     @ObservationIgnored private var usb: FleetUSBDevices?
     private(set) var origin: String?
-    /// The identifiers of the simulators and emulators the fleet gets; nil is all of them.
-    private(set) var devices: [String]?
+    /// The simulators and emulators the fleet gets; nil is all of them.
+    private(set) var devices: Set<DeviceOffer.Chosen>?
     /// Whether a link is being used now.
     private(set) var isJoining = false
     private(set) var failure: String?
@@ -72,7 +73,7 @@ final class FleetModel {
     }
 
     /// Joins with a link, which works once: what could fail on this Mac is tried before it is used.
-    func join(link text: String, devices: [String]?) async -> Bool {
+    func join(link text: String, devices: Set<DeviceOffer.Chosen>?) async -> Bool {
         guard !isJoining else { return false }
         isJoining = true
         defer { isJoining = false }
@@ -100,7 +101,7 @@ final class FleetModel {
     }
 
     /// Changes which simulators and emulators the fleet gets. The next connection offers them.
-    func setDevices(_ devices: [String]?) -> Bool {
+    func setDevices(_ devices: Set<DeviceOffer.Chosen>?) -> Bool {
         guard var enrollment = read() else { return false }
         enrollment.devices = devices
         do {
@@ -113,7 +114,7 @@ final class FleetModel {
         return true
     }
 
-    func join(address: String, token: String, devices: [String]? = nil) -> Bool {
+    func join(address: String, token: String, devices: Set<DeviceOffer.Chosen>? = nil) -> Bool {
         let enrollment: FleetEnrollment
         do {
             enrollment = try FleetEnrollment(address: address, token: token, devices: devices)

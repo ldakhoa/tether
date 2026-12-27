@@ -154,6 +154,7 @@ private struct FleetSection: View {
     let remote: RemoteModel
     let fleet: FleetModel
     let themes: ThemeStore
+    @Environment(AppModel.self) private var model
     @State private var joining = false
     @State private var choosing = false
     @State private var leaving = false
@@ -175,7 +176,7 @@ private struct FleetSection: View {
                     Button("Choose…") { choosing = true }
                 } label: {
                     Text("Shared Devices")
-                    Text(FleetDeviceChoice(fleet.devices).summary)
+                    Text(FleetDeviceChoice(fleet.devices).summary(of: model.devices.devices))
                 }
                 if fleet.isEnabled {
                     Toggle(isOn: Binding(get: { fleet.allowsAgents }, set: { remote.setAllowsFleetAgents($0) })) {
@@ -384,10 +385,10 @@ private struct JoinFleetSheet: View {
 
     private func join() {
         if usesToken {
-            if remote.joinFleet(address: address, token: token, devices: choice.identifiers) { dismiss() }
+            if remote.joinFleet(address: address, token: token, devices: choice.devices) { dismiss() }
         } else {
             Task {
-                if await remote.joinFleet(link: link, devices: choice.identifiers) { dismiss() }
+                if await remote.joinFleet(link: link, devices: choice.devices) { dismiss() }
             }
         }
     }
@@ -427,11 +428,11 @@ private struct FleetDevicesSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Share") {
-                    if remote.setFleetDevices(choice.identifiers) { dismiss() }
+                    if remote.setFleetDevices(choice.devices) { dismiss() }
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.themeProminent)
-                .disabled(choice.identifiers == fleet.devices)
+                .disabled(choice.devices == fleet.devices)
             }
         }
         // The text wraps instead of being cut off when the sheet is offered less height.

@@ -9,11 +9,11 @@ import TetherRemoteHost
 struct FleetEnrollment: Codable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     let origin: String
     private let token: String
-    /// The identifiers of the simulators and emulators the fleet gets; nil shares all of them, as
-    /// an enrollment does that was saved before they could be chosen.
-    var devices: [String]?
+    /// The simulators and emulators the fleet gets; nil shares all of them, as an enrollment does
+    /// that was saved before they could be chosen.
+    var devices: Set<DeviceOffer.Chosen>?
 
-    init(address: String, token: String, devices: [String]? = nil) throws {
+    init(address: String, token: String, devices: Set<DeviceOffer.Chosen>? = nil) throws {
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = "thub_host_"
         let body = token.dropFirst(prefix.count)
@@ -26,7 +26,7 @@ struct FleetEnrollment: Codable, Sendable, CustomStringConvertible, CustomDebugS
         self.devices = devices
     }
 
-    var offer: DeviceOffer { DeviceOffer(virtualIDs: devices.map { Set($0.map { DeviceID($0) }) }) }
+    var offer: DeviceOffer { DeviceOffer(chosen: devices) }
 
     var description: String { origin }
     var debugDescription: String { description }
@@ -259,7 +259,7 @@ struct FleetHosting: Sendable {
             usb.bind(to: devices, sessions: sessions)
             let remote = LiveRemoteControl(
                 registry: devices, store: MemorySecureStore(),
-                toolRunner: AgentToolRunner(server: server, fleetRegistry: registry, makesDevices: enrollment.devices == nil), sessions: sessions
+                toolRunner: AgentToolRunner(server: server, fleetRegistry: registry, managesDevices: enrollment.devices == nil), sessions: sessions
             )
             do {
                 let link = try enrollment.link(

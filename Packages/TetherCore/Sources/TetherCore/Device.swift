@@ -105,6 +105,10 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     /// Local identity of an Android virtual device. Its name alone can be reused on deletion.
     /// Omitted from the device descriptions sent to agents and paired browsers.
     public var emulatorGeneration: String?
+    /// As `emulatorGeneration`, for a choice that is saved: it stays the same when the Mac
+    /// restarts, which can renumber the volume the generation counts in. Nil when the backend
+    /// cannot tell which emulator it is.
+    public var emulatorIdentity: String?
     /// What the backend read of the device itself. Nil on older snapshots and for a backend that
     /// reads nothing.
     public var facts: DeviceFacts?

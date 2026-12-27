@@ -128,9 +128,10 @@ With **Use a host token instead**, enter the hub’s origin (for example `https:
 `http://127.0.0.1:48640` for a hub on this Mac) and the host token that is shown beside the command. It
 is not a member invitation or an API token.
 
-**Shared Devices** changes the choice later. A device you leave out is in no list of the fleet, and
-nobody there can make new ones on this Mac while only chosen ones are shared. Changing it connects
-again and turns **Allow Fleet Agents** off.
+**Shared Devices** changes the choice later. A device you leave out is in no list of the fleet. While
+only chosen ones are shared, nobody in the fleet can make or delete a simulator or an emulator on this
+Mac, and an emulator you make again under the name of a deleted one has to be chosen again. Changing
+the choice connects again and turns **Allow Fleet Agents** off.
 
 **Join only a hub you trust.** Every member can pair a browser without asking you. Members see
 the Mac’s load and the simulators and emulators you share. Real devices are private by default.

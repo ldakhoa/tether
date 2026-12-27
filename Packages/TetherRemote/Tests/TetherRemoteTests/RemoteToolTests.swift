@@ -20,14 +20,17 @@ final class FakeToolRunner: RemoteToolRunner {
     let answer: @Sendable (RemoteToolCall) -> RemoteToolOutput
     let hostToolNames: [String]
     let deviceToolNames: [String]
+    let managesDevices: Bool
 
     init(
         hostTools: [String] = [],
         deviceTools: [String] = [],
+        managesDevices: Bool = true,
         answer: @escaping @Sendable (RemoteToolCall) -> RemoteToolOutput = { _ in RemoteToolOutput(text: #"{"apps":[]}"#) }
     ) {
         self.hostToolNames = hostTools
         self.deviceToolNames = deviceTools
+        self.managesDevices = managesDevices
         self.answer = answer
     }
 
@@ -667,6 +670,15 @@ struct RemoteToolTests {
         #expect(result.text.utf8.count < RemoteToolLimits.maxTextBytes + 100)
     }
 
+    @Test func managementIsOfferedOnlyWhereTheRunnerAllowsIt() async throws {
+        for allowed in [true, false] {
+            let loop = try await BrowserLoopback(toolRunner: FakeToolRunner(managesDevices: allowed))
+            defer { loop.cleanUp() }
+            #expect(loop.server.offersBrowserTools)
+            #expect(loop.server.offersDeviceManagement == allowed)
+        }
+    }
+
     @Test func turnedOffTheListIsEmptyAndCallsAreRefused() async throws {
         let runner = FakeToolRunner()
         let loop = try await BrowserLoopback(toolRunner: runner)
@@ -674,7 +686,7 @@ struct RemoteToolTests {
         let session = try await loop.pairedSession()
         defer { session.close() }
         loop.server.setAllowsBrowserTools(false)
-        #expect(!loop.server.offersBrowserTools)
+        #expect(!loop.server.offersBrowserTools && !loop.server.offersDeviceManagement)
         #expect(try await session.tools().isEmpty)
         let error = await failure { _ = try await session.callTool("list_apps", on: "FAKE-IPHONE") }
         #expect(error?.code == .unsupported)

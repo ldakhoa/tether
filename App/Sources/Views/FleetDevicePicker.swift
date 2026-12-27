@@ -7,19 +7,20 @@ struct FleetDeviceChoice: Equatable {
     /// Also those that are made later.
     var all: Bool
     /// Kept while all are shared, so switching back brings the choice back.
-    var chosen: Set<String>
+    var chosen: Set<DeviceOffer.Chosen>
 
-    /// - Parameter identifiers: what was saved; nil is all of them.
-    init(_ identifiers: [String]?) {
-        all = identifiers == nil
-        chosen = Set(identifiers ?? [])
+    /// - Parameter devices: what was saved; nil is all of them.
+    init(_ devices: Set<DeviceOffer.Chosen>?) {
+        all = devices == nil
+        chosen = devices ?? []
     }
 
-    var identifiers: [String]? { all ? nil : chosen.sorted() }
+    var devices: Set<DeviceOffer.Chosen>? { all ? nil : chosen }
 
-    var summary: String {
+    /// What is shared of the devices this Mac has now: one that was deleted counts no more.
+    func summary(of listed: [DeviceDescriptor]) -> String {
         if all { return "All simulators and emulators, also new ones" }
-        return switch chosen.count {
+        return switch listed.compactMap(DeviceOffer.Chosen.init).count(where: chosen.contains) {
         case 0: "No simulators or emulators"
         case 1: "1 simulator or emulator"
         case let count: "\(count) simulators and emulators"
@@ -34,6 +35,8 @@ struct FleetDevicePicker: View {
         let id: String
         let name: String
         let detail: String
+        /// Nil for an emulator that cannot be told from a later one with its name.
+        let choice: DeviceOffer.Chosen?
 
         /// The simulators and emulators of `devices`. Two that would look the same also show the
         /// end of their identifiers.
@@ -46,7 +49,8 @@ struct FleetDevicePicker: View {
                 let isTwin = (twins[[device.name, plain]]?.count ?? 0) > 1
                 return Row(
                     id: device.id.rawValue, name: device.name,
-                    detail: isTwin ? "\(plain) · …\(device.id.rawValue.suffix(4))" : plain)
+                    detail: isTwin ? "\(plain) · …\(device.id.rawValue.suffix(4))" : plain,
+                    choice: DeviceOffer.Chosen(device))
             }
         }
     }
@@ -70,7 +74,7 @@ struct FleetDevicePicker: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(rows) { row in
-                                Toggle(isOn: isChosen(row.id)) {
+                                Toggle(isOn: isChosen(row.choice)) {
                                     HStack {
                                         // One line each, as the list's height counts on it.
                                         Text(row.name).lineLimit(1).truncationMode(.middle).help(row.name)
@@ -79,6 +83,7 @@ struct FleetDevicePicker: View {
                                     }
                                 }
                                 .toggleStyle(.checkbox)
+                                .disabled(row.choice == nil)
                             }
                         }
                         .padding(.vertical, 4)
@@ -89,9 +94,12 @@ struct FleetDevicePicker: View {
         }
     }
 
-    private func isChosen(_ id: String) -> Binding<Bool> {
+    private func isChosen(_ device: DeviceOffer.Chosen?) -> Binding<Bool> {
         Binding(
-            get: { choice.chosen.contains(id) },
-            set: { if $0 { choice.chosen.insert(id) } else { choice.chosen.remove(id) } })
+            get: { device.map(choice.chosen.contains) ?? false },
+            set: { isOn in
+                guard let device else { return }
+                if isOn { choice.chosen.insert(device) } else { choice.chosen.remove(device) }
+            })
     }
 }

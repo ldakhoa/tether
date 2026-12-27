@@ -130,6 +130,9 @@ public protocol RemoteToolRunner: Sendable {
     /// The names of the tools in `tools()` whose calls are put to the person at the host, so may
     /// run for `RemoteToolLimits.askingTimeout`.
     func askingTools() async -> Set<String>
+    /// Whether simulators and emulators can be made and deleted through it, so a fleet's dashboard
+    /// may offer that.
+    var managesDevices: Bool { get }
     /// Runs one call. Throws `RemoteToolRefusal` (or any error, reported as a failure) when the
     /// call did not run. Cancelled when the call is withdrawn (its device session ended, or the
     /// client lost its access) or takes too long; a client that only goes away stops waiting.
@@ -149,6 +152,8 @@ extension RemoteToolRunner {
     public func hostTools() async -> Set<String> { [] }
     /// No call asks the person unless a runner says so.
     public func askingTools() async -> Set<String> { [] }
+    /// Devices can be managed unless a runner says otherwise.
+    public var managesDevices: Bool { true }
 }
 
 /// A `RemoteToolRunner` that can also install an app file a paired browser uploaded. Unlike a

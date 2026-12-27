@@ -171,13 +171,13 @@ struct FleetModelTests {
         #expect(used.withLock { $0 }.isEmpty)
         store.locked.withLock { $0 = false }
 
-        #expect(await fixture.remote.joinFleet(link: link, devices: ["FAKE-IPHONE"]))
+        #expect(await fixture.remote.joinFleet(link: link, devices: [.init("FAKE-IPHONE")]))
         #expect(used.withLock { $0 } == [address])
         #expect(await eventually { fixture.link.starts.withLock { $0 } == 1 })
         #expect(fixture.fleet.origin == address)
-        #expect(fixture.fleet.devices == ["FAKE-IPHONE"])
+        #expect(fixture.fleet.devices == [.init("FAKE-IPHONE")])
         let saved = try #require(try store.memory.codable(FleetEnrollment.self, for: FleetModel.account)).validated()
-        #expect(saved.offer == DeviceOffer(virtualIDs: ["FAKE-IPHONE"]))
+        #expect(saved.offer == DeviceOffer(chosen: [.init("FAKE-IPHONE")]))
         #expect(await !fixture.remote.joinFleet(link: link, devices: nil), "It has joined already")
         #expect(used.withLock { $0 }.count == 1)
     }
@@ -194,7 +194,7 @@ struct FleetModelTests {
         #expect(!fixture.remote.setFleetDevices([]))
         #expect(fixture.fleet.devices == nil)
         store.locked.withLock { $0 = false }
-        #expect(fixture.remote.setFleetDevices(["FAKE-IPAD"]))
+        #expect(fixture.remote.setFleetDevices([.init("FAKE-IPAD")]))
         #expect(await eventually { fixture.link.starts.withLock { $0 } == 2 })
         #expect(fixture.link.stops.withLock { $0 } == 1)
         #expect(fixture.fleet.isEnabled && !fixture.fleet.allowsAgents)
@@ -227,8 +227,14 @@ struct FleetModelTests {
             id: "Test_Emulator", name: "Test Emulator", kind: .emulator, platform: .android, osVersion: "16",
             modelName: "Test Emulator", state: .shutdown, backendID: phone.backendID)
         #expect(FleetDevicePicker.Row.rows([emulator]).map(\.detail) == ["Android 16"])
-        #expect(FleetDeviceChoice(nil).identifiers == nil)
-        #expect(FleetDeviceChoice([]).identifiers == [])
+        #expect(FleetDeviceChoice(nil).devices == nil)
+        #expect(FleetDeviceChoice([]).devices == [])
+        #expect(FleetDevicePicker.Row.rows([emulator])[0].choice == nil, "Nothing tells it from a later one")
+
+        // A chosen device that was deleted counts no more.
+        let choice = FleetDeviceChoice([.init(phone.id), .init("DELETED")])
+        #expect(choice.summary(of: devices) == "1 simulator or emulator")
+        #expect(choice.summary(of: []) == "No simulators or emulators")
     }
 
     @Test func requiresPersistentRemoteConsentAndNeverStartsOnAgentRequest() async throws {
@@ -633,7 +639,7 @@ struct FleetModelTests {
         // A simulator the fleet did not have is not named to it.
         let registry = DeviceRegistry(backends: [FakeBackend(devices: FakeBackend.sampleDevices())])
         await registry.refresh()
-        let usb = FleetUSBDevices(registry: registry, offer: DeviceOffer(virtualIDs: ["FAKE-IPHONE"]))
+        let usb = FleetUSBDevices(registry: registry, offer: DeviceOffer(chosen: [.init("FAKE-IPHONE")]))
         await registry.observeLifecycle(usb)
         let (chosen, some) = (FleetHost(), FakeFleetLink())
         try await chosen.activate(

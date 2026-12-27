@@ -765,19 +765,20 @@ struct AgentToolRunnerTests {
         await #expect(throws: RemoteToolRefusal.self) { try await fleet.validateLogDevice("FAKE-PHONE") }
     }
 
-    @Test func aMacThatSharesChosenDevicesLetsNobodyMakeOne() async throws {
+    @Test func aMacThatSharesChosenDevicesLetsNobodyMakeOrDeleteOne() async throws {
         let folder = Self.scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let registry = await Self.registry()
         let server = Self.makeServer(registry: registry, folder: folder)
         let every = await AgentToolRunner(server: server, fleetRegistry: registry).tools().map(\.name)
-        #expect(AgentToolRunner.makingTools.isSubset(of: every), "The names are those of the core")
+        #expect(AgentToolRunner.managementTools.isSubset(of: every), "The names are those of the core")
 
-        let runner = AgentToolRunner(server: server, fleetRegistry: registry, makesDevices: false)
-        #expect(await runner.tools().map(\.name) == every.filter { !AgentToolRunner.makingTools.contains($0) })
-        for (tool, device) in [("create_simulator", ""), ("clone_simulator", "FAKE-IPHONE"), ("duplicate_emulator", "FAKE-IPHONE")] {
+        let runner = AgentToolRunner(server: server, fleetRegistry: registry, managesDevices: false)
+        #expect(!runner.managesDevices)
+        #expect(await runner.tools().map(\.name) == every.filter { !AgentToolRunner.managementTools.contains($0) })
+        for (tool, device) in [("create_simulator", ""), ("clone_simulator", "FAKE-IPHONE"), ("duplicate_emulator", "FAKE-IPHONE"), ("delete_simulator", "FAKE-IPHONE")] {
             let refusal = await #expect(throws: RemoteToolRefusal.self) { try await runner.call(Self.call(tool, on: device)) }
-            #expect(refusal?.message.contains("no new ones") == true)
+            #expect(refusal?.message.contains("made or deleted") == true)
         }
     }
 
