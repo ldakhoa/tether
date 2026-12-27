@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TetherCore
 @testable import TetherSimulator
@@ -12,6 +13,58 @@ struct SimulatorReplayKeyboardTests {
             return ProcessOutput(status: status, standardOutput: output, standardError: error)
         }
         return SimulatorGuest(simctl: simctl, udid: id)
+    }
+
+    @Test func aFailedGuestPreferenceReadDoesNotBlockTheNextSession() async {
+        let attempts = Mutex(0)
+        let setup = GuestPreparation { _ in
+            let count = attempts.withLock { $0 += 1; return $0 }
+            if count == 1 { throw DeviceError.timedOut("xcrun") }
+            return true
+        }
+        let device = guest()
+        #expect(await !setup.prepare(device))
+        #expect(await setup.prepare(device))
+        #expect(await !setup.prepare(device))
+        #expect(attempts.withLock { $0 } == 2)
+    }
+
+    @Test func anExistingPreferenceIsStillCheckedOnlyOncePerDevice() async {
+        let attempts = Mutex(0)
+        let setup = GuestPreparation { _ in
+            attempts.withLock { $0 += 1 }
+            return false
+        }
+        let device = guest()
+        #expect(await !setup.prepare(device))
+        #expect(await !setup.prepare(device))
+        #expect(attempts.withLock { $0 } == 1)
+        #expect(await !setup.prepare(guest()))
+        #expect(attempts.withLock { $0 } == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anOldFailureCannotDiscardNewerPreparation() async {
+        let attempts = Mutex(0)
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (release, resume) = AsyncStream<Void>.makeStream()
+        let setup = GuestPreparation { _ in
+            let count = attempts.withLock { $0 += 1; return $0 }
+            if count == 1 {
+                started.finish()
+                for await _ in release {}
+                throw DeviceError.timedOut("xcrun")
+            }
+            return true
+        }
+        let device = guest()
+        let old = Task { await setup.prepare(device) }
+        for await _ in entered {}
+        setup.forget(device.udid)
+        #expect(await setup.prepare(device))
+        resume.finish()
+        #expect(await !old.value)
+        #expect(await !setup.prepare(device))
+        #expect(attempts.withLock { $0 } == 2)
     }
 
     @Test func readsOnlyTheLastKeyboardWithoutAssumingItsLanguage() async throws {
@@ -125,6 +178,7 @@ struct SimulatorReplayKeyboardLiveTests {
                 let tree = try await session.uiTree().flattened()
                 let target = try #require(tree.first { $0.identifier == name }).frame
                 try await session.tap(at: CGPoint(x: target.midX, y: target.midY))
+                // real-time: let UIKit move focus to fields that cannot expose verified text, including secure fields.
                 try await Task.sleep(for: .milliseconds(500))
                 try await session.typeText("東京🙂")
                 func accepted(_ element: UIElement) -> Bool {

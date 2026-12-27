@@ -2179,9 +2179,8 @@ enum StrongPasswordSheet {
 
 /// Changes one guest preference once per device and process, the first time a session needs it.
 final class GuestPreparation: Sendable {
-    private let tasks = Mutex<[String: Task<Bool, Never>]>([:])
-    /// Returns true when it changed the preference; false when it was already as wanted or could
-    /// not be changed.
+    private let tasks = Mutex<[String: Task<Bool?, Never>]>([:])
+    /// Returns true after a change, false for an existing setting. A failed read or write throws.
     private let body: @Sendable (SimulatorGuest) async throws -> Bool
 
     init(_ body: @escaping @Sendable (SimulatorGuest) async throws -> Bool) {
@@ -2192,13 +2191,18 @@ final class GuestPreparation: Sendable {
     @discardableResult
     func prepare(_ guest: SimulatorGuest) async -> Bool {
         let body = self.body
-        let (task, created) = tasks.withLock { tasks -> (Task<Bool, Never>, Bool) in
+        let (task, created) = tasks.withLock { tasks -> (Task<Bool?, Never>, Bool) in
             if let existing = tasks[guest.udid] { return (existing, false) }
-            let task = Task<Bool, Never> { (try? await body(guest)) ?? false }
+            let task = Task<Bool?, Never> { try? await body(guest) }
             tasks[guest.udid] = task
             return (task, true)
         }
-        let changed = await task.value
+        guard let changed = await task.value else {
+            // A newly booted guest can time out reading defaults. Let the next
+            // request try again, preserving any task installed after forget().
+            tasks.withLock { if $0[guest.udid] == task { $0[guest.udid] = nil } }
+            return false
+        }
         return created && changed
     }
 
