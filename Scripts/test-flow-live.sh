@@ -121,7 +121,7 @@ trap 'exit 143' TERM
 name="TetherTest-Flow-$(uuidgen | cut -c1-12)"
 if [[ $1 == keyboard ]]; then
     export TETHER_KEYBOARD_FIXTURES="$scratch/keyboard"
-    Scripts/heavy.sh swift test --package-path "$package" --skip-build -j "$jobs" --filter KeyboardFixturePreparationTests
+    Scripts/heavy.sh swift test --package-path "$package" --skip-build -j "$jobs" --filter 'KeyboardFixturePreparationTests|SimulatorReplayKeyboardTests'
     for kind in native web; do
         test -x "$TETHER_KEYBOARD_FIXTURES/$kind/TetherA11yFixture.app/TetherA11yFixture"
     done
