@@ -37,6 +37,37 @@ struct SimulatorReplayKeyboardTests {
     }
 }
 
+// Compile the two apps on the host while the simulator is still off. Keeping swiftc
+// out of the live session also keeps the time limits about interactions with iOS.
+private let keyboardFixtures = ProcessInfo.processInfo.environment["TETHER_KEYBOARD_FIXTURES"].map {
+    URL(filePath: $0, directoryHint: .isDirectory)
+}
+private let webFixtureIdentifier = "dev.tether.webfixture"
+
+struct KeyboardFixturePreparationTests {
+    @Test(.enabled(if: keyboardFixtures != nil && !LiveSimulator.enabled))
+    func prepareKeyboardApps() async throws {
+        let root = try #require(keyboardFixtures)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        _ = try await AccessibilityFixtureApp.build(in: root.appending(path: "native"))
+        _ = try await AccessibilityFixtureApp.build(in: root.appending(path: "web"), identifier: webFixtureIdentifier, fixture: webTypingFixture)
+    }
+}
+
+private func keyboardApp(in scratch: URL, web: Bool) async throws -> URL {
+    if let root = keyboardFixtures {
+        let directory = root.appending(path: web ? "web" : "native")
+        let app = directory.appending(path: "\(AccessibilityFixtureApp.name).app", directoryHint: .isDirectory)
+        let bundle = try #require(Bundle(url: app))
+        try #require(bundle.bundleIdentifier == (web ? webFixtureIdentifier : AccessibilityFixtureApp.bundleID))
+        return app
+    }
+    if web {
+        return try await AccessibilityFixtureApp.build(in: scratch, identifier: webFixtureIdentifier, fixture: webTypingFixture)
+    }
+    return try await AccessibilityFixtureApp.build(in: scratch)
+}
+
 @Suite(.serialized, .enabled(if: LiveSimulator.enabled && ProcessInfo.processInfo.environment["TETHER_SIM_KEYBOARD_TESTS"] == "1"))
 struct SimulatorReplayKeyboardLiveTests {
     private func requireDisposableDevice() async throws {
@@ -58,7 +89,7 @@ struct SimulatorReplayKeyboardLiveTests {
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-typing-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let app = try await AccessibilityFixtureApp.build(in: directory)
+        let app = try await keyboardApp(in: directory, web: false)
         print("Native fixture ready", began.duration(to: .now))
         try await SimulatorSessionLiveTests().withSession { session in
             try await skipKeyboardIntroduction(session.guest)
@@ -151,8 +182,8 @@ struct SimulatorReplayKeyboardLiveTests {
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-web-typing-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let identifier = "dev.tether.webfixture"
-        let app = try await AccessibilityFixtureApp.build(in: directory, identifier: identifier, fixture: webTypingFixture)
+        let identifier = webFixtureIdentifier
+        let app = try await keyboardApp(in: directory, web: true)
         try await SimulatorSessionLiveTests().withSession { session in
             try #require(session.directTyping?.webBundles == [identifier])
             try await skipKeyboardIntroduction(session.guest)

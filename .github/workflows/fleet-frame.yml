@@ -57,9 +57,4 @@ jobs:
         env:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
         run: |
-          # Build the fixtures' SDK modules before the iPhone takes its share
-          # of memory. The tests still build and sign both apps from source.
-          printf 'import UIKit\nimport SwiftUI\nimport WebKit\n' |
-            Scripts/heavy.sh xcrun --sdk iphonesimulator swiftc -typecheck \
-              -parse-as-library -target arm64-apple-ios26.0-simulator -
           make test-flow-keyboard

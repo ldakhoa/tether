@@ -119,6 +119,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 name="TetherTest-Flow-$(uuidgen | cut -c1-12)"
+if [[ $1 == keyboard ]]; then
+    export TETHER_KEYBOARD_FIXTURES="$scratch/keyboard"
+    Scripts/heavy.sh swift test --package-path "$package" --skip-build -j "$jobs" --filter KeyboardFixturePreparationTests
+    for kind in native web; do
+        test -x "$TETHER_KEYBOARD_FIXTURES/$kind/TetherA11yFixture.app/TetherA11yFixture"
+    done
+fi
 test_command=(Scripts/heavy.sh swift test --package-path "$package" --skip-build -j "$jobs"
     --filter "$suite" --xunit-output "$scratch/results.xml")
 if [[ $1 == *-frame || $1 == *-suite ]]; then
