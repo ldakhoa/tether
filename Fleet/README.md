@@ -30,6 +30,19 @@ npm test
 - [Web Remote](../Packages/TetherRemote/Web/) owns the device page, stream and canvas.
   Its connection and pairing tests stay with that client.
 
+## Dashboard type and spacing
+
+Use the Fleet theme in [style.css](Web/src/style.css) for workspace content. Use
+`text-sm` (14/20) for headings, row titles and values, and `text-xs` (13/18) for
+supporting text and compact actions. Use weight and color to distinguish headings.
+Reserve `text-caption` for phone tab labels and keycaps.
+
+Use whole Tailwind spacing steps (4px each). The page inset is 8px, the gap
+between sections is 12px and the card inset is 16px. Use `--page-inset`,
+`--section-gap` and `--card-inset` for those roles. Keep touch targets at least
+44px tall and center the content within them. Check phone and tablet widths with
+both short and wrapping labels.
+
 ## Run with the hub
 
 On a Mac configured to build Tether, run `make standalone` and follow the

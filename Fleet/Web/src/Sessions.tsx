@@ -130,7 +130,7 @@ function ReminderLink({ waiting, now, current }: { waiting: ActiveSession[]; now
   const label = waiting.length === 1 ? `${first.name} is waiting for you` : `${waiting.length} sessions waiting for you`;
   return <a ref={link} href="#sessions/waiting" title={label}
     aria-current={current ? 'page' : undefined}
-    className="fleet-reminder flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted aria-current:bg-muted">
+    className="fleet-reminder flex min-w-0 items-center gap-2 rounded-md px-2 py-2 text-xs hover:bg-muted aria-current:bg-muted">
     <Clock3 size={15} aria-hidden className="shrink-0 text-warning" />
     <span className="min-w-0 flex-1">
       <span className="block font-medium">Waiting for you</span>
@@ -230,7 +230,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
     </div>}
     <div className="fleet-page-header">
       <div className="flex flex-1 flex-wrap items-baseline gap-x-3">
-        <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold tracking-tight outline-none">{recovery ? 'Waiting for you' : 'Sessions'}</h1>
+        <h1 ref={heading} tabIndex={-1} className="outline-none">{recovery ? 'Waiting for you' : 'Sessions'}</h1>
         <p className="text-xs text-secondary" role="status">
           {current === 'grid' ? 'Watch shared agent sessions without taking control.' : current === 'list' && <>{visible.length} {visible.length === 1 ? 'session' : 'sessions'}{grace && ` · Disconnect grace period: ${grace}`}</>}
         </p>

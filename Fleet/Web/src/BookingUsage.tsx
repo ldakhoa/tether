@@ -7,7 +7,7 @@ import {
   type Group, type Metric, type Percentile, type Usage,
 } from './bookingUsage.ts';
 
-function UsageChart() {
+export function BookingUsage() {
   const [since, range] = useState('7d');
   const [by, group] = useState<Group>('mac');
   const [metric, measure] = useState<Metric>('bookings');
@@ -92,12 +92,4 @@ function UsageChart() {
       </>;
     }}</HubPanel>
   </>;
-}
-
-export function BookingUsage() {
-  const [open, toggle] = useState(false);
-  return <section className="fleet-card mt-3 px-4 py-3">
-    <Button variant="outline" aria-expanded={open} onClick={() => toggle(!open)}>Booking usage</Button>
-    {open && <UsageChart />}
-  </section>;
 }

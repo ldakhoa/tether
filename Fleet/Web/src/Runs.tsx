@@ -70,7 +70,7 @@ function Summary({ run, preview }: { run: RunSummary; preview?: () => void }) {
   return (
     <article className="fleet-run-row wrap-anywhere">
       <div className="min-w-0">
-        <h3 className="text-[13px] font-medium">
+        <h3 className="text-sm font-medium">
           <a data-list-item="main" data-list-key={`run:${run.id}`} aria-label={name}
             aria-keyshortcuts={preview ? 'Space' : undefined} className="fleet-inline-link text-accent-text hover:underline" href={`/?run=${encodeURIComponent(run.id)}#runs`}
             onKeyDown={event => {
@@ -115,8 +115,8 @@ function RunHeading({ run }: { run: RunSummary & Pick<RunDetails, 'live'> }) {
   return <div className="run-heading">
     <div className="min-w-0 wrap-anywhere">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h2 className="text-lg font-semibold tracking-tight">{build?.appName || `${source} run`}
-          {version && <span className="ml-2 text-sm font-normal text-secondary">{version}</span>}
+        <h2 className="text-sm font-semibold">{build?.appName || `${source} run`}
+          {version && <span className="ml-2 text-xs font-normal text-secondary">{version}</span>}
         </h2>
         <Outcome result={run} />
       </div>
@@ -162,7 +162,7 @@ function FlowCounts({ run, flows, visible }: { run: RunSummary; flows?: RunFlow[
   const counts = flowStats(run, flows);
   return <>
     <h2 className="flex items-baseline gap-2 text-sm font-semibold">Flows
-      <span role="status" className="rounded-md bg-muted px-1.5 text-xs font-normal text-secondary tabular-nums">
+      <span role="status" className="rounded-md bg-muted px-2 text-xs font-normal text-secondary tabular-nums">
         {visible !== undefined && flows ? `${visible} of ${flows.length}` : run.total}
       </span>
     </h2>

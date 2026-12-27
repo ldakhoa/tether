@@ -15,8 +15,8 @@ export const buttonVariants = cva(
         link: 'rounded-lg border-transparent text-foreground hover:underline underline-offset-4',
       },
       size: {
-        default: 'h-7 px-2.5',
-        sm: 'h-7 px-2.5',
+        default: 'h-7 px-3',
+        sm: 'h-7 px-3',
         icon: 'size-7 rounded-lg',
         'icon-sm': 'size-7 rounded-lg',
       },

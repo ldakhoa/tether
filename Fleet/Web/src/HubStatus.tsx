@@ -49,7 +49,7 @@ export function HubBanner() {
   }, []);
   if (reachable) return back ? createPortal(<p className="sr-only">The hub is answering again.</p>, slot) : null;
   return createPortal(<div data-hub-banner
-    className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2.5 text-[13px]">
+    className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
     <WifiOff size={16} className="shrink-0 text-warning" aria-hidden />
     <p className="min-w-0 flex-1 basis-64">
       <strong className="font-semibold">The hub is not answering.</strong>{' '}

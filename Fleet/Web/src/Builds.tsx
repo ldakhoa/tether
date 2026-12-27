@@ -30,19 +30,19 @@ function Apps({ catalog }: { catalog: Catalog }) {
     <div className="fleet-app-list">
       {filterable && <div className="mb-2 flex"><SearchField group="apps" value={search} placeholder="Find an app" ariaLabel="Find an app" onChange={setSearch} /></div>}
       {visible.map(app => <button type="button" key={app.id} data-list-item="apps" data-list-key={`app:${app.id}`} aria-pressed={selected === app.id} onClick={() => selectApp(app.id)}
-        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-muted aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-accent-text">
+        className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-muted aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-accent-text">
         <Box size={15} className="shrink-0" aria-hidden /><span className="min-w-0 wrap-anywhere">{app.name}</span>
       </button>)}
-      {!visible.length && <p className="px-2 py-1.5 text-xs text-secondary">No matching apps</p>}
+      {!visible.length && <p className="px-2 py-2 text-xs text-secondary">No matching apps</p>}
       <AppsResize />
     </div>
   </>;
 }
 
 function Build({ build, review = false, preview }: { build: BuildRow; review?: boolean; preview?: () => void }) {
-  return <article className="flex flex-wrap items-center gap-2 px-3 py-2.5 hover:bg-muted/60">
+  return <article className="flex flex-wrap items-center gap-2 p-2 hover:bg-muted/60">
     <div className="min-w-0 flex-1 basis-44 wrap-anywhere">
-      {review ? <h2 className="text-base font-semibold">{build.title}</h2> :
+      {review ? <h2 className="text-sm font-semibold">{build.title}</h2> :
         <button type="button" data-list-item="main" data-list-key={`build:${build.id}`} onClick={build.open}
           aria-keyshortcuts={preview ? 'Space' : undefined} onKeyDown={event => {
             if (!preview || event.key !== ' ' || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -94,7 +94,7 @@ function ReviewPreview({ id, load }: { id: number; load: (id: number, signal: Ab
   if (!review) return <p role="status" className="p-4 text-secondary">Loading review…</p>;
   return <div className="wrap-anywhere py-4">
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <h3 className="text-lg font-semibold tracking-tight">{review.name}</h3>
+      <h3 className="text-sm font-semibold">{review.name}</h3>
       <Badge className="fleet-review-status" data-status={review.status}>{review.status}</Badge>
     </div>
     <p className="mt-1 text-sm">{review.title}</p>
@@ -168,7 +168,7 @@ export const Builds = memo(function Builds({ library }: { library: BuildLibrary 
       <div className="grid size-11 place-items-center rounded-xl border border-border bg-muted text-muted-foreground"><Box size={22} strokeWidth={1.6} aria-hidden /></div>
       <div>
         <h3 className="text-sm font-semibold">No builds yet</h3>
-        <p className="mt-1 text-[13px] text-muted-foreground">{library.upload
+        <p className="mt-1 text-xs text-muted-foreground">{library.upload
           ? 'Drop an iOS app or an APK anywhere on this page, or choose a file. Its app is added automatically.'
           : 'Shared builds appear here for testing and review. You can already explore the fleet without a build.'}</p>
       </div>
