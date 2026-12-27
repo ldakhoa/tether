@@ -82,10 +82,10 @@ struct SimulatorReplayKeyboardLiveTests {
                 }
             }
             try await session.tap(at: CGPoint(x: frame.midX, y: frame.midY))
-            // The first keyboard animation on a new device can outlast one accessibility read.
             let focusDeadline = ContinuousClock.now + .seconds(10)
             var focused = await session.pasteField()
             while focused?.identifier != "codeField" && ContinuousClock.now < focusDeadline {
+                // real-time: the booted simulator updates accessibility focus on its own clock.
                 try await Task.sleep(for: .milliseconds(250))
                 focused = await session.pasteField()
             }
