@@ -574,16 +574,20 @@ fleet page while the hub's setting `web-administration` is on. No API token and 
 ask. A machine that only runs [workers](fleet-operations.md#machines-that-only-run-workers) needs
 `"hub_updates": true` in its workers file instead.
 
-What it lets them do: have that Mac install a newer released version of Tether, up to the hub's own,
-with the package manager that installed it, and restart its Tether services.
+An administrator can ask the machine to install a newer released version of Tether, up to the
+hub’s own, and restart its Tether services. On [Linux and WSL 2](fleet-operations.md#linux-worker-updates)
+the user can also opt in through `tether-fleet join`. The worker downloads the matching archive and
+`SHA256SUMS` from the same GitHub release over HTTPS. The checksum detects a damaged or mismatched
+archive. Trust in the publisher still depends on the repository and the system’s trusted certificates.
 
 What it does not:
 
 - **Choose where it comes from.** The hub sends a request ID, a version of three numbers, and
   whether to wait for agents. There is no field for an address, a package, a channel, an option or a
   command. The Mac finds out itself how Tether was installed, and runs that package manager with
-  fixed words, a small environment and a time limit. The package manager checks what it downloads;
-  Tether adds no check of its own.
+  fixed words, a small environment and a time limit. On Linux Tether uses `/usr/bin/curl` with
+  HTTPS-only redirects, checks the archive and replaces just the service user’s own
+  `~/.local/bin/tether-fleet`. It refuses a link in place of the program, `.local` or `bin`.
 - **Go back to an older version**, which could have a fault that was mended since.
 - **Use more rights.** Everything runs as the user of the service, never with `sudo`. An
   installation is left alone when another user owns the package's folder, the package manager or the

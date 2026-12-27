@@ -24,7 +24,7 @@ macro_rules! reasons {
             pub fn sentence(self) -> &'static str {
                 match self {
                     $(Self::$name => $sentence,)*
-                    Self::Unknown => "The Mac gave a reason this version does not know.",
+                    Self::Unknown => "The machine gave a reason this version does not know.",
                 }
             }
         }
@@ -54,18 +54,22 @@ reasons! {
         "Another user owns this installation or its package manager, or others may write to them. \
          Whoever installed it updates it; Tether never uses sudo.";
     ManagerMissing, "manager_missing",
-        "The package manager that installed this Tether is gone. Update it by hand, then restart \
-         its services.";
+        "The package manager or download tool is missing. Check for /usr/bin/curl on Linux.";
+    ReleaseUnavailable, "release_unavailable",
+        "Could not download the Linux release. Check that the release includes the archive and \
+         SHA256SUMS, and that this machine can reach GitHub.";
+    InvalidRelease, "invalid_release",
+        "The Linux archive, its checksum or the version of its program did not match. Nothing \
+         from it was installed.";
     // The request does not fit.
     NoService, "no_service",
-        "No service runs from this installation, so nothing has to be restarted. Update it with \
-         the package manager that installed it.";
+        "No service runs from this installation. Update it the way you installed it.";
     UpdatesOff, "updates_off",
         "Updates from the hub are off on this Mac. Its owner allows them with tether serve \
          --hub-updates, or runs tether update there.";
     UpdatedByItsMachine, "updated_by_its_machine",
         "This worker is updated with its machine. The machine takes updates from the hub once \
-         \"hub_updates\": true is in its workers file; otherwise run tether update there.";
+         \"hub_updates\": true is in its workers file. Otherwise update it on the machine.";
     NoSupervisor, "no_supervisor",
         "The supervisor of its workers did not answer. See tether-fleet service status on that \
          machine.";
@@ -76,11 +80,11 @@ reasons! {
         "The hub runs from the same installation. Update both on that machine with tether update \
          --backup <folder>.";
     Busy, "update_busy",
-        "Another update runs on this Mac.";
+        "Another update runs on this machine.";
     OlderVersion, "older_version",
-        "This Mac runs a newer version already, and Tether does not install older ones.";
+        "This machine runs a newer version already. Tether does not install older ones.";
     VersionUnavailable, "version_unavailable",
-        "The package manager does not offer this version. Homebrew offers only the newest one.";
+        "This version is unavailable for this installation. Homebrew offers only the newest one.";
     LookupFailed, "lookup_failed",
         "The package manager did not say which versions there are. Check that this machine \
          reaches the internet.";
@@ -91,32 +95,30 @@ reasons! {
         "The file of one of its services was edited by hand. Install that service again with \
          --force, then update.";
     ServiceDown, "service_down",
-        "One of its services is on but not running. See tether service status, and repair it \
-         before the update.";
+        "A service is enabled but is not running. Check its status and repair it before updating.";
     RestartDue, "restart_due",
-        "Another version is installed already than the one its services run. Restart them with \
-         tether service restart, then update.";
+        "The services run a different version from the one installed. Restart them, then update.";
     CannotPause, "cannot_pause",
-        "The Mac cannot be kept from giving devices to agents: its Tether or its hub is older \
-         than this. Drain it with tether hub host drain-agents and use --now.";
+        "The hub has not confirmed that it stopped giving out devices. Check the connection \
+         and the versions of Tether on both machines.";
     // The update did not end well.
     Interrupted, "interrupted",
-        "The update was interrupted, by a restart of the Mac for example.";
+        "The update was interrupted.";
     HoldsRemain, "holds_remain",
         "Agents still hold devices after an hour. Update later, or with --now, which ends their \
          holds.";
     WorkersRemain, "workers_remain",
         "The workers did not finish in time.";
     InsufficientDisk, "insufficient_disk",
-        "The Mac has too little free disk space.";
+        "The machine has too little free disk space.";
     CopyFailed, "copy_failed",
         "The present version could not be copied aside, so nothing was installed.";
     InstallFailed, "install_failed",
-        "The package manager failed. Its output is in the update folder on the Mac.";
+        "Tether could not install the new version.";
     InstallTimeout, "install_timeout",
         "The package manager did not finish within its time limit and was stopped.";
     WrongVersion, "wrong_version",
-        "The package manager finished, but another version is there than the one asked for.";
+        "The installed version differs from the one requested.";
     BackupFailed, "backup_failed",
         "The hub's state could not be backed up, so the new hub was not started.";
     NotStopped, "not_stopped",
@@ -126,9 +128,9 @@ reasons! {
     NotJoined, "not_joined",
         "The new version started but did not reach the hub that the old one was connected to.";
     NotReturned, "not_returned",
-        "The previous version could not be started again either. Someone has to look at the Mac.";
+        "The previous version could not be started again either. Check the service on the machine.";
     StateUnusable, "state_unusable",
-        "Tether's private folder for updates cannot be used on the Mac.";
+        "Tether's private folder for updates cannot be used on this machine.";
 }
 
 impl std::fmt::Display for Reason {

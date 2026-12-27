@@ -10,6 +10,10 @@ publish.workspace = true
 # Builds for Linux as well as macOS, and tether-hub and tether-hub-link use its types: nothing
 # here may depend on tether-core, on either of them, or on Apple frameworks.
 [dependencies]
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+sha2 = "=0.10.9"
+tar = { version = "=0.4.46", default-features = false }
+tempfile = "=3.27.0"
 libc.workspace = true
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
 serde.workspace = true
@@ -18,7 +22,6 @@ tether-components = { path = "../tether-components" }
 tether-service = { path = "../tether-service" }
 
 [dev-dependencies]
-tempfile = "=3.27.0"
 tether-service = { path = "../tether-service", features = ["testing"] }
 
 [lints]

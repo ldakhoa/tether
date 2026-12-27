@@ -22,6 +22,9 @@ const READ_CHUNK: u64 = 1 << 20;
 /// Variables a worker may need from the supervisor's environment. Everything else is left out.
 pub const PASSED: &[&str] = &[
     "HOME",
+    // Workers must find the supervisor's update state, for the same build.
+    "XDG_STATE_HOME",
+    tether_service::BUNDLE_IDENTIFIER_VARIABLE,
     "USER",
     "LOGNAME",
     "TMPDIR",
@@ -523,6 +526,13 @@ mod tests {
         }
         reader.read(&path, |_| {}).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn worker_links_follow_the_supervisors_build_and_update_folder() {
+        assert!(PASSED.contains(&tether_service::BUNDLE_IDENTIFIER_VARIABLE));
+        assert!(PASSED.contains(&"XDG_STATE_HOME"));
+        assert!(!PASSED.contains(&"TETHER_HUB_API_TOKEN"));
     }
 
     #[test]

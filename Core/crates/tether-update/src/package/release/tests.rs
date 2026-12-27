@@ -1,0 +1,422 @@
+use super::*;
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use std::os::unix::fs::symlink;
+
+const VERSION: &str = "1.2.3";
+const SCRIPT: &[u8] = b"#!/bin/sh\necho tether-fleet 1.2.3\n";
+const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
+
+fn archive(items: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
+    let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    for &(path, kind, bytes) in items {
+        let mut header = tar::Header::new_ustar();
+        header.set_path(path).unwrap();
+        header.set_entry_type(kind);
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append(&header, bytes).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+fn assets() -> (String, Vec<u8>) {
+    use tar::EntryType::Regular;
+    let bytes = archive(&[
+        ("LICENSE", Regular, b"license"),
+        ("RUST-NOTICES.txt", Regular, b"notices"),
+        ("bin/tether-fleet", Regular, SCRIPT),
+    ]);
+    let hash = format!("{:x}", Sha256::digest(&bytes));
+    let sums = format!(
+        "{hash}  tether-fleet-1.2.3-aarch64-unknown-linux-musl.tar.gz\n\
+         {hash}  tether-fleet-1.2.3-x86_64-unknown-linux-musl.tar.gz\n"
+    );
+    (sums, bytes)
+}
+
+#[test]
+fn only_the_requested_release_and_the_local_architecture_are_downloaded() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Folder::at(temp.path().join("updates"));
+    folder.open().unwrap();
+    let (list, archive) = assets();
+    let version = Version::parse(VERSION).unwrap();
+    let destination = temp.path().join("tether-fleet");
+    let other = temp.path().join("tether");
+    fs::write(&other, "unrelated").unwrap();
+    for arch in ARCHES {
+        let fetch = |url: &str, limit| {
+            let base = "https://github.com/ldakhoa/tether/releases/download/v1.2.3";
+            if url == format!("{base}/SHA256SUMS") {
+                assert_eq!(limit, LIST_BYTES);
+                Some(list.as_bytes().to_vec())
+            } else {
+                assert_eq!(
+                    url,
+                    format!("{base}/tether-fleet-1.2.3-{arch}-unknown-linux-musl.tar.gz")
+                );
+                assert_eq!(limit, ARCHIVE_BYTES);
+                Some(archive.clone())
+            }
+        };
+        fs::write(&destination, b"old").unwrap();
+        let digest = stage(&folder, version, arch, &fetch).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"old");
+        install(&folder, &destination, digest).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), SCRIPT);
+        assert_eq!(
+            fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(fs::read(&other).unwrap(), b"unrelated");
+        assert!(!staged(&folder).exists());
+    }
+    assert_eq!(
+        stage(&folder, version, "other", &|_, _| panic!()),
+        Err(Reason::UnknownInstall)
+    );
+    assert_eq!(
+        newest(&|url, _| {
+            assert_eq!(
+                url,
+                "https://github.com/ldakhoa/tether/releases/latest/download/SHA256SUMS"
+            );
+            Some(list.as_bytes().to_vec())
+        }),
+        Ok(version)
+    );
+}
+
+#[test]
+fn bad_releases_and_damage_during_drain_leave_the_installed_program_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Folder::at(temp.path().join("updates"));
+    folder.open().unwrap();
+    let (list, archive) = assets();
+    let version = Version::parse(VERSION).unwrap();
+    let destination = temp.path().join("tether-fleet");
+    fs::write(&destination, "old").unwrap();
+    let attempt = |sums: &str, bytes: &[u8]| {
+        stage(&folder, version, ARCHES[0], &|url, _| {
+            Some(
+                if url.ends_with("/SHA256SUMS") {
+                    sums.as_bytes()
+                } else {
+                    bytes
+                }
+                .to_vec(),
+            )
+        })
+    };
+    let invalid = Err(Reason::InvalidRelease);
+    assert_eq!(attempt(&list, b"damaged"), invalid);
+    assert_eq!(attempt(&list.replace(VERSION, "1.2.4"), &archive), invalid);
+    assert_eq!(attempt(&list.repeat(2), &archive), invalid);
+    let wrong_program = self::archive(&[(
+        "bin/tether-fleet",
+        tar::EntryType::Regular,
+        b"#!/bin/sh\necho other-program 1.2.3\n",
+    )]);
+    let wrong_hash = format!("{:x}", Sha256::digest(&wrong_program));
+    assert_eq!(
+        attempt(&list.replace(&list[..64], &wrong_hash), &wrong_program),
+        invalid
+    );
+    assert_eq!(
+        attempt(&list.replace("x86_64", "i386"), &archive),
+        Err(Reason::VersionUnavailable)
+    );
+    assert_eq!(attempt("no checksum", &archive), invalid);
+    assert_eq!(
+        stage(&folder, version, ARCHES[0], &|_, _| None),
+        Err(Reason::ReleaseUnavailable)
+    );
+    assert!(!staged(&folder).exists());
+    let digest = attempt(&list, &archive).unwrap();
+    fs::write(staged(&folder), "changed").unwrap();
+    assert_eq!(
+        install(&folder, &destination, digest),
+        Err(Reason::InvalidRelease)
+    );
+    fs::remove_file(staged(&folder)).unwrap();
+    symlink(&destination, staged(&folder)).unwrap();
+    assert_eq!(
+        install(&folder, &destination, digest),
+        Err(Reason::InvalidRelease)
+    );
+    assert_eq!(fs::read(&destination).unwrap(), b"old");
+}
+
+#[test]
+fn only_one_regular_executable_can_come_out_of_the_archive() {
+    use tar::EntryType::{Link, Regular, Symlink};
+    let binary = ("bin/tether-fleet", Regular, SCRIPT);
+    for items in [
+        vec![],
+        vec![binary, binary],
+        vec![binary, ("bin/other", Regular, SCRIPT)],
+        vec![("bin/tether-fleet", Symlink, b"")],
+        vec![("bin/tether-fleet", Link, b"")],
+        vec![("bin/tether-fleet", Regular, b"")],
+    ] {
+        assert_eq!(program(&archive(&items)), None);
+    }
+}
+
+use crate::package::Package;
+use crate::state::{LinkNote, now};
+use crate::worker::{Ask, Limits, Machine};
+use crate::{Noted, Outcome, Stage, launch};
+use serde_json::json;
+use tether_service::manager::{Live, Ran, System, fake::Fake};
+use tether_service::ops::{self, Context, Sign};
+use tether_service::unit::{self, Unit};
+use tether_service::{Home, Identity, Kind, Platform, Service, files};
+
+fn executable(path: &Path, bytes: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    replace(path, bytes).unwrap();
+}
+
+#[test]
+fn the_user_install_covers_no_other_program_and_refuses_links_and_writable_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let program = home.join(".local/bin/tether-fleet");
+    executable(&program, SCRIPT);
+    let package = Package::linux(&program, &home).unwrap();
+    assert!(package.holds(&program));
+    assert!(!package.holds(&program.with_file_name("tether")));
+    assert!(!package.holds(&home.join(".local/state")));
+    assert_eq!(
+        Package::linux(&home.join("checkout/bin/tether-fleet"), &home),
+        Err(Reason::UnknownInstall)
+    );
+    let bin = program.parent().unwrap();
+    fs::set_permissions(bin, fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(Package::linux(&program, &home), Err(Reason::NotOwned));
+    fs::set_permissions(bin, fs::Permissions::from_mode(0o700)).unwrap();
+    let other = home.join("elsewhere");
+    fs::rename(&program, &other).unwrap();
+    symlink(other, &program).unwrap();
+    assert_eq!(Package::linux(&program, &home), Err(Reason::NotOwned));
+}
+
+/// Real update state and archives, a stand-in for systemd and the supervisor's reports.
+struct Linux {
+    manager: Fake,
+    folder: Folder,
+    state: PathBuf,
+    holds: Option<u64>,
+    reconnects: bool,
+}
+
+impl Linux {
+    fn status(&self, pid: u32, held: bool) {
+        let restarting = self
+            .folder
+            .state()
+            .unwrap()
+            .is_some_and(|state| state.progress.stage == Stage::Restarting);
+        let report = json!({
+            "pid": pid,
+            "targets": [{"baseline": "phone@1"}],
+            "slots": [{"baseline":"phone@1", "state": if held { "held" } else { "ready" },
+                "hub": if self.reconnects || !restarting { "connected" } else { "failed" }}]
+        });
+        files::write_private(&self.state, &report.to_string()).unwrap();
+    }
+}
+
+impl System for Linux {
+    fn run(&self, program: &str, words: &[String]) -> Ran {
+        if words == ["--version"] {
+            return Live.run(program, words);
+        }
+        self.manager.run(program, words)
+    }
+
+    // real-time: the fake manager advances its clock without waiting.
+    fn sleep(&self, time: Duration) {
+        // real-time: the same simulated clock drives the worker reports.
+        self.manager.sleep(time);
+        let id = Service::new(Kind::Workers, None).unit_name(&Identity::release());
+        if let Some(pid) = self.manager.job(&id).and_then(|job| job.pid) {
+            self.status(pid, false);
+            if let Some(holds) = self.holds {
+                self.folder
+                    .write_link(&LinkNote {
+                        pid,
+                        connected: true,
+                        since: now(),
+                        pauses: true,
+                        worker: true,
+                        noted: Some(Noted {
+                            id: "a1".to_owned(),
+                            holds: Some(holds),
+                        }),
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    fn uid(&self) -> u32 {
+        self.manager.uid()
+    }
+    fn alive(&self, pid: u32) -> bool {
+        self.manager.alive(pid)
+    }
+}
+
+#[test]
+fn a_hub_update_waits_for_the_hold_and_rolls_back_when_the_device_does_not_reconnect() {
+    for (holds, reconnects, failure) in [
+        (Some(0), true, None),
+        (None, true, Some(Reason::CannotPause)),
+        (Some(1), true, Some(Reason::HoldsRemain)),
+        (Some(0), false, Some(Reason::NotJoined)),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let program = root.join(".local/bin/tether-fleet");
+        executable(&program, b"#!/bin/sh\necho tether-fleet 1.2.2\n");
+        let home = Home {
+            home: root.clone(),
+            config_home: None,
+            state_home: None,
+        };
+        let platform = Platform::Systemd;
+        let identity = Identity::release();
+        let folder = Folder::of(&home, &identity, platform);
+        folder.open().unwrap();
+        let _lock = folder.lock().unwrap().unwrap();
+        let system = Linux {
+            manager: Fake::new(),
+            folder: folder.clone(),
+            state: root.join("status.json"),
+            holds,
+            reconnects,
+        };
+        let context = Context {
+            home,
+            platform,
+            identity,
+            system: &system,
+            user: "someone".into(),
+            command: "tether-fleet service".into(),
+        };
+        let service = Service::new(Kind::Workers, None);
+        let workers = root.join("workers.json");
+        let configure =
+            |file: serde_json::Value| files::write_private(&workers, &file.to_string()).unwrap();
+        let path = context.unit_path(&service);
+        let id = context.id(&service);
+        let unit = Unit {
+            label: id.trim_end_matches(".service").into(),
+            kind: Kind::Workers,
+            program: program.clone(),
+            environment: vec![],
+            working_directory: root.clone(),
+            arguments: vec![
+                "worker".into(),
+                "run".into(),
+                workers.to_str().unwrap().into(),
+            ],
+        };
+        files::private_folder(path.parent().unwrap()).unwrap();
+        files::write_private(&path, &unit::render(platform, &unit).unwrap()).unwrap();
+        context.manager().load(&id, &path).unwrap();
+        let original = context.manager().query(&id).running().unwrap();
+        system.status(original, true);
+        let machine = Machine {
+            context: &context,
+            folder: &folder,
+            in_container: false,
+            variable: &|name| (name == "HOME").then(|| root.to_string_lossy().into_owned()),
+            sign: &|_, _| Ok(Sign::steady()),
+            limits: Limits {
+                holds: Duration::from_secs(6),
+                pause: Duration::from_secs(2),
+                answer: Duration::from_secs(10),
+                steady: Duration::from_secs(1),
+                workers: Duration::from_secs(3),
+            },
+        };
+        let ask = Ask {
+            version: Version::parse(VERSION),
+            by_hub: Some("a1".into()),
+            ..Ask::default()
+        };
+        configure(json!({"state": root}));
+        assert_eq!(
+            machine.plan(&program, &ask, "a1".into()),
+            Err((Reason::UpdatedByItsMachine, None))
+        );
+        assert!(
+            machine
+                .plan(&program, &Ask::default(), "local".into())
+                .is_ok()
+        );
+        configure(json!({"state": root, "hub_updates": true, "daemon": program}));
+        assert_eq!(
+            machine.plan(&program, &ask, "a1".into()),
+            Err((Reason::UnknownInstall, None))
+        );
+        configure(json!({"state": root, "hub_updates": true}));
+        let mut state = machine.plan(&program, &ask, "a1".into()).unwrap();
+        let (sums, archive) = assets();
+        fs::write(folder.path().join("SHA256SUMS"), sums).unwrap();
+        fs::write(folder.path().join("archive"), archive).unwrap();
+        // Replace the downloader only in this temporary machine. The command still has
+        // to name the exact release over HTTPS and ignore any ambient curl configuration.
+        state.package.manager = root.join("curl");
+        executable(&state.package.manager, br#"#!/bin/sh
+test "$1" = --disable || exit 2
+for url; do :; done
+case "$url" in
+  https://github.com/ldakhoa/tether/releases/download/v1.2.3/SHA256SUMS) cat SHA256SUMS ;;
+  https://github.com/ldakhoa/tether/releases/download/v1.2.3/tether-fleet-1.2.3-*-unknown-linux-musl.tar.gz) cat archive ;;
+  *) exit 2 ;;
+esac
+"#);
+        folder.write_state(&state).unwrap();
+        let run = |path: &Path| {
+            let mut state = folder.state().unwrap().unwrap();
+            if state.progress.stage == Stage::Waiting {
+                assert_eq!(path, state.copy.as_ref().unwrap().join("bin/tether-fleet"));
+                assert!(!path.parent().unwrap().join("curl").exists());
+            }
+            machine.run(&mut state);
+            Ok(())
+        };
+        launch::guard(&folder, &program, &run, &|_| {
+            panic!("updater did not finish")
+        });
+        let state = folder.state().unwrap().unwrap();
+        assert_eq!(state.progress.reason, failure, "{state:?}");
+        assert!(!staged(&folder).exists());
+        let running = ops::unchanged(&context, &service).unwrap().program;
+        let pid = context.manager().query(&id).running().unwrap();
+        assert_eq!(pid == original, holds != Some(0));
+        if failure.is_some() {
+            assert_eq!(state.progress.outcome, Some(Outcome::Failed));
+            assert_eq!(machine.version_at(&running), Version::parse("1.2.2"));
+            if failure == Some(Reason::NotJoined) {
+                assert_ne!(running, program);
+                assert_eq!(machine.version_at(&program), ask.version);
+                let retry = machine.plan(&running, &ask, "a2".into()).unwrap();
+                assert_eq!(retry.progress.from, Version::parse("1.2.2").unwrap());
+                assert_eq!(retry.package.program("tether-fleet"), program);
+            } else {
+                assert_eq!(running, program);
+            }
+        } else {
+            assert_eq!(state.progress.outcome, Some(Outcome::Updated));
+            assert_eq!(running, program);
+            assert_eq!(machine.version_at(&running), ask.version);
+        }
+    }
+}

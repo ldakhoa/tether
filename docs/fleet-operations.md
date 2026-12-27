@@ -745,7 +745,7 @@ is connected again.
 
 ### Machines that only run workers
 
-A Mac that runs [single-use workers](fleet-disposable-workers.md) and nothing else takes updates from
+A machine that runs [single-use workers](fleet-disposable-workers.md) and nothing else takes updates from
 the hub once its owner says so in the [workers file](fleet-configuration.md#the-workers-file):
 
 ```json
@@ -753,10 +753,11 @@ the hub once its owner says so in the [workers file](fleet-configuration.md#the-
 ```
 
 It is off otherwise, the supervisor follows a change of the file by itself, and
-`tether-fleet worker check` prints which it is. The workers have to run as
-[`tether service install workers`](#start-at-login), from Homebrew or npm.
+`tether-fleet worker check` prints which it is. On a Mac the workers have to run as
+[`tether service install workers`](#start-at-login), from Homebrew or npm. For Linux and Windows
+through WSL 2, see [Linux worker updates](#linux-worker-updates).
 
-Each worker is a Mac of its own in the hub's list, but the machine has one installation. So name any
+Each worker has its own name in the hub’s list, but the machine has one installation. So name any
 of them, and the machine is updated once, with one line that lists them all:
 
 ```text
@@ -766,7 +767,7 @@ Studio Mac 1, Studio Mac 2, Studio Mac 3: updated from 0.7.0 to 0.8.0.
 
 `--all` takes these machines after the Macs that serve their own devices. As on any Mac, the hub gives
 out none of the machine's devices meanwhile, and the update waits up to an hour for agents to finish.
-Then the supervisor stops, the package manager installs, and the supervisor starts with the new
+Then the supervisor stops, Tether installs the new version and the supervisor starts with that
 version. The update has succeeded only when a worker of every target that had one connected is
 connected to the hub again within 20 minutes. Otherwise the machine goes back to the version from
 before.
@@ -774,28 +775,59 @@ before.
 - The update covers the installation, with every service that runs from it. Two supervisors that run
   from the same one are updated together, and the line says so. Either file allows it.
 - A machine whose file does not allow it is skipped with
-  [`updated_by_its_machine`](fleet-troubleshooting.md). Run `tether update` there, or over SSH.
+  [`updated_by_its_machine`](fleet-troubleshooting.md). Run `tether update` there on a Mac
+  or `tether-fleet update` on Linux.
 - A supervisor that runs in a terminal is not updated (`no_service`), and one that is stopped does not
   answer (`no_supervisor`).
-- The hub cannot update a [Linux machine](#workers-of-a-linux-machine). Install the new `tether-fleet`
-  there the way you installed it, then run `tether-fleet service restart`, which lets the workers
-  drain first.
 
 A Mac that also serves its own devices as a service with `--hub-updates` needs no `hub_updates`: when
 the hub updates it, its workers are updated with it.
 
+#### Linux worker updates
+
+On Linux or in WSL 2, [install the Linux archive](fleet-cli.md#install) as
+`~/.local/bin/tether-fleet` for the account running the [systemd user service](#workers-of-a-linux-machine).
+Use an x86_64 or arm64 machine with `/usr/bin/curl` and the system’s CA certificates. Install a
+version that supports updates once. The machine needs to reach GitHub over HTTPS.
+
+In [`tether-fleet join`](fleet-disposable-workers.md#join-with-one-command), turn on **Let hub
+administrators update Tether**. In a script, include `updates` in the complete list passed to
+`--allow`. Repeating the command without a link changes the permissions. If you maintain the
+workers file yourself, set `"hub_updates": true` and leave out `daemon` so that the supervisor and
+workers always use the same program.
+
+```sh
+# On a machine already joined, allow installs and updates.
+tether-fleet join --yes --allow installs,updates
+tether-fleet update --check
+# On the hub's computer, use the name of any worker of that machine.
+tether-hub host update "Build machine"
+```
+
+The hub names a version. The machine downloads that release’s `SHA256SUMS` and archive for
+its own processor from the Tether repository, checks the digest and starts the program with
+`--version` before stopping any service. Only `bin/tether-fleet` is replaced. If the new service
+fails to come back, the unit runs the copy in `$XDG_STATE_HOME/tether-update/Previous`
+(`~/.local/state/tether-update/Previous` by default). A later successful update returns it to
+`~/.local/bin/tether-fleet`.
+
+Run `tether-fleet update --version <x.y.z>` on the worker machine to start the same process
+locally. Without a version it uses the latest release, which must include the Linux archives.
+A terminal supervisor, a system unit, a container or an installation elsewhere needs a manual
+upgrade. Stop the workers first, install the new program as before and restart the workers.
+
 ### What an update does
 
-1. **checking**: asks the package manager whether it offers the version, and for a hub whether the
-   backup folder can take its state.
+1. **checking** verifies the archive on Linux. On a Mac it checks whether the package manager
+   offers the version and, for a hub, whether the backup folder can take its state.
 2. **copying**: keeps a private copy of the present version, one at most.
-3. **waiting**: the hub gives out none of the Mac's devices to agents (`updating`), and the update
-   waits up to an hour for them to finish with theirs. The Mac's
+3. **waiting** keeps this machine’s devices from new agents (`updating`). The update waits up to
+   an hour for agents to finish with their devices. The machine’s
    [workers](fleet-disposable-workers.md) are stopped; they return their guests first. People's
    browser sessions go on. A [pause](#pause-agent-admission-for-maintenance) that an administrator
    set is separate: neither ends the other.
-4. **installing**: runs `brew upgrade` or `npm install --global` for this one package, as you, never
-   with `sudo`. The services still run the old version.
+4. **installing** replaces the verified program on Linux. On a Mac it runs `brew upgrade` or
+   `npm install --global` for this one package as you, without `sudo`.
 5. **restarting**: starts each service with the new version and waits up to two minutes for it to
    answer, and again as long for a Mac that was connected to its hub to be connected again.
 6. **returning**, only when that fails: starts the services with the version from before.

@@ -123,19 +123,55 @@ Example:
 /// Runs the command on this machine and returns its exit status. `prepare` checks a service's
 /// options and says how it shows that it is up, as for `tether service`.
 pub fn run(words: &[String], identity: Option<Identity>, prepare: &Prepare) -> i32 {
+    run_command(words, identity, prepare, false)
+}
+
+/// The same updater on Linux, where only the workers service is installed.
+pub fn run_fleet(words: &[String], identity: Option<Identity>, prepare: &Prepare) -> i32 {
+    run_command(words, identity, prepare, true)
+}
+
+fn run_command(
+    words: &[String],
+    identity: Option<Identity>,
+    prepare: &Prepare,
+    fleet: bool,
+) -> i32 {
+    let command = if fleet { "tether-fleet" } else { "tether" };
+    let help = if fleet {
+        "Usage:
+  tether-fleet update [--version <x.y.z>] [--now] [--json]
+  tether-fleet update --check [--json]
+
+Updates the workers service running from ~/.local/bin/tether-fleet. Download the requested
+Linux release or the latest one, verify it, let agents finish and restart the service. If the
+workers do not reconnect, they go back to the previous version. --now ends active holds.
+--check shows the installed version, the latest release and the last update.
+"
+    } else {
+        usage()
+    };
     if words.iter().any(|word| word == "--help" || word == "-h") {
-        print!("{}", usage());
+        print!("{help}");
         return OK;
     }
     let request = match parse(words) {
+        Ok(Request::Update { ask, .. }) if fleet && ask.backup.is_some() => {
+            eprintln!("Only an update of the hub takes --backup.");
+            return USAGE;
+        }
         Ok(request) => request,
         Err(message) => {
-            eprintln!("tether: {message}\n\n{}", usage());
+            eprintln!("{command}: {message}\n\n{help}");
             return USAGE;
         }
     };
+    if fleet && !cfg!(target_os = "linux") {
+        eprintln!("Use tether update on a Mac.");
+        return USAGE;
+    }
     let variable = |name: &str| std::env::var(name).ok();
-    if let Err(message) = tether_service::refuse_root(variable, "tether update") {
+    if let Err(message) = tether_service::refuse_root(variable, &format!("{command} update")) {
         eprintln!("{message}");
         return FAILED;
     }
@@ -153,7 +189,7 @@ pub fn run(words: &[String], identity: Option<Identity>, prepare: &Prepare) -> i
         identity,
         system: &Live,
         user: tether_service::user_name(variable),
-        command: "tether service".into(),
+        command: format!("{command} service"),
     };
     let sign = |kind: Kind, installed: &Installed| {
         tether_service::command::sign(&context, kind, installed, prepare)
@@ -242,8 +278,9 @@ pub fn update(
         eprintln!("Going on with the update that was interrupted before.");
     }
     eprintln!("The update goes on by itself when this command is stopped.");
+    let command = machine.context.command.trim_end_matches(" service");
     let Some(state) = follow(machine, started.id()) else {
-        eprintln!("The updater stopped before it was done. Run tether update to go on with it.");
+        eprintln!("The updater stopped before it was done. Run {command} update to go on with it.");
         return FAILED;
     };
     let written = if json_output {
@@ -253,7 +290,7 @@ pub fn update(
     };
     let _ = written;
     if let Started::Resumed(_) = started {
-        eprintln!("Run tether update again for another version.");
+        eprintln!("Run {command} update again for another version.");
     }
     if state.progress.outcome == Some(Outcome::Failed) {
         FAILED
@@ -287,10 +324,12 @@ fn follow(machine: &Machine, id: &str) -> Option<State> {
         if told != Some(state.progress.stage) {
             told = Some(state.progress.stage);
             let stage = state.progress.stage;
-            let spoken = if stage == Stage::Waiting && state.now {
-                "stopping the workers"
-            } else {
-                stage.spoken()
+            let spoken = match stage {
+                Stage::Waiting if state.now => "stopping the workers",
+                Stage::Checking if state.package.method == crate::package::Method::Linux => {
+                    "checking the Linux release"
+                }
+                _ => stage.spoken(),
             };
             eprintln!("{}: {spoken}", stage.word());
         }
@@ -375,10 +414,11 @@ pub fn ended(state: &State, home: &Home) -> String {
 /// What runs after a failed update, and what is left to do by hand.
 fn standing(state: &State) -> String {
     let from = state.progress.from;
+    let command = state.package.updater();
     if state.progress.down {
         let mut text = format!(
-            "Version {from} could not be started again either. See tether service status and \
-             tether service logs, then tether service start for each service that is stopped."
+            "Version {from} could not be started again either. See {command} service status and \
+             {command} service logs, then {command} service start for each service that is stopped."
         );
         if let Some(backup) = &state.backed_up
             && state.has(Kind::Hub)
@@ -400,8 +440,8 @@ fn standing(state: &State) -> String {
     }
     format!(
         "The services run {from}. If the installation on disk was replaced, they run the copy \
-         Tether kept, and the next tether update takes them back to the installed program. By \
-         hand: {}, then tether update.",
+         Tether kept, and the next {command} update takes them back to the installed program. By \
+         hand: {}, then {command} update.",
         state.package.by_hand(None)
     )
 }

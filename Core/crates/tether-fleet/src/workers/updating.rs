@@ -2,7 +2,7 @@
 //!
 //! A worker leaves the hub's request in a private folder of the state folder (see
 //! [`tether_update::supervised`]). It is carried out here, beside the loop, only while the
-//! workers file says `hub_updates`: the `tether` of the same installation is asked to update
+//! workers file says `hub_updates`: the updater of the same installation is asked to update
 //! itself, with the version the hub named and nothing else, and decides about the rest. That
 //! process stops this supervisor, exchanges the installation and starts the next one.
 
@@ -114,10 +114,13 @@ impl Updating {
     }
 }
 
-/// The `tether` of the installation this program belongs to. A machine that is not a Mac has
-/// `tether-fleet` alone, and nothing there exchanges it.
+/// Linux updates the running `tether-fleet` itself. Never choose a different program
+/// just because someone installed it beside the executable.
 pub fn program() -> Option<PathBuf> {
     let own = std::env::current_exe().ok()?.canonicalize().ok()?;
+    if cfg!(target_os = "linux") {
+        return own.ends_with("tether-fleet").then_some(own);
+    }
     Some(own.with_file_name("tether")).filter(|program| program.is_file())
 }
 

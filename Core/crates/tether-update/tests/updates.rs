@@ -218,6 +218,7 @@ impl Rig {
         };
         fs::create_dir_all(rig.root.join("home")).unwrap();
         match method {
+            Method::Linux => unreachable!("this fixture makes a Mac package"),
             Method::Npm => {
                 script(&rig.prefix().join("bin/npm"), NPM);
                 for name in ["tether", "tether-fleet"] {
@@ -266,7 +267,7 @@ impl Rig {
     fn program(&self, name: &str) -> PathBuf {
         let bin = match self.method {
             Method::Npm => "lib/node_modules/@tether-cli/tether/bin",
-            Method::Homebrew => "bin",
+            Method::Homebrew | Method::Linux => "bin",
         };
         self.prefix().join(bin).join(name)
     }

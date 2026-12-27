@@ -286,7 +286,14 @@ fn check(path: &Path, json: bool) -> Result<i32, String> {
             ));
         }
     }
-    if file.hub_updates && updating::program().is_none() {
+    if file.hub_updates && cfg!(target_os = "linux") {
+        if file.daemon.is_some() {
+            warnings.push("For updates from the hub, remove daemon so the workers use the supervisor's program.".into());
+        }
+        if let Err(why) = crate::service::check_updates() {
+            warnings.push(why);
+        }
+    } else if file.hub_updates && updating::program().is_none() {
         warnings.push(
             "hub_updates is on, but no tether command is beside this program, so Tether cannot \
              update this machine. Update it by hand."

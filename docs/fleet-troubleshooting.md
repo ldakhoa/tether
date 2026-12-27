@@ -419,16 +419,18 @@ stages. Unless the answer says otherwise, the version from before still runs.
 
 | Code | Why | What to do |
 | --- | --- | --- |
-| `app`, `checkout`, `container`, `npx`, `project_package`, `other_tap`, `unknown_install` | Homebrew or npm did not install this Tether, or not as a program of its own. | Do what the message says. See [Installed another way](fleet-operations.md#installed-another-way). |
+| `app`, `checkout`, `container`, `npx`, `project_package`, `other_tap`, `unknown_install` | This installation cannot update itself. | Do what the message says. See [Installed another way](fleet-operations.md#installed-another-way). |
 | `not_owned`, `manager_missing` | The installation or the package manager belongs to another user, is open to a group or to everyone, or is gone. | Have whoever installed it update it; Tether never uses `sudo`. When it is yours, `chmod go-w` the package's folder, the package manager and the folder that one is in. See [what an update may not do](fleet-security.md#updating-tether-on-a-mac). |
 | `no_service` | No service runs from this installation. | Update it with its package manager. |
 | `updates_off` | The Mac does not take updates from the hub. | At the Mac, install the service again with `--hub-updates`, or run `tether update`. |
-| `updated_by_its_machine` | The host is a [disposable worker](fleet-operations.md#machines-that-only-run-workers), and its machine does not take updates from the hub. | On that machine, set `"hub_updates": true` in the workers file, or run `tether update`. |
+| `updated_by_its_machine` | The host is a [disposable worker](fleet-operations.md#machines-that-only-run-workers), and its machine does not take updates from the hub. | On that machine, set `"hub_updates": true` in the workers file. Run `tether update` on a Mac or `tether-fleet update` on Linux for a local update. |
 | `no_supervisor` | The supervisor that keeps the worker did not take the request. | On that machine, look at `tether-fleet service status` and `tether-fleet worker status`. |
 | `too_old`, `host_offline` | Nothing was sent to the Mac. | Update it there once, or connect it. A disposable worker from before `hub_updates` answers `too_old` too. |
 | `hub_here` | The Mac runs from the same installation as the hub. | On that computer, run `tether update --backup <folder>`. |
 | `update_busy` | Another update runs on the Mac. | Wait for it: `tether update --check`. |
 | `older_version`, `version_unavailable` | The version is older than the one that runs, or the package manager does not offer it. | Name another version, or none. Homebrew offers only its newest. |
+| `release_unavailable` | The Linux archive or its `SHA256SUMS` could not be downloaded. | Check the selected [release](https://github.com/ldakhoa/tether/releases), HTTPS access and the system’s CA certificates. |
+| `invalid_release` | The archive, checksum or version did not match. | Keep the previous version and check the [Linux release](fleet-operations.md#linux-worker-updates) with its publisher. |
 | `lookup_failed` | The package manager did not answer. | Check that the machine reaches the internet. |
 | `backup_needed`, `backup_failed` | A hub needs a folder for its backup, or its state cannot be copied there. | Name a folder with enough space, one you may write to, with `--backup`. The lines below the message say more. |
 | `unit_edited`, `service_down`, `restart_due` | A service is not as Tether installed it, does not run, or runs another version than the installed one. | Put it right first; see [A service does not run](#a-service-does-not-run). |

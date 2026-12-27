@@ -35,6 +35,7 @@ pub fn run(request: &Request) -> Result<i32, Failure> {
         memory_gb: fleet_workers::memory_gb(&user_home),
         exchange: &|link| joining::exchange(link, "docs/fleet-disposable-workers.md has the steps"),
         person: &AtTerminal,
+        check_updates: &crate::service::check_updates,
         service: &Systemd {
             context: Context {
                 platform: Platform::current(),

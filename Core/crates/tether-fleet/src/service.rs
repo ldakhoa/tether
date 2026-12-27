@@ -29,24 +29,52 @@ pub fn run(words: &[String]) -> i32 {
             return exit::USAGE;
         }
     };
-    let prepare = |_: Kind,
-                   options: &[String],
-                   situation: &Situation|
-     -> Result<Prepared<'static>, Problem> {
-        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-        prepare(workers::this_program()?, options, situation, &home)
-    };
-    let identity = std::env::current_exe()
-        .ok()
-        .map(|executable| Identity::for_program(&executable, |name| std::env::var(name).ok()));
     service::run(
         &request,
-        &prepare,
-        identity,
+        &prepare_here,
+        identity(),
         PROGRAM,
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     )
+}
+
+fn identity() -> Option<Identity> {
+    std::env::current_exe()
+        .ok()
+        .map(|executable| Identity::for_program(&executable, |name| std::env::var(name).ok()))
+}
+
+fn prepare_here(
+    kind: Kind,
+    options: &[String],
+    situation: &Situation,
+) -> Result<Prepared<'static>, Problem> {
+    if kind != Kind::Workers {
+        return Err(Problem::Failed("This command runs only workers.".into()));
+    }
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    prepare(workers::this_program()?, options, situation, &home)
+}
+
+/// Check what can be checked before consuming a join link or starting a worker.
+pub fn check_updates() -> Result<(), String> {
+    use tether_update::package::{Package, in_container};
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("HOME is not set.")?;
+    let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    if in_container() {
+        return Err("Update the container by replacing its image.".into());
+    }
+    Package::linux(&program, &home).map(drop).map_err(|_| {
+        "For updates from the hub, install the Linux release at ~/.local/bin/tether-fleet as the user of the service, with curl in /usr/bin.".to_owned()
+    })
+}
+
+/// Called by the supervisor for an administrator's request, or by a person at this machine.
+pub fn update(words: &[String]) -> i32 {
+    tether_update::command::run_fleet(words, identity(), &prepare_here)
 }
 
 /// The checks `worker run` makes of its file, before there is a unit that would fail with them.
@@ -97,6 +125,19 @@ mod tests {
             Ok(prepared) => panic!("expected a refusal, got {:?}", prepared.arguments),
             Err(problem) => problem.message().to_owned(),
         }
+    }
+
+    #[test]
+    fn updates_are_local_and_take_no_download_address_or_hub_backup() {
+        let given = crate::Given::default();
+        let command = |text: &str| crate::run(&words(text), &given, &given, None);
+        assert_eq!(command("update --help").unwrap(), exit::OK);
+        assert_eq!(
+            command("update --version https://example.com").unwrap(),
+            exit::USAGE
+        );
+        assert_eq!(command("update --backup /tmp").unwrap(), exit::USAGE);
+        assert!(command("--hub https://example.com update --check").is_err());
     }
 
     #[test]

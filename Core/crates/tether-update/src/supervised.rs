@@ -245,28 +245,58 @@ impl Post {
 pub(crate) struct Targets {
     /// Those with a worker that is connected to the hub.
     pub answering: Vec<String>,
+    /// Each connected worker must hear that its hub stopped giving out devices.
+    pub connected: usize,
+    pub held: bool,
     /// Those the supervisor starts nothing for any more, after failures.
     pub stopped: Vec<String>,
 }
 
-/// The status the supervisor with the process id `pid` wrote. None without one: the workers file
-/// or the status cannot be read, or an earlier supervisor left it.
-pub(crate) fn targets(installed: &Installed, pid: u32) -> Option<Targets> {
+/// Whether the Linux workers file permits a hub request. None for an installation we
+/// cannot update, even locally. A pinned daemon could keep serving the old version.
+pub(crate) fn linux_updates(installed: &Installed) -> Option<bool> {
+    let file = workers_file(installed)?;
+    if !Path::new(file["state"].as_str()?).is_absolute() || !file["daemon"].is_null() {
+        return None;
+    }
+    Some(file["hub_updates"] == true)
+}
+
+fn read(path: &Path) -> Option<serde_json::Value> {
     const FILE: u64 = 1 << 20;
+    serde_json::from_str(&files::read_own(path, FILE).ok()??).ok()
+}
+
+fn workers_file(installed: &Installed) -> Option<serde_json::Value> {
     let file = installed
         .arguments
         .iter()
         .skip_while(|word| *word != "run")
         .nth(1)?;
-    let read = |path: &Path| -> Option<serde_json::Value> {
-        serde_json::from_str(&files::read_own(path, FILE).ok()??).ok()
-    };
-    let folder = PathBuf::from(read(Path::new(file))?["state"].as_str()?);
+    let file = Path::new(file);
+    if files::inspect(file, false).is_some() {
+        return None;
+    }
+    read(file)
+}
+
+/// The status the supervisor with the process id `pid` wrote. None without one: the workers file
+/// or the status cannot be read, or an earlier supervisor left it.
+pub(crate) fn targets(installed: &Installed, pid: u32) -> Option<Targets> {
+    let folder = PathBuf::from(workers_file(installed)?["state"].as_str()?);
     let status = read(&folder.join("status.json"))?;
     if status["pid"].as_u64() != Some(pid.into()) {
         return None;
     }
-    let mut found = Targets::default();
+    let slots = status["slots"].as_array()?;
+    let mut found = Targets {
+        connected: slots
+            .iter()
+            .filter(|slot| slot["hub"] == "connected")
+            .count(),
+        held: slots.iter().any(|slot| slot["state"] == "held"),
+        ..Targets::default()
+    };
     for target in status["targets"].as_array()? {
         // What was learned from bookings may be gone after a restart, and nobody asked for it
         // in the file.
@@ -276,7 +306,7 @@ pub(crate) fn targets(installed: &Installed, pid: u32) -> Option<Targets> {
         else {
             continue;
         };
-        let answers = status["slots"].as_array()?.iter().any(|slot| {
+        let answers = slots.iter().any(|slot| {
             slot["baseline"] == id
                 && slot["hub"] == "connected"
                 && matches!(slot["state"].as_str(), Some("open" | "ready" | "held"))
@@ -473,6 +503,8 @@ mod tests {
             ..Installed::default()
         };
         let found = targets(&installed(file.to_str().unwrap()), 7).unwrap();
+        assert_eq!(found.connected, 3);
+        assert!(!found.held);
         assert_eq!(found.answering, ["a@1"]);
         assert_eq!(found.stopped, ["c@1"]);
         assert_eq!(targets(&installed(file.to_str().unwrap()), 8), None);

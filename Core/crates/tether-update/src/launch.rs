@@ -185,7 +185,7 @@ fn next_program(state: &State, own: &Path) -> PathBuf {
     state
         .copy
         .as_ref()
-        .map(|copy| copy.join("bin/tether"))
+        .map(|copy| copy.join("bin").join(state.package.updater()))
         .filter(|program| program.is_file())
         .unwrap_or_else(|| own.to_path_buf())
 }
