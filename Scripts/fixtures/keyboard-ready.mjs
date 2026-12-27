@@ -1,7 +1,7 @@
 // A newly booted hosted iPhone can take tens of seconds to answer simctl. Probe
 // the guest before starting the live tests. Never retry an edit or reset a test timer.
 import { execFileSync } from 'node:child_process'
-import { cpus } from 'node:os'
+import { cpus, loadavg } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { readSimulatorInventory, simulatorSet } from './fleet-simulator.mjs'
 
@@ -24,7 +24,7 @@ export async function waitForKeyboardGuest(name, env, run = execFileSync, now = 
         throw new Error('Expected one disposable keyboard simulator under both locks on a hosted runner')
     }
     const start = now()
-    const remaining = () => Math.ceil(420_000 - (now() - start))
+    const remaining = () => Math.ceil(1_200_000 - (now() - start))
     const bounded = (command, args, options) => {
         const timeout = Math.min(options.timeout, remaining())
         if (timeout <= 0) throw new Error('Keyboard simulator readiness timed out')
@@ -52,7 +52,7 @@ export async function waitForKeyboardGuest(name, env, run = execFileSync, now = 
         const idles = (after.idle - before.idle) * after.count / (after.total - before.total)
         before = after
         quick = latency < 1000 && idles >= 1 ? quick + 1 : 0
-        if (import.meta.main) console.log(`Keyboard guest after ${Math.round(now() - start)} ms: ${latency} ms, ${idles.toFixed(2)} of ${after.count} cores idle, ${quick}/3.`)
+        if (import.meta.main) console.log(`Keyboard guest after ${Math.round(now() - start)} ms: ${Math.round(latency)} ms, ${idles.toFixed(2)} of ${after.count} cores idle, ${quick}/3. Host load ${loadavg()[0].toFixed(1)}.`)
         if (remaining() <= 0) break
         if (quick === 3) return Math.round(now() - start)
         await wait(Math.min(4000, remaining()))

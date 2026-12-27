@@ -68,7 +68,7 @@ test('recheck the iPhone and its device set before every guest command', async (
 
 test('fail on an unrelated command error and reject a late third response', async () => {
     await assert.rejects(fixture([new Error('private details')]).start(), /^Error: Cannot check keyboard simulator responsiveness$/)
-    const guest = fixture([...Array(41).fill(6000), 800, 800, 400])
+    const guest = fixture([...Array(119).fill(6000), 800, 800, 400])
     await assert.rejects(guest.start(), /readiness timed out/)
     assert.equal(guest.probes.at(-1), 400)
 })
