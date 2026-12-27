@@ -17,12 +17,18 @@ on:
       - "Scripts/fixtures/fleet-live-screen/**"
       - ".github/workflows/fleet-live-screen.yml"
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Display profile for the timed scrolls
+        type: choice
+        options: [phone, phone-live]
+        default: phone
 
 permissions:
   contents: read
 
 concurrency:
-  group: fleet-live-screen-${{ github.ref }}
+  group: fleet-live-screen-${{ github.ref }}-${{ inputs.profile || 'phone' }}
   cancel-in-progress: true
 
 jobs:
@@ -31,6 +37,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
+      CHECK_PROFILE: ${{ inputs.profile || 'phone' }}
+      CHECK_SCROLL: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"

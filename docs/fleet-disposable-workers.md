@@ -702,6 +702,37 @@ What differs from a Mac:
 - An agent that asks to shut the device down while it is still starting is refused, and can release
   the lease instead.
 
+### Faster scrolling on a Linux emulator
+
+For a device you watch and control, you can give the worker a separate baseline
+that costs less to draw. Use a new name and point the target's `baseline` at
+`live@1` or its full pin. Keep `"screen"` in `limits.offer`.
+
+```sh
+tether-fleet baseline create /var/lib/tether-fleet/pool live@1 \
+  --android phone-live@system-images/android-35/google_apis/x86_64/
+```
+
+`phone-live` draws 648 × 1404 at 264 dpi. The default `phone` still draws
+1080 × 2340 at 440 dpi. Both give apps the same screen size in dp and use
+the same live stream limits. Android can pick different image resources.
+Keep the original baseline for screenshot comparisons, pixel coordinates or
+density tests. The smaller display is a Linux emulator profile. Container
+workers and the Mac's Android device templates have no such profile.
+
+Run the **Fleet live screen** workflow by hand once for each profile. Both
+can run at the same time, though hosted machines vary in speed. For a direct
+comparison, run the check locally on the same machine for both profiles.
+It scrolls Settings six times per sample. The first H.264 sample is
+on a freshly started device. After the control checks, the same device runs
+three samples each of JPEG at up to 15 fps and H.264. `changedFps` counts visible changes
+per second. `fps` also counts repeated frames.
+For a local run set `CHECK_SCROLL=1` and `CHECK_PROFILE=phone-live` or
+`CHECK_PROFILE=phone` as described in
+[the check](../Scripts/fixtures/fleet-live-screen/check.mjs). Use the same
+Android 35 image for both runs. Set `CHECK_AOSP=1` for the stock `default`
+image or leave it unset for `google_apis`.
+
 ### Join with one command
 
 `tether-fleet join` does all of the above on a Linux machine, and in WSL 2 on a
