@@ -228,6 +228,12 @@ try {
         assert.equal(booking.status, 'reserved')
         device = await attach(origin, token, id, booking)
         for (const [tool, args] of [['boot_device'], ['launch_app', { bundle_id: 'com.android.settings' }]]) {
+            // On the private test guest, try drawing the Settings app through Vulkan directly.
+            if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && tool === 'launch_app') {
+                const driver = await command(...adb('exec-out',
+                    'cmd gpu vkjson | grep -i deviceName | head -c 160; setprop debug.hwui.renderer skiavk; am force-stop com.android.settings'))
+                say('      renderer device ' + driver.trim().slice(0, 200))
+            }
             const done = await device.call(tool, args)
             assert.equal(done.status, 'done', `${tool}: ${JSON.stringify(done)}`)
         }
@@ -242,7 +248,8 @@ try {
             .filter(name => /^(lib|vk_)[\w.-]*(vulkan|swiftshader|lvp|lavapipe|angle|gles|egl)[\w.-]*\.so/i.test(name)))]
         const info = await command(...adb('exec-out',
             "dumpsys SurfaceFlinger | grep -i '^GLES:'; dumpsys gfxinfo com.android.settings | grep -i 'Pipeline='; getprop ro.hardware.vulkan"))
-        say('      renderer ' + JSON.stringify({ release, gpu, libraries, details: info.trim().split('\n') }))
+        say('      renderer ' + JSON.stringify({ release, gpu, libraries }))
+        say('      renderer ' + info.trim().split('\n').reverse().join(', '))
     }
 
     // --- H.264 ---
