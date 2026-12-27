@@ -91,10 +91,15 @@ The workflow selects the newest installed iOS runtime (26 or later) that support
 iPhone 17 and fails if none match.
 
 On a hosted runner, the keyboard suite builds the accessibility reader before boot
-and waits for the guest to answer preference queries. It checks keyboard reset
-before opening either app. One extra test opens the first keyboard, checks focus
-and waits for the first WebKit page without typing. It removes both apps. The
-editing tests use fresh installations and keep their original time limits.
+and waits for the guest to answer preference queries. A new simulator can already
+answer while first-boot tasks still occupy the Mac. Before starting the live tests,
+the workflow waits up to 20 more minutes for one core's worth of idle time in each
+of five consecutive five-second samples. It checks the device and its directory again.
+
+The suite checks keyboard reset before opening either app. On a hosted Mac, one
+extra test opens the first keyboard, checks focus and waits for the first WebKit
+page without typing. It removes both apps. The editing tests use fresh installations
+and keep their original time limits.
 
 The **Fleet virtual devices** workflow runs the live checks on manual dispatch from the
 default branch only. It is off unless the repository variable `TETHER_DEVICE_CI` is `1`. Use
