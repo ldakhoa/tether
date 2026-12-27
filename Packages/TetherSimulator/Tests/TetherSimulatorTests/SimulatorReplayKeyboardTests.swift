@@ -275,8 +275,12 @@ struct SimulatorReplayKeyboardLiveTests {
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
                 try await session.typeText("é0", route: .directReplace)
             }
-            let preserved = try await session.uiTree().flattened().first { $0.identifier == "codeField" }
-            #expect(preserved?.value == "1234")
+            let refusal = try await elements { tree in
+                tree.contains { $0.identifier == "refusedReplacement" } && tree.contains { $0.identifier == "codeField" }
+            }
+            try #require(refusal.contains { $0.identifier == "refusedReplacement" })
+            let preserved = try #require(refusal.first { $0.identifier == "codeField" })
+            #expect(preserved.value == "1234")
             try await session.typeText("đổi", route: .directReplace)
             let changed = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "đổi" } }
             #expect(changed.contains { $0.identifier == "codeField" && $0.value == "đổi" })
@@ -292,10 +296,10 @@ struct SimulatorReplayKeyboardLiveTests {
             await #expect(throws: DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")) {
                 try await session.typeText("é!")
             }
-            let handled = try await session.uiTree().flattened().first { $0.identifier == "codeField" }
-            #expect(handled?.value == "handled")
+            let handled = try await elements { $0.contains { $0.identifier == "codeField" } }
+            #expect(handled.first { $0.identifier == "codeField" }?.value == "handled")
             for name in ["secureField", "notesField", "boundField"] {
-                let tree = try await session.uiTree().flattened()
+                let tree = try await elements { $0.contains { $0.identifier == name } }
                 let target = try #require(tree.first { $0.identifier == name }).frame
                 try await session.tap(at: CGPoint(x: target.midX, y: target.midY))
                 // real-time: let UIKit move focus to fields that cannot expose verified text, including secure fields.
