@@ -5490,7 +5490,7 @@ whether or not tether serve runs; a running host picks up the change on its next
             Opt::value("event", "name", "For logs or events, show only this event (hub.started, booking.granted, ...)."),
             Opt::value("host", "mac", "For logs or events, show only the events of this Mac, by name or ID. With component: a Mac to ask (repeat for several). With release: end the holds on this Mac."),
             Opt::flag("all-hosts", "With component: ask every Mac of the fleet."),
-            Opt::flag("all", "With release: end every hold. With host update: every Mac of the fleet, one after the other."),
+            Opt::flag("all", "With release: end every hold. With host update: every machine of the fleet, one after the other."),
             Opt::value("version", "x.y.z", "With host update: the version (default: the hub's own). Never newer than the hub."),
             Opt::flag("now", "With host update: do not wait for agents. The restart ends their holds."),
             Opt::flag("detach", "With host update: start it and return. tether hub status says how far it is."),
@@ -5569,10 +5569,12 @@ variables (docs/fleet-hub.md lists them):
   access tunnel-check <settings.json> Check the SSH tunnel's settings offline for --public-origin.
   host add <name>     Add a Mac and print its token, once. host list, host remove <name>.
   host drain-agents <name>   Pause new agent and inspection grants. Use host resume-agents to resume.
-  host update <name>… or --all   Update Tether on Macs that Homebrew or npm installed it on and
-                  that allow it (tether serve --hub-updates), one after the other. Each Mac gives
-                  out no device meanwhile, waits for agents to finish and goes back to the version
-                  before when the new one does not answer. Stops at the first Mac that fails.
+  host update <name>… or --all   Update one machine at a time, up to the hub's version. On a Mac
+                  with a Homebrew or npm installation, allow it with tether serve --hub-updates.
+                  For workers, including Linux and WSL 2 user services, set hub_updates to true in
+                  the workers file. Name any worker to update its whole machine. Each machine
+                  pauses new holds, waits for agents and goes back to its previous version if the
+                  new one does not answer. The hub stops at the first failed update.
   invite add <name>   Add an invite and print its join link, once. invite list, invite remove.
 
 serve --join runs the hub and joins this Mac to it in one command. The first time, it adds this
