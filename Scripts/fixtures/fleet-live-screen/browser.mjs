@@ -101,16 +101,48 @@ export async function dashboard({ origin, password, until, captured, small, appl
             return again && compare(home, again).apart < 4
         })
         await application()
-        const [, x, y, w, h] = await until('the email field on Android', 30,
+        await until('the email field on Android', 30,
             async () => (await inputs()).match(/box (\d+) (\d+) (\d+) (\d+)/))
         await until('the app on both screens', 20, async () => {
             const app = await matches()
             return app && compare(home, app).apart > 5
         })
+        const rotate = await wait('Rotate Left', 'document.querySelector("#button-rotate:not(:disabled)")')
+        const turn = async landscape => {
+            const before = (await inputs()).match(/^box /gm)?.length ?? 0
+            if (landscape) await request('/element/' + rotate[element] + '/click', {})
+            else await request('/actions', { actions: [
+                { type: 'key', id: 'keyboard', actions: [
+                    { type: 'keyDown', value: '\uE00A' }, { type: 'pause', duration: 60 },
+                    { type: 'pause', duration: 70 }, { type: 'keyUp', value: '\uE00A' },
+                ] },
+                { type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: [
+                    { type: 'pointerMove', origin: rotate, x: 0, y: 0, duration: 0 },
+                    { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }, { type: 'pause', duration: 0 },
+                ] },
+            ] })
+            const mode = landscape ? 'landscape' : 'portrait'
+            const box = await until('Android to lay out the form in ' + mode, 20, async () => {
+                const boxes = [...(await inputs()).matchAll(/^box (\d+) (\d+) (\d+) (\d+)/gm)]
+                if (boxes.length <= before) return false
+                const [, x, y, width, height] = boxes.at(-1)
+                return (Number(width) > Number(height)) === landscape && [x, y, width, height]
+            })
+            const view = await until('Chrome and Android to agree in ' + mode, 20, async () => {
+                const rect = await request('/element/' + canvas[element] + '/rect')
+                if ((rect.width > rect.height) !== landscape) return false
+                const form = await matches()
+                return form && compare(home, form).apart > 5 && rect
+            })
+            say(`The form in ${mode} matched Android at ${box[2]} by ${box[3]} and Chrome at ${Math.round(view.width)} by ${Math.round(view.height)}.`)
+            return { box, view }
+        }
+        await turn(true)
+        const { box: [x, y, w, h], view } = await turn(false)
         await request('/actions', { actions: [{
             type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' },
-            actions: [{ type: 'pointerMove', origin: canvas, x: Math.round((x / w - 0.5) * size.width),
-                y: Math.round((y / h - 0.5) * size.height), duration: 0 },
+            actions: [{ type: 'pointerMove', origin: canvas, x: Math.round((x / w - 0.5) * view.width),
+                y: Math.round((y / h - 0.5) * view.height), duration: 0 },
                 { type: 'pointerDown', button: 0 }, { type: 'pause', duration: 110 }, { type: 'pointerUp', button: 0 }],
         }] })
         await pause(2500)
