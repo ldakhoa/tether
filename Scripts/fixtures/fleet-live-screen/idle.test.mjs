@@ -71,3 +71,40 @@ test('a continually changing guest cannot pass the idle check', async t => {
     await assert.rejects(screen.checkIdle(() => Buffer.of(capture++), ms => { now += ms }), /did not settle/)
     assert.equal(now, 30_000)
 })
+
+test('the launcher and drawer must match Android twice despite a moving clock or late swipe', async t => {
+    const screen = new Screen()
+    let now = 0
+    t.mock.method(performance, 'now', () => now)
+    const wait = ms => { now += ms; screen.pictures.length++ }
+    const home = Buffer.from([0, 0, 80, 80])
+    const clock = Buffer.from([1, 0, 80, 80])
+    const drawer = Buffer.from([60, 60, 10, 10])
+    const android = [home, clock, clock, drawer, drawer, drawer]
+    const stream = [home, home, home, home, drawer, drawer]
+    const sample = before => screen.dashboardPicture(() => android.shift(), () => stream.shift(), before, wait)
+    const first = await sample()
+    assert.deepEqual(first, { device: clock, shown: home })
+    assert.deepEqual(await sample(first), { device: drawer, shown: drawer })
+    assert.equal(now, 4000)
+    assert.deepEqual([android, stream], [[], []])
+})
+
+test('one moving display, blank pictures, a transient match and a closed dashboard fail', async t => {
+    const screen = new Screen()
+    let now = 0
+    t.mock.method(performance, 'now', () => now)
+    const home = Buffer.from([10, 10, 80, 80])
+    const drawer = Buffer.from([40, 40, 10, 10])
+    const before = { device: home, shown: home }
+    const blank = Buffer.alloc(4)
+    for (const [device, shown] of [[home, home], [drawer, home], [home, drawer], [blank, blank], [drawer, null]]) {
+        now = 0
+        const attempt = screen.dashboardPicture(() => device, () => shown ?? (now % 2000 === 0 ? drawer : home),
+            before, ms => { now += ms })
+        await assert.rejects(attempt, /No matching drawer/)
+        assert.equal(now, 15_000)
+    }
+    screen.closed = true
+    await assert.rejects(screen.dashboardPicture(() => home, () => home), /socket ended/)
+})
