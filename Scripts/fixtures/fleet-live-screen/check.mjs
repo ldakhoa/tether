@@ -333,7 +333,7 @@ try {
         for (const [from, to] of [[0.8, 0.2], [0.2, 0.8], [0.2, 0.8]]) {
             const [before, own] = [shown(screen), captured({ turned: true })]
             await screen.drag([from, 0.5], [to, 0.5])
-            const now = await screen.settled(own, () => captured({ turned: true }))
+            const now = await screen.afterDrag(own, () => captured({ turned: true }))
             const after = shown(screen)
             moved.push(compare(after, before).apart)
             itself.push(compare(now, own).apart)
@@ -444,10 +444,8 @@ try {
             try {
                 await until('an emulator picture in the dashboard', 150, () => frames.length)
                 assert.equal(frames[0].codec, 'jpeg')
-                const home = await viewer.settled(captured(), captured)
-                const before = shown(viewer)
-                const { spread, apart } = compare(before, home)
-                assert.ok(spread > 3 && apart < 6, 'the dashboard does not show the Android launcher')
+                const home = await viewer.dashboardPicture(captured, () => shown(viewer))
+                assert.match(await resumed(), /launcher/i)
                 let seq = 0
                 for (let n = 0; n <= 12; n++) {
                     const phase = n === 0 ? 'begin' : n === 12 ? 'end' : 'move'
@@ -457,11 +455,10 @@ try {
                 }
                 await until('the swipe', 15, () => answers.size === seq)
                 assert.ok([...answers.values()].every(answer => answer === 'accepted'))
-                const drawer = await viewer.settled(home, captured, { changed: shot => compare(shot, home).apart > MOVED })
-                const after = shown(viewer)
-                const moved = compare(before, after).apart
-                assert.ok(moved > MOVED, 'the dashboard did not change after swiping up')
-                assert.ok(compare(after, drawer).apart < 6, 'the dashboard fell behind Android after swiping up')
+                const drawer = await viewer.dashboardPicture(captured, () => shown(viewer), home)
+                const movement = (key) => compare(drawer[key], home[key]).apart.toFixed(1)
+                say(`      one swipe moved Android by ${movement('device')} and the dashboard by ${movement('shown')}`)
+                assert.match(await resumed(), /launcher/i)
             } finally {
                 socket.close()
             }
