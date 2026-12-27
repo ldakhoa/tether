@@ -58,7 +58,7 @@ jobs:
       - name: Pack them with the check, as Linux files
         run: |
           # From git, not from a checkout on Windows, which may change the ends of the lines.
-          git archive HEAD Scripts/fixtures .github/actions/fleet-flow docs | tar -x -C "$RUNNER_TEMP/fleet"
+          git archive HEAD Scripts/fixtures .github/actions/fleet-flow docs Fleet/Client | tar -x -C "$RUNNER_TEMP/fleet"
           tar -czf "$RUNNER_TEMP/fleet.tar.gz" -C "$RUNNER_TEMP/fleet" .
           ls -l "$RUNNER_TEMP/fleet/built" "$RUNNER_TEMP/fleet.tar.gz"
       - uses: actions/upload-artifact@v7
@@ -129,6 +129,14 @@ jobs:
           CHECK_MINUTES: "45"
           WSLENV: CHECK_MINUTES:GITHUB_ACTIONS
         run: wsl -d $env:DISTRIBUTION --cd '~' --exec bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh
+      - name: Check the agent and dashboard screen sockets in WSL 2
+        if: github.event_name != 'schedule'
+        timeout-minutes: 25
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $guest = '-d', $env:DISTRIBUTION, '--cd', '~', '--exec'
+          wsl @guest sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg
+          wsl @guest bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh screen
       - name: Take the logs out of the distribution
         if: always()
         run: |
