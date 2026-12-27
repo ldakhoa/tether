@@ -91,6 +91,31 @@ export class Screen {
         }
     }
 
+    /// A quiet socket alone cannot tell whether a slow Android guest has finished scrolling.
+    /// Compare independent device captures around the full sample, keeping the socket open.
+    async checkIdle(capture, wait = pause) {
+        let moved = 0
+        const limit = performance.now() + 30_000
+        while (performance.now() < limit) {
+            const last = this.pictures.length
+            await wait(3000)
+            if (this.closed || this.ended) throw new Error('the JPEG socket ended while settling')
+            if (last !== this.pictures.length) continue
+            const before = capture()
+            const rest = this.pictures.length
+            await wait(3000)
+            if (this.closed || this.ended) throw new Error('the JPEG socket ended while idle')
+            const count = this.pictures.length - rest
+            if (!before.equals(capture())) {
+                moved++
+                continue
+            }
+            if (count > 1) throw new Error(`${count} pictures of a still screen`)
+            return { count, moved }
+        }
+        throw new Error('the last JPEG scroll did not settle within 30 s')
+    }
+
     /// Waits until `look` gives something back.
     async until(what, seconds, look) {
         const limit = performance.now() + seconds * 1000
