@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { compare, pause } from './screen.mjs'
 
-export async function dashboard({ origin, password, until, reserve, captured, small }) {
+export async function dashboard({ origin, password, until, captured, small }) {
     let path = ''
     const request = async (route, body, method = body ? 'POST' : 'GET') => {
         if (process.env.CHECK_WINDOWS_BROWSER) {
@@ -40,7 +40,7 @@ export async function dashboard({ origin, password, until, reserve, captured, sm
         until(label, seconds, () => script('return ' + expression))
     const click = async label => {
         const button = await wait(label,
-            `[...document.querySelectorAll('button, a')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && b.offsetWidth)`)
+            `[...document.querySelectorAll('button, a, summary')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && b.offsetWidth && !b.disabled)`)
         await request('/element/' + button[element] + '/click', {})
     }
     try {
@@ -55,9 +55,32 @@ export async function dashboard({ origin, password, until, reserve, captured, sm
         await wait('the signed-in dashboard', 'location.pathname === "/"')
         await request('/url', { url: origin + '/#sessions' })
         await wait('the session views', 'document.querySelector(".session-views button")')
-        // A reservation lasts only 15 seconds. Open My bookings as soon as it is granted.
-        await reserve()
         await click('My bookings')
+        await click('Book a device')
+        await wait('the booking form', 'document.querySelector("input[name=saved]")?.offsetWidth')
+        await script(`
+            const token = [...document.querySelectorAll('option')].find(one => one.textContent.startsWith('Watcher · '))
+            if (!token) throw Error('Missing fixture token')
+            token.selected = true
+            token.closest('select').dispatchEvent(new Event('change', { bubbles: true }))
+            const platform = document.querySelector('select[name=platform]')
+            platform.value = 'android'
+            platform.dispatchEvent(new Event('change', { bubbles: true }))
+            document.querySelector('input[name=saved]').click()
+        `)
+        await wait('the saved device field', 'document.querySelector("input[name=baseline]")?.offsetWidth')
+        await click('Device requirements')
+        await script(`
+            const form = document.querySelector('input[name=baseline]').form
+            form.elements.baseline.value = 'pixel@1'
+            form.elements.leaseSeconds.value = '300'
+            form.elements.capabilities.value = 'screen'
+        `)
+        await click('Review booking…')
+        await click('Reserve device')
+        const booking = await wait('the accepted reservation',
+            `[...document.querySelectorAll('h3')].find(h => h.textContent.startsWith('Last booking · '))?.textContent.split(' · ')[1]`)
+        assert.match(booking, /^\d{10}-[0-9a-f-]{36}$/)
         await click('Open emulator')
         await wait('the device page', 'location.pathname === "/booked/" && !location.hash')
         const canvas = await wait('the first portrait picture',
@@ -93,6 +116,7 @@ export async function dashboard({ origin, password, until, reserve, captured, sm
         })
         await click('End booking')
         assert.ok(await wait('Sessions again', 'location.pathname === "/" && location.hash === "#sessions"'))
+        return booking
     } finally {
         await request('', undefined, 'DELETE')
     }

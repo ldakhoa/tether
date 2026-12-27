@@ -37,6 +37,7 @@ mkdirSync(out, { recursive: true })
 const folder = mkdtempSync(join(process.env.HOME, '.live-'))
 const [pool, state, tokens, workers] = ['pool', 'state', 'tokens', 'workers.json'].map(name => join(folder, name))
 const origin = 'http://127.0.0.1:48641'
+const profile = process.env.CHECK_PROFILE || 'phone'
 const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64'
 const env = {
     HOME: folder, PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'C.UTF-8',
@@ -141,9 +142,14 @@ function shown(screen, name) {
 }
 /// What the device itself shows, whatever this socket sends, as its screen is built. `screencap`
 /// gives a device that was turned to the left as the person holds it.
-function captured({ turned = false } = {}) {
+function screencap() {
     const [program, ...args] = adb('exec-out', 'screencap -p')
-    return small(execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 }), 'png', undefined, turned ? 'transpose=1,' : '')
+    const png = execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 })
+    assert.ok(png.subarray(1, 4).toString() === 'PNG' && png.subarray(-8, -4).toString() === 'IEND', 'incomplete Android screenshot')
+    return png
+}
+function captured({ turned = false } = {}) {
+    return small(screencap(), 'png', undefined, turned ? 'transpose=1,' : '')
 }
 /// Until the screen stands still.
 const still = async screen => {
@@ -197,7 +203,7 @@ try {
             targets: [{ baseline: 'pixel@1', ready: 1, started: 1 }],
         }), { mode: 0o600 })
         await command(fleet, 'worker', 'setup', workers)
-        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `phone@system-images/android-35/google_apis/${abi}/`)
+        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `${profile}@system-images/android-35/google_apis/${abi}/`)
         const { problems } = JSON.parse(await command(fleet, 'worker', 'check', workers, '--json'))
         assert.deepEqual(problems, [])
         const lines = JSON.parse(await command(fleet, 'doctor', 'android', '--serve', '--json')).android
@@ -314,7 +320,9 @@ try {
         assert.deepEqual([format.width, format.height], portrait)
         turned = shown(screen, 'turned')
         assert.ok(compare(turned, turned).spread > 3)
-        return `turned in ${(ms / 1000).toFixed(1)} s: ${await front()}`
+        const display = await front()
+        assert.doesNotMatch(display, /Application (Not Responding|Error):/)
+        return `turned in ${(ms / 1000).toFixed(1)} s: ${display}`
     })
     await step('a drag on a turned device goes where the picture shows it', async () => {
         const moved = []
@@ -325,8 +333,8 @@ try {
         for (const [from, to] of [[0.8, 0.2], [0.2, 0.8], [0.2, 0.8]]) {
             const [before, own] = [shown(screen), captured({ turned: true })]
             await screen.drag([from, 0.5], [to, 0.5])
-            await still(screen)
-            const [after, now] = [shown(screen), captured({ turned: true })]
+            const now = await screen.afterDrag(own, () => captured({ turned: true }))
+            const after = shown(screen)
             moved.push(compare(after, before).apart)
             itself.push(compare(now, own).apart)
             behind.push(compare(before, own).apart, compare(after, now).apart)
@@ -373,11 +381,8 @@ try {
         const rate = came / ((performance.now() - began) / 1000)
         // How many a machine manages depends on its graphics; the limit does not.
         assert.ok(came >= 2 && rate <= 11, `${came} pictures, ${rate.toFixed(1)} a second`)
-        await still(screen)
-        const rest = screen.pictures.length
-        await pause(3000)
-        assert.ok(screen.pictures.length - rest <= 1, `${screen.pictures.length - rest} pictures of a still screen`)
-        return `${rate.toFixed(1)} pictures a second`
+        const { count, moved } = await screen.checkIdle(screencap)
+        return `${rate.toFixed(1)} pictures a second, ${count} at rest, Android changed during ${moved} samples`
     })
 
     // --- The end of the hold ---
@@ -396,24 +401,22 @@ try {
         const account = await fetch(origin + '/api/account', { headers: { cookie } })
         assert.equal(account.status, 200)
         const tokenId = (await account.json()).tokens.find(one => one.name === 'Watcher').id
-        const booking = new URL('/api/account/bookings/' + bookingId(), origin)
-        const reserve = async () => {
+        const web = process.env.CHECK_WEB
+        const id = web ? await dashboard({ origin, password, until, captured, small }) : bookingId()
+        const booking = new URL('/api/account/bookings/' + id, origin)
+        if (!web) {
             const response = await fetch(booking, {
                 method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
                 body: JSON.stringify({ platform: 'android', baseline: 'pixel@1', tokenId, capabilities: 'screen',
                     create: false, allowDownload: false, leaseSeconds: 300, waitSeconds: 120 }),
             })
             assert.equal(response.status, 200)
-            return until('a dashboard reservation', 130, async () => {
+            const row = await until('a dashboard reservation', 130, async () => {
                 const answer = await fetch(booking + '?tokenId=' + tokenId, { headers: { cookie } })
                 const receipt = await answer.json()
                 return receipt.browserScreen && receipt
             })
-        }
-        if (process.env.CHECK_WEB) {
-            await dashboard({ origin, password, until, reserve, captured, small })
-        } else {
-            await swipe(await reserve())
+            await swipe(row)
         }
         await until('the end of the dashboard booking', 60, async () => {
             const answer = await fetch(booking + '?tokenId=' + tokenId, { headers: { cookie } })
