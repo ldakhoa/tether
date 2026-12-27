@@ -39,11 +39,12 @@ the corresponding iPhone and Android tests through MCP.
 
 `make test-flow-keyboard FLOW_IOS=26-3` checks a UIKit field that refuses one code and accepts
 another. It also checks direct Unicode input in a native field, secure field, text view and
-SwiftUI binding, including controls that override Paste and a delegate that edits the field itself. A local WKWebView
-fixture checks focus changes, cancellation, length limits, page resets, multiline
-text and password entry. The test
-then verifies that resetting the last keyboard on the disposable iPhone simulator leaves its
-language list intact. These tests use no pasteboard.
+SwiftUI binding, including controls that override Paste and a delegate that edits the field
+itself. A local WKWebView fixture checks focus changes, cancellation, length limits, page
+resets, multiline text and password entry. Both apps exercise direct replacement, including
+edits the app refuses. A canceled web edit must preserve the selection as well as the text.
+The test then verifies that resetting the last keyboard on the disposable iPhone simulator
+leaves its language list intact. These tests use no pasteboard.
 
 With Flutter on `PATH`, run `make test-flow-flutter FLOW_IOS=26-3`. The test
 generates an unsigned app in a temporary folder, builds it with the Flutter
@@ -82,10 +83,12 @@ return with a new revision. A stale claim and the previous agent's read
 must fail. The previous Watch URL must report ended while another client
 holds the device. This case replaces the timed claims.
 
-The **Fleet simulator frame** workflow runs the iPhone frame check on GitHub-hosted
-macOS runners for pull requests into `main` that change Core, Packages, Scripts,
-the Makefile or the workflow. It selects the newest installed iOS runtime (26 or
-later) that supports iPhone 17 and fails if none match. You can also run it manually.
+The **Fleet simulator frame** workflow runs on a GitHub-hosted Mac. To run the frame
+checks on a pull request into `main`, add the `ios-simulator` label. Further pushes
+run them again while the label is present. When starting the workflow manually, choose
+`frame` for the same checks or `keyboard` to run `make test-flow-keyboard` on its own.
+The workflow selects the newest installed iOS runtime (26 or later) that supports
+iPhone 17 and fails if none match.
 
 The **Fleet virtual devices** workflow runs the live checks on manual dispatch from the
 default branch only. It is off unless the repository variable `TETHER_DEVICE_CI` is `1`. Use
