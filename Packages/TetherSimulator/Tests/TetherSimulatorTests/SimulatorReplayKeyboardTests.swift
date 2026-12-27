@@ -147,6 +147,25 @@ struct SimulatorReplayKeyboardLiveTests {
         throw DeviceError.operationFailed("The test iPhone did not enable accessibility.")
     }
 
+    // Check the guest preferences service before launching either keyboard fixture.
+    @Test(.timeLimit(.minutes(2))) func resetsTheDisposableSimulatorsSelectionWithoutChangingLanguages() async throws {
+        try await requireDisposableDevice()
+        try await SimulatorSessionLiveTests().withSession { session in
+            let original = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
+            let began = ContinuousClock.now
+            try await session.guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "KeyboardLastUsed", "-string", "emoji"],
+                                          operation: "to select a test keyboard")
+            print("Selected fixture keyboard", began.duration(to: .now))
+            try #require(try await session.hasRecentKeyboard())
+            print("Confirmed selection", began.duration(to: .now))
+            try await session.resetRecentKeyboard()
+            print("Cleared selection", began.duration(to: .now))
+            #expect(try await !session.hasRecentKeyboard())
+            print("Confirmed reset", began.duration(to: .now))
+            #expect(try await session.guest.readDefault(domain: "-g", key: "AppleLanguages") == original)
+        }
+    }
+
     // Opening the first keyboard on a hosted runner can take longer than
     // a normal tap. Check that separately in an installation with no edits.
     // The tests below still find and tap an unfocused field in a fresh app.
@@ -182,6 +201,15 @@ struct SimulatorReplayKeyboardLiveTests {
             }
             try #require(consecutive == 3)
             try await session.uninstallApp(bundleID: AccessibilityFixtureApp.bundleID)
+            // The first page also starts the simulator's WebKit processes.
+            // Verify one fresh install without focus or edits before testing typing.
+            let web = try await keyboardApp(in: root, web: true)
+            try await session.installApp(at: web)
+            try await session.launchApp(bundleID: webFixtureIdentifier, options: AppLaunchOptions())
+            let webStart = ContinuousClock.now
+            try await waitForWebState("webReady", in: session, within: .seconds(90))
+            print("First page", webStart.duration(to: .now))
+            try await session.uninstallApp(bundleID: webFixtureIdentifier)
         }
     }
 
@@ -297,12 +325,7 @@ struct SimulatorReplayKeyboardLiveTests {
             try await session.launchApp(bundleID: identifier, options: AppLaunchOptions())
             session.prepareForInput()
             func waitFor(_ status: String) async throws {
-                let deadline = ContinuousClock.now + .seconds(20)
-                while ContinuousClock.now < deadline {
-                    if let tree = try? await session.uiTree(), tree.flattened().contains(where: { $0.identifier == status }) { return }
-                    try await Task.sleep(for: .milliseconds(250))
-                }
-                throw DeviceError.operationFailed("Web fixture did not reach \(status)")
+                try await waitForWebState(status, in: session, within: .seconds(20))
             }
             try await waitFor("webReady")
             await #expect(throws: DeviceError.self) { try await session.typeText("unfocused") }
@@ -349,39 +372,13 @@ struct SimulatorReplayKeyboardLiveTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(2))) func resetsTheDisposableSimulatorsSelectionWithoutChangingLanguages() async throws {
-        try await requireDisposableDevice()
-        try await SimulatorSessionLiveTests().withSession { session in
-            let original = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
-            if ProcessInfo.processInfo.environment["TETHER_SIM_CHECK_KEYBOARD_START"] == "1" {
-                // Recheck the preferences service after WebKit shuts down, before setting up a keyboard.
-                let deadline = ContinuousClock.now + .seconds(60)
-                var consecutive = 0
-                while consecutive < 3 && ContinuousClock.now < deadline {
-                    let began = ContinuousClock.now
-                    let next = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
-                    try #require(next == original)
-                    let elapsed = began.duration(to: .now)
-                    print("Language check", elapsed)
-                    consecutive = elapsed < .seconds(1) ? consecutive + 1 : 0
-                    if consecutive < 3 {
-                        // real-time: the simulator preferences service runs outside the test process.
-                        try await Task.sleep(for: .seconds(1))
-                    }
-                }
-                try #require(consecutive == 3)
-            }
-            let began = ContinuousClock.now
-            try await session.guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "KeyboardLastUsed", "-string", "emoji"],
-                                          operation: "to select a test keyboard")
-            print("Selected fixture keyboard", began.duration(to: .now))
-            try #require(try await session.hasRecentKeyboard())
-            print("Confirmed selection", began.duration(to: .now))
-            try await session.resetRecentKeyboard()
-            print("Cleared selection", began.duration(to: .now))
-            #expect(try await !session.hasRecentKeyboard())
-            print("Confirmed reset", began.duration(to: .now))
-            #expect(try await session.guest.readDefault(domain: "-g", key: "AppleLanguages") == original)
+    private func waitForWebState(_ status: String, in session: SimulatorSession, within limit: Duration) async throws {
+        let deadline = ContinuousClock.now + limit
+        while ContinuousClock.now < deadline {
+            if let tree = try? await session.uiTree(), tree.flattened().contains(where: { $0.identifier == status }) { return }
+            // real-time: WebKit reports its state through the fixture's accessibility labels.
+            try await Task.sleep(for: .milliseconds(250))
         }
+        throw DeviceError.operationFailed("Web fixture did not reach \(status)")
     }
 }
