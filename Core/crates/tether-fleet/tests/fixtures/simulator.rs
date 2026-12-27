@@ -168,7 +168,16 @@ fn x86sim_cleanup_is_verified_before_releasing_capacity() {
     let root = machine.root.path();
     let occupied = root.join("pool/1/.tether-occupied");
     let record = root.join("state/X86SimDevice");
-    for fault in ["schema", "boot", "wrong", "truncated", "keep"] {
+    for fault in [
+        "schema",
+        "reject-model",
+        "reject-os",
+        "reject",
+        "boot",
+        "wrong",
+        "truncated",
+        "keep",
+    ] {
         fs::write(root.join("fault"), fault).unwrap();
         let mut worker = start(&machine, &fleet, "launch_app");
         if fault == "keep" {
@@ -193,6 +202,10 @@ fn x86sim_cleanup_is_verified_before_releasing_capacity() {
         assert_eq!(worker.0.wait().unwrap().code(), Some(1));
         assert_eq!(record.exists(), fault == "keep");
         assert_eq!(occupied.exists(), fault == "keep");
+        if fault.starts_with("reject") {
+            let log = fs::read_to_string(root.join("events")).unwrap();
+            assert!(log.contains("\"create\"") && !log.contains("\"delete\""));
+        }
         if fault == "schema" {
             assert!(
                 !fs::read_to_string(root.join("events"))

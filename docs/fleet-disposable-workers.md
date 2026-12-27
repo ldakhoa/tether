@@ -853,10 +853,14 @@ Keep the screen in portrait at its initial size. Text starting with a dash, cust
 arguments, live screen control, adb, saved baselines and browser pairing are unavailable.
 
 The worker exits after one lease or the idle timeout. Start the command again for a new
-device. It never borrows from a launcher pool. It releases its Fleet slot only after
-deletion succeeds and both the inventory entry and the original directory are gone.
+device. It never borrows from a launcher pool. If the launcher rejects the model or
+runtime before creating a device, the worker checks the inventory again. When no matching
+device appears, the slot is free for a retry with the corrected settings. Once a device
+has been created, the worker releases the slot only after deletion succeeds and both
+the inventory entry and the original directory are gone.
 
-If cleanup is uncertain, leave the slot occupied. Stop the worker and inspect the private
+Leave the slot occupied whenever cleanup is uncertain. This includes a timeout during
+creation or an unreadable inventory afterwards. Stop the worker and inspect the private
 `X86SimDevice` file in its state directory and the matching pool generation in the
 worker events. Check the launcher's inventory and device folders locally. Never delete a
 device based on a reused name. The Android recovery command cannot establish ownership of

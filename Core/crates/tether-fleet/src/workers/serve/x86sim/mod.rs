@@ -107,6 +107,7 @@ pub struct Simulator {
     descriptor: OnceLock<DeviceDescriptor>,
     owned: OnceLock<Owned>,
     recorded: AtomicBool,
+    create_rejected: AtomicBool,
     ready: AtomicBool,
     ended: tokio_util::sync::CancellationToken,
     gate: Mutex<()>,
@@ -140,6 +141,7 @@ impl Simulator {
             descriptor: OnceLock::new(),
             owned: OnceLock::new(),
             recorded: AtomicBool::new(false),
+            create_rejected: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             ended: Default::default(),
             gate: Mutex::new(()),
@@ -157,7 +159,7 @@ impl Simulator {
         let mut matches = inventory.phones.into_iter().filter(|p| {
             p.id == self.folder
                 || p.name.eq_ignore_ascii_case(&self.name)
-                || self.owned.get().is_some_and(|owned| p.path == owned.path)
+                || p.path.file_name() == Some(self.folder.as_ref())
         });
         let first = matches.next();
         if matches.next().is_some() {
@@ -331,10 +333,20 @@ impl Simulator {
         if !self.recorded.load(Ordering::Acquire) {
             return Ok(());
         }
-        self.delete()
-            .await
-            .map_err(|e| format!("{UNCERTAIN} {e}"))?;
-        std::fs::remove_file(self.state.join(RECORD)).map_err(|_| UNCERTAIN.to_owned())?;
+        if self.create_rejected.load(Ordering::Acquire) {
+            if self.owned.get().is_some() || !matches!(self.inventory().await, Ok(None)) {
+                return Err(UNCERTAIN.to_owned());
+            }
+        } else {
+            self.delete()
+                .await
+                .map_err(|e| format!("{UNCERTAIN} {e}"))?;
+        }
+        let record = self.state.join(RECORD);
+        if store::read_private(&record, 128)?.as_deref() != Some(self.name.as_bytes()) {
+            return Err(UNCERTAIN.to_owned());
+        }
+        std::fs::remove_file(record).map_err(|_| UNCERTAIN.to_owned())?;
         self.recorded.store(false, Ordering::Release);
         Ok(())
     }

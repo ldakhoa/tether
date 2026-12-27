@@ -103,6 +103,17 @@ async fn app_operations_stay_on_the_selected_simulator() {
     sim.retire().await.unwrap();
 }
 
+async fn wait_for_launcher(root: &Path) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !root.join("pending").exists() {
+            // real-time: wait for the separate launcher process to reach its blocking call.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("command reached the launcher");
+}
+
 #[tokio::test]
 async fn an_expired_hold_cancels_an_in_flight_command_before_retirement() {
     let (root, sim) = setup();
@@ -111,13 +122,7 @@ async fn an_expired_hold_cancels_an_in_flight_command_before_retirement() {
     fs::write(root.path().join("fault"), "stall-tap").unwrap();
     let session = sim.clone();
     let tap = tokio::spawn(async move { session.tap(Point::new(40., 100.)).await });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !root.path().join("pending").exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("tap reached the launcher");
+    wait_for_launcher(root.path()).await;
     sim.end_access();
     let result = tokio::time::timeout(Duration::from_secs(2), tap)
         .await
@@ -167,4 +172,75 @@ async fn duplicate_inventory_is_never_resolved_by_choosing_the_first() {
     assert!(sim.retire().await.is_err());
     let log = fs::read_to_string(root.path().join("events")).unwrap();
     assert!(!log.contains("\"start\"") && !log.contains("\"delete\""));
+}
+
+#[tokio::test]
+async fn ambiguous_create_failures_keep_the_record_without_deleting() {
+    for fault in [
+        "create-error",
+        "reject-copy",
+        "reject-code",
+        "reject-extra",
+        "reject-signal",
+        "reject-schema",
+        "reject-unreadable",
+        "reject-path",
+        "reject-output",
+        "reject-mismatch",
+        "reject",
+    ] {
+        let (root, sim) = setup();
+        fs::write(root.path().join("fault"), fault).unwrap();
+        assert!(sim.create().await.is_err());
+        let record = sim.state.join(RECORD);
+        if fault == "reject" {
+            store::write_private(&record, b"Other").unwrap();
+        }
+        let before = fs::read(&record).unwrap();
+        assert!(sim.retire().await.is_err(), "{fault}");
+        assert_eq!(fs::read(record).unwrap(), before);
+        let log = fs::read_to_string(root.path().join("events")).unwrap();
+        assert!(!log.contains("\"delete\""));
+    }
+}
+
+#[tokio::test]
+async fn rejected_model_or_runtime_releases_only_an_absent_device() {
+    for fault in ["reject-model", "reject-os", "reject-build", "reject"] {
+        let (root, sim) = setup();
+        let other = root.path().join("device-a64-unrelated");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("name"), "Other").unwrap();
+        fs::write(root.path().join("fault"), fault).unwrap();
+        let error = sim.create().await.unwrap_err();
+        assert!(error.contains("create failed"), "{error}");
+        assert!(!error.contains("iPhone"), "{error}");
+        sim.retire().await.unwrap();
+        assert!(!sim.state.join(RECORD).exists());
+        assert_eq!(fs::read_to_string(other.join("name")).unwrap(), "Other");
+        let log = fs::read_to_string(root.path().join("events")).unwrap();
+        assert_eq!(log.matches("\"list\"").count(), 2);
+        assert!(!log.contains("\"delete\""));
+    }
+}
+
+#[tokio::test]
+async fn a_create_timeout_keeps_the_record_even_after_a_refusal_message() {
+    let (root, sim) = setup();
+    fs::write(root.path().join("fault"), "reject-stall").unwrap();
+    let worker = sim.clone();
+    let task = tokio::spawn(async move { worker.provision().await });
+    wait_for_launcher(root.path()).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(181)).await;
+    let result = task.await.unwrap();
+    tokio::time::resume();
+    assert!(matches!(result, Err(DeviceError::TimedOut(_))));
+    assert!(sim.retire().await.is_err());
+    assert_eq!(
+        fs::read_to_string(sim.state.join(RECORD)).unwrap(),
+        sim.name
+    );
+    let log = fs::read_to_string(root.path().join("events")).unwrap();
+    assert!(!log.contains("\"delete\""));
 }
