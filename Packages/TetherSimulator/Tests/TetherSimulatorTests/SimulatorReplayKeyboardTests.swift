@@ -147,6 +147,28 @@ struct SimulatorReplayKeyboardLiveTests {
         throw DeviceError.operationFailed("The test iPhone did not enable accessibility.")
     }
 
+    // Like the live input fixture, allow a hardware keyboard transition to
+    // settle inside the original observation window. Losing the marker resets
+    // the interval, never the deadline. This does not send any input.
+    private struct KeyboardTransition {
+        private var since: ContinuousClock.Instant?
+        private(set) var confirmed = false
+
+        mutating func stable(_ observed: Bool) -> Bool {
+            guard observed else {
+                since = nil
+                return false
+            }
+            guard let since else {
+                self.since = .now
+                return false
+            }
+            // real-time: the keyboard and its accessory bar can move after focus changes.
+            confirmed = since.duration(to: .now) >= .milliseconds(2500)
+            return confirmed
+        }
+    }
+
     // Check the guest preferences service before launching either keyboard fixture.
     @Test(.timeLimit(.minutes(2))) func resetsTheDisposableSimulatorsSelectionWithoutChangingLanguages() async throws {
         try await requireDisposableDevice()
@@ -263,13 +285,21 @@ struct SimulatorReplayKeyboardLiveTests {
                 try await session.typeText("0000")
             }
             // A warning alone cannot tell a refusal from a simulator still delivering key events.
-            let rejected = try await elements { $0.contains { $0.identifier == "rejectedZeros4" } }
+            var transition = KeyboardTransition()
+            let rejected = try await elements { tree in
+                transition.stable(tree.contains { $0.identifier == "rejectedZeros4" } &&
+                                  tree.contains { $0.identifier == "codeField" })
+            }
+            try #require(transition.confirmed)
             try #require(rejected.contains { $0.identifier == "rejectedZeros4" })
             try #require(rejected.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty })
-            try await session.typeText("1234")
+            let typeStarted = ContinuousClock.now
+            await #expect(throws: Never.self) { try await session.typeText("1234") }
+            print("Keyboard response", typeStarted.duration(to: .now))
             let code = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234" } }
                 .first { $0.identifier == "codeField" }
-            #expect(code?.value == "1234")
+            print("Keyboard delivered digits", code?.value == "1234", typeStarted.duration(to: .now))
+            try #require(code?.value == "1234")
             try #require(session.directTyping?.bundles.contains(AccessibilityFixtureApp.bundleID) == true)
             // The delegate refuses '0'. It must see a single edit with the original value intact.
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
@@ -382,8 +412,10 @@ struct SimulatorReplayKeyboardLiveTests {
 
     private func waitForWebState(_ status: String, in session: SimulatorSession, within limit: Duration) async throws {
         let deadline = ContinuousClock.now + limit
+        var transition = KeyboardTransition()
         while ContinuousClock.now < deadline {
-            if let tree = try? await session.uiTree(), tree.flattened().contains(where: { $0.identifier == status }) { return }
+            let found = (try? await session.uiTree().flattened().contains { $0.identifier == status }) == true
+            if status == "webFocus" ? transition.stable(found) : found { return }
             // real-time: WebKit reports its state through the fixture's accessibility labels.
             try await Task.sleep(for: .milliseconds(250))
         }
