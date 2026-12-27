@@ -1642,14 +1642,18 @@ pub(super) mod tests {
         // Exercise the actual command line with a separate, non-hanging stand-in.
         let root = tempfile::tempdir().unwrap();
         let xcrun = root.path().join("xcrun");
-        std::fs::write(
-            &xcrun,
-            r#"#!/bin/sh
-[ "$1" = simctl ] && [ "$2" = --set ] && [ -d "$3" ] && [ "$4" = delete ]
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // A shell writes it: a program that another test starts meanwhile would inherit a file this
+        // process has open for writing, and Linux refuses to run a script while anyone has it so.
+        let written = Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s\n' "$1" > "$0" && chmod 700 "$0""#])
+            .arg(&xcrun)
+            .arg(
+                r#"#!/bin/sh
+[ "$1" = simctl ] && [ "$2" = --set ] && [ -d "$3" ] && [ "$4" = delete ]"#,
+            )
+            .status()
+            .unwrap();
+        assert!(written.success());
         delete_with(&xcrun, Duration::from_secs(5), root.path(), UDID).unwrap();
     }
 

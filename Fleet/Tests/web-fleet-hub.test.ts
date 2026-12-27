@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import { crc32 } from 'node:zlib';
+import { crc32, inflateRawSync } from 'node:zlib';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
 import { byComputer, filterSessions, previewStep, runDuration, sessionNeighbors, sessionSearch, sessionSearchLink, sharedReading, type MacRow } from '../Web/src/dashboard.ts';
 import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
@@ -781,7 +781,7 @@ async function uploadingBuild() {
   const page = fleetPage(address => address === '/api/v1/apps' ? { status: 200, body: [] } : { status: 401, body: {} });
   await settle();
   loadLibrary(page);
-  const fleet = mixedFleet({ accounts: true, role: 'qa', max_build_bytes: 524288000 });
+  const fleet = mixedFleet({ accounts: true, role: 'qa', max_build_bytes: 524288000, max_unpacked_build_bytes: 1048576000 });
   page.render(fleet);
   await settle();
   const requests: RequestStub[] = [];
@@ -936,7 +936,7 @@ test('a file that cannot be a build is refused when it is chosen, and the page t
   assert.equal(send('drop', { dataTransfer }), true);
   const [opened] = byClass(control('library-fields'), 'build-caption');
   assert.equal(opened.textContent, 'Other.apk');
-  const large = { name: 'Notes', isDirectory: false, file: (done: (file: object) => void) => done({ size: 524288001 }) };
+  const large = { name: 'Notes', isDirectory: false, file: (done: (file: object) => void) => done({ size: 1048576001 }) };
   const parts = [[large], []];
   const folder = { name: 'Notes.app', isDirectory: true, createReader: () => ({ readEntries: (done: (part: object[]) => void) => done(parts.shift()!) }) };
   const [target] = byClass(control('library-fields'), 'build-drop');
@@ -945,7 +945,7 @@ test('a file that cannot be a build is refused when it is chosen, and the page t
   send('drop', { dataTransfer: { ...dataTransfer, items: [{ webkitGetAsEntry: () => folder }] } });
   assert.match(texts(target).join(' '), /Preparing the app/);
   await settle();
-  assert.match(feedback.textContent, /500 MiB uncompressed. A ZIP made in Finder may fit/);
+  assert.match(feedback.textContent, /1000 MiB for an unpacked app/);
   control('upload-build').hidden = true;
   control('library-dialog').open = false;
   assert.equal(send('drop', { dataTransfer }), false);
@@ -970,7 +970,7 @@ test('an uploaded build goes to the app its identifier names, not to the app tha
 
 test('a dropped .app folder is packed with its paths, contents and executables', async () => {
   const source = readFileSync(new URL('../../Core/crates/tether-hub/web/app-archive.js', import.meta.url), 'utf8');
-  const { pack } = vm.runInNewContext(`${source}\nappArchive`, { TextEncoder, File, Uint8Array, Uint32Array, DataView, ArrayBuffer });
+  const { pack } = vm.runInNewContext(`${source}\nappArchive`, { TextEncoder, File, Response, CompressionStream, Uint8Array, Uint32Array, DataView, ArrayBuffer });
   const file = (name: string, data: Uint8Array | string) => ({ name, isDirectory: false, file: (done: (file: File) => void) => done(new File([data as BlobPart], name)) });
   const folder = (name: string, ...entries: object[]) => ({
     name, isDirectory: true,
@@ -981,11 +981,13 @@ test('a dropped .app folder is packed with its paths, contents and executables',
     ['Notes.app/en.lproj/Größe.strings', new TextEncoder().encode('text')],
     ['Notes.app/empty', new Uint8Array()],
   ]);
+  contents.set('Notes.app/Assets.car', new Uint8Array(5000000).fill(7));
   const app = () => folder('Notes.app', file('.DS_Store', 'x'), file('Notes', contents.get('Notes.app/Notes')!),
-    folder('en.lproj', file('Größe.strings', 'text')), file('empty', ''));
+    folder('en.lproj', file('Größe.strings', 'text')), file('empty', ''), file('Assets.car', contents.get('Notes.app/Assets.car')!));
   assert.equal(await pack(app(), (size: number) => size > 5), null);
   const zip: File = await pack(app(), () => false);
   assert.equal(zip.name, 'Notes.app.zip');
+  assert.ok(zip.size < 100000);
   const bytes = Buffer.from(await zip.arrayBuffer());
   const end = bytes.length - 22;
   assert.equal(bytes.readUInt32LE(end), 0x06054b50);
@@ -997,15 +999,19 @@ test('a dropped .app folder is packed with its paths, contents and executables',
     const name = bytes.toString('utf8', at + 46, at + 46 + length);
     const local = bytes.readUInt32LE(at + 42);
     assert.equal(bytes.readUInt32LE(local), 0x04034b50);
-    const data = bytes.subarray(local + 30 + length, local + 30 + length + bytes.readUInt32LE(at + 24));
+    const sent = bytes.subarray(local + 30 + length, local + 30 + length + bytes.readUInt32LE(at + 20));
+    const method = bytes.readUInt16LE(at + 10);
+    assert.equal(method, name.endsWith('Assets.car') ? 8 : 0);
+    const data = method ? inflateRawSync(sent) : sent;
+    assert.equal(data.length, bytes.readUInt32LE(at + 24));
     assert.equal(bytes.readUInt32LE(at + 16), crc32(data));
-    if (contents.has(name)) assert.deepEqual([...data], [...contents.get(name)!]);
+    if (contents.has(name)) assert.ok(data.equals(contents.get(name)!));
     modes.set(name, bytes.readUInt32LE(at + 38) >>> 16);
     at += 46 + length;
   }
   assert.equal(at, end);
   assert.deepEqual([...modes], [['Notes.app/', 0o40755], ['Notes.app/Notes', 0o100755], ['Notes.app/en.lproj/', 0o40755],
-    ['Notes.app/en.lproj/Größe.strings', 0o100644], ['Notes.app/empty', 0o100644]]);
+    ['Notes.app/en.lproj/Größe.strings', 0o100644], ['Notes.app/empty', 0o100644], ['Notes.app/Assets.car', 0o100644]]);
 });
 
 test('build upload checks the hub limit, cancels once and waits for a confirmed build before navigating', async () => {

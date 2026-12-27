@@ -38,7 +38,32 @@ const appArchive = (() => {
     }
   }
 
-  // The parts stay references to the files on disk, so a large app is not held in memory.
+  // Reads a file once, a piece at a time, for its checksum and its compressed form. The file itself
+  // goes in as it is when compressing does not make it smaller or the browser cannot do it.
+  async function read(file) {
+    const packer = file.size && globalThis.CompressionStream ? new CompressionStream('deflate-raw') : null;
+    const writer = packer?.writable.getWriter();
+    const compressed = packer && new Response(packer.readable).blob();
+    let sum = 0xffffffff;
+    let runs = false;
+    try {
+      for (let start = 0; start < file.size; start += 4194304) {
+        const bytes = new Uint8Array(await file.slice(start, start + 4194304).arrayBuffer());
+        if (!start) runs = executable(bytes);
+        sum = checksum(bytes, sum);
+        await writer?.write(bytes);
+      }
+      await writer?.close();
+    } catch (error) {
+      compressed?.catch(() => {});
+      writer?.abort(error).catch(() => {});
+      throw error;
+    }
+    const smaller = await compressed;
+    const deflated = !!smaller && smaller.size < file.size;
+    return { data: deflated ? smaller : file, deflated, sum: sum ^ 0xffffffff, runs };
+  }
+
   async function pack(folder, tooLarge) {
     const found = await files(folder, folder.name, []);
     const size = found.reduce((sum, { file }) => sum + (file?.size ?? 0), 0);
@@ -49,24 +74,18 @@ const appArchive = (() => {
     let offset = 0;
     let directorySize = 0;
     for (const { path, file } of found) {
-      let sum = 0xffffffff;
-      let runs = !file;
-      const length = file?.size ?? 0;
-      for (let start = 0; start < length; start += 4194304) {
-        const bytes = new Uint8Array(await file.slice(start, start + 4194304).arrayBuffer());
-        if (!start) runs = executable(bytes);
-        sum = checksum(bytes, sum);
-      }
+      const { data, deflated, sum, runs } = file ? await read(file) : { sum: 0, runs: true };
+      const length = data?.size ?? 0;
       const name = new TextEncoder().encode(path);
-      // Version 2.0, UTF-8 names, stored as they are, 1 January 1980.
+      // Version 2.0, UTF-8 names, deflated or stored, 1 January 1980.
       const fields = new DataView(new ArrayBuffer(26));
-      [20, 0x800, 0, 0, 0x21].forEach((value, index) => fields.setUint16(index * 2, value, true));
-      [sum ^ 0xffffffff, length, length].forEach((value, index) => fields.setUint32(10 + index * 4, value, true));
+      [20, 0x800, deflated ? 8 : 0, 0, 0x21].forEach((value, index) => fields.setUint16(index * 2, value, true));
+      [sum, length, file?.size ?? 0].forEach((value, index) => fields.setUint32(10 + index * 4, value, true));
       fields.setUint16(22, name.length, true);
       const local = new DataView(new ArrayBuffer(4));
       local.setUint32(0, 0x04034b50, true);
       parts.push(local.buffer, fields.buffer, name);
-      if (file) parts.push(file);
+      if (data) parts.push(data);
       const central = new DataView(new ArrayBuffer(6));
       central.setUint32(0, 0x02014b50, true);
       central.setUint16(4, 0x314, true); // Made on Unix, so the permissions below count.

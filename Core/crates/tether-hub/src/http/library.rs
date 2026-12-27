@@ -39,6 +39,14 @@ pub(super) fn build_limit() -> u64 {
     setting("TETHER_MAX_BUILD_BYTES", 500 * MIB)
 }
 
+/// What the files in an uploaded build may add up to once unpacked.
+pub(super) fn unpacked_build_limit(shared: &Shared) -> u64 {
+    shared
+        .limits()
+        .build_unpacked_max
+        .unwrap_or_else(build_limit)
+}
+
 fn recording_upload_limit() -> u64 {
     setting("TETHER_MAX_RECORDING_BYTES", 2048 * MIB)
 }
