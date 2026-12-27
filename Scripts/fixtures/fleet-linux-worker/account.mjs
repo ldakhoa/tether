@@ -168,7 +168,7 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
                     assert.equal(hash(), original)
                     assert.equal((await show(fleet, WORKERS, 'MainPID')).MainPID, previous.MainPID)
                     assert.ok((await check(true)).every(h => h.tether_version === version))
-                    console.log('Wrong checksum rejected with original program, supervisor PID and both workers intact.')
+                    console.log('Wrong checksum rejected with original program, supervisor PID and all workers intact.')
                     const answer = await request()
                     assert.ok(answer.stdout.trim(), fleet.scrubber.clean(answer.stderr || '').slice(-400))
                     const update = JSON.parse(answer.stdout)
@@ -195,6 +195,11 @@ export async function account(fleet, steps, { slots, abi, port, apk, foreignApk,
             }
             await check(false)
         })
+    }
+    if (process.env.CHECK_WSL_UPGRADE === '1') {
+        assert.ok(steps.passed('updates'))
+        assert.equal(slots, 1)
+        return
     }
     await run('listed', 'the list says what the machine is, and nothing that belongs to it', { needs: ['ready'] }, async () => {
         const { stdout } = await fleet.client(['devices', 'list', '--platform', 'android', '--capabilities', 'single_use', '--json'],

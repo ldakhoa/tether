@@ -1,20 +1,9 @@
 # The disposable Android workers of a Windows PC: Fleet's Linux worker inside WSL 2 of a hosted
 # Windows machine, with the check of a Linux machine (Scripts/fixtures/fleet-linux-worker/run.sh).
 # Nothing is compiled on Windows: a Linux job builds the programs.
-name: Fleet Windows worker
+name: Fleet Windows update rehearsal
 
-# A machine inside a machine is slow, so a change to the workers waits for the Linux check alone, and
-# this one runs every week and for what only Windows has.
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "Core/crates/tether-fleet/src/wsl.rs"
-      - "Core/crates/tether-service/src/wsl.rs"
-      - "Scripts/fixtures/fleet-windows-wsl/**"
-      - ".github/workflows/fleet-windows-wsl.yml"
-  schedule:
-    - cron: '43 19 * * 0'
   workflow_dispatch:
 
 permissions:
@@ -28,7 +17,7 @@ jobs:
   programs:
     name: Build the programs on Linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -47,7 +36,8 @@ jobs:
       - name: Build the hub, the workers, the client and the apps
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends jq zip
+          sudo apt-get install -y --no-install-recommends jq zip musl-tools
+          rustup target add x86_64-unknown-linux-musl
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
             'platforms;android-35' 'build-tools;35.0.0' > "$RUNNER_TEMP/sdk.log" 2>&1 ||
             { tail -n 20 "$RUNNER_TEMP/sdk.log"; exit 1; }
@@ -55,6 +45,8 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           Scripts/fixtures/fleet-linux-worker/run.sh build "$RUNNER_TEMP/fleet/built"
           install -m 0755 "$(command -v node)" "$RUNNER_TEMP/fleet/built/node"
+      - name: Build the two local test versions for a user service on WSL 2
+        run: python3 -IB Scripts/fixtures/fleet-linux-worker/wsl_upgrade.py build "$RUNNER_TEMP/fleet/built"
       - name: Pack them with the check, as Linux files
         run: |
           # From git, not from a checkout on Windows, which may change the ends of the lines.
@@ -69,7 +61,7 @@ jobs:
           retention-days: 1
 
   worker:
-    name: User units and a CI job in WSL 2
+    name: Check the worker upgrade and rejection in WSL 2
     needs: programs
     runs-on: windows-2025
     timeout-minutes: 90
@@ -123,11 +115,11 @@ jobs:
       - name: What the distribution is
         continue-on-error: true
         run: wsl -d $env:DISTRIBUTION --cd '~' --exec bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/facts.sh
-      - name: Check the workers
+      - name: Upgrade the worker service with a package on loopback
         timeout-minutes: 55
         env:
           CHECK_MINUTES: "45"
-          WSLENV: CHECK_MINUTES:GITHUB_ACTIONS
+          WSLENV: CHECK_MINUTES:GITHUB_ACTIONS:RUNNER_ENVIRONMENT:GITHUB_EVENT_NAME
         run: wsl -d $env:DISTRIBUTION --cd '~' --exec bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh
       - name: Take the logs out of the distribution
         if: always()
@@ -147,13 +139,3 @@ jobs:
           path: ${{ runner.temp }}/fleet-windows-wsl
           if-no-files-found: warn
           retention-days: 7
-      - name: What Windows does with an idle distribution and a scheduled task
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 12
-        run: '& "$env:RUNNER_TEMP\idle.ps1"'
-      - name: What a distribution looks like that is not set up right
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 12
-        run: '& "$env:RUNNER_TEMP\states.ps1"'

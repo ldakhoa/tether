@@ -187,7 +187,17 @@ fn the_user_install_covers_no_other_program_and_refuses_links_and_writable_direc
     let home = temp.path().canonicalize().unwrap();
     let program = home.join(".local/bin/tether-fleet");
     executable(&program, SCRIPT);
+    let curl = home.join("usr/bin/curl");
+    assert_eq!(Package::linux(&program, &home), Err(Reason::ManagerMissing));
+    executable(&curl, SCRIPT);
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(Package::linux(&program, &home), Err(Reason::NotOwned));
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(curl.parent().unwrap(), fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(Package::linux(&program, &home), Err(Reason::NotOwned));
+    fs::set_permissions(curl.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
     let package = Package::linux(&program, &home).unwrap();
+    assert_eq!(package.manager, curl);
     assert!(package.holds(&program));
     assert!(!package.holds(&program.with_file_name("tether")));
     assert!(!package.holds(&home.join(".local/state")));
@@ -402,6 +412,17 @@ fn a_hub_update_waits_for_the_hold_and_rolls_back_when_the_device_does_not_recon
             by_hub: Some("a1".into()),
             ..Ask::default()
         };
+        // The command must name the exact release over HTTPS and ignore curl configuration.
+        let curl = root.join("usr/bin/curl");
+        executable(&curl, br#"#!/bin/sh
+test "$1" = --disable || exit 2
+for url; do :; done
+case "$url" in
+  https://github.com/ldakhoa/tether/releases/download/v1.2.3/SHA256SUMS) cat SHA256SUMS ;;
+  https://github.com/ldakhoa/tether/releases/download/v1.2.3/tether-fleet-1.2.3-*-unknown-linux-musl.tar.gz) cat archive ;;
+  *) exit 2 ;;
+esac
+"#);
         configure(json!({"state": root}));
         assert_eq!(
             machine.plan(&program, &ask, "a1".into()),
@@ -418,22 +439,11 @@ fn a_hub_update_waits_for_the_hold_and_rolls_back_when_the_device_does_not_recon
             Err((Reason::UnknownInstall, None))
         );
         configure(json!({"state": root, "hub_updates": true}));
-        let mut state = machine.plan(&program, &ask, "a1".into()).unwrap();
+        let state = machine.plan(&program, &ask, "a1".into()).unwrap();
+        assert_eq!(state.package.manager, curl);
         let (sums, archive) = assets();
         fs::write(folder.path().join("SHA256SUMS"), sums).unwrap();
         fs::write(folder.path().join("archive"), archive).unwrap();
-        // Replace the downloader only in this temporary machine. The command still has
-        // to name the exact release over HTTPS and ignore any ambient curl configuration.
-        state.package.manager = root.join("curl");
-        executable(&state.package.manager, br#"#!/bin/sh
-test "$1" = --disable || exit 2
-for url; do :; done
-case "$url" in
-  https://github.com/ldakhoa/tether/releases/download/v1.2.3/SHA256SUMS) cat SHA256SUMS ;;
-  https://github.com/ldakhoa/tether/releases/download/v1.2.3/tether-fleet-1.2.3-*-unknown-linux-musl.tar.gz) cat archive ;;
-  *) exit 2 ;;
-esac
-"#);
         folder.write_state(&state).unwrap();
         let run = |path: &Path| {
             let mut state = folder.state().unwrap().unwrap();

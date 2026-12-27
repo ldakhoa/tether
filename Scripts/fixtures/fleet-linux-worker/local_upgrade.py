@@ -16,7 +16,7 @@ import threading
 from subprocess import run
 
 
-def serve(folder, root):
+def serve(folder, root, port=0):
     cert = folder / "server.pem"
     private = folder / "server.key"
     run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -45,7 +45,7 @@ def serve(folder, root):
                         return
             super().do_GET()
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FileServer)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), FileServer)
     server.change = threading.Lock()
     server.reject = True
     server.socket = tls.wrap_socket(server.socket, server_side=True)

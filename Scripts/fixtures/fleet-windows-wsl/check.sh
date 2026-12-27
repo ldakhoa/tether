@@ -13,4 +13,4 @@ export GITHUB_STEP_SUMMARY=$CHECK_OUT/summary.md
 # The user manager may still be starting when the distribution has just been started.
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 for _ in {1..30}; do systemctl --user show-environment > /dev/null 2>&1 && break; sleep 1; done
-exec "$here/../fleet-linux-worker/run.sh" account
+exec python3 -IB "$here/../fleet-linux-worker/wsl_upgrade.py" run "$CHECK_BUILT"
