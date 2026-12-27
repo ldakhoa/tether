@@ -3232,10 +3232,13 @@ dependencies = [
 name = "tether-update"
 version = "0.8.0"
 dependencies = [
+ "flate2",
  "libc",
  "rustix",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tar",
  "tempfile",
  "tether-components",
  "tether-service",

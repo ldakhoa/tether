@@ -34,7 +34,7 @@ pub struct UpdateCommand {
 }
 
 impl UpdateCommand {
-    /// Reads the words after `host update`, options included. Each other word is a Mac.
+    /// Reads the words after `host update`, options included. Each other word names a host.
     pub fn parse(words: &[&str]) -> Result<Self, String> {
         let mut command = Self {
             ask: Ask::default(),
@@ -59,12 +59,12 @@ impl UpdateCommand {
             }
         }
         if command.ask.all_hosts != command.ask.hosts.is_empty() {
-            return Err("Name the Macs to update, or give --all.".into());
+            return Err("Name the hosts to update, or give --all.".into());
         }
         Ok(command)
     }
 
-    /// Asks, waits and writes. An error unless every chosen Mac runs the version, or a newer one.
+    /// Asks, waits and writes. An error unless every chosen machine runs the version, or a newer one.
     pub(crate) async fn run(
         &self,
         folder: &Path,
@@ -78,7 +78,7 @@ impl UpdateCommand {
             Ok(answer) => answer,
             Err(AskError::NotRunning(_)) => {
                 return Err(format!(
-                    "No hub runs with the state folder {}. The Macs answer only a running hub.",
+                    "No hub runs with the state folder {}. Start the hub before requesting updates.",
                     folder.display()
                 ));
             }
@@ -130,16 +130,16 @@ impl UpdateCommand {
                 }
                 Ok(_) => {
                     return Err(
-                        "The hub started again and no longer knows this request. The Mac it was \
-                         at goes on with its update; the ones after it were not asked. See status."
+                        "The hub started again and no longer knows this request. The current machine \
+                         continues its update. The hub has not asked the others. See status."
                             .into(),
                     );
                 }
                 Err(_) if missed < MISSED => missed += 1,
                 Err(_) => {
                     return Err(
-                        "The hub stopped answering. The Mac it was at goes on with its update; \
-                         see status when the hub runs again."
+                        "The hub stopped answering. The current machine continues its update. \
+                         See status when the hub runs again."
                             .into(),
                     );
                 }
@@ -174,10 +174,10 @@ fn names(host: &Value) -> String {
     }
 }
 
-fn count(macs: usize) -> String {
-    match macs {
-        1 => "one Mac".to_owned(),
-        _ => format!("{macs} Macs"),
+fn count(machines: usize) -> String {
+    match machines {
+        1 => "one machine".to_owned(),
+        _ => format!("{machines} machines"),
     }
 }
 
@@ -185,7 +185,7 @@ fn stage(value: &Value) -> Option<Stage> {
     serde_json::from_value(value["stage"].clone()).ok()
 }
 
-/// A line for each Mac that works and went on to another stage.
+/// A line for each machine that works and went on to another stage.
 fn progress(view: &Value, told: &mut HashMap<String, Option<Stage>>) -> Vec<String> {
     let mut lines = Vec::new();
     for host in hosts(view).iter().filter(|h| h["result"] == "working") {
@@ -198,7 +198,7 @@ fn progress(view: &Value, told: &mut HashMap<String, Option<Stage>>) -> Vec<Stri
     lines
 }
 
-/// Whether a Mac ended with the version, or a newer one.
+/// Whether a machine ended with the version, or a newer one.
 fn good(host: &Value) -> bool {
     matches!(text(host, "result"), "updated" | "current" | "newer")
 }
@@ -209,14 +209,21 @@ fn verdict(view: &Value) -> Result<(), String> {
     if bad == 0 {
         return Ok(());
     }
+    if hosts.len() == 1 {
+        return Err(format!(
+            "This machine does not run {} now.",
+            text(view, "version")
+        ));
+    }
     Err(format!(
-        "{bad} of {} do not run {} now.",
+        "{bad} of {} {} not run {} now.",
         count(hosts.len()),
+        if bad == 1 { "does" } else { "do" },
         text(view, "version")
     ))
 }
 
-/// How each Mac of a request came out, a line for each.
+/// How each machine of a request came out, a line for each.
 pub(crate) fn write(view: &Value, out: &mut impl Write) -> std::io::Result<()> {
     let version = text(view, "version");
     for host in hosts(view) {
@@ -229,7 +236,7 @@ pub(crate) fn write(view: &Value, out: &mut impl Write) -> std::io::Result<()> {
                 let stage = stage(host).unwrap_or_default();
                 let mut done = format!("failed ({}). {}", stage.word(), text(host, "message"));
                 if host["down"] != true {
-                    done += &format!(" The Mac runs {} as before.", text(host, "from"));
+                    done += &format!(" The machine runs {} as before.", text(host, "from"));
                 }
                 done
             }
@@ -263,8 +270,8 @@ mod tests {
         assert!(command.ask.now && !command.ask.all_hosts && !command.detach);
         assert!(parse(&["--all", "--detach"]).unwrap().detach);
         for (words, says) in [
-            (&[][..], "Name the Macs"),
-            (&["mini", "--all"], "Name the Macs"),
+            (&[][..], "Name the hosts"),
+            (&["mini", "--all"], "Name the hosts"),
             (&["mini", "--version"], "needs a value"),
             (&["mini", "--version", "latest"], "such as 1.2.3"),
             (&["mini", "--version", "0.8.0;id"], "such as 1.2.3"),
@@ -311,7 +318,7 @@ mod tests {
             view["hosts"] = json!(hosts);
             assert_eq!(
                 verdict(&view).unwrap_err(),
-                "1 of 4 Macs do not run 0.8.0 now."
+                "1 of 4 machines does not run 0.8.0 now."
             );
         }
         view["hosts"] = json!([
@@ -326,7 +333,7 @@ mod tests {
         write(&view, &mut out).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "d: failed (restarting). Why. The Mac runs 0.7.0 as before.\n\
+            "d: failed (restarting). Why. The machine runs 0.7.0 as before.\n\
              e: not started, because the update before it did not succeed.\n"
         );
     }
@@ -350,6 +357,26 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "rack-1, rack-2: updated from 0.7.0 to 0.8.0. Their supervisors run from one \
              installation, so it was updated once.\n"
+        );
+    }
+
+    #[test]
+    fn a_failed_worker_update_reports_the_machine_and_the_version_kept() {
+        let view = json!({"version": "0.8.1", "hosts": [{
+            "name": "rack-1", "workers": [{"name": "rack-1"}, {"name": "rack-2"}],
+            "result": "failed", "from": "0.8.0", "stage": "restarting",
+            "message": "The new version did not start.", "down": false
+        }]});
+        let mut out = Vec::new();
+        write(&view, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "rack-1, rack-2: failed (restarting). The new version did not start. \
+             The machine runs 0.8.0 as before.\n"
+        );
+        assert_eq!(
+            verdict(&view).unwrap_err(),
+            "This machine does not run 0.8.1 now."
         );
     }
 

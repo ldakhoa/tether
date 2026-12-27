@@ -167,6 +167,29 @@ pub fn version_of(folder: &Folder, program: &Path) -> Option<Version> {
     Version::parse(rest.components().next()?.as_os_str().to_str()?)
 }
 
+/// Only the executable belongs to a Linux release. The rest of ~/.local may include
+/// unrelated programs and the update folder itself.
+pub(crate) fn take_program(
+    folder: &Folder,
+    program: &Path,
+    version: Version,
+) -> Result<(), (Reason, String)> {
+    let failed = |error: io::Error| (Reason::CopyFailed, error.to_string());
+    let size = fs::metadata(program).map_err(failed)?.len();
+    check_room(folder.path(), size.saturating_mul(2))?;
+    let previous = folder.previous();
+    remove_all(&previous).map_err(failed)?;
+    let bin = place(folder, version).join("bin");
+    DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&bin)
+        .map_err(failed)?;
+    let to = bin.join("tether-fleet");
+    fs::copy(program, &to).map_err(failed)?;
+    fs::set_permissions(to, fs::Permissions::from_mode(0o700)).map_err(failed)
+}
+
 /// Copies the package at `root` aside and removes any earlier copy, which no unit may use.
 pub fn take(folder: &Folder, root: &Path, version: Version) -> Result<PathBuf, (Reason, String)> {
     let failed = |error: io::Error| {

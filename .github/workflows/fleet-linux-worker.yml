@@ -10,7 +10,9 @@ on:
       - "Core/crates/tether-android-host/**"
       - "Core/crates/tether-fleet/src/join.rs"
       - "Core/crates/tether-fleet/src/join/**"
+      - "Core/crates/tether-fleet/src/service.rs"
       - "Core/crates/tether-fleet/src/workers/**"
+      - "Core/crates/tether-update/**"
       - "Core/crates/tether-service/**"
       - "Core/crates/tether-hub/src/http/devices/explain.rs"
       - "Core/crates/tether-hub/src/http/devices/waiting.rs"
@@ -121,6 +123,15 @@ jobs:
         run: |
           export JAVA_HOME="${JAVA_HOME_17_X64:?}"
           export PATH="$JAVA_HOME/bin:$PATH"
+          if [ "$PART" = account ]; then
+            # Only this disposable hosted account uses the layout of a Linux release.
+            export CHECK_HUB="$PWD/Core/target/debug/tether-hub"
+            export CHECK_FLEET="$HOME/.local/bin/tether-fleet"
+            test ! -e "$CHECK_FLEET" && test ! -L "$CHECK_FLEET" || exit 1
+            mkdir -p "$HOME/.local/bin"
+            install -m 0755 Core/target/debug/tether-fleet "$CHECK_FLEET"
+            export CHECK_UPDATES=1
+          fi
           Scripts/fixtures/fleet-linux-worker/run.sh "$PART"
       - name: Keep the logs, without tokens
         if: always()

@@ -90,6 +90,12 @@ Android emulators ready. The supervisor starts one `tether-fleet worker serve` p
 install|status|start|stop|restart|logs|print|remove` runs the supervisor as a service of this user;
 see [Workers of a Linux machine](fleet-operations.md#workers-of-a-linux-machine).
 
+`tether-fleet update --check [--json]` shows the installed version, the latest release and the
+last update. `tether-fleet update [--version <x.y.z>] [--now] [--json]` updates the Linux user service
+from the release archive, using the latest release by default. It waits for agents to finish unless
+you pass `--now`, which ends their holds. To allow a hub administrator to start the same update, see
+[Linux worker updates](fleet-operations.md#linux-worker-updates).
+
 ## Check a host locally
 
 ```sh

@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -54,18 +55,67 @@ impl<'a> Patience<'a> {
 /// The output of a short query, or `None` when it failed, took too long, said too much or was
 /// stopped.
 pub fn query(command: Option<Command>, limit: usize, patience: &Patience<'_>) -> Option<Vec<u8>> {
+    run_query(command?, limit, patience, false)
+}
+
+/// The version of the executable just staged by the Linux updater. It sees neither
+/// the service's environment nor any argument from the hub.
+pub fn new_program_version(program: &Path, folder: &Path) -> Option<Vec<u8>> {
+    let mut command = Command::new(program);
+    command.arg("--version").env_clear().current_dir(folder);
+    let cancel = Cancel::default();
+    run_query(command, 1024, &Patience::new(&cancel, Duration::ZERO), true)
+}
+
+/// A fork concurrent with the write can retain a writable descriptor until exec.
+/// Linux refuses to start the new program in the meantime. Retry only that refusal,
+/// never a program that started or a different error.
+fn start_after_write(
+    command: &mut Command,
+    mut pause: impl FnMut(Duration) -> bool,
+) -> Option<Child> {
+    let mut delays = [5, 10, 20, 40, 80].into_iter();
+    loop {
+        match command.spawn() {
+            Ok(child) => return Some(child),
+            Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
+                if !pause(Duration::from_millis(delays.next()?)) {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+fn run_query(
+    mut command: Command,
+    limit: usize,
+    patience: &Patience<'_>,
+    just_written: bool,
+) -> Option<Vec<u8>> {
     if patience.is_over() {
         return None;
     }
-    let mut child = command?
+    let deadline = Instant::now() + Duration::from_secs(60);
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .ok()?;
+        .process_group(0);
+    let mut child = if just_written && cfg!(target_os = "linux") {
+        start_after_write(&mut command, |delay| {
+            if Instant::now() + delay >= deadline || patience.is_over() {
+                return false;
+            }
+            std::thread::sleep(delay);
+            Instant::now() < deadline && !patience.is_over()
+        })?
+    } else {
+        command.spawn().ok()?
+    };
+    drop(command);
     let mut pipe = child.stdout.take()?;
-    let deadline = Instant::now() + Duration::from_secs(60);
     let mut bytes = Vec::new();
     let mut buffer = [0; 16 << 10];
     let ok = fcntl_setfl(&pipe, OFlags::NONBLOCK).is_ok()
@@ -267,6 +317,45 @@ pub(crate) fn percent(text: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_program_can_start_when_its_last_writer_closes() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("program");
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(b"#!/bin/sh\necho version\n").unwrap();
+        file.set_permissions(std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        let mut command = Command::new(&path);
+        command.stdout(Stdio::piped());
+
+        // A writer that stays open cannot keep the updater here indefinitely.
+        let mut waits = 0;
+        assert!(
+            start_after_write(&mut command, |_| {
+                waits += 1;
+                true
+            })
+            .is_none()
+        );
+        assert_eq!(waits, 5);
+
+        let mut writer = Some(file);
+        let child = start_after_write(&mut command, |_| {
+            drop(writer.take());
+            true
+        })
+        .unwrap();
+        assert!(writer.is_none());
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"version\n");
+
+        let mut absent = Command::new(folder.path().join("absent"));
+        assert!(start_after_write(&mut absent, |_| panic!("retried another error")).is_none());
+    }
 
     #[test]
     fn percentages_are_read_from_both_tools() {

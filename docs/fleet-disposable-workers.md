@@ -532,9 +532,9 @@ the same slot.
 
 ### Updates
 
-`tether update` on the machine updates the installation the supervisor runs from and lets the workers
-drain first. With `"hub_updates": true` in the [workers file](#the-workers-file), an administrator of
-the hub can start the same update from there. See
+`tether update` on a Mac or `tether-fleet update` on Linux updates the installation the supervisor
+runs from and lets the workers drain first. With `"hub_updates": true` in the
+[workers file](#the-workers-file), an administrator of the hub can start the same update from there. See
 [Machines that only run workers](fleet-operations.md#machines-that-only-run-workers).
 
 ### Slots that stay empty
@@ -760,6 +760,7 @@ What else is allowed?
 ❯ [x] Install apps   (deleted with the device after each use)
   [ ] Agents' own programs can watch and touch them live
   [ ] Agents can use adb   (the devices then have no network)
+  [ ] Let hub administrators update Tether   (restarts the workers service)
   [x] Keep running in the background
 
 ↑↓ move   Space switch   Return finish   b back   q cancel
@@ -775,6 +776,9 @@ What else is allowed?
 - A script names the answers: `--android 36,35`, `--allow installs,screen,adb` or `--allow none`, and
   `--yes`. Without `--allow` a new machine allows `installs`. With `--json`, `joined` says that the
   machine has its place in the fleet, and `ready` how many devices can be borrowed now.
+- To allow [updates from the hub](fleet-operations.md#linux-worker-updates), keep the service in
+  the background and select **Let hub administrators update Tether** or include `updates` in
+  `--allow`. This is off by default and requires the Linux program in `~/.local/bin`.
 - `--foreground` runs it in the terminal until Control-C, for a machine without systemd.
 
 It writes a [workers file](#the-workers-file), the tokens and the pool to

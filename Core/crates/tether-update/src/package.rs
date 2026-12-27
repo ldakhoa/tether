@@ -17,6 +17,8 @@ use tether_service::files::current_user;
 use crate::state::{Folder, Output};
 use crate::{Reason, Version};
 
+mod release;
+
 /// The npm package and the Homebrew formula Tether is published as.
 pub const NPM_PACKAGE: &str = "@tether-cli/tether";
 pub const FORMULA: &str = "ldakhoa/tether/tether";
@@ -53,6 +55,7 @@ type Variable<'a> = &'a dyn Fn(&str) -> Option<String>;
 pub enum Method {
     Homebrew,
     Npm,
+    Linux,
 }
 
 /// An installation a package manager of this user made.
@@ -61,8 +64,11 @@ pub struct Package {
     pub method: Method,
     /// `/opt/homebrew`, or the prefix of npm's global packages.
     prefix: PathBuf,
-    /// `brew` or `npm`.
+    /// `brew`, `npm` or the system's `curl`.
     manager: PathBuf,
+    /// The Linux program verified before the services were stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    staged: Option<[u8; 32]>,
 }
 
 /// `path` with its links resolved, as far as it exists.
@@ -180,6 +186,43 @@ impl Package {
         Err(Self::unknown(&program))
     }
 
+    /// The release archive is installed as a single executable. In particular this is
+    /// never a package owning all of ~/.local, nor the symlink of another package manager.
+    pub fn linux(program: &Path, home: &Path) -> Result<Self, Reason> {
+        let home = home.canonicalize().map_err(|_| Reason::UnknownInstall)?;
+        let prefix = home.join(".local");
+        let bin = prefix.join("bin");
+        let installed = bin.join("tether-fleet");
+        if program != installed || !installed.is_file() {
+            return Err(Self::unknown(program));
+        }
+        for path in [&home, &prefix, &bin, &installed] {
+            if path.is_symlink() || !is_safe(path, false) {
+                return Err(Reason::NotOwned);
+            }
+        }
+        let manager = PathBuf::from("/usr/bin/curl");
+        // The unit tests own a miniature filesystem, including the downloader.
+        // Check that file and its directory before planning and again before installing.
+        #[cfg(test)]
+        let manager = home.join(manager.strip_prefix("/").unwrap());
+        Self {
+            method: Method::Linux,
+            prefix,
+            manager,
+            staged: None,
+        }
+        .checked(&bin)
+    }
+
+    /// Which command of this installation can restart its services.
+    pub fn updater(&self) -> &'static str {
+        match self.method {
+            Method::Linux => "tether-fleet",
+            _ => "tether",
+        }
+    }
+
     fn unknown(program: &Path) -> Reason {
         let checkout = program.ancestors().any(|folder| {
             ["Core/Cargo.toml", "CACHEDIR.TAG"]
@@ -207,6 +250,7 @@ impl Package {
             method: Method::Homebrew,
             prefix: prefix.to_path_buf(),
             manager: prefix.join("bin/brew"),
+            staged: None,
         }
         .checked(root)
     }
@@ -226,6 +270,7 @@ impl Package {
             method: Method::Npm,
             prefix: prefix.to_path_buf(),
             manager,
+            staged: None,
         }
         .checked(root)
     }
@@ -246,13 +291,18 @@ impl Package {
     }
 
     /// Checks an installation read from a file again: it still is one, and still this user's.
-    pub fn again(&self, path: Option<&str>) -> Result<Self, Reason> {
-        Self::find(&self.program("tether"), path)
+    pub fn again(&self, home: &Path, path: Option<&str>) -> Result<Self, Reason> {
+        let program = self.program(self.updater());
+        match self.method {
+            Method::Linux => Self::linux(&program, home),
+            _ => Self::find(&program, path),
+        }
     }
 
     /// The folder every version of the package is in.
     fn home(&self) -> PathBuf {
         match self.method {
+            Method::Linux => self.prefix.join("bin/tether-fleet"),
             Method::Homebrew => self.prefix.join("Cellar/tether"),
             Method::Npm => self
                 .prefix
@@ -264,13 +314,16 @@ impl Package {
     /// A program of the package under the path an update keeps.
     pub fn program(&self, name: &str) -> PathBuf {
         match self.method {
-            Method::Homebrew => self.prefix.join("bin").join(name),
+            Method::Linux | Method::Homebrew => self.prefix.join("bin").join(name),
             Method::Npm => self.home().join("bin").join(name),
         }
     }
 
     /// The folder of the version that is installed now, with `bin`, `driver` and `web`.
     pub fn root(&self) -> Option<PathBuf> {
+        if self.method == Method::Linux {
+            return None;
+        }
         let program = self.program("tether").canonicalize().ok()?;
         Some(program.parent()?.parent()?.to_path_buf())
     }
@@ -278,6 +331,9 @@ impl Package {
     /// Whether `program` is one of this package's, whichever version it belongs to and whether
     /// or not it is there now.
     pub fn holds(&self, program: &Path) -> bool {
+        if self.method == Method::Linux {
+            return program == self.home();
+        }
         real(program).starts_with(self.home())
             || (self.method == Method::Homebrew
                 && program.parent().map(real) == Some(self.prefix.join("bin"))
@@ -288,6 +344,7 @@ impl Package {
 
     pub fn manager_name(&self) -> &'static str {
         match self.method {
+            Method::Linux => "the Linux release archive",
             Method::Homebrew => "Homebrew",
             Method::Npm => "npm",
         }
@@ -296,6 +353,7 @@ impl Package {
     /// What a person runs to do the same by hand.
     pub fn by_hand(&self, version: Option<Version>) -> String {
         match self.method {
+            Method::Linux => "install bin/tether-fleet from the checked Linux archive".to_owned(),
             Method::Homebrew => format!("brew upgrade {FORMULA}"),
             Method::Npm => format!(
                 "npm install --global {NPM_PACKAGE}@{}",
@@ -322,6 +380,7 @@ impl Package {
             // Not a folder whose own settings a package manager would read.
             .current_dir(folder.path());
         match self.method {
+            Method::Linux => &mut command,
             Method::Homebrew => command
                 .env("HOMEBREW_NO_AUTO_UPDATE", "1")
                 .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
@@ -338,6 +397,9 @@ impl Package {
     /// The newest version the package manager offers.
     pub fn newest(&self, tools: &mut Tools) -> Result<Version, Reason> {
         match self.method {
+            Method::Linux => {
+                return release::newest(&|url, limit| tools.download(self, url, limit));
+            }
             Method::Homebrew => {
                 tools
                     .work(self, &["update", "--quiet"], REFRESH_LIMIT)
@@ -356,8 +418,17 @@ impl Package {
 
     /// Whether the package manager can install `version`; says the newest one when it had to
     /// ask for it.
-    pub fn offers(&self, version: Version, tools: &mut Tools) -> Result<(), Reason> {
+    pub fn offers(&mut self, version: Version, tools: &mut Tools) -> Result<(), Reason> {
         let offered = match self.method {
+            Method::Linux => {
+                self.staged = Some(release::stage(
+                    tools.folder,
+                    version,
+                    std::env::consts::ARCH,
+                    &|url, limit| tools.download(self, url, limit),
+                )?);
+                version
+            }
             Method::Homebrew => self.newest(tools)?,
             Method::Npm => {
                 let package = format!("{NPM_PACKAGE}@{version}");
@@ -376,9 +447,25 @@ impl Package {
         }
     }
 
+    /// A failed drain or an interrupted copy can leave the release waiting for installation.
+    pub(crate) fn discard_staged(&mut self, folder: &Folder) {
+        if self.staged.take().is_some() {
+            let _ = std::fs::remove_file(release::staged(folder));
+        }
+    }
+
     /// Runs the installation. What it printed is in the update folder.
     pub fn install(&self, version: Version, tools: &mut Tools) -> Result<(), Reason> {
         match self.method {
+            Method::Linux => {
+                let home = (tools.variable)("HOME").ok_or(Reason::UnknownInstall)?;
+                let checked = self.again(Path::new(&home), None)?;
+                release::install(
+                    tools.folder,
+                    &checked.home(),
+                    self.staged.ok_or(Reason::InvalidRelease)?,
+                )
+            }
             // `offers` said that this version is the newest, the only one it installs.
             Method::Homebrew => tools.work(self, &["upgrade", "--formula", FORMULA], INSTALL_LIMIT),
             Method::Npm => {
@@ -433,6 +520,31 @@ pub struct Tools<'a> {
 }
 
 impl Tools<'_> {
+    fn download(&self, package: &Package, url: &str, limit: usize) -> Option<Vec<u8>> {
+        // --disable first: a local curl configuration must never change the request.
+        let words = [
+            "--disable",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "5",
+            "--location",
+            "--fail",
+            "--silent",
+            "--max-time",
+            "55",
+            url,
+        ];
+        let command = package.command(self.folder, self.variable, &words);
+        query(
+            Some(command),
+            limit,
+            &Patience::new(&Cancel::default(), Duration::ZERO),
+        )
+    }
+
     fn query(&self, package: &Package, words: &[&str]) -> Option<Value> {
         let cancel = Cancel::default();
         let patience = Patience::new(&cancel, Duration::ZERO);

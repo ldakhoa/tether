@@ -13,6 +13,7 @@ struct Bench {
     memory_gb: f64,
     problem: Option<&'static str>,
     no_systemd: bool,
+    no_update: bool,
     /// Why the service does not come up.
     broken: Cell<bool>,
     installed: RefCell<Option<PathBuf>>,
@@ -50,6 +51,7 @@ impl Bench {
             memory_gb: 15.5,
             problem: None,
             no_systemd: false,
+            no_update: false,
             broken: Cell::default(),
             installed: RefCell::default(),
             installs: Cell::default(),
@@ -123,6 +125,13 @@ impl Bench {
             exchange: &exchange,
             person: self,
             service: self,
+            check_updates: &|| {
+                if self.no_update {
+                    Err("No release here.".into())
+                } else {
+                    Ok(())
+                }
+            },
             worker: &worker,
             run_here: &|_| Ok(42),
             pause: &|_| {},
@@ -203,6 +212,7 @@ fn a_person_chooses_one_android_and_what_is_allowed() {
         "  [ ] Android 15   API 35, Google Play",
         "❯ [x] Install apps   (deleted with the device after each use)",
         "  [ ] Agents can use adb   (the devices then have no network)",
+        "  [ ] Let hub administrators update Tether   (restarts the workers service)",
         "  [x] Keep running in the background",
     ] {
         assert!(shown.contains(line), "{line}\n{shown}");
@@ -346,7 +356,10 @@ fn words_that_do_not_go_together_are_refused() {
     let bench = Bench::new();
     for (words, told) in [
         (&["https://fleet.example.com"][..], "not a link"),
-        (&["--allow", "files"], "installs, screen, adb or none"),
+        (
+            &["--allow", "files"],
+            "installs, screen, adb, updates or none",
+        ),
         (&["--allow"], "needs a value"),
         (&["--yes=1"], "no option --yes=1"),
         (&["--devices", "all"], "no option --devices"),
@@ -402,4 +415,40 @@ fn a_machine_is_joined_before_its_first_device_is_ready() {
     assert_eq!((&told["joined"], &told["ready"]), (&json!(true), &json!(0)));
     bench.slots.set("ready");
     assert_eq!(bench.told()["ready"], 1);
+}
+
+#[test]
+fn joining_only_allows_updates_by_choice_and_can_withdraw_them() {
+    let bench = Bench::new();
+    bench.run(&[LINK, "--yes"]).unwrap();
+    assert_eq!(bench.file()["hub_updates"], false);
+    bench.run(&["--allow", "updates", "--yes"]).unwrap();
+    assert_eq!(bench.file()["hub_updates"], true);
+    assert_eq!(bench.file()["limits"]["offer"], json!([]));
+    assert_eq!(bench.file()["limits"]["approve"], json!([]));
+    bench.run(&["--yes"]).unwrap();
+    assert_eq!(bench.told()["allowed"], json!(["updates"]));
+    bench.run(&["--allow", "none", "--yes"]).unwrap();
+    assert_eq!(bench.file()["hub_updates"], false);
+    assert_eq!(bench.exchanged.borrow().len(), 1);
+}
+
+#[test]
+fn the_service_switch_goes_with_updates_and_a_bad_install_spends_no_link() {
+    let mut bench = Bench::new();
+    let refused = bench.refused(&[LINK, "--yes", "--foreground", "--allow", "updates"]);
+    assert!(refused.contains("workers service"), "{refused}");
+    bench.no_update = true;
+    assert_eq!(
+        bench.refused(&[LINK, "--yes", "--allow", "updates"]),
+        "No release here."
+    );
+    assert!(bench.exchanged.borrow().is_empty());
+    bench.no_update = false;
+    bench.keys = Some(b"\rjjj \r");
+    bench.run(&[]).unwrap();
+    assert_eq!(bench.file()["hub_updates"], true);
+    bench.keys = Some(b"\rjjjj \r");
+    assert_eq!(bench.run(&[]).unwrap(), 42);
+    assert_eq!(bench.file()["hub_updates"], false);
 }

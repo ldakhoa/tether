@@ -111,6 +111,7 @@ Local host tools, without --hub:
   worker serve             Serve one Android emulator for one lease, without a Mac (run starts it)
   service install|status|start|stop|restart|logs|print|remove <workers-file>
                            Run the workers of this machine as a service
+  update [--check]         Update a Linux workers service from a release (see update --help)
   doctor worker            Inspect worker cleanup markers (--state-dir <path>, --pool-slot <path>, --json)
   doctor workers <file>    Compare a pool's devices with its records and name what to recover (--json)
   doctor net-filter        Require Tether Network approval and a matching version (Mac, --json)
@@ -311,6 +312,10 @@ fn run(
             return Ok(service::run(&args[1..]));
         }
         "service" => return Err("Put service first: tether-fleet service status --json.".into()),
+        "update" if args.first().is_some_and(|word| word == name) => {
+            return Ok(service::update(&args[1..]));
+        }
+        "update" => return Err("Put update first: tether-fleet update --check.".into()),
         // As for service: a link and its options are read in order.
         "join" if args.first().is_some_and(|word| word == name) => {
             return Ok(join::run(&args[1..]));

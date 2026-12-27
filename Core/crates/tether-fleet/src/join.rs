@@ -39,7 +39,7 @@ Lend Android emulators of this Linux machine, or of this Windows PC through WSL 
 link comes from Add computer on the fleet page, or from tether hub host add on the hub's computer, and
 works once. Another link lends one more device at the same time; without a link the settings change.
   --android 35,36   The installed versions of Android to lend, by API level (first: the newest)
-  --allow <words>   What else is allowed: installs, screen, adb, or none (first: installs)
+  --allow <words>   What else is allowed: installs, screen, adb, updates, or none (first: installs)
   --foreground      Run in this terminal instead of as a service
   --yes             Ask nothing
 On a Mac use tether join.";
@@ -58,10 +58,11 @@ const POLL: u32 = 2;
 enum Gives {
     Tool(&'static str),
     Offer(Feature),
+    Updates,
 }
 
 /// What the person may allow beside using the devices, which are deleted after each use.
-const ALLOWED: [Switch<Gives>; 3] = [
+const ALLOWED: [Switch<Gives>; 4] = [
     Switch {
         word: "installs",
         label: "Install apps",
@@ -81,6 +82,13 @@ const ALLOWED: [Switch<Gives>; 3] = [
         label: "Agents can use adb",
         detail: "(the devices then have no network)",
         gives: Gives::Offer(Feature::Adb),
+        needs_first: false,
+    },
+    Switch {
+        word: "updates",
+        label: "Let hub administrators update Tether",
+        detail: "(restarts the workers service)",
+        gives: Gives::Updates,
         needs_first: false,
     },
 ];
@@ -229,6 +237,7 @@ struct World<'a> {
     exchange: &'a dyn Fn(&Link) -> Result<Joined, String>,
     person: &'a dyn Person,
     service: &'a dyn Service,
+    check_updates: &'a dyn Fn() -> Result<(), String>,
     /// Runs `tether-fleet worker <words> --json`: whether it succeeded, and what it printed.
     worker: &'a Work<'a>,
     /// Runs the workers here until they are stopped.
@@ -411,6 +420,14 @@ impl World<'_> {
             };
             choice = chosen;
         }
+        if choice.allowed.iter().any(|word| word == "updates") {
+            if !choice.at_login {
+                return Err(usage(
+                    "Updates from the hub need the workers service. Keep it running in the background, or leave updates out of --allow.",
+                ));
+            }
+            (self.check_updates)().map_err(failed)?;
+        }
         // Starting it anew would interrupt whoever uses a device.
         if let Some(record) = &record
             && link.is_none()
@@ -512,8 +529,15 @@ impl World<'_> {
                 needs: None,
             })
             .collect();
-        let mut settings = switches::rows(&ALLOWED, &choice.allowed);
+        // The last permission needs the service. Turning the service off clears it.
+        let switches = if offers_service {
+            &ALLOWED[..]
+        } else {
+            &ALLOWED[..ALLOWED.len() - 1]
+        };
+        let mut settings = switches::rows(switches, &choice.allowed);
         if offers_service {
+            settings[ALLOWED.len() - 1].needs = Some(ALLOWED.len());
             settings.push(Row {
                 label: AT_LOGIN.into(),
                 on: choice.at_login,
@@ -531,7 +555,7 @@ impl World<'_> {
                 .filter(|(_, row)| row.on)
                 .map(|(image, _)| image.package())
                 .collect(),
-            allowed: switches::chosen(&ALLOWED, &menu.settings),
+            allowed: switches::chosen(switches, &menu.settings),
             at_login: menu.settings.get(ALLOWED.len()).is_some_and(|row| row.on),
         }))
     }
@@ -901,13 +925,13 @@ fn workers_file(record: &Record, pins: &[String], folder: &Folder) -> Value {
     let approve: Vec<&str> = gives()
         .filter_map(|given| match given {
             Gives::Tool(name) => Some(*name),
-            Gives::Offer(_) => None,
+            Gives::Offer(_) | Gives::Updates => None,
         })
         .collect();
     let offer: Vec<Feature> = gives()
         .filter_map(|given| match given {
             Gives::Offer(feature) => Some(*feature),
-            Gives::Tool(_) => None,
+            Gives::Tool(_) | Gives::Updates => None,
         })
         .collect();
     let targets: Vec<Value> = (pins.iter().enumerate())
@@ -919,6 +943,7 @@ fn workers_file(record: &Record, pins: &[String], folder: &Folder) -> Value {
     json!({
         "version": 1,
         "hub": record.hub,
+        "hub_updates": gives().any(|given| matches!(given, Gives::Updates)),
         "pool": folder.pool(),
         "state": folder.state(),
         "tokens": folder.tokens(),

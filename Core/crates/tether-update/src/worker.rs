@@ -12,11 +12,19 @@ use tether_service::ops::{self, Context, Goal, Sign, State as Stands};
 use tether_service::unit::Installed;
 use tether_service::{Kind, Service, files, log};
 
-use crate::package::{INSTALL_LIMIT, Package, Tools};
+use crate::package::{INSTALL_LIMIT, Method, Package, Tools};
 use crate::state::{Folder, LinkNote, Managed, State, now};
 use crate::{Noted, Outcome, Progress, Reason, Stage, Version, copy, supervised};
 
 const POLL: Duration = Duration::from_secs(1);
+
+/// The supervisor's count (missing when it has no current status) and the worker processes
+/// that reported. A replacement worker needs time to hear from the hub in its own right.
+#[derive(Default, PartialEq, Eq)]
+struct Workers {
+    supervisors: Vec<(u32, Option<usize>)>,
+    links: Vec<u32>,
+}
 
 /// How a service tells that it is up; the program that runs the update builds it from the
 /// installed unit.
@@ -105,7 +113,12 @@ impl Machine<'_> {
             return state
                 .ok_or(Reason::UnknownInstall)?
                 .package
-                .again(path.as_deref());
+                .again(&self.context.home.home, path.as_deref());
+        }
+        if self.context.platform == tether_service::Platform::Systemd
+            && program.ends_with("tether-fleet")
+        {
+            return Package::linux(program, &self.context.home.home);
         }
         Package::find(program, path.as_deref())
     }
@@ -114,6 +127,7 @@ impl Machine<'_> {
     pub fn services(&self, package: &Package) -> Vec<(ops::Entry, Installed)> {
         [Kind::Mac, Kind::Hub, Kind::Workers]
             .into_iter()
+            .filter(|kind| package.method != Method::Linux || *kind == Kind::Workers)
             .flat_map(|kind| self.context.installed(kind))
             .filter_map(|service| {
                 let entry = ops::entry(self.context, &service);
@@ -155,9 +169,10 @@ impl Machine<'_> {
             .iter()
             .find_map(|(_, installed)| copy::version_of(self.folder, &installed.program));
         let from = copied
-            .or_else(|| self.version_at(&package.program("tether")))
+            .or_else(|| self.version_at(&package.program(package.updater())))
             .ok_or_else(|| plain(Reason::UnknownInstall))?;
         let mut services = Vec::new();
+        let mut allowed = false;
         for (entry, installed) in &found {
             let name = entry.service.kind.word();
             if entry.edited {
@@ -176,14 +191,26 @@ impl Machine<'_> {
                     ));
                 }
             };
+            if package.method == Method::Linux {
+                if installed
+                    .program
+                    .file_name()
+                    .is_none_or(|name| name != package.updater())
+                {
+                    return Err(plain(Reason::UnknownInstall));
+                }
+                let updates = supervised::linux_updates(installed)
+                    .ok_or_else(|| plain(Reason::UnknownInstall))?;
+                allowed |= on && updates;
+            }
             let runs = entry.running_version.as_deref().and_then(Version::parse);
             if on && runs.is_some_and(|runs| runs != from) {
                 return Err((
                     Reason::RestartDue,
                     Some(format!(
-                        "The {name} service runs {}, and {from} is installed: tether service \
-                         restart {name}",
-                        runs.map_or_else(String::new, |runs| runs.to_string())
+                        "The {name} service runs {} and {from} is installed. Run {} restart {name}.",
+                        runs.map_or_else(String::new, |runs| runs.to_string()),
+                        self.context.command
                     )),
                 ));
             }
@@ -194,6 +221,11 @@ impl Machine<'_> {
                 .unwrap_or("tether")
                 .to_owned();
             services.push(Managed::new(&entry.service, program, on));
+        }
+        // The supervisor already checked. Read the current file too, including when
+        // somebody withdrew permission while a request waited for the update lock.
+        if package.method == Method::Linux && ask.by_hub.is_some() && !allowed {
+            return Err(plain(Reason::UpdatedByItsMachine));
         }
         let is_current = ask.version == Some(from);
         if ask.version.is_some_and(|version| version < from) {
@@ -227,6 +259,7 @@ impl Machine<'_> {
         state.worker = Some(std::process::id());
         loop {
             if state.finished() {
+                state.package.discard_staged(self.folder);
                 self.save(state);
                 return Next::Finished;
             }
@@ -293,6 +326,9 @@ impl Machine<'_> {
                     }
                     None => {
                         let newest = state.package.newest(&mut tools).map_err(plain)?;
+                        if state.package.method == Method::Linux && newest > from {
+                            state.package.offers(newest, &mut tools).map_err(plain)?;
+                        }
                         let _ = self.folder.write_newest(newest);
                         newest
                     }
@@ -353,14 +389,21 @@ impl Machine<'_> {
             .filter_map(|service| ops::unchanged(self.context, &service).ok())
             .any(|installed| copy::version_of(self.folder, &installed.program).is_some());
         state.from_copy = in_use;
-        if !in_use {
+        if !in_use && state.package.method == Method::Linux {
+            copy::take_program(
+                self.folder,
+                &state.package.program(state.package.updater()),
+                from,
+            )
+            .map_err(|(reason, why)| (reason, Some(why)))?;
+        } else if !in_use {
             let root = state
                 .package
                 .root()
                 .ok_or_else(|| plain(Reason::CopyFailed))?;
             copy::take(self.folder, &root, from).map_err(|(reason, why)| (reason, Some(why)))?;
         }
-        if self.version_at(&there.join("bin/tether")) != Some(from) {
+        if self.version_at(&there.join("bin").join(state.package.updater())) != Some(from) {
             return Err((
                 Reason::CopyFailed,
                 Some(format!("The copy at {} does not start.", there.display())),
@@ -498,8 +541,10 @@ impl Machine<'_> {
 
     fn wait_for_holds(&self, state: &State) -> Result<(), Failure> {
         let mut waited = Duration::ZERO;
+        let mut quiet = None;
         loop {
             let mut free = true;
+            let mut workers = Workers::default();
             for managed in state.services.iter().filter(|service| service.on) {
                 let Some(service) = managed.service() else {
                     continue;
@@ -507,10 +552,16 @@ impl Machine<'_> {
                 let Ok(installed) = ops::unchanged(self.context, &service) else {
                     continue;
                 };
-                if self.pid(&service).is_none() {
+                let Some(pid) = self.pid(&service) else {
                     continue;
-                }
-                if service.kind == Kind::Workers {
+                };
+                if state.package.method == Method::Linux {
+                    let report = supervised::targets(&installed, pid);
+                    free &= !report.as_ref().is_some_and(|targets| targets.held);
+                    workers
+                        .supervisors
+                        .push((pid, report.map(|targets| targets.connected)));
+                } else if service.kind == Kind::Workers {
                     free &= self.workers_are_free(&state.progress.id, waited);
                 }
                 if Self::joins(&service, &installed) {
@@ -549,6 +600,9 @@ impl Machine<'_> {
                     }
                 }
             }
+            if state.package.method == Method::Linux {
+                free &= self.workers_paused(state, workers, waited, &mut quiet)?;
+            }
             if free {
                 return Ok(());
             }
@@ -558,6 +612,55 @@ impl Machine<'_> {
             self.context.system.sleep(POLL);
             waited += POLL;
         }
+    }
+
+    /// The supervisor knows which workers are connected. Each worker writes a note after
+    /// the hub tells it how many agents still hold a device. Wait for both to agree.
+    fn workers_paused(
+        &self,
+        state: &State,
+        mut workers: Workers,
+        waited: Duration,
+        quiet: &mut Option<(Workers, Duration)>,
+    ) -> Result<bool, Failure> {
+        let links = self.folder.links(&|pid| self.context.system.alive(pid));
+        let connected: Option<usize> = workers.supervisors.iter().map(|(_, count)| *count).sum();
+        let mut pending = false;
+        let mut free = true;
+        for note in links.iter().filter(|note| note.worker && note.connected) {
+            workers.links.push(note.pid);
+            match &note.noted {
+                Some(Noted {
+                    id,
+                    holds: Some(holds),
+                }) if note.pauses && id == &state.progress.id => {
+                    free &= *holds == 0;
+                }
+                _ => pending = true,
+            }
+        }
+        // The hub's request reached at least one worker. A resumed wait may have stopped it.
+        let requested = state.progress.by_hub && state.tries == 1;
+        if !pending
+            && connected.is_some_and(|count| workers.links.len() >= count)
+            && (!requested || !workers.links.is_empty())
+        {
+            // Acknowledged holds count against the hour, never the silence timeout.
+            *quiet = None;
+            return Ok(free);
+        }
+        // Directory iteration has no stable order. Reordering the same notes does not
+        // buy another minute, whereas a newly connected worker gets its own chance.
+        workers.links.sort_unstable();
+        let since = match quiet {
+            Some((previous, since)) if *previous == workers => *since,
+            _ => waited,
+        };
+        if waited - since >= self.limits.pause {
+            return Err(plain(Reason::CannotPause));
+        }
+        *quiet = Some((workers, since));
+        Ok(false)
     }
 
     /// Whether no agent holds a device of the workers here, by the hub's own count for each. A
@@ -605,7 +708,7 @@ impl Machine<'_> {
             .progress
             .to
             .ok_or_else(|| plain(Reason::StateUnusable))?;
-        let program = state.package.program("tether");
+        let program = state.package.program(state.package.updater());
         // One that a killed updater left behind still has the lock.
         let lock = self.installer_lock(INSTALL_LIMIT)?;
         if state.installer {
@@ -623,10 +726,10 @@ impl Machine<'_> {
                 lock: &lock,
                 output: self.folder.fresh_output(),
             };
-            state
-                .package
-                .install(to, &mut tools)
-                .map_err(|reason| (reason, Some(self.output_place())))?;
+            state.package.install(to, &mut tools).map_err(|reason| {
+                let detail = (state.package.method != Method::Linux).then(|| self.output_place());
+                (reason, detail)
+            })?;
         }
         match self.version_at(&program) {
             Some(version) if version == to => {}
@@ -756,12 +859,24 @@ impl Machine<'_> {
     /// old one, else from the copy. A service that never stopped running it goes on.
     pub fn go_back(&self, state: &mut State) {
         let from = state.progress.from;
-        let intact = self.version_at(&state.package.program("tether")) == Some(from);
+        let intact = self.version_at(&state.package.program(state.package.updater())) == Some(from);
         let mut problems = Vec::new();
         for managed in state.services.clone() {
             let Some(service) = managed.service() else {
                 continue;
             };
+            // An interrupted wait may already have stopped some services. Restart those,
+            // but leave running workers and their active holds alone, even if the service
+            // manager could not tell us which version they run.
+            if state.progress.failed_at == Some(Stage::Waiting)
+                && matches!(
+                    state.progress.reason,
+                    Some(Reason::CannotPause | Reason::HoldsRemain)
+                )
+                && self.pid(&service).is_some()
+            {
+                continue;
+            }
             let program = match &state.copy {
                 Some(copy) if !intact => copy.join("bin").join(&managed.program),
                 _ => state.package.program(&managed.program),
@@ -794,6 +909,7 @@ impl Machine<'_> {
 
     /// What the guardian does when no worker gets the update done.
     pub fn last_resort(&self, state: &mut State) {
+        state.package.discard_staged(self.folder);
         state.failed(Reason::Interrupted, None);
         if matches!(state.progress.stage, Stage::Checking | Stage::Copying) {
             state.finish(Outcome::Failed);
