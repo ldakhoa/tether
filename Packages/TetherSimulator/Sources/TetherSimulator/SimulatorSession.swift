@@ -1266,9 +1266,10 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     }
 
     func pasteField() async -> PasteField? {
+        let start = ContinuousClock.now
         let display = simulatorDisplay?.accessibilityDisplayID ?? 0
         let reader = accessibilityReader?.connection()
-        return try? await awaitBridge(timeout: .milliseconds(300), operation: "checking paste") { resume in
+        let field: PasteField? = try? await awaitBridge(timeout: .milliseconds(300), operation: "checking paste") { resume in
             TSBAccessibility.readTree(
                 of: bridgeDevice, reader: reader, displayID: display, timeout: 0.25, maxElements: 500, maxDepth: 60,
                 sampleSize: .zero, nativePoint: nil, samplingPlan: nil, recheck: false, observedVersion: 0
@@ -1285,6 +1286,10 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
                 resume(.success(scan.field))
             }
         }
+        if ProcessInfo.processInfo.environment["TETHER_SIM_CHECK_KEYBOARD_START"] == "1" {
+            print("Focus sample", field != nil, reader != nil, start.duration(to: .now))
+        }
+        return field
     }
 
     public func accessibilityHitTest(at point: CGPoint) async throws -> UIElement? {

@@ -177,10 +177,10 @@ elif [[ $platform == ios ]]; then
         TETHER_SIM_TESTS=1 TETHER_SIM_SERVICE_TESTS=1 TETHER_SIM_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
     elif [[ $1 == keyboard || $suite == FrameworkFieldTests ]]; then
         if [[ $1 == keyboard && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
-            export TETHER_SIM_CHECK_KEYBOARD_START=1
             expected=4
             test_command=(Scripts/heavy.sh /bin/bash -ec '
                 node Scripts/fixtures/keyboard-ready.mjs "$1"
+                export TETHER_SIM_CHECK_KEYBOARD_START=1
                 shift
                 exec "$@"
             ' keyboard "$name" "${test_command[@]:1}")

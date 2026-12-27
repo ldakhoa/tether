@@ -22,8 +22,11 @@ struct PasteField: Equatable, Sendable {
             return try await send()
         }
         let before = await focusedField()
+        let measure = ProcessInfo.processInfo.environment["TETHER_SIM_CHECK_KEYBOARD_START"] == "1"
+        if measure { print("Before typing", before != nil) }
         try Task.checkCancellation()
         try await send()
+        if measure { print("Sent keys once") }
         try await before?.confirmChange(after: text, focusedField: focusedField,
             warning: typingWarning, delays: delays)
     }
@@ -36,6 +39,9 @@ struct PasteField: Equatable, Sendable {
         for delay in delays {
             try await Task.sleep(for: delay)
             let after = await focusedField()
+            if ProcessInfo.processInfo.environment["TETHER_SIM_CHECK_KEYBOARD_START"] == "1" {
+                print("Read back", after != nil, self == after)
+            }
             try Task.checkCancellation()
             guard self == after else { return }
         }

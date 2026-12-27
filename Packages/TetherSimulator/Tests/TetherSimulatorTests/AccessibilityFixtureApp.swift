@@ -117,28 +117,19 @@ enum AccessibilityFixtureApp {
         }
 
         final class CodeViewController: UIViewController, UITextFieldDelegate {
-            private let code = TypingField(frame: CGRect(x: 30, y: 120, width: 260, height: 48))
-            private let state = UILabel(frame: CGRect(x: 30, y: 400, width: 260, height: 40))
+            private let field = TypingField(frame: CGRect(x: 30, y: 120, width: 260, height: 48))
 
             override func viewDidAppear(_ animated: Bool) {
                 super.viewDidAppear(animated)
-                code.accessibilityIdentifier = "codeField"
+                field.accessibilityIdentifier = "codeField"
                 if CommandLine.arguments.contains("--open-keyboard") {
-                    code.becomeFirstResponder()
+                    field.becomeFirstResponder()
                 }
-            }
-
-            func textFieldDidBeginEditing(_ textField: UITextField) {
-                state.accessibilityIdentifier = "codeEditing"
             }
 
             override func viewDidLoad() {
                 super.viewDidLoad()
                 view.backgroundColor = .white
-                state.text = "Input status"
-                state.accessibilityIdentifier = "codeWaiting"
-                view.addSubview(state)
-                let field = code
                 field.autocorrectionType = .no
                 field.borderStyle = .roundedRect
                 field.delegate = self
