@@ -7,7 +7,8 @@
 //     node Scripts/fixtures/fleet-live-screen/check.mjs
 //
 // It needs Linux with /dev/kvm open to your account, Node 22.18 or newer, ffmpeg, 16 GB of memory
-// and an Android SDK (ANDROID_HOME) with platform-tools, emulator and the image
+// and an Android SDK (ANDROID_HOME) with platform-tools, emulator and an Android 35 image.
+// Use the default variant for CHECK_AOSP=1. The usual package is
 // system-images;android-35;google_apis;<x86_64 or arm64-v8a>. CHECK_OUT names a folder for the logs
 // and pictures (default: build/fleet-live-screen); tokens are never written there.
 import assert from 'node:assert/strict'
@@ -203,7 +204,8 @@ try {
             targets: [{ baseline: 'pixel@1', ready: 1, started: 1 }],
         }), { mode: 0o600 })
         await command(fleet, 'worker', 'setup', workers)
-        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `${profile}@system-images/android-35/google_apis/${abi}/`)
+        const tag = process.env.CHECK_AOSP === '1' ? 'default' : 'google_apis'
+        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `${profile}@system-images/android-35/${tag}/${abi}/`)
         const { problems } = JSON.parse(await command(fleet, 'worker', 'check', workers, '--json'))
         assert.deepEqual(problems, [])
         const lines = JSON.parse(await command(fleet, 'doctor', 'android', '--serve', '--json')).android

@@ -13,10 +13,8 @@ mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/late
 rm "/tmp/$tools"
 sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
 (yes 2>/dev/null || true) | "$sdkmanager" --licenses > /dev/null
-"$sdkmanager" --install platform-tools emulator \
-  'system-images;android-35;google_apis;x86_64' 'system-images;android-35;default;x86_64' |
+"$sdkmanager" --install platform-tools emulator 'system-images;android-35;default;x86_64' |
   tr '\r' '\n' | grep -v '^\[' || true
-test -s "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/source.properties"
 test -s "$ANDROID_HOME/system-images/android-35/default/x86_64/source.properties"
 
 # The emulator with a window needs more than the one a worker starts, and `emulator -version` asks it.

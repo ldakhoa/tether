@@ -7,8 +7,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 export ANDROID_HOME=$HOME/android-sdk
 export CHECK_BUILT=$root/built CHECK_OUT=$HOME/out CHECK_SLOTS=${CHECK_SLOTS:-1}
-# Exercise a full 1280-pixel display under nested virtualisation.
-export CHECK_PROFILE=small-phone
+# Check the worker and the display on the same stock Android image. Extra
+# services can put a first-boot dialog over the app on a nested guest.
+export CHECK_PROFILE=small-phone CHECK_AOSP=1
 export PATH=$CHECK_BUILT:$PATH
 mkdir -p "$CHECK_OUT"
 export GITHUB_STEP_SUMMARY=$CHECK_OUT/summary.md
@@ -20,8 +21,4 @@ if [[ ${1:-} == screen ]]; then
     export CHECK_DEX=$CHECK_BUILT/agent.dex CHECK_OUT=$HOME/out/screen
     exec node "$here/../fleet-live-screen/check.mjs"
 fi
-# On these nested guests Android sometimes shows a system alert over the
-# CI form at first boot. Exercise the jobs on stock Android and keep
-# the screen check on the Google APIs image.
-export CHECK_AOSP=1
 exec "$here/../fleet-linux-worker/run.sh" account
