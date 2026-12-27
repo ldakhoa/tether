@@ -96,7 +96,10 @@ function emulator() {
         const at = args.findIndex(arg => arg === '-port' || arg === '-ports')
         const port = Number(args[at + 1]?.split(',')[0])
         const mine = readFileSync(`/proc/${pid}/environ`, 'utf8').includes(folder)
-        if (at > 0 && mine) return { pid, port }
+        if (at > 0 && mine) {
+            assert.ok(args.includes('-gpu') && args[args.indexOf('-gpu') + 1] === 'lavapipe')
+            return { pid, port }
+        }
     }
     throw new Error('no emulator of this check runs')
 }
@@ -203,7 +206,8 @@ try {
             targets: [{ baseline: 'pixel@1', ready: 1, started: 1 }],
         }), { mode: 0o600 })
         await command(fleet, 'worker', 'setup', workers)
-        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `${profile}@system-images/android-35/google_apis/${abi}/`)
+        const tag = process.env.CHECK_AOSP === '1' ? 'default' : 'google_apis'
+        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `${profile}@system-images/android-35/${tag}/${abi}/`)
         const { problems } = JSON.parse(await command(fleet, 'worker', 'check', workers, '--json'))
         assert.deepEqual(problems, [])
         const lines = JSON.parse(await command(fleet, 'doctor', 'android', '--serve', '--json')).android
@@ -422,6 +426,10 @@ try {
                 return command(...adb(...args))
             }
             const application = async () => {
+                const display = await android('exec-out', 'wm size; wm density')
+                assert.match(display, /Physical size: 648x1404\b/)
+                assert.match(display, /Physical density: 264\b/)
+                say('The selected emulator runs stock Android 35 at 648 by 1404 and 264 dpi with lavapipe.')
                 await android('install', file('CHECK_APK'))
                 await android('shell', 'am', 'start', '-W', 'com.example.lakeside/.MainActivity')
             }

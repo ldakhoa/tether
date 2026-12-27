@@ -167,6 +167,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
+      CHECK_PROFILE: phone-live
+      CHECK_AOSP: "1"
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -200,11 +202,19 @@ jobs:
           node-version: 26
       - name: Test the check's own parts
         run: node --test Scripts/fixtures/fleet-live-screen/*.test.mjs
-      - name: Install the API 35 Google APIs emulator image and build tools
+      - name: Load the optional display from the pinned proposal
+        run: |
+          revision=37932e50dc10459d3b65b6d044e355153a8eb975
+          git fetch --no-tags --depth=1 origin "$revision"
+          test "$(git rev-parse FETCH_HEAD)" = "$revision"
+          for source in Core/crates/tether-android-host/src/{avd,host}.rs Core/crates/tether-hub-link/src/baseline.rs; do
+            git show "$revision:$source" > "$source"
+          done
+      - name: Install stock Android 35 and build tools
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
             platform-tools emulator 'platforms;android-35' 'build-tools;35.0.0' \
-            'system-images;android-35;google_apis;x86_64' > "$RUNNER_TEMP/sdk.log"
+            'system-images;android-35;default;x86_64' > "$RUNNER_TEMP/sdk.log"
           "$ANDROID_HOME/emulator/emulator" -accel-check
       - name: Build Tether's on-device program
         run: JAVA_HOME="${JAVA_HOME_17_X64:?}" Scripts/build-android-agent.sh --force
