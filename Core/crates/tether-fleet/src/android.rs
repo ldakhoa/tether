@@ -5,6 +5,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tether_android_host::sdk::SystemImage;
 
 use crate::doctor::{Check, Status};
 use crate::{probe, wsl};
@@ -115,24 +116,29 @@ impl Sdk {
             .is_some_and(|root| executable(&root.join(tool)))
     }
 
-    /// The newest phone image installed for this processor, as an SDK package path. Reads the
-    /// images the way the Android worker does, so `android-36.1` and `android-35-ext19` count.
-    pub fn phone_image(&self) -> Option<String> {
-        let arch = abi()?;
-        let sdk = tether_android_host::sdk::Sdk {
-            root: self.root.clone()?,
+    /// The phone images installed for this processor, the newest first and of one version the best
+    /// first. Reads them the way the Android worker does, so `android-36.1` and `android-35-ext19`
+    /// count.
+    pub fn phone_images(&self) -> Vec<SystemImage> {
+        let (Some(arch), Some(root)) = (abi(), self.root.clone()) else {
+            return Vec::new();
         };
         let tags = ["google_apis", "google_apis_playstore", "default"];
-        sdk.images(arch)
-            .into_iter()
-            .filter_map(|image| {
-                let rank = tags.iter().position(|tag| *tag == image.tag)?;
-                let package = image.package();
-                Some((image.api, std::cmp::Reverse(rank), image.platform, package))
-            })
-            // By platform last, so `android-36.1` comes before `android-36`.
-            .max()
-            .map(|(_, _, _, package)| package)
+        let rank = |image: &SystemImage| tags.iter().position(|tag| *tag == image.tag);
+        let mut images = tether_android_host::sdk::Sdk { root }.images(arch);
+        images.retain(|image| rank(image).is_some());
+        // By platform last, so `android-36.1` comes before `android-36`.
+        images.sort_by(|a, b| {
+            (b.api.cmp(&a.api))
+                .then_with(|| rank(a).cmp(&rank(b)))
+                .then_with(|| b.platform.cmp(&a.platform))
+        });
+        images
+    }
+
+    /// The newest phone image installed for this processor, as an SDK package path.
+    pub fn phone_image(&self) -> Option<String> {
+        self.phone_images().first().map(SystemImage::package)
     }
 
     /// The lines of `doctor android --serve`: the SDK, adb and emulator, then whether this

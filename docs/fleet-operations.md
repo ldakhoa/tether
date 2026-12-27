@@ -225,7 +225,8 @@ tether-fleet service status
 tether-fleet service logs --lines 200
 ```
 
-That is a systemd user unit. `stop` and `restart` signal the supervisor alone, which drains: a
+[`tether-fleet join`](fleet-disposable-workers.md#join-with-one-command) installs it for you. That is a
+systemd user unit. `stop` and `restart` signal the supervisor alone, which drains: a
 device that a lease holds gets `drain_grace` before its lease ends. When the supervisor crashes,
 its workers and their leases go on, and the next one follows them. One emulator stopped for lack of
 memory does not stop the service.

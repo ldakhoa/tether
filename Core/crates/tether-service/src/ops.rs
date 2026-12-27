@@ -740,7 +740,7 @@ fn capitalized(text: &str) -> String {
 }
 
 /// What only the person can turn on for a service to run without them.
-fn platform_notes(context: &Context) -> Vec<String> {
+pub fn platform_notes(context: &Context) -> Vec<String> {
     match context.platform {
         Platform::Launchd => vec![
             "It runs while you are logged in and starts again at your next login. After the Mac restarts, nothing runs until this account logs in: turn on automatic login in System Settings ▸ Users & Groups. With FileVault on, macOS does not log in automatically, so someone has to unlock the Mac after each restart.".into(),

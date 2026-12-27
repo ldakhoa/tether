@@ -20,16 +20,16 @@ export interface JoinInstructions {
   token: string;
   command: string;
   grants: string;
-  join: { command: string; expires_in: number };
+  join: { command: string; linux_command: string; expires_in: number };
 }
 
 export function addHost(name: string, confirm: string) {
-  if (!name.trim() || name.trim() !== confirm) throw Error('Type the Mac name exactly.');
+  if (!name.trim() || name.trim() !== confirm) throw Error('Type the name exactly.');
   return hubRequest<JoinInstructions>(hostsRoute, { body: { name: name.trim(), confirm } });
 }
 
 export function removeHost(host: Pick<ManagedHost, 'id' | 'name'>, confirm: string) {
-  if (!confirm || confirm !== host.name) throw Error('Type the Mac name exactly.');
+  if (!confirm || confirm !== host.name) throw Error('Type the name exactly.');
   return hubRequest('/api/hosts/' + segment(host.id) + '/remove', { body: { confirm } });
 }
 

@@ -1,5 +1,5 @@
 //! `tether join`: puts this Mac's own simulators and emulators in a fleet. It takes the link an
-//! administrator got from Add Mac, asks which devices to offer, keeps the token and runs
+//! administrator got from Add computer, asks which devices to offer, keeps the token and runs
 //! `tether serve` with the options that fit, as a service or in this terminal. Run again, it
 //! changes the same Mac instead of adding another (docs/fleet-macs.md).
 //!
@@ -7,7 +7,6 @@
 
 pub(crate) mod allowed;
 mod devices;
-mod menu;
 mod record;
 #[cfg(test)]
 mod tests;
@@ -18,8 +17,10 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
-use tether_fleet_client::http_client::HttpClient;
-use tether_hub_link::mac_join::{self, Link};
+use tether_fleet_client::joining::{self, Joined};
+use tether_fleet_client::menu::{self, Menu, Row};
+use tether_fleet_client::{switches, tty};
+use tether_hub_link::mac_join::Link;
 use tether_service::command::{self as service, Prepared, Problem, Situation};
 use tether_service::manager::Live;
 use tether_service::ops::{self, Context, State};
@@ -29,7 +30,6 @@ use crate::render::print_json;
 use crate::session::{Failure, exit};
 use crate::terminal;
 use devices::Found;
-use menu::{Menu, Row};
 use record::{Choice, Folder, Record};
 
 /// The most devices `--offer` takes.
@@ -47,7 +47,7 @@ pub enum Verb {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Request {
     pub verb: Verb,
-    /// The link from Add Mac.
+    /// The link from Add computer.
     pub link: Option<String>,
     /// `--devices`: names or ids, or all.
     pub devices: Option<String>,
@@ -80,7 +80,7 @@ impl Request {
             .as_deref()
             .is_some_and(|link| Link::parse(link).is_none())
         {
-            return Err("this is not a link that adds a Mac. Add Mac on the fleet page, or tether hub host add on the hub's computer, shows the whole command".into());
+            return Err("this is not a link that adds a Mac. Add computer on the fleet page, or tether hub host add on the hub's computer, shows the whole command".into());
         }
         Ok(self)
     }
@@ -163,8 +163,8 @@ impl Person for AtTerminal {
     }
 
     fn link(&self) -> Option<String> {
-        terminal::line(
-            "To add this Mac, an administrator opens Settings ▸ Hub on the fleet page and chooses Add Mac.\nPaste the link or the command shown there: ",
+        tty::line(
+            "To add this Mac, an administrator opens Settings ▸ Hub on the fleet page and chooses Add computer.\nPaste the link or the command shown there: ",
         )
     }
 
@@ -177,18 +177,11 @@ impl Person for AtTerminal {
     }
 }
 
-/// What the hub answers a link with.
-struct Joined {
-    id: String,
-    name: String,
-    token: String,
-}
-
 /// Runs the request on this Mac.
 fn live(request: &Request, json: bool) -> Result<i32, Failure> {
     if !cfg!(target_os = "macos") {
         return Err(failed(
-            "tether join works on a Mac. A Linux machine or a Windows PC joins a fleet with tether-fleet worker (docs/fleet-disposable-workers.md).",
+            "tether join works on a Mac. A Linux machine, or a Windows PC through WSL 2, joins with tether-fleet join and the same link.",
         ));
     }
     let variable = |name: &str| std::env::var(name).ok();
@@ -217,7 +210,10 @@ fn live(request: &Request, json: bool) -> Result<i32, Failure> {
             .collect(),
         variable: &variable,
         find: &devices::find,
-        exchange: &exchange,
+        exchange: &|link| {
+            let otherwise = format!("tether serve --hub {} --hub-token-file <file>", link.origin);
+            joining::exchange(link, &otherwise)
+        },
         has_joined: &|context, service, hub| {
             ops::has_reached(context, service, &crate::service::joined(hub))
         },
@@ -262,60 +258,6 @@ fn serve(options: &[String]) -> Failure {
     let names = std::env::vars_os().map(|(name, _)| name);
     let error = serve_command(&program, options, names).exec();
     failed(format!("Could not start tether serve: {error}"))
-}
-
-/// Asks the hub for the token the link stands for.
-fn exchange(link: &Link) -> Result<Joined, String> {
-    let client = HttpClient::hub_without_token(&link.origin, "The link")?;
-    let body = json!({"secret": link.secret}).to_string();
-    let answer = client
-        .administer(
-            tether_hub_link::administration::Verb::Post,
-            mac_join::PATH,
-            Some(body),
-        )
-        .map_err(|problem| {
-            let problem = problem.to_string();
-            format!(
-                "Could not use the link: {}. If it is refused the next time, ask for a new one.",
-                problem.trim_end_matches('.')
-            )
-        })?;
-    joined(answer.status, &answer.answer, &link.origin)
-}
-
-/// Reads the hub's answer to a link.
-fn joined(status: u16, answer: &Value, origin: &str) -> Result<Joined, String> {
-    if status == 404 {
-        return Err(format!(
-            "The hub at {origin} knows no such links. Update it, or join with a token: tether serve --hub {origin} --hub-token-file <file>."
-        ));
-    }
-    if status != 200 {
-        // The hub's own words, as one plain line.
-        let said = answer["error"].as_str().unwrap_or_default();
-        let said: String = said.chars().filter(|c| !c.is_control()).take(300).collect();
-        return Err(if said.is_empty() {
-            format!("The hub refused the link with status {status}.")
-        } else {
-            said
-        });
-    }
-    let text = |value: &Value, longest: usize| {
-        (value.as_str())
-            .filter(|text| {
-                !text.is_empty() && text.len() <= longest && !text.chars().any(char::is_control)
-            })
-            .map(str::to_owned)
-    };
-    (|| {
-        Some(Joined {
-            id: text(&answer["host"]["id"], 100)?,
-            name: text(&answer["host"]["name"], 200)?,
-            token: text(&answer["token"], 200)?,
-        })
-    })()
-    .ok_or_else(|| "The hub's answer to the link was not understood. Update tether.".to_owned())
 }
 
 impl World<'_> {
@@ -382,7 +324,7 @@ impl World<'_> {
 
     /// The link to use: the one given, the one asked for, or none when this Mac has joined.
     fn link(&self, request: &Request, record: Option<&Record>) -> Result<Option<Link>, Failure> {
-        const NEEDED: &str = "This Mac has not joined a fleet yet. An administrator opens Settings ▸ Hub on the fleet page and chooses Add Mac, or runs tether hub host add <name> on the hub's computer. Run the command shown there.";
+        const NEEDED: &str = "This Mac has not joined a fleet yet. An administrator opens Settings ▸ Hub on the fleet page and chooses Add computer, or runs tether hub host add <name> on the hub's computer. Run the command shown there.";
         let given = match (&request.link, record) {
             (Some(link), _) => Some(link.clone()),
             (None, Some(_)) => return Ok(None),
@@ -396,7 +338,7 @@ impl World<'_> {
         // People copy the whole command.
         let given = given.strip_prefix("tether join ").unwrap_or(given);
         let link = Link::parse(given).ok_or_else(|| {
-            usage("This is not a link that adds a Mac. Copy the whole command that Add Mac shows.")
+            usage("This is not a link that adds a Mac. Copy the whole command that Add computer shows.")
         })?;
         let Some(record) = record else {
             return Ok(Some(link));
@@ -554,14 +496,7 @@ impl World<'_> {
                 "Note: Simulator's Edit ▸ Automatically Sync Pasteboard is on, so they can also paste what you copy on this Mac. Turn it off there first."
             );
         }
-        let mut settings: Vec<Row> = (allowed::ALL.iter())
-            .map(|allowed| Row {
-                label: allowed.label.into(),
-                detail: allowed.detail.into(),
-                on: choice.allowed.iter().any(|word| word == allowed.word),
-                needs: allowed.needs_agents.then_some(0),
-            })
-            .collect();
+        let mut settings = switches::rows(&allowed::ALL, &choice.allowed);
         settings.push(Row {
             label: AT_LOGIN.into(),
             on: choice.at_login,
@@ -587,10 +522,7 @@ impl World<'_> {
                     .map(|(_, id)| id)
                     .collect()
             },
-            allowed: (allowed::ALL.iter().zip(&menu.settings))
-                .filter(|(_, row)| row.on)
-                .map(|(allowed, _)| allowed.word.to_owned())
-                .collect(),
+            allowed: switches::chosen(&allowed::ALL, &menu.settings),
             at_login: menu.settings[allowed::ALL.len()].on,
         }))
     }

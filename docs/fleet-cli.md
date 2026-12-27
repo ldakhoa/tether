@@ -80,6 +80,10 @@ and why each is there; `worker forget` clears them and the learned counts. See
 [One supervisor for a Mac's workers](fleet-disposable-workers.md#one-supervisor-for-a-macs-workers)
 and [A parked worker slot](fleet-operations.md#a-parked-worker-slot).
 
+`tether-fleet join` puts a Linux machine, or a Windows PC through WSL 2, in a fleet with the link an
+administrator gets for it, and sets up the workers by itself:
+[Join with one command](fleet-disposable-workers.md#join-with-one-command).
+
 On [a Linux machine](fleet-disposable-workers.md#workers-on-a-linux-machine) the same commands keep
 Android emulators ready. The supervisor starts one `tether-fleet worker serve` per device there;
 `tether-fleet worker serve --help` lists its options. `tether-fleet service

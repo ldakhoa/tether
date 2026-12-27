@@ -17,6 +17,9 @@ tether join 'https://fleet.example.com/join-mac#SECRET'
 The page keeps the secret part covered. **Copy** copies the whole command, and the eye button shows it.
 A new Mac needs the command-line tools first: `brew install --formula ldakhoa/tether/tether`.
 
+On a Linux machine or a Windows PC the same link goes with `tether-fleet join`: see
+[Join with one command](fleet-disposable-workers.md#join-with-one-command) for those.
+
 It lists the Mac's simulators and emulators. Tick the ones the fleet gets, press Return, and turn on
 what else you allow:
 

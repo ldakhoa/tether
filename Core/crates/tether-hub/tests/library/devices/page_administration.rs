@@ -305,6 +305,11 @@ async fn a_change_on_the_page_holds_at_once_and_the_terminal_sees_the_same() {
     // A Mac: its token works at once, and is shown this once.
     let body = json!({"name": "Desk", "confirm": "Desk"});
     let added = ok(send(&fleet, &admin, "POST", "/api/v1/admin/hosts", body).await);
+    // The same link joins a Mac or, with the other program, a Linux machine.
+    let command = added["join"]["command"].as_str().unwrap();
+    let link = command.strip_prefix("tether join ").unwrap();
+    let linux = added["join"]["linux_command"].as_str().unwrap();
+    assert_eq!(linux, format!("tether-fleet join {link}"));
     let mac_token = added["token"].as_str().unwrap().to_owned();
     let mac = fleet
         .connect_actions(&mac_token, &page, actions.clone(), true)

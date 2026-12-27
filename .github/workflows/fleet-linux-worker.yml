@@ -8,6 +8,8 @@ on:
     branches: [main]
     paths:
       - "Core/crates/tether-android-host/**"
+      - "Core/crates/tether-fleet/src/join.rs"
+      - "Core/crates/tether-fleet/src/join/**"
       - "Core/crates/tether-fleet/src/workers/**"
       - "Core/crates/tether-service/**"
       - "Core/crates/tether-hub/src/http/devices/explain.rs"

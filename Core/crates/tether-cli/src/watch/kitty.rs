@@ -128,16 +128,7 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     Some((number(16)?, number(20)?))
 }
 
-/// The terminal's size, as `TIOCGWINSZ` reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Window {
-    pub rows: u16,
-    pub columns: u16,
-    /// Zero when the terminal does not say.
-    pub width: u16,
-    /// Zero when the terminal does not say.
-    pub height: u16,
-}
+pub use tether_fleet_client::tty::Window;
 
 /// The cells an image covers: the top left one (counted from 1) and how many each way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

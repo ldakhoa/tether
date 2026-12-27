@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
+import { FilterTabs } from './Filters.tsx';
 import { ConfirmChange, HubPanel, useHubRead } from './HubPanel.tsx';
 import { HubRefusal, message, segment } from './hubRequest.ts';
 import { agentStatus } from './macOperations.ts';
@@ -10,8 +11,31 @@ import {
   type HostUpdate, type JoinInstructions, type ManagedHost, type UpdateRow,
 } from './hostManagement.ts';
 
+const guide = 'https://github.com/ldakhoa/tether/blob/main/docs/';
+const systems = [{ value: 'mac', label: 'Mac' }, { value: 'linux', label: 'Linux' }, { value: 'windows', label: 'Windows' }];
+/// What to do with the command on each system, and what the computer needs before it.
+const steps: Record<string, { does: string; first: ReactNode }> = {
+  mac: {
+    does: 'Run this command in Terminal on that Mac. It asks which simulators and emulators to share.',
+    first: <>A new Mac needs Tether first: <code className="select-all">brew install --formula ldakhoa/tether/tether</code></>,
+  },
+  linux: {
+    does: 'Run this command on that machine. It checks the machine and asks which Android to lend: one emulator at a time, new for each use.',
+    first: <>A new machine needs <a className="underline" href={guide + 'fleet-cli.md#install'} target="_blank" rel="noreferrer">tether-fleet</a> and <a className="underline"
+      href={guide + 'fleet-disposable-workers.md#workers-on-a-linux-machine'} target="_blank" rel="noreferrer">an Android SDK</a> first.</>,
+  },
+  windows: {
+    does: 'Run this command in Ubuntu (WSL 2) on that PC. It checks the PC and asks which Android to lend: one emulator at a time, new for each use.',
+    first: <>A new PC needs Windows 11, Ubuntu and an Android SDK first: <a className="underline" href={guide + 'fleet-disposable-workers.md#a-windows-pc'}
+      target="_blank" rel="noreferrer">set up a Windows PC</a>.</>,
+  },
+};
+
 function JoinToken({ receipt, close }: { receipt: JoinInstructions; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [system, choose] = useState('mac');
+  const shown = steps[system];
+  const command = system === 'mac' ? receipt.join.command : receipt.join.linux_command;
   useLayoutEffect(() => {
     const sheet = dialog.current!;
     sheet.showModal();
@@ -24,18 +48,19 @@ function JoinToken({ receipt, close }: { receipt: JoinInstructions; close: () =>
   return <dialog ref={dialog} aria-labelledby="joined-name" onCancel={event => event.preventDefault()}
     className="max-h-[85dvh] w-[min(460px,92vw)] overflow-y-auto border border-border p-5 text-foreground wrap-anywhere">
     <h2 id="joined-name">Join {receipt.host.name}</h2>
-    <p className="my-3">{receipt.grants}</p>
-    <p>Run this command in Terminal on that Mac. It asks which simulators and emulators to share.</p>
-    <SecretField label="Join command" value={receipt.join.command} covered={receipt.join.command.replace(/'[^']*'/, "'••••••••••••'")} />
+    {system === 'mac' && <p className="my-3">{receipt.grants}</p>}
+    <div className="my-3"><FilterTabs ariaLabel="System of the computer" options={systems} value={system} onValueChange={choose} /></div>
+    <p className="mt-3">{shown.does}</p>
+    <SecretField key={system} label="Join command" value={command} covered={command.replace(/'[^']*'/, "'••••••••••••'")} />
     <p className="my-3 text-xs text-secondary">It works once, within {Math.round(receipt.join.expires_in / 60)} minutes, and won’t be shown again.</p>
-    <p className="my-3 text-xs text-secondary">A new Mac needs Tether first: <code className="select-all">brew install --formula ldakhoa/tether/tether</code></p>
-    <details className="my-3">
+    <p className="my-3 text-xs text-secondary">{shown.first}</p>
+    {system === 'mac' && <details className="my-3">
       <summary>Use the Tether app or a script instead</summary>
       <p className="mt-3">Enter this token in the app under Settings ▸ Remote ▸ Join Fleet. It stops working once the command above is run.</p>
       <SecretField label="Mac token" value={receipt.token} />
       <p>For a script, save it on the Mac in a file only you can read, and replace the file placeholder with that file’s path.</p>
       <code className="my-3 block">{receipt.command}</code>
-    </details>
+    </details>}
     <Button variant="outline" onClick={close}>Done</Button>
   </dialog>;
 }
@@ -166,10 +191,10 @@ export function ManageMacs({ allowed }: { allowed: boolean }) {
     <h2>Macs</h2>
     <div className="flex flex-wrap items-end gap-2 py-3">
       {allowed && <>
-        <label className="grid min-w-0 flex-1 basis-40 gap-1">New Mac name
+        <label className="grid min-w-0 flex-1 basis-40 gap-1">New computer name
           <Input value={name} autoComplete="off" onChange={event => write(event.target.value)} />
         </label>
-        <Button hub disabled={!name.trim()} aria-haspopup="dialog" onClick={() => { type(''); add(true); }}>Add Mac…</Button>
+        <Button hub disabled={!name.trim()} aria-haspopup="dialog" onClick={() => { type(''); add(true); }}>Add computer…</Button>
       </>}
       <Button variant="outline" onClick={read.reload} hub>Refresh Macs</Button>
     </div>
@@ -193,13 +218,13 @@ export function ManageMacs({ allowed }: { allowed: boolean }) {
       </div>)}
       <Updates hosts={hosts} allowed={allowed} refresh={read.reload} />
     </>}</HubPanel>
-    {adding && <ConfirmChange title={'Add ' + name.trim() + '?'} action="Add Mac" destructive={false}
+    {adding && <ConfirmChange title={'Add ' + name.trim() + '?'} action="Add computer" destructive={false}
       disabled={!allowed || confirm !== name.trim()} close={() => add(false)} confirm={async () => {
         show(await addHost(name, confirm));
         write('');
         read.reload();
       }}>
-      <p>Every fleet member can pair a browser with this Mac without anyone at the Mac approving.</p>
+      <p>Every fleet member can use what this computer offers without anyone there approving.</p>
       <label>Type the name to confirm<Input value={confirm} onChange={event => type(event.target.value)} autoComplete="off" /></label>
     </ConfirmChange>}
     {target && <ConfirmChange title={'Remove ' + target.name + '?'} action="Remove Mac" disabled={confirm !== target.name}

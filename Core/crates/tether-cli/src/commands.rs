@@ -4654,7 +4654,7 @@ pub static COMMANDS: &[Cmd] = &[
         ],
         max_positionals: 1,
         notes: "\
-Takes the link that Add Mac on the fleet page shows, or tether hub host add on the hub's computer. It
+Takes the link that Add computer on the fleet page shows, or tether hub host add on the hub's computer. It
 works once, within an hour. Then it lists this Mac's simulators and emulators: tick the ones the
 fleet gets. Everyone in the fleet can use those without asking you. Real devices are never offered.
 The token and the settings are kept for you, and it runs beside the Tether app.

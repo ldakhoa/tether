@@ -110,7 +110,7 @@ fn failed(message: impl Into<String>) -> Failure {
 fn live(request: &Request, json: bool) -> Result<i32, Failure> {
     if !cfg!(target_os = "macos") {
         return Err(failed(
-            "tether lend works on a Mac. A Linux machine lends Android devices that were set up before, with tether-fleet worker (docs/fleet-disposable-workers.md).",
+            "tether lend works on a Mac. A Linux machine lends Android emulators with tether-fleet join (docs/fleet-disposable-workers.md).",
         ));
     }
     let variable = |name: &str| std::env::var(name).ok();

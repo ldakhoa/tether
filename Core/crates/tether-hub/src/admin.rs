@@ -22,7 +22,7 @@ pub enum AdminError {
     #[error("There is no {kind} “{name}”.")]
     Missing { kind: &'static str, name: String },
     #[error(
-        "This link does not work any more. A link adds one Mac, within an hour. Ask an administrator of the fleet for a new one."
+        "This link does not work any more. A link adds one computer, within an hour. Ask an administrator of the fleet for a new one."
     )]
     Link,
     #[error(

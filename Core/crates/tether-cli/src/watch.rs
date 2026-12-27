@@ -41,6 +41,7 @@ use interact::{Flow, Interaction, Picture, Tail};
 use kitty::{Answer, Cells, Medium, Payload, Placing, Spot, Window};
 use panel::{Panes, Sides};
 use spool::Spool;
+pub(crate) use tether_fleet_client::tty::Event;
 use zoom::{View, Zoom};
 
 pub const DEFAULT_FPS: u32 = 10;
@@ -87,18 +88,6 @@ enum End {
     /// The tool's result, which is an error.
     Tool(Value),
     Failed(Failure),
-}
-
-/// What ended a wait.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Event {
-    /// Quit with this exit status.
-    Stop(i32),
-    Resized,
-    /// A frame or a notice may have arrived, or the time is up.
-    Woke,
-    /// The person typed, pasted or used the mouse: the bytes the terminal sent.
-    Input(Vec<u8>),
 }
 
 /// The terminal the view is drawn on.
@@ -1041,7 +1030,8 @@ fn check_terminal(spool: Option<Spool>, pixels: bool) -> Result<(Transmission, b
         let file = spool.write_named("probe-file", pixel).ok()?;
         Some((temporary, file))
     });
-    let detected = terminal.detect(
+    let detected = tty::detect(
+        &mut terminal,
         probes.as_ref().map(|(temporary, file)| kitty::Probes {
             temporary: spool::bytes(temporary),
             file: spool::bytes(file),

@@ -11,11 +11,13 @@
 //! A passcode is read the same way with the terminal's echo off ([`ask_passcode`]).
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 
 use tether_core::host::Passcode;
 use tether_core::terminal::{PasscodeReply, Question, Reply};
+/// Whether a person is at this command's terminal.
+pub use tether_fleet_client::tty::available;
 
 use hidden::Hidden;
 
@@ -38,17 +40,6 @@ pub trait Asker: Send {
     /// Asks `client`'s person for the passcode of `device`, without showing it
     /// ([`Question::Passcode`]).
     fn ask_passcode(&mut self, client: &str, device: &str) -> Option<PasscodeReply>;
-}
-
-/// Whether a person is at this command's terminal.
-pub fn available() -> bool {
-    std::io::stdin().is_terminal()
-        && std::io::stderr().is_terminal()
-        && OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/tty")
-            .is_ok()
 }
 
 /// The controlling terminal, opened for each question.
@@ -192,16 +183,6 @@ pub fn confirm(text: &str, question: &str) -> Option<bool> {
         return None;
     }
     confirm_on(&mut TtyConsole::open()?, text, question)
-}
-
-/// Asks the person at this terminal for one line. `None` when nobody is here.
-pub fn line(question: &str) -> Option<String> {
-    if !available() {
-        return None;
-    }
-    let mut console = TtyConsole::open()?;
-    console.show(question);
-    console.read_line()
 }
 
 /// Only "y" or "yes" is a yes; Return alone is a no.
