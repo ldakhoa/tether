@@ -31,6 +31,17 @@ let webTypingFixture = #"""
                 const field = document.querySelector('input'), notes = document.querySelector('textarea');
                 field.onfocus = () => report('webFocus');
                 field.onbeforeinput = event => {
+                  if (event.data === '5678' && field.value.length - (field.selectionEnd - field.selectionStart) + event.data.length > 4) {
+                    event.preventDefault();
+                  }
+                  if (field.value === '5678' && event.inputType === 'deleteContentBackward' && event.data === null &&
+                      field.selectionStart === 0 && field.selectionEnd === 4) {
+                    event.preventDefault();
+                    setTimeout(() => {
+                      if (field.value === '5678' && field.selectionStart === 1 && field.selectionEnd === 3 &&
+                          field.selectionDirection === 'backward') report('webDeleteRefused');
+                    }, 0);
+                  }
                   if (event.data === 'refuse') {
                     if (field.value === 'accepted') report('webKept');
                     event.preventDefault();
@@ -39,6 +50,11 @@ let webTypingFixture = #"""
                 };
                 field.oninput = () => {
                   if (field.value === 'accepted') report('webASCII');
+                  if (field.value === '1234') report('webDigits');
+                  if (field.value === '5678') setTimeout(() => {
+                    field.setSelectionRange(1, 3, 'backward');
+                    report('webSelected');
+                  }, 0);
                   if (field.value === 'đổi') report('webReplaced');
                   if (field.value === '') report('webCleared');
                   if (field.value === 'acceptedĐặng 東京🙂') report('webUnicode');

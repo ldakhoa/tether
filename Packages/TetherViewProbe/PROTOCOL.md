@@ -19,8 +19,10 @@ An older typing host rejects the unknown method. The client never retries with a
 An optional boolean `web` defaults to false. When true and the first responder belongs
 to a WKWebView, a fixed script in an isolated content world receives text as an argument.
 It checks the top document URL, focus and editability, dispatches a cancelable
-`beforeinput` and checks the resulting value after insertion. A replacement of a nonempty
-field needs a verifiable selection over the full value before a single edit. The socket worker waits
+`beforeinput` and checks the resulting value after insertion. A replacement selects the entire
+value before the event. An empty replacement announces a deletion. A refusal restores the
+previous selection only while the same field, value and prepared selection remain active.
+The socket worker waits
 up to 1.5 seconds for the callback. A timeout gives `unknown` and cannot undo an edit.
 
 The app checks the active window, first responder and UIKit edit permission on the main

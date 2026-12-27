@@ -82,8 +82,14 @@ struct SimulatorReplayKeyboardLiveTests {
                 }
             }
             try await session.tap(at: CGPoint(x: frame.midX, y: frame.midY))
-            try await Task.sleep(for: .seconds(1))
-            try #require(await session.pasteField()?.identifier == "codeField")
+            // The first keyboard animation on a new device can outlast one accessibility read.
+            let focusDeadline = ContinuousClock.now + .seconds(10)
+            var focused = await session.pasteField()
+            while focused?.identifier != "codeField" && ContinuousClock.now < focusDeadline {
+                try await Task.sleep(for: .milliseconds(250))
+                focused = await session.pasteField()
+            }
+            try #require(focused?.identifier == "codeField")
             await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
                 try await session.typeText("0000")
             }
@@ -166,11 +172,19 @@ struct SimulatorReplayKeyboardLiveTests {
                 try await session.typeText("refuse", route: .directReplace)
             }
             try await waitFor("webKept")
-            try await session.typeText("đổi", route: .directReplace)
+            await #expect(throws: Never.self) { try await session.typeText("1234", route: .directReplace) }
+            try await waitFor("webDigits")
+            await #expect(throws: Never.self) { try await session.typeText("5678", route: .directReplace) }
+            try await waitFor("webSelected")
+            await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
+                try await session.typeText("", route: .directReplace)
+            }
+            try await waitFor("webDeleteRefused")
+            await #expect(throws: Never.self) { try await session.typeText("đổi", route: .directReplace) }
             try await waitFor("webReplaced")
-            try await session.typeText("", route: .directReplace)
+            await #expect(throws: Never.self) { try await session.typeText("", route: .directReplace) }
             try await waitFor("webCleared")
-            try await session.typeText("accepted", route: .direct)
+            await #expect(throws: Never.self) { try await session.typeText("accepted", route: .direct) }
             try await waitFor("webASCII")
             await #expect(throws: Never.self) { try await session.typeText("Đặng 東京🙂") }
             try await waitFor("webUnicode")
