@@ -720,8 +720,10 @@ Keep the original baseline for screenshot comparisons, pixel coordinates or
 density tests. The smaller display is a Linux emulator profile. Container
 workers and the Mac's Android device templates have no such profile.
 
-To compare them, run the **Fleet live screen** workflow by hand once for each
-profile. It scrolls Settings six times per sample. The first H.264 sample is
+Run the **Fleet live screen** workflow by hand once for each profile. Both
+can run at the same time, though hosted machines vary in speed. For a direct
+comparison, run the check locally on the same machine for both profiles.
+It scrolls Settings six times per sample. The first H.264 sample is
 on a freshly started device. After the control checks, the same device runs
 three samples each of JPEG at up to 15 fps and H.264. `changedFps` counts visible changes
 per second. `fps` also counts repeated frames.

@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: fleet-live-screen-${{ github.ref }}
+  group: fleet-live-screen-${{ github.ref }}-${{ inputs.profile || 'phone' }}
   cancel-in-progress: true
 
 jobs:
