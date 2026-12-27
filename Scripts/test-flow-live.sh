@@ -176,6 +176,9 @@ elif [[ $platform == ios ]]; then
     if [[ $1 == services ]]; then
         TETHER_SIM_TESTS=1 TETHER_SIM_SERVICE_TESTS=1 TETHER_SIM_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
     elif [[ $1 == keyboard || $suite == FrameworkFieldTests ]]; then
+        if [[ $1 == keyboard && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+            test_command=(Scripts/heavy.sh /usr/bin/python3 -I Scripts/fixtures/keyboard_ready.py "$name" "$simulator" "${test_command[@]:1}")
+        fi
         TETHER_SIM_TESTS=1 TETHER_SIM_KEYBOARD_TESTS=1 TETHER_SIM_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
     else
         TETHER_REACH_LIVE_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
