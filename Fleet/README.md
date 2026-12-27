@@ -42,9 +42,19 @@ between sections is 12px and the card inset is 16px. Use `--page-inset`,
 `--section-gap` and `--card-inset` for those roles.
 
 Buttons, filter tabs and toolbar fields share `--control-height` (28px) on
-desktop, tablet and phone. On touch screens, center that visible surface in
-a `--touch-target` (44px) hit area. The hit area already includes 8px of padding
-above and below the button. A single row measures 45px with its divider.
+desktop, tablet and phone. Center header controls in a `--touch-target` (44px)
+hit area on touch screens. It already includes 8px above and below the button.
+A single header row measures 45px with its divider.
+
+At tablet widths, use the same spacing as desktop. Each expanded sidebar link
+fills a 28px row with a 1px gap between links. Keep the collapsed sidebar links
+44px tall on touch screens and the phone tabs 48px tall. Full-width disclosure
+rows in Resources use 8px above and below the label on desktop and tablet.
+
+On tablets, adjacent icons in the sidebar and Devices controls share the 4px
+gap so each tap target is 32px wide. When the Devices filters stack, each row
+uses half the 8px gap for a 36px tall target. Check that tapping either side of
+a gap activates the intended control.
 
 Check the Devices page with device creation, tags and selection enabled. Compare
 it with Builds, which uses the hub's HTML buttons. Test the smallest phone
