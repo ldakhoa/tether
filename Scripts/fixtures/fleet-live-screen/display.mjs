@@ -17,13 +17,16 @@ export function observe(canvas) {
         return gray
     }
     let before, began, stats
+    const event = e => { if (stats) stats[e.type]++ }
+    const types = ['pointerdown', 'pointermove', 'pointerup']
+    for (const type of types) window.addEventListener(type, event, true)
     context.drawImage = function (...args) {
         draw.apply(this, args)
         if (!stats) return
         stats.draws++
         if (!before) return
         const at = performance.now()
-        const now = sample(args[0])
+        const now = sample(canvas)
         let difference = 0
         for (let i = 0; i < now.length; i++) difference += Math.abs(now[i] - before[i])
         if (difference / now.length > 0.5) stats.changes++
@@ -33,7 +36,7 @@ export function observe(canvas) {
     window.measure = {
         start(visible) {
             before = visible && sample(canvas)
-            stats = { draws: 0, changes: visible ? 0 : null, samplingMs: 0 }
+            stats = { draws: 0, changes: visible ? 0 : null, samplingMs: 0, pointerdown: 0, pointermove: 0, pointerup: 0 }
             began = performance.now()
         },
         end() {
@@ -43,6 +46,7 @@ export function observe(canvas) {
         },
         stop() {
             context.drawImage = draw
+            for (const type of types) window.removeEventListener(type, event, true)
             delete window.measure
         },
     }

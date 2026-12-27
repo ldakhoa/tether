@@ -79,26 +79,41 @@ export async function dashboard({ origin, password, until, reserve, captured, sm
             return again && compare(home, again).apart < 4
         })
         await settings()
-        await until('Settings in the browser and Android', 25, async () => {
+        await pause(3500)
+        const settingsPage = await until('Settings in the browser and Android', 25, async () => {
             const page = await matches()
-            return page && compare(home, page).apart > 5
+            return page && compare(home, page).apart > 5 && compare(page, page).spread > 12 && page
         })
-        await pause(1500)
         await script(`(${observe.toString()})(arguments[0])`, canvas)
-        const drags = []
-        for (let i = 0; i < 6; i++) {
-            const [start, end] = i % 2 ? [-0.15, 0.25] : [0.25, -0.15]
-            drags.push(move(start, 0), { type: 'pointerDown', button: 0 },
-                move(end, 320), { type: 'pointerUp', button: 0 }, { type: 'pause', duration: 400 })
+        const swipe = async down => {
+            const [from, to] = down ? [-0.16, 0.28] : [0.28, -0.16]
+            await request('/actions', { actions: [{
+                type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' },
+                actions: [move(from, 0), { type: 'pointerDown', button: 0 },
+                    move(to, 320), { type: 'pointerUp', button: 0 }],
+            }] })
+            await pause(400)
         }
+        await script('window.measure.start(true)')
+        await swipe(false)
+        await pause(2000)
+        const probe = await script('return window.measure.end()')
+        say('browser probe ' + JSON.stringify({ profile, ...probe, android: compare(settingsPage, captured()).apart,
+            shown: compare(settingsPage, await picture()).apart }))
+        await until('the first Settings swipe to move both screens', 20, async () => {
+            const moved = await matches()
+            return moved && compare(settingsPage, moved).apart > 1
+        })
+        await swipe(true)
+        await pause(2000)
         for (let round = 0; round < 5; round++) {
             const visible = round % 2 === 0
             await script('window.measure.start(arguments[0])', visible)
-            await request('/actions', { actions: [{
-                type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: drags,
-            }] })
+            for (let i = 0; i < 6; i++) await swipe(i % 2 === 1)
             const result = await script('return window.measure.end()')
             say('browser scroll ' + JSON.stringify({ profile, round, ...result }))
+            assert.equal(result.pointerdown, 6)
+            assert.equal(result.pointerup, 6)
             assert.ok(result.draws >= 2 && (!visible || result.changes >= 2))
             await pause(1500)
         }
