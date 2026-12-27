@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { APP } from './fleet.mjs'
 import { shownWords, until } from './steps.mjs'
 
@@ -20,6 +21,46 @@ const KEYBOARD = 'uptime; settings get secure default_input_method; ' +
     'logcat -d -t 6000 | grep -iE "Timeout waiting for IME|ANR in|not responding|am_kill|Killing|Force stopping|has died|installPackage|inputmethod.*(Start proc|died)|Fatal signal|FATAL" | cut -c1-200 | tail -n 14'
 const MISSING = flow('Look for a button that is not there', `launch: ${APP}`,
     'visible: {label: Sign in, within: 60}', 'visible: {label: Not in this app, within: 3}')
+
+// A nested AVD can show its launcher while Android is still using both
+// virtual CPUs for startup. Check before acquiring it, never replay a flow.
+export async function readyForFlow(fleet, { wait = delay, now = () => performance.now(), usage = cpuTime } = {}) {
+    const [offered] = await fleet.ready(1)
+    if (process.env.CHECK_WSL_LOAD !== '1') return
+    const slot = offered.slot
+    const { device, generation } = await fleet.record(slot)
+    assert.ok(device && generation, 'missing emulator identity')
+    const { pid } = await fleet.emulator(device) ?? {}
+    assert.ok(Number.isSafeInteger(pid) && pid > 0, 'missing emulator process')
+    const start = now()
+    let before = usage(pid)
+    let at = start
+    let spare = 0
+    while (now() - start < 240_000) {
+        await wait(3000)
+        const used = usage(pid)
+        const measured = now()
+        const cores = (used - before) / (measured - at)
+        console.log(`WSL startup after ${Math.round((measured - start) / 1000)} s: ${cores.toFixed(2)} cores`)
+        assert.ok(Number.isFinite(cores) && cores >= 0, 'invalid emulator CPU sample')
+        spare = cores < 1 ? spare + 1 : 0
+        if (spare === 3 && measured - start <= 240_000) {
+            const current = await fleet.record(slot)
+            assert.ok(current.state === 'ready' && current.generation === generation && current.device === device &&
+                (await fleet.emulator(device))?.pid === pid, 'emulator changed during startup')
+            return
+        }
+        before = used
+        at = measured
+    }
+    throw new Error('The WSL emulator did not settle before the flow')
+}
+
+function cpuTime(pid) {
+    // Linux /proc reports user and system time in hundredths of a second.
+    const fields = readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /, '').split(' ')
+    return (Number(fields[11]) + Number(fields[12])) * 10
+}
 
 /// The flow action's own script, with what a job gives it. Returns its exit status, the JUnit
 /// report and the other outputs.
@@ -61,6 +102,7 @@ export async function flows(fleet, steps, { apk }) {
     })
 
     await steps.run('ci-pass', 'a CI job uploads its build, runs a flow and gets a JUnit report', { needs: ['ready', 'login'] }, async () => {
+        if (process.env.CHECK_WSL_LOAD === '1') await readyForFlow(fleet)
         const job = await action(fleet, 'ci-pass', { FLOWS: join(fleet.folder, 'sign-in.yaml'), UPLOAD: apk })
         fleet.build = job.outputs['build-id']
         assert.equal(job.status, 0, job.text)
@@ -71,7 +113,7 @@ export async function flows(fleet, steps, { apk }) {
 
     await steps.run('ci-fail', 'a second CI job whose expectation fails ends with 1 and says which', { needs: ['ready', 'login'] }, async () => {
         // The job waits five minutes for a device at most, and a slow machine needs longer to start one.
-        await fleet.ready(1)
+        await readyForFlow(fleet)
         const job = await action(fleet, 'ci-fail', {
             FLOWS: join(fleet.folder, 'missing.yaml'), ...fleet.build ? { BUILD: fleet.build } : { UPLOAD: apk },
         })
@@ -147,7 +189,7 @@ export async function runFlow(fleet, name, file) {
 export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one', needs = ['ready', 'login'] }) {
     await steps.run('clean', 'a new lease finds a device without the app of the jobs before it', { needs }, async () => {
         // A slot that is starting its next device is not listed yet, and a connect does not wait for it.
-        await fleet.ready(1)
+        await readyForFlow(fleet)
         await fleet.connect(name)
         const held = await fleet.slotOf(name)
         const { status } = await fleet.device(name, ['launch', APP], { status: null })

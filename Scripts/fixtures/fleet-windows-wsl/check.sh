@@ -22,4 +22,5 @@ if [[ ${1:-} == screen ]]; then
     export CHECK_DEX=$CHECK_BUILT/agent.dex CHECK_OUT=$HOME/out/screen
     exec node "$here/../fleet-live-screen/check.mjs"
 fi
+export CHECK_WSL_LOAD=1
 exec "$here/../fleet-linux-worker/run.sh" account
