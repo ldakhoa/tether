@@ -27,7 +27,9 @@ export async function waitForKeyboardGuest(name, env, run = execFileSync, now = 
         if (set !== current) throw new Error('Keyboard simulator set changed')
         const began = now()
         try {
-            bounded('/usr/bin/xcrun', ['simctl', 'spawn', id, 'launchctl', 'list'],
+            // A fast launchctl reply does not mean the guest can answer a
+            // preference request. Exercise defaults without changing a setting.
+            bounded('/usr/bin/xcrun', ['simctl', 'spawn', id, 'defaults', 'domains'],
                 { timeout: 15_000, killSignal: 'SIGKILL', stdio: 'ignore' })
             quick = now() - began < 1000 ? quick + 1 : 0
         } catch (error) {

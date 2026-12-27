@@ -20,7 +20,7 @@ function fixture(times, row = () => target) {
             assert.deepEqual(args, ['simctl', 'list', 'devices', '-j'])
             return JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-5': [row(probes.length)] } })
         }
-        assert.deepEqual(args, ['simctl', 'spawn', id, 'launchctl', 'list'])
+        assert.deepEqual(args, ['simctl', 'spawn', id, 'defaults', 'domains'])
         assert.equal(options.stdio, 'ignore')
         probes.push(options.timeout)
         const value = times.shift()

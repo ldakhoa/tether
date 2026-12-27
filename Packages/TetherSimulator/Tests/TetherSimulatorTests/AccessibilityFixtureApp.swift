@@ -118,6 +118,8 @@ enum AccessibilityFixtureApp {
 
         final class CodeViewController: UIViewController, UITextFieldDelegate {
             private let field = TypingField(frame: CGRect(x: 30, y: 120, width: 260, height: 48))
+            private let status = UILabel(frame: CGRect(x: 30, y: 80, width: 260, height: 32))
+            private var rejectedZeros = 0
 
             override func viewDidAppear(_ animated: Bool) {
                 super.viewDidAppear(animated)
@@ -130,6 +132,8 @@ enum AccessibilityFixtureApp {
             override func viewDidLoad() {
                 super.viewDidLoad()
                 view.backgroundColor = .white
+                status.text = "Code"
+                view.addSubview(status)
                 field.autocorrectionType = .no
                 field.borderStyle = .roundedRect
                 field.delegate = self
@@ -159,6 +163,16 @@ enum AccessibilityFixtureApp {
                 if string == "é!" {
                     textField.text = "handled"
                     return false
+                }
+                if string == "é0" {
+                    let original = textField.text == "1234"
+                    let whole = range == NSRange(location: 0, length: 4)
+                    let first = status.accessibilityIdentifier == "rejectedZeros4"
+                    status.accessibilityIdentifier = original && whole && first ? "refusedReplacement" : "otherRefusal"
+                }
+                if !string.isEmpty && string.allSatisfy({ $0 == "0" }) {
+                    rejectedZeros += string.count
+                    status.accessibilityIdentifier = "rejectedZeros" + String(rejectedZeros)
                 }
                 return !string.contains("0")
             }

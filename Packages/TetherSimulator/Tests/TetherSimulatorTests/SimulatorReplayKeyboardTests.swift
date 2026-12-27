@@ -104,6 +104,11 @@ struct KeyboardFixturePreparationTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         _ = try await AccessibilityFixtureApp.build(in: root.appending(path: "native"))
         _ = try await AccessibilityFixtureApp.build(in: root.appending(path: "web"), identifier: webFixtureIdentifier, fixture: webTypingFixture)
+        // Build the reader before the disposable VM has a running guest.
+        let env = ProcessInfo.processInfo.environment
+        if env["GITHUB_ACTIONS"] == "true" && env["RUNNER_ENVIRONMENT"] == "github-hosted" {
+            _ = try await SimulatorAccessibilityHelper.ensureBuilt(in: SimulatorAccessibilityHelper.cacheDirectory)
+        }
     }
 }
 
@@ -143,6 +148,20 @@ struct SimulatorReplayKeyboardLiveTests {
         throw DeviceError.operationFailed("The test iPhone did not enable accessibility.")
     }
 
+    // Check the guest preferences service before launching either keyboard fixture.
+    @Test(.timeLimit(.minutes(2))) func resetsTheDisposableSimulatorsSelectionWithoutChangingLanguages() async throws {
+        try await requireDisposableDevice()
+        try await SimulatorSessionLiveTests().withSession { session in
+            let original = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
+            try await session.guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "KeyboardLastUsed", "-string", "emoji"],
+                                          operation: "to select a test keyboard")
+            try #require(try await session.hasRecentKeyboard())
+            try await session.resetRecentKeyboard()
+            #expect(try await !session.hasRecentKeyboard())
+            #expect(try await session.guest.readDefault(domain: "-g", key: "AppleLanguages") == original)
+        }
+    }
+
     // Opening the first keyboard on a hosted runner can take longer than
     // a normal tap. Check that separately in an installation with no edits.
     // The tests below still find and tap an unfocused field in a fresh app.
@@ -153,6 +172,7 @@ struct SimulatorReplayKeyboardLiveTests {
         let app = try await keyboardApp(in: root, web: false)
         try await SimulatorSessionLiveTests().withSession { session in
             try await prepareForTyping(session.guest)
+            try #require(await session.startAccessibilityReader())
             try await session.installApp(at: app)
             var options = AppLaunchOptions()
             options.arguments = ["--check-typing", "--open-keyboard"]
@@ -174,6 +194,13 @@ struct SimulatorReplayKeyboardLiveTests {
             }
             try #require(consecutive == 3)
             try await session.uninstallApp(bundleID: AccessibilityFixtureApp.bundleID)
+            // The first page also starts the simulator's WebKit processes.
+            // Verify one fresh install without focus or edits before testing typing.
+            let web = try await keyboardApp(in: root, web: true)
+            try await session.installApp(at: web)
+            try await session.launchApp(bundleID: webFixtureIdentifier, options: AppLaunchOptions())
+            try await waitForWebState("webReady", in: session, within: .seconds(90))
+            try await session.uninstallApp(bundleID: webFixtureIdentifier)
         }
     }
 
@@ -200,6 +227,7 @@ struct SimulatorReplayKeyboardLiveTests {
                         break
                     }
                 }
+                // real-time: wait for the simulator to present the field at the hit point.
                 try await Task.sleep(for: .milliseconds(300))
             }
             let frame = try #require(field).frame
@@ -209,6 +237,7 @@ struct SimulatorReplayKeyboardLiveTests {
                 while true {
                     let found = try await session.uiTree().flattened()
                     if accept(found) || ContinuousClock.now >= deadline { return found }
+                    // real-time: UIKit publishes the edited field to accessibility asynchronously.
                     try await Task.sleep(for: .milliseconds(100))
                 }
             }
@@ -224,6 +253,10 @@ struct SimulatorReplayKeyboardLiveTests {
             await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
                 try await session.typeText("0000")
             }
+            // A warning alone cannot tell a refusal from a simulator still delivering key events.
+            let rejected = try await elements { $0.contains { $0.identifier == "rejectedZeros4" } }
+            try #require(rejected.contains { $0.identifier == "rejectedZeros4" })
+            try #require(rejected.contains { $0.identifier == "codeField" && ($0.value ?? "").isEmpty })
             try await session.typeText("1234")
             let code = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "1234" } }
                 .first { $0.identifier == "codeField" }
@@ -233,8 +266,12 @@ struct SimulatorReplayKeyboardLiveTests {
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
                 try await session.typeText("é0", route: .directReplace)
             }
-            let preserved = try await session.uiTree().flattened().first { $0.identifier == "codeField" }
-            #expect(preserved?.value == "1234")
+            let refusal = try await elements { tree in
+                tree.contains { $0.identifier == "refusedReplacement" } && tree.contains { $0.identifier == "codeField" }
+            }
+            try #require(refusal.contains { $0.identifier == "refusedReplacement" })
+            let preserved = try #require(refusal.first { $0.identifier == "codeField" })
+            #expect(preserved.value == "1234")
             try await session.typeText("đổi", route: .directReplace)
             let changed = try await elements { $0.contains { $0.identifier == "codeField" && $0.value == "đổi" } }
             #expect(changed.contains { $0.identifier == "codeField" && $0.value == "đổi" })
@@ -250,10 +287,10 @@ struct SimulatorReplayKeyboardLiveTests {
             await #expect(throws: DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")) {
                 try await session.typeText("é!")
             }
-            let handled = try await session.uiTree().flattened().first { $0.identifier == "codeField" }
-            #expect(handled?.value == "handled")
+            let handled = try await elements { $0.contains { $0.identifier == "codeField" } }
+            #expect(handled.first { $0.identifier == "codeField" }?.value == "handled")
             for name in ["secureField", "notesField", "boundField"] {
-                let tree = try await session.uiTree().flattened()
+                let tree = try await elements { $0.contains { $0.identifier == name } }
                 let target = try #require(tree.first { $0.identifier == name }).frame
                 try await session.tap(at: CGPoint(x: target.midX, y: target.midY))
                 // real-time: let UIKit move focus to fields that cannot expose verified text, including secure fields.
@@ -285,13 +322,9 @@ struct SimulatorReplayKeyboardLiveTests {
             try await prepareForTyping(session.guest)
             try await session.installApp(at: app)
             try await session.launchApp(bundleID: identifier, options: AppLaunchOptions())
+            session.prepareForInput()
             func waitFor(_ status: String) async throws {
-                let deadline = ContinuousClock.now + .seconds(20)
-                while ContinuousClock.now < deadline {
-                    if let tree = try? await session.uiTree(), tree.flattened().contains(where: { $0.identifier == status }) { return }
-                    try await Task.sleep(for: .milliseconds(250))
-                }
-                throw DeviceError.operationFailed("Web fixture did not reach \(status)")
+                try await waitForWebState(status, in: session, within: .seconds(20))
             }
             try await waitFor("webReady")
             await #expect(throws: DeviceError.self) { try await session.typeText("unfocused") }
@@ -338,16 +371,13 @@ struct SimulatorReplayKeyboardLiveTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(2))) func resetsTheDisposableSimulatorsSelectionWithoutChangingLanguages() async throws {
-        try await requireDisposableDevice()
-        try await SimulatorSessionLiveTests().withSession { session in
-            let original = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
-            try await session.guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "KeyboardLastUsed", "-string", "emoji"],
-                                          operation: "to select a test keyboard")
-            try #require(try await session.hasRecentKeyboard())
-            try await session.resetRecentKeyboard()
-            #expect(try await !session.hasRecentKeyboard())
-            #expect(try await session.guest.readDefault(domain: "-g", key: "AppleLanguages") == original)
+    private func waitForWebState(_ status: String, in session: SimulatorSession, within limit: Duration) async throws {
+        let deadline = ContinuousClock.now + limit
+        while ContinuousClock.now < deadline {
+            if let tree = try? await session.uiTree(), tree.flattened().contains(where: { $0.identifier == status }) { return }
+            // real-time: WebKit reports its state through the fixture's accessibility labels.
+            try await Task.sleep(for: .milliseconds(250))
         }
+        throw DeviceError.operationFailed("Web fixture did not reach \(status)")
     }
 }
