@@ -53,11 +53,13 @@ struct SimulatorReplayKeyboardLiveTests {
     }
 
     @Test(.timeLimit(.minutes(3))) func distinguishesRejectedAndAcceptedTyping() async throws {
+        let began = ContinuousClock.now
         try await requireDisposableDevice()
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-typing-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let app = try await AccessibilityFixtureApp.build(in: directory)
+        print("Native fixture ready", began.duration(to: .now))
         try await SimulatorSessionLiveTests().withSession { session in
             try await skipKeyboardIntroduction(session.guest)
             try await session.installApp(at: app)
@@ -72,6 +74,7 @@ struct SimulatorReplayKeyboardLiveTests {
                 try await Task.sleep(for: .milliseconds(300))
             }
             let frame = try #require(field).frame
+            print("Native field ready", began.duration(to: .now))
             /// The tree once `accept` takes it, or the last one read when it never does.
             func elements(until accept: ([UIElement]) -> Bool) async throws -> [UIElement] {
                 let deadline = ContinuousClock.now + .seconds(10)
@@ -90,6 +93,7 @@ struct SimulatorReplayKeyboardLiveTests {
                 focused = await session.pasteField()
             }
             try #require(focused?.identifier == "codeField")
+            print("Native focus ready", began.duration(to: .now))
             await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
                 try await session.typeText("0000")
             }
@@ -142,6 +146,7 @@ struct SimulatorReplayKeyboardLiveTests {
     }
 
     @Test(.timeLimit(.minutes(3))) func verifiesWebEditsInsideTheFocusedPage() async throws {
+        let began = ContinuousClock.now
         try await requireDisposableDevice()
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-web-typing-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -154,6 +159,7 @@ struct SimulatorReplayKeyboardLiveTests {
             try await session.installApp(at: app)
             try await session.launchApp(bundleID: identifier, options: AppLaunchOptions())
             func waitFor(_ status: String) async throws {
+                print("Waiting for", status, began.duration(to: .now))
                 let deadline = ContinuousClock.now + .seconds(20)
                 while ContinuousClock.now < deadline {
                     if let tree = try? await session.uiTree(), tree.flattened().contains(where: { $0.identifier == status }) { return }
@@ -207,13 +213,17 @@ struct SimulatorReplayKeyboardLiveTests {
     }
 
     @Test(.timeLimit(.minutes(2))) func resetsTheDisposableSimulatorsSelectionWithoutChangingLanguages() async throws {
+        let began = ContinuousClock.now
         try await requireDisposableDevice()
         try await SimulatorSessionLiveTests().withSession { session in
             let original = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
+            print("Read language settings", began.duration(to: .now))
             try await session.guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "KeyboardLastUsed", "-string", "emoji"],
                                           operation: "to select a test keyboard")
             try #require(try await session.hasRecentKeyboard())
+            print("Selected keyboard", began.duration(to: .now))
             try await session.resetRecentKeyboard()
+            print("Cleared keyboard", began.duration(to: .now))
             #expect(try await !session.hasRecentKeyboard())
             #expect(try await session.guest.readDefault(domain: "-g", key: "AppleLanguages") == original)
         }
