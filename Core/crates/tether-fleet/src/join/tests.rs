@@ -23,6 +23,8 @@ struct Bench {
     /// What a person does with the menu; None when nobody is here.
     keys: Option<&'static [u8]>,
     says_yes: bool,
+    /// Whether `worker empty` leaves a device behind.
+    stuck: Cell<bool>,
     shown: RefCell<Vec<String>>,
 }
 
@@ -55,6 +57,7 @@ impl Bench {
             exchanged: RefCell::default(),
             keys: None,
             says_yes: false,
+            stuck: Cell::default(),
             shown: RefCell::default(),
         }
     }
@@ -66,6 +69,15 @@ impl Bench {
     fn run(&self, words: &[&str]) -> Result<i32, Failure> {
         let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
         let request = Request::parse(&words).map_err(usage)?;
+        self.with(|world| world.run(&request))
+    }
+
+    /// What `status --json` says.
+    fn told(&self) -> Value {
+        self.with(|world| world.told(&self.record(), &world.workers()))
+    }
+
+    fn with<T>(&self, act: impl FnOnce(&World) -> T) -> T {
         let checks = || {
             (self.problem.iter())
                 .map(|problem| Check::new("serve_acceleration", Status::Fail, *problem))
@@ -88,6 +100,14 @@ impl Bench {
             // Whatever is written has to be a file that the workers take.
             let file = WorkersFile::load(Path::new(words[1]))?;
             let running = self.installed.borrow().is_some();
+            if words[0] == "empty" {
+                std::fs::create_dir(file.pool.join(crate::workers::paths::POOL_DRAIN)).unwrap();
+                let report = json!({"report": ["Slot 1 could not be recovered."]});
+                return Ok((!self.stuck.get(), report));
+            }
+            if let ("check", Some(problem)) = (words[0], self.problem) {
+                return Ok((false, json!({"problems": [problem], "warnings": []})));
+            }
             let slot = json!({"state": self.slots.get(), "bookable": self.slots.get() == "ready"});
             Ok((
                 true,
@@ -95,7 +115,7 @@ impl Bench {
                     "slots": vec![slot; if running { file.limits.total.into() } else { 0 }]}),
             ))
         };
-        World {
+        act(&World {
             folder: self.folder(),
             checks: &checks,
             images: self.images.clone(),
@@ -106,8 +126,7 @@ impl Bench {
             worker: &worker,
             run_here: &|_| Ok(42),
             pause: &|_| {},
-        }
-        .run(&request)
+        })
     }
 
     fn refused(&self, words: &[&str]) -> String {
@@ -338,4 +357,49 @@ fn words_that_do_not_go_together_are_refused() {
         let said = bench.refused(words);
         assert!(said.contains(told), "{words:?}: {said}");
     }
+}
+
+#[test]
+fn what_was_allowed_can_be_withdrawn_on_a_machine_that_is_short_of_something() {
+    let mut bench = Bench::new();
+    bench.run(&[LINK, "--yes", "--allow", "adb"]).unwrap();
+    bench.problem = Some("3 GB of disk are free.");
+    bench.memory_gb = 3.9;
+    bench.run(&["--yes", "--allow", "none"]).unwrap();
+    assert_eq!(bench.file()["limits"]["offer"], json!([]));
+    assert_eq!(bench.installs.get(), 2);
+    // One more device still needs a machine that can carry it.
+    assert!(bench.refused(&[SECOND, "--yes"]).contains("3 GB of disk"));
+    bench.images.clear();
+    let refused = bench.refused(&["--yes", "--allow", "screen"]);
+    assert!(refused.contains("sdkmanager"), "{refused}");
+    assert!(!refused.contains("The link was not used"), "{refused}");
+}
+
+#[test]
+fn a_machine_that_could_not_leave_lends_again() {
+    let bench = Bench::new();
+    bench.run(&[LINK, "--yes"]).unwrap();
+    bench.stuck.set(true);
+    let refused = bench.refused(&["leave", "--yes"]);
+    assert!(refused.contains("could not be recovered"), "{refused}");
+    let drain = bench
+        .folder()
+        .pool()
+        .join(crate::workers::paths::POOL_DRAIN);
+    assert!(drain.is_dir());
+    bench.run(&["--yes"]).unwrap();
+    assert!(!drain.exists());
+    assert_eq!(bench.installs.get(), 2);
+}
+
+#[test]
+fn a_machine_is_joined_before_its_first_device_is_ready() {
+    let bench = Bench::new();
+    bench.slots.set("starting");
+    assert_eq!(bench.run(&[LINK, "--yes", "--json"]).unwrap(), exit::OK);
+    let told = bench.told();
+    assert_eq!((&told["joined"], &told["ready"]), (&json!(true), &json!(0)));
+    bench.slots.set("ready");
+    assert_eq!(bench.told()["ready"], 1);
 }

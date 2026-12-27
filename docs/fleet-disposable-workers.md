@@ -742,7 +742,8 @@ What else is allowed?
   `tether-fleet join leave` stops it and deletes everything but the SDK; an administrator then removes the
   computer from the hub.
 - A script names the answers: `--android 36,35`, `--allow installs,screen,adb` or `--allow none`, and
-  `--yes`. Without `--allow` a new machine allows `installs`.
+  `--yes`. Without `--allow` a new machine allows `installs`. With `--json`, `joined` says that the
+  machine has its place in the fleet, and `ready` how many devices can be borrowed now.
 - `--foreground` runs it in the terminal until Control-C, for a machine without systemd.
 
 It writes a [workers file](#the-workers-file), the tokens and the pool to

@@ -315,6 +315,18 @@ impl World<'_> {
         Ok(Some(link))
     }
 
+    /// Refuses a change that would leave nothing to lend. Anything else that is wrong with the
+    /// machine is said later and stops no change, which may withdraw what was allowed.
+    fn check_images(&self) -> Result<(), Failure> {
+        if self.images.is_empty() {
+            return Err(failed(format!(
+                "{} Nothing was changed. tether-fleet join leave ends the lending.",
+                no_image()
+            )));
+        }
+        Ok(())
+    }
+
     /// Refuses what could not work, before the link is used.
     fn check_machine(&self, devices: usize) -> Result<(), Failure> {
         let mut problems: Vec<String> = (self.checks)()
@@ -323,7 +335,7 @@ impl World<'_> {
             .map(|check| format!("  - {}", check.message))
             .collect();
         if problems.is_empty() && self.images.is_empty() {
-            problems.push(format!("  - No system image of a whole API level is installed. Install one with sdkmanager, such as system-images;android-36;google_apis;{}.", crate::android::abi().unwrap_or("x86_64")));
+            problems.push(format!("  - {}", no_image()));
         }
         if !problems.is_empty() {
             return Err(failed(format!(
@@ -360,7 +372,11 @@ impl World<'_> {
         let link = self.link(request, record.as_ref())?;
         let devices = record.as_ref().map_or(0, |record| record.devices.len());
         let devices = devices + usize::from(link.is_some());
-        self.check_machine(devices)?;
+        if link.is_some() {
+            self.check_machine(devices)?;
+        } else {
+            self.check_images()?;
+        }
         let no_service = self.service.missing();
         let before = record.as_ref().map_or_else(
             || Choice {
@@ -411,7 +427,7 @@ impl World<'_> {
         }
         let old = record.as_ref().map(|record| record.choice.clone());
         let record = self.enroll(link.as_ref(), record, choice)?;
-        let started = self.start(&record, request.json).map_err(|problem| {
+        let started = self.start(&record, link.is_some(), request.json).map_err(|problem| {
             // What ran before goes on, so `status` has to tell what that allows.
             let choice = old.unwrap_or_else(|| record.choice.clone());
             let kept = (Record { choice, ..record.clone() }).save(&self.folder);
@@ -571,9 +587,15 @@ impl World<'_> {
         Ok(record)
     }
 
-    /// Writes the workers file and starts the service. None when the workers are to run in this
+    /// Writes the workers file and starts the service. `adds` is whether a device was added, for
+    /// which the machine has to be right. None when the workers are to run in this
     /// terminal; else what is still for the person to do.
-    fn start(&self, record: &Record, json: bool) -> Result<Option<Vec<String>>, String> {
+    fn start(
+        &self,
+        record: &Record,
+        adds: bool,
+        json: bool,
+    ) -> Result<Option<Vec<String>>, String> {
         let say = |text: &str| {
             if !json {
                 eprintln!("{text}");
@@ -581,7 +603,7 @@ impl World<'_> {
         };
         let path = self.folder.workers();
         let before = files::read_own(&path, crate::workers::config::MAX_FILE)?;
-        let prepared = self.prepare(record);
+        let prepared = self.prepare(record, adds);
         let result = match prepared {
             Ok(warnings) => {
                 for warning in warnings {
@@ -608,8 +630,16 @@ impl World<'_> {
     }
 
     /// Makes the pool, the recipes and the workers file, and checks them. Answers with warnings.
-    fn prepare(&self, record: &Record) -> Result<Vec<String>, String> {
+    fn prepare(&self, record: &Record, adds: bool) -> Result<Vec<String>, String> {
         files::private_folder(&self.folder.pool())?;
+        // `leave` drains the pool, and may have stopped before it could delete it.
+        let drain = self.folder.pool().join(crate::workers::paths::POOL_DRAIN);
+        match std::fs::remove_dir(&drain) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("Could not delete {}: {error}", drain.display()));
+            }
+            _ => {}
+        }
         // A pool takes recipes once it has slots.
         for slot in 1..=record.devices.len() {
             files::private_folder(&self.folder.pool().join(slot.to_string()))?;
@@ -628,7 +658,11 @@ impl World<'_> {
         for verb in ["setup", "check"] {
             let (ok, said) = self.work(verb, &[])?;
             if !ok {
-                return Err(sentences(&said));
+                // The file is this command's own, so what `check` finds is the machine's.
+                if adds || verb == "setup" {
+                    return Err(sentences(&said));
+                }
+                warnings.push(sentences(&said));
             }
             warnings.extend(texts(&said["warnings"]));
         }
@@ -673,7 +707,8 @@ impl World<'_> {
 
     fn told(&self, record: &Record, workers: &Value) -> Value {
         json!({
-            "joined": workers["running"] == true && usable(workers) > 0,
+            // Its place in the fleet, which it has from the link on. `ready` is what it lends now.
+            "joined": true,
             "hub": record.hub,
             "hosts": record.devices,
             "android": record.choice.android,
@@ -799,6 +834,13 @@ impl World<'_> {
         }
         Ok(exit::OK)
     }
+}
+
+fn no_image() -> String {
+    format!(
+        "No system image of a whole API level is installed. Install one with sdkmanager, such as system-images;android-36;google_apis;{}.",
+        crate::android::abi().unwrap_or("x86_64")
+    )
 }
 
 fn emulators(count: usize) -> String {
