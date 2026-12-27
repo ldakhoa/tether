@@ -25,7 +25,7 @@ jobs:
           test "$FLEET_RUNNER" = github-hosted
           defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false
           test "$(defaults read com.apple.iphonesimulator PasteboardAutomaticSync)" = 0
-      - name: Select the newest installed runtime for iPhone 17
+      - name: Check the iOS 26.2 runtime for the same iPhone 17
         run: |
           set -eo pipefail
           developer="$(xcode-select -p)"
@@ -37,8 +37,8 @@ jobs:
               | select(any(.supportedDeviceTypes[]?; .identifier == "com.apple.CoreSimulator.SimDeviceType.iPhone-17"))
               | .identifier
               | capture("^com[.]apple[.]CoreSimulator[.]SimRuntime[.]iOS-(?<major>[0-9]{2})-(?<minor>[0-9]+)$")
-              | [.major, .minor] | map(tonumber) | select(.[0] >= 26)]
-            | max | if . then join("-") else error("No iPhone 17 runtime for iOS 26 or newer") end')"
+              | [.major, .minor] | map(tonumber) | select(. == [26, 2])]
+            | max | if . then join("-") else error("No iOS 26.2 runtime for iPhone 17") end')"
           echo "FLOW_IOS=$version" >> "$GITHUB_ENV"
       # Let CoreSimulator finish the runtime caches on this fresh VM before
       # testing a cold device. Leave installed runtimes and existing caches intact.
