@@ -87,6 +87,15 @@ jobs:
       - name: Build the hub and the worker
         working-directory: Core
         run: cargo build --locked -j 4 -p tether-hub -p tether-fleet --bins
+      - name: Build the hub's device page and dashboard for the manual browser check
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          chromedriver --version
+          docker build --target page -f Tools/tether-distribution/hub/Dockerfile -t local-device-page .
+          page=$(docker create local-device-page)
+          trap 'docker rm "$page"' EXIT
+          docker cp "$page:/src/Packages/TetherRemote/Sources/TetherRemoteHost/Web" "$RUNNER_TEMP/web"
+          echo "CHECK_WEB=$RUNNER_TEMP/web" >> "$GITHUB_ENV"
       - name: Watch and touch an emulator
         timeout-minutes: 20
         env:
@@ -94,7 +103,13 @@ jobs:
           CHECK_FLEET: Core/target/debug/tether-fleet
           CHECK_DEX: Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex
           CHECK_OUT: ${{ runner.temp }}/fleet-live-screen
-        run: node Scripts/fixtures/fleet-live-screen/check.mjs
+        run: |
+          if [ -n "${CHECK_WEB:-}" ]; then
+            chromedriver --port=48642 >"$RUNNER_TEMP/driver.log" 2>&1 &
+            driver=$!
+            trap 'kill "$driver" || true' EXIT
+          fi
+          node Scripts/fixtures/fleet-live-screen/check.mjs
       - name: Keep the logs and pictures, without tokens
         if: always()
         uses: actions/upload-artifact@v7

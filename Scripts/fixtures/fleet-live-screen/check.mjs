@@ -20,6 +20,7 @@ import { promisify } from 'node:util'
 import { attach } from '../../../Fleet/Client/device.ts'
 import { bookingId, fleetClient } from '../../../Fleet/Client/fleet.ts'
 import { compare, jpegSize, pause, picture, Screen, units } from './screen.mjs'
+import { dashboard } from './browser.mjs'
 
 const run = promisify(execFile)
 const file = name => {
@@ -169,7 +170,8 @@ try {
         writeFileSync(passwordFile, `${password}\n`, { mode: 0o600 })
         await command(hub, 'init', '--yes', '--admin-email', 'admin@example.com', '--admin-password-file', passwordFile,
             '--listen', '127.0.0.1:48641', '--load-limit', 'off')
-        start('hub', hub, 'serve')
+        const page = process.env.CHECK_WEB ? ['--web-root', file('CHECK_WEB')] : []
+        start('hub', hub, 'serve', ...page)
         await until('the hub', 30, async () => (await fetch(`${origin}/healthz`)).ok)
         const account = async body => {
             const reply = await fetch(`${origin}/api/account`, {
@@ -395,55 +397,64 @@ try {
         assert.equal(account.status, 200)
         const tokenId = (await account.json()).tokens.find(one => one.name === 'Watcher').id
         const booking = new URL('/api/account/bookings/' + bookingId(), origin)
-        const response = await fetch(booking, {
-            method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
-            body: JSON.stringify({ platform: 'android', baseline: 'pixel@1', tokenId, capabilities: 'screen',
-                create: false, allowDownload: false, leaseSeconds: 300, waitSeconds: 120 }),
-        })
-        assert.equal(response.status, 200)
-        const row = await until('a dashboard reservation', 130, async () => {
-            const answer = await fetch(booking + '?tokenId=' + tokenId, { headers: { cookie } })
-            const receipt = await answer.json()
-            return receipt.browserScreen && receipt
-        })
-        const url = new URL(booking + '/' + tokenId + '/screen')
-        url.protocol = 'ws:'
-        url.search = new URLSearchParams({ sessionId: row.sessionId, revision: row.revision })
-        const socket = new WebSocket(url, { headers: { origin, cookie } })
-        socket.binaryType = 'arraybuffer'
-        const frames = []
-        const answers = new Map()
-        socket.onmessage = ({ data }) => {
-            if (typeof data !== 'string') frames.push(picture(data))
-            else {
-                const message = JSON.parse(data)
-                if (message.seq) answers.set(message.seq, message.type)
-            }
+        const reserve = async () => {
+            const response = await fetch(booking, {
+                method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
+                body: JSON.stringify({ platform: 'android', baseline: 'pixel@1', tokenId, capabilities: 'screen',
+                    create: false, allowDownload: false, leaseSeconds: 300, waitSeconds: 120 }),
+            })
+            assert.equal(response.status, 200)
+            return until('a dashboard reservation', 130, async () => {
+                const answer = await fetch(booking + '?tokenId=' + tokenId, { headers: { cookie } })
+                const receipt = await answer.json()
+                return receipt.browserScreen && receipt
+            })
         }
-        try {
-            await until('an emulator picture in the dashboard', 150, () => frames.length)
-            assert.equal(frames[0].codec, 'jpeg')
-            const before = shown({ pictures: frames })
-            let seq = 0
-            for (let n = 0; n <= 12; n++) {
-                const phase = n === 0 ? 'begin' : n === 12 ? 'end' : 'move'
-                const touches = [{ finger: 0, phase, x: 0.5, y: 0.85 - n * 0.06 }]
-                socket.send(JSON.stringify({ type: 'touch', seq: ++seq, touches }))
-                await pause(25)
-            }
-            await until('the swipe', 15, () => answers.size === seq)
-            assert.ok([...answers.values()].every(answer => answer === 'accepted'))
-            await still({ pictures: frames })
-            const moved = compare(before, shown({ pictures: frames })).apart
-            assert.ok(moved > MOVED, 'the home screen did not change after swiping up')
-        } finally {
-            socket.close()
+        if (process.env.CHECK_WEB) {
+            await dashboard({ origin, password, until, reserve, captured, small })
+        } else {
+            await swipe(await reserve())
         }
         await until('the end of the dashboard booking', 60, async () => {
             const answer = await fetch(booking + '?tokenId=' + tokenId, { headers: { cookie } })
-            const row = await answer.json()
-            return row.status === 'ended'
+            return (await answer.json()).status === 'ended'
         })
+
+        async function swipe(row) {
+            const url = new URL(booking + '/' + tokenId + '/screen')
+            url.protocol = 'ws:'
+            url.search = new URLSearchParams({ sessionId: row.sessionId, revision: row.revision })
+            const socket = new WebSocket(url, { headers: { origin, cookie } })
+            socket.binaryType = 'arraybuffer'
+            const frames = []
+            const answers = new Map()
+            socket.onmessage = ({ data }) => {
+                if (typeof data !== 'string') frames.push(picture(data))
+                else {
+                    const message = JSON.parse(data)
+                    if (message.seq) answers.set(message.seq, message.type)
+                }
+            }
+            try {
+                await until('an emulator picture in the dashboard', 150, () => frames.length)
+                assert.equal(frames[0].codec, 'jpeg')
+                const before = shown({ pictures: frames })
+                let seq = 0
+                for (let n = 0; n <= 12; n++) {
+                    const phase = n === 0 ? 'begin' : n === 12 ? 'end' : 'move'
+                    const touches = [{ finger: 0, phase, x: 0.5, y: 0.85 - n * 0.06 }]
+                    socket.send(JSON.stringify({ type: 'touch', seq: ++seq, touches }))
+                    await pause(25)
+                }
+                await until('the swipe', 15, () => answers.size === seq)
+                assert.ok([...answers.values()].every(answer => answer === 'accepted'))
+                await still({ pictures: frames })
+                const moved = compare(before, shown({ pictures: frames })).apart
+                assert.ok(moved > MOVED, 'the home screen did not change after swiping up')
+            } finally {
+                socket.close()
+            }
+        }
     })
 } catch (error) {
     failure = error
