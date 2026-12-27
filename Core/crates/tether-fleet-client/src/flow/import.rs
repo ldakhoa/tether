@@ -144,6 +144,7 @@ pub(super) fn run(parsed: &Parsed, as_json: bool, token: Option<&str>) -> i32 {
         let paths = outcome.paths;
         let complete = outcome.report["complete"] == true && outcome.action != Action::Deferred;
         let available = matches!(outcome.action, Action::Written | Action::Unchanged);
+        let draft = outcome.report.get("draft").is_some() && outcome.action != Action::Deferred;
         failed |= !complete;
         let mut gaps = Vec::new();
         for item in outcome.report["items"].as_array().unwrap() {
@@ -158,9 +159,13 @@ pub(super) fn run(parsed: &Parsed, as_json: bool, token: Option<&str>) -> i32 {
             "The old flow file remains in place. flow run still replays that older version.",
         );
         if as_json {
-            summaries.push(json!({"source":paths.source,"flow":(complete && available).then_some(paths.flow),"report":available.then_some(paths.report),
+            let mut summary = json!({"source":paths.source,"flow":(complete && available).then_some(paths.flow),"report":available.then_some(paths.report),
                 "action":outcome.action,"assertions":outcome.report["assertions"],
-                "complete":complete,"gaps":gaps,"warning":warning}));
+                "complete":complete,"gaps":gaps,"warning":warning});
+            if draft {
+                summary["hasDraft"] = json!(true);
+            }
+            summaries.push(summary);
         } else {
             if outcome.action == Action::Deferred {
                 println!("{}: deferred by --limit", paths.source.display());
@@ -169,6 +174,8 @@ pub(super) fn run(parsed: &Parsed, as_json: bool, token: Option<&str>) -> i32 {
             if outcome.action == Action::Preview {
                 let result = if complete {
                     "convertible".to_owned()
+                } else if draft {
+                    "draft available for review".to_owned()
                 } else {
                     format!("gaps: {}", gaps.join(", "))
                 };
@@ -182,6 +189,8 @@ pub(super) fn run(parsed: &Parsed, as_json: bool, token: Option<&str>) -> i32 {
             }
             let result = if complete {
                 paths.flow.display().to_string()
+            } else if draft {
+                "review draft.steps before replay".to_owned()
             } else {
                 format!("gaps: {}", gaps.join(", "))
             };

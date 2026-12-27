@@ -165,7 +165,12 @@ impl Promotion {
             .filter(|(_, item)| item["kind"] == "gap")
             .map(|(i, _)| json!({"item":i+1,"action":"stage"}))
             .collect();
-        if report["repair"] != json!({"decisions":decisions, "draft":draft}) {
+        let reviewed = if report.get("repair").is_some() {
+            report["repair"] == json!({"decisions":decisions, "draft":draft})
+        } else {
+            report["draft"] == draft
+        };
+        if !reviewed {
             return Err(
                 "Only an unchanged proposal covering every statement can be replayed.".into(),
             );

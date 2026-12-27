@@ -8,7 +8,7 @@ export function liveTitle(env) {
     const warm = env.TETHER_TEST_FLEET_WARM === '1'
     const loss = env.TETHER_TEST_PRIVATE_COMMAND_LOSS === '1'
     assert.ok(['ios', 'android'].includes(platform))
-    assert.ok(['frame', 'suite', 'private-suite'].includes(mode))
+    assert.ok(['frame', 'suite', 'private-suite', 'import-suite'].includes(mode))
     if (warm) assert.ok(platform === 'android' && mode === 'suite' && env.TETHER_TEST_FLEET_WORKER === '1')
     if (loss) assert.equal(mode, 'private-suite')
     const browser = env.TETHER_TEST_FLEET_BROWSER_WIRE === '1'
@@ -32,6 +32,10 @@ export function liveTitle(env) {
         assert.equal(env.TETHER_HANDOFF_SAMPLES, undefined)
         const race = env.TETHER_TEST_FLEET_RACE === '1' ? ' after owner handoff' : ''
         return `live device sends verified ${platform} tap frames and keyboard readback${race}${browser ? ' and Web Remote resume' : ''}`
+    }
+    if (mode === 'import-suite') {
+        assert.equal(platform, 'ios')
+        return 'live device sends a passing result for a reviewed Swift import on a private iPhone'
     }
     if (mode === 'private-suite') {
         assert.equal(platform, 'ios')

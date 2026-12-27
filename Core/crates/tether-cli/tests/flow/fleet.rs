@@ -3078,6 +3078,103 @@ fn unconfirmed_final_release_is_a_run_error_without_replaying_or_rewriting_flows
 }
 
 #[test]
+fn a_swift_case_needs_the_reviewed_source_its_build_and_a_confirmed_release() {
+    const SWIFT: &str = r#"import XCTest
+
+final class HomeTests: XCTestCase {
+    @MainActor
+    func testHome() throws {
+        let app = XCUIApplication(bundleIdentifier: "com.example.Notes")
+        app.launch()
+        app.buttons["open"].tap()
+        XCTAssertTrue(app.staticTexts["home"].waitForExistence(timeout: 0.5))
+    }
+}
+"#;
+    const REPORT: &str = ".tether/import/HomeTests.report.json";
+    const VERIFIED: &str = ".tether/verified/HomeTests.yaml";
+    for (scenario, expected) in [
+        ("pass", 0),
+        ("unreviewed", 2),
+        ("another-build", 2),
+        ("changed-source", 2),
+        ("release-lost", 2),
+        ("check-failed", 1),
+    ] {
+        let world = allow();
+        file(&world, "HomeTests.swift", SWIFT);
+        let imported = world.tether(&[
+            "flow",
+            "import",
+            "--from",
+            "xcuitest",
+            "HomeTests.swift",
+            "--json",
+        ]);
+        assert_eq!(imported.code, 1, "{}", imported.stderr);
+        assert_eq!(imported.json()["complete"], false);
+        assert!(!world.folder().join(".tether/flows/HomeTests.yaml").exists());
+        let before = std::fs::read_to_string(world.folder().join(REPORT)).unwrap();
+        let review: Value = serde_json::from_str(&before).unwrap();
+        assert_eq!(
+            review["draft"]["steps"],
+            json!([{"launch":{"bundle_id":"com.example.Notes"}}, {"tap":{"id":"open"}}, {"visible":{"id":"home","within":0.5}}])
+        );
+        let mut hub = Hub::default();
+        hub.devices[0]["revision"] = json!("R".repeat(43));
+        hub.devices[0]["capabilities"] = json!(["agents_only", "single_use"]);
+        for id in ["open", "home"] {
+            if id == "home" && scenario == "check-failed" {
+                continue;
+            }
+            hub.elements.push(json!({"ref":format!("@{id}"),"identifier":id,"label":id,
+                "role":if id == "home" { "Text" } else { "Button" },"enabled":true,"center":{"x":100,"y":200}}));
+        }
+        match scenario {
+            "another-build" => hub.build["bundle_id"] = json!("com.example.Other"),
+            "changed-source" => file(&world, "HomeTests.swift", &SWIFT.replace("open", "other")),
+            "release-lost" => hub.close = "disconnect_device",
+            _ => {}
+        }
+        let mut flags = vec![
+            REPORT,
+            "--promote-import",
+            "HomeTests.swift",
+            "--build",
+            "7",
+            "--capabilities",
+            "single_use",
+            "--parallel",
+            "1",
+            "--within",
+            "0.1",
+        ];
+        if scenario != "unreviewed" {
+            flags.extend(["--reviewed-import", review["checksum"].as_str().unwrap()]);
+        }
+        let (run, trace) = hub.run(&world, &flags, &[]);
+        assert_eq!(
+            run.code, expected,
+            "{scenario}: {} {} {trace:?}",
+            run.stdout, run.stderr
+        );
+        assert_eq!(world.folder().join(VERIFIED).exists(), expected == 0);
+        if expected == 0 {
+            assert_eq!(run.json()["promoted"], VERIFIED);
+            assert!(trace.actions().contains(&"A:tap"));
+            assert_eq!(trace.actions().last(), Some(&"A:disconnect_device"));
+            let saved = std::fs::read_to_string(world.folder().join(VERIFIED)).unwrap();
+            for present in ["com.example.Notes", "open", "home", "within: 0.5"] {
+                assert!(saved.contains(present), "{saved}");
+            }
+        }
+        if matches!(scenario, "unreviewed" | "another-build" | "changed-source") {
+            assert!(trace.actions().is_empty(), "{scenario}: {trace:?}");
+        }
+    }
+}
+
+#[test]
 fn only_a_reviewed_proposal_can_be_replayed_and_promoted_for_its_build() {
     use std::os::unix::fs::PermissionsExt;
     const REVIEW: &str = ".tether/import/main.report.json";

@@ -54,12 +54,13 @@ test('the private iOS suite observes Simulator memory pressure before starting u
         script('sysctl', 'if [ -f "$RELIEF" ]; then echo 1; else echo "$PRESSURE"; fi')
         script('sleep', 'echo "wait $1"\nif [ -n "$RELIEF" ]; then touch "$RELIEF"; fi')
         script('node', 'echo "$1 $TETHER_FRAME_MODE $TETHER_SIM_HELD $TETHER_HEAVY_HELD $TETHER_HEAVY_WAIT_SECONDS"\nexit 23')
-        for (const [pressure, settings, waits] of [
+        for (const [pressure, settings, waits, mode = 'private-suite'] of [
             ['1', {}, 0], ['2', { RELIEF: join(dir, 'ready') }, 1], ['2', { TETHER_SIM_WAIT_SECONDS: '10' }, 2],
             ['2', { TETHER_SIM_WAIT_LEVEL: '4' }, 0],
             ['4', { TETHER_SIM_WAIT_SECONDS: '10' }, 2], ['4', { TETHER_SIM_WAIT_SECONDS: '0' }, 0],
+            ['2', { RELIEF: join(dir, 'import-ready') }, 1, 'import-suite'],
         ]) {
-            const result = spawnSync('/bin/bash', ['Scripts/test-flow-live.sh', 'ios-private-suite'], {
+            const result = spawnSync('/bin/bash', ['Scripts/test-flow-live.sh', 'ios-' + mode], {
                 cwd: dir, timeout: 10000, encoding: 'utf8',
                 env: {
                     HOME: dir, PATH: dir + ':/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: dir, PRESSURE: pressure,
@@ -69,6 +70,6 @@ test('the private iOS suite observes Simulator memory pressure before starting u
             })
             assert.equal(result.status, 23, result.stderr)
             const limit = settings.TETHER_SIM_WAIT_SECONDS ?? '300'
-            assert.equal(result.stdout, 'wait 5\n'.repeat(waits) + '--test private-suite 1 1 ' + limit + '\n')
+            assert.equal(result.stdout, 'wait 5\n'.repeat(waits) + '--test ' + mode + ' 1 1 ' + limit + '\n')
         }
     })

@@ -613,6 +613,57 @@ concatenate candidates across tests or replace value checks with visibility chec
    the original test before saving. If a check cannot be expressed, keep the original test
    and record the gap. Run `flow check` and replay any edited YAML before relying on it.
 
+### Convert a single Swift UI test
+
+For a file like `HomeTests.swift`, Fleet can propose a whole flow offline. It reads the Swift
+source without building the test target or starting a helper.
+
+```swift
+import XCTest
+
+final class HomeTests: XCTestCase {
+    @MainActor
+    func testHome() throws {
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["open"].tap()
+        XCTAssertTrue(app.staticTexts["home"].waitForExistence(timeout: 5))
+    }
+}
+```
+
+```sh
+tether-fleet flow import --from xcuitest HomeTests.swift --json
+```
+
+Look for `hasDraft: true` in the JSON. Exit 1 means the proposal still needs review.
+Open `.tether/import/HomeTests.report.json` and compare `draft.steps` with the test. Check
+that the selected build is the app the test target launches and that each string names an
+accessibility identifier. The last step above waits up to five seconds for `home` to be
+**visible**. A Swift existence check can also find an element off screen. If these differences
+matter, keep the original test.
+
+To replay, set `REVIEWED_CHECKSUM` to the report's `checksum` after review. Choose the matching
+iOS build and a disposable worker you have permission to use.
+
+```sh
+tether-fleet flow run .tether/import/HomeTests.report.json \
+  --promote-import HomeTests.swift --reviewed-import "$REVIEWED_CHECKSUM" \
+  --hub "$TETHER_HUB_URL" --build 7 --parallel 1 --capabilities single_use --json
+```
+
+A passing replay with confirmed release saves `.tether/verified/HomeTests.yaml`. Editing the
+source or the report invalidates the review.
+
+Use one `XCTestCase` with one test and one statement per line. Declare `let app` in the
+class or the test. An explicit `XCUIApplication(bundleIdentifier: "com.example.Notes")`
+requires that exact bundle on replay. A simple `setUp()` or `setUpWithError()` may set
+`continueAfterFailure = false` and launch a class property. Launch once. The body can tap
+or double-tap elements by literal identifier and must have at least one `XCTAssertTrue`
+checking `exists` or `waitForExistence(timeout:)` with a literal timeout. If a draft is
+missing, review the gaps manually. Tests with custom setup, helpers, branching or typed
+input still need review.
+
 ## Import a mobile YAML suite
 
 Convert existing tests locally. Import doesn't connect to a device, run scripts or look up

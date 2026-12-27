@@ -120,7 +120,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     }
     const suiteVideo = process.env.TETHER_TEST_SUITE_VIDEO === '1'
     if (suiteVideo) assert.ok(liveName && suite && !worker && !privateIOS, 'suite video requires a disposable shared test device')
-    const iosLogin = privateIOS || process.env.TETHER_TEST_IOS_LOGIN === '1'
+    const swiftImport = privateIOS && process.env.TETHER_FRAME_MODE === 'import-suite'
+    const iosLogin = (privateIOS && !swiftImport) || process.env.TETHER_TEST_IOS_LOGIN === '1'
     if (iosLogin) assert.ok(liveName && !android && suite, 'iOS login requires a live iOS suite')
     const loginProbe = process.env.TETHER_TEST_FLEET_LOGIN === '1'
     if (loginProbe) assert.ok(worker, 'login isolation requires a private Android worker')
@@ -444,7 +445,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             'com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-' + process.env.FLOW_IOS] : []),
         ...(warm ? ['--fleet-worker-warm'] : []),
         ...(replenish ? ['--fleet-worker-limit', '3'] : []),
-        ...(action || demoInstall ? ['--allow', 'install_app'] : []),
+        ...(action || demoInstall || swiftImport ? ['--allow', 'install_app'] : []),
         ...(pooled ? ['--fleet-worker-pool', workerPool] : []),
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
@@ -827,6 +828,14 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             progress('CLI and MCP verified the catalog image without claiming and refused a mismatch')
         }
         async function checkSuite() {
+            if (swiftImport) {
+                const { checkSwiftImport } = await import('./fixtures/ios-session/swift-import.mjs')
+                await checkSwiftImport({ directory, origin, control, target, start, until, uploadFixture, progress })
+                await confirmRetirement()
+                assert.ok(ios.emptySet(privateSet))
+                progress('The verified flow passed and the private iPhone was removed')
+                return
+            }
             const first = await externalSuite(target)
             if (privateLoss) return
             if (privateIOS) {
@@ -1029,9 +1038,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         writeFileSync(join(app, 'Program'), 'demo fixture', { mode: 0o755 })
         return execFileSync('/usr/bin/zip', ['-qr', '-', 'Notes.app'], { cwd: directory, env: {} })
     }
-    async function uploadFixture() {
+    async function uploadFixture(data = archive(), name = 'Notes.app.zip') {
         const body = new FormData()
-        body.append('file', new Blob([archive()]), 'Notes.app.zip')
+        body.append('file', new Blob([data]), name)
         const response = await request('upload build', origin + '/api/v1/builds', {
             method: 'POST', headers: { cookie, origin }, body, redirect: 'error',
         })
@@ -2071,9 +2080,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
-    const suite = ['suite', 'private-suite'].includes(process.env.TETHER_FRAME_MODE)
+    const privateIOS = ['private-suite', 'import-suite'].includes(process.env.TETHER_FRAME_MODE)
+    const suite = privateIOS || process.env.TETHER_FRAME_MODE === 'suite'
     const warm = process.env.TETHER_TEST_FLEET_WARM === '1'
-    const privateIOS = process.env.TETHER_FRAME_MODE === 'private-suite'
     const title = liveTitle(process.env)
     const suiteTimeout = privateIOS ? 1_800_000 : process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000
         : process.env.TETHER_TEST_AVD_LONG_IDLE === '1' ? 850_000

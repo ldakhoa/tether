@@ -305,6 +305,38 @@ fn an_interrupt_during_a_step_releases_the_device_and_ends_the_program() {
 }
 
 #[test]
+fn a_swift_case_naming_another_app_never_starts_the_agent_or_books_a_device() {
+    let world = allow();
+    file(
+        &world,
+        "Home.swift",
+        r#"import XCTest
+final class HomeTests: XCTestCase {
+    func testHome() {
+        let app = XCUIApplication(bundleIdentifier: "com.example.Other")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["home"].exists)
+    }
+}
+"#,
+    );
+    let program = agent(&world, &[DONE]);
+    let (ran, trace) = finish(
+        hub(),
+        &world,
+        "xcuitest",
+        "Home.swift",
+        &program,
+        &["--yes"],
+        &[],
+    );
+    assert_eq!(ran.code, 2, "{} {}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("different app") || ran.stderr.contains("different app"));
+    assert!(trace.actions().is_empty());
+    assert_eq!(starts(&world), 0);
+}
+
+#[test]
 fn nothing_is_booked_or_started_without_consent_or_with_options_that_do_not_fit() {
     let world = allow();
     file(&world, "main.py", PYTHON);
