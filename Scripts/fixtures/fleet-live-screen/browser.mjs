@@ -1,11 +1,25 @@
 // The manual hosted check uses the ChromeDriver on the runner and the web root
 // from the hub build. Use a fresh profile and sign in as the fixture's only member.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { compare, pause } from './screen.mjs'
 
 export async function dashboard({ origin, password, until, captured, small }) {
     let path = ''
     const request = async (route, body, method = body ? 'POST' : 'GET') => {
+        if (process.env.CHECK_WINDOWS_BROWSER === '1') {
+            // Use the host loopback for WebDriver. The browser on Windows reaches
+            // the guest's hub through WSL's localhost forwarding.
+            const args = ['-q', '--noproxy', '*', '-sS', '--max-time', '45', '-X', method,
+                '-H', 'content-type: application/json', 'http://127.0.0.1:48642' + path + route]
+            if (body) args.push('--data-binary', '@-')
+            const json = execFileSync('/mnt/c/Windows/System32/curl.exe', args, {
+                encoding: 'utf8', timeout: 50_000, input: body ? JSON.stringify(body) : '', maxBuffer: 1 << 24,
+            })
+            const { value } = JSON.parse(json)
+            if (value?.error) throw Error(`Browser ${route}: ${value.error}`)
+            return value
+        }
         const reply = await fetch('http://127.0.0.1:48642' + path + route, {
             method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
             signal: AbortSignal.timeout(45_000),

@@ -57,6 +57,13 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           Scripts/fixtures/fleet-linux-worker/run.sh build "$RUNNER_TEMP/fleet/built"
           install -m 0755 "$(command -v node)" "$RUNNER_TEMP/fleet/built/node"
+      - name: Build the hub web root for the manual Windows browser check
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          docker build --target page -f Tools/tether-distribution/hub/Dockerfile -t local-device-page .
+          page=$(docker create local-device-page)
+          trap 'docker rm "$page"' EXIT
+          docker cp "$page:/src/Packages/TetherRemote/Sources/TetherRemoteHost/Web" "$RUNNER_TEMP/fleet/web"
       - name: Pack them with the check, as Linux files
         run: |
           # From git, not from a checkout on Windows, which may change the ends of the lines.
@@ -141,7 +148,21 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $guest = '-d', $env:DISTRIBUTION, '--cd', '~', '--exec'
           wsl @guest sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg
-          wsl @guest bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh screen
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $binary = Join-Path $env:CHROMEWEBDRIVER 'chromedriver.exe'
+            & $binary --version
+            $driver = Start-Process -FilePath $binary -ArgumentList '--port=48642' -PassThru -NoNewWindow
+            try {
+              Start-Sleep -Seconds 1
+              if ($driver.HasExited) { throw 'ChromeDriver did not start on Windows.' }
+              wsl @guest env CHECK_WINDOWS_BROWSER=1 CHECK_WEB=/opt/fleet-check/web bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh screen
+              if ($LASTEXITCODE -ne 0) { throw 'Windows browser check failed.' }
+            } finally {
+              if (-not $driver.HasExited) { $driver.Kill() }
+            }
+          } else {
+            wsl @guest bash /opt/fleet-check/Scripts/fixtures/fleet-windows-wsl/check.sh screen
+          }
       - name: Take the logs out of the distribution
         if: always()
         run: |
