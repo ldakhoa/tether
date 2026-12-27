@@ -243,6 +243,7 @@ impl Baseline {
                 if !matches!(
                     model,
                     "phone"
+                        | "phone-live"
                         | "pixel-9"
                         | "small-phone"
                         | "tablet"
@@ -253,7 +254,7 @@ impl Baseline {
                     return false;
                 }
                 if let Some(container) = image.strip_prefix(CONTAINER) {
-                    return valid_container(container);
+                    return model != "phone-live" && valid_container(container);
                 }
                 let Some(image) = image
                     .strip_prefix("system-images/")
@@ -684,6 +685,20 @@ mod tests {
             format!(r#"{{"format":1,"id":"phone@1","platform":"android","spec":"{SPEC}"}}"#)
         );
         assert_eq!(recipe.hardware().argument(), None);
+    }
+
+    #[test]
+    fn a_live_phone_names_a_distinct_emulator_recipe() {
+        let android =
+            |spec: &str| Baseline::new("phone@1", Platform::Android, spec, Hardware::default());
+        let live = android(&SPEC.replace("pixel-9", "phone-live"));
+        assert!(live.valid_spec());
+        assert_eq!(live.model_and_image().0, "phone-live");
+        assert_ne!(live.pin(), android(&SPEC.replace("pixel-9", "phone")).pin());
+        assert!(!android(&SPEC.replace("pixel-9", "tablet-live")).valid_spec());
+        let digest = "0123456789abcdef".repeat(4);
+        let container = format!("phone-live@container/android@sha256:{digest}");
+        assert!(!android(&container).valid_spec());
     }
 
     #[test]

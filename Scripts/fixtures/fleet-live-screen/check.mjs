@@ -232,16 +232,11 @@ try {
             targets: [{ baseline: 'pixel@1', ready: 1, started: 1 }],
         }), { mode: 0o600 })
         await command(fleet, 'worker', 'setup', workers)
-        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `phone@system-images/android-35/google_apis/${abi}/`)
+        await command(fleet, 'baseline', 'create', pool, 'pixel@1', '--android', `${process.env.CHECK_PROFILE || 'phone'}@system-images/android-35/google_apis/${abi}/`)
         const { problems } = JSON.parse(await command(fleet, 'worker', 'check', workers, '--json'))
         assert.deepEqual(problems, [])
         const lines = JSON.parse(await command(fleet, 'doctor', 'android', '--serve', '--json')).android
         assert.equal(lines.find(line => line.id === 'serve_helper')?.status, 'ok')
-        if (process.env.CHECK_COMPOSE === 'on') {
-            const home = join(state, 'slots/1/daemon/FleetWorld/home/.android')
-            mkdirSync(home, { recursive: true, mode: 0o700 })
-            writeFileSync(join(home, 'advancedFeatures.ini'), 'AsyncComposeSupport = on\n', { mode: 0o600, flag: 'wx' })
-        }
         start('supervisor', fleet, 'worker', 'run', workers, '--json')
     })
 
@@ -268,10 +263,10 @@ try {
         const libraries = [...new Set(maps.split('\n').map(line => line.split('/').at(-1))
             .filter(name => /^(lib|vk_)[\w.-]*(vulkan|swiftshader|lvp|lavapipe|angle|gles|egl)[\w.-]*\.so/i.test(name)))]
         const info = await command(...adb('exec-out',
-            "dumpsys gfxinfo com.android.settings | grep -i 'Pipeline='; cmd gpu vkjson | grep -i deviceName | head -c 160; nproc"))
+            "dumpsys gfxinfo com.android.settings | grep -i 'Pipeline='; cmd gpu vkjson | grep -i deviceName | head -c 160; nproc; wm size; wm density"))
         const features = readFileSync(join(sdk, 'emulator/lib/advancedFeatures.ini'), 'utf8')
             .split('\n').filter(s => /^(AsyncComposeSupport|HostComposition|Vulkan|GLAsyncSwap)\s*=/.test(s))
-        say('      renderer ' + JSON.stringify({ release, gpu, features, compose: process.env.CHECK_COMPOSE, libraries }))
+        say('      renderer ' + JSON.stringify({ release, gpu, features, profile: process.env.CHECK_PROFILE, libraries }))
         const avd = await command(...adb('exec-out', 'cat /proc/uptime; dumpsys SurfaceFlinger | grep -ioE "ANDROID_EMU_[a-z0-9_]*(async|compose)[a-z0-9_]*" | sort -u'))
         say('      busy threads boot ' + avd.split('\n').join(', ').slice(0, 180))
         say('      renderer ' + info.trim().split('\n').reverse().join(', '))

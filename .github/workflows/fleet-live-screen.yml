@@ -29,7 +29,7 @@ jobs:
   screen:
     name: Live screen of a Linux emulator
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -88,7 +88,7 @@ jobs:
         working-directory: Core
         run: cargo build --locked -j 4 -p tether-hub -p tether-fleet --bins
       - name: Watch and touch an emulator
-        timeout-minutes: 26
+        timeout-minutes: 32
         env:
           CHECK_HUB: Core/target/debug/tether-hub
           CHECK_FLEET: Core/target/debug/tether-fleet
@@ -96,8 +96,8 @@ jobs:
           CHECK_OUT: ${{ runner.temp }}/fleet-live-screen
         run: |
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            for compose in default on default; do
-              CHECK_COMPOSE=$compose CHECK_OUT="$CHECK_OUT/$compose-$SECONDS" node Scripts/fixtures/fleet-live-screen/check.mjs
+            for profile in phone-live phone phone phone-live; do
+              CHECK_PROFILE=$profile CHECK_OUT="$CHECK_OUT/$profile-$SECONDS" node Scripts/fixtures/fleet-live-screen/check.mjs
             done
           else
             node Scripts/fixtures/fleet-live-screen/check.mjs
