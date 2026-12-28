@@ -1,6 +1,7 @@
 # Fleet documentation
 
-Use Node.js 22. From this directory, run `npm ci` and `npm run dev`. Open the address
+Use Node.js 22.18 or later and pnpm. From this directory, run
+`pnpm install --frozen-lockfile` and `pnpm run dev`. Open the address
 VitePress prints under `/fleet/docs/`. Edit the Markdown in `../../docs/`; the files in
 `pages/` include those guides without copying their contents.
 
@@ -12,7 +13,9 @@ Select **Show full** or the image to open it, use **+** and **−** to zoom, and
 For a new chapter, add its include in `pages/` and its entry in `.vitepress/config.mjs`,
 with the description search engines show.
 
-Run `npm run build` to generate `.vitepress/dist/`. To assemble the website locally with
+Run `pnpm run build` to generate `.vitepress/dist/`. From the repository root,
+`make fleet-docs` installs the locked dependencies and builds the same site.
+To assemble the website locally with
 the Fleet guides, set `TETHER_FLEET_DOCS_DIST` to the absolute path of that directory:
 
 ```sh

@@ -205,7 +205,7 @@ iOS 模拟器和 Android 设备支持实时日志，iPhone 和 iPad 真机暂不
 
 ## 从源码构建
 
-安装 Xcode、[Tuist](https://tuist.dev)、[rustup](https://rustup.rs)、Node.js 22.18 或更高版本和 npm。在仓库根目录下执行以下命令，使用[项目指定的 Rust 工具链](rust-toolchain.toml)。
+安装 Xcode、[Tuist](https://tuist.dev)、[rustup](https://rustup.rs)、Node.js 22.18 或更高版本和 [pnpm](https://pnpm.io/installation)。在仓库根目录下执行以下命令，使用[项目指定的 Rust 工具链](rust-toolchain.toml)。
 
 ```sh
 rustup toolchain install --no-self-update

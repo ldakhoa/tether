@@ -4,7 +4,7 @@ Start with the [Fleet setup guide](../docs/fleet-macs.md) to connect a Mac to a 
 See the [provider contract](PROVIDERS.md) for device capabilities and ownership checks.
 Use disposable devices and test accounts for the checks below.
 
-From the repository root, run `make test-fleet-web` with Node.js 22.18 or newer.
+From the repository root, run `make test-fleet-web` with Node.js 22.18 or newer and pnpm.
 It installs the locked dependencies, type-checks the dashboard, builds it into
 `Fleet/Web/dist/` and runs the tests in `Fleet/Tests/`. This works without Xcode,
 WebAssembly, a running hub or connected devices.
@@ -12,8 +12,8 @@ WebAssembly, a running hub or connected devices.
 For subsequent edits, run these commands from `Fleet/Web/`.
 
 ```sh
-npm run build
-npm test
+pnpm run build
+pnpm test
 ```
 
 ## Where to edit

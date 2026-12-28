@@ -6,7 +6,7 @@
 // the rectangle taken from it on whole pixels, so the cut lands exactly on the plain screen's
 // picture it is drawn over.
 //
-//   npm run screens -- <library folder> [<name> ...]
+//   pnpm run screens <library folder> [<name> ...]
 //
 // With names, only those pictures are converted. A picture the library lacks is reported and the
 // others are still converted; a capture whose proportions are not its layout's is refused, since
@@ -24,7 +24,7 @@ const QUALITY = 82;
 
 const [library, ...only] = process.argv.slice(2);
 if (!library) {
-  console.error('usage: npm run screens -- <library folder> [<name> ...]');
+  console.error('usage: pnpm run screens <library folder> [<name> ...]');
   process.exit(2);
 }
 

@@ -16,14 +16,14 @@
 #   Packages/TetherRemote/Web/src/pkg/                                  the WebAssembly module and
 #                                                                       its JavaScript glue, which
 #                                                                       the page imports
-#   Packages/TetherRemote/Web/node_modules/                             Vite (npm ci)
+#   Packages/TetherRemote/Web/node_modules/ and Fleet/Web/node_modules/  browser dependencies
 #   Packages/TetherRemote/Sources/TetherRemoteHost/Web/                 the built page, which the
 #                                                                       package bundles and serves
 #
 # Needs rustup's toolchain (~/.cargo/bin) with the Mac, iOS, iOS Simulator and
 # wasm32-unknown-unknown targets, the wasm-bindgen command-line tool at
 # the version of the wasm-bindgen crate tether-remote-wasm pins, Node.js at the version Vite needs
-# (on PATH, or Homebrew's), and Xcode. npm fetches Vite from the npm registry the first time.
+# (on PATH, or Homebrew's), pnpm and Xcode.
 set -euo pipefail
 
 # shellcheck source=lib/rust-bindings.sh
@@ -91,7 +91,10 @@ if [[ -z "$NODE" ]]; then
     exit 1
 fi
 NODE_DIR="$(dirname "$NODE")"
-[[ -x "$NODE_DIR/npm" ]] || { echo "error: npm not found beside $NODE" >&2; exit 1; }
+if ! PATH="$NODE_DIR:$PATH" command -v pnpm >/dev/null; then
+    echo "error: building the browser client needs pnpm on PATH (brew install pnpm)." >&2
+    exit 1
+fi
 WASM_TARGET="wasm32-unknown-unknown"
 # The command-line tool must match the crate exactly: wasm-bindgen refuses modules built by
 # another version.
@@ -149,15 +152,14 @@ web_fingerprint() {
         \( -name node_modules -o -path Fleet/Web/dist \) -prune -o -type f ! -name .DS_Store -print0 \
         | LC_ALL=C sort -z | xargs -0 stat -f '%N %z %m' | shasum -a 256 | awk '{print $1}')
 }
-# npm ci when Vite is missing or the lockfile changed since it was installed (npm writes
-# node_modules/.package-lock.json on every install).
-for project in "$WEB_PROJECT" "$ROOT/Fleet/Web"; do
-    installed="$project/node_modules/.package-lock.json"
-    if [[ ! -f "$installed" || "$project/package-lock.json" -nt "$installed" || "$project/package.json" -nt "$installed" ]]; then
-        echo "==> npm ci (${project#"$ROOT"/})"
-        (cd "$project" && PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" ci --no-audit --no-fund)
-    fi
-done
+# shellcheck source=lib/web-dependencies.sh
+source "$ROOT/Scripts/lib/web-dependencies.sh"
+export PATH="$NODE_DIR:$PATH"
+(
+    cd "$ROOT"
+    ensure_web_dependencies Packages/TetherRemote/Web "$WEB_BUILD_STAMP"
+    ensure_web_dependencies Fleet/Web "$WEB_BUILD_STAMP"
+)
 fingerprint="$(web_fingerprint)"
 if [[ -f "$WEB_OUT/index.html" && -s "$WEB_OUT/THIRD-PARTY-LICENSES.txt" \
     && -s "$WEB_OUT/dashboard/ui.js" && -s "$WEB_OUT/dashboard/ui.css" \
@@ -168,6 +170,6 @@ if [[ -f "$WEB_OUT/index.html" && -s "$WEB_OUT/THIRD-PARTY-LICENSES.txt" \
 else
     echo "==> vite build (web client, Node $("$NODE" --version))"
     rm -f "$WEB_BUILD_STAMP"
-    (cd "$WEB_PROJECT" && PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" run --silent build)
+    (cd "$WEB_PROJECT" && pnpm run build)
     echo "$fingerprint" > "$WEB_BUILD_STAMP"
 fi

@@ -205,7 +205,7 @@ Live logs are available on iOS simulators and Android, but not yet on real iPhon
 
 ## Building from source
 
-Install Xcode, [Tuist](https://tuist.dev), [rustup](https://rustup.rs), Node.js 22.18+ and npm. From the repository root, use the [pinned Rust toolchain](rust-toolchain.toml) and run the following commands.
+Install Xcode, [Tuist](https://tuist.dev), [rustup](https://rustup.rs), Node.js 22.18+ and [pnpm](https://pnpm.io/installation). From the repository root, use the [pinned Rust toolchain](rust-toolchain.toml) and run the following commands.
 
 ```sh
 rustup toolchain install --no-self-update

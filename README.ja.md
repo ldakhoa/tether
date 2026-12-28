@@ -205,7 +205,7 @@ codex mcp add tether -- /Applications/Tether.app/Contents/MacOS/tether-mcp
 
 ## ソースからビルド
 
-Xcode、[Tuist](https://tuist.dev)、[rustup](https://rustup.rs)、Node.js 22.18 以降、npm をインストールします。リポジトリのルートで次のコマンドを実行すると、[指定の Rust ツールチェーン](rust-toolchain.toml) が使われます。
+Xcode、[Tuist](https://tuist.dev)、[rustup](https://rustup.rs)、Node.js 22.18 以降、[pnpm](https://pnpm.io/installation) をインストールします。リポジトリのルートで次のコマンドを実行すると、[指定の Rust ツールチェーン](rust-toolchain.toml) が使われます。
 
 ```sh
 rustup toolchain install --no-self-update

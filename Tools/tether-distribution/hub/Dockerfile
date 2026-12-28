@@ -70,15 +70,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # The browser page, built by Vite into Packages/TetherRemote/Sources/TetherRemoteHost/Web.
 FROM node AS page
 WORKDIR /src/Packages/TetherRemote/Web
-COPY Packages/TetherRemote/Web/package.json Packages/TetherRemote/Web/package-lock.json ./
-COPY Fleet/Web/package.json Fleet/Web/package-lock.json /src/Fleet/Web/
-RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund \
- && npm --prefix /src/Fleet/Web ci --no-audit --no-fund
+RUN corepack enable pnpm
+COPY Packages/TetherRemote/Web/package.json Packages/TetherRemote/Web/pnpm-lock.yaml ./
+COPY Fleet/Web/package.json Fleet/Web/pnpm-lock.yaml /src/Fleet/Web/
+RUN --mount=type=cache,target=/pnpm/store \
+    pnpm install --frozen-lockfile --store-dir /pnpm/store \
+ && pnpm --dir /src/Fleet/Web install --frozen-lockfile --store-dir /pnpm/store
 COPY Packages/TetherWebShared /src/Packages/TetherWebShared
 COPY Fleet/Web /src/Fleet/Web
 COPY Packages/TetherRemote/Web ./
 COPY --from=wasm /out/pkg src/pkg
-RUN npm run --silent build \
+RUN pnpm run build \
  && cd ../Sources/TetherRemoteHost/Web \
  && test -s index.html && test -s dashboard/ui.js && test -s dashboard/ui.css \
  && test -s dashboard/theme.js && test -s dashboard/selectorReview.js && test -s dashboard/THIRD-PARTY-LICENSES.txt

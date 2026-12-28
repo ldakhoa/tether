@@ -2,12 +2,12 @@
 
 This opt-in suite runs the Review panel in the mounted browser app with synthetic
 devices, in-memory storage and a local clipboard stub. It runs separately from
-the production browser build, the usual demo and `npm test`.
+the production browser build, the usual demo and `pnpm test`.
 
 ## Build and run
 
-Use Node.js 22.18.0 or newer. Install the Web dependencies and build the WebAssembly
-modules under `Packages/TetherRemote/Web/src/pkg` first. From the repository root,
+Use Node.js 22.18.0 or newer and pnpm. Run `make web-client` to install the web
+dependencies and build the WebAssembly modules. From the repository root,
 choose a fresh output directory outside the source and production trees. Its parent
 must exist and may not be a symbolic link. The builder refuses an existing destination.
 

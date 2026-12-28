@@ -1,7 +1,7 @@
 // Prints what a built folder weighs as a browser receives it: each file's size compressed with
 // Brotli (text) or as it is (pictures and the demo's recorded shells, already compressed), largest
 // first, and the totals. The demo's screenshots are summed on one line of their own: a visitor
-// loads only those of the screens shown. Used by `npm run build:demo`; nothing is written.
+// loads only those of the screens shown. Used by `pnpm run build:demo`; nothing is written.
 //
 //   node scripts/sizes.ts <built folder>
 

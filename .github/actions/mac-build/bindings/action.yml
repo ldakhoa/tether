@@ -38,9 +38,9 @@ runs:
           .github/actions/mac-build/rust \
           | perl -0ne 'print unless m{\tCore/crates/[^/]+/tests/}' | shasum -a 256 | cut -d ' ' -f 1)
         node_version=$(node --version)
-        npm_version=$(npm --version)
+        pnpm_version=$(cd Packages/TetherRemote/Web && pnpm --version)
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
-        echo "key=bindings-v3-$TOOLCHAIN-$digest-$node_version-$npm_version" >> "$GITHUB_OUTPUT"
+        echo "key=bindings-v3-$TOOLCHAIN-$digest-$node_version-$pnpm_version" >> "$GITHUB_OUTPUT"
 
     - uses: actions/cache/restore@v6
       id: cache

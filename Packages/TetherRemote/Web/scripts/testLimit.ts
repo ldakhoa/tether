@@ -1,4 +1,4 @@
-// A time limit for each test file, loaded into every file's process by `npm run test`
+// A time limit for each test file, loaded into every file's process by `pnpm run test`
 // (`node --test --import ./scripts/testLimit.ts`). A file that does not end, whether a test waits
 // for something that never comes, a socket or server is still open, or a loop never returns, is
 // killed and counts as failed. Node's own --test-timeout ends none of these.

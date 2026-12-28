@@ -1,4 +1,4 @@
-// A compile-time check, run by `npm run typecheck`: the demo's stand-ins for the page's protocol
+// A compile-time check, run by `pnpm run typecheck`: the demo's stand-ins for the page's protocol
 // and transport modules have exactly the exports of the modules they replace in the demo build.
 
 import type * as RealProtocol from '../lib/protocol.ts';
