@@ -31,7 +31,7 @@ struct CommandLineToolInstaller: Sendable {
         }
     }
 
-    static let toolName = "tether"
+    static let toolName = Tether.identity.commandName
 
     let home: URL
     let bundledTool: URL
@@ -41,7 +41,7 @@ struct CommandLineToolInstaller: Sendable {
 
     /// Where an app bundle keeps the tool.
     static func bundledTool(inAppBundle bundleURL: URL) -> URL {
-        bundleURL.appending(path: "Contents/Helpers/\(toolName)")
+        bundleURL.appending(path: "Contents/Helpers/tether")
     }
 
     func linkState(fileManager: FileManager = .default) -> LinkState {
@@ -49,7 +49,7 @@ struct CommandLineToolInstaller: Sendable {
         if let destination = try? fileManager.destinationOfSymbolicLink(atPath: path) {
             let target = URL(filePath: destination, relativeTo: binFolder).standardizedFileURL
             if Self.samePath(target, bundledTool) { return .linkedHere }
-            if target.path(percentEncoded: false).hasSuffix("/Contents/Helpers/\(Self.toolName)") {
+            if target.path(percentEncoded: false).hasSuffix("/Contents/Helpers/tether") {
                 return .otherTether(path: target.path(percentEncoded: false))
             }
             return .otherFile(path: path)
@@ -217,7 +217,7 @@ struct AgentSkillInstaller: Sendable {
     }
 
     func destination(for client: AgentSetup.Client) -> URL? {
-        skillsFolder(for: client)?.appending(path: Self.skillName, directoryHint: .isDirectory)
+        skillsFolder(for: client)?.appending(path: Tether.identity.commandName, directoryHint: .isDirectory)
     }
 
     func state(for client: AgentSetup.Client, fileManager: FileManager = .default) -> State {
@@ -269,7 +269,13 @@ struct AgentSkillInstaller: Sendable {
                   (try? fileManager.attributesOfItem(atPath: url.path(percentEncoded: false)))?[.type] as? FileAttributeType == .typeRegular,
                   let data = try? Data(contentsOf: url)
             else { return nil }
-            return (name, data)
+            guard Tether.identity.isNightly, let text = String(data: data, encoding: .utf8) else { return (name, data) }
+            let command = Tether.identity.commandName
+            let nightly = text.replacingOccurrences(of: "name: tether\n", with: "name: \(command)\n")
+                .replacingOccurrences(of: "mcp__tether__", with: "mcp__\(command)__")
+                .replacingOccurrences(of: "tether ", with: "\(command) ")
+                .replacingOccurrences(of: "`tether`", with: "`\(command)`")
+            return (name, Data(nightly.utf8))
         }
     }
 

@@ -115,7 +115,7 @@ extension SettingsItem {
     )
     static let commandLineTool = SettingsItem(
         "Command-Line Tool",
-        "Install the tether command in ~/.local/bin to drive devices from Terminal, scripts or CI."
+        "Install the \(CommandLineToolInstaller.toolName) command in ~/.local/bin to drive devices from Terminal, scripts or CI."
     )
     static let agentSkill = SettingsItem(
         "Agent Skill",

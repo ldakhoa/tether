@@ -14,7 +14,9 @@ import Testing
 
     @Test func thePortsOfAdbEmulatorsAndTetherAreReserved() {
         let ports = HostPorts()
-        for port: UInt16 in [5037, 5555, 5601, 48631, 48633, 48637] { #expect(ports.reserves(port), "\(port)") }
+        for port: UInt16 in [5037, 5555, 5601, 48631, 48633, 48637, 48632, 48634, 48638, 48651, 48652, 48653] {
+            #expect(ports.reserves(port), "\(port)")
+        }
         for port: UInt16 in [3000, 8081, 9000] { #expect(!ports.reserves(port), "\(port)") }
     }
 

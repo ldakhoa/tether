@@ -1,5 +1,8 @@
 # Tether tool reference
 
+Use the same Tether channel for every call in a session. Stable and Nightly have separate
+sockets, pairings and approvals, even when both list the same device.
+
 Most tools take an optional `device` (an id or name from `list_devices`; leave it out when
 exactly one device is booted). `list_devices`, `list_schemes`, `list_simulator_models`,
 `list_simulator_runtimes` and `create_simulator` take none, and `boot_device`, `shutdown_device`,

@@ -89,6 +89,10 @@ setup: doctor bindings generate ## Prepare a fresh checkout: Rust bindings, then
 build: remote-core $(WORKSPACE) ## Build the Mac app (Debug, "Tether Debug")
 	$(XCODEBUILD) build
 
+.PHONY: nightly
+nightly: remote-core generate ## Build Tether Nightly.app alongside Debug and Release
+	$(XCODEBUILD) -configuration Nightly ARCHS=arm64 build
+
 .PHONY: run
 run: build ## Build the Mac app and open it
 	open $(APP)

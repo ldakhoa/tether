@@ -24,7 +24,7 @@ public struct HostPorts: DevicePorts {
 
     public func reserves(_ port: UInt16) -> Bool {
         AndroidToolPorts.include(port)
-            || [TetherIdentity.release, .running].contains { $0.remotePorts.contains(port) }
+            || [TetherIdentity.release, .nightly, .debug].contains { $0.remotePorts.contains(port) }
     }
 
     public func adbPort(of id: String) async -> UInt16? {

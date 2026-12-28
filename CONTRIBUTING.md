@@ -21,6 +21,18 @@ devices and Android emulators cover less than simulators, on purpose for now.
 build is named "Tether Debug" and keeps its own preferences, folders and socket, so it runs beside
 a release build without touching it.
 
+`make nightly` builds `Derived/Build/Products/Nightly/Tether Nightly.app`. It can run beside
+Tether and Tether Debug. It has its own preferences, Keychain items, socket, caches and pairings.
+The browser uses ports 48651 (local) and 48652 (HTTPS). Use port 48653 when entering the Mac's
+address in the companion app. Settings → Agents installs `tether-nightly` and uses that name
+for the MCP server and agent skill. The bundled command stores its remote connection under
+`~/.config/tether-nightly`. Explicit socket, bundle, and remote URL overrides still apply.
+
+For a signed image, run `make generate` and `make release ARGS=--nightly`. Increase the Nightly
+`CURRENT_PROJECT_VERSION` in `Project.swift` for each published build, even when the marketing
+version changes. Put the versioned image and then `appcast.xml` on the `nightly` GitHub
+prerelease. Keep the stable release marked latest. The packaging script does not publish.
+
 `make check` and `make test` include the fleet flow suite. To run it separately on macOS,
 use `make test-flow-fleet DEBUG=1`. It builds the
 standalone CLI and daemon and starts a temporary loopback hub with demo devices. This checks

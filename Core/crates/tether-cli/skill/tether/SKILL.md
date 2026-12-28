@@ -14,6 +14,10 @@ The tools are the ones named below, exactly. In Claude Code they appear as
 MCP server is not set up or the app is not running: tell the person; do not look for another
 way to reach the device. Argument lists for every tool are in `reference.md` next to this file.
 
+If both stable and Nightly are installed, use the server and command named in this skill
+for the entire task. Keep approvals, device selections and element references on that server.
+If it is unavailable, do not switch channels automatically.
+
 ## 1. Find a device and boot it
 
 1. `list_devices` shows each id, name, kind, platform, OS version and state. Use `state="booted"` for running devices.

@@ -4578,3 +4578,57 @@ fn review_cli_save_list_show_and_resolve() {
         resolved.stdout
     );
 }
+
+#[test]
+fn nightly_link_uses_its_bundle_and_leaves_stable_installs_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let contents = home.join("Tether Nightly.app/Contents");
+    let binary = contents.join("Helpers/tether");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_tether"), &binary).unwrap();
+    std::fs::write(
+        contents.join("Info.plist"),
+        r#"<plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>dev.tether.Tether.nightly</string>
+            <key>CFBundleShortVersionString</key><string>0.10.0</string>
+            <key>CFBundleVersion</key><string>42</string>
+        </dict></plist>"#,
+    )
+    .unwrap();
+    let link = home.join("tether-nightly");
+    std::os::unix::fs::symlink(binary, &link).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(&link)
+            .args(args)
+            .env_clear()
+            .env("HOME", home)
+            .env("TETHER_MCP_SOCKET", home.join("private.sock"))
+            .env("TETHER_MCP_NO_LAUNCH", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(
+        run(&["--version"]).trim(),
+        "tether-nightly 0.10.0-nightly.42"
+    );
+    let profile = home.join(".config/tether/remote.json");
+    std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    std::fs::write(&profile, "stable").unwrap();
+    run(&["disconnect"]);
+    assert_eq!(std::fs::read_to_string(profile).unwrap(), "stable");
+
+    let skills = home.join(".agents/skills");
+    std::fs::create_dir_all(skills.join("tether")).unwrap();
+    let stable = skills.join("tether/SKILL.md");
+    std::fs::write(&stable, "stable").unwrap();
+    run(&["skill", "install", "--codex"]);
+    let skill = std::fs::read_to_string(skills.join("tether-nightly/SKILL.md")).unwrap();
+    assert!(skill.contains("name: tether-nightly\n"));
+    assert!(skill.contains("mcp__tether-nightly__"));
+    assert!(skill.contains("tether-nightly devices"));
+    run(&["skill", "uninstall", "--codex"]);
+    assert_eq!(std::fs::read_to_string(stable).unwrap(), "stable");
+}

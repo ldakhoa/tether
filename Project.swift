@@ -11,6 +11,7 @@ let repositoryURL = "https://github.com/ldakhoa/tether"
 /// can run beside the release app without touching it (`TetherIdentity` in TetherCore and
 /// `tether_core::identity` derive every name from the running bundle).
 let releaseBundleID = "dev.tether.Tether"
+let nightlyBundleID = releaseBundleID + ".nightly"
 let debugBundleID = releaseBundleID + ".debug"
 
 let project = Project(
@@ -59,6 +60,11 @@ let project = Project(
             "CODE_SIGN_IDENTITY": "-",
             "CODE_SIGN_STYLE": "Manual",
             "DEVELOPMENT_TEAM": "",
+        ],
+        configurations: [
+            .debug(name: .debug),
+            .release(name: .release),
+            .release(name: "Nightly"),
         ]
     ),
     targets: [
@@ -70,8 +76,8 @@ let project = Project(
             deploymentTargets: deploymentTarget,
             infoPlist: .extendingDefault(with: [
                 "CFBundleDisplayName": "$(TETHER_DISPLAY_NAME)",
-                "CFBundleShortVersionString": "0.9.0",
-                "CFBundleVersion": "19",
+                "CFBundleShortVersionString": "$(MARKETING_VERSION)",
+                "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
                 "LSApplicationCategoryType": "public.app-category.developer-tools",
                 // A connected device's screen arrives as an external capture device, which macOS
                 // files under camera access; without this text macOS ends the app when it asks.
@@ -110,7 +116,7 @@ let project = Project(
                 .pre(
                     script: """
                     set -euo pipefail
-                    if [[ "${CONFIGURATION}" != Release ]]; then export TETHER_RUST_FAST=1; fi
+                    if [[ "${CONFIGURATION}" == Debug ]]; then export TETHER_RUST_FAST=1; fi
                     "${SRCROOT}/Scripts/build-core.sh"
                     """,
                     name: "Build Rust core",
@@ -411,6 +417,8 @@ let project = Project(
                     "TETHER_UPDATE_PUBLIC_KEY": "u2mofIntiagzWv8QYnaXyqE+GVRIohCbhFcfOeJA2ec=",
                     // The name in the Dock, notifications and privacy prompts.
                     "TETHER_DISPLAY_NAME": "Tether",
+                    "MARKETING_VERSION": "0.9.0",
+                    "CURRENT_PROJECT_VERSION": "19",
                 ],
                 configurations: [
                     // A Debug build is a different app to macOS. It never updates:
@@ -420,6 +428,15 @@ let project = Project(
                         "TETHER_DISPLAY_NAME": "Tether Debug",
                     ]),
                     .release(name: .release, settings: [:]),
+                    // Keep the executable and Swift module named Tether for bundled helpers.
+                    .release(name: "Nightly", settings: [
+                        "PRODUCT_BUNDLE_IDENTIFIER": .string(nightlyBundleID),
+                        "TETHER_DISPLAY_NAME": "Tether Nightly",
+                        "WRAPPER_NAME": "$(TETHER_DISPLAY_NAME).app",
+                        "MARKETING_VERSION": "0.10.0",
+                        "CURRENT_PROJECT_VERSION": "1",
+                        "TETHER_UPDATE_FEED_URL": .string(repositoryURL + "/releases/download/nightly/appcast.xml"),
+                    ]),
                 ]
             )
         ),
@@ -440,6 +457,7 @@ let project = Project(
             settings: .settings(configurations: [
                 .debug(name: .debug, settings: ["PRODUCT_BUNDLE_IDENTIFIER": .string(debugBundleID + ".tests")]),
                 .release(name: .release, settings: [:]),
+                .release(name: "Nightly"),
             ])
         ),
     ],

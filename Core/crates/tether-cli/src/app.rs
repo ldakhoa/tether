@@ -27,8 +27,7 @@ use crate::session::{self, Options, exit};
 
 /// Tether's preference for the server switch, in its defaults domain.
 pub const SERVER_ENABLED_KEY: &str = "MCPServerEnabled";
-/// The name agents know the server by.
-pub const SERVER_NAME: &str = "tether";
+/// The executable inside the app, independent of the registered server name.
 pub const HELPER_NAME: &str = "tether-mcp";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -583,6 +582,7 @@ fn switch(on: bool, machine: &mut Machine) -> Outcome {
 /// The commands Settings ▸ Agents runs to connect `agent`: the program, its arguments, and
 /// whether a failure is fine. `headless` registers the helper with `--headless`.
 pub fn setup_commands(
+    server_name: &str,
     agent: SetupAgent,
     helper: &Path,
     headless: bool,
@@ -598,13 +598,13 @@ pub fn setup_commands(
             // there is nothing to remove, which is fine.
             (
                 "claude",
-                words(&["mcp", "remove", "--scope", "user", SERVER_NAME]),
+                words(&["mcp", "remove", "--scope", "user", server_name]),
                 true,
             ),
             (
                 "claude",
                 [
-                    words(&["mcp", "add", "--scope", "user", SERVER_NAME, "--"]),
+                    words(&["mcp", "add", "--scope", "user", server_name, "--"]),
                     path,
                 ]
                 .concat(),
@@ -614,7 +614,7 @@ pub fn setup_commands(
         // Replaces an existing entry of the same name.
         SetupAgent::Codex => vec![(
             "codex",
-            [words(&["mcp", "add", SERVER_NAME, "--"]), path].concat(),
+            [words(&["mcp", "add", server_name, "--"]), path].concat(),
             false,
         )],
     }
@@ -647,7 +647,7 @@ fn setup(agent: SetupAgent, print: bool, headless: bool, machine: &mut Machine) 
     let Some(helper) = helper_path(&machine.executable) else {
         return no_helper();
     };
-    let commands = setup_commands(agent, &helper, headless);
+    let commands = setup_commands(machine.identity.command_name(), agent, &helper, headless);
     if print {
         let mut outcome = Outcome::ok(commands.iter().map(|(program, arguments, ignores)| {
             let mut line = std::iter::once(*program)
@@ -704,7 +704,11 @@ fn setup(agent: SetupAgent, print: bool, headless: bool, machine: &mut Machine) 
             agent.display_name(),
             agent.display_name()
         ),
-        format!("Server: {} → {}", SERVER_NAME, helper.display()),
+        format!(
+            "Server: {} → {}",
+            machine.identity.command_name(),
+            helper.display()
+        ),
     ];
     if headless {
         lines[1].push_str(&format!(" {HEADLESS_ARGUMENT}"));
@@ -714,10 +718,10 @@ fn setup(agent: SetupAgent, print: bool, headless: bool, machine: &mut Machine) 
 }
 
 /// The entry other MCP clients take, as Settings ▸ Agents ▸ Other clients shows it.
-pub fn config_json(helper: &Path) -> Value {
+pub fn config_json(server_name: &str, helper: &Path) -> Value {
     json!({
         "mcpServers": {
-            SERVER_NAME: {
+            (server_name): {
                 "command": helper.to_string_lossy(),
                 "args": [],
             }
@@ -729,7 +733,11 @@ fn config(machine: &mut Machine) -> Outcome {
     let Some(helper) = helper_path(&machine.executable) else {
         return no_helper();
     };
-    Outcome::ok([serde_json::to_string_pretty(&config_json(&helper)).unwrap_or_default()])
+    Outcome::ok([serde_json::to_string_pretty(&config_json(
+        machine.identity.command_name(),
+        &helper,
+    ))
+    .unwrap_or_default()])
 }
 
 // MARK: The quit request
@@ -1349,6 +1357,25 @@ mod tests {
                 .contains("could not connect Claude Code: `claude` was not found on PATH"),
             "{outcome:?}"
         );
+    }
+
+    #[test]
+    fn nightly_setup_leaves_the_stable_server_alone() {
+        let nightly = AppIdentity::resolving(Some("dev.tether.Tether.nightly"));
+        let helper = Path::new("/Applications/Tether Nightly.app/Contents/MacOS/tether-mcp");
+        let config = config_json(nightly.command_name(), helper);
+        let servers = &config["mcpServers"];
+        assert!(servers.get("tether").is_none());
+        assert_eq!(
+            servers["tether-nightly"]["command"],
+            helper.to_str().unwrap()
+        );
+        for agent in [SetupAgent::Claude, SetupAgent::Codex] {
+            for (_, args, _) in setup_commands(nightly.command_name(), agent, helper, false) {
+                assert!(args.iter().any(|s| s == "tether-nightly"));
+                assert!(!args.iter().any(|s| s == "tether"));
+            }
+        }
     }
 
     #[test]

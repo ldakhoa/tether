@@ -4,6 +4,11 @@
 or to the [standalone host](standalone.md) on a Mac without it. Install it from Settings ▸ Agents
 in the app, or with Homebrew or npm as the standalone guide says.
 
+Tether Nightly installs `tether-nightly`. Use that command in place of `tether` in the examples
+below to work with Nightly. For example, `tether-nightly app quit` leaves stable Tether running.
+Each command saves its own `connect` address. Explicit overrides such as `--socket` and
+`TETHER_URL` still take precedence.
+
 For a CI runner or developer machine that only needs a remote fleet, install
 [`tether-fleet`](fleet-cli.md) instead. It does not run a hub, start Tether or use a local
 MCP socket. Its [host checks and setup](fleet-cli.md#check-a-host-locally) work on the machine
