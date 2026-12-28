@@ -4,8 +4,16 @@ import Testing
 @testable import TetherViewProbe
 
 struct SimulatorTextInputTests {
+    @Test func missingHelperIsDistinctFromAnUnavailableField() async throws {
+        let folder = try TemporaryFolder()
+        defer { folder.remove() }
+        let result = await SimulatorTextInput.insert("hello", simulator: testDevice.id,
+            bundleID: "dev.tether.fixture", processID: getpid(), folder: folder.socketFolder, replace: true)
+        #expect(result == .helperUnavailable)
+    }
+
     @Test(arguments: ["bundle", "pid", "peer", "device", "inspector", "version", "closed", "success", "web",
-                      "replace", "replaceBundle", "replaceWeb", "clear", "oldProbe"])
+                      "replace", "replaceBundle", "replaceWeb", "clear", "oldProbe", "noFocus", "unexpectedReply"])
     func verifiesDestinationBeforeSendingOnce(scenario: String) async throws {
         let folder = try TemporaryFolder()
         defer { folder.remove() }
@@ -23,6 +31,12 @@ struct SimulatorTextInputTests {
             if scenario == "oldProbe" {
                 return [.reply(ScriptedProbe.error(request.id, code: "unknownMethod", message: "Typing only."))]
             }
+            if scenario == "noFocus" {
+                return [.reply(ScriptedProbe.result(request.id, #"{"status":"unavailable"}"#))]
+            }
+            if scenario == "unexpectedReply" {
+                return [.reply(ScriptedProbe.result(request.id, #"{"status":"helperUnavailable"}"#))]
+            }
             return [.reply(ScriptedProbe.result(request.id, #"{"status":"changed"}"#))]
         }
         defer { probe.stop() }
@@ -35,6 +49,9 @@ struct SimulatorTextInputTests {
             web: web, replace: replacing)
         let methods = probe.requests.map(\.method)
         switch scenario {
+        case "noFocus", "unexpectedReply":
+            #expect(methods == ["hello", "insertText"])
+            #expect(outcome == (scenario == "noFocus" ? .unavailable : .unknown))
         case "success", "closed", "web", "replace", "replaceWeb", "clear", "oldProbe":
             #expect(methods == ["hello", replacing ? "replaceText" : "insertText"])
             #expect(probe.requests.last?.params["text"] as? String == text)
@@ -42,7 +59,7 @@ struct SimulatorTextInputTests {
             #expect(outcome == (scenario == "closed" || scenario == "oldProbe" ? .unknown : .changed))
         default:
             #expect(methods == (scenario == "peer" ? [] : ["hello"]))
-            #expect(outcome == .unavailable)
+            #expect(outcome == .helperUnavailable)
         }
     }
 

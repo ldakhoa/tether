@@ -57,6 +57,8 @@ for (const [code, message] of [
   ['typing-focus', 'Focus a field in an app enabled for direct typing on this Mac.'],
   ['typing-unsupported', 'Direct typing requires a native text field or text view.'],
   ['typing-unavailable', 'Launch the app through Tether and focus an editable field for direct typing.'],
+  ['typing-helper-unavailable', "Tether could not connect to the app's typing helper. No text was sent. Launch the app through Tether to enable direct typing."],
+  ['typing-sandbox', "Tether could not connect to the app's typing helper. No text was sent. Ask the Mac operator to check direct typing support in the simulator sandbox."],
   ['typing-unknown', 'Direct typing was not confirmed. Check the field before trying again.'],
 ]) {
   test(`private replay only describes ${code} for a failed type step with the exact reason`, async () => {

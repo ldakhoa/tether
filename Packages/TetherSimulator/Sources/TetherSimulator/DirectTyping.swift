@@ -28,11 +28,16 @@ struct DirectTyping {
         !app.isSystemApp && bundles.contains(app.bundleID)
     }
 
-    static func confirm(_ outcome: SimulatorTextInput.Outcome) throws {
+    static func confirm(_ outcome: SimulatorTextInput.Outcome, sandboxed: Bool = false) throws {
         switch outcome {
         case .changed, .identical: return
         case .unchanged, .refused: throw DeviceError.operationFailed(PasteField.typingWarning)
         case .unsupported: throw DeviceError.operationFailed("Direct typing requires a native text field or text view.")
+        case .helperUnavailable:
+            let advice = sandboxed
+                ? "Ask the Mac operator to check direct typing support in the simulator sandbox."
+                : "Launch the app through Tether to enable direct typing."
+            throw DeviceError.operationFailed("Tether could not connect to the app's typing helper. No text was sent. \(advice)")
         case .unavailable: throw DeviceError.operationFailed("Launch the app through Tether and focus an editable field for direct typing.")
         case .unknown: throw DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")
         }
