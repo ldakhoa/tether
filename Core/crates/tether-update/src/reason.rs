@@ -56,11 +56,11 @@ reasons! {
     ManagerMissing, "manager_missing",
         "The package manager or download tool is missing. Check for /usr/bin/curl on Linux.";
     ReleaseUnavailable, "release_unavailable",
-        "Could not download the Linux release. Check that the release includes the archive and \
-         SHA256SUMS, and that this machine can reach GitHub.";
+        "Could not download the Linux release. Check that the release includes the archive, \
+         SHA256SUMS and SHA256SUMS.sig, and that this machine can reach GitHub.";
     InvalidRelease, "invalid_release",
-        "The Linux archive, its checksum or the version of its program did not match. Nothing \
-         from it was installed.";
+        "The Linux archive, its checksum, the signature of the checksums or the version of its \
+         program did not match. Nothing from it was installed.";
     // The request does not fit.
     NoService, "no_service",
         "No service runs from this installation. Update it the way you installed it.";

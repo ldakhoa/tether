@@ -19,6 +19,8 @@ use crate::{Reason, Version};
 
 mod release;
 
+pub use release::{PUBLIC_KEY, signed_by_release_key};
+
 /// The npm package and the Homebrew formula Tether is published as.
 pub const NPM_PACKAGE: &str = "@tether-cli/tether";
 pub const FORMULA: &str = "ldakhoa/tether/tether";

@@ -581,9 +581,13 @@ ask. A machine that only runs [workers](fleet-operations.md#machines-that-only-r
 
 An administrator can ask the machine to install a newer released version of Tether, up to the
 hub’s own, and restart its Tether services. On [Linux and WSL 2](fleet-operations.md#linux-worker-updates)
-the user can also opt in through `tether-fleet join`. The worker downloads the matching archive and
-`SHA256SUMS` from the same GitHub release over HTTPS. The checksum detects a damaged or mismatched
-archive. Trust in the publisher still depends on the repository and the system’s trusted certificates.
+the user can also opt in through `tether-fleet join`. The worker downloads the matching archive,
+`SHA256SUMS` and `SHA256SUMS.sig` from the same GitHub release over HTTPS. The checksum detects a
+damaged or mismatched archive. The signature is made when the release is, with the key that signs
+the Mac app’s updates; its private half is kept off GitHub, and the worker holds the public half. A
+release whose files were changed on GitHub afterwards, or that has no signature, is not installed.
+The signature covers updates only: the first [install](fleet-cli.md#install) of `tether-fleet` is
+checked against `SHA256SUMS` alone.
 
 What it does not:
 

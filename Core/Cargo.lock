@@ -3232,8 +3232,10 @@ dependencies = [
 name = "tether-update"
 version = "0.9.0"
 dependencies = [
+ "base64",
  "flate2",
  "libc",
+ "ring",
  "rustix",
  "serde",
  "serde_json",
