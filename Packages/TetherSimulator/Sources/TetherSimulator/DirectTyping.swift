@@ -35,9 +35,9 @@ struct DirectTyping {
         case .unsupported: throw DeviceError.operationFailed("Direct typing requires a native text field or text view.")
         case .helperUnavailable:
             let advice = sandboxed
-                ? "Ask the Mac operator to check direct typing support in the simulator sandbox."
-                : "Launch the app through Tether to enable direct typing."
-            throw DeviceError.operationFailed("Tether could not connect to the app's typing helper. No text was sent. \(advice)")
+                ? "Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input."
+                : "Tether could not connect to the app's typing helper. Launch the app through Tether."
+            throw DeviceError.operationFailed("\(advice) If you used clear with auto or fill, the field may already be empty.")
         case .unavailable: throw DeviceError.operationFailed("Launch the app through Tether and focus an editable field for direct typing.")
         case .unknown: throw DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")
         }

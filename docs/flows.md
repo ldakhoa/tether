@@ -1700,10 +1700,13 @@ Tether never sends Select All or Delete first. If the app is not on the list or 
 edit, Tether does not clear the field. A web field must allow its selection to be checked before
 replacing a nonempty value. If the result is uncertain, check the field before trying again.
 
-On a [sandboxed Fleet simulator](fleet-disposable-workers.md#simulators-in-a-sandbox), the app's
-typing helper may be unavailable. If Tether cannot connect to it, the direct edit stops before
-any text is sent. Changing focus cannot fix a missing helper. Tether does not switch to keystrokes
-or the clipboard.
+The [Fleet simulator sandbox](fleet-disposable-workers.md#simulators-in-a-sandbox) does not
+support `--typing direct`, even for an app on the Mac's list. Use `--typing keys` for US
+keyboard input. A failed direct edit never switches to keystrokes or the clipboard.
+
+With `clear: true`, `auto` and `fill` can send Select All and Delete before trying to enter
+the new text. If the typing helper is unavailable, the field may already be empty. Check
+the field before retrying.
 
 `ime_action` asks an Android 11+ emulator for the focused field's own keyboard action. On
 an iPhone or iPad simulator it needs a visible keyboard with one enabled, recognizable action

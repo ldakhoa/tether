@@ -257,8 +257,9 @@ Tether may offer more tools than this file lists.
   Simulator's Automatically Sync Pasteboard is off on the Mac, and is refused otherwise.
   `typing` (`auto`, `direct` with the Mac's opt-in, `keys` for US characters) picks the route.
   With `direct` and `clear: true`, the app gets a single replacement. A refused edit sends no
-  Delete or Return. The helper can be unavailable in the simulator sandbox. A connection failure
-  sends no text. If the app does not confirm an edit, check the field before retrying.
+  Delete or Return. The simulator sandbox does not support `direct`, even with the Mac's opt-in.
+  Use `typing: keys` for US keyboard input. With `clear: true`, `auto` or `fill` may already have
+  cleared the field when typing fails. Check the field before retrying.
 - `fill`: `fields`* (each one of `label`, `identifier` or `ref`, `text`*, `clear`), `submit`. A
   `ref` field takes the same live checks as a tap by ref, and is refused the same way.
 - `press_key`: `sequence` (up to 200 keys, e.g. `["cmd+a","delete","tab"]`) or `key` (return, escape, tab, space, delete, an arrow, home, end, pageup,
