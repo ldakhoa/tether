@@ -17,6 +17,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::Cancel;
 
+const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
 /// How long a stopped tool may take to clean up before it is killed.
 const GRACE: Duration = Duration::from_secs(5);
@@ -55,7 +56,17 @@ impl<'a> Patience<'a> {
 /// The output of a short query, or `None` when it failed, took too long, said too much or was
 /// stopped.
 pub fn query(command: Option<Command>, limit: usize, patience: &Patience<'_>) -> Option<Vec<u8>> {
-    run_query(command?, limit, patience, false)
+    query_with_timeout(command?, limit, patience, QUERY_TIMEOUT)
+}
+
+/// Like `query`, with a caller-supplied time limit for longer transfers.
+pub fn query_with_timeout(
+    command: Command,
+    limit: usize,
+    patience: &Patience<'_>,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    run_query(command, limit, patience, timeout, false)
 }
 
 /// The version of the executable just staged by the Linux updater. It sees neither
@@ -64,7 +75,13 @@ pub fn new_program_version(program: &Path, folder: &Path) -> Option<Vec<u8>> {
     let mut command = Command::new(program);
     command.arg("--version").env_clear().current_dir(folder);
     let cancel = Cancel::default();
-    run_query(command, 1024, &Patience::new(&cancel, Duration::ZERO), true)
+    run_query(
+        command,
+        1024,
+        &Patience::new(&cancel, Duration::ZERO),
+        QUERY_TIMEOUT,
+        true,
+    )
 }
 
 /// A fork concurrent with the write can retain a writable descriptor until exec.
@@ -92,12 +109,13 @@ fn run_query(
     mut command: Command,
     limit: usize,
     patience: &Patience<'_>,
+    timeout: Duration,
     just_written: bool,
 ) -> Option<Vec<u8>> {
     if patience.is_over() {
         return None;
     }
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now().checked_add(timeout)?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

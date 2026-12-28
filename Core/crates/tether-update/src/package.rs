@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tether_components::Cancel;
-use tether_components::run::{Ended, Limits, Patience, query, work};
+use tether_components::run::{Ended, Limits, Patience, query, query_with_timeout, work};
 use tether_service::files::current_user;
 
 use crate::state::{Folder, Output};
@@ -523,6 +523,14 @@ pub struct Tools<'a> {
 
 impl Tools<'_> {
     fn download(&self, package: &Package, url: &str, limit: usize) -> Option<Vec<u8>> {
+        // Allow ten minutes for both architectures and the dashboard, as in Fleet Flow.
+        // Leave curl five seconds to exit before the parent stops it.
+        let seconds = if url.ends_with("-linux.tar.gz") {
+            600
+        } else {
+            55
+        };
+        let max_time = seconds.to_string();
         // --disable first: a local curl configuration must never change the request.
         let words = [
             "--disable",
@@ -536,14 +544,15 @@ impl Tools<'_> {
             "--fail",
             "--silent",
             "--max-time",
-            "55",
+            &max_time,
             url,
         ];
         let command = package.command(self.folder, self.variable, &words);
-        query(
-            Some(command),
+        query_with_timeout(
+            command,
             limit,
             &Patience::new(&Cancel::default(), Duration::ZERO),
+            Duration::from_secs(seconds + 5),
         )
     }
 

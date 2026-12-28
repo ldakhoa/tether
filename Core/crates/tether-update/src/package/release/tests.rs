@@ -455,10 +455,14 @@ fn a_hub_update_waits_for_the_hold_and_rolls_back_when_the_device_does_not_recon
         let curl = root.join("usr/bin/curl");
         executable(&curl, br#"#!/bin/sh
 test "$1" = --disable || exit 2
-for url; do :; done
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = --max-time ]; then timeout=$2; fi
+  shift
+done
+url=$1
 case "$url" in
-  https://github.com/ldakhoa/tether/releases/download/v1.2.3/SHA256SUMS) cat SHA256SUMS ;;
-  https://github.com/ldakhoa/tether/releases/download/v1.2.3/tether-1.2.3-linux.tar.gz) cat archive ;;
+  https://github.com/ldakhoa/tether/releases/download/v1.2.3/SHA256SUMS) test "$timeout" = 55 && cat SHA256SUMS ;;
+  https://github.com/ldakhoa/tether/releases/download/v1.2.3/tether-1.2.3-linux.tar.gz) test "$timeout" = 600 && cat archive ;;
   *) exit 2 ;;
 esac
 "#);
