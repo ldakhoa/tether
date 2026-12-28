@@ -1238,7 +1238,9 @@ tether-fleet device disconnect ci
   keeps a disposable device for later bookings and ends the hold. They take the words of the local
   `tether` commands; `device logs --help` lists one command's options. A Linux worker's emulator
   refuses some steps with a sentence that says so: do not retry them there.
-  `--typing direct|keys` picks how `device type` enters text.
+  `--typing direct|keys` picks how `device type` enters text. On a sandboxed simulator, if
+  `keys` refuses a character, avoid retrying with `auto` and `--clear`. A failed direct edit
+  can leave the field empty after `auto` clears it.
 - Pass `--lease-seconds`: without it the hub's default length applies, or 10 minutes if it has none.
   The hub's own limit decides (one hour unless changed); its refusal says what it is.
 - More actions: `tap --label Tags --at 0.9,0.5` for a place inside an element, `rotate`,

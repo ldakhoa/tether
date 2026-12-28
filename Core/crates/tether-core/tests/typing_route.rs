@@ -142,6 +142,18 @@ async fn keys_refuse_other_characters_before_clear_empties_the_field() {
     assert!(host.phone().typing_routes().is_empty());
 }
 
+#[test]
+fn only_the_exact_sandbox_keys_warning_is_public_for_typing() {
+    use tether_core::flow::paste_warning;
+    let warning = "Typing with keys enters US keyboard characters only. The simulator sandbox does not support direct typing.";
+    assert_eq!(paste_warning("type_text", warning), Some(warning));
+    assert_eq!(
+        paste_warning("type_text", &format!("{warning} private")),
+        None
+    );
+    assert_eq!(paste_warning("press_key", warning), None);
+}
+
 #[tokio::test]
 async fn a_layout_enters_its_own_characters_with_keys_and_clear() {
     let host = Harness::new(vec![]);

@@ -48,6 +48,9 @@ distinct booted devices before any action starts, even when there are fewer file
 The usual holds and approval prompts still apply. There is no automatic retry on another device.
 
 On Apple simulators, characters outside the US keyboard layout may require Paste.
+On the US layout, `--typing keys` checks that it can enter the entire string before clearing
+a field. In the simulator sandbox, switching to `auto` with `clear: true` can empty the
+field before a direct edit fails.
 For trusted test apps, the host can enable [direct typing](remote.md#direct-unicode-typing)
 to avoid both pasteboards. WKWebView requires a separate opt-in that also checks
 multi-character printable ASCII. Launch the app through that host and tap the field first.
