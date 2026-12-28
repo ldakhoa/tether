@@ -32,6 +32,8 @@ All user, operator and architecture guides in `docs/`, grouped by task. Start wi
 
 ## Tether Fleet: getting started and setup
 
+- [Evaluate Fleet with one Mac](fleet-pilot.md) with a browser reviewer and a trusted simulator build.
+- [Review benchmarks](fleet-benchmarks.md) for a build upload and links to a request and a comment.
 - [Share simulators with your team](team-simulators.md): quick start for creating a first fleet,
   inviting teammates and testing a build in a browser.
 - [A fleet: one address for a team, many Macs behind it](fleet.md): how a fleet works and the full

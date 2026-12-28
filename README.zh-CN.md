@@ -5,10 +5,8 @@
 <h1 align="center">Tether</h1>
 
 <p align="center">
-  Mac 和浏览器上的一站式设备应用。<br>
-  镜像并操控 iPhone、iPad、Android 设备以及各类模拟器。<br>
-  Claude Code、Codex 和 Cursor 通过 MCP 在同一块屏幕上测试，你可以随时接手操作。<br>
-  借助 Tether Fleet，你们的 Mac 就是整个团队共用的自托管设备农场。
+  <b>Tether for Mac</b> 可以镜像 iOS 和 Android 设备的屏幕。你可以亲自操控设备，也可以通过 MCP 交给编程智能体操作。<br>
+  使用 <a href="#tether-fleet"><b>Tether Fleet</b></a>，只需一台 Mac 就能为整个团队搭建 iOS 和 Android 测试环境。
 </p>
 
 <p align="center">
@@ -35,7 +33,9 @@
 
 ## 安装
 
-需要搭载 **Apple 芯片、运行 macOS 26 或更高版本的 Mac**。[下载 Tether](https://github.com/ldakhoa/tether/releases/latest) 并拖到「应用程序」文件夹，或用 Homebrew 安装。
+收到 Fleet 邀请后，可以直接[在浏览器里加入团队](docs/team-simulators.md#join-your-team)，无需安装。
+
+安装 Tether for Mac 需要搭载 **Apple 芯片、运行 macOS 26 或更高版本的 Mac**。[下载 Tether](https://github.com/ldakhoa/tether/releases/latest) 并拖到「应用程序」文件夹，或用 Homebrew 安装。
 
 ```sh
 brew install --cask ldakhoa/tether/tether
@@ -53,45 +53,63 @@ tether serve
 
 ## 在 Mac 和浏览器中都很流畅
 
-![Tether 的浏览器页面：中间是打开 Lakeside 的 iPhone Duo 模拟器，左侧是设备列表，右侧是设备设置](App/Screenshots/browser-dark.webp)
+Tether 在 Mac 应用和浏览器中都能以最高 **60 fps** 镜像设备屏幕。你可以在同一张[画布](docs/remote.md#the-canvas)上用最多九台设备同时测试同一个应用。
 
-无论在 Mac 应用还是浏览器中，Tether 的镜像画面最高都可达每秒 60 帧。打开 `tether serve` 给出的配对链接，就能在页面上点击、拖动、输入文字、录屏和调试。一张画布最多可以放九台设备。
+<picture>
+  <source media="(max-width: 680px) and (prefers-color-scheme: light)" srcset="App/Screenshots/browser-canvas-compact-light.webp">
+  <source media="(max-width: 680px)" srcset="App/Screenshots/browser-canvas-compact-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="App/Screenshots/browser-canvas-light.webp">
+  <img src="App/Screenshots/browser-canvas-dark.webp" width="100%" alt="iPhone 17、Pixel 9（Android）、iPad、Apple Watch 和 iPhone Duo 同时显示 Lakeside。左侧是设备列表，右侧检查器中展开了 iPhone Duo 的折叠控制选项。">
+</picture>
 
-- **响应快。** 在静止的 iPhone 模拟器画面上点击，**28 毫秒**后页面就会显示结果。0.7.0 版本前后需要 44 毫秒。
-- **画面稳。** 在 60 Hz 显示器上，Mac 应用现在每 1,200 帧只丢 0.2 帧。0.7.0 及更早版本会丢 21 帧。
-- **颜色准。** 在 Chrome 中，浏览器页面显示的 sRGB 和 Display P3 颜色误差不超过 1 级（共 255 级）。Display P3 需要支持该色域的屏幕。
-
-点击耗时为中位数，在模拟器所在的同一台 Mac 上用 Chrome 测得。丢帧数通过回放画面测得，没有连接设备。[查看各项数据的测量方法](docs/benchmarks.md#the-live-mirror)
+在画布上同时显示[四台演示设备](docs/benchmarks.md#in-the-app)时，Mac 应用每秒向 macOS 提交 **60 帧** 用于显示。 在[单独使用一台 iPhone 模拟器的测试](docs/benchmarks.md#the-browser-page)中，从点击到同一台 Mac 上的 Chrome 显示结果，耗时中位数为 **28 毫秒**。
 
 ## Tether Fleet
 
-**把团队的 Mac 变成共享的设备实验室。** Fleet 把所有 Mac 上的 iOS 和 Android 模拟器集中到一个页面。同事在浏览器中就能打开，编程智能体和 CI 任务会分到下一台空闲设备。Fleet 由你自行部署，一台 Mac 就能开始。Fleet 目前为测试版。
+**用一台 Mac 搭建团队共享的设备实验室。**
 
-[![Fleet 控制台按 Mac 分组显示设备及其空闲或占用状态](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
+在这台 Mac 上运行 Fleet、iOS 模拟器和 Android 模拟器。受邀的同事可以直接在浏览器中选择设备并测试应用，即使用的是 Windows 或 Linux 也可以。
 
-**[体验 Fleet 演示](https://fleet-demo.tethercli.space/)** · [了解 Fleet](https://tethercli.space/fleet/) · [Fleet 文档](https://tethercli.space/fleet/docs/)
+**[部署 Fleet](docs/team-simulators.md#set-up-a-fleet)** · [试用示例构建](https://tethercli.space/fleet/#testing)（无需登录）
 
-演示使用示例数据，无需登录。
+<a href="https://tethercli.space/fleet/#how-it-works">
+  <picture>
+    <source media="(max-width: 680px) and (prefers-color-scheme: light)" srcset="App/Screenshots/fleet-host-compact-light.webp">
+    <source media="(max-width: 680px)" srcset="App/Screenshots/fleet-host-compact-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="App/Screenshots/fleet-host-light.webp">
+    <img src="App/Screenshots/fleet-host-dark.webp" width="100%" alt="一台 Mac 托管 Fleet。通过同一个网址，Windows 用户可以操作 iOS 模拟器，Linux 用户可以操作 Android 模拟器。">
+  </picture>
+</a>
 
-- **没有 Mac 也能评审构建。** 构建只需上传一次，同事就能在浏览器里的模拟器上打开它，并在该构建下留言。
-- **让云端智能体用上 iPhone。** 运行在 Linux 上的智能体，可以在你 Mac 的 iOS 模拟器中操作你的应用。
-- **测试可以排队。** 匹配的设备都被占用时，CI 任务可以排队等候，有设备空闲就开始。
-- **看清测试为何失败。** 每次运行都会列出各个步骤和未通过的检查，还可以保留视频。
+[接入另一台 Mac](docs/fleet-macs.md#adding-macs) 就能同时运行更多设备。团队成员仍然访问原来的网址。
 
-[![Lakeside 示例应用的 Fleet 运行报告：点按 Reserve 后应用显示 Booking failed，因此该步骤失败](https://tethercli.space/fleet/runs-dark.webp)](https://fleet-demo.tethercli.space/)
+[Device Router](https://tethercli.space/fleet/#how-it-works) 会为[编程智能体](docs/fleet-agents.md)或 [CI 任务](docs/flows.md#run-on-a-fleet)查找空闲设备。如果没有 Mac 能处理请求，请求就会进入队列。
+
+[Tether Fleet](https://tethercli.space/fleet/) 是一款由团队自行部署的开源软件，目前处于测试阶段。 [安全指南](docs/fleet-security.md)
+
+<details>
+<summary>同事如何测试你分享的构建</summary>
+
+向同事[分享构建](docs/fleet-pilot.md)。他们可以在浏览器里试用应用，直接在该构建下留言，再把评论链接发给你。
+
+<p align="center">
+  <a href="https://tethercli.space/fleet/#review-ios"><img src="App/Screenshots/fleet-review.png" width="600" alt="iPhone 模拟器和测试人员在这个构建下的评论并排显示。"></a>
+</p>
+
+在 [30 次本地测试](docs/fleet-benchmarks.md)中，链接每次都打开了正确的评论，耗时中位数为 **103 毫秒**。两个浏览器账号和 Fleet 中心服务运行在同一台配备 24 GB 内存的 M5 Pro Mac 上。
+
+</details>
 
 ### 按名称借用设备
 
-在一台 Mac 上运行一次 `tether lend`，获得你授权的人就可以借用设备。
+在 Mac 上运行 `tether lend` 即可提供临时设备。要借出已有的模拟器，请运行 `tether join`，选中要共享的设备，然后开启 **Agents can control them**。该选项默认关闭。[从另一台电脑借用设备](docs/fleet-lend-and-borrow.md#borrow-a-device)时，还需要设备控制令牌。
 
 ```sh
 tether borrow "iPhone 17 Pro"
 tether return
 ```
 
-如果没有空闲设备，有余量的 Mac 会新建一台。如果所有 Mac 都已满载，你会进入排队。为你新建的设备在归还后会被删除，`tether lend` 也不会借出你已有的模拟器。
-
-要共享已有的模拟器，运行 `tether join` 并从列表中选择。
+[设备路由器](https://tethercli.space/fleet/#how-it-works)会先查找符合要求的空闲设备。如果没有空闲设备，Fleet 会在允许创建临时设备且 CPU 和内存充足的 Mac 上新建设备。没有合适的 Mac 时，请求会排队等待。临时设备归还后会自动删除。
 
 `join`、`lend`、`borrow` 和 `return` 将随 0.8.0 之后的第一个版本发布。在此之前，请[从源码构建 Tether](#从源码构建)。[进一步了解借出和借用](docs/fleet-lend-and-borrow.md)
 

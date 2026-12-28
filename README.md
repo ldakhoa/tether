@@ -5,10 +5,8 @@
 <h1 align="center">Tether</h1>
 
 <p align="center">
-  The all-in-one device app for your Mac and your browser.<br>
-  Mirror and control iPhones, iPads, Android devices, simulators and emulators.<br>
-  Claude Code, Codex and Cursor test on the same screen through MCP, and you can take over at any time.<br>
-  With Tether Fleet, your Macs become a self-hosted device farm for the whole team.
+  <b>Tether for Mac</b> mirrors iOS and Android devices. Control them yourself or let a coding agent take over through MCP.<br>
+  With <a href="#tether-fleet"><b>Tether Fleet</b></a>, one Mac can host an iOS and Android device lab for your whole team.
 </p>
 
 <p align="center">
@@ -35,7 +33,9 @@
 
 ## Install
 
-You need an **Apple silicon Mac with macOS 26 or later**. [Download Tether](https://github.com/ldakhoa/tether/releases/latest) and drag it to Applications, or use Homebrew.
+Invited to a fleet? [Join in your browser](docs/team-simulators.md#join-your-team). You can skip the installation.
+
+Tether for Mac requires an **Apple silicon Mac with macOS 26 or later**. [Download Tether](https://github.com/ldakhoa/tether/releases/latest) and drag it to Applications, or use Homebrew.
 
 ```sh
 brew install --cask ldakhoa/tether/tether
@@ -53,45 +53,63 @@ tether serve
 
 ## Smooth on your Mac and in your browser
 
-![Tether's browser page with an iPhone Duo simulator open on Lakeside, the device list on the left and the device's settings on the right](App/Screenshots/browser-dark.webp)
+Tether mirrors your devices at up to **60 fps** in the Mac app and in your browser. Use [Canvas](docs/remote.md#the-canvas) to test the same app on up to nine devices at once.
 
-Tether mirrors at up to 60 frames per second, in the Mac app and in the browser. Open the pairing link from `tether serve`, then tap, drag, type, record and debug from the page. Put up to nine devices on one canvas.
+<picture>
+  <source media="(max-width: 680px) and (prefers-color-scheme: light)" srcset="App/Screenshots/browser-canvas-compact-light.webp">
+  <source media="(max-width: 680px)" srcset="App/Screenshots/browser-canvas-compact-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="App/Screenshots/browser-canvas-light.webp">
+  <img src="App/Screenshots/browser-canvas-dark.webp" width="100%" alt="Lakeside on iPhone 17, Pixel 9 (Android), iPad, Apple Watch and iPhone Duo. The device list is on the left. The inspector on the right shows the Duo’s fold controls.">
+</picture>
 
-- **Quick to answer.** A tap on a still iPhone simulator screen shows its result on the page in **28 ms**. Around version 0.7.0 it took 44 ms.
-- **Even motion.** On a 60 Hz display, the Mac app now loses 0.2 of every 1,200 frames. Up to version 0.7.0 it lost 21.
-- **True color.** In Chrome, the browser page shows sRGB and Display P3 colors within one level of 255. Display P3 needs a screen that can show it.
-
-The tap time is a median, in Chrome on the same Mac as the simulator. The frame count comes from played-back frames, with no device connected. [See how each figure was measured](docs/benchmarks.md#the-live-mirror)
+With [four demo devices](docs/benchmarks.md#in-the-app) on the canvas, the Mac app sent **60 frames per second** to macOS for display. In a [separate test](docs/benchmarks.md#the-browser-page) with Chrome and one iPhone simulator on the same Mac, the median tap response was **28 ms**.
 
 ## Tether Fleet
 
-**Turn your team's Macs into a shared device lab.** Fleet is a self-hosted device farm. It puts the simulators and emulators on all your Macs on one page. Teammates open them in a browser. Coding agents and CI jobs get the next free one. Start with a single Mac. Fleet is in beta.
+**Host your team’s device lab on a single Mac.**
 
-[![Fleet dashboard showing available and busy devices grouped by Mac](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
+That Mac runs Fleet, iOS simulators and Android emulators. Anyone you invite can pick a device in their browser and test your app, even from Windows or Linux.
 
-**[Try the Fleet demo](https://fleet-demo.tethercli.space/)** · [How Fleet works](https://tethercli.space/fleet/) · [Fleet docs](https://tethercli.space/fleet/docs/)
+**[Set up Fleet](docs/team-simulators.md#set-up-a-fleet)** · [Try a sample build](https://tethercli.space/fleet/#testing) (no sign-in)
 
-The demo uses sample data and needs no sign-in.
+<a href="https://tethercli.space/fleet/#how-it-works">
+  <picture>
+    <source media="(max-width: 680px) and (prefers-color-scheme: light)" srcset="App/Screenshots/fleet-host-compact-light.webp">
+    <source media="(max-width: 680px)" srcset="App/Screenshots/fleet-host-compact-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="App/Screenshots/fleet-host-light.webp">
+    <img src="App/Screenshots/fleet-host-dark.webp" width="100%" alt="One Mac hosts Fleet. A browser on Windows controls an iOS simulator while a browser on Linux controls an Android emulator at the same address.">
+  </picture>
+</a>
 
-- **Review a build without a Mac.** Upload it once. A teammate opens it on a simulator in their browser and leaves comments on the build.
-- **Give a cloud agent an iPhone.** An agent on Linux can tap through your app on an iOS simulator that runs on your Mac.
-- **Let tests wait their turn.** When every matching device is busy, a CI job can wait in line and start when one is free.
-- **See why a test failed.** Each run lists its steps and the check that failed. It can also keep a video.
+[Connect another Mac](docs/fleet-macs.md#adding-macs) to run more devices at once. Your team keeps using the same web address.
 
-[![A Fleet run report for the Lakeside sample app: the tap on Reserve failed because the app showed Booking failed](https://tethercli.space/fleet/runs-dark.webp)](https://fleet-demo.tethercli.space/)
+The [Device Router](https://tethercli.space/fleet/#how-it-works) finds a free device for your [coding agent](docs/fleet-agents.md) or [CI job](docs/flows.md#run-on-a-fleet). If no Mac can take the request, it waits in line.
+
+[Tether Fleet](https://tethercli.space/fleet/) is open source, self-hosted and in beta. [Security guide](docs/fleet-security.md)
+
+<details>
+<summary>How a teammate reviews a build</summary>
+
+[Share a build](docs/fleet-pilot.md) with a teammate. They can try it in a browser, leave a comment on that build and send you a link to the comment.
+
+<p align="center">
+  <a href="https://tethercli.space/fleet/#review-ios"><img src="App/Screenshots/fleet-review.png" width="600" alt="An iPhone simulator and the reviewer’s feedback on the same build, side by side."></a>
+</p>
+
+In [30 local trials](docs/fleet-benchmarks.md), the link opened the right comment every time. The median was **103 ms**. Both browser accounts and the Fleet hub ran on one M5 Pro Mac with 24 GB of RAM.
+
+</details>
 
 ### Borrow a device by name
 
-Run `tether lend` once on a Mac. Anyone you give access can then ask for a device.
+Run `tether lend` on a Mac to offer temporary devices. To lend existing simulators, run `tether join`, select them and turn on **Agents can control them**. This option is off by default. [Borrowing from another computer](docs/fleet-lend-and-borrow.md#borrow-a-device) also requires a device control token.
 
 ```sh
 tether borrow "iPhone 17 Pro"
 tether return
 ```
 
-If none is free, a Mac with room makes one. If every Mac is full, you wait in line. A device made for you is deleted when you return it, and `tether lend` never lends the simulators you already have.
-
-To share simulators you already have, run `tether join` and pick them from a list.
+The [Device Router](https://tethercli.space/fleet/#how-it-works) reuses a matching device if one is free. If no match is available, a Mac running `tether lend` can create one if it has enough CPU and RAM. Otherwise, Fleet queues the request. It deletes temporary devices when you return them.
 
 `join`, `lend`, `borrow` and `return` come with the first release after 0.8.0. Until then, [build Tether from source](#building-from-source) to use them. [More about lending and borrowing](docs/fleet-lend-and-borrow.md) and [joining a fleet](docs/fleet-macs.md#join-with-one-command)
 
