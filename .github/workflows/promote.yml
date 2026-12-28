@@ -1,0 +1,121 @@
+name: Promote Nightly to Stable
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tether-nightly
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main' && github.repository == 'ldakhoa/tether'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tree: ${{ steps.plan.outputs.tree }}
+      image: ${{ steps.plan.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B Scripts/ci/promote.py plan
+
+  sign:
+    needs: plan
+    name: Rebuild ${{ needs.plan.outputs.image }} as Stable
+    environment: stable
+    runs-on: [self-hosted, macOS, ARM64, tether-nightly]
+    timeout-minutes: 150
+    env:
+      RELEASE_TREE: ${{ needs.plan.outputs.tree }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare the planned source and build Stable
+        run: |
+          python3 -B Scripts/ci/promote.py prepare
+          make bindings generate RUST_FAST=
+          make release
+          make standalone RUST_FAST=
+          Scripts/heavy.sh Tools/tether-distribution/package.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          test -s "build/release/Tether-$VERSION.dmg"
+          test -s build/release/appcast.xml
+          test -s "build/release/browser-cli/tether-cli-tether-$VERSION.tgz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stable-${{ github.run_id }}
+          path: |
+            build/release/Tether-${{ env.VERSION }}.dmg
+            build/release/appcast.xml
+            build/release/browser-cli/tether-cli-tether-${{ env.VERSION }}.tgz
+            build/release/browser-cli/Formula/tether.rb
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+          compression-level: 0
+
+  publish:
+    needs: [plan, sign]
+    runs-on: ubuntu-latest
+    environment: stable-publish
+    timeout-minutes: 20
+    steps:
+      # Use a release identity so the published event triggers npm and Linux.
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.STABLE_RELEASE_TOKEN }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: stable-${{ github.run_id }}
+          path: build/release
+      - name: Recheck Nightly, advance main and publish the signed release
+        env:
+          GH_TOKEN: ${{ secrets.STABLE_RELEASE_TOKEN }}
+          RELEASE_TREE: ${{ needs.plan.outputs.tree }}
+          NIGHTLY_IMAGE: ${{ needs.plan.outputs.image }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          python3 -B Scripts/ci/promote.py publish
+
+  homebrew:
+    if: vars.PUBLISH_HOMEBREW == 'true'
+    needs: [plan, publish]
+    runs-on: ubuntu-latest
+    environment: homebrew
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: ldakhoa/homebrew-tether
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - uses: actions/download-artifact@v8
+        with:
+          name: stable-${{ github.run_id }}
+          path: build/release
+      - name: Update the tap with the published checksums
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          cp build/release/browser-cli/Formula/tether.rb tap/Formula/
+          Tools/tether-distribution/update-cask.sh "$VERSION" "build/release/Tether-$VERSION.dmg" tap
+          cd tap
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add -- Formula/tether.rb Casks/tether.rb
+          git commit -m "Release Tether $VERSION"
+          git push origin HEAD

@@ -3,6 +3,7 @@
 # as an update and writes the update feed (appcast.xml) for it.
 #
 #   Scripts/release-mac.sh                    build, sign, notarize, staple, sign the update
+#   Scripts/release-mac.sh --nightly          package Tether Nightly in build/nightly with its own feed
 #   Scripts/release-mac.sh --skip-notarize    build and sign only, to check the packaging;
 #                                             Gatekeeper refuses that image on other Macs
 #   Scripts/release-mac.sh --sign-only <app>  re-sign an already built Tether.app in place
@@ -30,8 +31,8 @@
 #     which asks for an app-specific password from account.apple.com.
 #
 # App updates (Sparkle 2). The app reads its feed from TETHER_UPDATE_FEED_URL in Project.swift
-# (built from `repositoryURL` there):
-# the appcast.xml attached to the newest release in the repository's GitHub Releases. Updates are
+# (built from `repositoryURL` there). Stable uses the latest release and Nightly uses the
+# appcast.xml attached to the fixed nightly prerelease. Updates are
 # signed with an EdDSA key; the app holds the public half (TETHER_UPDATE_PUBLIC_KEY in
 # Project.swift) and, while that is empty, does not update at all. Once per project:
 #   1. Make the key pair on the Mac that makes releases:
@@ -42,12 +43,13 @@
 #      Mac): without it, Tether as installed can never be updated again.
 #   2. Put the public key in Project.swift as TETHER_UPDATE_PUBLIC_KEY, run `tuist generate`
 #      and commit it. It is public; only the private key must stay secret.
-#   3. The feed is read from the newest release, so publish each release as the latest (not a
+#   3. The stable feed follows the latest release, so mark each stable release latest (not a
 #      draft or pre-release). While the repository is private the app cannot read it: automatic
 #      checks fail quietly and Check for Updates… says it could not check.
-# Each release: raise CFBundleShortVersionString and CFBundleVersion in Project.swift (the updater
-# compares CFBundleVersion, so it must grow every time), run this script, then the printed
-# command. To sign with a private key from a file instead of the keychain, set
+# Nightly automation supplies TETHER_NIGHTLY_BUILD. The Stable promotion workflow
+# increments stableBuild in Versions.json and syncs Project.swift before packaging.
+# Sparkle compares CFBundleVersion, so that build number must grow every time.
+# To sign with a private key from a file instead of the keychain, set
 # TETHER_SPARKLE_KEY_FILE.
 #
 # The project builds with ad hoc signing and no hardened runtime, so anyone can build it without
@@ -60,6 +62,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/build/release"
+CONFIGURATION=Release
+build_settings=()
+PRODUCT=Tether
+FEED_SUFFIX="/releases/latest/download/appcast.xml"
 ENTITLEMENTS="$ROOT/App/Tether.entitlements"
 PROFILE="${TETHER_NOTARY_PROFILE:-tether-notary}"
 NOTARIZE=1
@@ -67,12 +73,22 @@ SIGN_ONLY=""
 SPARKLE_TOOLS=0
 
 usage() {
-    echo "usage: Scripts/release-mac.sh [--skip-notarize | --sign-only <Tether.app> | --sparkle-tools]" >&2
+    echo "usage: Scripts/release-mac.sh [--nightly] [--skip-notarize | --sign-only <Tether.app> | --sparkle-tools]" >&2
     exit 64
 }
 
 while [[ "$#" -gt 0 ]]; do
     case "$1" in
+        --nightly)
+            CONFIGURATION=Nightly
+            if [[ -n "${TETHER_NIGHTLY_BUILD:-}" ]]; then
+                [[ "$TETHER_NIGHTLY_BUILD" =~ ^[1-9][0-9]*$ ]] || usage
+                build_settings+=("CURRENT_PROJECT_VERSION=$TETHER_NIGHTLY_BUILD")
+            fi
+            PRODUCT="Tether Nightly"
+            OUT="$ROOT/build/nightly"
+            FEED_SUFFIX="/releases/download/nightly/appcast.xml"
+            ;;
         --skip-notarize) NOTARIZE=0 ;;
         --sign-only) [[ "$#" -ge 2 ]] || usage; SIGN_ONLY="$2"; shift ;;
         --sparkle-tools) SPARKLE_TOOLS=1 ;;
@@ -177,20 +193,20 @@ mkdir -p "$OUT"
 echo "==> Rust libraries"
 env -u TETHER_RUST_FAST "$ROOT/Scripts/heavy.sh" "$ROOT/Scripts/build-core.sh"
 env -u TETHER_RUST_FAST "$ROOT/Scripts/heavy.sh" "$ROOT/Scripts/build-remote-core.sh" --native-only
-echo "==> xcodebuild (Release, arm64)"
+echo "==> xcodebuild ($CONFIGURATION, arm64)"
 if ! "$ROOT/Scripts/heavy.sh" xcodebuild -jobs 8 \
-    -workspace "$ROOT/Tether.xcworkspace" -scheme Tether -configuration Release \
+    -workspace "$ROOT/Tether.xcworkspace" -scheme Tether -configuration "$CONFIGURATION" \
     -destination 'platform=macOS,arch=arm64' -derivedDataPath "$OUT/DerivedData" \
-    ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build >"$OUT/xcodebuild.log" 2>&1; then
+    ARCHS=arm64 ONLY_ACTIVE_ARCH=NO ${build_settings[@]+"${build_settings[@]}"} build >"$OUT/xcodebuild.log" 2>&1; then
     tail -n 40 "$OUT/xcodebuild.log" >&2
     fail "the build failed; the whole log is in $OUT/xcodebuild.log"
 fi
 
 STAGE="$OUT/stage"
-APP="$STAGE/Tether.app"
+APP="$STAGE/$PRODUCT.app"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
-ditto "$OUT/DerivedData/Build/Products/Release/Tether.app" "$APP"
+ditto "$OUT/DerivedData/Build/Products/$CONFIGURATION/$PRODUCT.app" "$APP"
 # Without the Android agent the app reads emulator screens with uiautomator, about 2 s a read, and
 # mirrors real Android devices by screenshots: never ship that by accident.
 [[ -s "$APP/Contents/Resources/TetherAndroidAgent.dex" ]] \
@@ -203,6 +219,15 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist" 2>/d
 VERSION="$(plist CFBundleShortVersionString)"
 BUILD="$(plist CFBundleVersion)"
 DMG="$OUT/Tether-$VERSION.dmg"
+TAG="v$VERSION"
+if [[ "$CONFIGURATION" == Nightly ]]; then
+    [[ "$BUILD" == "${TETHER_NIGHTLY_BUILD:-$BUILD}" ]] || fail "Nightly build number mismatch"
+    TAG=nightly
+    DMG="$OUT/Tether-$VERSION-nightly.$BUILD.dmg"
+fi
+FEED_URL="$(plist SUFeedURL)"
+[[ "$FEED_URL" == https://*"$FEED_SUFFIX" ]] || fail "Unexpected $CONFIGURATION update feed: $FEED_URL"
+[[ "$(plist CFBundleDisplayName)" == "$PRODUCT" ]] || fail "Unexpected $CONFIGURATION app name"
 
 # --- Sign -------------------------------------------------------------------------------------
 
@@ -237,7 +262,7 @@ fi
 echo "==> $(basename "$DMG")"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
-hdiutil create -quiet -volname "Tether" -srcfolder "$STAGE" -format ULMO "$DMG"
+hdiutil create -quiet -volname "$PRODUCT" -srcfolder "$STAGE" -format ULMO "$DMG"
 codesign --force "$TIMESTAMP" --sign "$IDENTITY" "$DMG"
 
 if [[ "$NOTARIZE" -eq 1 ]]; then
@@ -256,11 +281,8 @@ shasum -a 256 "$DMG"
 
 # The notarized, stapled image is the update: the updater downloads it, checks its EdDSA
 # signature against the app's public key and installs the app inside it.
-FEED_URL="$(plist SUFeedURL)"
 PUBLIC_KEY="$(plist SUPublicEDKey)"
-TAG="v$VERSION"
 APPCAST="$OUT/appcast.xml"
-FEED_SUFFIX="/releases/latest/download/appcast.xml"
 
 if [[ "$IDENTITY" == "-" ]]; then
     echo "Ad hoc build: skipping update signing and publication instructions."
@@ -271,8 +293,6 @@ elif [[ -z "$PUBLIC_KEY" ]]; then
     rm -f "$APPCAST"
     APPCAST=""
 else
-    [[ "$FEED_URL" == https://*"$FEED_SUFFIX" ]] \
-        || fail "SUFeedURL ($FEED_URL) is not a GitHub \"latest release\" download of appcast.xml."
     RELEASES="${FEED_URL%"$FEED_SUFFIX"}/releases"
     DOWNLOAD_URL="$RELEASES/download/$TAG/$(basename "$DMG")"
     echo "==> sign_update $(basename "$DMG")"
@@ -290,10 +310,10 @@ else
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
     <channel>
-        <title>Tether</title>
+        <title>$PRODUCT</title>
         <link>$RELEASES</link>
         <item>
-            <title>Tether $VERSION</title>
+            <title>$PRODUCT $VERSION</title>
             <pubDate>$PUB_DATE</pubDate>
             <sparkle:version>$BUILD</sparkle:version>
             <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
@@ -305,7 +325,7 @@ else
 </rss>
 XML
     xmllint --noout "$APPCAST"
-    echo "$APPCAST (Tether $VERSION, build $BUILD)"
+    echo "$APPCAST ($PRODUCT $VERSION, build $BUILD)"
 fi
 
 # --- Publishing (printed, never run) ----------------------------------------------------------
@@ -313,6 +333,10 @@ fi
 echo
 if [[ "$NOTARIZE" -eq 0 ]]; then
     echo "Not notarized: do not publish this image. A notarized run prints the same command."
+fi
+if [[ "$CONFIGURATION" == Nightly ]]; then
+    echo "Nightly assets belong on the nightly prerelease only. Keep the stable release marked latest."
+    exit 0
 fi
 echo "To publish, check the image, then run:"
 printf '    gh release create %q %q' "$TAG" "$DMG"

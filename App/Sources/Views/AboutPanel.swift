@@ -48,7 +48,19 @@ enum AboutPanel {
 
     /// The options for the running app's About window.
     static func options(info: [String: Any] = Bundle.main.infoDictionary ?? [:]) -> [NSApplication.AboutPanelOptionKey: Any] {
-        [.credits: credits(repository: repositoryURL(info: info))]
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [
+            .credits: credits(repository: repositoryURL(info: info))
+        ]
+        let identity = TetherIdentity.resolving(info["CFBundleIdentifier"] as? String)
+        if identity.isNightly {
+            options[.applicationName] = identity.displayName
+            if let version = info["CFBundleShortVersionString"] as? String,
+               let build = info["CFBundleVersion"] as? String {
+                options[.applicationVersion] = "\(version)-nightly.\(build)"
+                options[.version] = ""
+            }
+        }
+        return options
     }
 }
 

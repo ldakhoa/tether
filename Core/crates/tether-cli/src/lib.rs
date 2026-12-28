@@ -5,6 +5,29 @@
 //! Results go to stdout, messages to stderr; the exit status says what happened (see
 //! `tether --help`).
 
+fn identity() -> tether_mcp::AppIdentity {
+    let executable = std::env::current_exe().unwrap_or_default();
+    tether_mcp::AppIdentity::for_helper(&executable, |key| std::env::var(key).ok())
+}
+
+/// Keep command examples in help and the bundled agent skill on the selected channel.
+fn channel_text(text: &str, command: &str) -> String {
+    text.replace("name: tether\n", &format!("name: {command}\n"))
+        .replace("mcp__tether__", &format!("mcp__{command}__"))
+        .replace("tether ", &format!("{command} "))
+        .replace("`tether`", &format!("`{command}`"))
+}
+
+fn version_label() -> String {
+    let identity = identity();
+    let version = std::env::current_exe()
+        .ok()
+        .filter(|_| identity.variant() == Some("nightly"))
+        .and_then(|path| tether_core::identity::nightly_bundle_version(&path))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    format!("{} {version}", identity.command_name())
+}
+
 pub mod app;
 pub mod client;
 pub mod commands;
@@ -636,15 +659,24 @@ pub fn run_with_hub_tokens(args: &[String], hub_token: &Given, run_token: Option
 fn run_invocation(args: &[String], hub_token: &Given, run_token: Option<&str>) -> i32 {
     match read_invocation(args) {
         Ok(Invocation::Help(None)) => {
-            print!("{}", help::overview(commands::COMMANDS));
+            print!(
+                "{}",
+                channel_text(
+                    &help::overview(commands::COMMANDS),
+                    identity().command_name()
+                )
+            );
             exit::OK
         }
         Ok(Invocation::Help(Some(command))) => {
-            print!("{}", help::command(command));
+            print!(
+                "{}",
+                channel_text(&help::command(command), identity().command_name())
+            );
             exit::OK
         }
         Ok(Invocation::Version) => {
-            println!("tether {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", version_label());
             exit::OK
         }
         Ok(Invocation::Run(command, parsed)) => execute(command, &parsed, hub_token, run_token),

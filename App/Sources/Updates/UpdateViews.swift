@@ -1,4 +1,5 @@
 import SwiftUI
+import TetherCore
 import TetherTheme
 
 /// Tether ▸ Check for Updates…, after About Tether. Disabled, with a tooltip saying why, when
@@ -29,9 +30,13 @@ struct UpdatesSection: View {
     let updates: UpdatesModel
     /// False in snapshots, which show a given state.
     var refreshesOnAppear = true
+    var identity = Tether.identity
 
     var body: some View {
         Section {
+            if identity.isRelease || identity.isNightly {
+                LabeledContent("Update Channel", value: identity.isNightly ? "Nightly" : "Stable")
+            }
             Toggle(isOn: Binding(get: { updates.checksAutomatically }, set: { updates.setChecksAutomatically($0) })) {
                 ItemLabel(.checkForUpdatesAutomatically)
             }

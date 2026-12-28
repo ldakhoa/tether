@@ -29,7 +29,9 @@ fn profile_path() -> Result<PathBuf, Failure> {
                 "Set XDG_CONFIG_HOME or HOME to use a saved connection.",
             )
         })?;
-    Ok(config.join("tether").join("remote.json"))
+    Ok(config
+        .join(crate::identity().command_name())
+        .join("remote.json"))
 }
 
 #[derive(Deserialize, Serialize)]

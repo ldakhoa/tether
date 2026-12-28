@@ -20,6 +20,17 @@ struct MenuBarIconTests {
         }
     }
 
+    @Test func nightlyAddsACrescentWithoutCoveringTheStatusSlash() throws {
+        for slashed in [false, true] {
+            let image = MenuBarIcon.image(slashed: slashed, nightly: true)
+            #expect(image.isTemplate)
+            let glyph = try Alpha(image)
+            #expect(glyph.at(x: 20, y: 3) > 0.9)
+            #expect(glyph.at(x: 23, y: 3) < 0.1)
+            #expect((glyph.at(x: 16, y: 15.4) > 0.9) == slashed)
+        }
+    }
+
     @Test func drawsTheBarThePhonesFaceAndItsEmptyScreen() throws {
         let glyph = try Alpha(MenuBarIcon.image(slashed: false))
         #expect(glyph.at(x: 10, y: 1.5) > 0.9)  // the bot's head
@@ -48,13 +59,15 @@ struct MenuBarIconTests {
                     let data = try menuBarSlice(slashed: slashed, dark: dark, scale: CGFloat(scale))
                     let name = "menu-bar-icon\(slashed ? "-slashed" : "")-\(dark ? "dark" : "light")@\(scale)x"
                     try save(data, as: name)
+                    let nightly = try menuBarSlice(slashed: slashed, dark: dark, scale: CGFloat(scale), nightly: true)
+                    try save(nightly, as: "nightly-\(name)")
                 }
             }
         }
     }
 
     /// The glyph tinted as the menu bar tints a template image, on a slice of menu bar.
-    private func menuBarSlice(slashed: Bool, dark: Bool, scale: CGFloat) throws -> Data {
+    private func menuBarSlice(slashed: Bool, dark: Bool, scale: CGFloat, nightly: Bool = false) throws -> Data {
         let size = CGSize(width: 40, height: 24)
         let bitmap = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
@@ -68,7 +81,7 @@ struct MenuBarIconTests {
         context.cgContext.scaleBy(x: scale, y: scale)
         NSColor(white: dark ? 0.17 : 0.93, alpha: 1).setFill()
         CGRect(origin: .zero, size: size).fill()
-        let glyph = MenuBarIcon.image(slashed: slashed)
+        let glyph = MenuBarIcon.image(slashed: slashed, nightly: nightly)
         let ink = NSImage(size: glyph.size, flipped: false) { rect in
             glyph.draw(in: rect)
             (dark ? NSColor.white : NSColor.black).setFill()

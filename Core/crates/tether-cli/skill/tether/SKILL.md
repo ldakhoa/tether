@@ -5,14 +5,13 @@ description: Drive iOS simulators, real iPhones/iPads, Android emulators and rea
 
 # Working with devices through Tether
 
-Tether is a Mac app that mirrors iOS simulators, iPhones, iPads, Android emulators and real Android devices and gives you their screen, touch,
-apps, logs and builds as tools. The person sees the same device in the Tether window, so work
-as if they were watching: small steps, no surprises.
+Tether mirrors iOS simulators, iPhones, iPads, Android emulators and real Android devices on the Mac.
+The person sees your actions in the Tether window. Work in small, predictable steps.
 
-The tools are the ones named below, exactly. In Claude Code they appear as
-`mcp__tether__<name>`; elsewhere as the `tether` server's tools. If none are present, Tether's
-MCP server is not set up or the app is not running: tell the person; do not look for another
-way to reach the device. Argument lists for every tool are in `reference.md` next to this file.
+Use the tools named below as `mcp__tether__<name>` in Claude Code or on the `tether` server elsewhere.
+Keep commands, approvals, device selections and element references on that channel throughout the task.
+If the tools are missing, tell the person. Never switch between Stable and Nightly or use another route to the device.
+See `reference.md` beside this file for each tool's arguments.
 
 ## 1. Find a device and boot it
 

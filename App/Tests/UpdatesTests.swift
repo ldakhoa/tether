@@ -202,6 +202,12 @@ struct UpdatesSnapshotTests {
             let section = Form { UpdatesSection(updates: updates, refreshesOnAppear: false) }.formStyle(.grouped)
             try render(section, size: CGSize(width: 520, height: name == "key" ? 250 : 280), name: "updates-\(name)")
         }
+        for identity in [TetherIdentity.release, .nightly] {
+            let section = Form {
+                UpdatesSection(updates: withKey, refreshesOnAppear: false, identity: identity)
+            }.formStyle(.grouped)
+            try render(section, size: CGSize(width: 520, height: 300), name: "updates-\(identity.variant ?? "stable")")
+        }
         let pane = GeneralSettingsPane().environment(model).environment(withKey)
         try render(pane, size: CGSize(width: 520, height: 820), name: "general-updates")
     }

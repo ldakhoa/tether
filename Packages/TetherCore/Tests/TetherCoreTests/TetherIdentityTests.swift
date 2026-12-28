@@ -57,6 +57,24 @@ struct TetherIdentityTests {
         #expect(Set(debug.remotePorts + TetherIdentity.release.remotePorts).count == 6)
     }
 
+    @Test func nightlyRunsBesideStableAndDebug() {
+        let nightly = TetherIdentity.resolving("dev.tether.Tether.nightly")
+        let debug = TetherIdentity.resolving("dev.tether.Tether.debug")
+        #expect(nightly.displayName == "Tether Nightly")
+        #expect(nightly.commandName == "tether-nightly")
+        #expect(TetherIdentity.release.commandName == "tether")
+        #expect(nightly.mcpSocketURL(base: support).path(percentEncoded: false) == "/Users/a/Library/Application Support/Tether Nightly/mcp.sock")
+        let builds = [TetherIdentity.release, debug, nightly]
+        #expect(Set(builds.flatMap(\.remotePorts)).count == 9)
+        for other in [TetherIdentity.release, debug] {
+            #expect(nightly.quitRequestName != other.quitRequestName)
+            #expect(nightly.passcodeKeychainService != other.passcodeKeychainService)
+            #expect(nightly.remoteKeychainService != other.remoteKeychainService)
+            #expect(nightly.cachesDirectory(base: caches) != other.cachesDirectory(base: caches))
+            #expect(nightly.bundleSupportDirectory(base: support) != other.bundleSupportDirectory(base: support))
+        }
+    }
+
     @Test func otherBundlesAreTheRelease() {
         for other in [nil, "com.apple.dt.xctest.tool", "dev.tether.TetherTests", "dev.tether.Tether."] as [String?] {
             #expect(TetherIdentity.resolving(other) == .release)

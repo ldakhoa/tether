@@ -21,6 +21,22 @@ devices and Android emulators cover less than simulators, on purpose for now.
 build is named "Tether Debug" and keeps its own preferences, folders and socket, so it runs beside
 a release build without touching it.
 
+`make nightly` builds `Derived/Build/Products/Nightly/Tether Nightly.app`. It can run beside
+Tether and Tether Debug. It has its own preferences, Keychain items, socket, caches and pairings.
+The violet Dock icon, sidebar label and crescent in the menu bar identify Nightly.
+Regenerate its macOS icon with `make icon ARGS=--nightly`. About shows the same build
+number as `tether-nightly --version`. Settings → General → Updates identifies the channel.
+
+The browser uses ports 48651 (local) and 48652 (HTTPS). Use port 48653 when entering the Mac's
+address in the companion app. Settings → Agents installs `tether-nightly` and uses that name
+for the MCP server and agent skill. The bundled command stores its remote connection under
+`~/.config/tether-nightly`. Explicit socket, bundle, and remote URL overrides still apply.
+
+For a signed image, run `make bindings generate RUST_FAST=` and `make release ARGS=--nightly`.
+The packaging script writes to `build/nightly` and never publishes. The
+[Nightly workflow](.github/workflows/nightly.yml) assigns the build number and publishes
+the image. See [Nightly publishing](#nightly-publishing) for setup and retries.
+
 `make check` and `make test` include the fleet flow suite. To run it separately on macOS,
 use `make test-flow-fleet DEBUG=1`. It builds the
 standalone CLI and daemon and starts a temporary loopback hub with demo devices. This checks
@@ -111,6 +127,77 @@ requests. Set `TETHER_TEST_IOS` and `TETHER_TEST_ANDROID_API` to select installe
 (tested on 37.3.10). Run `bash Scripts/test-flow-live.sh android-idle` locally to verify
 that a dedicated guest stays alive with worker heartbeats and exits when they stop.
 Each check cleans up only the simulator or emulator it creates.
+
+## Nightly publishing
+
+At 18:47 UTC each day, Tether Nightly compares the head of `main` with the `nightly` tag.
+The first run publishes the current head. Later runs start a Mac only when `main` is ahead.
+Actions → Tether Nightly → Run workflow on `main` runs the same check. A stale run skips
+publication if another commit landed during the build.
+
+1. Use a dedicated Apple silicon runner with the `tether-nightly` label. Restrict its runner
+   group to `ldakhoa/tether/.github/workflows/nightly.yml@refs/heads/main` and the
+   `nightly` GitHub environment to `main`. Never expose the signing Mac to pull request
+   jobs. A runner label alone does not restrict access.
+2. Install the source build prerequisites, including the Android SDK and JDK. Follow the
+   [release script](Scripts/release-mac.sh) to configure the runner account's Keychain with
+   Developer ID Application, the notarization profile and the Sparkle key matching the app.
+   Verify that a signed build can finish without prompts. Keep the keys on that Mac.
+3. Allow the publish job to write release assets and advance the `nightly` tag. Keep this
+   prerelease mutable. The Linux job uploads the image before switching `appcast.xml`,
+   advances the tag last and keeps the preceding image for in-flight updates. Stable
+   stays latest.
+
+After a failed upload, start a fresh run on `main`. The workflow chooses a build number
+above existing images, including partial publications. If history diverges or a tag exists
+without a published prerelease, inspect the release and tag before retrying.
+
+## Promoting Nightly to Stable
+
+After testing the published Nightly, choose **Actions → Promote Nightly to Stable →
+Run workflow** on `main`. Check the image name in the signing job. The run stops if the
+`nightly` tag and `main` do not both point to the dispatch commit, the feed names a
+different version, or the release tag already exists. If new code landed, wait for the
+next Nightly and test it first.
+
+[Versions.json](Versions.json) sets the Stable version and Sparkle build number and the
+next Nightly version. Promotion takes the Nightly version as-is, increments the Stable
+build and starts the next minor series. For example, 0.9.0 (19) becomes 0.10.0 (20)
+and the next scheduled Nightly builds 0.11.0. Nightly has its own increasing build
+counter. Installed apps stay on their respective channels.
+
+To plan a different target such as 1.0.0, change `nightly` in that file **before**
+building the candidate. Run `python3 Scripts/ci/versions.py sync` and commit the changed
+files together. CI runs `python3 Scripts/ci/versions.py check` against the Mac and iOS
+projects, Cargo workspace and lockfile, Fleet client and MCP manifest. Use
+`python3 Scripts/ci/versions.py promote` in a disposable checkout to preview the
+release diff locally. This only writes files.
+
+### One-time setup
+
+- Allow the Nightly signing runner group to also run
+  `ldakhoa/tether/.github/workflows/promote.yml@refs/heads/main`. Install Node and npm
+  for the standalone package. Restrict the `stable` signing environment and the separate
+  `stable-publish` environment to `main`. Use a required reviewer on `stable` if desired.
+- Give only `stable-publish` a `STABLE_RELEASE_TOKEN` for a release account scoped to this
+  repository with Contents read/write. It must be allowed to push the version commit to
+  `main`, create version tags and publish releases. The release event from this account
+  triggers Linux packaging and npm staging. The signing Mac never receives this token.
+- For automatic Homebrew updates, restrict the `homebrew` environment to `main`, set its
+  `HOMEBREW_TAP_TOKEN` with Contents read/write on `ldakhoa/homebrew-tether` only, and set
+  the repository variable `PUBLISH_HOMEBREW=true`. Otherwise follow the
+  [manual tap instructions](Tools/tether-distribution/README.md).
+
+The Mac rebuilds, signs and notarizes Stable and packages the standalone CLI. The
+publisher checks the planned Git tree and signed feed metadata, pushes the version
+commit and tag atomically, then publishes the disk image, appcast and npm archive as
+the latest release. If the push succeeded but publication failed, keep the tag.
+Check for a draft and finish that release with the same run's artifact (retained for
+14 days). Verify all three assets and mark it latest. Never reuse a version for new code.
+
+Approve the staged package on npm, then follow the [registry and plugin
+steps](Tools/tether-distribution/README.md). The plugin stays pinned to an available
+package until approval.
 
 ## Layout
 

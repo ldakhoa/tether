@@ -17,7 +17,7 @@ struct CommandLineToolSections: View {
                         .disabled(!model.bundleHasTool)
                 }
             } label: {
-                Text("tether")
+                Text(CommandLineToolInstaller.toolName)
                     .font(.body.monospaced())
             }
             if model.needsPathLine {
@@ -43,9 +43,9 @@ struct CommandLineToolSections: View {
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 if !model.bundleHasTool {
-                    Label("This build doesn’t include the tether command.", systemImage: "exclamationmark.triangle")
+                    Label("This build doesn’t include the \(CommandLineToolInstaller.toolName) command.", systemImage: "exclamationmark.triangle")
                 } else {
-                    Text("Drives the same devices from Terminal, scripts and CI. Run tether --help to see what it does.")
+                    Text("Drives the same devices from Terminal, scripts and CI. Run \(CommandLineToolInstaller.toolName) --help to see what it does.")
                 }
                 if let message = model.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
@@ -56,7 +56,7 @@ struct CommandLineToolSections: View {
             .foregroundStyle(.secondary)
         }
         .id(SettingsItem.commandLineTool)
-        .confirmationDialog("Install the tether Command?", isPresented: $confirmsInstall) {
+        .confirmationDialog("Install the \(CommandLineToolInstaller.toolName) Command?", isPresented: $confirmsInstall) {
             Button(model.installTitle.replacingOccurrences(of: "…", with: "")) { model.installTool() }
         } message: {
             Text("Tether links \(CommandLineToolInstaller.abbreviate(model.tool.linkURL.path(percentEncoded: false))) to the copy inside this app. No administrator password is needed.")
@@ -101,7 +101,7 @@ private struct AgentSkillRow: View {
         case .notInstalled: "Not installed"
         case .upToDate: "Installed"
         case .outdated: "Update available"
-        case .foreign: "Another skill named tether is there"
+        case .foreign: "Another skill named \(Tether.identity.commandName) is there"
         }
     }
 

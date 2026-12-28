@@ -57,7 +57,16 @@ impl AppIdentity {
             .and_then(|rest| rest.strip_prefix('.'))
     }
 
-    /// "Tether", or "Tether Debug".
+    /// The command installed on PATH and the MCP server registered with agents.
+    pub fn command_name(&self) -> &'static str {
+        if self.variant() == Some("nightly") {
+            "tether-nightly"
+        } else {
+            "tether"
+        }
+    }
+
+    /// The product name followed by the variant, if any.
     pub fn display_name(&self) -> String {
         match self.variant() {
             None => PRODUCT_NAME.to_owned(),
@@ -122,13 +131,24 @@ fn is_tether(id: &str) -> bool {
 /// `CFBundleIdentifier` of the `.app` that contains `executable`, following links (the `tether`
 /// on the PATH links to the one inside the app).
 pub fn enclosing_bundle_identifier(executable: &Path) -> Option<String> {
+    enclosing_bundle_value(executable, "CFBundleIdentifier")
+}
+
+/// Report the version of the enclosing app even when multiple channels share a helper binary.
+pub fn nightly_bundle_version(executable: &Path) -> Option<String> {
+    let version = enclosing_bundle_value(executable, "CFBundleShortVersionString")?;
+    let build = enclosing_bundle_value(executable, "CFBundleVersion")?;
+    Some(format!("{version}-nightly.{build}"))
+}
+
+fn enclosing_bundle_value(executable: &Path, key: &str) -> Option<String> {
     let resolved = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
     let bundle = resolved
         .ancestors()
         .find(|p| p.extension().is_some_and(|e| e == "app"))?;
     let info = plist::Value::from_file(bundle.join("Contents/Info.plist")).ok()?;
     info.as_dictionary()?
-        .get("CFBundleIdentifier")?
+        .get(key)?
         .as_string()
         .map(str::to_owned)
 }

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 pub use tether_fleet_client::skill::{FILES, FOLDER, MANIFEST};
 use tether_fleet_client::skill::{
-    State, digests, inspect, manifest_text, read_manifest, write_atomically,
+    State, digest, inspect, manifest_text, read_manifest, write_atomically,
 };
 
 use crate::commands::absolute;
@@ -126,7 +126,8 @@ fn base(request: &Request, home: Option<&Path>) -> Result<PathBuf, Failure> {
 }
 
 fn skill_folder(base: &Path, agent: Agent) -> PathBuf {
-    base.join(agent.skills_folder()).join(FOLDER)
+    base.join(agent.skills_folder())
+        .join(crate::identity().command_name())
 }
 
 fn install_one(agent: Agent, base: &Path, force: bool) -> Result<Vec<String>, Failure> {
@@ -149,15 +150,23 @@ fn install_one(agent: Agent, base: &Path, force: bool) -> Result<Vec<String>, Fa
         .map_err(|error| failed(format!("cannot create {}: {error}", shown(&folder))))?;
     // The manifest goes first: if a write below fails, the files that did land are still
     // known to be ours.
-    let installed_by = format!("tether {}", env!("CARGO_PKG_VERSION"));
-    let manifest = manifest_text(&installed_by, &digests(), &[]);
+    let command = crate::identity().command_name();
+    let files: Vec<_> = FILES
+        .iter()
+        .map(|&(name, text)| (name, crate::channel_text(text, command)))
+        .collect();
+    let hashes = files
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), digest(text.as_bytes())))
+        .collect();
+    let manifest = manifest_text(&crate::version_label(), &hashes, &[]);
     write_atomically(&folder, MANIFEST, &manifest).map_err(failed)?;
     let mut lines = vec![format!(
         "{}: installed the Tether skill in {}",
         agent.label(),
         shown(&folder)
     )];
-    for (name, content) in FILES {
+    for (name, content) in &files {
         let path = folder.join(name);
         let unchanged = fs::read_to_string(&path).is_ok_and(|current| current == *content);
         if unchanged {

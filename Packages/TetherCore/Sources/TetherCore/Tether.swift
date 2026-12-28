@@ -4,15 +4,14 @@ import Foundation
 public enum Tether {
     public static let productName = "Tether"
 
-    /// The build that is running: `dev.tether.Tether` for a release, `dev.tether.Tether.debug`
-    /// for a Debug build. Every name and folder below derives from it.
+    /// Stable uses the release identifier. Nightly and Debug append their own suffixes.
     public static let identity = TetherIdentity.running
 
     /// The running build's bundle identifier.
     public static var bundleIdentifier: String { identity.bundleIdentifier }
 
     /// Name agents register the MCP server under (`claude mcp add tether -- …`).
-    public static let mcpServerName = "tether"
+    public static let mcpServerName = identity.commandName
 
     /// File name of the stdio shim inside `Tether.app/Contents/MacOS`.
     public static let mcpExecutableName = "tether-mcp"
@@ -46,6 +45,9 @@ public struct TetherIdentity: Sendable, Hashable {
 
     public static let release = TetherIdentity(bundleIdentifier: releaseBundleIdentifier)
 
+    public static let nightly = TetherIdentity(bundleIdentifier: releaseBundleIdentifier + ".nightly")
+    public static let debug = TetherIdentity(bundleIdentifier: releaseBundleIdentifier + ".debug")
+
     public let bundleIdentifier: String
 
     public init(bundleIdentifier: String) {
@@ -73,9 +75,14 @@ public struct TetherIdentity: Sendable, Hashable {
         return bundleIdentifier.hasPrefix(prefix) ? String(bundleIdentifier.dropFirst(prefix.count)) : bundleIdentifier
     }
 
+    public var isNightly: Bool { self == .nightly }
+
+    /// The command on PATH and the server name in agent configurations.
+    public var commandName: String { isNightly ? "tether-nightly" : "tether" }
+
     public var isRelease: Bool { variant == nil }
 
-    /// "Tether", or "Tether Debug": the name people see, and the name of the folders that are
+    /// The name people see, and the name of the folders that are
     /// named after the product rather than the bundle.
     public var displayName: String {
         guard let variant else { return Tether.productName }
@@ -132,25 +139,28 @@ public struct TetherIdentity: Sendable, Hashable {
     }
 
     /// The loopback port the remote control web page is served on: 48631 for the release and
-    /// 48632 for any other build. A browser keeps its key and pairings per origin, and the port is
-    /// part of the origin, so each build is paired separately and the two can run side by side.
+    /// 48632 for Debug, 48651 for Nightly. A browser keeps its key and pairings per origin, and the port is
+    /// part of the origin, so each build is paired separately and the builds can run side by side.
     public var remoteBrowserPort: UInt16 {
         if isRelease { return 48631 }
+        if isNightly { return 48651 }
         return 48632
     }
 
     /// The port the same page is served on over HTTPS to other machines on the local network,
-    /// when the person allows it: 48633 for the release and 48634 for any other build.
+    /// when the person allows it: 48633 for the release and 48634 for Debug, 48652 for Nightly.
     public var remoteBrowserSecurePort: UInt16 {
         if isRelease { return 48633 }
+        if isNightly { return 48652 }
         return 48634
     }
 
     /// The port the listener iPhones and iPads connect to is on: 48637 for the release and 48638
-    /// for any other build. Bonjour finds it on any port, but a device that reaches the Mac by
+    /// for Debug and 48653 for Nightly. Bonjour finds it on any port, but a device that reaches the Mac by
     /// address (over Tailscale, or an address typed in) keeps the port, so it stays the same.
     public var remoteCompanionPort: UInt16 {
         if isRelease { return 48637 }
+        if isNightly { return 48653 }
         return 48638
     }
 

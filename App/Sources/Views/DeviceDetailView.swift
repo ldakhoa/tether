@@ -136,7 +136,7 @@ struct DeviceWindowView: View {
                                        description: Text("This device is no longer available."))
             }
         }
-        .navigationTitle(device?.name ?? "Device")
+        .navigationTitle(Tether.identity.windowTitle(device?.name ?? "Device"))
         .navigationSubtitle(model.titleSubtitle(of: device))
         .frame(minWidth: WindowLayout.minimumCanvasWidth, maxWidth: .infinity, maxHeight: .infinity)
         .toolbar {

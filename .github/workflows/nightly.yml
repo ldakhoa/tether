@@ -1,0 +1,79 @@
+name: Tether Nightly
+
+on:
+  schedule:
+    - cron: '47 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tether-nightly
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && github.repository == 'ldakhoa/tether'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -B Scripts/ci/versions.py check
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B Scripts/ci/nightly.py plan
+
+  sign:
+    needs: check
+    if: needs.check.outputs.build != ''
+    # Restrict this runner to this workflow on main. Its Keychain holds the release keys.
+    runs-on: [self-hosted, macOS, ARM64, tether-nightly]
+    environment: nightly
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build, sign and notarize
+        env:
+          TETHER_NIGHTLY_BUILD: ${{ needs.check.outputs.build }}
+        run: |
+          make bindings generate RUST_FAST=
+          make release ARGS=--nightly
+          test -s build/nightly/appcast.xml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nightly-${{ github.sha }}
+          path: |
+            build/nightly/Tether-*-nightly.*.dmg
+            build/nightly/appcast.xml
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+          compression-level: 0
+
+  publish:
+    needs: [check, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: nightly-${{ github.sha }}
+          path: build/nightly
+      - name: Publish the image before switching the update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TETHER_NIGHTLY_BUILD: ${{ needs.check.outputs.build }}
+        run: python3 -B Scripts/ci/nightly.py publish
