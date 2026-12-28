@@ -432,6 +432,7 @@ let project = Project(
                     .release(name: "Nightly", settings: [
                         "PRODUCT_BUNDLE_IDENTIFIER": .string(nightlyBundleID),
                         "TETHER_DISPLAY_NAME": "Tether Nightly",
+                        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIconNightly",
                         "WRAPPER_NAME": "$(TETHER_DISPLAY_NAME).app",
                         "MARKETING_VERSION": "0.10.0",
                         "CURRENT_PROJECT_VERSION": "1",

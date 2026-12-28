@@ -38,7 +38,7 @@ struct TetherApp: App {
     }
 
     var body: some Scene {
-        Window("Tether", id: WindowID.main) {
+        Window(Tether.identity.displayName, id: WindowID.main) {
             MainView()
                 .environment(model)
                 .tetherTheme(themes, tintsControls: false)

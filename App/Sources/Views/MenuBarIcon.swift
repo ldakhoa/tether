@@ -8,10 +8,20 @@ enum MenuBarIcon {
     static let size = NSSize(width: 20, height: 18)
 
     /// The glyph, crossed out with a slash when `slashed` (the MCP server failed to start).
-    static func image(slashed: Bool) -> NSImage {
-        let image = NSImage(size: size, flipped: true) { rect in
+    static func image(slashed: Bool, nightly: Bool = false) -> NSImage {
+        let canvas = nightly ? NSSize(width: 26, height: size.height) : size
+        let image = NSImage(size: canvas, flipped: true) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            draw(in: context, rect: rect, slashed: slashed)
+            draw(in: context, rect: CGRect(origin: rect.origin, size: size), slashed: slashed)
+            if nightly {
+                context.saveGState()
+                context.setFillColor(.black)
+                context.fillEllipse(in: CGRect(x: 19, y: 0.5, width: 6.5, height: 6.5))
+                clearing(context) {
+                    context.fillEllipse(in: CGRect(x: 21.2, y: -0.5, width: 5.7, height: 5.7))
+                }
+                context.restoreGState()
+            }
             return true
         }
         image.isTemplate = true

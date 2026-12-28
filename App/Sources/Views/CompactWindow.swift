@@ -144,7 +144,7 @@ struct CompactWindowView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle(device?.name ?? "Device")
+        .navigationTitle(Tether.identity.windowTitle(device?.name ?? "Device"))
         .navigationSubtitle(model.titleSubtitle(of: device))
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {

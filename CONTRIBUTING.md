@@ -23,6 +23,10 @@ a release build without touching it.
 
 `make nightly` builds `Derived/Build/Products/Nightly/Tether Nightly.app`. It can run beside
 Tether and Tether Debug. It has its own preferences, Keychain items, socket, caches and pairings.
+The violet Dock icon, sidebar badge and crescent in the menu bar identify Nightly.
+Regenerate its macOS icon with `make icon ARGS=--nightly`. About shows the same build
+number as `tether-nightly --version`. Settings → General → Updates identifies the channel.
+
 The browser uses ports 48651 (local) and 48652 (HTTPS). Use port 48653 when entering the Mac's
 address in the companion app. Settings → Agents installs `tether-nightly` and uses that name
 for the MCP server and agent skill. The bundled command stores its remote connection under

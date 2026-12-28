@@ -111,6 +111,20 @@ struct DeviceSidebar: View {
         }
         .themedSidebar()
         .toolbar {
+            if Tether.identity.isNightly {
+                ToolbarItem {
+                    Text("NIGHTLY")
+                        .font(.caption2.weight(.semibold))
+                        .tracking(0.5)
+                        .foregroundStyle(Color.purple.mix(with: .primary, by: 0.32))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.purple.opacity(0.12), in: Capsule())
+                        .fixedSize()
+                        .accessibilityLabel(Tether.identity.displayName)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
             ToolbarItem {
                 AddDeviceMenu(isCreating: $isCreating, creatingPlatform: $creatingPlatform)
             }

@@ -41,11 +41,11 @@ struct MenuBarContent: View {
             }
         }
         Divider()
-        Button("Open Tether") { model.showMainWindow(openWindow) }
+        Button("Open \(Tether.identity.displayName)") { model.showMainWindow(openWindow) }
         SettingsLink { Text("Settings…") }
             .keyboardShortcut(",")
         Divider()
-        Button("Quit Tether") { NSApp.terminate(nil) }
+        Button("Quit \(Tether.identity.displayName)") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
     }
 
@@ -63,16 +63,16 @@ struct MenuBarLabel: View {
     var body: some View {
         if model.handoffs.count > 0 {
             Image(systemName: "hand.raised.fill")
-                .accessibilityLabel("Tether, a device needs you")
+                .accessibilityLabel("\(Tether.identity.displayName), a device needs you")
         } else {
             let failed = switch model.server.status {
             case .failed: true
             case .running, .stopped: false
             }
             // The puppeteer glyph, crossed out while the MCP server cannot start.
-            Image(nsImage: MenuBarIcon.image(slashed: failed))
+            Image(nsImage: MenuBarIcon.image(slashed: failed, nightly: Tether.identity.isNightly))
                 .renderingMode(.template)
-                .accessibilityLabel("Tether")
+                .accessibilityLabel(Tether.identity.displayName)
         }
     }
 }

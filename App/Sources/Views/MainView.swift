@@ -2,6 +2,14 @@ import AppKit
 import SwiftUI
 import TetherCore
 
+extension TetherIdentity {
+    /// Keep the selected device first when the title bar is narrow.
+    func windowTitle(_ subject: String?) -> String {
+        guard let subject else { return isNightly ? displayName : Tether.productName }
+        return isNightly ? "\(subject) — \(displayName)" : subject
+    }
+}
+
 struct MainView: View {
     @Environment(AppModel.self) private var model
     @State private var window = WindowState(
@@ -30,7 +38,7 @@ struct MainView: View {
                 }
             }
                 .frame(minWidth: WindowLayout.minimumCanvasWidth, maxWidth: .infinity, maxHeight: .infinity)
-                .navigationTitle(canvas.isShown ? "Canvas" : device?.name ?? "Tether")
+                .navigationTitle(Tether.identity.windowTitle(canvas.isShown ? "Canvas" : device?.name))
                 .navigationSubtitle(canvas.isShown ? canvas.subtitle : model.titleSubtitle(of: device))
                 .toolbar {
                     CanvasToolbar(window: window, device: device)

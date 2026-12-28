@@ -11,6 +11,8 @@
 //       iOS variant (1024, full-bleed, opaque) goes to Design/AppIcon/AppIcon-iOS-1024.png and
 //       into the iOS app's asset catalog, and the 64 px icon becomes the browser page's tab icon
 //       (Packages/TetherRemote/Web/src/favicon.png).
+//   swift Tools/make-icon.swift --nightly
+//       Writes the purple macOS variant to AppIconNightly.appiconset.
 //   swift Tools/make-icon.swift --empty-state [asset-catalog]
 //       Writes the image sets the main window shows when no device is selected (a small agent bot
 //       holding a marionette bar over an empty outline, in warm storybook colours) into
@@ -412,14 +414,16 @@ func drawGoat(_ p: Painter) {
     }
 }
 
-/// The blue tile, ruled with a drawing grid except at the smallest sizes.
+/// The blue or violet tile, ruled with a drawing grid except at the smallest sizes.
 func drawTile(_ p: Painter) {
     let ctx = p.ctx
     ctx.saveGState()
     ctx.clip(to: CGRect(x: 0, y: 0, width: 1000, height: 1000))
-    ctx.drawLinearGradient(makeGradient([rgb(0x3F82FF), rgb(0x105BFF), rgb(0x0A3FD2)], [0, 0.5, 1]),
+    let colors = nightly ? [rgb(0xA36AFD), rgb(0x7034E4), rgb(0x32219F)]
+                         : [rgb(0x3F82FF), rgb(0x105BFF), rgb(0x0A3FD2)]
+    ctx.drawLinearGradient(makeGradient(colors, [0, 0.5, 1]),
                            start: P(0, 0), end: P(0, 1000), options: [])
-    p.radial(P(280, 80), 760, 0x8DB6FF, 0.55)
+    p.radial(P(280, 80), 760, nightly ? 0xE2ADFF : 0x8DB6FF, 0.55)
     if !p.simple {
         let rulings: [(step: Int, alpha: CGFloat, width: CGFloat)] = [(50, 0.11, 2), (250, 0.24, 3)]
         for ruling in rulings {
@@ -682,10 +686,13 @@ func writePNG(_ image: CGImage, to url: URL) {
 let toolsDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let repoRoot = toolsDir.deletingLastPathComponent()
 var outputArg: String?
+var nightly = false
 var emptyStateMode = false
 var arguments = CommandLine.arguments.dropFirst()
 while let arg = arguments.popFirst() {
-    if arg == "--empty-state" {
+    if arg == "--nightly" {
+        nightly = true
+    } else if arg == "--empty-state" {
         emptyStateMode = true
     } else {
         outputArg = arg
@@ -711,7 +718,8 @@ if emptyStateMode {
     exit(0)
 }
 
-let catalogDir = repoRoot.appendingPathComponent("App/Resources/Assets.xcassets/AppIcon.appiconset")
+let assets = repoRoot.appendingPathComponent("App/Resources/Assets.xcassets")
+let catalogDir = assets.appendingPathComponent(nightly ? "AppIconNightly.appiconset" : "AppIcon.appiconset")
 let target = outputArg.map { URL(fileURLWithPath: $0) } ?? catalogDir
 try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
 
@@ -727,7 +735,10 @@ for (name, size) in catalogFiles {
 }
 print("Wrote the macOS icons to \(target.path)")
 
-if outputArg == nil {
+if nightly {
+    let manifest = try Data(contentsOf: assets.appendingPathComponent("AppIcon.appiconset/Contents.json"))
+    try manifest.write(to: target.appendingPathComponent("Contents.json"))
+} else if outputArg == nil {
     let ios = render(size: 1024, kind: .ios)
     for path in ["Design/AppIcon/AppIcon-iOS-1024.png", "iOS/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"] {
         let url = repoRoot.appendingPathComponent(path)
