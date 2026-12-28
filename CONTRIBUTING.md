@@ -28,10 +28,10 @@ address in the companion app. Settings → Agents installs `tether-nightly` and 
 for the MCP server and agent skill. The bundled command stores its remote connection under
 `~/.config/tether-nightly`. Explicit socket, bundle, and remote URL overrides still apply.
 
-For a signed image, run `make generate` and `make release ARGS=--nightly`. Increase the Nightly
-`CURRENT_PROJECT_VERSION` in `Project.swift` for each published build, even when the marketing
-version changes. Put the versioned image and then `appcast.xml` on the `nightly` GitHub
-prerelease. Keep the stable release marked latest. The packaging script does not publish.
+For a signed image, run `make bindings generate RUST_FAST=` and `make release ARGS=--nightly`.
+The packaging script writes to `build/nightly` and never publishes. The
+[Nightly workflow](.github/workflows/nightly.yml) assigns the build number and publishes
+the image. See [Nightly publishing](#nightly-publishing) for setup and retries.
 
 `make check` and `make test` include the fleet flow suite. To run it separately on macOS,
 use `make test-flow-fleet DEBUG=1`. It builds the
@@ -123,6 +123,30 @@ requests. Set `TETHER_TEST_IOS` and `TETHER_TEST_ANDROID_API` to select installe
 (tested on 37.3.10). Run `bash Scripts/test-flow-live.sh android-idle` locally to verify
 that a dedicated guest stays alive with worker heartbeats and exits when they stop.
 Each check cleans up only the simulator or emulator it creates.
+
+## Nightly publishing
+
+At 18:47 UTC each day, Tether Nightly compares the head of `main` with the `nightly` tag.
+The first run publishes the current head. Later runs start a Mac only when `main` is ahead.
+Actions → Tether Nightly → Run workflow on `main` runs the same check. A stale run skips
+publication if another commit landed during the build.
+
+1. Use a dedicated Apple silicon runner with the `tether-nightly` label. Restrict its runner
+   group to `ldakhoa/tether/.github/workflows/nightly.yml@refs/heads/main` and the
+   `nightly` GitHub environment to `main`. Never expose the signing Mac to pull request
+   jobs. A runner label alone does not restrict access.
+2. Install the source build prerequisites, including the Android SDK and JDK. Follow the
+   [release script](Scripts/release-mac.sh) to configure the runner account's Keychain with
+   Developer ID Application, the notarization profile and the Sparkle key matching the app.
+   Verify that a signed build can finish without prompts. Keep the keys on that Mac.
+3. Allow the publish job to write release assets and advance the `nightly` tag. Keep this
+   prerelease mutable. The Linux job uploads the image before switching `appcast.xml`,
+   advances the tag last and keeps the preceding image for in-flight updates. Stable
+   stays latest.
+
+After a failed upload, start a fresh run on `main`. The workflow chooses a build number
+above existing images, including partial publications. If history diverges or a tag exists
+without a published prerelease, inspect the release and tag before retrying.
 
 ## Layout
 

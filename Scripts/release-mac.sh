@@ -46,7 +46,8 @@
 #   3. The stable feed follows the latest release, so mark each stable release latest (not a
 #      draft or pre-release). While the repository is private the app cannot read it: automatic
 #      checks fail quietly and Check for Updates… says it could not check.
-# Each release: raise MARKETING_VERSION and CURRENT_PROJECT_VERSION in Project.swift (the updater
+# Nightly automation supplies TETHER_NIGHTLY_BUILD. For each stable release, raise
+# MARKETING_VERSION and CURRENT_PROJECT_VERSION in Project.swift (the updater
 # compares CFBundleVersion, so it must grow every time), run this script, then the printed
 # command. To sign with a private key from a file instead of the keychain, set
 # TETHER_SPARKLE_KEY_FILE.
@@ -62,6 +63,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/build/release"
 CONFIGURATION=Release
+build_settings=()
 PRODUCT=Tether
 FEED_SUFFIX="/releases/latest/download/appcast.xml"
 ENTITLEMENTS="$ROOT/App/Tether.entitlements"
@@ -79,6 +81,10 @@ while [[ "$#" -gt 0 ]]; do
     case "$1" in
         --nightly)
             CONFIGURATION=Nightly
+            if [[ -n "${TETHER_NIGHTLY_BUILD:-}" ]]; then
+                [[ "$TETHER_NIGHTLY_BUILD" =~ ^[1-9][0-9]*$ ]] || usage
+                build_settings+=("CURRENT_PROJECT_VERSION=$TETHER_NIGHTLY_BUILD")
+            fi
             PRODUCT="Tether Nightly"
             OUT="$ROOT/build/nightly"
             FEED_SUFFIX="/releases/download/nightly/appcast.xml"
@@ -191,7 +197,7 @@ echo "==> xcodebuild ($CONFIGURATION, arm64)"
 if ! "$ROOT/Scripts/heavy.sh" xcodebuild -jobs 8 \
     -workspace "$ROOT/Tether.xcworkspace" -scheme Tether -configuration "$CONFIGURATION" \
     -destination 'platform=macOS,arch=arm64' -derivedDataPath "$OUT/DerivedData" \
-    ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build >"$OUT/xcodebuild.log" 2>&1; then
+    ARCHS=arm64 ONLY_ACTIVE_ARCH=NO ${build_settings[@]+"${build_settings[@]}"} build >"$OUT/xcodebuild.log" 2>&1; then
     tail -n 40 "$OUT/xcodebuild.log" >&2
     fail "the build failed; the whole log is in $OUT/xcodebuild.log"
 fi
@@ -215,6 +221,7 @@ BUILD="$(plist CFBundleVersion)"
 DMG="$OUT/Tether-$VERSION.dmg"
 TAG="v$VERSION"
 if [[ "$CONFIGURATION" == Nightly ]]; then
+    [[ "$BUILD" == "${TETHER_NIGHTLY_BUILD:-$BUILD}" ]] || fail "Nightly build number mismatch"
     TAG=nightly
     DMG="$OUT/Tether-$VERSION-nightly.$BUILD.dmg"
 fi
