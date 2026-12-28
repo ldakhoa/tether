@@ -57,7 +57,7 @@ pub struct FfiRemoteTool {
     pub title: String,
     /// False for a tool that acts on the Mac (`create_simulator`): a call to it names no device.
     pub takes_device: bool,
-    /// Whether a call is put to the person at the host (`uninstall_app`).
+    /// Whether a call requires an answer from the person at the host.
     pub asks_the_person: bool,
 }
 

@@ -13,6 +13,48 @@ import TetherCoreTesting
 /// that ask the person only while someone is at its terminal.
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct AgentToolRunnerTests {
+    @Test func controlIsOnlyOfferedByAnAttendedStandaloneHost() async throws {
+        final class Control: AgentAppControl {
+            let offersDeviceControl = true
+            func settings() async throws -> [AgentSetting] { [] }
+            func change(_ key: String, to value: String) async throws -> String { throw CancellationError() }
+            func exportDiagnostics(into folder: URL) async throws -> AgentDiagnosticsExport { throw CancellationError() }
+        }
+        let folder = Self.scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let registry = DeviceRegistry(backends: [])
+        let server = Self.makeServer(registry: registry, folder: folder, app: Control())
+        defer { withExtendedLifetime(server) {} }
+        let attendance = Attendance()
+        let runner = AgentToolRunner(server: server, isAttended: { attendance.isAttended }, controlStatus: { id, checkLock in
+            RemoteToolOutput(text: "\(id)/\(checkLock)")
+        })
+        let changes: Set<String> = ["set_up_device_control", "remove_device_control"]
+        let tools = changes.union(["get_device_control"])
+        for unavailable in [runner, AgentToolRunner(server: server), AgentToolRunner(server: server, fleetRegistry: registry)] {
+            #expect(await unavailable.tools().allSatisfy { !tools.contains($0.name) })
+            for tool in tools {
+                await #expect(throws: RemoteToolRefusal.self) { try await unavailable.call(Self.call(tool, on: "phone")) }
+            }
+        }
+        attendance.isAttended = true
+        let listed = await runner.tools().map(\.name)
+        #expect(tools.isSubset(of: listed))
+        #expect(await runner.askingTools().intersection(tools) == changes)
+        #expect(await runner.hostTools().isDisjoint(with: tools))
+        let status = Self.call("get_device_control", on: "phone")
+        #expect(try await runner.call(status).text == "phone/false")
+        let lock = Self.call("get_device_control", on: "phone", #"{"check_lock":true}"#)
+        #expect(try await runner.call(lock).text == "phone/true")
+        for input in [#"{"device":"other"}"#, #"{"check_lock":"true"}"#] {
+            await #expect(throws: RemoteToolRefusal.self) {
+                try await runner.call(Self.call("get_device_control", on: "phone", input))
+            }
+        }
+        attendance.isAttended = false
+        await #expect(throws: RemoteToolRefusal.self) { try await runner.call(status) }
+    }
+
     @Test func unlockOnlyHandsOffTheNamedPhoneAtAnAttendedHost() async throws {
         final class Person: HandoffProvider {
             let requests = Mutex<[HandoffRequest]>([])
@@ -92,7 +134,7 @@ struct AgentToolRunnerTests {
 
     /// An agent server over fake devices, never started, with its folders in a scratch folder.
     private static func makeServer(
-        registry: DeviceRegistry, folder: URL, recording: (any RecordingService)? = nil
+        registry: DeviceRegistry, folder: URL, recording: (any RecordingService)? = nil, app: (any AgentAppControl)? = nil
     ) -> TetherAgentServer {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return TetherAgentServer(
@@ -101,7 +143,7 @@ struct AgentToolRunnerTests {
             serverVersion: "test",
             options: TetherAgentServer.Options(
                 screenshotsFolder: folder.appending(path: "Screenshots"), downloadsFolder: folder.appending(path: "Downloads"),
-                derivedDataFolder: folder.appending(path: "Derived"), cachesFolder: folder.appending(path: "Caches")
+                derivedDataFolder: folder.appending(path: "Derived"), cachesFolder: folder.appending(path: "Caches"), app: app
             )
         )
     }

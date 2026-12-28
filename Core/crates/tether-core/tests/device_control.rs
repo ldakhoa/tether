@@ -15,7 +15,9 @@ use tether_core::host::{AgentClient, ApprovalDecision};
 use tether_core::model::*;
 use tether_core::testing::FakeBackend;
 use tether_core::tools::catalog::{Asking, Tool, parse_allow};
+use tether_core::tools::remote::RemoteTools;
 use tether_core::tools::{HostPaths, ToolFailure, ToolHost, ToolSession};
+use tokio_util::sync::CancellationToken;
 
 fn device(
     id: &str,
@@ -171,6 +173,8 @@ async fn set_up_asks_naming_the_device_and_team_then_reaches_the_host() {
         detail.contains("signed with the developer team ABCDE12345"),
         "{detail}"
     );
+    assert!(detail.contains("bundle ID prefix com.example"), "{detail}");
+    assert!(detail.contains("future setups"), "{detail}");
     assert!(detail.contains("Only this device is changed"), "{detail}");
     assert_eq!(asked[0].device_id.as_deref(), Some("PHONE"));
     assert!(asked[0].asked_every_time);
@@ -285,6 +289,26 @@ async fn the_hosts_failure_is_the_agents_failure() {
 }
 
 #[tokio::test]
+async fn a_browser_does_not_receive_the_hosts_build_log() {
+    let (h, app) = controlling(vec![Some(ApprovalDecision::AllowOnce)]);
+    app.refuse("Build stopped at /Users/someone/project under team ABCDE12345");
+    let remote = RemoteTools::new(h.host.clone());
+    let result = remote
+        .call(
+            AgentClient::new("Browser"),
+            "PHONE",
+            "set_up_device_control",
+            "{}",
+            std::time::Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await;
+    let message = failure(result);
+    assert!(message.contains("signing"));
+    assert!(!message.contains("someone") && !message.contains("ABCDE12345"));
+}
+
+#[tokio::test]
 async fn the_tools_cannot_run_inside_a_batch() {
     let (h, app) = controlling(vec![]);
     let result = h
@@ -298,6 +322,77 @@ async fn the_tools_cannot_run_inside_a_batch() {
         "{result:?}"
     );
     assert!(app.control_calls().is_empty());
+}
+
+#[tokio::test]
+async fn browser_control_requires_the_standalone_host_and_fresh_approval() {
+    let (mac, _) = setup(FakeAppHost::default(), vec![]);
+    assert!(
+        !RemoteTools::new(mac.host.clone())
+            .tools()
+            .iter()
+            .any(|t| t.tool.is_device_control())
+    );
+    let (h, app) = controlling(vec![
+        Some(ApprovalDecision::Deny),
+        Some(ApprovalDecision::AllowForSession),
+        Some(ApprovalDecision::AllowedWithoutAsking),
+        Some(ApprovalDecision::AllowOnce),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    let remote = RemoteTools::new(h.host.clone());
+    let call = |device, tool, args| {
+        remote.call(
+            AgentClient::new("Browser"),
+            device,
+            tool,
+            args,
+            std::time::Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+    };
+    let setup = "set_up_device_control";
+    assert!(tether_core::tools::remote::asks_the_person(setup));
+    assert!(tether_core::tools::remote::asks_the_person(
+        "remove_device_control"
+    ));
+    assert!(call("Test iPhone", setup, "{}").await.is_err());
+    assert!(call(" PHONE ", setup, "{}").await.is_err());
+    assert!(call("SIM", setup, "{}").await.is_err());
+    assert!(call("PHONE", setup, r#"{"device":"SIM"}"#).await.is_err());
+    // A denial, a session grant and a blanket allowance all lack this call's consent.
+    for _ in 0..3 {
+        assert!(matches!(
+            call("PHONE", setup, "{}").await,
+            Err(ToolFailure::Denied(_))
+        ));
+    }
+    assert!(app.control_calls().is_empty());
+    call(
+        "PHONE",
+        setup,
+        r#"{"team":"ABCDE12345","bundle_prefix":"com.example"}"#,
+    )
+    .await
+    .unwrap();
+    call("PHONE", "remove_device_control", "{}").await.unwrap();
+    assert_eq!(
+        app.control_calls(),
+        [
+            (
+                "PHONE".into(),
+                Some("ABCDE12345".into()),
+                Some("com.example".into()),
+                true
+            ),
+            ("PHONE".into(), None, None, false)
+        ]
+    );
+    let asked = h.approvals.asked.lock().unwrap();
+    assert_eq!(asked.len(), 5);
+    assert!(asked.iter().all(|a| a.asked_every_time
+        && !a.can_stop_asking
+        && a.device_id.as_deref() == Some("PHONE")));
 }
 
 #[tokio::test(start_paused = true)]

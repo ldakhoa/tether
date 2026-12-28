@@ -198,6 +198,9 @@ public enum RemoteToolLimits {
     /// The same for a call that is put to the person at the host: the two minutes the question
     /// stays up, and the time to run it.
     public static let askingTimeout: Duration = .seconds(3 * 60)
+    /// Without live input, setup also waits for the signed test runner. Match DriverManager's
+    /// build and start limits in addition to the prompt and the final check of the screen.
+    public static let deviceControlTimeout: Duration = askingTimeout + .seconds((15 + 4) * 60)
     /// The same for a call that starts a device: an emulator that starts cold takes minutes on a
     /// busy Mac.
     public static let bootTimeout: Duration = .seconds(6 * 60)
@@ -232,6 +235,7 @@ public enum RemoteToolLimits {
     public static func limit(for tool: String, asks: Bool, start: TimeInterval? = nil) -> Duration {
         if bootingTools.contains(tool) { return max(bootTimeout, .seconds(start ?? 0)) }
         if tool == "build_shared_cache" { return sharedCacheTimeout }
+        if tool == "set_up_device_control" { return deviceControlTimeout }
         // A saved passcode behind Touch ID waits for a finger at the Mac.
         return asks || [passcodeKeypad, personRequests].contains(tool) ? askingTimeout : timeout
     }

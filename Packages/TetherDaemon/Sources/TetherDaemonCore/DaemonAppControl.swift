@@ -180,6 +180,12 @@ public final class DaemonAppControl: AgentAppControl {
         return try await physical.removeControl(of: DeviceID(rawValue: deviceID), in: registry)
     }
 
+    func controlStatus(deviceID: String, checkLock: Bool = false) async throws -> RemoteToolOutput {
+        let (physical, registry) = try attached()
+        let status = try await physical.controlStatus(of: DeviceID(rawValue: deviceID), in: registry, checkLock: checkLock)
+        return RemoteToolOutput(text: String(decoding: try JSONEncoder().encode(status), as: UTF8.self))
+    }
+
     private func attached() throws -> (DaemonPhysicalDevices, DeviceRegistry) {
         guard let devices = devices.withLock({ $0 }) else {
             // Not offered then (`offersDeviceControl`), so the core never asks.

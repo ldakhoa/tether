@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Synchronization
 import TetherAgent
 import TetherCore
 import TetherPhysical
@@ -21,6 +22,7 @@ import TetherPhysical
 final class DaemonPhysicalDevices: Sendable {
     let backend: PhysicalDeviceBackend
     let consent: DeviceControlConsent
+    private let stages = Mutex<[DeviceID: DeviceControlStage]>([:])
     /// Where the runner's project is built from, or nil to use the one beside the sources.
     let project: DriverProjectCopy?
 
@@ -65,6 +67,52 @@ final class DaemonPhysicalDevices: Sendable {
         ))
     }
 
+    /// Read only the listed device and an already open session. Polling the sheet
+    /// must never open a connection, build a runner or disclose signing identities.
+    struct ControlStatus: Encodable {
+        let enabled: Bool
+        let live: Bool
+        let hasTeam: Bool
+        var locked: Bool?
+        var stage: Int?
+        var runner: String?
+
+        init(enabled: Bool, live: Bool, hasTeam: Bool, state: DeviceControlRunnerState?) {
+            self.enabled = enabled
+            self.live = live
+            self.hasTeam = hasTeam
+            switch state {
+            case .notSetUp: runner = "notSetUp"
+            case .startsOnFirstUse: runner = "installed"
+            case .building: runner = "building"
+            case .starting: runner = "starting"
+            case .running: runner = "running"
+            case .failed: runner = "failed" // The underlying build log belongs on the Mac.
+            case nil: break
+            }
+        }
+    }
+
+    func controlStatus(of id: DeviceID, in registry: DeviceRegistry, checkLock: Bool) async throws -> ControlStatus {
+        guard let device = await registry.devices().first(where: { $0.id == id && $0.backendID == backend.id }),
+              device.kind == .physical, device.platform == .iOS || device.platform == .iPadOS else {
+            throw AgentAppRefusal("Connect the iPhone or iPad, unlock it and trust this Mac.")
+        }
+        let enabled = consent.isSetUp(id)
+        let state = enabled ? await DeviceControlSetup.runnerState(of: device, in: registry) : nil
+        var status = ControlStatus(
+            enabled: enabled, live: await backend.offersLiveInput(id),
+            hasTeam: consent.configuration(projectURL: nil).developmentTeam != nil, state: state
+        )
+        status.stage = stages.withLock { $0[id]?.rawValue }
+        // The sidebar reads consent from disk. Only the device's own sheet
+        // asks CoreDevice for its lock state on open and Check Again.
+        if checkLock && !enabled && device.isBooted && !device.isNotPaired {
+            status.locked = await backend.isLocked(id)
+        }
+        return status
+    }
+
     // MARK: Setting up and removing control
 
     /// `set_up_device_control` (`tether control on`): remembers the team and prefix given, grants
@@ -91,10 +139,13 @@ final class DaemonPhysicalDevices: Sendable {
         guard let udid = await backend.hardwareUDID(for: id) else {
             throw AgentAppRefusal("Tether can't find \(device.name): connect it, unlock it and try again.")
         }
+        defer { stages.withLock { $0[id] = nil } }
         consent.grant(udid: udid, deviceID: id)
         let route: DeviceControlRoute
         do {
-            route = try await DeviceControlSetup.setUp(device, in: registry)
+            route = try await DeviceControlSetup.setUp(device, in: registry, progress: { stage in
+                self.stages.withLock { $0[id] = stage }
+            })
         } catch {
             consent.revoke(udid: udid, deviceID: id)
             await DeviceControlSetup.reset(device, in: registry)
@@ -136,7 +187,7 @@ final class DaemonPhysicalDevices: Sendable {
                 device, in: registry, backend: backend, configuration: consent.configuration(projectURL: try? project?.prepare())
             )
         } catch {
-            return "Tether won't control \(device.name) any more, but could not remove the test runner from it: \(error.localizedDescription) Delete the app named TetherDriverUITests-Runner on the device."
+            return "Tether won't control \(device.name) any more, but could not remove the test runner. Delete the app named TetherDriverUITests-Runner on the device."
         }
         return "Tether no longer controls \(device.name), and its test runner is off the device; the mirror keeps working."
     }

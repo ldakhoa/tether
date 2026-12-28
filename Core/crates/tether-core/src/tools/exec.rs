@@ -350,7 +350,8 @@ impl Executor<'_> {
                 // The host replaces the device's session itself.
                 let device = require(device)?;
                 self.before_input(&device.id).await?;
-                return super::device_control::run(self.host, device, call).await;
+                let browser = *self.refs == ax_refs::RefOwner::Person;
+                return super::device_control::run(self.host, device, call, browser).await;
             }
             ToolCall::ManageBrowser(action) => {
                 let browser = self.host.browser.as_ref().ok_or_else(|| {

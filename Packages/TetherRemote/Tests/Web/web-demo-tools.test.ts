@@ -65,7 +65,11 @@ test('offers every tool a Mac offers a browser, and no other', () => {
   assert.equal(lists.length, 2);
   const browser = [...lists.join('\n').matchAll(/tool: Tool::(\w+)/g)]
     .map(([, name]) => name.replace(/(?<=.)(?=[A-Z])/g, '_').toLowerCase());
-  assert.deepEqual(TOOLS.map((tool) => tool.name).sort(), browser.sort());
+  // Only a standalone host with a real device can offer the control sheet.
+  const standalone = ['set_up_device_control', 'remove_device_control'];
+  const demoNames = TOOLS.map(tool => tool.name);
+  for (const name of [...standalone, 'get_device_control']) assert.ok(!demoNames.includes(name));
+  assert.deepEqual([...demoNames, ...standalone].sort(), browser.sort());
 });
 
 test('a demo cannot open external links, erase its devices or copy an old pasteboard as a selection', () => {

@@ -1451,9 +1451,8 @@ impl ToolSession {
             })
         {
             recorder.begin(parsed.call.summary(), None);
-            let failure = ToolFailure::Invalid(
-                "Select the exact device ID for recording or network capture.".into(),
-            );
+            let failure =
+                ToolFailure::Invalid("Select the exact device ID for this action.".into());
             return Err(Self::finish_failure(&mut recorder, failure, false));
         }
         if matches!(parsed.call, ToolCall::Review(_)) {
@@ -2507,7 +2506,10 @@ impl ToolSession {
         {
             return Err(ToolFailure::Failed(reason));
         }
-        if !scoped_launch && tool != Tool::ClearAppData && locked(&self.confirmed).contains(&tool) {
+        // A browser cannot reuse a CLI grant, even to remove control.
+        let once_only =
+            scoped_launch || (self.refs == RefOwner::Person && tool.is_device_control());
+        if !once_only && tool != Tool::ClearAppData && locked(&self.confirmed).contains(&tool) {
             note("not asked here: confirmed in the paired browser".into());
             return Ok(());
         }
@@ -2518,7 +2520,7 @@ impl ToolSession {
         // asked, and allowed with `--allow write_app_file`, as a plain write.
         let copies_mac_file = self.lease_file.get().is_none()
             && matches!(call, ToolCall::AppFiles(files) if files.copies_mac_file());
-        let asking = if scoped_launch {
+        let asking = if once_only {
             Asking::EveryTime
         } else {
             tool.asking(copies_mac_file)
@@ -2527,7 +2529,7 @@ impl ToolSession {
             tool,
             copies_mac_file,
             asking,
-            scoped_launch,
+            once_only,
             approval,
             device,
             note,

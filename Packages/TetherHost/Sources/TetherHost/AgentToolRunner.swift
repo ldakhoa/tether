@@ -9,6 +9,11 @@ public final class AgentToolRunner: RemoteAppLogRunner {
     private let server: @Sendable () -> TetherAgentServer?
     private let unlock: BrowserUnlock?
     private let requests: BrowserRequests?
+    /// Only the standalone host can read the setup state of a connected iPhone or iPad.
+    public typealias ControlStatus = @Sendable (String, Bool) async throws -> RemoteToolOutput
+    private let controlStatus: ControlStatus?
+    private static let controlChanges: Set<String> = ["set_up_device_control", "remove_device_control"]
+    private static let getControl = "get_device_control"
     private let fleetRegistry: DeviceRegistry?
     public let managesDevices: Bool
     /// The tools that make or delete a simulator or emulator.
@@ -32,6 +37,7 @@ public final class AgentToolRunner: RemoteAppLogRunner {
     ) {
         self.unlock = fleetRegistry == nil ? unlock : nil
         self.requests = fleetRegistry == nil ? requests : nil
+        controlStatus = nil
         self.server = { server }
         self.fleetRegistry = fleetRegistry
         self.managesDevices = managesDevices
@@ -49,10 +55,11 @@ public final class AgentToolRunner: RemoteAppLogRunner {
     /// - Parameter requests: Offered also while nobody else can answer: the person is at the page.
     public init(
         server: TetherAgentServer, isAttended: @escaping @Sendable () async -> Bool, unlock: BrowserUnlock? = nil,
-        requests: BrowserRequests? = nil
+        requests: BrowserRequests? = nil, controlStatus: ControlStatus? = nil
     ) {
         self.unlock = unlock
         self.requests = requests
+        self.controlStatus = controlStatus
         self.server = { [weak server] in server }
         fleetRegistry = nil
         managesDevices = true
@@ -87,8 +94,14 @@ public final class AgentToolRunner: RemoteAppLogRunner {
         // the network tools on the person's capture permission.
         let attended = await isAttended()
         var tools = (server()?.remoteTools(networkCapture: true) ?? [])
-            .filter { (attended || !$0.asksThePerson) && (managesDevices || !Self.managementTools.contains($0.name)) }
+            .filter {
+                (attended || !$0.asksThePerson) && (managesDevices || !Self.managementTools.contains($0.name))
+                    && (controlStatus != nil || !Self.controlChanges.contains($0.name))
+            }
             .map { RemoteTool(name: $0.name, title: $0.title) }
+        if Self.controlChanges.isSubset(of: tools.map(\.name)) {
+            tools.append(RemoteTool(name: Self.getControl, title: "Check device control"))
+        }
         if let unlock, server() != nil { tools += unlock.tools(attended: attended) }
         if let requests, server() != nil { tools.append(requests.tool) }
         return tools
@@ -100,6 +113,7 @@ public final class AgentToolRunner: RemoteAppLogRunner {
 
     public func askingTools() async -> Set<String> {
         var names = Set((server()?.remoteTools() ?? []).filter(\.asksThePerson).map(\.name))
+        if controlStatus == nil { names.subtract(Self.controlChanges) }
         if let unlock { names.formUnion(unlock.askingTools) }
         return names
     }
@@ -121,6 +135,19 @@ public final class AgentToolRunner: RemoteAppLogRunner {
         } catch {
             call.networkChange?.confirmNotDispatched()
             throw error
+        }
+        if call.tool == Self.getControl || Self.controlChanges.contains(call.tool) {
+            guard let controlStatus, await isAttended(), !call.deviceID.isEmpty else {
+                throw RemoteToolRefusal("Open Control on the standalone host with someone at its terminal.")
+            }
+            if call.tool == Self.getControl {
+                guard let options = try? JSONDecoder().decode([String: Bool].self, from: Data(call.argumentsJSON.utf8)),
+                      options.keys.allSatisfy({ $0 == "check_lock" }) else {
+                    throw RemoteToolRefusal("Only check_lock may be passed when checking control.")
+                }
+                return try await controlStatus(call.deviceID, options["check_lock"] == true)
+            }
+            // Changes go through the core for exact targeting and a fresh approval.
         }
         if call.tool == BrowserRequests.name {
             guard let requests else { throw RemoteToolRefusal("This Tether can’t show requests in the browser.") }

@@ -533,6 +533,13 @@ struct RemoteToolTests {
         #expect(!journal.pending(device.id.rawValue))
     }
 
+    @Test func onlySettingUpControlWaitsForTheRunnerBuildAndStart() {
+        let setup = RemoteToolLimits.limit(for: "set_up_device_control", asks: true)
+        #expect(setup >= RemoteToolLimits.askingTimeout + .seconds(900 + 240))
+        #expect(RemoteToolLimits.limit(for: "remove_device_control", asks: true) == RemoteToolLimits.askingTimeout)
+        #expect(RemoteToolLimits.limit(for: "get_device_control", asks: false) == RemoteToolLimits.timeout)
+    }
+
     @Test func aCallThatStartsADeviceMayTakeAsLongAsTheStart() {
         for tool in ["boot_device", "restart_device", "erase_device"] {
             #expect(RemoteToolLimits.limit(for: tool, asks: false) == RemoteToolLimits.bootTimeout)
