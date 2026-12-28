@@ -59,13 +59,14 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
   and `text` for each; `submit=true` presses Return after the last). A ref read before the
   keyboard came up still names its field or button once the form has moved. `type_text` types into
   the focused field (`clear=true` replaces it, Android 13+ on emulators). Only when safe to submit, use `press_key` with `key=ime_action` for the field's action. Otherwise `press_key` sends one key
-  (return, tab, escape, a letter) with `modifiers` held. On an Apple simulator, `typing: keys` uses
-  the US keyboard by default. If it refuses a character in the simulator sandbox, avoid retrying
-  with `auto` and `clear: true`. The field can be cleared before direct typing fails. Outside
-  the sandbox, the Mac operator can enable direct typing for trusted iOS and iPadOS test apps.
-  Paste requires Simulator's Automatically Sync Pasteboard to be off on the Mac.
-  An Android emulator with a window of its own takes only
-  what its keys type. `copy_selection` (`cut`) returns what is selected on the device and
+  (return, tab, escape, a letter) with `modifiers` held. On an iPhone or iPad simulator,
+  `typing: keys` uses the US keyboard by default. If the Mac has no apps enabled for direct
+  typing, the default `auto` route pastes text outside the US layout when Simulator's
+  Automatically Sync Pasteboard is off. With sync on, Tether refuses to paste.
+  If direct typing is enabled on the Mac, `auto` can clear the field before a direct edit
+  fails in the simulator sandbox. Leave `clear` off when trying another route.
+  An Android emulator with a window of its own takes only what its keys type.
+  `copy_selection` (`cut`) returns what is selected on the device and
   `set_clipboard` puts text on its clipboard, on simulators and Android emulators.
 - `scroll` reveals more content in the chosen `direction`. Use `until` for a target and `inside` for a container.
   `drag` between refs using `from` and `to`. Use `set_slider` with a target percentage or `gesture` for timed or multi-finger paths.

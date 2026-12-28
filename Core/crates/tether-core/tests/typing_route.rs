@@ -145,7 +145,7 @@ async fn keys_refuse_other_characters_before_clear_empties_the_field() {
 #[test]
 fn only_the_exact_sandbox_keys_warning_is_public_for_typing() {
     use tether_core::flow::paste_warning;
-    let warning = "Typing with keys enters US keyboard characters only. The simulator sandbox does not support direct typing.";
+    let warning = "Typing with keys enters US keyboard characters only. The simulator sandbox blocks direct typing. If no apps are enabled for direct typing on this Mac, try auto without clear to paste.";
     assert_eq!(paste_warning("type_text", warning), Some(warning));
     assert_eq!(
         paste_warning("type_text", &format!("{warning} private")),

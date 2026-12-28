@@ -759,7 +759,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     static func keystrokes(for text: String, capabilities: DeviceCapabilities) throws -> [Keystroke] {
         guard let strokes = USKeyboardLayout.keystrokes(for: text) else {
             if capabilities.contains(.sandboxed) {
-                throw DeviceError.operationFailed("Typing with keys enters US keyboard characters only. The simulator sandbox does not support direct typing.")
+                throw DeviceError.operationFailed("Typing with keys enters US keyboard characters only. The simulator sandbox blocks direct typing. If no apps are enabled for direct typing on this Mac, try auto without clear to paste.")
             }
             throw DeviceError.operationFailed("Typing with keys enters US keyboard characters only. Use auto typing for this text.")
         }

@@ -504,7 +504,7 @@ struct SimulatorKeyTypingTests {
     @Test func keepsTheUSKeyboardRouteInTheSandbox() throws {
         let sandbox: DeviceCapabilities = [.keyboard, .sandboxed]
         #expect(try SimulatorSession.keystrokes(for: "1234", capabilities: sandbox).count == 4)
-        #expect(throws: DeviceError.operationFailed("Typing with keys enters US keyboard characters only. The simulator sandbox does not support direct typing.")) {
+        #expect(throws: DeviceError.operationFailed("Typing with keys enters US keyboard characters only. The simulator sandbox blocks direct typing. If no apps are enabled for direct typing on this Mac, try auto without clear to paste.")) {
             _ = try SimulatorSession.keystrokes(for: "đổi", capabilities: sandbox)
         }
         #expect(throws: DeviceError.operationFailed("Typing with keys enters US keyboard characters only. Use auto typing for this text.")) {
