@@ -249,8 +249,13 @@ public final class RemoteControlServer: Sendable {
     private let networkBroadcaster: Broadcaster<BrowserNetworkStatus>
     private let tailnetBroadcaster: Broadcaster<TailnetNames>
 
-    /// Connections that have not finished their handshake, at most this many at once.
+    /// Connections that have not finished their handshake, at most this many at once. Devices
+    /// and browser pages are counted apart, so that neither kind can keep the other out.
     static let maxPendingConnections = 8
+    /// The most of those one address other than this Mac's may hold, so that a single machine on
+    /// the network cannot keep every other device out by connecting and sending nothing. A device
+    /// that reconnects has one, or two while the one before it runs out.
+    static let maxPendingConnectionsPerAddress = 2
     static let handshakeTimeout = Duration.seconds(10)
     /// How long a browser page may send nothing before its session is closed. A running page
     /// pings every second, and even a background tab's throttled timers fire well within this.
@@ -272,6 +277,8 @@ public final class RemoteControlServer: Sendable {
         var clients: [PairedClient]
         var browserClientIDs: Set<String> = []
         var sessions: [UUID: HostClientSession] = [:]
+        /// The address each session connected from.
+        var addresses: [UUID: String] = [:]
         /// The sessions of devices that connected from the tailnet.
         var tailnetSessions: Set<UUID> = []
         var established: [UUID: String] = [:]
@@ -713,6 +720,7 @@ public final class RemoteControlServer: Sendable {
             defer {
                 state.listener = nil
                 state.sessions = [:]
+                state.addresses = [:]
                 state.tailnetSessions = []
                 state.established = [:]
                 state.tailnetMonitor = nil
@@ -1174,9 +1182,12 @@ public final class RemoteControlServer: Sendable {
         )
         let admitted = state.withLock { state -> Bool in
             guard state.listener != nil else { return false }
-            let pending = state.sessions.count - state.established.count
-            guard pending < Self.maxPendingConnections else { return false }
+            let pending = state.sessions.values
+                .filter { state.established[$0.id] == nil && $0.isBrowser == session.isBrowser }
+                .map { state.addresses[$0.id] ?? "" }
+            guard Self.admitsHandshake(from: address, pending: pending) else { return false }
             state.sessions[session.id] = session
+            state.addresses[session.id] = address
             if remoteIsTailscaleAddress(address: address) { state.tailnetSessions.insert(session.id) }
             return true
         }
@@ -1196,6 +1207,17 @@ public final class RemoteControlServer: Sendable {
                 silenceLimit: framing == .webSocket ? self.browserSilenceLimit : nil
             )
         }
+    }
+
+    /// Whether one more connection from `address` may start its handshake. `pending` holds the
+    /// addresses of the connections of its kind, devices or browser pages, that have not finished
+    /// theirs.
+    static func admitsHandshake(from address: String, pending: [String]) -> Bool {
+        guard pending.count < maxPendingConnections else { return false }
+        // What comes from this Mac shares one address: every browser page does, through the page
+        // server. It is held to the overall limit only.
+        if BrowserAccess.isLoopbackAddress(address) { return true }
+        return pending.filter { $0 == address }.count < maxPendingConnectionsPerAddress
     }
 
     /// Records a client that has just paired, for the party its code was opened for: `generation`
@@ -1258,6 +1280,7 @@ public final class RemoteControlServer: Sendable {
         let removed = state.withLock { state in
             let clientID = state.established.removeValue(forKey: session.id)
             let removed = state.sessions.removeValue(forKey: session.id) != nil
+            state.addresses[session.id] = nil
             state.tailnetSessions.remove(session.id)
             // The client is gone once its last session is: a page open in two tabs is not.
             // Record this before a new tab can cancel the departure. Never
