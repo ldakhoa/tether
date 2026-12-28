@@ -171,8 +171,10 @@ fn a_count_kept_on_a_server_is_checked_without_its_numbers_and_nothing_else_is_f
         )
         .unwrap();
         let report = json!(result).to_string();
+        // The report also holds how many milliseconds each step took. No run lasts long enough for
+        // that to contain this count by chance.
         assert!(
-            !report.contains("120"),
+            !report.contains("98765432109"),
             "the shown count stays out of the report: {report}"
         );
         (
@@ -182,12 +184,12 @@ fn a_count_kept_on_a_server_is_checked_without_its_numbers_and_nothing_else_is_f
         )
     };
     let loose = "{text: 'Page 1/20', ignore_numbers: true, role: text}";
-    let (failed, report, taps) = run(loose, "Page 4/120");
+    let (failed, report, taps) = run(loose, "Page 4/98765432109");
     assert!(!failed, "{report}");
     assert_eq!(taps, 1);
     // The same check without the option is exact, and the option never forgives other differences.
     for (check, shown) in [
-        ("{text: 'Page 1/20', role: text}", "Page 4/120"),
+        ("{text: 'Page 1/20', role: text}", "Page 4/98765432109"),
         (loose, "Page 4"),
     ] {
         let (failed, report, taps) = run(check, shown);

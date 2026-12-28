@@ -128,36 +128,66 @@ extension EncoderHookTests {
             func next() -> Int { count.withLock { value in defer { value += 1 }; return value } }
         }
 
+        /// Drops tries to sharpen a picture, up to `limit` of them. The encoder of a busy Mac can drop the
+        /// first picture by itself: what it is given next is then that picture again and not a try. So
+        /// this leaves everything alone until the viewer has a picture.
+        private final class DroppedTries: Sendable {
+            private let viewer = Mutex<EncoderLossTests.Watched?>(nil)
+            private let count = Mutex(0)
+            private let limit: Int
+
+            init(limit: Int = .max) { self.limit = limit }
+
+            var value: Int { count.withLock { $0 } }
+
+            func begin(once watched: EncoderLossTests.Watched) { viewer.withLock { $0 = watched } }
+
+            func dropsNext() -> Bool {
+                guard let watched = viewer.withLock({ $0 }), !watched.frames.isEmpty else { return false }
+                return count.withLock { count in
+                    guard count < limit else { return false }
+                    count += 1
+                    return true
+                }
+            }
+        }
+
         @Test func aPictureDroppedWhileSharpeningCostsOneTry() async throws {
-            let given = drop { index, _ in index == 1 }
+            let dropped = DroppedTries(limit: 1)
+            _ = drop { _, _ in dropped.dropsNext() }
             defer { EncoderLossTests.stopSimulating() }
             let loop = try await Loopback()
             defer { loop.server.stop() }
             let (client, stream) = try await start(loop)
             defer { client.close(.closedByClient) }
             let watched = EncoderLossTests.Watched(stream)
+            dropped.begin(once: watched)
             // The first picture and every try but the dropped one.
             _ = try await watched.frames(StreamPipeline.sharpenTimes)
             try await Task.sleep(for: .milliseconds(300))
-            #expect(given.value == 1 + StreamPipeline.sharpenTimes)
+            #expect(dropped.value == 1)
             #expect(watched.frames.count == StreamPipeline.sharpenTimes)
         }
 
         @Test func anEncoderThatDropsEveryTryIsLeftAlone() async throws {
-            let given = drop { index, _ in index > 0 }
+            let dropped = DroppedTries()
+            _ = drop { _, _ in dropped.dropsNext() }
             defer { EncoderLossTests.stopSimulating() }
             let loop = try await Loopback()
             defer { loop.server.stop() }
             let (client, stream) = try await start(loop)
             defer { client.close(.closedByClient) }
             let watched = EncoderLossTests.Watched(stream)
+            dropped.begin(once: watched)
             _ = try await watched.frames(1)
-            // Short enough that tries spaced out with a growing delay would not all fit.
-            try await eventually("every try", timeout: .seconds(2)) { given.value >= 1 + StreamPipeline.sharpenTimes }
+            // The picture and its tries. A try made before the viewer had the picture is not dropped.
+            let given = { watched.frames.count + dropped.value }
+            // real-time: short enough that tries spaced out with a growing delay would not all fit.
+            try await eventually("every try", timeout: .seconds(2)) { given() >= 1 + StreamPipeline.sharpenTimes }
             try await Task.sleep(for: .milliseconds(300))
             // The viewer has the picture, so nothing is owed to it after the tries.
-            #expect(given.value == 1 + StreamPipeline.sharpenTimes)
-            #expect(watched.frames.count == 1)
+            #expect(given() == 1 + StreamPipeline.sharpenTimes)
+            #expect(dropped.value > 0)
             #expect(watched.ended == nil)
         }
 

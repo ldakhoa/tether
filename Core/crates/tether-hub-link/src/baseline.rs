@@ -493,7 +493,19 @@ pub const IN_USE: &str = "A worker, a preparation or a supervisor on this Mac us
 pub struct Held {
     pub baseline: Baseline,
     root: std::path::PathBuf,
-    _lock: OwnedFd,
+    #[allow(dead_code)]
+    lock: Locked,
+}
+
+/// A file with a `flock` on it, which ends with this value.
+struct Locked(OwnedFd);
+
+impl Drop for Locked {
+    /// Closing the file is not enough: a program that another thread is starting at this moment has
+    /// a copy of it until it runs, and the baseline would still count as in use.
+    fn drop(&mut self) {
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
 }
 
 fn lock_target(root: &Path, baseline: &Baseline) -> Result<OwnedFd, &'static str> {
@@ -511,12 +523,13 @@ pub fn hold(root: &Path, selection: &str) -> Result<Held, &'static str> {
     let baseline = Baseline::load(root, selection)?;
     let lock = lock_target(root, &baseline)?;
     flock(&lock, FlockOperation::NonBlockingLockShared).map_err(|_| MISSING)?;
+    let lock = Locked(lock);
     // Read again under the lock: a removal between the two reads takes the version away.
     let again = Baseline::load(root, &baseline.pin())?;
     Ok(Held {
         baseline: again,
         root: root.to_owned(),
-        _lock: lock,
+        lock,
     })
 }
 
@@ -540,10 +553,11 @@ pub fn remove(
         _ => return Err(MISSING),
     };
     flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(|_| IN_USE)?;
+    let lock = Locked(lock);
     if apply {
         match kind {
             Kind::Recipe => Baseline::unlink_recipe(root, id)?,
-            Kind::Image => image::delete(root, id, &lock)?,
+            Kind::Image => image::delete(root, id, &lock.0)?,
         }
     }
     Ok(kind)

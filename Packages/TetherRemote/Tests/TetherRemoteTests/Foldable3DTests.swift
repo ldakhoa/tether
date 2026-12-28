@@ -166,10 +166,15 @@ import TetherRemoteKit
         let times = motion.compactMap(\.presentationMicros)
         #expect(times.count == motion.count, "every frame carries a presentation time")
         #expect(zip(times, times.dropFirst()).allSatisfy { $0 < $1 }, "times only go forward")
-        // Steps of 1/60 s, with gaps only where a step changed nothing visible.
+        // Whole steps of 1/60 s, longer than one only where a step changed nothing visible. Each time is
+        // rounded to a microsecond on its own, so the rounding does not add up over a long gap.
         let moving = motion.filter { !$0.settled }.compactMap(\.presentationMicros)
         let gaps = zip(moving, moving.dropFirst()).map { $1 - $0 }
-        #expect(gaps.allSatisfy { $0 % 16_667 <= 1 || $0 % 16_667 >= 16_665 }, "\(gaps)")
+        let isWholeSteps = { (gap: UInt64) -> Bool in
+            let steps: Double = max((Double(gap) * 60 / 1_000_000).rounded(), 1)
+            return abs(Double(gap) - steps * 1_000_000 / 60) <= 1
+        }
+        #expect(gaps.allSatisfy(isWholeSteps), "\(gaps)")
         // Never rendered more than the lead ahead of real time when sent.
         let first = try #require(moving.first)
         #expect(first > began && first <= began + 50_000 + 16_667)

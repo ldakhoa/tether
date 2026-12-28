@@ -28,8 +28,9 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Baseline, EXISTS, Held, IMAGE_FORMAT, INVALID, Kind, MAX_SIZE, MISSING, Platform, REMOVE, SAVE,
-    hex, lock_names, nonce, private_dir, private_file, private_store, read_all, store, version,
+    Baseline, EXISTS, Held, IMAGE_FORMAT, INVALID, Kind, Locked, MAX_SIZE, MISSING, Platform,
+    REMOVE, SAVE, hex, lock_names, nonce, private_dir, private_file, private_store, read_all,
+    store, version,
 };
 
 const STORE: &str = ".tether-images";
@@ -730,8 +731,9 @@ pub fn seal_with(
         let folder = private_dir(&images, Path::new(&temp)).map_err(|_| SAVE)?;
         // Held until this returns, so nobody takes the folder for one a killed save left.
         flock(&folder, FlockOperation::NonBlockingLockExclusive).map_err(|_| SAVE)?;
-        mkdirat(&folder, DATA, Mode::RWXU).map_err(|_| SAVE)?;
-        let data = private_dir(&folder, Path::new(DATA)).map_err(|_| SAVE)?;
+        let folder = Locked(folder);
+        mkdirat(&folder.0, DATA, Mode::RWXU).map_err(|_| SAVE)?;
+        let data = private_dir(&folder.0, Path::new(DATA)).map_err(|_| SAVE)?;
         let mut copier = Copier {
             expected: None,
             platform: like.platform(),
@@ -769,12 +771,12 @@ pub fn seal_with(
         if !baseline.valid(id, Kind::Image) || record.len() as u64 > MAX_SIZE {
             return Err(SAVE);
         }
-        write_new(&folder, FILES, &list)?;
+        write_new(&folder.0, FILES, &list)?;
         // The clones share the prepared guest's blocks, which may still wait to be written.
         rustix::fs::sync();
-        write_new(&folder, RECORD, &record)?;
+        write_new(&folder.0, RECORD, &record)?;
         fsync(&data).map_err(|_| SAVE)?;
-        fsync(&folder).map_err(|_| SAVE)?;
+        fsync(&folder.0).map_err(|_| SAVE)?;
         step(Step::Written)?;
         let recipes = store(root, true)?.ok_or(SAVE)?;
         let _lock = lock_names(&recipes)?;
