@@ -1,6 +1,6 @@
 {
   "name": "tether",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "The all-in-one device app for coding agents: drive iOS simulators, Android emulators and real iPhones, iPads and Android devices through Tether's MCP server, with the skill that teaches the tools and an agent that drives a device on a small, fast model.",
   "author": {
     "name": "Tether contributors",
@@ -15,7 +15,7 @@
   "mcpServers": {
     "tether": {
       "command": "npx",
-      "args": ["-y", "@tether-cli/tether@0.8.0", "tether-mcp"]
+      "args": ["-y", "@tether-cli/tether@0.9.0", "tether-mcp"]
     }
   },
   "network": {
