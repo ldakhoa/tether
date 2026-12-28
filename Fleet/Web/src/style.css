@@ -559,19 +559,23 @@ main #entry button { width: 100%; margin-top: 4px; }
 @media (min-width: 768px) {
   #fleet-shell aside > .fleet-resize { display: block; }
   body[data-dashboard="workspace"] {
+    --workspace-top: env(safe-area-inset-top, 0px);
+    --workspace-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+    --workspace-height: calc(100dvh - var(--workspace-top) - var(--workspace-bottom));
     grid-template-columns: min(var(--fleet-sidebar-width, clamp(200px, 20vw, 244px)), 100vw / 3) minmax(0, 1fr);
     background: var(--sidebar);
-    padding: 0 8px 8px 0;
+    padding: var(--workspace-top) max(8px, env(safe-area-inset-right, 0px)) var(--workspace-bottom) env(safe-area-inset-left, 0px);
   }
   body[data-dashboard="workspace"] > #fleet-shell {
     background: transparent;
     border: 0;
-    height: calc(100dvh - 8px);
+    top: var(--workspace-top);
+    height: var(--workspace-height);
     padding: 16px 12px 8px;
   }
   body[data-dashboard="workspace"] > main {
     margin-top: 8px;
-    min-height: calc(100dvh - 16px);
+    min-height: calc(var(--workspace-height) - 8px);
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -1228,7 +1232,11 @@ main #entry button { width: 100%; margin-top: 4px; }
 /* At phone widths keep the primary action labelled and leave every secondary
    action one tap away. The title and count can stack in the same row. */
 @container (max-width: 480px) {
-  .fleet-devices .fleet-page-header { column-gap: 0; }
+  /* Side insets can narrow a tablet too. Its touch targets still use the gaps. */
+  @media (max-width: 767px) {
+    .fleet-devices .fleet-page-header { column-gap: 0; }
+    .fleet-devices .fleet-filter-actions { gap: 0; }
+  }
   .fleet-devices .fleet-page-header > div { column-gap: 8px; }
   .fleet-devices .fleet-page-header [data-empty="true"] {
     display: contents;
@@ -1243,7 +1251,6 @@ main #entry button { width: 100%; margin-top: 4px; }
     & > span, & > svg:last-child, &::before { display: none; }
     &:is(:hover, [aria-expanded="true"], [aria-pressed="true"]) { color: var(--accent); }
   }
-  .fleet-devices .fleet-filter-actions { gap: 0; }
 }
 /* Wrap the controls together so Copy link stays with the selected view. */
 @container (max-width: 890px) {
