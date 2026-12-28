@@ -1,7 +1,7 @@
 //! Runs one device's proxy and prints every finished request until Ctrl-C.
 //!
 //! ```sh
-//! cargo run -p tether-net --example capture -- --device demo --port 9090 [--lan] [--data-dir DIR]
+//! cargo run -p tether-net --example capture -- --device demo --port 9090 [--lan] [--password TEXT] [--data-dir DIR]
 //! curl -x http://127.0.0.1:9090 --cacert <printed CA path> https://example.com/
 //! ```
 
@@ -9,12 +9,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::SystemTime;
 
-use tether_net::{Bind, Engine, EngineConfig, Event, Request, RequestState};
+use tether_net::{Bind, Engine, EngineConfig, Event, ProxyCredentials, Request, RequestState};
 
 struct Args {
     device: String,
     port: Option<u16>,
     lan: bool,
+    /// Asked of every client, with the user name `tether`.
+    password: Option<String>,
     data_dir: PathBuf,
 }
 
@@ -23,6 +25,7 @@ fn parse_args() -> Result<Args, String> {
         device: "demo".into(),
         port: None,
         lan: false,
+        password: None,
         data_dir: std::env::temp_dir().join("tether-net-capture"),
     };
     let mut it = std::env::args().skip(1);
@@ -34,10 +37,12 @@ fn parse_args() -> Result<Args, String> {
                 args.port = Some(value.parse().map_err(|_| format!("bad port {value}"))?);
             }
             "--lan" => args.lan = true,
+            "--password" => args.password = Some(it.next().ok_or("--password needs a value")?),
             "--data-dir" => args.data_dir = it.next().ok_or("--data-dir needs a value")?.into(),
             "-h" | "--help" => {
                 return Err(
-                    "usage: capture [--device ID] [--port N] [--lan] [--data-dir DIR]".into(),
+                    "usage: capture [--device ID] [--port N] [--lan] [--password TEXT] [--data-dir DIR]"
+                        .into(),
                 );
             }
             other => return Err(format!("unknown argument {other}")),
@@ -88,7 +93,23 @@ async fn main() -> ExitCode {
         }
     };
     let bind = if args.lan { Bind::Lan } else { Bind::Loopback };
-    let port = match engine.start_with_port(&args.device, bind, args.port).await {
+    let credentials = match args.password.map(|p| ProxyCredentials::new("tether", p)) {
+        Some(Err(problem)) => {
+            eprintln!("{problem}");
+            return ExitCode::FAILURE;
+        }
+        Some(Ok(credentials)) => Some(credentials),
+        None => None,
+    };
+    let started = match credentials {
+        Some(credentials) => {
+            engine
+                .start_protected(&args.device, bind, args.port, credentials)
+                .await
+        }
+        None => engine.start_with_port(&args.device, bind, args.port).await,
+    };
+    let port = match started {
         Ok(port) => port,
         Err(e) => {
             eprintln!("{e}");

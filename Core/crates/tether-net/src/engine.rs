@@ -22,6 +22,7 @@ use crate::device::DeviceState;
 use crate::export::{self, WhileNamed};
 use crate::model::{Bind, Body, BodyPart, CaptureStatus, Request, RequestKind, find_header};
 use crate::proxy;
+use crate::proxy::gate::{Gate, ProxyCredentials};
 use crate::store::{EventStream, Store};
 
 /// Hosts never intercepted by default: Apple services that pin or that devices need to work.
@@ -114,6 +115,7 @@ struct DeviceSlot {
 struct Running {
     port: u16,
     bind: Bind,
+    credentials: Option<ProxyCredentials>,
     token: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -216,11 +218,39 @@ impl Engine {
         bind: Bind,
         port: Option<u16>,
     ) -> Result<u16, Error> {
+        self.open(device_id, bind, port, None).await
+    }
+
+    /// Like [`Engine::start_with_port`], but the proxy asks every client for `credentials`
+    /// before it sends anything on: with [`Bind::Lan`], other devices on the network cannot
+    /// use it. The setup page still answers without them. When the device
+    /// is already captured with other credentials, or none, the listener is reopened on the
+    /// same port.
+    pub async fn start_protected(
+        &self,
+        device_id: &str,
+        bind: Bind,
+        port: Option<u16>,
+        credentials: ProxyCredentials,
+    ) -> Result<u16, Error> {
+        self.open(device_id, bind, port, Some(credentials)).await
+    }
+
+    async fn open(
+        &self,
+        device_id: &str,
+        bind: Bind,
+        port: Option<u16>,
+        credentials: Option<ProxyCredentials>,
+    ) -> Result<u16, Error> {
         let slot = self.slot(device_id);
         let mut running = slot.running.lock().await;
         let mut wanted = port;
         if let Some(current) = running.take() {
-            if current.bind == bind && port.is_none_or(|p| p == current.port) {
+            if current.bind == bind
+                && current.credentials == credentials
+                && port.is_none_or(|p| p == current.port)
+            {
                 let port = current.port;
                 *running = Some(current);
                 return Ok(port);
@@ -242,6 +272,7 @@ impl Engine {
             Arc::clone(&slot.state),
             listener,
             bind,
+            credentials.as_ref().map(|c| Arc::new(Gate::new(c))),
             token.clone(),
         );
         slot.state.change_status(|s| {
@@ -252,6 +283,7 @@ impl Engine {
         *running = Some(Running {
             port,
             bind,
+            credentials,
             token,
             task,
         });

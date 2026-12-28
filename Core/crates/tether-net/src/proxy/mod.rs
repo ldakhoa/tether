@@ -3,6 +3,7 @@
 
 pub(crate) mod body;
 mod forward;
+pub(crate) mod gate;
 mod io;
 mod refuse;
 mod shape;
@@ -40,6 +41,8 @@ pub(crate) struct Conn {
     pub device: Arc<DeviceState>,
     /// Whether the proxy may connect to this Mac's loopback for this client.
     pub reaches_loopback: bool,
+    /// The user name and password a client has to send, when the proxy asks for them.
+    pub gate: Option<Arc<gate::Gate>>,
     /// Cancelled when the listener stops, or when network conditions drop the connection;
     /// ends every task of the connection.
     pub token: CancellationToken,
@@ -66,6 +69,7 @@ pub(crate) fn spawn_listener(
     device: Arc<DeviceState>,
     listener: TcpListener,
     bind: Bind,
+    gate: Option<Arc<gate::Gate>>,
     token: CancellationToken,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -93,6 +97,7 @@ pub(crate) fn spawn_listener(
                     Arc::clone(&inner),
                     Arc::clone(&device),
                     conditions,
+                    gate.clone(),
                     stream,
                 ));
                 continue;
@@ -106,6 +111,7 @@ pub(crate) fn spawn_listener(
                 inner: Arc::clone(&inner),
                 device: Arc::clone(&device),
                 reaches_loopback: policy::reaches_loopback(bind, peer.ip()),
+                gate: gate.clone(),
                 token: token.clone(),
                 shape,
             };
@@ -138,12 +144,23 @@ async fn serve_proxy(conn: Conn, stream: Shaped<TcpStream>) {
 async fn handle_proxy_request(
     conn: Conn,
     upstreams: Arc<Mutex<HashMap<String, Arc<Upstream>>>>,
-    req: http::Request<Incoming>,
+    mut req: http::Request<Incoming>,
 ) -> Result<Response<ProxyBody>, Dropped> {
+    let uri = req.uri().clone();
+    // Everything but the setup page (a request to the proxy itself) goes somewhere through
+    // this Mac, so it needs the password when there is one.
+    let to_the_proxy =
+        req.method() != Method::CONNECT && uri.scheme_str().is_none() && uri.authority().is_none();
+    if let Some(gate) = conn.gate.as_ref().filter(|_| !to_the_proxy) {
+        if !gate.admits(req.headers()) {
+            return Ok(gate::ask());
+        }
+        // The password is for the proxy: it is neither recorded nor sent on.
+        req.headers_mut().remove(http::header::PROXY_AUTHORIZATION);
+    }
     if req.method() == Method::CONNECT {
         return tunnel::handle_connect(conn, req).await;
     }
-    let uri = req.uri().clone();
     let (scheme, authority) = match (uri.scheme_str(), uri.authority()) {
         (None, None) => return Ok(setup::serve(&conn, &req)),
         (Some("http"), Some(authority)) => ("http", authority.clone()),
