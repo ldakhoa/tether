@@ -113,15 +113,17 @@ struct DeviceSidebar: View {
         .toolbar {
             if Tether.identity.isNightly {
                 ToolbarItem {
-                    Text("NIGHTLY")
-                        .font(.caption2.weight(.semibold))
-                        .tracking(0.5)
-                        .foregroundStyle(Color.purple.mix(with: .primary, by: 0.32))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(.purple.opacity(0.12), in: Capsule())
-                        .fixedSize()
-                        .accessibilityLabel(Tether.identity.displayName)
+                    HStack(spacing: 4) {
+                        Image(systemName: "moon.fill")
+                            .foregroundStyle(.indigo)
+                        Text("Nightly")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption.weight(.medium))
+                    .fixedSize()
+                    .padding(.trailing, 9)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Tether.identity.displayName)
                 }
                 .sharedBackgroundVisibility(.hidden)
             }

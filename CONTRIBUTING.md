@@ -23,7 +23,7 @@ a release build without touching it.
 
 `make nightly` builds `Derived/Build/Products/Nightly/Tether Nightly.app`. It can run beside
 Tether and Tether Debug. It has its own preferences, Keychain items, socket, caches and pairings.
-The violet Dock icon, sidebar badge and crescent in the menu bar identify Nightly.
+The violet Dock icon, sidebar label and crescent in the menu bar identify Nightly.
 Regenerate its macOS icon with `make icon ARGS=--nightly`. About shows the same build
 number as `tether-nightly --version`. Settings → General → Updates identifies the channel.
 
