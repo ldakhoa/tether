@@ -113,7 +113,7 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
         />
 
         <DialogError id="type-text-refusal" message={refusal} />
-        <DialogFooter action="Type" ready={!!text} busyLabel={sending ? `Typing on ${deviceName}…` : undefined} onClose={onClose} leading={
+        <DialogFooter action="Type" ready={!!text} cancelWhileBusy busyLabel={sending ? `Typing on ${deviceName}…` : undefined} onClose={onClose} leading={
           <button type="button" disabled={sending} className="push-button mr-auto" onClick={() => void paste()}>Paste</button>
         } />
       </form>

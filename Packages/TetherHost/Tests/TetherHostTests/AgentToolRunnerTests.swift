@@ -13,13 +13,28 @@ import TetherCoreTesting
 /// that ask the person only while someone is at its terminal.
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct AgentToolRunnerTests {
-    @Test func controlIsOnlyOfferedByAnAttendedStandaloneHost() async throws {
-        final class Control: AgentAppControl {
-            let offersDeviceControl = true
-            func settings() async throws -> [AgentSetting] { [] }
-            func change(_ key: String, to value: String) async throws -> String { throw CancellationError() }
-            func exportDiagnostics(into folder: URL) async throws -> AgentDiagnosticsExport { throw CancellationError() }
+    private final class Control: AgentAppControl {
+        let offersDeviceControl = true
+        let started = AsyncStream<String>.makeStream()
+        let building = AsyncStream<Void>.makeStream()
+        let stopped = AsyncStream<Bool>.makeStream()
+
+        func settings() async throws -> [AgentSetting] { [] }
+        func change(_ key: String, to value: String) async throws -> String { throw CancellationError() }
+        func exportDiagnostics(into folder: URL) async throws -> AgentDiagnosticsExport { throw CancellationError() }
+        func setUpDeviceControl(deviceID: String, team: String?, bundlePrefix: String?) async throws -> String {
+            started.continuation.yield(deviceID)
+            for await _ in building.stream {}
+            stopped.continuation.yield(Task.isCancelled)
+            try Task.checkCancellation()
+            return "Ready."
         }
+        func removeDeviceControl(deviceID: String) async throws -> String? {
+            "Could not uninstall from /Users/someone/project."
+        }
+    }
+
+    @Test func controlIsOnlyOfferedByAnAttendedStandaloneHost() async throws {
         let folder = Self.scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let registry = DeviceRegistry(backends: [])
@@ -53,6 +68,35 @@ struct AgentToolRunnerTests {
         }
         attendance.isAttended = false
         await #expect(throws: RemoteToolRefusal.self) { try await runner.call(status) }
+    }
+
+    @Test func cancellingBrowserSetupReachesTheHostThroughTheCore() async throws {
+        let folder = Self.scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var phone = FakeBackend.sampleDevices(backendID: "fake")[0]
+        phone.kind = .physical
+        phone.platform = .iOS
+        phone.state = .booted
+        let registry = DeviceRegistry(backends: [FakeBackend(devices: [phone])])
+        await registry.refresh()
+        let app = Control()
+        defer { app.building.continuation.finish() }
+        let server = Self.makeServer(registry: registry, folder: folder, app: app, decision: .allowOnce)
+        defer { withExtendedLifetime(server) {} }
+        let runner = AgentToolRunner(server: server, isAttended: { true }, controlStatus: { _, _ in RemoteToolOutput(text: "{}") })
+        let id = phone.id.rawValue
+        let setup = Task {
+            defer { app.started.continuation.finish() }
+            return try await runner.call(Self.call("set_up_device_control", on: id))
+        }
+        try #require(await app.started.stream.first { _ in true } == id)
+        setup.cancel()
+        await #expect(throws: CancellationError.self) { try await setup.value }
+        #expect(await app.stopped.stream.first { _ in true } == true)
+
+        let removal = try await runner.call(Self.call("remove_device_control", on: id))
+        #expect(removal.text.contains("could not remove the test runner"))
+        #expect(!removal.text.contains("someone"))
     }
 
     @Test func unlockOnlyHandsOffTheNamedPhoneAtAnAttendedHost() async throws {
@@ -134,11 +178,12 @@ struct AgentToolRunnerTests {
 
     /// An agent server over fake devices, never started, with its folders in a scratch folder.
     private static func makeServer(
-        registry: DeviceRegistry, folder: URL, recording: (any RecordingService)? = nil, app: (any AgentAppControl)? = nil
+        registry: DeviceRegistry, folder: URL, recording: (any RecordingService)? = nil, app: (any AgentAppControl)? = nil,
+        decision: ApprovalDecision = .deny
     ) -> TetherAgentServer {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return TetherAgentServer(
-            registry: registry, approvals: FixedApprovalProvider(.deny), recording: recording,
+            registry: registry, approvals: FixedApprovalProvider(decision), recording: recording,
             socketURL: folder.appending(path: "mcp.sock"),
             serverVersion: "test",
             options: TetherAgentServer.Options(

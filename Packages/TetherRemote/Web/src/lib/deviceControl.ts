@@ -1,12 +1,13 @@
 import type { Device, RemoteResult } from '../types.ts';
+import type { Connection } from './connection.ts';
 import type { PageSessions } from './pageSessions.ts';
-import { parseJSON, replyText } from './tools.ts';
+import { callToolMessage, parseJSON, replyText } from './tools.ts';
 
 export const CONTROL_STATUS = 'get_device_control';
 export const SET_UP = 'set_up_device_control';
 export const REMOVE = 'remove_device_control';
 
-export type ControlCall = (id: string, tool: string, args: Record<string, unknown>) => Promise<RemoteResult>;
+export type ControlCall = (id: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<RemoteResult>;
 export interface ControlStatus {
   enabled: boolean;
   live: boolean;
@@ -42,11 +43,33 @@ export function signingProblem(status: ControlStatus, team: string, prefix: stri
   return '';
 }
 
-export async function changeControl(call: ControlCall, id: string, remove: boolean, team: string, prefix: string) {
+/** Keep the request number and connection together. A delayed Cancel from this sheet
+ * cannot stop a subsequent setup, including one from a reconnected page. */
+export async function requestSetup(connection: Pick<Connection, 'request'>, id: string, args: Record<string, unknown>, signal: AbortSignal) {
+  signal.throwIfAborted();
+  let pending: number | undefined;
+  const cancel = () => {
+    if (pending === undefined) return;
+    void connection.request(requestId =>
+      callToolMessage(requestId, id, 'cancel_device_control_setup', { requestId: pending })).catch(() => {});
+  };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    return await connection.request(requestId => {
+      pending = requestId;
+      return callToolMessage(requestId, id, SET_UP, args);
+    });
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+export async function changeControl(call: ControlCall, id: string, remove: boolean, team: string, prefix: string, signal?: AbortSignal) {
   const args: Record<string, string> = {};
   if (!remove && team) args.team = team;
   if (!remove && prefix) args.bundle_prefix = prefix;
-  return replyText(await call(id, remove ? REMOVE : SET_UP, args), 'device control reply');
+  const reply = signal && !remove ? await call(id, SET_UP, args, signal) : await call(id, remove ? REMOVE : SET_UP, args);
+  return replyText(reply, 'device control reply');
 }
 
 // The same three checks as DeviceControlChecklist in the Mac app.

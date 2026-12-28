@@ -723,7 +723,11 @@ also offer setup. **Control Settings…** shows the test runner’s progress and
 The page needs all three tools. `get_device_control` reads the named device’s status and whether
 a team is configured. The sheet checks the lock on opening and on **Check Again**.
 `set_up_device_control` and `remove_device_control` require the exact device ID and fresh terminal
-approval for each change. Only an attended standalone host offers this to a paired page.
+approval for each change. **Cancel** and Escape withdraw the pending approval or stop the setup.
+The page sends `cancel_device_control_setup` with the original request number on the same
+connection and device. A failed or cancelled runner installation keeps existing control.
+
+Only an attended standalone host offers this to a paired page.
 Tether.app uses its own window. The demo and Fleet pages leave these actions out.
 
 ## Unlocking a real iPhone or iPad

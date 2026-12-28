@@ -249,17 +249,37 @@ pub async fn run(
             team,
             bundle_prefix,
         } => {
-            let text = app
-                .set_up_device_control(&device.id, team.as_deref(), bundle_prefix.as_deref())
-                .await
+            let setup =
+                app.set_up_device_control(&device.id, team.as_deref(), bundle_prefix.as_deref());
+            // Dropping the host future cancels the Swift setup task, including a runner build.
+            let text = super::session::unless_cancelled(setup)
+                .await?
                 .map_err(failure)?;
             Ok(ToolOutput::text(text).with_summary(format!("Set up control of {}", device.name)))
         }
         ControlCall::Remove => {
-            let text = app
+            // Consent is already gone even when uninstalling the runner failed. Keep the
+            // underlying CoreDevice diagnostic for the CLI and agents only.
+            let warning = app
                 .remove_device_control(&device.id)
                 .await
                 .map_err(failure)?;
+            let name = &device.name;
+            let text = match warning {
+                Some(reason) => {
+                    let detail = if browser {
+                        ".".to_owned()
+                    } else {
+                        format!(" from it: {reason}")
+                    };
+                    format!(
+                        "Tether won't control {name} any more, but could not remove the test runner{detail} Delete the app named TetherDriverUITests-Runner on the device."
+                    )
+                }
+                None => format!(
+                    "Tether no longer controls {name}, and its test runner is off the device; the mirror keeps working."
+                ),
+            };
             Ok(ToolOutput::text(text).with_summary(format!("Removed control of {}", device.name)))
         }
     }

@@ -263,7 +263,10 @@ async fn remove_asks_once_for_the_session_and_reaches_the_host() {
         let text = h
             .text("remove_device_control", json!({"device": "PHONE"}))
             .await;
-        assert_eq!(text, "Removed Tether's test runner from the device.");
+        assert_eq!(
+            text,
+            "Tether no longer controls Test iPhone, and its test runner is off the device; the mirror keeps working."
+        );
     }
     let asked = h.approvals.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1);
@@ -275,6 +278,32 @@ async fn remove_asks_once_for_the_session_and_reaches_the_host() {
             ("PHONE".to_owned(), None, None, false)
         ]
     );
+}
+
+#[tokio::test]
+async fn removal_warns_both_callers_but_only_the_agent_gets_the_hosts_diagnostic() {
+    let mut app = FakeAppHost::default().controlling();
+    let diagnostic = "Could not read /Users/someone/Build";
+    app.uninstall_warning = Some(diagnostic.into());
+    let (h, _) = setup(app, vec![Some(ApprovalDecision::AllowOnce); 2]);
+    let tool = "remove_device_control";
+    let local = h.text(tool, json!({"device":"PHONE"})).await;
+    assert!(local.contains(diagnostic) && local.contains("TetherDriverUITests-Runner"));
+    let remote = RemoteTools::new(h.host.clone());
+    let reply = remote
+        .call(
+            AgentClient::new("Browser"),
+            "PHONE",
+            tool,
+            "{}",
+            std::time::Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let browser = reply.joined_text();
+    assert!(browser.contains("could not remove") && browser.contains("TetherDriverUITests-Runner"));
+    assert!(!browser.contains("someone"));
 }
 
 #[tokio::test]
@@ -306,6 +335,43 @@ async fn a_browser_does_not_receive_the_hosts_build_log() {
     let message = failure(result);
     assert!(message.contains("signing"));
     assert!(!message.contains("someone") && !message.contains("ABCDE12345"));
+}
+
+#[tokio::test]
+async fn cancelling_browser_setup_withdraws_the_question_or_stops_the_requested_build() {
+    for granted in [false, true] {
+        let mut app = FakeAppHost::default().controlling();
+        app.wait_during_setup = true;
+        let (h, app) = setup(app, vec![granted.then_some(ApprovalDecision::AllowOnce)]);
+        let remote = RemoteTools::new(h.host.clone());
+        let cancel = CancellationToken::new();
+        let (result, ()) = tokio::join!(
+            remote.call(
+                AgentClient::new("Browser"),
+                "PHONE",
+                "set_up_device_control",
+                "{}",
+                std::time::Duration::from_secs(5),
+                cancel.clone()
+            ),
+            async {
+                if granted {
+                    eventually(|| !app.control_calls().is_empty()).await;
+                } else {
+                    eventually(|| !h.approvals.asked_titles().is_empty()).await;
+                }
+                cancel.cancel();
+            }
+        );
+        assert!(matches!(result, Err(ToolFailure::Cancelled)));
+        assert_eq!(app.control_calls().len(), usize::from(granted));
+        assert_eq!(
+            h.approvals
+                .withdrawn
+                .load(std::sync::atomic::Ordering::SeqCst),
+            usize::from(!granted)
+        );
+    }
 }
 
 #[tokio::test]

@@ -363,7 +363,8 @@ A device starts in view-only mode. When someone can answer in the terminal runni
 `tether serve`, open **Info** or the device’s menu in the paired browser and choose
 **Set Up Control…**. Check pairing, Developer Mode and the lock state, then choose **Set Up**
 and approve that device in the terminal. On supported devices, leave **Team** at **None** to
-use live input without installing anything.
+use live input without installing anything. **Cancel** or Escape stops a pending setup.
+If adding the optional test runner fails or you cancel it, existing control stays on.
 
 Open **Control Settings…** to install the optional test runner or **Remove Control**. Each
 change needs a new approval in the host terminal. The page can use a team already configured

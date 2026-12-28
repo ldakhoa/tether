@@ -74,8 +74,8 @@ public protocol AgentAppControl: AnyObject, Sendable {
     /// Build, sign and install the test runner on the device and start it, after the person
     /// approved. `team` and `bundlePrefix` are nil for the ones used last. Answer with a sentence.
     func setUpDeviceControl(deviceID: String, team: String?, bundlePrefix: String?) async throws -> String
-    /// Uninstall the test runner from the device and forget the choice.
-    func removeDeviceControl(deviceID: String) async throws -> String
+    /// Remove control. Return a diagnostic if uninstalling the runner failed after consent was removed.
+    func removeDeviceControl(deviceID: String) async throws -> String?
 }
 
 extension AgentAppControl {
@@ -86,7 +86,7 @@ extension AgentAppControl {
         throw AgentAppRefusal("This Tether sets up control from its window: select the device and choose Set Up Control….")
     }
 
-    public func removeDeviceControl(deviceID: String) async throws -> String {
+    public func removeDeviceControl(deviceID: String) async throws -> String? {
         throw AgentAppRefusal("This Tether removes control from its window: select the device, choose Set Up Control… and then Remove Control.")
     }
 }
@@ -131,7 +131,7 @@ final class AppAdapter: FfiAppHost {
         }
     }
 
-    func removeDeviceControl(deviceId: String) async throws -> String {
+    func removeDeviceControl(deviceId: String) async throws -> String? {
         do {
             return try await control.removeDeviceControl(deviceID: deviceId)
         } catch {

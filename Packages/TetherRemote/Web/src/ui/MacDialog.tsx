@@ -42,12 +42,13 @@ export function DialogError({ message, id }: { message: string | null; id?: stri
   );
 }
 
-export function DialogFooter({ action, ready, onClose, cancel = 'Cancel', busyLabel, destructiveIcon, leading }: {
+export function DialogFooter({ action, ready, onClose, cancel = 'Cancel', busyLabel, cancelWhileBusy, destructiveIcon, leading }: {
   action: string;
   ready: boolean;
   onClose: () => void;
   cancel?: string;
   busyLabel?: string;
+  cancelWhileBusy?: boolean;
   destructiveIcon?: LucideIcon;
   leading?: ReactNode;
 }) {
@@ -60,7 +61,7 @@ export function DialogFooter({ action, ready, onClose, cancel = 'Cancel', busyLa
           {busyLabel}
         </span>
       )}
-      <button type="button" className="push-button" disabled={!!busyLabel} onClick={onClose}>
+      <button type="button" className="push-button" disabled={!!busyLabel && !cancelWhileBusy} onClick={onClose}>
         {cancel}
       </button>
       {destructiveIcon ? (

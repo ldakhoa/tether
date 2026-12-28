@@ -608,13 +608,13 @@ struct RemoteToolTests {
     private final class WaitingRunner: RemoteToolRunner {
         struct State { var waiting = 0, begun = 0, cancelled = 0, released = false }
         let state = Mutex(State())
-        func tools() async -> [RemoteTool] { ["device_requests", "slow"].map { RemoteTool(name: $0, title: $0) } }
+        func tools() async -> [RemoteTool] { ["device_requests", "slow", "set_up_device_control"].map { RemoteTool(name: $0, title: $0) } }
         func hostTools() async -> Set<String> { ["device_requests"] }
         func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
             if call.tool == "slow" {
                 state.withLock { $0.begun += 1 }
                 while !state.withLock({ $0.released }) { try await Task.sleep(for: .milliseconds(10)) }
-            } else if call.argumentsJSON.contains("wait") {
+            } else if call.argumentsJSON.contains("wait") || call.tool == "set_up_device_control" {
                 state.withLock { $0.waiting += 1 }
                 defer { state.withLock { $0.waiting -= 1 } }
                 do { try await Task.sleep(for: .seconds(3600)) } catch {
@@ -624,6 +624,33 @@ struct RemoteToolTests {
             }
             return RemoteToolOutput(text: "{}")
         }
+    }
+
+    @Test func onlyTheRequestingPageCanCancelSetupOnTheNamedDevice() async throws {
+        let runner = WaitingRunner()
+        let holds = DeviceSessions { _ in }
+        let loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: holds)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        let other = try await loop.pairedSession()
+        defer { other.close() }
+        let device = "FAKE-IPHONE"
+        let setup = Task { try await session.callTool("set_up_device_control", on: device) }
+        try await eventually("control setup starts") { runner.state.withLock { $0.waiting == 1 } }
+        let stop = "cancel_device_control_setup"
+        let original = #"{"requestId":1}"#
+        _ = try await other.callTool(stop, on: device, argumentsJSON: original)
+        _ = try await session.callTool(stop, on: device, argumentsJSON: #"{"requestId":99}"#)
+        _ = try await session.callTool(stop, on: "other", argumentsJSON: original)
+        #expect(await holds.state(of: "other") == nil)
+        let busy = await failure { _ = try await session.callTool("set_up_device_control", on: device) }
+        #expect(busy?.code == .busy)
+        #expect(runner.state.withLock { $0.cancelled == 0 })
+        _ = try await session.callTool(stop, on: device, argumentsJSON: original)
+        let cancelled = await failure { _ = try await setup.value }
+        #expect(cancelled?.code == .failed)
+        #expect(runner.state.withLock { $0.cancelled == 1 && $0.waiting == 0 })
     }
 
     @Test func thePagesWaitTakesNoneOfItsCallsAndANewerOneEndsIt() async throws {

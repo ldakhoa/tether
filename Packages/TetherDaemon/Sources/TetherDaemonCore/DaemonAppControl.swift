@@ -175,7 +175,7 @@ public final class DaemonAppControl: AgentAppControl {
         return try await physical.setUpControl(of: DeviceID(rawValue: deviceID), team: team, bundlePrefix: bundlePrefix, in: registry)
     }
 
-    public func removeDeviceControl(deviceID: String) async throws -> String {
+    public func removeDeviceControl(deviceID: String) async throws -> String? {
         let (physical, registry) = try attached()
         return try await physical.removeControl(of: DeviceID(rawValue: deviceID), in: registry)
     }

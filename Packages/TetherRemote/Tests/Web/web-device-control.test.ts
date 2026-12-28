@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  changeControl, controlChecklist, controlLabel, offersControl, readControl, signingProblem, type ControlCall,
+  changeControl, controlChecklist, controlLabel, offersControl, readControl, requestSetup, signingProblem, type ControlCall,
 } from '../../Web/src/lib/deviceControl.ts';
 import type { Device } from '../../Web/src/types.ts';
 
@@ -52,6 +52,27 @@ test('setup and removal target the named device and report a refusal', async () 
   await assert.rejects(changeControl(async () => ({
     type: 'tool', text: 'Declined', isError: true, truncated: false,
   }), device.id, false, '', ''), /Declined/);
+});
+
+test('Cancel withdraws only this pending setup and carries no signing arguments', async () => {
+  const requests: object[] = [];
+  const connection = {
+    request: async (build: (requestId: number) => object) => {
+      requests.push(build(17 + requests.length));
+      return { type: 'tool' as const, text: 'Ready', isError: false, truncated: false };
+    },
+  };
+  const cancel = new AbortController();
+  const setup = requestSetup(connection, device.id, { team: 'ABCDE12345' }, cancel.signal);
+  cancel.abort();
+  await setup;
+  assert.deepEqual(requests[1], { type: 'callTool', deviceId: 'PHONE', requestId: 18,
+    tool: 'cancel_device_control_setup', argumentsJson: '{"requestId":17}' });
+  await assert.rejects(requestSetup(connection, device.id, {}, cancel.signal), { name: 'AbortError' });
+  const completed = new AbortController();
+  await requestSetup(connection, device.id, {}, completed.signal);
+  completed.abort();
+  assert.equal(requests.length, 3);
 });
 
 test('an explicit lock check can open a device, but a timer cannot renew a session or use a late answer', async () => {

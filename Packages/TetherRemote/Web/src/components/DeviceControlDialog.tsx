@@ -45,6 +45,7 @@ export function DeviceControlDialog({ device, call, onClose, onChange }: {
   onChange: (id: string) => void;
 }) {
   const dialog = useModal(true);
+  const setup = useRef<AbortController | null>(null);
   const [status, setStatus] = useState<ControlStatus>();
   const [manual, setManual] = useState(false);
   const [team, setTeam] = useState('');
@@ -110,23 +111,33 @@ export function DeviceControlDialog({ device, call, onClose, onChange }: {
   async function change(remove: boolean) {
     if (!editing || (!remove && (problem || checking || !signing || (enabled && !includesRunner)))) return;
     const session = pageSessions.controlKey(id);
+    setup.current = remove ? null : new AbortController();
     setBusy(remove ? 'remove' : 'setup');
     setError('');
     try {
-      const answer = await changeControl(call, id, remove, team.trim(), prefix.trim());
-      if (!dialog.current?.open || (session && session !== pageSessions.controlKey(id))) return;
+      const answer = await changeControl(call, id, remove, team.trim(), prefix.trim(), setup.current?.signal);
+      if (session && session !== pageSessions.controlKey(id)) return;
+      onChange(id);
+      if (!dialog.current?.open) return;
       if (remove) setRemoved(answer);
       setManual(false);
       setTeam('');
       setPrefix('');
       setAutomation(false);
-      onChange(id);
     } catch (cause) {
-      setError(errorMessage(cause));
+      if (dialog.current?.open) setError(errorMessage(cause));
     } finally {
-      setStatus(undefined);
-      setBusy(undefined);
+      setup.current = null;
+      if (dialog.current?.open) {
+        setStatus(undefined);
+        setBusy(undefined);
+      }
     }
+  }
+
+  function close() {
+    setup.current?.abort();
+    dialog.current?.close();
   }
 
   const toggle = <div className={row}>
@@ -140,7 +151,7 @@ export function DeviceControlDialog({ device, call, onClose, onChange }: {
 
   return (
     <dialog ref={dialog} className="dialog control-dialog" aria-labelledby="control-title" onClose={onClose}
-      onCancel={event => { if (busy) event.preventDefault(); }}>
+      onCancel={() => setup.current?.abort()}>
       <form className="flex flex-col gap-3 text-[13px] leading-snug" onSubmit={event => {
         event.preventDefault();
         if (editing && !enabled) void change(false);
@@ -161,7 +172,7 @@ export function DeviceControlDialog({ device, call, onClose, onChange }: {
         </div>}
         {removed ? <Outcome icon={<CircleCheck className="text-secondary" />} title="Control removed">{removed}</Outcome>
           : busy === 'remove' ? <Outcome icon={spinner} title="Removing control…">
-            Approve in the terminal running tether serve. Tether will stop the test runner and remove it from {device.name}.
+            Approve in the terminal running tether serve. Tether will stop the test runner and remove it from {device.name}. You can close this sheet while you wait.
           </Outcome>
           : stage != null ? <div role="status">
             <MacSection>{stages.slice(0, status?.live && stage === 0 ? 1 : stages.length).map((label, i) =>
@@ -255,9 +266,11 @@ export function DeviceControlDialog({ device, call, onClose, onChange }: {
             : editing && enabled ? <DestructiveButton icon={CircleMinus} className="mr-auto" onClick={() => void change(true)}>Remove Control</DestructiveButton>
             : editing && <p className={caption + ' mr-auto'}>{problem || 'Approve in the terminal running tether serve.'}</p>}
           {readError && !busy && <button type="button" className="push-button" onClick={() => setRefresh(n => n + 1)}>Check Again</button>}
-          {!busy && <button type="button" className={enabled || removed ? 'push-button primary' : 'push-button'} onClick={() => dialog.current?.close()}>
-            {enabled || removed ? 'Done' : 'Cancel'}
-          </button>}
+          {busy || stage != null
+            ? <button type="button" className="push-button" onClick={close}>{busy === 'setup' ? 'Cancel' : 'Close'}</button>
+            : <button type="button" className={enabled || removed ? 'push-button primary' : 'push-button'} onClick={close}>
+              {enabled || removed ? 'Done' : 'Cancel'}
+            </button>}
           {editing && !enabled && <button type="submit" className="push-button primary" disabled={!!problem || checking}>
             {error ? 'Try Again' : 'Set Up'}
           </button>}

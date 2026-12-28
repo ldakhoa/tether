@@ -144,7 +144,7 @@ import { Titlebar } from './components/Titlebar.tsx';
 import type { DevicesLayout } from './components/Titlebar.tsx';
 import { deviceTools } from './lib/deviceTools.ts';
 import { DeviceControlDialog } from './components/DeviceControlDialog.tsx';
-import { offersControl, readControl, type ControlStatus } from './lib/deviceControl.ts';
+import { offersControl, readControl, requestSetup, SET_UP, type ControlStatus } from './lib/deviceControl.ts';
 import { Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
@@ -1596,9 +1596,10 @@ function RemoteApp() {
   }, []);
 
   /** Calls a tool on one device. */
-  const callDeviceTool = useCallback(async (deviceId: string, tool: string, args: Record<string, unknown>) => {
+  const callDeviceTool = useCallback(async (deviceId: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal) => {
     const connection = connectionRef.current;
     if (!connection) throw new Error('Not connected to Tether.');
+    if (tool === SET_UP && signal) return requestSetup(connection, deviceId, args, signal);
     return connection.request((requestId) => callToolMessage(requestId, deviceId, tool, args));
   }, []);
 

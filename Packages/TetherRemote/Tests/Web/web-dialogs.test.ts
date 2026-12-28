@@ -59,6 +59,12 @@ test('Remove Control and Shut Down have the same warning treatment and only conf
   assert.match(shutdown, /Shut Down/);
 });
 
+test('a pending Type Text request leaves Cancel available without allowing a second submit', () => {
+  const busy = html(h(DialogFooter, { action: 'Type', ready: true, busyLabel: 'Typing…', cancelWhileBusy: true }));
+  assert.match(busy, /<button type="button" class="push-button">Cancel<\/button>/);
+  assert.match(busy, /<button type="submit"[^>]*disabled[^>]*>Type<\/button>/);
+});
+
 test('erase and delete show a warning, restart and ordinary confirmation keep the primary action', () => {
   destructiveButton(html(h(PowerCycleDialog, { device, kind: 'erase' })));
   const props = { action: 'Delete', ready: true, destructiveIcon: Trash2 };
