@@ -67,6 +67,8 @@ const CLEAN_WORK: usize = 1;
 const FAILING: usize = 65_536;
 /// How many of those one address, or one IPv6 /48, may take, so that it never takes them all.
 const ADDRESS_WORK: usize = 2;
+/// How many addresses the log names for sending forwarding headers without being a trusted proxy.
+const UNLISTED_WARNINGS: usize = 4;
 /// Account changes by signed-in members that run at once. Kept apart from sign-ins, so that
 /// strangers sending wrong passwords cannot hold up password changes, invitations or roles.
 const MEMBER_WORK: usize = 4;
@@ -621,6 +623,8 @@ pub struct SignIns {
     /// Requests for another address, by the member who asks.
     email_changes: few::Few,
     warned: AtomicBool,
+    /// The addresses [`SignIns::warn_unlisted_proxy`] has named in the log.
+    unlisted: Mutex<Vec<IpAddr>>,
 }
 
 /// A request's turn at the hub's account work; dropping it ends the turn.
@@ -746,6 +750,7 @@ impl Default for SignIns {
             cli_logins: cli_logins::CliLogins::default(),
             email_changes: few::Few::new(email_change::ASKS, email_change::ASKS_WINDOW, REMEMBERED),
             warned: AtomicBool::new(false),
+            unlisted: Mutex::new(Vec::new()),
         }
     }
 }
@@ -827,6 +832,29 @@ impl SignIns {
                 "warning: the trusted proxy {proxy} passed on an account request without an X-Forwarded-For header, so the hub cannot tell its clients apart; until the proxy sets that header, failed sign-ins are limited per account only, for everyone behind it together"
             ));
         }
+    }
+
+    /// Says in the log that an account request with the headers a proxy adds came from
+    /// `address`, which `--trusted-proxies` does not name. The hub cannot know whether that is a
+    /// reverse proxy or a client that wrote the headers itself, so it says what follows if it is
+    /// a proxy. Once for an address, and for the first [`UNLISTED_WARNINGS`] addresses only, so
+    /// that clients who send such headers to a hub with no proxy cannot fill the log.
+    pub fn warn_unlisted_proxy(&self, address: IpAddr) {
+        if self.first_unlisted(address) {
+            crate::log_warn(&format!(
+                "warning: an account request from {address} has forwarding headers, but {address} is not in --trusted-proxies, so the hub takes it for the client; if it is your reverse proxy, everyone behind it counts as one address, and a few wrong passwords for an account make its owner wait as well: list it with --trusted-proxies or TETHER_HUB_TRUSTED_PROXIES"
+            ));
+        }
+    }
+
+    /// Whether `address` is one [`SignIns::warn_unlisted_proxy`] has not named yet and may name.
+    fn first_unlisted(&self, address: IpAddr) -> bool {
+        let mut named = lock(&self.unlisted);
+        if named.len() >= UNLISTED_WARNINGS || named.contains(&address) {
+            return false;
+        }
+        named.push(address);
+        true
     }
 
     /// Counts an attempt to sign in to `email` from `client`, and from its IPv6 /48, or refuses
@@ -2966,5 +2994,21 @@ mod tests {
             guesses <= 10 * FREE_ATTEMPTS,
             "{guesses} guesses at one account from one /48 without waiting"
         );
+    }
+
+    /// A reverse proxy nobody listed sends every request from one address, so the log names it
+    /// once. Clients of a hub with no proxy can write forwarding headers too: only the first few
+    /// addresses are named, so they cannot fill the log.
+    #[test]
+    fn an_unlisted_proxy_is_named_once_and_only_the_first_few_addresses_are() {
+        let sign_ins = SignIns::default();
+        let proxy = IpAddr::from([172, 18, 0, 3]);
+        assert!(sign_ins.first_unlisted(proxy));
+        assert!(!sign_ins.first_unlisted(proxy));
+        for last in 1..UNLISTED_WARNINGS as u8 {
+            assert!(sign_ins.first_unlisted(IpAddr::from([192, 0, 2, last])));
+        }
+        assert!(!sign_ins.first_unlisted(IpAddr::from([192, 0, 2, 200])));
+        assert!(!sign_ins.first_unlisted(proxy));
     }
 }
