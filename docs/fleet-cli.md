@@ -13,19 +13,35 @@ next to `tether`, so `brew install tether` from the `ldakhoa/tether` tap puts it
 [standalone setup](../Tools/tether-distribution/README.md). If `tether-fleet --version` is not
 found after installing, the package is 0.6.1 or older: build the client as below.
 
-On Linux, choose a [release](https://github.com/ldakhoa/tether/releases) after 0.8.0 that includes
-the Linux archives. The x86_64 and arm64 clients are statically linked and need neither Rust nor
-a C compiler. Download the archive for the machine and `SHA256SUMS`, check it and unpack it.
+On Linux, download the [universal package](fleet-hub.md#install-on-linux) for x64 and ARM64.
+For CI or a worker service, install just the native, statically linked executable from it.
+The top-level `bin/tether-fleet` is a launcher that needs the rest of the package.
+Choose a [release](https://github.com/ldakhoa/tether/releases) with the universal archive
+and enter its version without the leading `v`.
 
 ```sh
-version=0.9.0                      # the release
-target=x86_64-unknown-linux-musl   # on arm64: aarch64-unknown-linux-musl
-archive=tether-fleet-$version-$target.tar.gz
-base=https://github.com/ldakhoa/tether/releases/download/v$version
-curl -fsSLO "$base/$archive" && curl -fsSLO "$base/SHA256SUMS"
-grep " $archive\$" SHA256SUMS | sha256sum -c -
-mkdir -p ~/.local && tar -xzf "$archive" -C ~/.local bin/tether-fleet
-~/.local/bin/tether-fleet --version
+(
+  set -eu
+  printf 'Release version: '
+  read -r version
+  case $(uname -m) in
+    x86_64) arch=x64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) echo "Unsupported processor" >&2; exit 1 ;;
+  esac
+  archive=tether-$version-linux.tar.gz
+  base=https://github.com/ldakhoa/tether/releases/download/v$version
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  cd "$work"
+  curl -fsSLO "$base/$archive"
+  curl -fsSLO "$base/SHA256SUMS"
+  awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum -c -
+  tar -xzf "$archive" "$arch/bin/tether-fleet"
+  mkdir -p ~/.local/bin
+  install -m 700 "$arch/bin/tether-fleet" ~/.local/bin/tether-fleet
+  ~/.local/bin/tether-fleet --version
+)
 ```
 
 The program checks the hub's certificate against the system's certificate store. A minimal

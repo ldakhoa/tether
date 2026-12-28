@@ -1,6 +1,5 @@
-//! The Linux archive made by Tools/tether-distribution/linux-programs.sh. A machine chooses
-//! the repository, the asset for its own processor and the files it will read. The hub can
-//! name only a release version. Check everything before taking any worker out of service.
+//! The universal archive made by Tools/tether-distribution/linux-package.sh. The hub can
+//! name only a release version. Select the native worker locally and check it before draining.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -19,20 +18,20 @@ const SUMS: &str = "SHA256SUMS";
 const LIST_BYTES: usize = 4096;
 const ARCHIVE_BYTES: usize = 128 << 20;
 const PROGRAM_BYTES: u64 = 256 << 20;
-const PROGRAM: &[u8] = b"bin/tether-fleet";
+const UNPACKED_BYTES: u64 = 512 << 20;
 
 type Download<'a> = &'a dyn Fn(&str, usize) -> Option<Vec<u8>>;
 
-fn suffix(arch: &str) -> Result<String, Reason> {
+fn member(arch: &str) -> Result<&'static str, Reason> {
     match arch {
-        "x86_64" | "aarch64" => Ok(format!("-{arch}-unknown-linux-musl.tar.gz")),
+        "x86_64" => Ok("x64/bin/tether-fleet"),
+        "aarch64" => Ok("arm64/bin/tether-fleet"),
         _ => Err(Reason::UnknownInstall),
     }
 }
 
-/// The one entry of this architecture in the release. Reject a repeated or ambiguous name.
-fn entry(list: &[u8], arch: &str) -> Result<(Version, String), Reason> {
-    let suffix = suffix(arch)?;
+/// Reject a repeated or ambiguous Linux archive name.
+fn entry(list: &[u8]) -> Result<(Version, String), Reason> {
     let list = std::str::from_utf8(list).map_err(|_| Reason::InvalidRelease)?;
     let mut found = None;
     for line in list.lines() {
@@ -40,9 +39,9 @@ fn entry(list: &[u8], arch: &str) -> Result<(Version, String), Reason> {
         if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Reason::InvalidRelease);
         }
-        if let Some(version) = name.strip_suffix(&suffix) {
+        if let Some(version) = name.strip_suffix("-linux.tar.gz") {
             let version = version
-                .strip_prefix("tether-fleet-")
+                .strip_prefix("tether-")
                 .and_then(Version::parse)
                 .ok_or(Reason::InvalidRelease)?;
             if found.replace((version, hash.to_lowercase())).is_some() {
@@ -54,36 +53,76 @@ fn entry(list: &[u8], arch: &str) -> Result<(Version, String), Reason> {
 }
 
 pub fn newest(download: Download) -> Result<Version, Reason> {
+    member(std::env::consts::ARCH)?;
     let url = format!("{RELEASES}/latest/download/{SUMS}");
     let list = download(&url, LIST_BYTES).ok_or(Reason::ReleaseUnavailable)?;
-    entry(&list, std::env::consts::ARCH).map(|(version, _)| version)
+    entry(&list).map(|(version, _)| version)
 }
 
-/// Never unpack archive paths onto the machine. Read the single regular program and ignore
-/// the two notices. Limit the uncompressed stream too, including skipped entries.
-fn program(archive: &[u8]) -> Option<Vec<u8>> {
-    let decoded = GzDecoder::new(archive).take(PROGRAM_BYTES + (8 << 20));
+/// Never unpack paths or follow links. Only the exact native program can be staged,
+/// never the shell launcher in bin/. Bound the whole stream including skipped files.
+fn program(archive: &[u8], member: &str) -> Option<Vec<u8>> {
+    let decoded = GzDecoder::new(archive).take(UNPACKED_BYTES + 1);
     let mut tar = tar::Archive::new(decoded);
     let mut found = None;
     for item in tar.entries().ok()?.raw(true) {
         let mut item = item.ok()?;
-        if !item.header().entry_type().is_file() {
+        let kind = item.header().entry_type();
+        let path = item.path_bytes();
+        let name = std::str::from_utf8(&path).ok()?;
+        if name == member {
+            if found.is_some() || !kind.is_file() || !(1..=PROGRAM_BYTES).contains(&item.size()) {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            item.read_to_end(&mut bytes).ok()?;
+            if bytes.len() as u64 != item.size() {
+                return None;
+            }
+            found = Some(bytes);
+        } else if !companion(name, kind, item.link_name_bytes().as_deref()) {
             return None;
         }
-        match item.path_bytes().as_ref() {
-            PROGRAM if found.is_none() && (1..=PROGRAM_BYTES).contains(&item.size()) => {
-                let mut bytes = Vec::new();
-                item.read_to_end(&mut bytes).ok()?;
-                if bytes.len() as u64 != item.size() {
-                    return None;
-                }
-                found = Some(bytes);
-            }
-            b"LICENSE" | b"RUST-NOTICES.txt" => {}
-            _ => return None,
-        }
+    }
+    let mut decoded = tar.into_inner();
+    std::io::copy(&mut decoded, &mut std::io::sink()).ok()?;
+    if decoded.limit() == 0 {
+        return None;
     }
     found
+}
+
+fn companion(name: &str, kind: tar::EntryType, link: Option<&[u8]>) -> bool {
+    let name = if kind.is_dir() {
+        name.strip_suffix('/').unwrap_or(name)
+    } else {
+        name
+    };
+    if name.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        return false;
+    }
+    if kind.is_dir() {
+        return matches!(
+            name,
+            "bin" | "web" | "x64" | "arm64" | "x64/bin" | "arm64/bin"
+        ) || name.starts_with("web/");
+    }
+    if kind.is_symlink() {
+        return matches!(name, "x64/web" | "arm64/web") && link == Some(b"../web");
+    }
+    if !kind.is_file() {
+        return false;
+    }
+    match name.split_once('/') {
+        None => name == "LICENSE",
+        Some(("web", _)) => true,
+        Some(("bin", "tether-hub" | "tether-fleet")) => true,
+        Some((
+            "x64" | "arm64",
+            "bin/tether-hub" | "bin/tether-fleet" | "RUST-NOTICES.txt" | "FLEET-NOTICES.txt",
+        )) => true,
+        _ => false,
+    }
 }
 
 pub(super) fn staged(folder: &Folder) -> PathBuf {
@@ -114,10 +153,11 @@ pub fn stage(
     arch: &str,
     download: Download,
 ) -> Result<[u8; 32], Reason> {
-    let name = format!("tether-fleet-{version}{}", suffix(arch)?);
+    let member = member(arch)?;
+    let name = format!("tether-{version}-linux.tar.gz");
     let base = format!("{RELEASES}/download/v{version}");
     let list = download(&format!("{base}/{SUMS}"), LIST_BYTES).ok_or(Reason::ReleaseUnavailable)?;
-    let (offered, hash) = entry(&list, arch)?;
+    let (offered, hash) = entry(&list)?;
     if offered != version {
         return Err(Reason::InvalidRelease);
     }
@@ -126,7 +166,7 @@ pub fn stage(
     if format!("{:x}", Sha256::digest(&archive)) != hash {
         return Err(Reason::InvalidRelease);
     }
-    let bytes = program(&archive).ok_or(Reason::InvalidRelease)?;
+    let bytes = program(&archive, member).ok_or(Reason::InvalidRelease)?;
     let path = staged(folder);
     replace(&path, &bytes)?;
     let answer = new_program_version(&path, folder.path());

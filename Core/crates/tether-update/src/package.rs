@@ -186,7 +186,7 @@ impl Package {
         Err(Self::unknown(&program))
     }
 
-    /// The release archive is installed as a single executable. In particular this is
+    /// A worker installs only its native CLI from the release archive. In particular this is
     /// never a package owning all of ~/.local, nor the symlink of another package manager.
     pub fn linux(program: &Path, home: &Path) -> Result<Self, Reason> {
         let home = home.canonicalize().map_err(|_| Reason::UnknownInstall)?;
@@ -353,7 +353,9 @@ impl Package {
     /// What a person runs to do the same by hand.
     pub fn by_hand(&self, version: Option<Version>) -> String {
         match self.method {
-            Method::Linux => "install bin/tether-fleet from the checked Linux archive".to_owned(),
+            Method::Linux => {
+                "install the native tether-fleet from the checked Linux archive".to_owned()
+            }
             Method::Homebrew => format!("brew upgrade {FORMULA}"),
             Method::Npm => format!(
                 "npm install --global {NPM_PACKAGE}@{}",

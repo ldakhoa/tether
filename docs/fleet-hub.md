@@ -9,6 +9,46 @@ To lend one Mac's devices to yourself and your agents, you need nothing on this 
 [Operating a fleet](fleet-operations.md) has the LaunchAgent that keeps a hub running, proxy
 configurations, backups, upgrades and removal.
 
+## Install on Linux
+
+One Linux archive serves both x64 and ARM64. It includes `tether-hub`, the dashboard,
+Web Remote and `tether-fleet`. Use a glibc system such as Debian 13. Keep the extracted
+directories together. The launchers in `bin/` select the native programs automatically.
+CI runners can [extract just the native CLI](fleet-cli.md#install) from the same archive.
+
+Choose a [release](https://github.com/ldakhoa/tether/releases) with the complete Linux package.
+Enter its version without the leading `v` when prompted. The example starts a local hub.
+
+```sh
+(
+  set -eu
+  printf 'Release version: '
+  read -r version
+  archive=tether-$version-linux.tar.gz
+  base=https://github.com/ldakhoa/tether/releases/download/v$version
+  dest="$HOME/.local/opt/tether-$version"
+  mkdir -p "$dest"
+  cd "$dest"
+  curl -fsSLO "$base/$archive"
+  curl -fsSLO "$base/SHA256SUMS"
+  awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum -c -
+  tar -xzf "$archive"
+  ./bin/tether-fleet --version
+  ./bin/tether-hub init
+  ./bin/tether-hub serve
+)
+```
+
+Open <http://localhost:48640/>. For remote access, follow [Operating a fleet](fleet-operations.md).
+
+Add the extracted `bin/` directory to your `PATH` to use both commands from another terminal.
+The [Fleet CLI](fleet-cli.md) provides MCP, Android setup and diagnostics, worker commands and
+systemd service management. Android SDKs and device images are separate. See
+[Linux worker requirements](fleet-disposable-workers.md#workers-on-a-linux-machine) for KVM
+and [container options](fleet-disposable-workers.md#android-in-a-container-without-kvm) on ARM64.
+
+## Build from source
+
 The hub serves Tether's browser page, so it needs the built page as well as itself. From a
 checkout of Tether:
 
