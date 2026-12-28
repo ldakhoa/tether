@@ -1,3 +1,4 @@
+import { DestructiveButton } from '../ui/MacControls.tsx';
 import { ChevronLeft, ChevronRight, LayoutGrid, Play, Power } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Connection } from '../lib/connection.ts';
@@ -9,6 +10,7 @@ import { mayPreview, sessionAccess, sessionLabel } from '../lib/sessions.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import type { Device, MirrorStatus, Protocol } from '../types.ts';
 import { RequestMark } from './RequestCard.tsx';
+import { MacDisclosure } from '../ui/MacCollapsible.tsx';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
 import { pageSessions, useEndedStreams, useSessionClock, useSessions, useTakingOver } from './Sessions.tsx';
 
@@ -127,16 +129,13 @@ function GridTile({
       </div>
       <div className="mt-auto flex justify-end gap-1.5">
         {device.kind !== 'physical' && (
-          <button
-            type="button"
-            className="push-button small relative z-10"
+          <DestructiveButton icon={Power} className="small relative z-10"
             aria-label={`Shut down ${name}`}
             disabled={shuttingDown}
             onClick={() => onShutdown(device)}
           >
-            <Power size={12} aria-hidden="true" />
             Shut Down
-          </button>
+          </DestructiveButton>
         )}
         <button
           type="button"
@@ -215,10 +214,7 @@ export function GridPanel({
         </div>
       )}
       {stopped.length > 0 && (
-        <details className="mt-4 rounded-xl border border-card-border bg-card px-3">
-          <summary className="cursor-pointer py-2.5 text-[12px] font-semibold text-secondary">
-            Simulators and emulators to start
-          </summary>
+        <MacDisclosure title="Simulators and emulators to start" className="mac-card mt-4 text-[12px]">
           <ul className="m-0 max-h-64 list-none overflow-y-auto p-0 thin-scroll">
             {stopped.map((device) => {
               const booting = bootingIds.has(device.id) || device.state === 'booting';
@@ -239,7 +235,7 @@ export function GridPanel({
               );
             })}
           </ul>
-        </details>
+        </MacDisclosure>
       )}
     </section>
   );

@@ -2,7 +2,7 @@
 // use its clipboard: one to paste text into for the device, one holding the device's text,
 // selected, to copy by hand.
 
-import { ClipboardCopy, ClipboardPaste, Send } from 'lucide-react';
+import { DialogError, DialogFooter, DialogHeader, useModal } from '../ui/MacDialog.tsx';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
@@ -20,25 +20,20 @@ interface ClipboardDialogProps {
 }
 
 export function ClipboardDialog({ sheet, deviceName, onClose, onSend, onCopy }: ClipboardDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const dialogRef = useModal(!!sheet);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState('');
   const [copyFailed, setCopyFailed] = useState(false);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (sheet) {
-      setText(sheet.mode === 'get' ? sheet.text : '');
-      setCopyFailed(false);
-      if (!dialog.open) dialog.showModal();
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        if (sheet.mode === 'get') inputRef.current?.select();
-      });
-    } else if (dialog.open) {
-      dialog.close();
-    }
+    if (!sheet) return;
+    setText(sheet.mode === 'get' ? sheet.text : '');
+    setCopyFailed(false);
+    const frame = requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      if (sheet.mode === 'get') inputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(frame);
   }, [sheet]);
 
   const sending = sheet?.mode !== 'get';
@@ -68,52 +63,28 @@ export function ClipboardDialog({ sheet, deviceName, onClose, onSend, onCopy }: 
       onClose={onClose}
     >
       <form className="flex flex-col gap-3" onSubmit={(event) => void handleSubmit(event)}>
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-accent/14 text-accent flex-none">
-            {sending
-              ? <ClipboardPaste className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />
-              : <ClipboardCopy className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />}
-          </div>
-          <div className="min-w-0">
-            <h2 id="clipboard-title" className="text-[14px] font-semibold text-primary">
-              {sending ? 'Send Clipboard' : 'Get Clipboard'}
-            </h2>
-            <p className="text-[11.5px] text-secondary">
-              {sending
-                ? `The browser did not let the page read the clipboard. Paste the text here to put it on ${deviceName}’s pasteboard.`
-                : `The text on ${deviceName}’s pasteboard. The browser did not let the page copy it, so copy it from here.`}
-            </p>
-          </div>
-        </div>
+        <DialogHeader
+          id="clipboard-title"
+          title={sending ? 'Send Clipboard' : 'Get Clipboard'}
+          subtitle={sending
+            ? `The browser did not let the page read the clipboard. Paste the text here to put it on ${deviceName}’s pasteboard.`
+            : `The text on ${deviceName}’s pasteboard. The browser did not let the page copy it, so copy it from here.`}
+        />
 
         <textarea
           ref={inputRef}
           rows={4}
+          aria-label={sending ? 'Text to send' : 'Clipboard text'}
           value={text}
           readOnly={!sending}
           placeholder={sending ? 'Paste text…' : undefined}
           aria-describedby={copyFailed ? 'clipboard-refusal' : undefined}
           onChange={(event) => setText(event.target.value)}
-          className="mac-textarea font-sans text-[12.5px] min-h-[100px]"
+          className="mac-textarea font-mono text-[13px] min-h-[120px]"
         />
 
-        {copyFailed && (
-          <p id="clipboard-refusal" className="text-[11.5px] leading-relaxed text-error" role="alert">
-            The browser still refused. The text is selected: press ⌘C or Ctrl+C.
-          </p>
-        )}
-
-        <div className="flex items-center justify-end gap-2">
-          <button type="button" className="push-button" onClick={onClose}>
-            {sending ? 'Cancel' : 'Done'}
-          </button>
-          <button type="submit" className="push-button primary" disabled={!text}>
-            {sending
-              ? <Send className="w-3 h-3" strokeWidth={2} aria-hidden />
-              : <ClipboardCopy className="w-3 h-3" strokeWidth={2} aria-hidden />}
-            {sending ? 'Send' : 'Copy'}
-          </button>
-        </div>
+        <DialogError id="clipboard-refusal" message={copyFailed ? 'The browser still refused. Press ⌘C or Ctrl+C to copy the selected text.' : null} />
+        <DialogFooter cancel={sending ? 'Cancel' : 'Done'} action={sending ? 'Send' : 'Copy'} ready={!!text} onClose={onClose} />
       </form>
     </dialog>
   );

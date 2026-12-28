@@ -104,6 +104,8 @@ export interface InputControllerOptions {
   stage: HTMLElement;
   /** Told where the fingers are, only while `enabled`, for Show Touches. */
   touchVisuals?: { readonly enabled: boolean; set(touches: TouchIndicator[]): void };
+  /** A view-only screen can offer setup without sending an input event. */
+  onViewOnlyTap?: (deviceId: string) => void;
   /** Pasted text as it is to be typed, or null when the device cannot type it. */
   prepareText?: (text: string) => string | null;
   /**
@@ -132,6 +134,7 @@ export class InputController {
   #connection: Connection;
   #mirror: Mirror;
   #stage: HTMLElement;
+  #onViewOnlyTap: InputControllerOptions['onViewOnlyTap'];
   #touchVisuals: InputControllerOptions['touchVisuals'];
   #prepareText?: (text: string) => string | null;
   #copy: InputControllerOptions['copy'];
@@ -162,8 +165,9 @@ export class InputController {
 
   constructor({
     protocol, connection, mirror, stage, touchVisuals, prepareText, copy, pendingCopy, commandKey = hasCommandKey(),
-    crownFor,
+    crownFor, onViewOnlyTap,
   }: InputControllerOptions) {
+    this.#onViewOnlyTap = onViewOnlyTap;
     this.#prepareText = prepareText;
     this.#copy = copy;
     this.#pendingCopy = pendingCopy;
@@ -222,7 +226,7 @@ export class InputController {
     listen<KeyboardEvent>(window, 'keydown', (event) => {
       if (!this.#capturesKeyboard) return;
       if (event.target === this.#stage) return;
-      if (isEditableTarget(event.target)) return;
+      if (event.defaultPrevented || isEditableTarget(event.target)) return;
       this.#key(event, true);
     });
     listen<ClipboardEvent>(document, 'paste', (event) => this.#paste(event));
@@ -395,7 +399,13 @@ export class InputController {
       }
     }
     const target = this.#mirror.touchTarget;
-    if (!target || !capabilities?.touch) return;
+    if (!target) return;
+    if (!capabilities?.touch) {
+      if (this.#onViewOnlyTap && this.#mirror.deviceId && this.#normalised(this.#viewPoint(event), false)) {
+        this.#onViewOnlyTap(this.#mirror.deviceId);
+      }
+      return;
+    }
     this.#stage.focus({ preventScroll: true });
     const view = this.#viewPoint(event);
     const onScreen = this.#normalised(view, false);
@@ -1054,6 +1064,8 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   // Disabling a dialog's submit button can move focus to the body. Escape
   // and paste still belong to the open dialog until it closes.
   if (hasOpenDialog(target.ownerDocument)) return true;
-  const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+  return target.isContentEditable || !!target.closest(
+    'input, textarea, select, dialog[open], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], ' +
+    '[role="combobox"], [role="listbox"], [role="menu"], button[aria-expanded]',
+  );
 }

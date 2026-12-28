@@ -1,12 +1,12 @@
 // macOS-style pop-up menu select built on Base UI Select.
-// Supports `inline` (borderless label + dual chevron like macOS Settings), `boxed` (for forms) and
+// Supports `inline` for compact rows, `form` for grouped settings, `boxed` for full-width choices,
 // `popup` (the Mac inspector's pop-up button: the choice in primary text and a small grey chevron
 // chip, no accent, for a filter field's trailing end or a header),
 // and options under headings (`groups`) like a pop-up button's menu sections.
 
 import { Select } from '@base-ui/react/select';
 import { Check, ChevronsUpDown } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import type { RefObject } from 'react';
 
 export interface SelectOption {
@@ -29,7 +29,7 @@ interface MacSelectProps {
   placeholder?: string;
   disabled?: boolean;
   ariaLabel?: string;
-  variant?: 'inline' | 'boxed' | 'popup';
+  variant?: 'inline' | 'form' | 'boxed' | 'popup';
   align?: 'start' | 'end';
   className?: string;
   /** Where the menu goes instead of the page body: a modal dialog, so the menu is not inert. */
@@ -51,6 +51,8 @@ export function MacSelect({
   container,
   onValueChange,
 }: MacSelectProps) {
+  // A popup outside a modal dialog would be inert. Nested forms can inherit the nearest dialog.
+  const dialog = useRef<HTMLDialogElement | null>(null);
   const options = useMemo(
     () => groups ? groups.flatMap((group) => group.options) : plainOptions ?? [],
     [groups, plainOptions],
@@ -59,21 +61,26 @@ export function MacSelect({
     () => options.map((opt) => ({ value: opt.value, label: opt.label })),
     [options],
   );
-  const current = value !== null && options.some((opt) => opt.value === value) ? value : null;
+  // An empty string is a real choice (All Levels, Unchanged, Device Default).
+  // Base UI otherwise treats it as a missing selection and shows the placeholder.
+  const selected = options.find(opt => opt.value === value);
 
   const triggerClasses = {
+    form: 'inline-flex items-center justify-end gap-2.5 min-w-0 max-w-full h-6 pl-2 rounded-full text-[13px] text-primary hover:bg-hover data-[popup-open]:bg-hover disabled:opacity-40 transition-colors',
     inline: 'inline-flex items-center justify-end gap-1.5 min-w-0 max-w-full h-[24px] px-1.5 -mr-1.5 rounded-[6px] text-[12px] text-secondary hover:text-primary hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:text-primary disabled:opacity-40 transition-colors',
-    boxed: 'inline-flex items-center justify-between gap-1.5 min-w-0 h-[26px] px-2 rounded-[7px] border border-input-border bg-input-bg text-[12px] text-primary hover:border-strong-separator data-[popup-open]:border-accent disabled:opacity-40 transition-colors',
+    boxed: 'push-button justify-between gap-1.5 min-w-0 px-2.5 data-[popup-open]:bg-pressed',
     popup: 'mac-popup-button inline-flex flex-none items-center gap-1.5 min-w-0 max-w-full h-[22px] pl-1.5 pr-[3px] rounded-[6px] border-0 bg-transparent text-[12px] text-primary hover:bg-hover data-[popup-open]:bg-hover disabled:opacity-40 transition-colors',
   }[variant];
   const iconClasses = variant === 'popup'
     ? 'grid place-items-center flex-none w-[16px] h-[17px] rounded-[5px] bg-pressed text-secondary'
-    : 'flex-none text-secondary opacity-80';
+    : variant === 'form'
+      ? 'grid place-items-center flex-none size-5 rounded-full bg-pressed text-primary'
+      : 'flex-none text-secondary opacity-80';
 
   return (
     <Select.Root
       items={items}
-      value={current}
+      value={selected?.value ?? null}
       disabled={disabled}
       modal={false}
       onValueChange={(next) => {
@@ -81,42 +88,40 @@ export function MacSelect({
       }}
     >
       <Select.Trigger
+        ref={element => { dialog.current = element?.closest('dialog') ?? null; }}
         id={id}
         aria-label={ariaLabel}
         className={`${triggerClasses} ${className}`.trim()}
       >
-        <Select.Value
-          placeholder={placeholder}
-          className="truncate text-left data-[placeholder]:text-tertiary"
-        />
+        <Select.Value className={selected ? 'truncate text-left' : 'truncate text-left text-tertiary'}>
+          {selected?.label ?? placeholder}
+        </Select.Value>
         <Select.Icon className={iconClasses}>
-          <ChevronsUpDown className={variant === 'popup' ? 'w-3 h-3' : 'w-3.5 h-3.5'} strokeWidth={variant === 'popup' ? 2.1 : 1.85} aria-hidden />
+          <ChevronsUpDown className={variant === 'popup' ? 'size-3' : 'size-3.5'} strokeWidth={variant === 'inline' ? 1.85 : 2.1} aria-hidden />
         </Select.Icon>
       </Select.Trigger>
-      <Select.Portal container={container}>
+      <Select.Portal container={container ?? dialog}>
         <Select.Positioner
           align={align}
           alignItemWithTrigger={false}
           sideOffset={5}
-          positionMethod={container ? 'fixed' : undefined}
+          positionMethod="fixed"
           className="z-50 outline-none"
         >
-          <Select.Popup className="mac-popover min-w-[144px] max-w-[260px] max-h-[260px] overflow-y-auto thin-scroll p-1 outline-none">
-            <Select.List className="flex flex-col gap-px">
-              {groups
-                ? groups.map((group, index) => (
-                  <Select.Group key={group.label || index} className="flex flex-col gap-px">
-                    {index > 0 && <div className="h-px my-1 mx-2 bg-separator" aria-hidden />}
-                    {group.label && (
-                      <Select.GroupLabel className="px-2 pt-1 pb-0.5 text-[11px] font-semibold text-secondary select-none">
-                        {group.label}
-                      </Select.GroupLabel>
-                    )}
-                    {group.options.map(renderItem)}
-                  </Select.Group>
-                ))
-                : options.map(renderItem)}
-            </Select.List>
+          <Select.Popup className="mac-popover mac-menu thin-scroll">
+            {groups
+              ? groups.map((group, index) => (
+                <Select.Group key={group.label || index}>
+                  {index > 0 && <div className="h-px my-1 mx-2 bg-separator" aria-hidden />}
+                  {group.label && (
+                    <Select.GroupLabel className="px-2 pt-1 pb-0.5 text-[11px] font-semibold text-secondary select-none">
+                      {group.label}
+                    </Select.GroupLabel>
+                  )}
+                  {group.options.map(renderItem)}
+                </Select.Group>
+              ))
+              : options.map(renderItem)}
           </Select.Popup>
         </Select.Positioner>
       </Select.Portal>
@@ -130,7 +135,7 @@ function renderItem(option: SelectOption) {
       key={option.value}
       value={option.value}
       disabled={option.disabled}
-      className="group flex items-center gap-2 min-h-[26px] px-2 py-1 rounded-[7px] text-[12px] text-primary select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40"
+      className="mac-menu-item"
     >
       <span className="flex items-center justify-center w-3.5 h-3.5 flex-none">
         <Select.ItemIndicator>

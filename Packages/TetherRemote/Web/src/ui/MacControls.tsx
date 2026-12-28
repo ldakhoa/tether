@@ -5,6 +5,11 @@ import { MacSegmentedControl as PlainSegments } from '../../../../TetherWebShare
 
 export * from '../../../../TetherWebShared/MacControls.tsx';
 
+/** Keep browser form validation, label activation and the input ref for imperative forms. */
+export function MacCheckbox({ className = '', ...props }: Omit<ComponentProps<'input'>, 'type'>) {
+  return <input {...props} type="checkbox" className={`mac-checkbox ${className}`.trim()} />;
+}
+
 export function MacSegmentedControl<T extends string>(props: ComponentProps<typeof PlainSegments<T>>) {
   if (!useContext(GlassAppearance)) return <PlainSegments {...props} />;
   const { options, value, disabled, ariaLabel, onChange } = props;

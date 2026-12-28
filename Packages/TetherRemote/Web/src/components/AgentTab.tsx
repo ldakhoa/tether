@@ -1,7 +1,8 @@
 // The Agent tab, as the Mac's: the MCP server row, a way to connect an agent while none is
 // connected, and the Activity list with Clear. Its rows are also the MCP pill's popover's.
 
-import { CircleCheck, CircleX, Hand, LoaderCircle } from 'lucide-react';
+import { DestructiveButton } from '../ui/MacControls.tsx';
+import { Trash2, CircleCheck, CircleX, Hand, LoaderCircle } from 'lucide-react';
 import { useSyncExternalStore } from 'react';
 import {
   NO_AGENTS, emptyActivityText, serverStatusText, timingText, visibleEntries,
@@ -117,15 +118,12 @@ export function AgentPanel({ store, jev }: { store: AgentStore; jev: JevProps | 
       <div className="flex flex-none items-center justify-between gap-2 px-1 pt-2.5">
         <h3 id="agent-activity-heading" className="text-[11px] font-semibold text-secondary">Activity</h3>
         <MacTooltip label="Clear the list in this browser. The Mac keeps its own.">
-          <button
-            id="agent-activity-clear"
-            type="button"
-            className="border-0 bg-transparent p-0 text-[11px] text-secondary hover:text-primary disabled:opacity-40"
+          <DestructiveButton icon={Trash2} className="small" id="agent-activity-clear"
             disabled={!entries.length}
             onClick={() => store.clear()}
           >
             Clear
-          </button>
+          </DestructiveButton>
         </MacTooltip>
       </div>
       {entries.length ? (

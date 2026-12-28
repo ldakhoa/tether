@@ -4,7 +4,17 @@ import { replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, ElementHighlight, Rect, Size, StagePicker } from '../types.ts';
 import { hoverQueue, parsePickedElement } from '../lib/webPicker.ts';
+import { MacSelect } from '../ui/MacSelect.tsx';
 import { forPeople } from '../lib/wording.ts';
+
+const CONSOLE_LEVELS = [
+  { value: '', label: 'All Levels' },
+  { value: 'log', label: 'Log' },
+  { value: 'debug', label: 'Debug' },
+  { value: 'info', label: 'Info' },
+  { value: 'warning', label: 'Warning' },
+  { value: 'error', label: 'Error' },
+];
 
 interface WebViewsTabProps {
   callTool: CallTool;
@@ -118,34 +128,42 @@ export function WebViewsTab({ callTool, toolNames, screen, onHighlightChange, on
         Refresh Web Views
       </button>
       {pages.length > 0 && (
-        <label className="flex flex-col gap-1 text-[11px] text-secondary">
-          Page
-          <select className="mac-input w-full" value={page} disabled={busy} onChange={(event) => {
-            setPicking(false);
-            setPage(event.target.value);
-            setOutput('');
-            setFrame(null);
-          }}>
-            {pages.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-          </select>
-        </label>
+        <div className="flex items-center justify-between gap-2 text-[12px]">
+          <label htmlFor="webview-page">Page</label>
+          <div className="min-w-0">
+            <MacSelect
+              id="webview-page"
+              ariaLabel="Page"
+              variant="popup"
+              value={page}
+              disabled={busy}
+              options={pages.map(({ id, label }) => ({ value: id, label }))}
+              onValueChange={next => {
+                setPicking(false);
+                setPage(next);
+                setOutput('');
+                setFrame(null);
+              }}
+            />
+          </div>
+        </div>
       )}
       {page && toolNames.has('get_webview_console') && (
-        <div className="flex items-end gap-2">
-          <label className="flex flex-1 flex-col gap-1 text-[11px] text-secondary">
-            Console Level
-            <select className="mac-input" value={level} onChange={(event) => setLevel(event.target.value)}>
-              <option value="">All Levels</option>
-              <option value="log">Log</option>
-              <option value="debug">Debug</option>
-              <option value="info">Info</option>
-              <option value="warning">Warning</option>
-              <option value="error">Error</option>
-            </select>
-          </label>
+        <>
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <label htmlFor="webview-level">Console Level</label>
+            <MacSelect
+              id="webview-level"
+              ariaLabel="Console Level"
+              variant="popup"
+              value={level}
+              options={CONSOLE_LEVELS}
+              onValueChange={setLevel}
+            />
+          </div>
           <button type="button" className="push-button small" disabled={busy}
             onClick={() => void run('get_webview_console', { page, limit: 100 })}>Read Console</button>
-        </div>
+        </>
       )}
       {page && (toolNames.has('get_webview_html') || toolNames.has('inspect_webview_element')) && (
         <label className="flex flex-col gap-1 text-[11px] text-secondary">

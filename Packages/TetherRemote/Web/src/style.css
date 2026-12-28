@@ -90,9 +90,9 @@
   --sheet-shadow: 0 24px 72px rgb(0 0 0 / 0.26), 0 0 0 0.5px rgb(0 0 0 / 0.12);
   --scrim: rgb(0 0 0 / 0.22);
   --focus-ring: color-mix(in srgb, var(--accent) 55%, transparent);
-  --push-button: #ffffff;
-  --push-button-hover: #f9f9fb;
-  --push-button-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.15), 0 1px 2px rgb(0 0 0 / 0.08);
+  --push-button: rgb(0 0 0 / 0.08);
+  --push-button-hover: rgb(0 0 0 / 0.12);
+  --push-button-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.4), 0 1px 2px rgb(0 0 0 / 0.1);
   --segment-track: rgb(0 0 0 / 0.06);
   --segment-thumb: #ffffff;
   --segment-thumb-shadow: 0 1px 3px rgb(0 0 0 / 0.12), 0 0 0 0.5px rgb(0 0 0 / 0.06);
@@ -170,7 +170,7 @@
     --scrim: rgb(0 0 0 / 0.45);
     --push-button: rgb(255 255 255 / 0.11);
     --push-button-hover: rgb(255 255 255 / 0.16);
-    --push-button-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.1), 0 0 0 0.5px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.35);
+    --push-button-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.1), 0 1px 2px rgb(0 0 0 / 0.35);
     --segment-track: rgb(255 255 255 / 0.07);
     --segment-thumb: rgb(255 255 255 / 0.18);
     --segment-thumb-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.12), 0 1px 3px rgb(0 0 0 / 0.3);
@@ -225,7 +225,7 @@
   --scrim: rgb(0 0 0 / 0.45);
   --push-button: rgb(255 255 255 / 0.11);
   --push-button-hover: rgb(255 255 255 / 0.16);
-  --push-button-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.1), 0 0 0 0.5px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.35);
+  --push-button-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.1), 0 1px 2px rgb(0 0 0 / 0.35);
   --segment-track: rgb(255 255 255 / 0.07);
   --segment-thumb: rgb(255 255 255 / 0.18);
   --segment-thumb-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.12), 0 1px 3px rgb(0 0 0 / 0.3);
@@ -261,8 +261,8 @@
   --popover-border: color-mix(in srgb, var(--primary-text) 13%, transparent);
   --tooltip-background: color-mix(in srgb, var(--primary-text) 94%, var(--window-background));
   --tooltip-text: var(--window-background);
-  --push-button: color-mix(in srgb, var(--elevated-background) 70%, white);
-  --push-button-hover: color-mix(in srgb, var(--push-button) 96%, var(--primary-text));
+  --push-button: color-mix(in srgb, var(--primary-text) 9%, transparent);
+  --push-button-hover: color-mix(in srgb, var(--primary-text) 14%, transparent);
   --segment-track: color-mix(in srgb, var(--primary-text) 7%, transparent);
   --segment-thumb: color-mix(in srgb, var(--elevated-background) 70%, white);
 }
@@ -272,8 +272,6 @@
   --input-background: color-mix(in srgb, var(--canvas-background) 70%, transparent);
   --tooltip-background: color-mix(in srgb, var(--elevated-background) 92%, var(--primary-text));
   --tooltip-text: var(--primary-text);
-  --push-button: color-mix(in srgb, var(--primary-text) 12%, transparent);
-  --push-button-hover: color-mix(in srgb, var(--primary-text) 17%, transparent);
   --segment-track: color-mix(in srgb, var(--primary-text) 8%, transparent);
   --segment-thumb: color-mix(in srgb, var(--primary-text) 19%, transparent);
 }
@@ -330,6 +328,7 @@
   }
 
   button {
+    appearance: none;
     cursor: default;
   }
 
@@ -349,7 +348,11 @@
     white-space: nowrap;
   }
 
-  .thin-scroll {
+  .thin-scroll,
+  .dialog,
+  .settings-sidebar,
+  .settings-pane,
+  .mac-textarea {
     scrollbar-width: thin;
     scrollbar-color: var(--strong-separator) transparent;
   }
@@ -524,8 +527,9 @@
     border-radius: var(--radius-capsule);
     background: var(--push-button);
     box-shadow: var(--push-button-shadow);
-    font-size: var(--text-callout);
+    font-size: var(--text-body);
     font-weight: 500;
+    line-height: 1;
     color: var(--primary-text);
     text-decoration: none;
     white-space: nowrap;
@@ -541,6 +545,7 @@
   }
 
   .push-button.primary {
+    font-weight: 600;
     background: var(--action-blue);
     box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.25), 0 1px 3px rgb(0 0 0 / 0.24);
     color: var(--on-accent);
@@ -575,7 +580,13 @@
     background: var(--card-background);
   }
 
+  .mac-section-heading {
+    font-size: var(--text-subheadline);
+    color: var(--secondary-text);
+  }
+
   .mac-popover {
+    max-width: calc(100vw - 16px);
     border: 0.5px solid var(--popover-border);
     border-radius: 12px;
     background: var(--popover-background);
@@ -585,10 +596,64 @@
     transition: opacity 130ms cubic-bezier(0.22, 1, 0.36, 1), transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
+  .mac-popover[role="dialog"] {
+    max-height: min(82dvh, var(--available-height, 100dvh));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .mac-popover[role="dialog"] > * {
+    flex-shrink: 0;
+  }
+
   .mac-popover[data-starting-style],
   .mac-popover[data-ending-style] {
     opacity: 0;
     transform: scale(0.96) translateY(-3px);
+  }
+
+  /* Base UI supplies the space left on the side it opened on, including
+     when a context click is near an edge or a picker lives in a sheet. */
+  .mac-menu {
+    min-width: min(180px, 100vw - 16px);
+    max-width: min(320px, 100vw - 16px);
+    max-height: min(70dvh, var(--available-height, 100dvh));
+    padding: 4px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    outline: none;
+  }
+
+  .mac-menu[role="listbox"] {
+    min-width: min(144px, 100vw - 16px);
+    max-width: min(260px, 100vw - 16px);
+    max-height: min(260px, var(--available-height, 100dvh));
+  }
+
+  .mac-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 26px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    color: var(--primary-text);
+    font-size: var(--text-callout);
+    user-select: none;
+    outline: none;
+  }
+
+  .mac-menu-item[data-destructive] {
+    color: color-mix(in oklab, var(--error) 80%, var(--primary-text));
+  }
+
+  .mac-menu-item[data-highlighted]:not([data-disabled]) {
+    color: var(--on-accent);
+    background: var(--accent);
+  }
+
+  .mac-menu-item[data-disabled] {
+    opacity: 0.4;
   }
 
   .mac-tooltip {
@@ -666,7 +731,41 @@
     opacity: 0;
   }
 
-  /* Base UI Switch (macOS pill toggle) */
+  .mac-checkbox {
+    appearance: none;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border: 1px solid var(--strong-separator);
+    border-radius: 4px;
+    background: var(--segment-thumb);
+    box-shadow: 0 1px 1px rgb(0 0 0 / 0.08);
+  }
+
+  .mac-checkbox:checked {
+    background: var(--accent);
+    border-color: transparent;
+    color: var(--on-accent);
+  }
+
+  .mac-checkbox:checked::after {
+    content: "";
+    width: 5px;
+    height: 9px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+
+  .mac-checkbox:disabled { opacity: 0.4; }
+
+  @media (forced-colors: active) {
+    .mac-checkbox { appearance: auto; }
+    .mac-checkbox:checked::after { content: none; }
+  }
+
   .mac-switch {
     position: relative;
     display: inline-flex;
@@ -744,6 +843,11 @@
     transform: scale(1.08);
   }
 
+  .mac-slider-thumb:has(:focus-visible) {
+    outline: 2.5px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
   .mac-slider-thumb[data-dragging] {
     transform: scale(1.12);
     box-shadow: 0 2px 6px rgb(0 0 0 / 0.42), 0 0 0 3px var(--focus-ring);
@@ -798,7 +902,33 @@
     opacity: 0.35;
   }
 
+  /* Determinate progress on the same track as the other controls. */
+  .mac-progress {
+    appearance: none;
+    height: 6px;
+    border: 0;
+    border-radius: var(--radius-capsule);
+    overflow: hidden;
+    background: var(--segment-track);
+  }
+
+  .mac-progress::-webkit-progress-bar { background: transparent; }
+  .mac-progress::-webkit-progress-value { border-radius: inherit; background: var(--accent); }
+  .mac-progress::-moz-progress-bar { border-radius: inherit; background: var(--accent); }
+
   /* macOS Input & Textarea */
+  .mac-input,
+  .mac-textarea,
+  .mac-filter-field input {
+    appearance: none;
+  }
+
+  /* The filter field supplies both its own icon and its clear button. */
+  .mac-filter-field input::-webkit-search-decoration,
+  .mac-filter-field input::-webkit-search-cancel-button {
+    display: none;
+  }
+
   .mac-input {
     width: 100%;
     height: var(--control-height);
@@ -1647,7 +1777,6 @@
     --warning: #ff9f0a;
     --push-button: rgb(255 255 255 / 0.14);
     --push-button-hover: rgb(255 255 255 / 0.2);
-    --push-button-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.1), 0 0 0 0.5px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.35);
     color-scheme: dark;
     display: flex;
     flex-direction: column;
@@ -1957,22 +2086,85 @@
   /* MARK: Modal Sheets */
 
   .dialog {
-    width: min(420px, calc(100vw - 32px));
-    max-width: none;
+    width: 420px;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     margin: auto;
     padding: 20px;
-    border: 0.5px solid var(--popover-border);
+    border: 0;
     border-radius: var(--radius-sheet);
     background: var(--elevated-background);
     color: var(--primary-text);
     box-shadow: var(--sheet-shadow);
   }
 
+  .device-form-dialog {
+    width: 480px;
+  }
+
+  .control-dialog {
+    width: 500px;
+  }
+
+  .dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .dialog-actions > p {
+    flex: 1 1 140px;
+    overflow-wrap: anywhere;
+  }
+
+  .dialog .mac-card {
+    border: 0;
+  }
+
+  .dialog .mac-textarea {
+    resize: none;
+  }
+
+  .device-form-dialog .form-fields {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 10px 12px;
+    padding: 12px;
+    border-radius: var(--radius-card);
+    background: var(--card-background);
+  }
+
+  .dialog .mac-section-heading h3 {
+    margin: 6px 6px 3px;
+    font-size: var(--text-body);
+    color: var(--primary-text);
+  }
+
+  .dialog .mac-switch {
+    width: 36px;
+    height: 16px;
+    padding: 1px;
+  }
+
+  .dialog .mac-switch-thumb {
+    width: 20px;
+    height: 14px;
+  }
+
+  .dialog .mac-switch-thumb[data-checked] {
+    transform: translateX(14px);
+  }
+
   .dialog[open] {
     animation: sheet-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .dialog h2 { font-size: 14px; font-weight: 500; }
+  .dialog h2 { font-size: var(--text-body); font-weight: 600; }
 
   .dialog::backdrop {
     background: var(--scrim);
@@ -1987,8 +2179,8 @@
 
   .screenshot-dialog img {
     display: block;
-    max-width: calc(100vw - 64px);
-    max-height: calc(100vh - 150px);
+    max-width: 100%;
+    max-height: max(96px, 100dvh - 150px);
     margin: 0 auto;
     border: 0.5px solid var(--card-border);
     border-radius: 10px;
@@ -1998,7 +2190,7 @@
 
   /* Wide enough for three columns of theme cards in Settings ▸ Appearance. */
   .settings-dialog {
-    width: min(720px, calc(100vw - 32px));
+    width: 720px;
     padding: 0;
     overflow: hidden;
   }
@@ -2020,14 +2212,15 @@
     flex-direction: column;
     gap: 2px;
     width: 168px;
-    overflow-y: auto;
     padding: 16px 10px;
+    overflow-y: auto;
     border-right: 0.5px solid var(--separator);
     background: var(--sidebar-background);
   }
 
   .settings-tab {
     display: flex;
+    flex: none;
     align-items: center;
     gap: 8px;
     height: 28px;
@@ -2050,6 +2243,7 @@
   }
 
   .settings-pane {
+    position: relative;
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -2057,6 +2251,27 @@
     min-height: 0;
     overflow-y: auto;
     scrollbar-gutter: stable;
+    container-type: inline-size;
+  }
+
+  .settings-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-block: 10px;
+  }
+
+  @container (max-width: 380px) {
+    .settings-row:has(.mac-segmented, [role="combobox"]) {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+
+    .settings-row .mac-segmented-item {
+      padding-inline: 4px;
+    }
   }
 
   /* Settings ▸ Appearance, laid out as the Mac's pane (TetherTheme's ThemeSettingsView): the
@@ -2126,6 +2341,14 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 12px;
+  }
+
+  /* Keep two previews side by side on phones when the Mac's columns won't fit. */
+  @container (max-width: 311px) {
+    .theme-grid {
+      grid-template-columns: repeat(auto-fill, minmax(min(118px, 100%), 1fr));
+      gap: 8px;
+    }
   }
 
   .theme-card {
@@ -2429,6 +2652,26 @@
       border-right: 0;
       border-bottom: 0.5px solid var(--separator);
       overflow-x: auto;
+    }
+
+    .settings-layout > :last-child {
+      padding: 12px;
+    }
+
+    .screenshot-dialog img {
+      max-height: max(96px, 100dvh - 210px);
+    }
+
+    /* Keep Copy, Download and Done together when Copy changes to Copied. */
+    .screenshot-dialog .dialog-actions {
+      width: 100%;
+      gap: 6px;
+    }
+
+    .screenshot-dialog .push-button {
+      min-width: 0;
+      padding-inline: 8px;
+      font-size: var(--text-callout);
     }
   }
 

@@ -4,6 +4,8 @@
 // file keeps the page's one copy of them and draws them. A host that keeps no sessions never says
 // who holds anything, and then none of this shows.
 
+import { LogOut } from 'lucide-react';
+import { DestructiveButton } from '../ui/MacControls.tsx';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 import type { Connection } from '../lib/connection.ts';
@@ -98,21 +100,18 @@ export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'nam
           <span className="min-w-0 flex-1 wrap-anywhere">{bar.text}
             {bar.detail && <span className="max-[700px]:sr-only"> {bar.detail}</span>}
           </span>
-          {bar.action && (
-            <button
-              key={bar.action.kind}
-              type="button"
-              className="push-button"
-              disabled={takingOver || ending}
+          {bar.action?.kind === 'end' ? (
+            <DestructiveButton key={bar.action.kind} icon={LogOut} disabled={takingOver || ending} onClick={() => {
+              if (takingOver || ending) return;
+              onEnd();
+              void pageSessions.endSession(device.id);
+            }}>{bar.action.label}</DestructiveButton>
+          ) : bar.action && (
+            <button key={bar.action.kind} type="button" className="push-button" disabled={takingOver || ending}
               onClick={() => {
-                if (takingOver || ending) return;
-                if (bar.action?.kind === 'end') {
-                  onEnd();
-                  void pageSessions.endSession(device.id);
-                } else pageSessions.askTakeOver(device, session);
-              }}
-            >
-              {takingOver && bar.action.kind === 'takeControl' ? 'Taking Control…' : bar.action.label}
+                if (!takingOver && !ending) pageSessions.askTakeOver(device, session);
+              }}>
+              {takingOver ? 'Taking Control…' : bar.action.label}
             </button>
           )}
         </>

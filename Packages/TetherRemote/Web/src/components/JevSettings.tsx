@@ -1,3 +1,5 @@
+import { Trash2 } from 'lucide-react';
+import { DestructiveButton } from '../ui/MacControls.tsx';
 import { useEffect, useRef, useState } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import { callToolMessage } from '../lib/tools.ts';
@@ -112,8 +114,8 @@ export function JevSettings({ connection, tools, compact = false }: JevProps & {
                 ? 'Could not check Keychain' : status.hasKey ? 'Saved in Keychain on the Mac' : 'Optional for Jev 1.13 Free'}</div>
             </div>
             {status.keychain && !editing && <>
-              {status.hasKey && <button type="button" className="push-button small" disabled={busy}
-                onClick={() => setEditing('remove')}>Remove…</button>}
+              {status.hasKey && <DestructiveButton icon={Trash2} className="small" disabled={busy}
+                onClick={() => setEditing('remove')}>Remove…</DestructiveButton>}
               <button type="button" className="push-button small" disabled={busy || !window.isSecureContext}
                 onClick={() => setEditing('save')}>{status.hasKey ? 'Replace Key…' : 'Add Key…'}</button>
             </>}
@@ -127,15 +129,17 @@ export function JevSettings({ connection, tools, compact = false }: JevProps & {
           {editing === 'remove' && <p>Remove this host’s OpenCode API key from Keychain?</p>}
           {editing && <div className="flex justify-end gap-2">
             <button type="button" className="push-button small" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
-            <button type="button" className="push-button small primary" disabled={busy || readFailed} onClick={() => {
-              if (editing === 'remove') void run(SET_JEV_KEY, { action: 'remove' });
-              else if (key.current && window.isSecureContext) {
+            {editing === 'remove' ? (
+              <DestructiveButton icon={Trash2} className="small" disabled={busy || readFailed}
+                onClick={() => void run(SET_JEV_KEY, { action: 'remove' })}>Remove Key</DestructiveButton>
+            ) : <button type="button" className="push-button small primary" disabled={busy || readFailed} onClick={() => {
+              if (key.current && window.isSecureContext) {
                 const apiKey = key.current.value.trim();
                 key.current.value = '';
                 if (!apiKey) { setError('Enter your OpenCode Console API key.'); return; }
                 void run(SET_JEV_KEY, { action: 'save', apiKey });
               }
-            }}>{editing === 'remove' ? 'Remove Key' : 'Save in Keychain'}</button>
+            }}>Save in Keychain</button>}
           </div>}
         </div>
       )}

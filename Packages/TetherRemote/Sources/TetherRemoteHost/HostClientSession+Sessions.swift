@@ -224,6 +224,8 @@ extension HostClientSession {
              .setOrientation(let requestID, let deviceID, _), .setPosture(let requestID, let deviceID, _):
             (deviceID, .control, requestID)
         case .callTool(_, _, "flow_cancel", _), .callTool(_, _, "flow_step", _): nil
+        // Stopping this page's own request must never claim or renew a device.
+        case .callTool(_, _, RemoteToolLimits.cancelControlSetup, _): nil
         case .callTool(_, _, BrowserSimulatorNetwork.tool, _): nil
         case .callTool(_, _, BrowserLogWatch.tool, _): nil
         case .callTool(_, _, DeviceSessions.deleteFree, _): nil

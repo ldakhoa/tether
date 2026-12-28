@@ -172,6 +172,12 @@ browsers until the server stops or five attempts fail.
 
 ### Mirror and control
 
+- On the [standalone page](standalone.md#real-iphones-and-ipads), select a connected iPhone or
+  iPad and choose **Set Up Control…** in **Info** or the device menu. Approve in the terminal
+  running `tether serve`. **Control Settings…** lets you add the optional test runner or choose
+  **Remove Control**. These actions are available while someone can answer at the terminal.
+  When using Tether.app, set up control in the Mac window.
+
 - **Unlock…** on a real iPhone or iPad with control set up opens the same keypad as the
   [Mac app's mirror](devices.md#unlocking-an-iphone-or-ipad). Type the passcode,
   with **Keyboard** if it has letters, or check **Remember Passcode** to save it on the Mac, with or without Touch ID, once it has unlocked the device. Digits go to

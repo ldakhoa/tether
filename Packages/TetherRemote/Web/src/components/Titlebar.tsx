@@ -416,7 +416,7 @@ export function Titlebar({
         </p>
       </div>
 
-      <div ref={toolsRef} className="flex flex-none items-center gap-2 ml-auto">
+      <div ref={toolsRef} className="flex flex-none items-center gap-2 ml-auto max-[370px]:gap-1">
         {/* The canvas and the Grid stay in reach however narrow the bar: other buttons give way first. */}
         <MacContextMenu
           trigger={(
@@ -838,6 +838,7 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<Power className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Shut Down"
+                    destructive
                     disabled={Boolean(held)}
                     reason={held ?? undefined}
                     onClick={() => onShutdown(device)}
@@ -847,6 +848,7 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<Eraser className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Erase All Content and Settings…"
+                    destructive
                     disabled={Boolean(held)}
                     reason={held ?? undefined}
                     onClick={onErase}

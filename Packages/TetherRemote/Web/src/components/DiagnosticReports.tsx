@@ -2,12 +2,13 @@
 // with kind filter, chevron disclosure rows, and formatted summary / raw report viewer.
 
 import { AlertTriangle, ArrowLeft, Check, ChevronRight, Copy, Download, FileText } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { safeFileName, saveBlob } from '../lib/saving.ts';
+import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
+import { copyText, safeFileName, saveBlob } from '../lib/saving.ts';
 import { filterReports, parseReport, parseReports } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool } from '../types.ts';
 import { MacFilterField } from '../ui/MacControls.tsx';
+import { MacContextMenu, MacMenuItem } from '../ui/MacMenu.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { Icon } from './Icon.tsx';
@@ -45,6 +46,7 @@ export function DiagnosticReports({ callTool }: { callTool: CallTool }) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState({ reports: [] as Report[], loading: true, error: '' });
   const selectedButton = useRef<HTMLButtonElement>(null);
+  const { saving, saveNote, saveReport } = useReportSave(callTool);
   const visible: Report[] = useMemo(() => filterReports(result.reports, filter), [result.reports, filter]);
 
   useEffect(() => {
@@ -64,6 +66,10 @@ export function DiagnosticReports({ callTool }: { callTool: CallTool }) {
     load();
     return () => { current = false; };
   }, [callTool, kind, revision]);
+
+  function rememberButton(event: SyntheticEvent<HTMLButtonElement>) {
+    selectedButton.current = event.currentTarget;
+  }
 
   let status = result.error;
   if (result.loading) {
@@ -99,14 +105,16 @@ export function DiagnosticReports({ callTool }: { callTool: CallTool }) {
         {visible.length > 0 && (
           <div className="mac-card flex flex-[0_1_auto] flex-col min-h-0 overflow-hidden">
             <ul className="flex-1 min-h-0 m-0 p-1 overflow-y-auto thin-scroll list-none divide-y divide-separator" aria-label="Diagnostic reports">
-              {visible.map((report) => (
-                <li key={report.id}>
+              {visible.map((report) => {
+                const row = (
                   <button
                     className="group flex items-center gap-2 w-full min-h-[44px] px-2 py-1.5 rounded-[8px] border-0 bg-transparent text-left hover:bg-hover active:bg-pressed transition-colors"
                     type="button"
                     title={report.name}
+                    onContextMenuCapture={rememberButton}
+                    onTouchStartCapture={rememberButton}
                     onClick={(event) => {
-                      selectedButton.current = event.currentTarget;
+                      rememberButton(event);
                       setSelected(report);
                     }}
                   >
@@ -128,15 +136,23 @@ export function DiagnosticReports({ callTool }: { callTool: CallTool }) {
                     </span>
                     <ChevronRight className="w-3.5 h-3.5 flex-none text-tertiary group-hover:text-secondary transition-colors" strokeWidth={2} aria-hidden />
                   </button>
-                </li>
-              ))}
+                );
+                return (
+                  <li key={report.id}>
+                    <MacContextMenu trigger={row}>
+                      <MacMenuItem label="Open" onClick={() => setSelected(report)} />
+                      <MacMenuItem label="Save As…" disabled={saving} onClick={() => void saveReport(report)} />
+                    </MacContextMenu>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}
 
         <footer className="inspector-footer flex flex-none items-center gap-2 min-h-[36px] mt-auto -mx-3 pl-3.5 pr-2 py-1 border-t border-separator">
           <span className="inspector-status flex-1 min-w-0 text-[11px] text-secondary break-words" role="status">
-            {status}
+            {saving ? 'Saving…' : saveNote || status}
           </span>
           <MacTooltip label="Refresh Reports" side="top">
             <button
@@ -167,29 +183,19 @@ export function DiagnosticReports({ callTool }: { callTool: CallTool }) {
   );
 }
 
-function ReportDetail({ report, callTool, onBack }: { report: Report; callTool: CallTool; onBack: () => void }) {
-  const [detail, setDetail] = useState<ReturnType<typeof parseReport> | null>(null);
-  const [error, setError] = useState('');
-  const [showOriginal, setShowOriginal] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const date = report.date ? new Date(report.date) : null;
-  const needsOriginal = showOriginal && detail?.original == null;
-
-  function copyReportText() {
-    const content = showOriginal && detail?.original ? detail.original : detail?.summary;
-    if (!content) return;
-    navigator.clipboard?.writeText(content).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    }).catch(() => {});
-  }
-
+function useReportSave(callTool: CallTool) {
   const [saving, setSaving] = useState(false);
   const [saveNote, setSaveNote] = useState('');
 
+  useEffect(() => {
+    if (!saveNote) return;
+    const timer = setTimeout(() => setSaveNote(''), 6000);
+    return () => clearTimeout(timer);
+  }, [saveNote]);
+
   // Save As…: the original report, as the Mac saves the file, written by this browser. The host
   // sends at most 64 KB of it, so a longer report is saved cut and the note says so.
-  async function saveReport() {
+  async function saveReport(report: Report, detail?: ReturnType<typeof parseReport> | null) {
     setSaving(true);
     setSaveNote('');
     try {
@@ -205,6 +211,27 @@ function ReportDetail({ report, callTool, onBack }: { report: Report; callTool: 
     } finally {
       setSaving(false);
     }
+  }
+  return { saving, saveNote, saveReport };
+}
+
+function ReportDetail({ report, callTool, onBack }: { report: Report; callTool: CallTool; onBack: () => void }) {
+  const [detail, setDetail] = useState<ReturnType<typeof parseReport> | null>(null);
+  const [error, setError] = useState('');
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState('');
+  const { saving, saveNote, saveReport } = useReportSave(callTool);
+  const date = report.date ? new Date(report.date) : null;
+  const needsOriginal = showOriginal && detail?.original == null;
+
+  async function copyReportText() {
+    const content = showOriginal && detail?.original ? detail.original : detail?.summary;
+    if (!content) return;
+    const ok = await copyText(content);
+    setCopyError(ok ? '' : 'Couldn’t copy the report to the clipboard.');
+    setCopied(ok);
+    if (ok) setTimeout(() => setCopied(false), 1600);
   }
 
   useEffect(() => {
@@ -254,7 +281,7 @@ function ReportDetail({ report, callTool, onBack }: { report: Report; callTool: 
                 type="button"
                 aria-label="Save As…"
                 disabled={saving}
-                onClick={() => void saveReport()}
+                onClick={() => void saveReport(report, detail)}
               >
                 <Download className="w-3 h-3" strokeWidth={1.9} aria-hidden />
               </button>
@@ -266,6 +293,8 @@ function ReportDetail({ report, callTool, onBack }: { report: Report; callTool: 
               type="button"
               onClick={() => {
                 setError('');
+                setCopyError('');
+                setCopied(false);
                 setShowOriginal(true);
               }}
             >
@@ -303,7 +332,8 @@ function ReportDetail({ report, callTool, onBack }: { report: Report; callTool: 
             )}
           </>
         )}
-        {saveNote && <p className="text-[11px] text-tertiary" role="status">{saveNote}</p>}
+        {copyError && <p className="text-[11px] text-error" role="alert">{copyError}</p>}
+        {saveNote && <p className="text-[11px] text-secondary" role="status">{saveNote}</p>}
         {error
           ? <p className="text-[11.5px] text-error" role="alert">{error}</p>
           : (!detail || needsOriginal) && (

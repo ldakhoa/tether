@@ -1,6 +1,7 @@
 // The box that opens a link on the device: one field, which starts empty each time.
 
 import { Link2 } from 'lucide-react';
+import { DialogError, DialogHeader, useModal } from '../ui/MacDialog.tsx';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { Device } from '../types.ts';
@@ -18,27 +19,23 @@ interface OpenURLDialogProps {
 }
 
 export function OpenURLDialog({ device, onClose, onOpen, onOpened, onLateFailure }: OpenURLDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const open = device !== null;
+  const dialogRef = useModal(open);
   const inputRef = useRef<HTMLInputElement>(null);
   const [url, setURL] = useState('');
   const [failure, setFailure] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   /** Counts the openings of the box, so an answer knows whether its box is still there. */
   const openingRef = useRef(0);
-  const open = device !== null;
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
     if (open) {
-      if (!dialog.open) dialog.showModal();
-      requestAnimationFrame(() => inputRef.current?.focus());
+      inputRef.current?.focus();
     } else {
       openingRef.current += 1;
       setURL('');
       setFailure(null);
       setOpening(false);
-      if (dialog.open) dialog.close();
     }
   }, [open]);
 
@@ -79,19 +76,12 @@ export function OpenURLDialog({ device, onClose, onOpen, onOpened, onLateFailure
       onClose={onClose}
     >
       <form className="flex flex-col gap-3" onSubmit={(event) => void submit(event)}>
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-accent/14 text-accent flex-none">
-            <Link2 className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />
-          </div>
-          <div className="min-w-0">
-            <h2 id="open-url-title" className="text-[14px] font-semibold text-primary">
-              Open URL
-            </h2>
-            <p className="text-[11.5px] text-secondary truncate">
-              On {device?.name ?? 'the device'}, in the app it chooses
-            </p>
-          </div>
-        </div>
+        <DialogHeader
+          id="open-url-title"
+          title="Open URL"
+          subtitle={`On ${device?.name ?? 'the device'}, in the app it chooses`}
+          icon={<Link2 className="size-7 shrink-0 text-accent" strokeWidth={1.6} aria-hidden />}
+        />
 
         <input
           ref={inputRef}
@@ -112,13 +102,9 @@ export function OpenURLDialog({ device, onClose, onOpen, onOpened, onLateFailure
           className="mac-input w-full"
         />
 
-        {failure && (
-          <p id="open-url-failure" className="text-[11.5px] leading-relaxed text-error break-words" role="alert">
-            {failure}
-          </p>
-        )}
+        <DialogError id="open-url-failure" message={failure} />
 
-        <div className="flex items-center justify-end gap-2">
+        <div className="dialog-actions">
           <button type="button" className="push-button" onClick={onClose}>
             Cancel
           </button>

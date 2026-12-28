@@ -453,8 +453,9 @@ pub trait AppHost: Send + Sync {
         Err("This Tether does not set up control of real devices.".into())
     }
 
-    /// Uninstalls the test runner from the device and forgets the choice.
-    async fn remove_device_control(&self, device_id: &str) -> Result<String, String> {
+    /// Forgets consent and attempts to uninstall the test runner. A successful removal of
+    /// consent may still have a diagnostic about a runner left on the device.
+    async fn remove_device_control(&self, device_id: &str) -> Result<Option<String>, String> {
         let _ = device_id;
         Err("This Tether does not set up control of real devices.".into())
     }
@@ -481,6 +482,10 @@ pub mod fake {
         /// Whether it sets up control, and the calls it had.
         control: bool,
         control_calls: Mutex<Vec<ControlCall>>,
+        /// A runner left behind after control was removed.
+        pub uninstall_warning: Option<String>,
+        /// Wait for the caller to cancel after starting setup.
+        pub wait_during_setup: bool,
     }
 
     impl Default for FakeAppHost {
@@ -501,6 +506,8 @@ pub mod fake {
                 diagnostics: true,
                 control: false,
                 control_calls: Mutex::default(),
+                uninstall_warning: None,
+                wait_during_setup: false,
             }
         }
     }
@@ -630,10 +637,13 @@ pub mod fake {
                 bundle_prefix.map(str::to_owned),
                 true,
             ));
+            if self.wait_during_setup {
+                std::future::pending::<()>().await;
+            }
             Ok("Tether can now control the device.".into())
         }
 
-        async fn remove_device_control(&self, device_id: &str) -> Result<String, String> {
+        async fn remove_device_control(&self, device_id: &str) -> Result<Option<String>, String> {
             if let Some(message) = self.refusal.lock().unwrap().clone() {
                 return Err(message);
             }
@@ -641,7 +651,7 @@ pub mod fake {
                 .lock()
                 .unwrap()
                 .push((device_id.to_owned(), None, None, false));
-            Ok("Removed Tether's test runner from the device.".into())
+            Ok(self.uninstall_warning.clone())
         }
     }
 }

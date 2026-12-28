@@ -1,3 +1,4 @@
+import { MacCheckbox } from '../ui/MacControls.tsx';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { Device } from '../types.ts';
 import type { Connection } from '../lib/connection.ts';
@@ -169,7 +170,7 @@ export function StartQA(props: Props) {
         <p>{review.boot && 'Start the device. '}{review.installed ? 'Reinstall' : 'Install'} {build.name} · Build {build.id} on {review.hostName}. Approve the installation on the Mac.</p>
         {review.canClean && build.bundle_id && canClearApp(build.bundle_id, { bundleId: build.bundle_id })
           && ['simulator', 'emulator'].includes(device.kind) && <label className="flex gap-2 items-start">
-          <input type="checkbox" checked={clean} onChange={event => setClean(event.target.checked)} />
+          <MacCheckbox checked={clean} onChange={event => setClean(event.target.checked)} />
           Clear all data for {build.bundle_id} after this install
         </label>}
         <div className="flex justify-end gap-2">

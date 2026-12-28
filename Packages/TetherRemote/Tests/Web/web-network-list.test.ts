@@ -34,7 +34,7 @@ const STUBS: Record<string, string> = {
   // The menu's own wiring is under test, so only the library below it is replaced.
   '@base-ui/react/context-menu': `export const ContextMenu = {
     Root: ({ open, onOpenChange, children }) => h('x-menu', { 'data-open': String(open), onOpenChange }, children),
-    Trigger: ({ render, onContextMenu, onTouchStart }) => h('x-trigger', { onContextMenu, onTouchStart }, render),
+    Trigger: ({ render, onContextMenu, onTouchStart, onTouchEnd }) => h('x-trigger', { onContextMenu, onTouchStart, onTouchEnd }, render),
     Portal: Pass, Positioner: Pass, Popup: Pass,
     Item: ({ disabled, onClick, children }) => h('x-item', { 'data-disabled': disabled ? 'true' : 'false', onClick }, children),
   };`,
@@ -44,7 +44,8 @@ const STUBS: Record<string, string> = {
   };`,
   '../lib/saving.ts': 'export const copyText = async (text) => { copied.push(text); }; export const saveBlob = () => {};',
   '../ui/MacCollapsible.tsx': 'export const MacCollapsibleCard = () => null;',
-  '../ui/MacControls.tsx': `export const MacFilterField = (props) => h('x-filter', props);
+  '../ui/MacControls.tsx': `export const DestructiveButton = (props) => h('button', props);
+    export const MacFilterField = (props) => h('x-filter', props);
     export const MacSegmentedControl = () => null;`,
   '../ui/MacSelect.tsx': 'export const MacSelect = () => null;',
   '../ui/MacSwitch.tsx': 'export const MacSwitch = () => null;',
@@ -132,6 +133,14 @@ async function networkTab(context: TestContext, oldestId = 1) {
       if (!kept) await setOpen(true);
       return { kept, stopped };
     },
+    /** A browser synthesizes a click after touchend unless the menu kept the press. */
+    touchClicksRow() {
+      const trigger = one((node) => node.tagName === 'X-TRIGGER');
+      const currentTarget = { hasAttribute: (key: string) => key === 'data-popup-open' && shared().getAttribute('data-open') === 'true' };
+      let clicks = true;
+      trigger.props.onTouchEnd({ currentTarget, preventDefault: () => { clicks = false; } });
+      return clicks;
+    },
     open: () => shared().getAttribute('data-open') === 'true',
     items: () => items().map((item) => item.textContent + (item.dataset.disabled === 'true' ? ' (off)' : '')),
     choose: async (label: string) => {
@@ -191,9 +200,12 @@ test('where there is no row the browser does what it would without a menu', asyn
 
 test('a long press opens the menu of the row it began on', async (context) => {
   const page = await networkTab(context);
+  assert.ok(page.touchClicksRow());
   await page.press(page.row(4), 'onTouchStart');
   assert.ok(page.open());
+  assert.ok(!page.touchClicksRow());
   await page.choose('Copy URL');
+  assert.ok(page.touchClicksRow());
   assert.deepEqual(copied, ['https://example.com/item/4']);
 });
 

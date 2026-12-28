@@ -11,6 +11,16 @@ import Testing
 /// that control is offered only by a host that serves real devices.
 @Suite("Real devices in the standalone host")
 struct DaemonPhysicalDevicesTests {
+    @Test func browserReportsRunnerProgressAndFailureWithoutSigningDetails() throws {
+        for (state, label) in [(DeviceControlRunnerState.building, "building"), (.starting, "starting"),
+                               (.running, "running"), (.failed("Signing failed for ABCDE12345"), "failed")] {
+            let status = DaemonPhysicalDevices.ControlStatus(enabled: true, live: true, hasTeam: true, state: state)
+            #expect(status.runner == label)
+            let text = String(decoding: try JSONEncoder().encode(status), as: UTF8.self)
+            #expect(!text.contains("ABCDE12345"))
+        }
+    }
+
     private func scratch() throws -> URL {
         let url = URL(filePath: NSTemporaryDirectory()).appending(path: "tether-daemon-physical-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -125,6 +135,41 @@ struct DaemonPhysicalDevicesTests {
         let registry = DeviceRegistry(backends: [physical.backend])
         settings.attach(physical, registry: registry)
         #expect(settings.offersDeviceControl)
+        await #expect(throws: AgentAppRefusal.self) {
+            _ = try await settings.controlStatus(deviceID: "UNKNOWN")
+        }
+        #expect(physical.consent.deviceIDs.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func setupOnlyRollsBackItsOwnConsent(alreadyControlled: Bool) async throws {
+        let state = try scratch()
+        defer { try? FileManager.default.removeItem(at: state) }
+        let physical = DaemonPhysicalDevices(state: state, options: try DaemonOptions.parse([], environment: [:]), interactive: false, project: nil)
+        let registry = DeviceRegistry(backends: [])
+        let udid = "00000000-0000-0000-0000-00000000A001"
+        let device = DeviceDescriptor(
+            id: DeviceID("PHONE"), name: "Test iPhone", kind: .physical, platform: .iOS,
+            osVersion: "27.1", modelName: "iPhone", state: .booted, backendID: PhysicalMapping.backendID
+        )
+        if alreadyControlled { physical.consent.grant(udid: udid, deviceID: device.id) }
+        await #expect(throws: AgentAppRefusal.self) {
+            try await physical.withSetupConsent(for: device, udid: udid, in: registry) {
+                #expect(physical.consent.isSetUp(device.id))
+                throw AgentAppRefusal("Runner build failed.")
+            }
+        }
+        #expect(physical.consent.isSetUp(device.id) == alreadyControlled)
+        let cancelled = Task {
+            try await physical.withSetupConsent(for: device, udid: udid, in: registry) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return .driver
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(physical.consent.isSetUp(device.id) == alreadyControlled)
+        _ = try await physical.withSetupConsent(for: device, udid: udid, in: registry) { .live(installsRunner: false) }
+        #expect(physical.consent.isSetUp(device.id))
     }
 
     @Test func aUSBDeviceIsWhatTheCameraMattersFor() {

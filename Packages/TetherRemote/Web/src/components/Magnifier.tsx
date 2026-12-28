@@ -1,6 +1,8 @@
 // The Magnifier design tool: the loupe over the mirrored screen, and its card in Design Tools.
 // While it is on it has the pointer, so clicks pick a colour instead of reaching the device.
 
+import { Trash2 } from 'lucide-react';
+import { DestructiveButton } from '../ui/MacControls.tsx';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PointerEvent, RefObject } from 'react';
 import { screenCanvas } from '../lib/mirror.ts';
@@ -327,13 +329,9 @@ export function MagnifierCard({ magnifying, onMagnifyingChange }: {
                 onClick={() => void copyText(hex)}
               />
             ))}
-            <button
-              type="button"
-              className="ml-1 text-[11px] text-accent hover:underline"
-              onClick={() => savePreference(RECENT_COLORS_KEY, '')}
-            >
+            <DestructiveButton icon={Trash2} className="small ml-1" onClick={() => savePreference(RECENT_COLORS_KEY, '')}>
               Clear
-            </button>
+            </DestructiveButton>
           </div>
         </div>
       )}

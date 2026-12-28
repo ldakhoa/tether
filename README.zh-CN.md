@@ -205,7 +205,7 @@ codex mcp add tether -- /Applications/Tether.app/Contents/MacOS/tether-mcp
 <details>
 <summary>设置 Apple 和 Android 设备</summary>
 
-- **Apple** — 使用模拟器、构建应用或运行可选的 UI 测试运行器需要 Xcode。请将 iPhone 或 iPad 与 Mac 配对，开启开发者模式，解锁设备，然后在 Tether 中选择 **Set Up Control…**。
+- **Apple** — 使用模拟器、构建应用或运行可选的 UI 测试运行器需要 Xcode。请将 iPhone 或 iPad 与 Mac 配对，开启开发者模式，解锁设备，然后在 Mac 应用或[独立运行的浏览器页面](docs/standalone.md#real-iphones-and-ipads)中选择 **Set Up Control…**。
 - **Android** — 安装 Android SDK Platform-Tools。使用真机时请授权 USB 调试，使用模拟器时请安装模拟器和系统映像。
 
 iOS 模拟器和 Android 设备支持实时日志，iPhone 和 iPad 真机暂不支持。

@@ -4,6 +4,7 @@ import { Link2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { ConnectionState } from '../types.ts';
+import { useModal } from '../ui/MacDialog.tsx';
 
 interface PairDialogProps {
   open: boolean;
@@ -16,7 +17,7 @@ const CODE_DIGITS = 6;
 const SESSION_DIGITS = 42;
 
 export function PairDialog({ open, state, normalizeCode, onSubmit }: PairDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const dialogRef = useModal(open);
   const inputRef = useRef<HTMLInputElement>(null);
   const [codeValue, setCodeValue] = useState('');
   const [rateLimitedUntil, setRateLimitedUntil] = useState(0);
@@ -46,14 +47,9 @@ export function PairDialog({ open, state, normalizeCode, onSubmit }: PairDialogP
   }, [rateLimitedUntil]);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
     if (open) {
-      if (!dialog.open) dialog.showModal();
       inputRef.current?.focus();
       inputRef.current?.select();
-    } else if (dialog.open) {
-      dialog.close();
     }
   }, [open, state]);
 
@@ -88,6 +84,7 @@ export function PairDialog({ open, state, normalizeCode, onSubmit }: PairDialogP
       className="dialog"
       aria-labelledby="pair-title"
       aria-describedby="pair-description"
+      closedby="none"
       onCancel={(event) => event.preventDefault()}
     >
       <form id="pair-form" className="flex flex-col items-center gap-3 text-center" onSubmit={handleSubmit}>
@@ -118,7 +115,7 @@ export function PairDialog({ open, state, normalizeCode, onSubmit }: PairDialogP
           disabled={isPairing}
           value={codeValue}
           onChange={(event) => setCodeValue(event.target.value)}
-          className="w-full h-[54px] mt-1 px-3 rounded-[12px] border border-input-border bg-input-bg text-[28px] font-semibold tracking-[0.16em] text-center text-primary tabular-nums placeholder:text-tertiary focus:outline-none focus:border-accent focus:ring-3 focus:ring-accent/35 disabled:text-secondary transition-colors"
+          className="appearance-none w-full h-[54px] mt-1 px-3 rounded-[12px] border border-input-border bg-input-bg text-[28px] font-semibold tracking-[0.16em] text-center text-primary tabular-nums placeholder:text-tertiary focus:outline-none focus:border-accent focus:ring-3 focus:ring-accent/35 disabled:text-secondary transition-colors"
         />
         <p
           id="pair-message"
@@ -132,7 +129,7 @@ export function PairDialog({ open, state, normalizeCode, onSubmit }: PairDialogP
           <button
             id="pair-submit"
             type="submit"
-            className="push-button primary h-[30px] px-5 text-[13px]"
+            className="push-button primary"
             disabled={submitDisabled}
           >
             {isPairing ? 'Pairing…' : 'Pair'}

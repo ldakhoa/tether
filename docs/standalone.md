@@ -359,7 +359,19 @@ whose app was refused, uses screenshots instead, which is much slower, and says 
 device is on USB; allow the app in System Settings ▸ Privacy & Security ▸ Camera and start the host
 again. [Real iPhones and iPads](devices.md#real-iphones-and-ipads) says which source is used when.
 
-A device is only mirrored until you set up control of it, naming the device:
+A device starts in view-only mode. When someone can answer in the terminal running
+`tether serve`, open **Info** or the device’s menu in the paired browser and choose
+**Set Up Control…**. Check pairing, Developer Mode and the lock state, then choose **Set Up**
+and approve that device in the terminal. On supported devices, leave **Team** at **None** to
+use live input without installing anything. **Cancel** or Escape stops a pending setup.
+If adding the optional test runner fails or you cancel it, existing control stays on.
+
+Open **Control Settings…** to install the optional test runner or **Remove Control**. Each
+change needs a new approval in the host terminal. The page can use a team already configured
+on the host or you can enter a team ID and bundle ID prefix. The host remembers those choices.
+A browser paired with Tether.app uses the Mac window for setup. Fleet pages do not offer setup.
+
+You can also name the device on the command line.
 
 ```sh
 tether control on "Test iPhone"                     # let Tether control this device
@@ -388,8 +400,7 @@ tether control off "Test iPhone"                    # stop controlling it, and r
   first build takes a few minutes, so raise the command's `--timeout` if it gives up first.
 - The runner's project comes with the tools, in `driver/` beside `bin/`; the host builds a copy of
   it in its state folder.
-- Until control is set up, a touch on the browser page shows why nothing happened, and `tether` and
-  agents get the same reason: run `tether control on <device>`. Agents have the matching tools,
+- A tap on a view-only screen offers setup when the host supports it. Agents have the matching tools,
   `set_up_device_control` and `remove_device_control`, which they use only when you ask.
 
 ### Remembering an unlock code

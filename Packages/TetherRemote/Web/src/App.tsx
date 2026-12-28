@@ -6,6 +6,7 @@ import { EMULATOR, takeOpening } from './lib/bookedScreen.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { flushSync } from 'react-dom';
+import { LogOut } from 'lucide-react';
 import { Connection, isLost } from './lib/connection.ts';
 import { Credentials } from './lib/credentials.ts';
 import {
@@ -13,7 +14,7 @@ import {
 } from './lib/devices.ts';
 import { FoldSender } from './lib/foldSender.ts';
 import { foldableDisplayLabel } from './lib/frame.ts';
-import { InputController, stagePoint } from './lib/input.ts';
+import { InputController, isEditableTarget, stagePoint } from './lib/input.ts';
 import { LiveStore, TouchStore, createStatisticsStore } from './lib/liveStore.ts';
 import { canHoldButtons, sameButtons, toolButtonName } from './lib/frameButtons.ts';
 import type { PlacedButton } from './lib/frameButtons.ts';
@@ -24,6 +25,7 @@ import { SideButtons } from './components/SideButtons.tsx';
 import { CrownTurner, hasDigitalCrown, rotateCrownArguments } from './lib/crown.ts';
 import { acceptsMedia } from './lib/mediaUpload.ts';
 import { keepRoutes } from './lib/routes.ts';
+import { keepDebugOptions } from './lib/simulatorTools.ts';
 import { formatBytes } from './lib/network.ts';
 import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
 import { ScreenUnlockButton, UnlockButton } from './components/PasscodeKeypad.tsx';
@@ -66,7 +68,6 @@ import {
   ERASE_TOOL as ERASE_SIMULATOR_TOOL,
   SET_SETTING_TOOL,
   SYSTEM_ACTION_TOOL,
-  assistantButton,
   canRequestUnlock,
   buttonNote,
   canMute,
@@ -142,6 +143,8 @@ import type {
 import { Titlebar } from './components/Titlebar.tsx';
 import type { DevicesLayout } from './components/Titlebar.tsx';
 import { deviceTools } from './lib/deviceTools.ts';
+import { DeviceControlDialog } from './components/DeviceControlDialog.tsx';
+import { offersControl, readControl, requestSetup, SET_UP, type ControlStatus } from './lib/deviceControl.ts';
 import { Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
@@ -578,6 +581,9 @@ function RemoteApp() {
   const [recording, setRecording] = useState<{ deviceId: string; startedAt: number } | null>(null);
   const [hostRecordingBusy, setHostRecordingBusy] = useState(false);
   const [captureSession, setCaptureSession] = useState<string | null>(null);
+  const [controlId, setControlId] = useState<string | null>(null);
+  const [controlHint, setControlHint] = useState<string | null>(null);
+  const [controlStates, setControlStates] = useState(new Map<string, ControlStatus>());
   const [toastMessage, setToastMessage] = useState('');
   const [pairDialogRequested, setPairDialogRequested] = useState(false);
 
@@ -641,6 +647,7 @@ function RemoteApp() {
   const toastTimerRef = useRef(0);
   const showToast = useCallback((message: string) => {
     clearTimeout(toastTimerRef.current);
+    setControlHint(null);
     setToastMessage(message);
     toastTimerRef.current = setTimeout(() => setToastMessage(''), 6000);
   }, []);
@@ -1062,12 +1069,20 @@ function RemoteApp() {
         say: showToast,
       });
       // The single view's input, and each canvas device's, are made alike.
+      const hintControl = (id: string) => {
+        const device = devicesRef.current.find(entry => entry.id === id);
+        if (!device || !offersControl(device, new Set(offeredToolsRef.current.map(tool => tool.name)))) return false;
+        showToast(`${device.name} is view only.`);
+        setControlHint(device.id);
+        return true;
+      };
       const makeInput = (shown: Mirror, target: HTMLElement, touches: TouchStore) => new InputController({
         protocol,
         connection,
         mirror: shown,
         stage: target,
         touchVisuals: touches,
+        onViewOnlyTap: hintControl,
         prepareText: (text) => {
           const typed = normalizeText(text);
           const device = devicesRef.current.find((entry) => entry.id === shown.deviceId);
@@ -1222,6 +1237,7 @@ function RemoteApp() {
         // Input has no reply: the host says once why a device refused it.
         connection.on('inputRefused', ({ deviceId, message }: { deviceId: string; message: string }) => {
           const device = devicesRef.current.find((entry) => entry.id === deviceId);
+          if (/control is not set up|tether control on/i.test(message) && hintControl(deviceId)) return;
           showToast(inputRefusedNotice(device?.name, message));
         }),
         connection.on('sessionLinks', ({ links }: { links: [string, string][] }) => setSessionLinks(new Map(links))),
@@ -1233,6 +1249,7 @@ function RemoteApp() {
           setReviewHost(null);
           toolsSession += 1;
           setCaptureSession(null);
+          setControlId(null);
           input.cancelAll();
           copier.reset();
           setDevicesReady(false);
@@ -1579,9 +1596,10 @@ function RemoteApp() {
   }, []);
 
   /** Calls a tool on one device. */
-  const callDeviceTool = useCallback(async (deviceId: string, tool: string, args: Record<string, unknown>) => {
+  const callDeviceTool = useCallback(async (deviceId: string, tool: string, args: Record<string, unknown>, signal?: AbortSignal) => {
     const connection = connectionRef.current;
     if (!connection) throw new Error('Not connected to Tether.');
+    if (tool === SET_UP && signal) return requestSetup(connection, deviceId, args, signal);
     return connection.request((requestId) => callToolMessage(requestId, deviceId, tool, args));
   }, []);
 
@@ -1641,6 +1659,35 @@ function RemoteApp() {
     }
   }, [callDeviceTool, putCycle, stepCycle]);
 
+  const controlDevices = devices.filter(device => offersControl(device, toolNameSet)
+    && !heldReason(device.name, sessionsSnapshot.byDevice.get(device.id)));
+  const controlDevice = controlDevices.find(device => device.id === controlId);
+  // A tool request can acquire a session. Never claim a free phone to update a menu label.
+  const controlIds = JSON.stringify(controlDevices.filter(device => pageSessions.controlKey(device.id)).map(device => device.id));
+  useEffect(() => {
+    if (controlId) {
+      if (!controlDevice) setControlId(null);
+      return;
+    }
+    const ids: string[] = JSON.parse(controlIds);
+    let current = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      const states = new Map<string, ControlStatus>();
+      // A session has a small concurrency limit. Leave room for mirror tools.
+      for (const id of ids) {
+        if (!current) return;
+        try { states.set(id, await readControl(callDeviceTool, id, pageSessions)); }
+        catch { /* Opening the sheet retries and shows the reason. */ }
+      }
+      if (!current) return;
+      setControlStates(states);
+      if (ids.length) timer = setTimeout(refresh, 15000);
+    }
+    void refresh();
+    return () => { current = false; clearTimeout(timer); };
+  }, [controlIds, controlId, controlDevice, callDeviceTool]);
+
   const deviceActions = useCallback((device: Device): DeviceAction[] => {
     const mirroring = mirrorView.deviceId === device.id && mirrorView.status !== 'idle';
     const mirrorStopped = stoppedMirrorId === device.id && selectedId === device.id;
@@ -1649,8 +1696,10 @@ function RemoteApp() {
     const entries = deviceRowMenu(device, {
       tools: toolNameSet, mirroring, mirrorStopped, canCopy, canOpenWindow: typeof window.open === 'function', busy,
       held: heldReason(device.name, sessionsSnapshot.byDevice.get(device.id)),
+      canvas: canvas.isMember(device.id) ? 'member' : addRefusal(canvas.members) ? 'full' : 'available',
+      control: controlStates.get(device.id),
     });
-    const actions: DeviceAction[] = entries.map((entry) => (entry === 'separator'
+    return entries.map((entry) => (entry === 'separator'
       ? entry
       : {
         label: entry.label,
@@ -1659,19 +1708,7 @@ function RemoteApp() {
         reason: entry.reason,
         onClick: () => runRowActionRef.current(device, entry.action),
       }));
-    const onCanvas = canvas.isMember(device.id);
-    return [
-      ...actions,
-      'separator',
-      onCanvas
-        ? { label: 'Remove from Canvas', onClick: () => removeFromCanvasRef.current(device.id) }
-        : {
-          label: 'Add to Canvas',
-          disabled: Boolean(addRefusal(canvas.members)),
-          onClick: () => addToCanvasRef.current(device, false),
-        },
-    ];
-  }, [toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorId, selectedId, bootingIds, shuttingDownIds, cycles, canvas, sessionsSnapshot]);
+  }, [controlStates, toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorId, selectedId, bootingIds, shuttingDownIds, cycles, canvas, sessionsSnapshot]);
 
   const emulatorSaved = useCallback((message: string) => {
     setEditingEmulator(null);
@@ -2381,6 +2418,20 @@ function RemoteApp() {
     setToolsTabRequest({ id: 'review' });
   }, [canvas, currentReviewDevice, currentDeviceRegistration, liveDeviceRegistration, reviewOwner]);
 
+  const selectReviewNote = useCallback((id: string | null, openEditor = false) => {
+    // An explicit selection ends “Add Another Region” on the previous note.
+    setReviewAddingToId(null);
+    setReviewSelectedId(id);
+    setReviewEditingId(openEditor ? id : null);
+  }, []);
+
+  const startReviewRegion = useCallback((id: string) => {
+    setReviewSelectedId(id);
+    setReviewAddingToId(id);
+    setReviewEditingId(null);
+    setReviewTool((cur) => (cur === 'select' ? 'rect' : cur));
+  }, []);
+
   const uprightPointsRef = useRef<Size | null>(null);
   const addReviewShape = useCallback((shape: ReviewShape, explicitElements?: ReviewElementAnchor[]) => {
     if (submittingReview.current || !reviewDraftSessionRef.current) return;
@@ -2522,12 +2573,9 @@ function RemoteApp() {
     reviewPending, reviewNotes, reviewContext, reviewLimits, endReview, showToast, removeLocalReviewPending]);
 
   const copyReviewText = useCallback(async (text: string) => {
-    try {
-      await writeClipboard(browserClipboard(), text);
-      showToast('Review Copied. Paste into Claude Code, T3, or Cursor.');
-    } catch (error) {
-      showToast(errorMessage(error));
-    }
+    const copied = await writeClipboard(browserClipboard(), text);
+    showToast(copied ? 'Review copied. Paste it into your agent.' : 'Couldn’t copy the review to the clipboard.');
+    return copied;
   }, [showToast]);
 
   const toggleFrame = useCallback(() => {
@@ -2890,7 +2938,9 @@ function RemoteApp() {
 
   const askToShutDown = useCallback((device: Device) => setShutdownAsked(device.id), []);
   useEffect(() => {
-    keepRoutes(new Set(devices.filter((device) => device.state === 'booted').map((device) => device.id)));
+    const running = new Set(devices.filter((device) => device.state === 'booted').map((device) => device.id));
+    keepRoutes(running);
+    keepDebugOptions(running);
   }, [devices]);
 
   // Gone when the device leaves the list, or a wiped one starts, while the question is up.
@@ -2985,14 +3035,22 @@ function RemoteApp() {
     window.open(deviceWindowURL(location.href, device.id), '_blank', windowFeatures(window.outerWidth, window.outerHeight));
   };
 
+  function openControl(id: string) {
+    pageSessions.open(id);
+    setControlId(id);
+  }
+
   const runRowAction = (device: Device, action: RowAction) => {
     switch (action) {
       case 'openInNewWindow': openDeviceWindow(device); break;
+      case 'addToCanvas': addToCanvasRef.current(device, false); break;
+      case 'removeFromCanvas': removeFromCanvasRef.current(device.id); break;
       case 'reconnect':
         if (selectedIdRef.current !== device.id) selectDevice(device.id);
         reconnectMirror();
         break;
       case 'stopMirroring': stopMirroring(device); break;
+      case 'control': openControl(device.id); break;
       case 'copyIdentifier': void copyIdentifier(device); break;
       case 'rename':
       case 'clone': setNameAsked({ id: device.id, kind: action }); break;
@@ -3151,10 +3209,7 @@ function RemoteApp() {
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (gridActive || viewInspectorOpen || !event.metaKey) return;
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
-        return;
-      }
+      if (isEditableTarget(event.target)) return;
       if (event.altKey && event.code === 'KeyI' && inspectorAvailable) {
         if (fleet && (event.isComposing || event.defaultPrevented || hasOpenDialog(document))) return;
         event.preventDefault();
@@ -3196,8 +3251,7 @@ function RemoteApp() {
     if (gridActive || capturesKeyboard || !canShakeSelected) return undefined;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (!isShakeShortcut(event)) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, dialog[open]')) return;
+      if (isEditableTarget(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) void shake();
@@ -3451,10 +3505,15 @@ function RemoteApp() {
                   form.reset();
               }}>
                 <input aria-label="Text to type" name="text" required maxLength={4096} autoComplete="off"
-                  className="min-w-0 rounded-md border border-input-border bg-input-bg px-2 py-1" placeholder="Type on device" />
-                <button className="text-accent" type="submit">Send</button>
+                  className="mac-input min-w-0" placeholder="Type on device" />
+                <button className="push-button primary" type="submit">Send</button>
               </form>}
-              <a className="text-accent" href="/#sessions">{connected ? 'End booking' : 'Back to Sessions'}</a>
+              {connected ? (
+                <a className="push-button destructive text-error" href="/#sessions">
+                  <LogOut className="size-3.5 shrink-0" aria-hidden />
+                  End booking
+                </a>
+              ) : <a className="push-button" href="/#sessions">Back to Sessions</a>}
             </header>
           ) : <Titlebar
             menuTools={menuTools}
@@ -3657,19 +3716,11 @@ function RemoteApp() {
                 onColorChange={setReviewColor}
                 onToggleSnap={() => setReviewSnap((prev) => !prev)}
                 onUndo={undoReview}
-                onSelectNote={(id, openEditor) => {
-                  setReviewSelectedId(id);
-                  setReviewEditingId(openEditor ? id : null);
-                }}
+                onSelectNote={selectReviewNote}
                 onAddShape={addReviewShape}
                 onUpdateNote={updateReviewNote}
                 onDeleteNote={deleteReviewNote}
-                onStartAddRegion={(id) => {
-                  setReviewSelectedId(id);
-                  setReviewAddingToId(id);
-                  setReviewEditingId(null);
-                  setReviewTool((cur) => (cur === 'select' ? 'rect' : cur));
-                }}
+                onStartAddRegion={startReviewRegion}
                 onCancelAddRegion={() => setReviewAddingToId(null)}
                 onCloseEditor={() => setReviewEditingId(null)}
                 onDone={endReview}
@@ -3740,6 +3791,10 @@ function RemoteApp() {
           <span className="visually-hidden" role="status">{shown ? `${shown.request.title}. ${shown.request.message}` : ''}</span>
           <div id="toast" className="toast" role="alert" hidden={!toastMessage}>
             {toastMessage}
+            {controlHint && controlDevices.some(d => d.id === controlHint) &&
+              <button type="button" className="push-button ml-2" onClick={() => { openControl(controlHint); setToastMessage(''); }}>
+                Set Up Control…
+              </button>}
           </div>
           <AppInstallLayer apps={appInstall} />
           <RecordingLayer recording={browserRecording} />
@@ -3773,6 +3828,10 @@ function RemoteApp() {
         </main>
 
         {!booked && <ToolsPanel
+          control={!selectedHeld && selectedDevice && offersControl(selectedDevice, toolNameSet) ? {
+            status: controlStates.get(selectedDevice.id),
+            open: () => openControl(selectedDevice.id),
+          } : undefined}
           offeredTools={offeredTools}
           open={!gridActive && toolsOpen}
           reviewBuildId={reviewEnded ? null : sharedBuild}
@@ -3824,16 +3883,8 @@ function RemoteApp() {
             onStartReview: startReview,
             onEditSavedReview: editSavedReview,
             onCancelReview: endReview,
-            onSelectNote: (id, openEditor) => {
-              if (openEditor !== undefined) {
-                setReviewSelectedId(id);
-                setReviewEditingId(openEditor ? id : null);
-                return;
-              }
-              const alreadySelected = reviewSelectedId === id;
-              setReviewSelectedId(id);
-              setReviewEditingId(alreadySelected ? id : null);
-            },
+            onSelectNote: (id, openEditor = reviewSelectedId === id) => selectReviewNote(id, openEditor),
+            onStartAddRegion: startReviewRegion,
             onDeleteNote: deleteReviewNote,
             onContextChange: setReviewContext,
             onSubmit: () => submitReview('submitted', reviewEditingReviewId ? undefined : (reviewDraftRequest?.id ?? null)),
@@ -3898,6 +3949,13 @@ function RemoteApp() {
         callHostTool={callHostTool}
         onCreated={simulatorCreated}
       />
+      {controlDevice && <DeviceControlDialog key={controlDevice.id} device={controlDevice} call={callDeviceTool}
+        onClose={() => setControlId(null)}
+        onChange={id => {
+          if (canvasActiveRef.current) canvasEnginesRef.current.get(id)?.restart();
+          else if (selectedIdRef.current === id && stoppedMirrorIdRef.current !== id) reconnectMirror();
+        }}
+      />}
       <EditEmulatorDialog
         device={editingEmulator}
         onClose={() => setEditingEmulator(null)}
@@ -3921,7 +3979,7 @@ function RemoteApp() {
           if (nameAsked?.kind === 'clone') {
             const id = createdSimulatorId(message);
             if (id) selectDevice(id);
-            else showToast('Simulator cloned.');
+            else showToast('Simulator duplicated.');
             return;
           }
           showToast(message);

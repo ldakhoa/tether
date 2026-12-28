@@ -205,7 +205,7 @@ Across all four device types, you can mirror the screen, take screenshots, build
 <details>
 <summary>Set up Apple and Android devices</summary>
 
-- **Apple** — Install Xcode for simulators, builds and the optional UI test runner. For a real iPhone or iPad, pair it with your Mac, enable Developer Mode, unlock it and choose **Set Up Control…** in Tether.
+- **Apple** — Install Xcode for simulators, builds and the optional UI test runner. For a real iPhone or iPad, pair it with your Mac, enable Developer Mode, unlock it and choose **Set Up Control…** in the Mac app or the [standalone browser page](docs/standalone.md#real-iphones-and-ipads).
 - **Android** — Install Android SDK Platform-Tools. Authorize USB debugging on a real device, or install the emulator and a system image.
 
 Live logs are available on iOS simulators and Android, but not yet on real iPhones or iPads.

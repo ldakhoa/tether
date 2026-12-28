@@ -1,4 +1,5 @@
-import { Loader2 } from 'lucide-react';
+import { Loader2, Trash2 } from 'lucide-react';
+import { DestructiveButton } from '../ui/MacControls.tsx';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import type { InputController } from '../lib/input.ts';
@@ -14,6 +15,7 @@ interface RecordingNotice {
   preparing?: boolean;
   error?: boolean;
   file?: File;
+  unsaved?: boolean;
 }
 
 export function useSessionRecording(
@@ -101,6 +103,7 @@ export function useSessionRecording(
     if (!notice?.file) return;
     try {
       saveBlob(notice.file, notice.file.name);
+      if (notice.unsaved) setNotice({ text: 'Downloading the recording.', file: notice.file });
     } catch (error) {
       setNotice({ ...notice, error: true, text: `Couldn’t download the recording. ${errorMessage(error)}` });
     }
@@ -113,13 +116,17 @@ export function RecordingLayer({ recording }: { recording: ReturnType<typeof use
   const { notice, saving, discard, download, cancelUpload } = recording;
   if (!notice) return null;
   return (
-    <div className="fixed top-14 left-1/2 z-50 flex w-max max-w-[min(90vw,560px)] -translate-x-1/2 items-center gap-2 rounded-lg border border-separator bg-elevated px-3 py-2 shadow-lg">
+    <div className="fixed top-14 left-1/2 z-50 flex flex-wrap w-max max-w-[min(90vw,560px)] -translate-x-1/2 items-center gap-2 rounded-lg border border-separator bg-elevated px-3 py-2 shadow-lg">
       {(saving || notice.preparing) && <Loader2 className="size-4 flex-none animate-spin" aria-hidden />}
       <p role={notice.error ? 'alert' : 'status'}
-        className={`min-w-0 break-words text-[12px] ${notice.error ? 'text-error' : 'text-primary'}`}>{notice.text}</p>
+        className={`min-w-0 flex-[1_1_140px] break-words text-[12px] ${notice.error ? 'text-error' : 'text-primary'}`}>{notice.text}</p>
       {notice.file && <button type="button" className="push-button small flex-none" onClick={download}>Download</button>}
       {notice.file && saving && <button type="button" className="push-button small flex-none" onClick={cancelUpload}>Cancel Upload</button>}
-      {!saving && <button type="button" className="push-button small flex-none" onClick={discard}>{notice.preparing ? 'Cancel' : 'Dismiss'}</button>}
+      {!saving && (notice.unsaved ? (
+        <DestructiveButton icon={Trash2} className="small flex-none" onClick={discard}>Discard Recording</DestructiveButton>
+      ) : (
+        <button type="button" className="push-button small flex-none" onClick={discard}>{notice.preparing ? 'Cancel' : 'Dismiss'}</button>
+      ))}
     </div>
   );
 }

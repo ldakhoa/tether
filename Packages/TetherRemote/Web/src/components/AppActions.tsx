@@ -12,7 +12,7 @@ import type { InstalledAppEntry } from '../lib/tools.ts';
 import { canInspectNotifications, defaultTarget, parseForegroundApp, payloadTarget, readPayloadFile, targetAppGroups } from '../lib/apps.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device } from '../types.ts';
-import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
+import { DestructiveButton, MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { forPeople } from '../lib/wording.ts';
@@ -407,14 +407,9 @@ function PushNotificationCard({ apps, suggested, callTool, onNotifications }: Ca
             />
             {selectedPresetId && (
               <MacTooltip label="Delete saved preset">
-                <button
-                  type="button"
+                <DestructiveButton icon={Trash2}
                   aria-label="Delete saved preset"
-                  onClick={handleDeletePreset}
-                  className="grid place-items-center flex-none w-[26px] h-[26px] rounded-[7px] text-secondary hover:text-error hover:bg-hover transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" strokeWidth={1.85} aria-hidden />
-                </button>
+                  onClick={handleDeletePreset} />
               </MacTooltip>
             )}
           </div>

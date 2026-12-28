@@ -4,6 +4,7 @@ import { replyText } from '../lib/tools.ts';
 import { forPeople } from '../lib/wording.ts';
 import { errorMessage, type CallTool } from '../types.ts';
 import { MacSelect } from '../ui/MacSelect.tsx';
+import { MacSlider } from '../ui/MacSlider.tsx';
 
 const options = (items: string[]) => items.map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) }));
 const conditions = options(elementConditions);
@@ -58,11 +59,12 @@ export function ElementControls({ callTool, toolNames }: { callTool: CallTool; t
       </>}
       {action === 'drag' && field('Drop target', other, setOther)}
       {action === 'set_slider' && (
-        <label className="flex gap-2 items-center text-[12px] tabular-nums">
-          <input className="flex-1 min-w-0 accent-accent" type="range" min="0" max="100" aria-label="Slider percentage"
-            value={percent} disabled={busy} onChange={(event) => setPercent(event.target.valueAsNumber)} />
-          {percent}%
-        </label>
+        <div className="flex gap-2 items-center text-[12px] tabular-nums">
+          <MacSlider className="flex-1" ariaLabel="Slider percentage" ariaValueText={`${percent}%`}
+            min={0} max={100} step={1} value={percent} disabled={busy}
+            onValueChange={(next) => { setPercent(next); setResult(null); }} />
+          <span className="min-w-[4ch] text-right">{percent}%</span>
+        </div>
       )}
       <button className="push-button small primary" type="submit" disabled={!title || busy || !args}>
         {busy ? 'Waiting for device…' : title}

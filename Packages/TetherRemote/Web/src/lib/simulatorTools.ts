@@ -22,6 +22,26 @@ export const CA_DEBUG_OPTIONS = [
 
 export type CADebugOption = typeof CA_DEBUG_OPTIONS[number][0];
 
+// Like the Mac's Core Animation menu, remember successful changes while the simulator runs.
+// Only Slow Animations can also be read back from device settings.
+const debugByDevice = new Map<string, Partial<Record<CADebugOption, boolean>>>();
+
+export function debugOptions(deviceId: string) {
+  return debugByDevice.get(deviceId) ?? {};
+}
+
+export function rememberDebugOption(deviceId: string, option: CADebugOption, enabled: boolean) {
+  const next = { ...debugOptions(deviceId), [option]: enabled };
+  debugByDevice.set(deviceId, next);
+  return next;
+}
+
+export function keepDebugOptions(running: ReadonlySet<string>) {
+  for (const deviceId of debugByDevice.keys()) {
+    if (!running.has(deviceId)) debugByDevice.delete(deviceId);
+  }
+}
+
 export interface PermissionEntry {
   bundle_id: string;
   service: string;
