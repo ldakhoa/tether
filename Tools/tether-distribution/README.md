@@ -141,7 +141,7 @@ The archive's `README.md`, the package's page on npm, is `npm-README.md` here.
 
 The package is also listed in the MCP Registry as `io.github.ldakhoa/tether`, described by
 `server.json` at the repository root. Its `version` and its package's `version` are the release's
-version: change them in the commit that numbers the release. The registry accepts a version only
+version. The [promotion workflow](../../CONTRIBUTING.md#promoting-nightly-to-stable) updates both. The registry accepts a version only
 once npm has it, because it checks that the npm package's `package.json` names the server in
 `mcpName`. After an owner has approved the version on npmjs.com, publish the entry from the
 release's checkout with the registry's publisher CLI (`brew install mcp-publisher`), signing in as
@@ -157,8 +157,9 @@ Clients that install servers from the registry run `npx @tether-cli/tether@<vers
 which `tether.sh` hands to the stdio helper `bin/tether-mcp`. The
 [Claude Code plugin](../../Core/crates/tether-cli/skill/README.md) runs the same command at the
 version its manifest names, because Claude's plugin directory refuses a plugin that runs `@latest`.
-Once npm has the new release, set both `version` and the package version in
-`Core/crates/tether-cli/skill/.claude-plugin/plugin.json` to it. Before that, a plugin that is
+Once npm has the new Stable release, run `python3 Scripts/ci/versions.py plugin` at the
+repository root and commit both updated pins in
+`Core/crates/tether-cli/skill/.claude-plugin/plugin.json`. Before that, a plugin that is
 installed or updated would ask npm for a package it does not have.
 
 The Mac app and the `tether` command share one version number, so one GitHub release carries both:

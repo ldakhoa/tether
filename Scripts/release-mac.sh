@@ -46,10 +46,10 @@
 #   3. The stable feed follows the latest release, so mark each stable release latest (not a
 #      draft or pre-release). While the repository is private the app cannot read it: automatic
 #      checks fail quietly and Check for Updates… says it could not check.
-# Nightly automation supplies TETHER_NIGHTLY_BUILD. For each stable release, raise
-# MARKETING_VERSION and CURRENT_PROJECT_VERSION in Project.swift (the updater
-# compares CFBundleVersion, so it must grow every time), run this script, then the printed
-# command. To sign with a private key from a file instead of the keychain, set
+# Nightly automation supplies TETHER_NIGHTLY_BUILD. The Stable promotion workflow
+# increments stableBuild in Versions.json and syncs Project.swift before packaging.
+# Sparkle compares CFBundleVersion, so that build number must grow every time.
+# To sign with a private key from a file instead of the keychain, set
 # TETHER_SPARKLE_KEY_FILE.
 #
 # The project builds with ad hoc signing and no hardened runtime, so anyone can build it without

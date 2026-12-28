@@ -152,6 +152,53 @@ After a failed upload, start a fresh run on `main`. The workflow chooses a build
 above existing images, including partial publications. If history diverges or a tag exists
 without a published prerelease, inspect the release and tag before retrying.
 
+## Promoting Nightly to Stable
+
+After testing the published Nightly, choose **Actions → Promote Nightly to Stable →
+Run workflow** on `main`. Check the image name in the signing job. The run stops if the
+`nightly` tag and `main` do not both point to the dispatch commit, the feed names a
+different version, or the release tag already exists. If new code landed, wait for the
+next Nightly and test it first.
+
+[Versions.json](Versions.json) sets the Stable version and Sparkle build number and the
+next Nightly version. Promotion takes the Nightly version as-is, increments the Stable
+build and starts the next minor series. For example, 0.9.0 (19) becomes 0.10.0 (20)
+and the next scheduled Nightly builds 0.11.0. Nightly has its own increasing build
+counter. Installed apps stay on their respective channels.
+
+To plan a different target such as 1.0.0, change `nightly` in that file **before**
+building the candidate. Run `python3 Scripts/ci/versions.py sync` and commit the changed
+files together. CI runs `python3 Scripts/ci/versions.py check` against the Mac and iOS
+projects, Cargo workspace and lockfile, Fleet client and MCP manifest. Use
+`python3 Scripts/ci/versions.py promote` in a disposable checkout to preview the
+release diff locally. This only writes files.
+
+### One-time setup
+
+- Allow the Nightly signing runner group to also run
+  `ldakhoa/tether/.github/workflows/promote.yml@refs/heads/main`. Install Node and npm
+  for the standalone package. Restrict the `stable` signing environment and the separate
+  `stable-publish` environment to `main`. Use a required reviewer on `stable` if desired.
+- Give only `stable-publish` a `STABLE_RELEASE_TOKEN` for a release account scoped to this
+  repository with Contents read/write. It must be allowed to push the version commit to
+  `main`, create version tags and publish releases. The release event from this account
+  triggers Linux packaging and npm staging. The signing Mac never receives this token.
+- For automatic Homebrew updates, restrict the `homebrew` environment to `main`, set its
+  `HOMEBREW_TAP_TOKEN` with Contents read/write on `ldakhoa/homebrew-tether` only, and set
+  the repository variable `PUBLISH_HOMEBREW=true`. Otherwise follow the
+  [manual tap instructions](Tools/tether-distribution/README.md).
+
+The Mac rebuilds, signs and notarizes Stable and packages the standalone CLI. The
+publisher checks the planned Git tree and signed feed metadata, pushes the version
+commit and tag atomically, then publishes the disk image, appcast and npm archive as
+the latest release. If the push succeeded but publication failed, keep the tag.
+Check for a draft and finish that release with the same run's artifact (retained for
+14 days). Verify all three assets and mark it latest. Never reuse a version for new code.
+
+Approve the staged package on npm, then follow the [registry and plugin
+steps](Tools/tether-distribution/README.md). The plugin stays pinned to an available
+package until approval.
+
 ## Layout
 
 - `App/`: the macOS app (SwiftUI, Swift 6 with complete strict concurrency, macOS 26). `Sources/`,
