@@ -78,7 +78,7 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 | --- | --- | --- | --- |
 | Run the hub | Yes | Yes | No |
 | Lend iOS, iPadOS and other Apple simulators | Yes | [Experimental iPhone worker for agents](fleet-disposable-workers.md#experimental-single-use-iphone-worker) | No |
-| Lend Android emulators to people in a browser | Yes | No | No |
+| Lend Android emulators to people in a browser | Yes | Yes, with [`screen` enabled](fleet-device-control.md#open-an-android-emulator-in-the-dashboard) | In [WSL 2](fleet-disposable-workers.md#a-windows-pc) with `screen` enabled |
 | Lend Android emulators to agents and CI | Yes | Yes, a new one for each lease | In [WSL 2](fleet-disposable-workers.md#a-windows-pc), as on Linux |
 | Lend real iPhones, iPads and Android phones | Yes | No | No |
 | Run `tether-fleet`, for scripts, CI and agents | Yes | Yes | No |
