@@ -35,7 +35,7 @@ pnpm test
 Use the Fleet theme in [style.css](Web/src/style.css) for workspace content. Use
 `text-sm` (14/20) for headings, row titles and values, and `text-xs` (13/18) for
 supporting text and compact actions. Use weight and color to distinguish headings.
-Reserve `text-caption` for phone tab labels and keycaps.
+Reserve `text-caption` for keycaps.
 
 Use whole Tailwind spacing steps (4px each). The page inset is 8px, the gap
 between sections is 12px and the card inset is 16px. Use `--page-inset`,
@@ -48,7 +48,8 @@ A single header row measures 45px with its divider.
 
 At tablet widths, use the same spacing as desktop. Each expanded sidebar link
 fills a 28px row with a 1px gap between links. Keep the collapsed sidebar links
-44px tall on touch screens and the phone tabs 48px tall. Full-width disclosure
+44px tall on touch screens. Phone tabs center a 24px icon in a 48px tall target
+and keep the label available to screen readers. Full-width disclosure
 rows in Resources use 8px above and below the label on desktop and tablet.
 
 On tablets, adjacent icons in the sidebar and Devices controls share the 4px

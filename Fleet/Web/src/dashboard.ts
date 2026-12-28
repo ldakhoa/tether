@@ -682,8 +682,8 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
 }
 
 /**
- * A navigation link is named by what it shows. Only the collapsed sidebar shows an icon alone, and
- * only there does the link need a name of its own, which a tooltip repeats.
+ * Phone tabs keep their link text available to screen readers. Only the collapsed sidebar
+ * hides that text from everyone, so it needs an explicit name and a tooltip.
  */
 export function navigationNames(label: string, compact: boolean): { 'aria-label'?: string; title?: string } {
   return compact ? { 'aria-label': label, title: label } : {};
