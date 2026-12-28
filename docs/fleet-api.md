@@ -1666,7 +1666,7 @@ only from the hub's own machine while the hub has no public address; otherwise u
 | action | string | `setup`. |
 | name | string | The administrator's name, 1 to 60 characters. |
 | email | string | Their email address. |
-| password | string | At least 8 characters and at most 1,024 bytes. |
+| password | string | At least 8 characters and at most 1,024 bytes, and not one of the [passwords tried first](fleet-security.md#limits-against-abuse). |
 
 ### `POST /api/account` action `sign_in`
 
@@ -1708,7 +1708,7 @@ many there are. If someone else may have known the old password, look through th
 | Status | Meaning |
 | --- | --- |
 | 200 | Done. |
-| 400 | The new password is too short or too long. |
+| 400 | The new password is too short, too long or one of the [passwords tried first](fleet-security.md#limits-against-abuse). |
 | 401 | The current password is wrong. |
 
 **Body**
@@ -2285,7 +2285,7 @@ revoked or expired.
 | action | string | `accept`. |
 | secret | string | The part after `#` in the link. |
 | name | string | Your name, 1 to 60 characters. |
-| password | string | At least 8 characters. |
+| password | string | At least 8 characters and at most 1,024 bytes, and not one of the [passwords tried first](fleet-security.md#limits-against-abuse). |
 
 ### `POST /api/account` action `role`
 

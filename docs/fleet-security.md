@@ -152,7 +152,7 @@ also contain account details, password hashes, hashed access credentials and [lo
 
 | Credential | Lifetime | Kept as | How to end it |
 | --- | --- | --- | --- |
-| Password | Until changed. 8 characters at least, at most 1,024 bytes. | A salted PBKDF2-HMAC-SHA512 hash, 220,000 rounds, in `hub.json`. | A reset link lasts 2 hours. |
+| Password | Until changed. 8 characters at least, at most 1,024 bytes, and not one of the [passwords tried first](#limits-against-abuse). | A salted PBKDF2-HMAC-SHA512 hash, 220,000 rounds, in `hub.json`. | A reset link lasts 2 hours. |
 | Invitation link for an account | 7 days | Only its hash in `hub.json`. With [email delivery](fleet-people.md#email-invitations-and-password-resets), the selected relay and recipient also receive the link. | Revoke the pending invitation or issue another one. |
 | Password reset link | 2 hours | Only its hash in `hub.json`. Email delivery has the same disclosure as an invitation. | Revoke the reset, issue another one or change the password. |
 | Shared invitation link | Until it is removed with `tether-hub invite remove`, or until the hub's first administrator account is created, which turns shared invitations off. See [Shared invitations](fleet-people.md#shared-invitations-without-accounts) | In `hub.json`. | `tether-hub invite remove`, which also signs out every browser that joined with it. A removed link answers "This invite link is not valid (any more). …" |
@@ -687,6 +687,14 @@ whole store is limited to 20,480 MiB, both set in **Settings → Defaults**. See
   (HTTP 429). Only four password checks run at once for people who are not signed in, and a
   sign-in that cannot start within 5 seconds is also answered 429. The hub keeps the failures of
   4,096 account and address pairs in full, and the waits of up to 200,000 more.
+- **Passwords.** The waits leave someone who guesses a few hundred tries a day for an account
+  from each address they have, so no account may have a password those tries would go to: a
+  common word, alone or with a few digits and signs around it (`Welcome@2026`, `P@ssw0rd!`), one
+  character or group repeated, or a run along the keyboard, the alphabet or the digits
+  (`qwerty123`, `1qaz2wsx`). The hub knows a short list of English words and nothing about the
+  person, so a name or a birthday still passes, and a password chosen before this rule stays
+  until it is changed. The hub has no second factor of its own: where you need one, put the hub
+  behind a [sign-in proxy](fleet-proxy.md) whose provider asks for it.
 - **Account changes.** Four changes by signed-in members run at once (passwords, roles, invitations,
   tokens, removing a member), and one per member: a member who sends many at once waits behind
   their own, and holds up nobody else's. Four more of a member's changes may wait for their turn;

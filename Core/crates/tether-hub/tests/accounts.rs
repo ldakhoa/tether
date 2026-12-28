@@ -980,6 +980,35 @@ async fn setup_is_local_once_and_turns_off_shared_links() {
     );
 }
 
+/// The passwords that are tried first against any sign-in cannot be chosen: not for the first
+/// account, not with an invitation and not as a new password.
+#[tokio::test]
+async fn a_password_anyone_would_try_first_is_refused_wherever_one_is_chosen() {
+    let fleet = Fleet::start("account-guessable").await;
+    let refused = |answer: Answer| {
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.text());
+        let error = answer.json()["error"].as_str().unwrap().to_owned();
+        assert!(error.contains("first anyone would try"), "{error}");
+    };
+    let mut first = setup();
+    first["password"] = json!("Welcome@2026");
+    refused(action(&fleet, "", first).await);
+    // Nothing was set up, and the invitation below stays good after a refusal too.
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let link = invite(&fleet, &admin, "qa").await;
+    let mut join = accept(&link);
+    join["password"] = json!("qwerty123");
+    refused(action(&fleet, "", join).await);
+    let member = cookie(action(&fleet, "", accept(&link)).await);
+
+    let change = |new: &str| json!({"action":"password", "current":"new password", "password":new});
+    for tried_first in ["tether12345", "P@ssw0rd!", "abcabcabc", "1qaz2wsx"] {
+        refused(action(&fleet, &member, change(tried_first)).await);
+    }
+    let changed = action(&fleet, &member, change("a longer walk home")).await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.text());
+}
+
 #[tokio::test]
 async fn invitations_are_single_use_and_changes_interrupt_live_connections() {
     let fleet = Fleet::start("account-invites").await;

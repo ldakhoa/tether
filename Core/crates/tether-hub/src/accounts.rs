@@ -22,6 +22,7 @@ pub(crate) mod administrator;
 pub(crate) mod cli_logins;
 pub(crate) mod email_change;
 pub(crate) mod few;
+mod guessable;
 mod logo;
 pub(crate) mod open_owner;
 mod picture;
@@ -1114,6 +1115,9 @@ pub(crate) fn check_password(text: &str) -> Result<(), Error> {
         return Err(Error::Invalid(
             "Use a password with at least 8 characters and at most 1,024 bytes.",
         ));
+    }
+    if guessable::tried_first(text) {
+        return Err(Error::Invalid(guessable::REFUSAL));
     }
     Ok(())
 }
