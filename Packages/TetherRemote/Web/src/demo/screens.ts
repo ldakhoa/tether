@@ -2,7 +2,7 @@
 //
 // Every picture is a screenshot of Lakeside (Tools/LakesideDemo) on a simulator or an emulator,
 // kept as WebP beside this file in `screens/` at `PICTURE_SCALE` pixels per point and made from a
-// capture by `npm run screens` (scripts/screens.ts). Lakeside's photos come from Unsplash and are
+// capture by `pnpm run screens` (scripts/screens.ts). Lakeside's photos come from Unsplash and are
 // credited in Tools/LakesideDemo/README.md.
 //
 // A device has one layout per way it is held (`portrait`, and `landscape` if it turns). A layout
@@ -307,7 +307,7 @@ export interface DeviceSpec {
   process: string;
 }
 
-/** Pixels per point of the pictures in `screens/`, made by `npm run screens`. */
+/** Pixels per point of the pictures in `screens/`, made by `pnpm run screens`. */
 export const PICTURE_SCALE = 2;
 
 const picture = (file: string) => new URL(`./screens/${file}.webp`, import.meta.url);

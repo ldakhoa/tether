@@ -22,6 +22,7 @@ PREFIX ?= $(HOME)/.local
 ARGS ?=
 
 HEAVY := Scripts/heavy.sh
+WEB := Packages/TetherRemote/Web
 # Skips whole-program optimization of the Rust libraries (see Scripts/lib/rust-bindings.sh).
 # `make core RUST_FAST=` builds them the way a release does.
 RUST_FAST ?= 1
@@ -55,7 +56,7 @@ help: ## List these commands
 	@printf 'Each script in Scripts/ and App/Scripts/ explains itself in the comment at its top.\n'
 
 .PHONY: doctor
-doctor: ## Check that Xcode, Tuist and Rust are installed
+doctor: ## Check Xcode, Tuist, Rust and the browser build tools
 	@ok=1; \
 	need() { \
 		if command -v "$$1" >/dev/null; then printf '  ok       %s\n' "$$1"; \
@@ -64,6 +65,8 @@ doctor: ## Check that Xcode, Tuist and Rust are installed
 	need xcodebuild "install Xcode and run: sudo xcode-select -s /Applications/Xcode.app"; \
 	need tuist "see https://tuist.dev"; \
 	need cargo "install Rust from https://rustup.rs"; \
+	need node "install Node.js 22.18 or later"; \
+	need pnpm "brew install pnpm"; \
 	if command -v rustup >/dev/null; then \
 		source Scripts/lib/rust-bindings.sh; \
 		installed="$$(rustup target list --installed)"; \
@@ -115,8 +118,12 @@ standalone-cli: ## Build only the standalone daemon and command-line tools
 standalone-web: ## Build only the standalone browser assets
 	$(HEAVY) Scripts/build-standalone.sh --web-only
 
-web-demo: remote-core ## Build the browser page's demo (made-up devices) into build/web-demo
-	cd Packages/TetherRemote/Web && ../../../$(HEAVY) npm run build:demo
+.PHONY: web-client
+web-client: ## Build the browser pages and WebAssembly without the Swift bindings
+	$(HEAVY) Scripts/build-remote-core.sh --web-only
+
+web-demo: web-client ## Build the browser page's demo (made-up devices) into build/web-demo
+	$(HEAVY) pnpm --dir $(WEB) run build:demo
 
 install-cli: standalone-cli ## Install the CLI and MCP tools into PREFIX (default ~/.local)
 	$(HEAVY) Scripts/install-standalone.sh --prefix "$(PREFIX)"
@@ -220,17 +227,21 @@ test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore,
 	done; \
 	if (( $${#failed[@]} )); then echo "error: tests failed in: $${failed[*]}" >&2; exit 1; fi
 
-.PHONY: fleet-web test-fleet-web test-web
-fleet-web: ## Build only the Fleet dashboard with Node
-	$(FLEET_HEAVY) npm --prefix Fleet/Web ci --no-audit --no-fund
-	$(FLEET_HEAVY) npm --prefix Fleet/Web run build
+.PHONY: fleet-web fleet-docs test-fleet-web test-web
+fleet-web: ## Build only the Fleet dashboard
+	$(FLEET_HEAVY) pnpm --dir Fleet/Web install --frozen-lockfile
+	$(FLEET_HEAVY) pnpm --dir Fleet/Web run build
+
+fleet-docs: ## Build the Fleet guides with VitePress
+	$(FLEET_HEAVY) pnpm --dir Tools/fleet-docs install --frozen-lockfile
+	$(FLEET_HEAVY) pnpm --dir Tools/fleet-docs run build
 
 test-fleet-web: fleet-web ## Check the dashboard without a device or WebAssembly
-	$(FLEET_HEAVY) npm --prefix Fleet/Web test
+	$(FLEET_HEAVY) pnpm --dir Fleet/Web run test
 
-test-web: remote-core ## Build and test the browser client
-	$(HEAVY) node --test --import ./Packages/TetherRemote/Web/scripts/testLimit.ts 'Packages/TetherRemote/Tests/Web/*.test.ts'
-	$(HEAVY) npm --prefix Fleet/Web test
+test-web: web-client ## Build and test both browser clients
+	$(HEAVY) pnpm --dir $(WEB) run test
+	$(HEAVY) pnpm --dir Fleet/Web run test
 	$(HEAVY) node --test 'Tools/tether-middleware/test/*.test.mjs'
 
 .PHONY: bench-web

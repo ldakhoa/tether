@@ -124,10 +124,13 @@ builds `tether-remote-wasm` and `tether-h264-wasm` with the `wasm-release` profi
 size for the protocol and speed for video), runs `wasm-bindgen --target web`
 on each into `Packages/TetherRemote/Web/src/pkg/`, and builds the page in
 `Packages/TetherRemote/Web` with Vite into `Packages/TetherRemote/Sources/TetherRemoteHost/Web/`,
-which the package bundles (all gitignored; see `Packages/TetherRemote/Web/README.md`). So it also
-needs Node.js `>=22.18.0` (the script uses the first suitable one
-on `PATH`, then Homebrew's, runs `npm ci` the first time and after the lockfile changes, and skips
-Vite when no file of the page changed), and:
+which the package bundles. The [browser build](../Packages/TetherRemote/Web/README.md#building)
+needs Node.js 22.18 or later and pnpm. The script looks for Node on `PATH` and in Homebrew's
+folders. It runs `pnpm install --frozen-lockfile` in each web project on the first build and
+when that project's `package.json` or `pnpm-lock.yaml` changes. It skips Vite when both pages
+are up to date.
+
+Install the WebAssembly target and command-line tool from the repository root.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -136,8 +139,8 @@ cargo install wasm-bindgen-cli --version <the crate's wasm-bindgen version> --lo
 
 The CLI's version must equal the `wasm-bindgen` version pinned in
 `crates/tether-remote-wasm/Cargo.toml`; the script stops with the exact command when it does not.
-After a build, `node --test 'Packages/TetherRemote/Tests/Web/*.test.ts'` checks the generated
-modules and the page's source modules. Run `make test-fleet-web` to build and test the
+Run `make test-web` to build and test both browser clients and check the middleware.
+Run `make test-fleet-web` to build and test the
 [Fleet dashboard](../Fleet/README.md) independently.
 
 Protocol version 3 adds the foldable state advertised by `PostureChanged`, the `SetPosture`

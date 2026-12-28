@@ -1,5 +1,5 @@
 name: Prepare a Mac build
-description: Select Xcode, set up Node, identify the SDK and prepare Cargo when needed.
+description: Select Xcode, set up Node and pnpm, identify the SDK and prepare Cargo when needed.
 inputs:
   rust:
     description: Prepare all Rust targets, just the native client, or defer setup until a cache miss
@@ -22,6 +22,14 @@ runs:
       with:
         package-manager-cache: false
         node-version: 26
+
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      with:
+        package_json_file: Packages/TetherRemote/Web/package.json
+        cache: true
+        cache_dependency_path: |
+          Packages/TetherRemote/Web/pnpm-lock.yaml
+          Fleet/Web/pnpm-lock.yaml
 
     - name: Identify the compiler and SDK
       id: build

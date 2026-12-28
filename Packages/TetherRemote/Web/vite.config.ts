@@ -107,7 +107,7 @@ export default defineConfig(({ command, mode }) => {
       modulePreload: { polyfill: false },
       license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
       // No source maps in the app: they would double what it ships and the code is our own.
-      // `npm run dev` serves the sources themselves for debugging.
+      // `pnpm run dev` serves the sources themselves for debugging.
       sourcemap: false,
       reportCompressedSize: false,
     },

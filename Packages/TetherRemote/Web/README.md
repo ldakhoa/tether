@@ -22,23 +22,25 @@ target bundles and `WebClientServer` serves. That folder is generated and not ch
   to browsers that accept them.
 - `scripts/bench.ts`: the headless benchmark of the video stream (see "Measuring the stream").
 
-React, React DOM, TypeScript, Vite and `@vitejs/plugin-react` (MIT licensed, Node.js `>=22.18.0`)
-are pinned in `package-lock.json`.
+Use Node.js 22.18 or later and [pnpm](https://pnpm.io/installation).
+Each web project pins pnpm in `package.json` and its dependencies in `pnpm-lock.yaml`.
 
 ## Building
 
-`Scripts/build-remote-core.sh`, from the repository root, builds everything the page needs: the
-WebAssembly modules, `npm ci` when needed, and `npm run build`, which type-checks the React
-sources before bundling. The main build writes the device page first. Fleet's build
+From the repository root, `make web-client` builds the WebAssembly modules and both pages.
+`make remote-core` also builds the Swift bindings. The build script runs
+`pnpm install --frozen-lockfile` in each project when needed. Both builds type-check
+their React sources before bundling. The main build writes the device page first. Fleet's build
 then writes `dashboard/ui.js`, `dashboard/ui.css`, `dashboard/selectorReview.js` and separate
 license notices under the same web root. Both builds are compressed together. The hub uses
 its built-in interface if the main script or stylesheet is missing. The browser only loads
-the YAML parser when you choose a flow for local comparison. To rebuild both once the modules exist:
+the YAML parser when you choose a flow for local comparison. Once the WebAssembly modules exist,
+you can rebuild both pages from this directory.
 
 ```sh
-npm ci
-npm --prefix ../../../Fleet/Web ci
-npm run build
+pnpm install --frozen-lockfile
+pnpm --dir ../../../Fleet/Web install --frozen-lockfile
+pnpm run build
 ```
 
 The built page holds `index.html` and, under `assets/`, the page's script, the script of the
@@ -121,7 +123,7 @@ repository root in a second terminal:
 
 ```sh
 cd Packages/TetherRemote/Web
-TETHER_BROWSER_PORT=48632 npx vite preview --outDir ../../../build/standalone/web
+TETHER_BROWSER_PORT=48632 pnpm exec vite preview --outDir ../../../build/standalone/web
 ```
 
 Open the Vite URL with `/#pair=<code>` appended, using the pairing code from the first terminal.
@@ -139,7 +141,7 @@ and an iPhone Duo simulator and a Pixel 9 emulator, all running Lakeside, the sa
 `Tools/LakesideDemo`. The normal build contains none of it.
 
 ```sh
-npm run build:demo          # or `make web-demo` from the repository root
+pnpm run build:demo         # or `make web-demo` from the repository root
 ```
 
 writes a self-contained folder to `build/web-demo/` at the repository root and prints each file's
@@ -310,8 +312,8 @@ in the `shots` folder of a library outside the repository (`<library>/shots/ipho
 for `iphone-dark-trip.webp`):
 
 ```sh
-npm run screens -- <library>                                # every screenshot
-npm run screens -- <library> pixel-landscape-light-trip     # only those named
+pnpm run screens <library>                              # every screenshot
+pnpm run screens <library> pixel-landscape-light-trip   # only those named
 ```
 
 It writes each screenshot with `cwebp` (Homebrew's `webp`, or the path in `CWEBP`) at quality 82,
@@ -378,7 +380,7 @@ cover display to the inner one is recorded from the postures' buttons.
 ## Working on the page
 
 ```sh
-npm run dev
+pnpm run dev
 ```
 
 serves the page from the sources at `http://localhost:5173/` and reloads what changes: a style
@@ -1649,10 +1651,11 @@ the stream is still active and the picture has not been replaced.
 
 ## Tests
 
-The modules' tests run under Node on the sources, from the repository root:
+From the repository root, `make test-web` builds and tests both web projects and checks the
+middleware. To rerun just the Web Remote tests after a build, use the following command.
 
 ```sh
-node --test 'Packages/TetherRemote/Tests/Web/*.test.ts'
+Scripts/heavy.sh pnpm --dir Packages/TetherRemote/Web run test
 ```
 
 The Swift package's `BundledWebClientTests` check the built page.
