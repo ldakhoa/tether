@@ -111,7 +111,7 @@ tether return
 
 [设备路由器](https://tethercli.space/fleet/#how-it-works)会先查找符合要求的空闲设备。如果没有空闲设备，Fleet 会在允许创建临时设备且 CPU 和内存充足的 Mac 上新建设备。没有合适的 Mac 时，请求会排队等待。临时设备归还后会自动删除。
 
-`join`、`lend`、`borrow` 和 `return` 将随 0.8.0 之后的第一个版本发布。在此之前，请[从源码构建 Tether](#从源码构建)。[进一步了解借出和借用](docs/fleet-lend-and-borrow.md)
+`join`、`lend`、`borrow` 和 `return` 需要 Tether 0.9.0 或更高版本。[进一步了解借出和借用](docs/fleet-lend-and-borrow.md)
 
 Fleet 默认在 Mac 上运行 iOS 模拟器。单独安装启动器后，智能体也可以使用[一次性 iPhone 工作节点（实验性功能）](docs/fleet-disposable-workers.md#experimental-single-use-iphone-worker)。Android 模拟器也可以运行在 [Linux 机器](docs/fleet-disposable-workers.md#workers-on-a-linux-machine)上。要自行部署 Fleet，请先[设置中心服务器](docs/team-simulators.md)，再[接入智能体和 CI](docs/fleet-agents.md)。
 

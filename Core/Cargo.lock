@@ -2816,7 +2816,7 @@ dependencies = [
 
 [[package]]
 name = "tether-android-host"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "tether-cli"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2870,7 +2870,7 @@ dependencies = [
 
 [[package]]
 name = "tether-components"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "libc",
  "rustix",
@@ -2882,7 +2882,7 @@ dependencies = [
 
 [[package]]
 name = "tether-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2907,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "tether-device-agent"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2925,7 +2925,7 @@ dependencies = [
 
 [[package]]
 name = "tether-ffi"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "serde_json",
@@ -2944,7 +2944,7 @@ dependencies = [
 
 [[package]]
 name = "tether-fleet"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "libc",
@@ -2971,7 +2971,7 @@ dependencies = [
 
 [[package]]
 name = "tether-fleet-client"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -3010,7 +3010,7 @@ dependencies = [
 
 [[package]]
 name = "tether-gateway"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -3033,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "tether-h264-wasm"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "rust_h264",
  "wasm-bindgen",
@@ -3041,7 +3041,7 @@ dependencies = [
 
 [[package]]
 name = "tether-hub"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -3090,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "tether-hub-link"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -3122,7 +3122,7 @@ dependencies = [
 
 [[package]]
 name = "tether-mcp"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -3133,7 +3133,7 @@ dependencies = [
 
 [[package]]
 name = "tether-net"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64",
  "brotli",
@@ -3166,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "tether-reach"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "tether-remote"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "getrandom 0.2.17",
  "hkdf 0.12.4",
@@ -3189,7 +3189,7 @@ dependencies = [
 
 [[package]]
 name = "tether-remote-ffi"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "tether-remote",
  "thiserror",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "tether-remote-wasm"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.4.3",
@@ -3212,7 +3212,7 @@ dependencies = [
 
 [[package]]
 name = "tether-scratch"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -3220,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "tether-service"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "libc",
  "plist",
@@ -3230,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "tether-update"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "flate2",
  "libc",
@@ -3534,7 +3534,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen-swift"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "uniffi",
 ]

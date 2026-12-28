@@ -111,7 +111,7 @@ tether return
 
 [Device Router](https://tethercli.space/fleet/#how-it-works) はまず、指定した機種で空いているものを探します。空きがなければ、一時デバイスの作成を許可した Mac に CPU とメモリの余裕がある場合に限り、新しく作成します。作成できない場合は順番を待ちます。一時デバイスは返却時に削除されます。
 
-`join`、`lend`、`borrow`、`return` は 0.8.0 の次のリリースから使えます。それまでは [Tether をソースからビルド](#ソースからビルド)してください。[貸し出しと借用について詳しく](docs/fleet-lend-and-borrow.md)
+`join`、`lend`、`borrow`、`return` を使うには Tether 0.9.0 以降が必要です。[貸し出しと借用について詳しく](docs/fleet-lend-and-borrow.md)
 
 Fleet では通常、Mac で iOS シミュレータを実行します。別途ランチャーを用意すると、エージェントは[使い切りの iPhone ワーカー（実験的機能）](docs/fleet-disposable-workers.md#experimental-single-use-iphone-worker)も利用できます。Android エミュレータは [Linux マシン](docs/fleet-disposable-workers.md#workers-on-a-linux-machine)でも動きます。セルフホストするには、[ハブをセットアップ](docs/team-simulators.md)して[エージェントと CI を接続](docs/fleet-agents.md)します。
 
