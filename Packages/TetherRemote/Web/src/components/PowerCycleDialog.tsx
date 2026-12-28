@@ -1,5 +1,7 @@
 // Asks before a device is restarted or erased from where it is being used.
 
+import { DialogHeader, useModal } from '../ui/MacDialog.tsx';
+import { DestructiveButton } from '../ui/MacControls.tsx';
 import { Eraser, RotateCcw } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { FormEvent } from 'react';
@@ -14,7 +16,7 @@ export function PowerCycleDialog({ device, kind, onClose, onConfirm }: {
   onClose: () => void;
   onConfirm: (kind: CycleKind, device: Device) => void;
 }) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const dialogRef = useModal(!!device);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   // The last question, so the words stay put while the dialog closes.
@@ -24,16 +26,9 @@ export function PowerCycleDialog({ device, kind, onClose, onConfirm }: {
   const prompt = cyclePrompt(shown.kind, shown.device);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (device && !dialog.open) {
-      dialog.showModal();
-      // Return alone never erases.
-      (kind === 'erase' ? cancelRef : confirmRef).current?.focus();
-    } else if (!device && dialog.open) {
-      dialog.close();
-    }
-  }, [device, kind]);
+    // Return alone never erases.
+    if (device?.id) (kind === 'erase' ? cancelRef : confirmRef).current?.focus();
+  }, [device?.id, kind]);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -53,26 +48,18 @@ export function PowerCycleDialog({ device, kind, onClose, onConfirm }: {
       onClose={onClose}
     >
       <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
-        <div className="flex items-start gap-2.5">
-          <div className={`flex items-center justify-center w-9 h-9 rounded-xl flex-none ${prompt.destructive ? 'bg-error/14 text-error' : 'bg-accent/14 text-accent'}`}>
-            <Icon className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />
-          </div>
-          <div className="min-w-0">
-            <h2 id="power-cycle-title" className="text-[14px] font-semibold text-primary break-words">
-              {prompt.title}
-            </h2>
-            <p id="power-cycle-message" className="mt-1 text-[12px] leading-relaxed text-secondary">
-              {prompt.message}
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center justify-end gap-2">
+        <DialogHeader id="power-cycle-title" title={prompt.title}
+          subtitleId="power-cycle-message" subtitle={prompt.message}
+          icon={<Icon className={`size-7 shrink-0 ${prompt.destructive ? 'text-error' : 'text-accent'}`} strokeWidth={1.6} aria-hidden />} />
+        <div className="dialog-actions">
           <button ref={cancelRef} type="button" className="push-button" onClick={onClose}>
             Cancel
           </button>
-          <button ref={confirmRef} type="submit" className={prompt.destructive ? 'push-button text-error' : 'push-button primary'}>
-            {prompt.button}
-          </button>
+          {prompt.destructive ? (
+            <DestructiveButton icon={Eraser} ref={confirmRef} type="submit">{prompt.button}</DestructiveButton>
+          ) : (
+            <button ref={confirmRef} type="submit" className="push-button primary">{prompt.button}</button>
+          )}
         </div>
       </form>
     </dialog>

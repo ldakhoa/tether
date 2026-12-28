@@ -1,7 +1,8 @@
 // Modal sheet for typing or pasting a block of text on the device, matching Tether Mac's
 // TypeTextSheet: it waits for the device's answer, says here why text was not typed, and stays.
 
-import { Keyboard, Send } from 'lucide-react';
+import { browserClipboard, readClipboard } from '../lib/clipboard.ts';
+import { DialogError, DialogFooter, DialogHeader, useModal } from '../ui/MacDialog.tsx';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
@@ -17,8 +18,9 @@ interface TypeTextDialogProps {
 }
 
 export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const dialogRef = useModal(open);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const pasteRequest = useRef(0);
   const [text, setText] = useState('');
   const [refusal, setRefusal] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -26,21 +28,35 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
   const openingRef = useRef(0);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
     openingRef.current += 1;
+    pasteRequest.current++;
     setSending(false);
     if (open) {
-      if (!dialog.open) dialog.showModal();
-      requestAnimationFrame(() => inputRef.current?.focus());
+      inputRef.current?.focus();
     } else {
       setRefusal(null);
-      if (dialog.open) dialog.close();
     }
   }, [open]);
 
+  async function paste() {
+    // Clipboard permission may finish after the user has edited the text or reopened the sheet.
+    const request = ++pasteRequest.current;
+    const result = await readClipboard(browserClipboard());
+    if (!dialogRef.current?.open || request !== pasteRequest.current) return;
+    if ('refused' in result) {
+      setRefusal('The browser couldn’t read the clipboard. Paste the text into the field.');
+    } else if (!result.text) {
+      setRefusal('The clipboard holds no text to paste.');
+    } else {
+      setText(result.text);
+      setRefusal(null);
+    }
+    inputRef.current?.focus();
+  }
+
   async function submit() {
     if (!text || sending) return;
+    pasteRequest.current++;
     const opening = openingRef.current;
     setSending(true);
     setRefusal(null);
@@ -67,29 +83,23 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
       onClose={onClose}
     >
       <form className="flex flex-col gap-3" onSubmit={handleSubmit}>
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-accent/14 text-accent flex-none">
-            <Keyboard className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />
-          </div>
-          <div className="min-w-0">
-            <h2 id="type-text-title" className="text-[14px] font-semibold text-primary">
-              Type Text
-            </h2>
-            <p className="text-[11.5px] text-secondary truncate">
-              Send text directly to {deviceName}
-            </p>
-          </div>
-        </div>
+        <DialogHeader
+          id="type-text-title"
+          title={`Type Text on ${deviceName}`}
+          subtitle="Tether types this into whatever has keyboard focus on the device."
+        />
 
         <textarea
           ref={inputRef}
           rows={4}
+          aria-label="Text to type"
           value={text}
           placeholder="Enter or paste text…"
           readOnly={sending}
           aria-busy={sending}
           aria-describedby={refusal ? 'type-text-refusal' : undefined}
           onChange={(event) => {
+            pasteRequest.current++;
             setText(event.target.value);
             setRefusal(null);
           }}
@@ -99,29 +109,13 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
               void submit();
             }
           }}
-          className="mac-textarea font-sans text-[12.5px] min-h-[100px]"
+          className="mac-textarea font-mono text-[13px] min-h-[120px]"
         />
 
-        {refusal && (
-          <p id="type-text-refusal" className="text-[11.5px] leading-relaxed text-error break-words" role="alert">
-            {refusal}
-          </p>
-        )}
-
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-tertiary" role="status">
-            {sending ? `Typing on ${deviceName}…` : '⌘↵ to send'}
-          </span>
-          <div className="flex items-center gap-2">
-            <button type="button" className="push-button" onClick={onClose}>
-              Cancel
-            </button>
-            <button type="submit" className="push-button primary" disabled={!text || sending}>
-              <Send className="w-3 h-3" strokeWidth={2} aria-hidden />
-              Send
-            </button>
-          </div>
-        </div>
+        <DialogError id="type-text-refusal" message={refusal} />
+        <DialogFooter action="Type" ready={!!text} busyLabel={sending ? `Typing on ${deviceName}…` : undefined} onClose={onClose} leading={
+          <button type="button" disabled={sending} className="push-button mr-auto" onClick={() => void paste()}>Paste</button>
+        } />
       </form>
     </dialog>
   );

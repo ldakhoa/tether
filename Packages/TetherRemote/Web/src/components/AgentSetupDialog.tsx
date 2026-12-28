@@ -2,8 +2,9 @@
 // command or configuration (Settings ▸ Agents on the Mac has the same), with its own helper and,
 // for a standalone host on its own socket, that socket. The agent runs on the host Mac.
 
-import { Check, Copy, Sparkle } from 'lucide-react';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Check, Copy } from 'lucide-react';
+import { DialogHeader, useModal } from '../ui/MacDialog.tsx';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AgentStore } from '../lib/agents.ts';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { useAgents } from './AgentTab.tsx';
@@ -11,16 +12,12 @@ import { useAgents } from './AgentTab.tsx';
 export function AgentSetupDialog({ store }: { store: AgentStore }) {
   const open = useSyncExternalStore(store.subscribe, store.getSetupOpen);
   const { setup } = useAgents(store);
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const dialogRef = useModal(open);
   const [client, setClient] = useState<string | null>(null);
   const [copied, setCopied] = useState<'copied' | 'failed' | null>(null);
   const chosen = setup.find((entry) => entry.client === client) ?? setup[0];
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    if (!open && dialog.open) dialog.close();
     if (!open) setCopied(null);
   }, [open]);
 
@@ -44,17 +41,8 @@ export function AgentSetupDialog({ store }: { store: AgentStore }) {
       onClose={() => store.setSetupOpen(false)}
     >
       <div className="flex flex-col gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-accent/14 text-accent flex-none">
-            <Sparkle className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />
-          </div>
-          <div className="min-w-0">
-            <h2 id="agent-setup-title" className="text-[14px] font-semibold text-primary">Connect an Agent</h2>
-            <p className="text-[11.5px] text-secondary">
-              On the Mac this page is connected to, so the agent can use its devices.
-            </p>
-          </div>
-        </div>
+        <DialogHeader id="agent-setup-title" title="Connect an Agent"
+          subtitle="Set up the agent on the Mac this page is connected to so it can use that Mac’s devices." />
 
         {chosen ? (
           <>
@@ -86,7 +74,7 @@ export function AgentSetupDialog({ store }: { store: AgentStore }) {
           <p className="text-[12px] text-secondary">This host does not say how to connect an agent.</p>
         )}
 
-        <div className="flex justify-end gap-2 pt-1">
+        <div className="dialog-actions pt-1">
           <button type="button" className="push-button" onClick={() => store.setSetupOpen(false)}>Done</button>
           {chosen && (
             <button id="agent-setup-copy" type="button" className="push-button primary gap-1.5" onClick={copy}>

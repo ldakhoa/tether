@@ -94,16 +94,18 @@ Tether may offer more tools than this file lists.
 - `set_up_device_control`: `device`*, `team` (an Apple developer team ID; else the one remembered
   or `TETHER_DEVELOPMENT_TEAM` where the host runs), `bundle_prefix` (the runner's bundle
   identifier prefix; `dev.tether.driver.<team>` by default). A paired real iPhone or iPad only, in
-  the standalone host (Tether.app sets up control from its window). Lets Tether control that one
-  device: touches, keys and buttons go to its own input service, live, with nothing installed and
-  no team needed. With live accessibility, `describe_ui` can also work without a team. Otherwise
-  the tree, like `get_foreground_app` and arbitrary text input, needs the signed runner. With a team, set-up builds
-  and installs it in the background (minutes; those tools wait for it); without one they fail at
-  once, saying to call this again with `team`. On a device whose input service cannot be reached,
-  set-up builds, installs and starts the runner before it returns, and needs a team. Asks the person every
-  time; no answer for the session or `--allow all` covers it. Only when the person asks.
+  the standalone host. People can choose Set Up Control… on the paired page and approve in the
+  host terminal. Tether.app offers setup in its window. For the named device, live input sends
+  touches, keys and button presses without installing anything or requiring a team. With live
+  accessibility, `describe_ui` also works without a team. Otherwise the tree, like
+  `get_foreground_app` and arbitrary text input, needs the signed runner. On a device with live
+  input and a configured team, setup builds and installs the runner in the background. This can
+  take minutes. Those tools wait for the runner or ask you to repeat setup with `team` if none
+  is configured. If live input is unavailable, setup requires a team and waits for the runner
+  to start. Ask only when the person requests it. Setup always needs their approval, even with
+  session grants or `--allow all`.
 - `remove_device_control`: `device`*. Stops controlling the device and removes the runner if it is
-  there; the mirror stays. Asks the person first.
+  there. The mirror stays open. Browser requests need fresh approval in the host terminal.
 
 ## Tether's window (rarely needed; for the person watching)
 
@@ -1508,8 +1510,9 @@ set` changes one, asking in the daemon's terminal like any change. `tether diagn
 Tether.app.
 
 The standalone host lists, mirrors and controls real iPhones and iPads too. It only mirrors one
-until the person runs `tether control on <device>` (`set_up_device_control`), which lets Tether
-control that device alone. It uses live accessibility where available. With `--team <team ID>`
+until the person chooses Set Up Control… on the paired page or runs `tether control on <device>`
+(`set_up_device_control`) and approves control of that device in the host terminal.
+It uses live accessibility where available. With `--team <team ID>`
 Tether also builds and installs the optional runner for fallback accessibility and foreground app detection. A device that offers CoreDevice's display stream is
 mirrored live without camera access. Any other needs USB and camera access for the app the host runs
 in; without them the mirror is slower screenshots.

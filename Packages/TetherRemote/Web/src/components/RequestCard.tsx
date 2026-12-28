@@ -3,6 +3,7 @@
 //
 // The passcode lives only in its field, which React does not control, until it is sent.
 
+import { MacCheckbox } from '../ui/MacControls.tsx';
 import { CreditCard, Fingerprint, Hand, Loader2, LockKeyhole, UserRound, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { createContext, useContext, useId, useLayoutEffect, useRef, useState } from 'react';
@@ -172,7 +173,7 @@ export function RequestCard({
             <div className="flex items-center justify-between gap-2">
               {passcode.canRemember && (
                 <label className="flex items-center gap-1.5 text-[12px] text-primary">
-                  <input ref={remember} type="checkbox" disabled={working} />
+                  <MacCheckbox ref={remember} disabled={working} />
                   Remember passcode
                 </label>
               )}

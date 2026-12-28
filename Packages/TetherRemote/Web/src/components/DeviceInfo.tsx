@@ -6,6 +6,7 @@ import { Check, Copy, Info, Loader2, Play, Power, RefreshCw } from 'lucide-react
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import { popoverReturnFocus } from '../lib/inspectorFocus.ts';
+import { controlLabel, type ControlStatus } from '../lib/deviceControl.ts';
 import { describeState } from '../lib/devices.ts';
 import { SESSION_ENDED_LABEL } from '../lib/fleetPage.ts';
 import { postureAngle } from '../lib/frame.ts';
@@ -40,12 +41,18 @@ import {
 } from '../lib/simulatorDetails.ts';
 import { callToolMessage, replyText } from '../lib/tools.ts';
 import type { Device, MirrorView, Size } from '../types.ts';
-import { MacSection } from '../ui/MacControls.tsx';
+import { DestructiveButton, MacSection } from '../ui/MacControls.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
-import { Footer, useModal } from './EmulatorEditDialogs.tsx';
+import { DialogFooter, DialogHeader, useModal } from '../ui/MacDialog.tsx';
 import { useEndedHere } from './Sessions.tsx';
 
+export interface ControlAction {
+  status?: ControlStatus;
+  open: () => void;
+}
+
 interface DeviceInfoProps {
+  control?: ControlAction;
   device: Device | null;
   mirrorView: MirrorView;
   statistics: StatisticsStore;
@@ -240,15 +247,9 @@ function BuildCacheDialog({ details, open, onClose, onConfirm }: {
           onClose();
         }}
       >
-        <div className="min-w-0">
-          <h2 id="build-cache-title" className="text-[14px] font-semibold text-primary break-words">
-            {sharedCacheQuestion(details)}
-          </h2>
-          <p id="build-cache-message" className="mt-1 text-[12px] leading-relaxed text-secondary break-words">
-            {SHARED_CACHE_QUESTION_MESSAGE}
-          </p>
-        </div>
-        <Footer busy={false} busyLabel="" action={SHARED_CACHE_BUILD} ready={open} onClose={onClose} />
+        <DialogHeader id="build-cache-title" title={sharedCacheQuestion(details)}
+          subtitleId="build-cache-message" subtitle={SHARED_CACHE_QUESTION_MESSAGE} />
+        <DialogFooter action={SHARED_CACHE_BUILD} ready={open} onClose={onClose} />
       </form>
     </dialog>
   );
@@ -421,6 +422,7 @@ function StreamRows({ statistics, session, mirrorView, input }: {
 }
 
 export function DeviceInfo({
+  control,
   device,
   mirrorView,
   statistics,
@@ -529,6 +531,19 @@ export function DeviceInfo({
         </MacSection>
       )}
 
+      {control && <MacSection title="Control">
+        <div className="divide-y divide-separator">
+          {control.status && <InfoRow label="Input" value={control.status.stage != null ? 'Setting up…'
+            : control.status.enabled ? 'Control enabled' : 'View only'} />}
+          <div className="flex flex-col items-start gap-2 px-3 py-2.5">
+            <p className="text-[12px] text-secondary">{control.status?.enabled
+              ? 'Agents can tap and type. Reading the screen’s elements uses live accessibility when available or a configured test runner.'
+              : 'Set up control to tap and type. Devices with live input can be controlled without installing a test runner.'}</p>
+            <button type="button" className="push-button" onClick={control.open}>{controlLabel(control.status)}</button>
+          </div>
+        </div>
+      </MacSection>}
+
       <MacSection title="Session" titleId="session-info-title">
         <div className="divide-y divide-separator">
           {device.state === 'booted' && isSelectedMirror && hasStream ? (
@@ -567,15 +582,12 @@ export function DeviceInfo({
           </button>
         )}
         {device.state === 'booted' && device.kind !== 'physical' && canShutdown && (
-          <button
-            type="button"
-            className="push-button small text-error"
+          <DestructiveButton icon={Power} className="small"
             disabled={shuttingDown}
             onClick={() => onShutdown(device)}
           >
-            <Power className="w-3 h-3" strokeWidth={2} aria-hidden />
             {shuttingDown ? 'Shutting Down…' : 'Shut Down'}
-          </button>
+          </DestructiveButton>
         )}
       </div>
     </div>

@@ -1,5 +1,6 @@
 // Keep the Mac's navigation, capture and rotation controls below the mirror.
 
+import { DestructiveButton } from '../ui/MacControls.tsx';
 import { LockKeyholeOpen, Mic, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { pageMicrophone } from '../lib/microphone.ts';
@@ -246,9 +247,7 @@ export function Toolbar({
 
         {recording && !preparingRecording && onDiscardRecording && (
           <MacTooltip label="Discard Recording" side="top">
-            <button type="button" className="capsule-button" aria-label="Discard Recording" onClick={onDiscardRecording}>
-              <Trash2 className="icon w-4 h-4" aria-hidden />
-            </button>
+            <DestructiveButton icon={Trash2} className="size-8!" aria-label="Discard Recording" onClick={onDiscardRecording} />
           </MacTooltip>
         )}
 

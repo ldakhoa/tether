@@ -3,6 +3,7 @@
 // browser, and the host's (the Mac app or the standalone `tether serve`), read and changed through
 // `get_tether_settings` and `set_tether_setting` when the host offers them to a paired browser.
 
+import { useModal } from '../ui/MacDialog.tsx';
 import { Bot, Camera, Palette, Settings, Smartphone } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
@@ -87,12 +88,12 @@ interface SettingsDialogProps {
 /** One setting: its title and the line under it on the left, its control on the right. */
 function SettingRow({ title, detail, children }: { title: string; detail: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-2.5">
+    <div className="settings-row">
       <div className="min-w-0">
         <div className="text-[12.5px] text-primary">{title}</div>
         <div className="mt-0.5 text-[11.5px] leading-snug text-secondary">{detail}</div>
       </div>
-      <div className="flex-none">{children}</div>
+      <div className="flex-none max-w-full">{children}</div>
     </div>
   );
 }
@@ -127,7 +128,7 @@ export function SettingsDialog({
   hostName,
   callHostTool,
 }: SettingsDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const dialogRef = useModal(open);
   const tabsRef = useRef<HTMLDivElement>(null);
   const [pane, setPane] = useState<PaneId>('General');
   const [hostSettings, setHostSettings] = useState<readonly HostSetting[]>([]);
@@ -144,16 +145,6 @@ export function SettingsDialog({
     restoreGlassFocus.current = false;
     glassSwitch.current?.focus({ preventScroll: true });
   }, [glass.enabled]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
 
   // The host's settings are read each time the window opens: an agent or the Mac may have
   // changed one since.
@@ -248,7 +239,7 @@ export function SettingsDialog({
           })}
         </div>
 
-        <div className="flex flex-col min-w-0 flex-1">
+        <div className="flex flex-col min-w-0 min-h-0 flex-1">
           <div
             key={shownPane}
             id={panelId}
@@ -292,7 +283,7 @@ export function SettingsDialog({
                     title="Stream Codec"
                     detail="Auto tries H.264 with the browser’s decoder, then software decoding, then MJPEG."
                   >
-                    <div className="w-[190px]">
+                    <div className="w-[190px] max-w-full">
                       <MacSegmentedControl
                         value={streamCodec}
                         options={CODEC_OPTIONS}
@@ -377,7 +368,7 @@ export function SettingsDialog({
                         onCheckedChange={(next) => void changeHostSetting(setting, next)}
                       />
                     ) : (setting.choices?.length ?? 0) <= 3 ? (
-                      <div className="w-[190px]">
+                      <div className="w-[190px] max-w-full">
                         <MacSegmentedControl
                           value={setting.value}
                           options={(setting.choices ?? []).map((word) => ({ value: word, label: choiceLabel(word) }))}
@@ -387,6 +378,7 @@ export function SettingsDialog({
                       </div>
                     ) : (
                       <MacSelect
+                        variant="form"
                         value={setting.value}
                         options={(setting.choices ?? []).map((word) => ({ value: word, label: choiceLabel(word) }))}
                         ariaLabel={setting.title}

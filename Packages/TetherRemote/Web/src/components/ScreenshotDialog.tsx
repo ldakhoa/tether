@@ -3,8 +3,9 @@
 // picture is drawn by the page (lib/framedScreenshot).
 
 import { Check, Copy, Download } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Screenshot } from '../types.ts';
+import { DialogError, useModal } from '../ui/MacDialog.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { GlassControls } from '../ui/WindowGlass.tsx';
 
@@ -17,30 +18,25 @@ interface ScreenshotDialogProps {
 }
 
 export function ScreenshotDialog({ screenshot, withFrame, onWithFrameChange, onClose }: ScreenshotDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const [copied, setCopied] = useState(false);
+  const dialogRef = useModal(!!screenshot);
+  const [copyResult, setCopyResult] = useState<{ url: string; ok: boolean } | null>(null);
   const framed = withFrame ? screenshot?.framed ?? null : null;
-  const shown = framed ?? (screenshot ? { url: screenshot.url, blob: screenshot.blob } : null);
+  const shown = framed ?? screenshot;
+  const copied = copyResult && copyResult.url === shown?.url ? copyResult.ok : null;
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (screenshot) {
-      setCopied(false);
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [screenshot]);
+    if (!copyResult?.ok) return;
+    const timer = setTimeout(() => setCopyResult(null), 1800);
+    return () => clearTimeout(timer);
+  }, [copyResult]);
 
   async function copyImage() {
     if (!shown?.blob || typeof ClipboardItem === 'undefined') return;
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': shown.blob })]);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      setCopyResult({ url: shown.url, ok: true });
     } catch {
-      // Clipboard write unavailable or blocked.
+      setCopyResult({ url: shown.url, ok: false });
     }
   }
 
@@ -57,14 +53,17 @@ export function ScreenshotDialog({ screenshot, withFrame, onWithFrameChange, onC
         src={shown?.url || undefined}
         alt={screenshot ? `Screenshot of ${screenshot.deviceName}` : ''}
       />
-      <div className="flex items-center justify-between gap-3 mt-3">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 mt-3">
+        {copied === false && (
+          <DialogError message="The browser couldn’t copy the screenshot. Use Download to save it." />
+        )}
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <span className="text-[11.5px] text-secondary truncate max-w-[200px]">
             {screenshot?.filename ?? ''}
           </span>
           {screenshot?.framed && (
             <GlassControls className="flex items-center gap-1.5 text-[11.5px] flex-none">
-              <span>Include Device Frame</span>
+              <label htmlFor="screenshot-frame">Include Device Frame</label>
               <MacSwitch
                 id="screenshot-frame"
                 checked={withFrame}
@@ -74,11 +73,11 @@ export function ScreenshotDialog({ screenshot, withFrame, onWithFrameChange, onC
             </GlassControls>
           )}
         </div>
-        <div className="flex items-center gap-2 flex-none">
+        <div className="dialog-actions ml-auto">
           {typeof ClipboardItem !== 'undefined' && (
             <button
               type="button"
-              className="push-button"
+              className="push-button min-w-[6.5em]"
               onClick={() => void copyImage()}
             >
               {copied

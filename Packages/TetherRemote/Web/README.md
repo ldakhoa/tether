@@ -714,6 +714,18 @@ Otherwise, while the device has the keys, ⌘C, ⌘X and ⌘V (with Control on a
 The page's other keys: ⌘F filter the devices, ⌘+ ⌘− ⌘0 ⌘1 zoom (while the keyboard is not
 captured), ⌥⌘I the inspector, ⌘, Settings, ⌃⌘Z shake, and on a watch ⌘↑ ⌘↓ the Digital Crown.
 
+## Setting up control of an iPhone or iPad
+
+In **Info** or the device’s menu, choose **Set Up Control…**. A tap on a view-only screen can
+also offer setup. **Control Settings…** shows the test runner’s progress and lets you add it or
+**Remove Control**. Removing control leaves the mirror running.
+
+The page needs all three tools. `get_device_control` reads the named device’s status and whether
+a team is configured. The sheet checks the lock on opening and on **Check Again**.
+`set_up_device_control` and `remove_device_control` require the exact device ID and fresh terminal
+approval for each change. Only an attended standalone host offers this to a paired page.
+Tether.app uses its own window. The demo and Fleet pages leave these actions out.
+
 ## Unlocking a real iPhone or iPad
 
 When the host offers `passcode_keypad`, the toolbar of a connected real iPhone or iPad has
@@ -777,14 +789,15 @@ types, an Android profile and a system image.
 A secondary click on a row in the sidebar, or a long press on a touch screen, opens the Mac's row
 menu, in its order and groups, with the words of the Mac's menu. An item that does not apply to the
 device right now is greyed out, as on the Mac; an item whose tool this host does not offer at all
-is left out. Show in Finder, Unpair…, Set Up Control…, Control Settings… and Remove from List act
-on the Mac itself and are never offered.
+is left out. Show in Finder, Unpair… and Remove from List act on the Mac itself and are never
+offered. Control setup is available on the standalone page as described above.
 
 - **Open in New Window**, for a running device: a second window of the page opens with that device
   selected and mirroring. **Reconnect** and **Stop Mirroring** for the device being mirrored; Stop
   Mirroring stops the picture and leaves the device running, and **Start Mirroring** in its place
   brings it back.
 - **Copy UDID**, **Copy AVD Name** or **Copy ADB Serial**, onto the browser's own clipboard.
+- For a shut-down Apple simulator, **Duplicate…** copies the simulator and its data.
 - For a simulator or an Android emulator: **Rename…**, running or not; **Edit…**, **Duplicate…**
   and **Wipe Data…** for a shut-down Android emulator; and **Delete…**. Wipe Data… and Delete… are
   shown in red.

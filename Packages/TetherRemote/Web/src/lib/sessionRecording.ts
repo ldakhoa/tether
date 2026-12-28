@@ -287,8 +287,10 @@ export async function saveRecording(file: File, buildId: number | null, signal: 
   const messages: string[] = [];
   let error = false;
   let uploaded = false;
+  let downloadStarted = false;
   try {
     saveBlob(file, file.name);
+    downloadStarted = true;
     messages.push('Downloading the recording.');
   } catch {
     error = true;
@@ -306,5 +308,5 @@ export async function saveRecording(file: File, buildId: number | null, signal: 
       messages.push(signal.aborted ? 'Upload cancelled.' : `Couldn’t save to the build. ${errorMessage(failure)}`);
     }
   }
-  return { text: messages.join(' '), error, uploaded };
+  return { text: messages.join(' '), error, uploaded, unsaved: !downloadStarted && !uploaded };
 }

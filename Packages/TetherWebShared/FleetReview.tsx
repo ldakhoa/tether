@@ -1,4 +1,4 @@
-import { Download, Link2, Loader2, Paperclip, RefreshCw, X } from 'lucide-react';
+import { CircleMinus, Download, Link2, Loader2, Paperclip, RefreshCw, Trash2 } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { FleetRequestError } from './fleetRequest.ts';
@@ -8,7 +8,7 @@ import {
 } from './fleetReview.ts';
 import { formatBytes } from './formatBytes.ts';
 import { errorMessage } from './wording.ts';
-import { MacSegmentedControl } from './MacControls.tsx';
+import { DestructiveButton, MacSegmentedControl } from './MacControls.tsx';
 import { MacTooltip } from './MacTooltip.tsx';
 
 const sections = [
@@ -80,8 +80,8 @@ function CommentEditor({ buildId, hidden, onPosted, onDenied }: {
     {image && <div className="flex items-center gap-1 text-secondary">
       <span className="min-w-0 truncate" title={image.name}>{image.name}</span>
       <span className="shrink-0">· {formatBytes(image.size)}</span>
-      <button type="button" aria-label="Remove image" disabled={posting} className="grid size-6 shrink-0 place-items-center rounded-md hover:bg-hover"
-        onClick={() => attach(null)}><X size={14} aria-hidden /></button>
+      <DestructiveButton icon={CircleMinus} className="size-6!" aria-label="Remove image" disabled={posting}
+        onClick={() => attach(null)} />
     </div>}
     {problem && <p role="alert" className="wrap-anywhere text-error">{problem}</p>}
     <div className="flex flex-wrap items-center justify-between gap-1">
@@ -128,8 +128,8 @@ function DeleteComment({ item, onDeleted }: { item: BuildComment; onDeleted: (id
     }
   }
   return <>
-    <button type="button" ref={trigger} aria-expanded={reviewing} className="push-button small"
-      aria-label={'Delete comment by ' + item.author} onClick={() => reviewing ? close() : review(true)}>Delete…</button>
+    <DestructiveButton icon={Trash2} className="small" ref={trigger} aria-expanded={reviewing}
+      aria-label={'Delete comment by ' + item.author} onClick={() => reviewing ? close() : review(true)}>Delete…</DestructiveButton>
     {reviewing && <div className="flex w-full flex-wrap items-center gap-2 py-1" role="group"
       aria-label="Confirm comment deletion" onKeyDown={event => {
         if (event.key === 'Escape') { event.stopPropagation(); close(); }
@@ -137,8 +137,8 @@ function DeleteComment({ item, onDeleted }: { item: BuildComment; onDeleted: (id
       <p>Delete this comment{item.image && ' and its image'} permanently?</p>
       {error && <p role="alert" className="text-error">{error}</p>}
       <button type="button" autoFocus className="push-button small" disabled={pending} onClick={close}>{error ? 'Close' : 'Cancel'}</button>
-      {!error && <button type="button" className="push-button small" disabled={pending}
-        onClick={remove}>{pending ? 'Deleting…' : 'Delete comment'}</button>}
+      {!error && <DestructiveButton icon={Trash2} className="small" disabled={pending}
+        onClick={remove}>{pending ? 'Deleting…' : 'Delete comment'}</DestructiveButton>}
     </div>}
   </>;
 }

@@ -11,7 +11,7 @@ screenshots, elements, taps, swipes, text and basic app operations only.
 | --- | --- | --- | --- | --- |
 | Mirror, screenshots | Yes | Yes (over USB, the Mac app can play the device's sound: [Real iPhones and iPads](#real-iphones-and-ipads)) | Yes (gRPC or 60 fps H.264, [Fleet browser control on Linux and WSL 2](fleet-device-control.md#open-an-android-emulator-in-the-dashboard)) | Yes (60 fps H.264 agent over ADB) |
 | [Share from the Mac app with a fleet](fleet-macs.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
-| Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
+| Touch, keys, buttons, the screen as text | Yes | After Set Up Control… in the Mac app or standalone browser, or `tether control on` (below). The screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
 | [Unlock keypad](#unlocking-an-iphone-or-ipad) (Mac app, browser page, `tether serve`, `tether unlock`), and Remember Passcode with or without Touch ID | No | With control enabled; digits or letters, up to 128 characters | No | No |
 | [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
 | [Capture Flow in the browser](flows.md#capture-a-flow-in-the-browser) | Capture and replay | Capture only | Capture and replay | Capture only |
@@ -294,9 +294,10 @@ requests.
 ### Real devices without the Mac app
 
 Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and iPads the same way
-(see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). It only mirrors them until
-you name a device to `tether control on`, which lets Tether control that device alone (and
-installs the runner on it only with `--team`, or where the input service cannot be reached); `tether control off` takes control away again. Camera access, for the macOS screen stream, belongs to the app the
+(see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). On the standalone page, open **Info** for that
+device, choose **Set Up Control…** and approve in the host terminal. **Control Settings…** lets you
+add a signed test runner or **Remove Control**. The commands `tether control on` and
+`tether control off` work on the named device too. Camera access, for the macOS screen stream, belongs to the app the
 host runs in, such as Terminal. `tether serve --no-real-devices` leaves real devices out, and a
 standalone Mac joined to a [fleet hub](fleet-macs.md#real-devices) leaves them out unless `--real-devices`
 is given. In the Mac app, use **Settings ▸ Remote ▸ Fleet ▸ Share…** for one USB device at a time.
@@ -323,8 +324,8 @@ a stopped one stays stopped. `tether restart` turns a running one off and on aga
 starts from cold, so nothing that was open comes back.
 
 
-For a shut-down Apple simulator, choose **Duplicate…** on the Mac or **Clone…** in the
-browser to copy the device, including its apps and data, under a new ID in the same device
+For a shut-down Apple simulator, choose **Duplicate…** on the Mac or in the browser
+to copy the device, including its apps and data, under a new ID in the same device
 set. Erasing content and settings keeps the original ID. Both interfaces ask you to confirm
 an erase, and an agent must ask each time.
 

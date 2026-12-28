@@ -1,7 +1,9 @@
 // Frozen-screen SVG annotation overlay, Apple Markup floating toolbar, agent waiting banner,
 // and inline note editor card for Visual Review mode in Tether's paired browser UI.
 
+import { Popover } from '@base-ui/react/popover';
 import {
+  CircleX,
   ArrowUpRight,
   Crosshair,
   Link2,
@@ -18,7 +20,11 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
+import { isEditableTarget } from '../lib/input.ts';
+import { DestructiveButton, MacSegmentedControl } from '../ui/MacControls.tsx';
+import { MacMenu, MacMenuCheckboxItem } from '../ui/MacMenu.tsx';
 import {
+  NOTE_KIND_LABEL,
   REVIEW_COLORS,
   elementAtPoint,
   elementChipTitle,
@@ -156,8 +162,6 @@ export function ReviewOverlay({
   const [drag, setDrag] = useState<DragState>(null);
   const [hovered, setHovered] = useState<ReviewElementAnchor | null>(null);
   const [showColors, setShowColors] = useState(false);
-  const [showLinkMenu, setShowLinkMenu] = useState(false);
-  const colorButton = useRef<HTMLButtonElement>(null);
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -165,54 +169,51 @@ export function ReviewOverlay({
     setDrag(null);
     setHovered(null);
     setShowColors(false);
-    setShowLinkMenu(false);
   }, [submitting]);
 
   const editingNote = editingNoteId ? notes.find((n) => n.id === editingNoteId) ?? null : null;
 
   useEffect(() => {
     if (editingNoteId) {
-      setShowLinkMenu(false);
       requestAnimationFrame(() => textAreaRef.current?.focus());
     }
   }, [editingNoteId]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // This listener runs in capture. Let a sheet or popup handle Escape first.
+      if (event.defaultPrevented || document.querySelector('dialog[open], .mac-popover[data-open]')) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest?.('[aria-modal="true"]')) return;
-      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        if (showColors) {
-          setShowColors(false);
-          colorButton.current?.focus();
-        } else if (editingNoteId) onCloseEditor();
+        if (editingNoteId) onCloseEditor();
         else if (addingToNoteId) onCancelAddRegion();
         else onDone();
         return;
       }
       if (submitting) return;
-      if (!typing && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+      if (isEditableTarget(event.target) || (event.key === 'Enter' && event.target instanceof HTMLButtonElement)) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault();
         event.stopPropagation();
         onUndo();
         return;
       }
-      if (!typing && (event.key === 'Delete' || event.key === 'Backspace') && selectedNoteId) {
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedNoteId) {
         event.preventDefault();
         event.stopPropagation();
         onDeleteNote(selectedNoteId);
         return;
       }
-      if (!typing && event.key === 'Enter' && selectedNoteId && !editingNoteId) {
+      if (event.key === 'Enter' && selectedNoteId && !editingNoteId) {
         event.preventDefault();
         event.stopPropagation();
         onSelectNote(selectedNoteId, true);
         return;
       }
-      if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (!event.metaKey && !event.ctrlKey && !event.altKey) {
         const k = event.key.toLowerCase();
         const toolMap: Record<string, ReviewTool> = {
           v: 'select', '1': 'select',
@@ -237,7 +238,6 @@ export function ReviewOverlay({
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [
     submitting,
-    showColors,
     editingNoteId,
     addingToNoteId,
     selectedNoteId,
@@ -266,7 +266,6 @@ export function ReviewOverlay({
     event.preventDefault();
     event.stopPropagation();
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    setShowColors(false);
     const pt = toDevicePoint(event);
     if (tool === 'select') {
       const hit = hitTestNotes(notes, pt);
@@ -660,7 +659,7 @@ export function ReviewOverlay({
             <div className="flex items-center gap-1.5 flex-none">
               <button
                 type="button"
-                className="push-button text-[11px] px-2.5 py-1"
+                className="push-button small"
                 disabled={submitting}
                 onClick={onApprove}
               >
@@ -669,22 +668,17 @@ export function ReviewOverlay({
               {notes.length > 0 && (
                 <button
                   type="button"
-                  className="push-button primary text-[11px] px-2.5 py-1"
+                  className="push-button small primary"
                   disabled={submitting}
                   onClick={onSend}
                 >
                   {notes.length === 1 ? 'Send 1 Note' : `Send ${notes.length} Notes`}
                 </button>
               )}
-              <button
-                type="button"
-                className="grid place-items-center w-6 h-6 rounded-full text-secondary hover:text-primary hover:bg-hover"
+              <DestructiveButton icon={CircleX} className="size-6!"
                 aria-label="Decline Review"
                 disabled={submitting}
-                onClick={onDecline}
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+                onClick={onDecline} />
             </div>
           </div>
         )}
@@ -714,42 +708,37 @@ export function ReviewOverlay({
 
             <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-2">
               <fieldset disabled={submitting} className="capsule relative flex items-center gap-0.5 p-1">
-                <MacTooltip label="Annotation Color" side="top">
-                  <button
-                    type="button"
-                    ref={colorButton}
-                    aria-label="Annotation Color"
-                    aria-expanded={showColors}
-                    className="grid place-items-center w-[30px] h-[30px] rounded-full border-0 bg-transparent hover:bg-hover"
-                    onClick={() => setShowColors((prev) => !prev)}
-                  >
-                    <span
-                      className="w-3.5 h-3.5 rounded-full border border-white/70"
-                      style={{ backgroundColor: color }}
-                    />
-                  </button>
-                </MacTooltip>
-                {showColors && (
-                  <div className="absolute z-10 top-10 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-card-border bg-card/95 backdrop-blur-xl shadow-lg">
-                    {REVIEW_COLORS.map((preset) => (
-                      <button
-                        key={preset.hex}
-                        type="button"
-                        aria-label={preset.label}
-                        aria-pressed={color === preset.hex}
-                        className={`w-5 h-5 rounded-full border-2 ${
-                          color === preset.hex ? 'border-white scale-110' : 'border-transparent'
-                        }`}
-                        style={{ backgroundColor: preset.hex }}
-                        onClick={() => {
-                          onColorChange(preset.hex);
-                          setShowColors(false);
-                          colorButton.current?.focus();
-                        }}
-                      />
-                    ))}
-                  </div>
-                )}
+                <Popover.Root modal={false} open={showColors} onOpenChange={setShowColors}>
+                  <MacTooltip label="Annotation Color" side="top">
+                    <Popover.Trigger
+                      type="button"
+                      aria-label="Annotation Color"
+                      disabled={submitting}
+                      className="grid place-items-center size-[30px] rounded-full border-0 bg-transparent hover:bg-hover data-[popup-open]:bg-hover"
+                    >
+                      <span className="size-3.5 rounded-full border border-white/70" style={{ backgroundColor: color }} />
+                    </Popover.Trigger>
+                  </MacTooltip>
+                  <Popover.Portal>
+                    <Popover.Positioner sideOffset={8} collisionPadding={8} className="z-50 outline-none">
+                      <Popover.Popup className="mac-popover flex gap-2 p-2.5 outline-none" aria-label="Annotation Color">
+                        {REVIEW_COLORS.map((preset) => (
+                          <Popover.Close
+                            key={preset.hex}
+                            type="button"
+                            title={preset.label}
+                            aria-label={preset.label}
+                            aria-pressed={color === preset.hex}
+                            disabled={submitting}
+                            className="size-5 rounded-full border-2 border-transparent aria-pressed:border-white aria-pressed:shadow-sm"
+                            style={{ backgroundColor: preset.hex }}
+                            onClick={() => onColorChange(preset.hex)}
+                          />
+                        ))}
+                      </Popover.Popup>
+                    </Popover.Positioner>
+                  </Popover.Portal>
+                </Popover.Root>
 
                 <MacTooltip label="Snap to Elements" shortcut="S" side="top">
                   <button
@@ -778,30 +767,21 @@ export function ReviewOverlay({
                 </MacTooltip>
 
                 <MacTooltip label="Delete Selected Note" shortcut="⌫" side="top">
-                  <button
-                    type="button"
+                  <DestructiveButton icon={Trash2} className="size-[30px]!"
                     aria-label="Delete Selected Note"
                     disabled={!selectedNoteId}
-                    className="grid place-items-center w-[30px] h-[30px] rounded-full border-0 bg-transparent text-primary hover:text-error hover:bg-hover disabled:opacity-35"
                     onClick={() => {
                       if (selectedNoteId) onDeleteNote(selectedNoteId);
-                    }}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" strokeWidth={1.9} />
-                  </button>
+                    }} />
                 </MacTooltip>
               </fieldset>
 
               {editingReviewId ? (
                 <>
                   <MacTooltip label="Discard Edits" shortcut="Esc" side="top">
-                    <button
-                      type="button"
-                      className="capsule px-3.5 h-[38px] text-[12px] font-medium text-primary hover:bg-hover"
-                      onClick={onDone}
-                    >
-                      Cancel
-                    </button>
+                    <DestructiveButton icon={Trash2} className="h-[38px]" disabled={submitting} onClick={onDone}>
+                      Discard Edits
+                    </DestructiveButton>
                   </MacTooltip>
                   <MacTooltip label={`Save Changes to ${editingReviewId}`} side="top">
                     <button
@@ -838,7 +818,7 @@ export function ReviewOverlay({
 
       {/* Inline note editor card */}
       {editingNote && (
-        <fieldset disabled={submitting} className="absolute right-4 bottom-4 min-w-0 w-[276px] p-2.5 rounded-2xl border border-card-border bg-card/95 backdrop-blur-xl shadow-xl flex flex-col gap-2">
+        <fieldset disabled={submitting} className="mac-popover absolute right-4 bottom-4 min-w-0 w-[276px] max-w-[calc(100%-2rem)] max-h-[calc(100%-2rem)] overflow-y-auto p-2.5 flex flex-col gap-2">
           <div className="flex items-center gap-2">
             <span
               className="grid place-items-center w-5 h-5 rounded-full text-[10px] font-bold text-white flex-none"
@@ -846,20 +826,12 @@ export function ReviewOverlay({
             >
               {editingNote.number}
             </span>
-            <div className="flex flex-1 rounded-lg bg-hover p-0.5">
-              {KINDS.map((k) => (
-                <button
-                  key={k.value}
-                  type="button"
-                  className={`flex-1 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
-                    editingNote.kind === k.value ? 'bg-card text-primary shadow-xs' : 'text-secondary hover:text-primary'
-                  }`}
-                  onClick={() => onUpdateNote(editingNote.id, (n) => ({ ...n, kind: k.value }))}
-                >
-                  {k.label}
-                </button>
-              ))}
-            </div>
+            <MacSegmentedControl
+              ariaLabel="Note type"
+              value={editingNote.kind}
+              options={KINDS}
+              onChange={(kind) => onUpdateNote(editingNote.id, (n) => ({ ...n, kind }))}
+            />
           </div>
 
           <textarea
@@ -868,7 +840,8 @@ export function ReviewOverlay({
             rows={3}
             value={editingNote.text}
             placeholder="Describe the change, bug, or question…"
-            className="w-full rounded-lg border border-card-border bg-background/60 px-2 py-1.5 text-[12px] text-primary placeholder:text-tertiary resize-none focus:outline-none focus:border-accent"
+            aria-label="Note text"
+            className="mac-textarea min-h-[60px] font-sans text-[12px] placeholder:text-tertiary resize-none"
             onChange={(e) => {
               const value = e.target.value;
               onUpdateNote(editingNote.id, (n) => ({ ...n, text: value }));
@@ -891,87 +864,74 @@ export function ReviewOverlay({
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-hover font-mono text-[10px] text-secondary max-w-full"
                   >
                     <span className="truncate">{elementChipTitle(el)}</span>
-                    <button
-                      type="button"
-                      className="text-tertiary hover:text-primary"
+                    <DestructiveButton icon={X} className="size-4! [&>svg]:size-2.5"
+                      aria-label={`Remove ${elementChipTitle(el)} from note`}
                       onClick={() =>
                         onUpdateNote(editingNote.id, (n) => ({
                           ...n,
                           elements: n.elements.filter((item, i) => elementKey(item, i) !== key),
                         }))
-                      }
-                    >
-                      <X className="w-2.5 h-2.5" />
-                    </button>
+                      } />
                   </span>
                 );
               })}
             </div>
           )}
 
-          <div className="flex items-center gap-1.5 pt-0.5 relative">
+          {editingNote.linkedNotes.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 text-[10px] text-secondary">
+              Linked
+              {editingNote.linkedNotes.map(number => (
+                <span key={number} className="rounded-full bg-selection px-1.5 font-mono font-semibold text-accent-text">
+                  #{number}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
             <button
               type="button"
               className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[11px] text-secondary hover:text-primary hover:bg-hover"
               onClick={() => onStartAddRegion(editingNote.id)}
             >
               <PlusSquare className="w-3 h-3" />
-              Region
+              Add Region
             </button>
 
             {notes.length > 1 && (
-              <div className="relative">
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[11px] text-secondary hover:text-primary hover:bg-hover"
-                  onClick={() => setShowLinkMenu((prev) => !prev)}
-                >
-                  <Link2 className="w-3 h-3" />
-                  Link
+              <MacMenu side="top" align="start" trigger={
+                <button type="button"
+                  className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[11px] text-secondary hover:text-primary hover:bg-hover data-[popup-open]:bg-hover">
+                  <Link2 className="size-3" aria-hidden />
+                  Link…
                 </button>
-                {showLinkMenu && (
-                  <div className="absolute bottom-7 left-0 w-44 p-1 rounded-xl border border-card-border bg-card shadow-lg z-30">
-                    {notes
-                      .filter((other) => other.id !== editingNote.id)
-                      .map((other) => {
-                        const linked = editingNote.linkedNotes.includes(other.number);
-                        return (
-                          <button
-                            key={other.id}
-                            type="button"
-                            className="w-full text-left px-2 py-1 rounded text-[11px] text-primary hover:bg-hover truncate"
-                            onClick={() => {
-                              onUpdateNote(editingNote.id, (n) => ({
-                                ...n,
-                                linkedNotes: linked
-                                  ? n.linkedNotes.filter((num) => num !== other.number)
-                                  : [...n.linkedNotes, other.number].sort((a, b) => a - b),
-                              }));
-                              setShowLinkMenu(false);
-                            }}
-                          >
-                            {linked ? '✓ ' : ''}#{other.number} {other.text || other.kind}
-                          </button>
-                        );
-                      })}
-                  </div>
-                )}
-              </div>
+              }>
+                {notes.filter(other => other.id !== editingNote.id).map(other => (
+                  <MacMenuCheckboxItem
+                    key={other.id}
+                    closeOnClick
+                    label={`#${other.number} ${other.text || NOTE_KIND_LABEL[other.kind]}`}
+                    checked={editingNote.linkedNotes.includes(other.number)}
+                    onCheckedChange={(linked) => onUpdateNote(editingNote.id, (n) => ({
+                      ...n,
+                      linkedNotes: linked
+                        ? [...n.linkedNotes, other.number].sort((a, b) => a - b)
+                        : n.linkedNotes.filter((num) => num !== other.number),
+                    }))}
+                  />
+                ))}
+              </MacMenu>
             )}
 
             <div className="flex-1" />
 
-            <button
-              type="button"
+            <DestructiveButton icon={Trash2} className="size-6!"
               title="Delete Note"
-              className="grid place-items-center w-6 h-6 rounded text-secondary hover:text-error hover:bg-hover"
-              onClick={() => onDeleteNote(editingNote.id)}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+              onClick={() => onDeleteNote(editingNote.id)} />
             <button
               type="button"
-              className="push-button primary text-[11px] px-2.5 py-1"
+              className="push-button small primary"
               onClick={onCloseEditor}
             >
               Save

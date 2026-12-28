@@ -24,7 +24,7 @@ export function MacMenu({
       <MacTooltip label={tooltip ?? ''} side={side}><Menu.Trigger render={trigger} /></MacTooltip>
       <Menu.Portal>
         <Menu.Positioner align={align} side={side} sideOffset={6} className="z-50 outline-none">
-          <Menu.Popup className="mac-popover min-w-[180px] max-w-[320px] max-h-[min(70vh,var(--available-height))] overflow-y-auto thin-scroll p-1 outline-none">
+          <Menu.Popup className="mac-popover mac-menu thin-scroll">
             {children}
           </Menu.Popup>
         </Menu.Positioner>
@@ -64,10 +64,14 @@ export function MacContextMenu({
         onTouchStart={(event) => {
           if (opensOn && !opensOn(event.target as Element)) event.preventBaseUIHandler();
         }}
+        onTouchEnd={(event) => {
+          // Lifting a long press must not also click the device or list row behind the menu.
+          if (event.currentTarget.hasAttribute('data-popup-open')) event.preventDefault();
+        }}
       />
       <ContextMenu.Portal>
         <ContextMenu.Positioner className="z-50 outline-none">
-          <ContextMenu.Popup className="mac-popover min-w-[180px] max-w-[320px] p-1 outline-none">
+          <ContextMenu.Popup className="mac-popover mac-menu thin-scroll">
             {children}
           </ContextMenu.Popup>
         </ContextMenu.Positioner>
@@ -108,7 +112,7 @@ export function MacMenuItem({
       aria-description={reason}
       onClick={onClick}
       data-destructive={destructive ? '' : undefined}
-      className={`flex items-center gap-2 min-h-[26px] px-2.5 rounded-[7px] text-[12px] ${destructive ? 'text-error' : 'text-primary'} select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40`}
+      className="mac-menu-item"
     >
       {icon && <span className="flex-none opacity-80">{icon}</span>}
       <span className="flex-1 truncate">{label}</span>
@@ -134,15 +138,15 @@ export function MacMenuCheckboxItem({
   label,
   checked,
   shortcut,
-  closeOnClick,
   disabled,
+  closeOnClick,
   onCheckedChange,
 }: {
   label: string;
   checked: boolean;
   shortcut?: string;
-  closeOnClick?: boolean;
   disabled?: boolean;
+  closeOnClick?: boolean;
   onCheckedChange: (checked: boolean) => void;
 }) {
   return (
@@ -151,7 +155,7 @@ export function MacMenuCheckboxItem({
       closeOnClick={closeOnClick}
       disabled={disabled}
       onCheckedChange={onCheckedChange}
-      className="flex items-center gap-2 min-h-[26px] px-2 rounded-[7px] text-[12px] text-primary select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40"
+      className="mac-menu-item"
     >
       <span className="flex items-center justify-center w-3.5 h-3.5 flex-none">
         <Menu.CheckboxItemIndicator>
@@ -201,7 +205,7 @@ export function MacMenuRadioGroup<T extends string>({
           <Menu.RadioItem
             key={option.value}
             value={option.value}
-            className="flex items-center gap-2 min-h-[26px] px-2 rounded-[7px] text-[12px] text-primary select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent"
+            className="mac-menu-item"
           >
             <span className="flex items-center justify-center w-3.5 h-3.5 flex-none">
               <Menu.RadioItemIndicator>

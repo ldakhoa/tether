@@ -3,9 +3,9 @@
 // it opens and saves only what changed; the internal storage is shown but can't change. Duplicate
 // suggests "<name> Copy" and shows the AVD ID the copy gets. The rules live in lib/emulatorEdit.ts.
 
-import { Copy, Loader2, SlidersHorizontal } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { FormEvent, ReactNode, RefObject } from 'react';
+import { Loader2 } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { DialogError, DialogFooter, DialogHeader, useModal } from '../ui/MacDialog.tsx';
 import type { Device, RemoteResult } from '../types.ts';
 import {
   BOOT_EXPLANATIONS,
@@ -41,71 +41,6 @@ const BOOT_OPTIONS: ReadonlyArray<{ value: BootOption; label: string }> = [
   { value: 'quick', label: BOOT_LABELS.quick },
   { value: 'cold', label: BOOT_LABELS.cold },
 ];
-
-/** Shows a `<dialog>` modally while `open`. */
-export function useModal(open: boolean): RefObject<HTMLDialogElement | null> {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open) {
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
-  return dialogRef;
-}
-
-export function Header({ id, icon, title, subtitle }: { id: string; icon: ReactNode; title: string; subtitle: string }) {
-  return (
-    <div className="flex items-center gap-2.5">
-      <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-accent/14 text-accent flex-none">
-        {icon}
-      </div>
-      <div className="min-w-0">
-        <h2 id={id} className="text-[14px] font-semibold text-primary truncate">{title}</h2>
-        <p className="text-[11.5px] text-secondary truncate">{subtitle}</p>
-      </div>
-    </div>
-  );
-}
-
-export function ErrorBox({ message }: { message: string | null }) {
-  if (!message) return null;
-  return (
-    <p className="px-2.5 py-1.5 rounded-[8px] bg-error/12 border border-error/25 text-[11.5px] text-error break-words" role="alert">
-      {message}
-    </p>
-  );
-}
-
-export function Footer({ busy, busyLabel, action, ready, onClose, destructive = false }: {
-  busy: boolean;
-  busyLabel: string;
-  action: string;
-  ready: boolean;
-  onClose: () => void;
-  /** The action erases something: its button takes the error colour instead of the accent. */
-  destructive?: boolean;
-}) {
-  return (
-    <div className="flex items-center justify-end gap-2">
-      {busy && (
-        <span className="flex items-center gap-1.5 mr-auto text-[11.5px] text-secondary" role="status">
-          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
-          {busyLabel}
-        </span>
-      )}
-      <button type="button" className="push-button" disabled={busy} onClick={onClose}>
-        Cancel
-      </button>
-      <button type="submit" className={destructive ? 'push-button text-error' : 'push-button primary'} disabled={!ready}>
-        {action}
-      </button>
-    </div>
-  );
-}
 
 type SettingsState =
   | { name: 'loading' }
@@ -183,7 +118,7 @@ export function EditEmulatorDialog({ device, onClose, callDeviceTool, onSaved }:
     <dialog
       ref={dialogRef}
       id="edit-emulator-dialog"
-      className="dialog"
+      className="dialog device-form-dialog"
       aria-labelledby="edit-emulator-title"
       aria-busy={saving || state.name === 'loading'}
       onCancel={(event) => {
@@ -192,12 +127,7 @@ export function EditEmulatorDialog({ device, onClose, callDeviceTool, onSaved }:
       onClose={onClose}
     >
       <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
-        <Header
-          id="edit-emulator-title"
-          icon={<SlidersHorizontal className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />}
-          title={`Edit ${device?.name ?? 'Emulator'}`}
-          subtitle="Used from its next start"
-        />
+        <DialogHeader id="edit-emulator-title" title={`Edit “${device?.name ?? 'Emulator'}”`} subtitle="Used from its next start" />
 
         {state.name === 'loading' && (
           <p className="flex items-center gap-2 text-[12px] text-secondary">
@@ -210,7 +140,7 @@ export function EditEmulatorDialog({ device, onClose, callDeviceTool, onSaved }:
         )}
 
         {settings && form && (
-          <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5">
+          <div className="form-fields">
             <label htmlFor="edit-emulator-name" className="text-[12px] text-secondary text-right">Name</label>
             <input
               id="edit-emulator-name"
@@ -279,8 +209,8 @@ export function EditEmulatorDialog({ device, onClose, callDeviceTool, onSaved }:
           </div>
         )}
 
-        <ErrorBox message={error} />
-        <Footer busy={saving} busyLabel="Saving…" action="Save" ready={ready} onClose={onClose} />
+        <DialogError message={error} />
+        <DialogFooter busyLabel={saving ? 'Saving…' : undefined} action="Save" ready={ready} onClose={onClose} />
       </form>
     </dialog>
   );
@@ -343,7 +273,7 @@ export function DuplicateEmulatorDialog({ device, devices, onClose, callDeviceTo
     <dialog
       ref={dialogRef}
       id="duplicate-emulator-dialog"
-      className="dialog"
+      className="dialog device-form-dialog"
       aria-labelledby="duplicate-emulator-title"
       aria-busy={duplicating}
       onCancel={(event) => {
@@ -352,14 +282,10 @@ export function DuplicateEmulatorDialog({ device, devices, onClose, callDeviceTo
       onClose={onClose}
     >
       <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
-        <Header
-          id="duplicate-emulator-title"
-          icon={<Copy className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />}
-          title={`Duplicate ${device?.name ?? 'Emulator'}`}
-          subtitle="A copy with its apps and data, shut down until you start it"
-        />
+        <DialogHeader id="duplicate-emulator-title" title={`Duplicate “${device?.name ?? 'Emulator'}”`}
+          subtitle="The copy has the same apps, data and settings. Saved states aren’t copied, so it starts with a cold boot." />
 
-        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5">
+        <div className="form-fields">
           <label htmlFor="duplicate-emulator-name" className="text-[12px] text-secondary text-right">Name</label>
           <input
             id="duplicate-emulator-name"
@@ -387,8 +313,8 @@ export function DuplicateEmulatorDialog({ device, devices, onClose, callDeviceTo
           )}
         </div>
 
-        <ErrorBox message={error} />
-        <Footer busy={duplicating} busyLabel="Duplicating…" action="Duplicate" ready={ready} onClose={onClose} />
+        <DialogError message={error} />
+        <DialogFooter busyLabel={duplicating ? 'Duplicating…' : undefined} action="Duplicate" ready={ready} onClose={onClose} />
       </form>
     </dialog>
   );

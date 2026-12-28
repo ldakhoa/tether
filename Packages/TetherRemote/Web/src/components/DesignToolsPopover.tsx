@@ -5,7 +5,7 @@ import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { Popover } from '@base-ui/react/popover';
 import { ImagePlus, Trash2 } from 'lucide-react';
 import type { DesignBlendMode, DesignToolsState } from '../types.ts';
-import { MacSection } from '../ui/MacControls.tsx';
+import { DestructiveButton, MacSection } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
@@ -76,7 +76,7 @@ export function DesignToolsPopover({
 
       <Popover.Portal>
         <Popover.Positioner align="end" sideOffset={8} className="z-50 outline-none">
-          <Popover.Popup className="mac-popover w-[288px] max-h-[82vh] overflow-y-auto thin-scroll p-3 flex flex-col gap-3 outline-none">
+          <Popover.Popup className="mac-popover w-[288px] thin-scroll p-3 flex flex-col gap-3 outline-none">
             <MacSection title="Grid">
               <div className="px-2.5 divide-y divide-separator">
                 <div className="flex items-center justify-between gap-2 min-h-[34px] py-1">
@@ -201,15 +201,8 @@ export function DesignToolsPopover({
                           checked={state.comparisonVisible}
                           onCheckedChange={(comparisonVisible) => onChange({ comparisonVisible })}
                         />
-                        <button
-                          type="button"
-                          aria-label="Remove design image"
-                          title="Remove"
-                          onClick={onClearComparison}
-                          className="grid place-items-center w-6 h-6 rounded-[6px] text-secondary hover:text-error hover:bg-hover transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.85} aria-hidden />
-                        </button>
+                        <DestructiveButton icon={Trash2} className="size-6!" aria-label="Remove design image"
+                          title="Remove" onClick={onClearComparison} />
                       </div>
                     </div>
 

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { acceptsMedia, classifyDrop, uploadMedia } from '../../Web/src/lib/mediaUpload.ts';
-import { CA_DEBUG_OPTIONS, filterWebConsole, parseCameraFeed, parsePermissions, parseWebElementFrame, parseWebViews } from '../../Web/src/lib/simulatorTools.ts';
+import {
+  CA_DEBUG_OPTIONS, debugOptions, filterWebConsole, keepDebugOptions, parseCameraFeed,
+  parsePermissions, parseWebElementFrame, parseWebViews, rememberDebugOption,
+} from '../../Web/src/lib/simulatorTools.ts';
 import { availableTabs } from '../../Web/src/lib/tools.ts';
 import type { RemoteResult } from '../../Web/src/types.ts';
 
@@ -38,6 +41,18 @@ test('camera state and Core Animation controls use the host keys', () => {
   assert.deepEqual(CA_DEBUG_OPTIONS.map(([key]) => key), [
     'color_blended', 'color_copies', 'color_misaligned', 'color_offscreen', 'slow_animations',
   ]);
+});
+
+test('debug switches remember each running simulator separately and reset after shutdown', () => {
+  rememberDebugOption('one', 'color_blended', true);
+  rememberDebugOption('one', 'color_offscreen', true);
+  rememberDebugOption('two', 'color_misaligned', true);
+  rememberDebugOption('one', 'color_blended', false);
+  assert.deepEqual(debugOptions('one'), { color_blended: false, color_offscreen: true });
+  keepDebugOptions(new Set(['two']));
+  assert.deepEqual(debugOptions('one'), {});
+  assert.deepEqual(debugOptions('two'), { color_misaligned: true });
+  keepDebugOptions(new Set());
 });
 
 test('recorded permissions use the simulator snapshot shape', () => {

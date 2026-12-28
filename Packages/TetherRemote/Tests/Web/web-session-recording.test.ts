@@ -380,13 +380,17 @@ test('only a build recording is shared; a refused upload still downloads, and a 
   const denied = await saveRecording(file, 42, signal);
   assert.equal(denied.error, true);
   assert.equal(denied.uploaded, false);
+  assert.equal(denied.unsaved, false);
   assert.match(denied.text, /Downloading.*Recording too large/);
   assert.equal(click.mock.callCount(), 2);
   click.mock.mockImplementation(() => { throw new Error('Disabled'); });
+  // With no build to upload to, dismissing this notice would discard the only copy.
+  assert.equal((await saveRecording(file, null, signal)).unsaved, true);
   request.mock.mockImplementation(async () => Response.json({ id: 7 }, { status: 201 }));
   const saved = await saveRecording(file, 42, signal);
   assert.equal(saved.error, true);
   assert.equal(saved.uploaded, true);
+  assert.equal(saved.unsaved, false);
   assert.match(saved.text, /Couldn’t start the download.*Saved to the build/);
   assert.equal(request.mock.callCount(), 2);
 });

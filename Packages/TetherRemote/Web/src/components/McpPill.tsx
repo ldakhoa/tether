@@ -3,9 +3,9 @@
 // popover has the server, the agents connected, this device's latest calls and the way to the rest.
 // It keeps one size whatever it shows, so the capsules beside it never move.
 
+import { Sparkle } from 'lucide-react';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { Popover } from '@base-ui/react/popover';
-import { Sparkle } from 'lucide-react';
 import { agentCountText, entriesFor, serverIsOn, serverStatusText } from '../lib/agents.ts';
 import type { AgentStore } from '../lib/agents.ts';
 import { ActivityRow, McpServerRow, useAgents } from './AgentTab.tsx';
@@ -46,7 +46,7 @@ export function McpPill({ store, deviceId, onShowAllActivity }: McpPillProps) {
         <Popover.Positioner side="top" align="end" sideOffset={8} collisionPadding={8} className="z-50 outline-none">
           <Popover.Popup
             id="mcp-popover"
-            className="mac-popover w-[min(320px,calc(100vw-16px))] max-h-[min(70vh,520px)] overflow-y-auto thin-scroll p-3 flex flex-col outline-none"
+            className="mac-popover w-[320px] max-h-[min(70dvh,520px,var(--available-height))] thin-scroll p-3 flex flex-col outline-none"
           >
             <div className="mac-card divide-y divide-separator">
               <McpServerRow server={agents.server} />

@@ -1,3 +1,6 @@
+import { MacDisclosure } from '../ui/MacCollapsible.tsx';
+import { MacSelect } from '../ui/MacSelect.tsx';
+import { MacCheckbox } from '../ui/MacControls.tsx';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { Connection } from '../lib/connection.ts';
@@ -58,16 +61,14 @@ function Evidence({ step, next, result, observed, proposed, fleet }: {
     {reach === 'unchecked' && <p>The host didn’t return a target receipt. The gesture may have landed on another control.</p>}
     {reach === 'delivered' && isPress(step) && <p>A position has no control ID to confirm.</p>}
     {note && <p className="text-primary">{note}</p>}
-    {required.length > 0 && <details open={result.status === 'failed'}>
-      <summary className="cursor-pointer">Required changes ({required.length})</summary>
+    {required.length > 0 && <MacDisclosure title={`Required changes (${required.length})`} defaultOpen={result.status === 'failed'}>
       <ul className="pl-3 break-words">{required.map((row, index) => <li key={changeKey(row)}>
         {unmet?.includes(index) && <strong className="text-error">Not met · </strong>}{description(row)}
       </li>)}</ul>
-    </details>}
-    {Boolean(proposed?.length) && <details>
-      <summary className="cursor-pointer">Optional checks in Preview ({proposed?.length})</summary>
+    </MacDisclosure>}
+    {Boolean(proposed?.length) && <MacDisclosure title={`Optional checks in Preview (${proposed?.length})`}>
       <ul className="pl-3 break-words">{proposed?.map(row => <li key={changeKey(row)}>{description(row)}</li>)}</ul>
-    </details>}
+    </MacDisclosure>}
   </>;
 }
 
@@ -84,7 +85,7 @@ function SkippedTaps({ capture, excluded, keep, onChange }: {
         {excluded.map(position => {
           const tap = capture.tapDecision(position);
           return <label key={position} className="flex items-start gap-2" onMouseEnter={() => setPreview(position)} onFocus={() => setPreview(position)}>
-            <input className="mt-0.5" type="checkbox" checked={keep.has(position)} onChange={event => {
+            <MacCheckbox className="mt-0.5" checked={keep.has(position)} onChange={event => {
               const next = new Set(keep);
               if (event.target.checked) next.add(position); else next.delete(position);
               setPreview(position);
@@ -229,15 +230,17 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
 
   if (status === 'ready') return <>
     {!matching && <label className="flex flex-wrap items-center gap-2 text-primary">Starting state
-      <select className="mac-input min-w-0 max-w-full" value={clear ? 'app' : 'keep'} onChange={event => {
-        setReady(false);
-        if (event.target.value === 'device') setFresh(true);
-        else onResetChange(event.target.value === 'app');
-      }}>
-        <option value="keep">Keep app data</option>
-        <option value="app" disabled={!canReset}>Clear app data here</option>
-        {connection.config?.fleetHub && <option value="device" disabled={!freshCommand}>New device in Fleet CLI…</option>}
-      </select>
+      <MacSelect ariaLabel="Starting state" className="max-w-full" value={clear ? 'app' : 'keep'}
+        options={[
+          { value: 'keep', label: 'Keep app data' },
+          { value: 'app', label: 'Clear app data here', disabled: !canReset },
+          ...(connection.config?.fleetHub ? [{ value: 'device', label: 'New device in Fleet CLI…', disabled: !freshCommand }] : []),
+        ]}
+        onValueChange={value => {
+          setReady(false);
+          if (value === 'device') setFresh(true);
+          else onResetChange(value === 'app');
+        }} />
     </label>}
     {!matching && !canReset && <p>To clear app data, set the exact app ID in Edit and leave room for the clear step.</p>}
     {!matching && clear && <p>Clearing data also applies to Match and the saved YAML. Other apps and the simulator keychain stay as they are.</p>}
@@ -265,7 +268,7 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
     }}>
       {names.map(name => retained.has(name) ? <p key={name} className="break-all">{name} · Using field value kept in this tab</p>
         : <label key={name}>{name}<input className="mac-input w-full" required type="password" name={name} autoComplete="off" /></label>)}
-      <label className="flex items-start gap-2 text-primary"><input type="checkbox" required className="mt-0.5" />
+      <label className="flex items-start gap-2 text-primary"><MacCheckbox required className="mt-0.5" />
         {clear ? 'It’s safe to delete this test app’s data and replay.' : 'I restored the starting screen and it’s safe to replay.'}</label>
     </div>
     <div className="flex flex-wrap justify-end gap-2">
@@ -294,7 +297,7 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
       ? running ? 'Preparing the simulator keyboard…' : status === 'failed' ? 'Could not reset the keyboard. Check the session and Mac host version. No steps ran.' : 'Stopped before the first step.'
       : running ? `${phases[progress.phase]} step ${progress.index + 1} of ${actions.length}…`
       : `${title} ${status}${status === 'failed' ? ` at step ${progress.index + 1}` : ''}.`}</p>
-    <progress aria-label="Steps completed" className="w-full accent-accent" max={actions.length} value={results.size} />
+    <progress aria-label="Steps completed" className="mac-progress w-full" max={actions.length} value={results.size} />
     {matching && status === 'passed' && excluded.length > 0 && <SkippedTaps capture={capture} excluded={excluded} keep={keep} onChange={setKeep} />}
     {running && clear && progress.phase === 'running' && progress.index === 0 && <p>Check the Mac for a request to clear app data.</p>}
     <ol className="flex max-h-64 flex-col gap-2 overflow-auto">
@@ -317,7 +320,7 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
                 onClick={() => onEdit(positions[index - offset], id)}><span className="truncate">{id}</span></button>)}
             </div>
           </div>}
-          {result.id && <label className="flex items-start gap-2 text-primary"><input type="checkbox" disabled={running} className="mt-0.5" checked={accepted.has(index)}
+          {result.id && <label className="flex items-start gap-2 text-primary"><MacCheckbox disabled={running} className="mt-0.5" checked={accepted.has(index)}
             onChange={event => {
               const next = new Set(accepted);
               if (event.target.checked) next.add(index); else next.delete(index);
@@ -329,7 +332,7 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
               }
             }} /><span className="break-all">Use ID: {result.id}</span></label>}
           {result.listScroll && observe && status === 'passed' && <label className="flex items-start gap-2 text-primary">
-            <input type="checkbox" className="mt-0.5" checked={scrolls.has(index)} onChange={event => {
+            <MacCheckbox className="mt-0.5" checked={scrolls.has(index)} onChange={event => {
               const revised = new Set(scrolls);
               if (event.target.checked) {
                 revised.add(index);
