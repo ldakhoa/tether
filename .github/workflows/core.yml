@@ -43,7 +43,7 @@ jobs:
     outputs:
       rust: ${{ steps.plan.outputs.rust }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -71,7 +71,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
       - name: ${{ github.event_name == 'pull_request' && 'Compile' || 'Test' }} without the Mac CLI or hub
@@ -110,7 +110,7 @@ jobs:
       run:
         working-directory: Core
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Rust from rust-toolchain.toml
@@ -133,7 +133,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -146,7 +146,7 @@ jobs:
 
       # A pull request's own cache would serve no other branch, and a few of them fill the
       # repository's allowance. Pull requests read the one that linux-cache saves on main.
-      - uses: actions/cache/restore@v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: github.event_name == 'pull_request'
         with:
           path: |
@@ -158,7 +158,7 @@ jobs:
           restore-keys: |
             core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: github.event_name != 'pull_request'
         with:
           path: |
@@ -183,14 +183,14 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
       - name: Look for a cache of these dependencies
         id: cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           lookup-only: true
           path: |
@@ -205,7 +205,7 @@ jobs:
         run: |
           cargo clippy --locked -j 4 --workspace --all-targets
           cargo test --locked -j 4 --workspace --no-run
-      - uses: actions/cache/save@v6
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.cache.outputs.cache-hit != 'true'
         with:
           path: |

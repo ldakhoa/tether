@@ -1,10 +1,11 @@
 # Looks for known flaws in what Tether is built from: the Rust crates in Core/Cargo.lock, against
-# the RustSec advisory database, and the npm packages that end up in the two browser pages.
+# the RustSec advisory database, and the npm packages that end up in the two browser pages. It
+# also checks that the workflows name the actions they run by commit.
 #
-# It runs when a lockfile changes and once a week, because an advisory can appear for a version
-# that has been in a lockfile for months. What the Rust check leaves out, and why, is in
-# Core/.cargo/audit.toml. Packages that only build or test the pages are not checked: their flaws
-# reach a development server on the computer of whoever runs one, not the pages people open.
+# It runs when a lockfile or a workflow changes and once a week, because an advisory can appear
+# for a version that has been in a lockfile for months. What the Rust check leaves out, and why,
+# is in Core/.cargo/audit.toml. Packages that only build or test the pages are not checked: their
+# flaws reach a development server on the computer of whoever runs one, not the pages people open.
 name: Dependencies
 
 on:
@@ -14,7 +15,8 @@ on:
       - "Core/.cargo/audit.toml"
       - "Fleet/Web/pnpm-lock.yaml"
       - "Packages/TetherRemote/Web/pnpm-lock.yaml"
-      - ".github/workflows/dependencies.yml"
+      - ".github/workflows/**"
+      - ".github/actions/**"
   schedule:
     # Mondays at 05:17 UTC.
     - cron: "17 5 * * 1"
@@ -28,6 +30,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  actions:
+    name: Actions named by commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # A tag can be moved to other code after someone read what it ran, and a commit cannot.
+      # What starts with `./` is in this repository.
+      - name: Check that every action is named by a full commit
+        run: |
+          if grep -rnE '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]' .github --include='*.yml' --include='*.yaml' |
+            grep -vE 'uses:[[:space:]]+\./' | grep -vE '@[0-9a-f]{40}([[:space:]]|$)'; then
+            echo "::error::Name each action above by its full commit and put the version in a comment: uses: owner/name@<commit> # v1.2.3"
+            exit 1
+          fi
+
   crates:
     name: Rust crates
     runs-on: ubuntu-latest

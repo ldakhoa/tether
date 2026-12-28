@@ -247,7 +247,10 @@ The Dependencies workflow looks for known flaws in what Tether is built from, wh
 changes and every Monday: the crates in `Core/Cargo.lock` with `cargo audit`, and the packages the
 two browser pages ship with `pnpm audit --prod`. [`Core/.cargo/audit.toml`](Core/.cargo/audit.toml)
 lists the advisories it leaves out, each with the reason. Run `cargo audit` in `Core/` yourself
-after `cargo install cargo-audit --locked`.
+after `cargo install cargo-audit --locked`. The same workflow fails when a workflow names an
+action by a tag: write the full commit and put the version in a comment
+(`uses: actions/checkout@<commit> # v7`), because a tag can be moved to other code and a commit
+cannot.
 
 Open a pull request against `main`. Before you do:
 

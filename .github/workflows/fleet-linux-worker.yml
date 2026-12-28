@@ -74,7 +74,7 @@ jobs:
           test -r /dev/kvm && test -w /dev/kvm
           sudo loginctl enable-linger "$(id -un)"
           df -h / && free -m && nproc && systemctl --version | head -n 1
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Start the download of the API 35 emulator image
@@ -135,7 +135,7 @@ jobs:
           Scripts/fixtures/fleet-linux-worker/run.sh "$PART"
       - name: Keep the logs, without tokens
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fleet-linux-worker-${{ matrix.part }}
           path: ${{ runner.temp }}/fleet-linux-worker

@@ -38,7 +38,7 @@ runs:
         rustup toolchain install --no-self-update
         rustup target add "${targets[@]}"
 
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.web == 'true'
       with:
         path: ~/.cargo/bin/wasm-bindgen
@@ -75,7 +75,7 @@ runs:
     # The cache action reads path again during post-job cleanup. A nested
     # composite input can be empty then, saving just the registry. Keep the
     # two target paths independent of action inputs at save time.
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.fleet != 'true' && inputs.save == 'true'
       with:
         path: |
@@ -85,7 +85,7 @@ runs:
           Core/target
         key: cargo-v2-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}
 
-    - uses: actions/cache/restore@v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       id: restore
       if: inputs.fleet != 'true' && inputs.save != 'true'
       with:
@@ -97,7 +97,7 @@ runs:
         key: cargo-v3-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}-${{ inputs.revision }}
         restore-keys: cargo-v3-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}-
 
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.fleet == 'true'
       with:
         path: |
