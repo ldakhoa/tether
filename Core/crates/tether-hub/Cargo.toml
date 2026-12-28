@@ -15,7 +15,7 @@ base64.workspace = true
 bytes = "=1.12.2"
 chrono.workspace = true
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
-form_urlencoded = "=1.2.2"
+form_urlencoded = "=1.2.3"
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 http = "=1.6.0"
 http-body-util = "=0.1.5"
@@ -33,7 +33,7 @@ rustix = { version = "=1.1.6", features = ["fs", "termios"] }
 rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "=0.7.1"
 # SQLite compiled in (the amalgamation, public domain), so the hub needs no system library.
-rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled", "cache"] }
+rusqlite = { version = "=0.41.0", default-features = false, features = ["bundled", "cache"] }
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 tether-reach.workspace = true

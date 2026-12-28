@@ -12,7 +12,7 @@ async-trait.workspace = true
 base64.workspace = true
 bytes = "=1.12.2"
 chrono.workspace = true
-form_urlencoded = "=1.2.2"
+form_urlencoded = "=1.2.3"
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 http = "=1.6.0"
 http-body-util = "=0.1.5"

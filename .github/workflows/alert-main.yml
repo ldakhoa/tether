@@ -7,7 +7,7 @@ name: Alert about main
 
 on:
   workflow_run:
-    workflows: [Swift, Core, Fleet dashboard, iOS Simulator]
+    workflows: [Swift, Core, Fleet dashboard, iOS Simulator, Dependencies]
     types: [completed]
   workflow_dispatch:
     inputs:
