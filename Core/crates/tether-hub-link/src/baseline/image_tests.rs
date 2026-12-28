@@ -339,6 +339,50 @@ fn a_version_without_saved_devices_refuses_the_record_instead_of_reading_a_recip
     );
 }
 
+/// Copies of the descriptors this process has open on the folder at `path`, as a program that
+/// another thread starts has them until it runs.
+fn copies(path: &Path) -> Vec<OwnedFd> {
+    let wanted = std::fs::metadata(path).unwrap();
+    // Only the ones asked for are copied: a copy would hold what a test beside this one locked.
+    (0..1024)
+        .filter_map(|fd| {
+            // SAFETY: a number that is not open only fails. One that is open on this test's own
+            // folder stays open while the save waits for this.
+            let open = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+            let info = fstat(open).ok()?;
+            let same = info.st_dev as u64 == wanted.dev() && info.st_ino == wanted.ino();
+            same.then(|| open.try_clone_to_owned().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn a_saved_device_can_be_used_and_removed_at_once() {
+    let w = world();
+    let images = w.pool.join(STORE);
+    let mut kept = Vec::new();
+    seal_with(
+        &w.pool,
+        "shop@1",
+        &recipe(Platform::Ios),
+        &w.device,
+        facts(),
+        true,
+        &mut |step| {
+            if step == Step::Publishing {
+                for entry in std::fs::read_dir(&images).unwrap() {
+                    kept.extend(copies(&entry.unwrap().path()));
+                }
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(!kept.is_empty());
+    drop(hold(&w.pool, "shop@1").unwrap());
+    assert_eq!(remove(&w.pool, "shop@1", None, true), Ok(Kind::Image));
+}
+
 #[test]
 fn nothing_is_removed_while_it_is_in_use_and_then_only_that_version() {
     let w = world();
