@@ -923,6 +923,19 @@ async fn a_new_password_ends_the_administrator_tokens_of_its_owner_only() {
     let (two, another) = admin_token(&fleet, &second).await;
     let (_, of_the_first) = admin_token(&fleet, &first).await;
     let devices = token(&fleet, &second, true).await;
+    // A token that has run out is not one that keeps working, so the answer leaves it out.
+    token(&fleet, &second, false).await;
+    let listed = async || ok(fleet.get("/api/account", &second).await)["tokens"].clone();
+    let named = |tokens: &Value, name: &str| {
+        let mut tokens = tokens.as_array().unwrap().iter();
+        tokens.find(|entry| entry["name"] == name).unwrap().clone()
+    };
+    let reports = named(&listed().await, "Reports")["id"].clone();
+    end_token(&fleet, reports.as_str().unwrap());
+    eventually("the hub sees that the token ran out", async || {
+        named(&listed().await, "Reports")["expired"] == true
+    })
+    .await;
     let code = async |key: &str, path: &str| with(&fleet, key, path, &[]).await.status;
     let status = "/api/v1/admin/status";
     for key in [&key, &another, &of_the_first] {
@@ -939,7 +952,12 @@ async fn a_new_password_ends_the_administrator_tokens_of_its_owner_only() {
     let new = change(password, "a new test password");
     let changed = send(&fleet, &second, "POST", "/api/account", new).await;
     assert_eq!(changed.status, StatusCode::OK, "{}", changed.text());
-    assert_eq!(changed.json(), json!({"admin_tokens_ended": 2}));
+    // The token for devices is the one that still works, and the answer says so: whoever knew
+    // the old password could have made it.
+    assert_eq!(
+        changed.json(),
+        json!({"admin_tokens_ended": 2, "tokens_kept": 1})
+    );
     let second = super::super::session(changed);
     for key in [&key, &another] {
         assert_eq!(code(key, status).await, StatusCode::UNAUTHORIZED);
@@ -957,7 +975,10 @@ async fn a_new_password_ends_the_administrator_tokens_of_its_owner_only() {
     // The next change finds none to end.
     let back = change("a new test password", password);
     let changed = send(&fleet, &second, "POST", "/api/account", back).await;
-    assert_eq!(ok(changed), json!({"admin_tokens_ended": 0}));
+    assert_eq!(
+        ok(changed),
+        json!({"admin_tokens_ended": 0, "tokens_kept": 1})
+    );
     fleet.stop().await;
 }
 

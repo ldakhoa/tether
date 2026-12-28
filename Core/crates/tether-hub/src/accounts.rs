@@ -2022,7 +2022,7 @@ pub(crate) fn apply_with_sign_in(
         Action::Password { current, password } => {
             let actor = authenticate(&current)?;
             let digest = Password::new(&password)?;
-            let (key, ended) = state.update(|fleet| {
+            let (key, ended, kept) = state.update(|fleet| {
                 let person = fleet
                     .team
                     .people
@@ -2042,11 +2042,20 @@ pub(crate) fn apply_with_sign_in(
                     }
                     administrator
                 });
+                // The same person could have made any other token. Those stay, because ending
+                // one takes its Mac out of the fleet or stops the script that carries it, so the
+                // answer counts them and the member decides.
+                let time = now();
+                let kept = person
+                    .tokens
+                    .iter()
+                    .filter(|token| token.expires.is_none_or(|until| until > time))
+                    .count();
                 fleet
                     .team
                     .links
                     .retain(|link| link.reset.as_ref() != Some(&person.id));
-                Ok::<_, Error>((person.key.clone(), ended))
+                Ok::<_, Error>((person.key.clone(), ended, kept))
             })?;
             let who = secrets::member_id(&key);
             for id in &ended {
@@ -2058,7 +2067,7 @@ pub(crate) fn apply_with_sign_in(
                         .actor(Some(&who)),
                 );
             }
-            answer = json!({"admin_tokens_ended": ended.len()});
+            answer = json!({"admin_tokens_ended": ended.len(), "tokens_kept": kept});
             key
         }
         other => {

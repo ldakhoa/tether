@@ -55,7 +55,10 @@ wait for all of them.
   can open devices, test builds, leave comments, share recordings and read run results. These
   roles do not override device holds or the Mac's approvals.
 - **Settings → Profile** changes your name and password; an address is [changed](#change-an-email-address)
-  only once it is confirmed. **Settings → Tokens** creates an API
+  only once it is confirmed. A new password ends your other sessions and your administrator
+  tokens. Your other tokens keep working, so that no Mac leaves the fleet and no script stops,
+  and the page says how many there are: if someone else may have known the old password, revoke
+  each one you did not create. **Settings → Tokens** creates an API
   token with view, build write or virtual device control access. Viewers can create only view
   tokens; developers and QA also build write and device control tokens; only administrators can
   issue a token for a Mac. A device control token has no other access. A refused token says

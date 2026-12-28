@@ -422,6 +422,21 @@ test('email changes show the pending address and can be withdrawn without storin
   assert.equal(profile().pendingAddress, undefined);
 });
 
+test('a password change says how many tokens of the member still work', async () => {
+  for (const [reply, said] of [
+    [{ admin_tokens_ended: 0, tokens_kept: 0 }, /^Password changed\.$/],
+    [{ admin_tokens_ended: 2, tokens_kept: 1 }, /^Password changed\. 2 administrator tokens ended\. 1 token of yours still works: revoke it under Tokens/],
+    [{ admin_tokens_ended: 1, tokens_kept: 3 }, /^Password changed\. 1 administrator token ended\. 3 tokens of yours still work: under Tokens, revoke any/],
+  ] as const) {
+    const page = accountPage({ hash: '#profile', answer: method => ({ status: 200, body: method === 'GET' ? member('qa') : reply }) });
+    page.settings({ profile: true });
+    await page.settle();
+    const change = { action: 'password', current: 'example', password: 'another example' };
+    assert.match(await page.settings({ profile: true }).profile.save(change), said);
+    assert.deepEqual(page.posted, [change]);
+  }
+});
+
 test('only team administrators see email requests and a refused decision is never resubmitted', async () => {
   for (const role of ['viewer', 'admin']) {
     const page = accountPage({ hash: '#team', answer: method => method === 'GET'

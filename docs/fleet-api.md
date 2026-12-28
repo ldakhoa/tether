@@ -1697,7 +1697,9 @@ seven days, and an account keeps its 20 newest.
 Changes your password. Every session of yours ends, unused reset links stop working, and this
 browser is signed in again with a new cookie. Your administrator tokens end, each with an
 `admin.token-revoked` event, because whoever knew the old password could have made one. Your other
-tokens keep working.
+tokens keep working, so that no Mac leaves the fleet and no script stops, and the reply says how
+many there are. If someone else may have known the old password, look through them and
+[revoke](#post-apiaccount-action-revoke) each one you did not create.
 
 **Callers:** members.
 
@@ -1722,6 +1724,7 @@ tokens keep working.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | admin_tokens_ended | integer | How many administrator tokens of yours ended. |
+| tokens_kept | integer | How many other tokens of yours still work: API tokens and Mac tokens that have not run out. |
 
 ### `POST /api/account` action `sign_out_others`
 
