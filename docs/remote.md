@@ -310,10 +310,11 @@ app to replace the whole field in one edit. A refusal does not trigger a separat
 In a web view the helper must be able to verify the full selection before replacing a
 nonempty field. Some inputs, including email fields, may not expose that selection.
 
-The simulator sandbox blocks the typing helper. With direct typing enabled on the Mac,
-automatic typing and `fill` check the route before clearing a field. If the replacement
-would need the helper, Tether stops before Select All or Delete. Use `typing: keys` for
-US keyboard input. A later error, such as a focus change after the check, can still
+Automatic typing and `fill` check the simulator's input route before clearing a field.
+For text outside the US layout, Tether stops before Select All or Delete if pasteboard
+sync prevents pasting or a direct typing policy excludes the app. The simulator sandbox
+also blocks the direct typing helper, including for printable text in opted-in web views.
+Use `typing: keys` for US keyboard input. A focus change or a later failure can still
 interrupt an edit. Check the field before retrying.
 
 Flutter and React Native text fields in the same trusted apps can also receive

@@ -39,27 +39,40 @@ struct DirectTyping {
     }
 }
 
-extension SimulatorSession {
-    public func checkAutoReplacement(_ text: String) async throws {
-        guard capabilities.contains(.sandboxed), let policy = directTyping else { return }
-        try checkOpen()
-        try Task.checkCancellation()
-        try await policy.checkSandboxReplacement(text) { try await self.foregroundApp() }
-    }
-}
-
 extension DirectTyping {
-    /// With a direct typing policy, auto never pastes non-keyboard text. The sandbox
-    /// blocks the helper, including for printable strings sent to opted-in web apps.
-    func checkSandboxReplacement(_ text: String, foreground: () async throws -> AppInfo?) async throws {
-        if USKeyboardLayout.keystrokes(for: text) != nil {
-            guard checksKeyboardText(text) else { return }
-            let app = try? await foreground()
-            try Task.checkCancellation()
-            if let app, app.processID != nil, !(allows(app) && webBundles.contains(app.bundleID)) {
-                return
+    /// Decide again at dispatch. A successful check before Select All is not permission
+    /// to send text to an app that came to the front during the clear.
+    func automaticTarget(
+        for text: String, keyboard: Bool, foreground: () async throws -> AppInfo?
+    ) async throws -> (app: AppInfo, pid: Int32, web: Bool)? {
+        guard !keyboard || checksKeyboardText(text) else { return nil }
+        try Task.checkCancellation()
+        let app = try? await foreground()
+        try Task.checkCancellation()
+        let focus = DeviceError.operationFailed("Focus a field in an app enabled for direct typing on this Mac.")
+        guard let app, let pid = app.processID else { throw focus }
+        let web = webBundles.contains(app.bundleID)
+        if allows(app) && (!keyboard || web) { return (app, pid, web) }
+        guard keyboard else { throw focus }
+        return nil
+    }
+
+    /// With a direct typing policy, auto never pastes non-keyboard text. Without one,
+    /// check the pasteboard policy without reading or writing any clipboard contents.
+    static func checkReplacement(
+        _ text: String, policy: DirectTyping?, sandboxed: Bool, clipboard: SimulatorClipboardAccess,
+        foreground: () async throws -> AppInfo?
+    ) async throws {
+        let keyboard = USKeyboardLayout.keystrokes(for: text) != nil
+        guard let policy else {
+            if !keyboard, let reason = clipboard.typingRefusal(of: text) {
+                throw DeviceError.operationFailed(reason)
             }
+            return
         }
-        throw DeviceError.operationFailed("The simulator sandbox blocks automatic typing for this text. The field was not cleared. Use keys for US keyboard input.")
+        let blocked = DeviceError.operationFailed("The simulator sandbox blocks automatic typing for this text. The field was not cleared. Use keys for US keyboard input.")
+        if sandboxed && !keyboard { throw blocked }
+        let target = try await policy.automaticTarget(for: text, keyboard: keyboard, foreground: foreground)
+        if sandboxed && target != nil { throw blocked }
     }
 }

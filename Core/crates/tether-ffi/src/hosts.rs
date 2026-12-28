@@ -894,7 +894,7 @@ impl DeviceSession for SessionAdapter {
     }
 
     async fn check_auto_replacement(&self, text: &str) -> DeviceResult<()> {
-        if self.capabilities().contains(Capabilities::SANDBOXED) {
+        if self.device().kind == DeviceKind::Simulator {
             self.0.check_auto_replacement(text.to_owned()).await?;
         }
         Ok(())

@@ -315,6 +315,14 @@ extension SimulatorSession {
         return try await pasteboard.copy(cut: cut) { try await self.press($0) }
     }
 
+    public func checkAutoReplacement(_ text: String) async throws {
+        try checkOpen()
+        try Task.checkCancellation()
+        try await DirectTyping.checkReplacement(
+            text, policy: directTyping, sandboxed: capabilities.contains(.sandboxed), clipboard: clipboardAccess
+        ) { try await self.foregroundApp() }
+    }
+
     /// Puts in text the US keyboard layout cannot type: on the pasteboard and pasted, where that
     /// reaches no clipboard of the Mac's.
     func typeThroughPasteboard(_ text: String) async throws {

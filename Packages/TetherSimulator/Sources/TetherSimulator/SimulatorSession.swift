@@ -713,15 +713,11 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     public func typeText(_ text: String) async throws {
         guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
         let keys = USKeyboardLayout.keystrokes(for: text)
-        if let policy = directTyping, keys == nil || policy.checksKeyboardText(text) {
+        if let policy = directTyping {
             try checkOpen()
-            try Task.checkCancellation()
-            guard let app = try? await foregroundApp(), let pid = app.processID else {
-                try Task.checkCancellation()
-                throw DeviceError.operationFailed("Focus a field in an app enabled for direct typing on this Mac.")
-            }
-            let web = policy.webBundles.contains(app.bundleID)
-            if policy.allows(app) && (keys == nil || web) {
+            if let (app, pid, web) = try await policy.automaticTarget(
+                for: text, keyboard: keys != nil, foreground: { try await self.foregroundApp() }
+            ) {
                 _ = await GuestPreparation.passwordAutoFill.prepare(guest)
                 try checkOpen()
                 try Task.checkCancellation()
@@ -729,9 +725,6 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
                                                               processID: pid, web: web)
                 try Task.checkCancellation()
                 return try DirectTyping.confirm(web && outcome == .unsupported ? .unavailable : outcome)
-            }
-            if keys == nil {
-                throw DeviceError.operationFailed("Focus a field in an app enabled for direct typing on this Mac.")
             }
         }
         guard let strokes = keys else {
