@@ -1,3 +1,5 @@
+import { Trash2 } from 'lucide-react';
+import { DestructiveButton } from '../ui/MacControls.tsx';
 import { useEffect, useState } from 'react';
 import { clearedNotifications, parseNotifications, type DeliveredNotification } from '../lib/simulatorTools.ts';
 import type { InstalledAppEntry } from '../lib/tools.ts';
@@ -74,8 +76,8 @@ export function NotificationsView({ app, device, callTool, toolNames, onDone }: 
             onClick={() => { setStatus(''); setRevision((value) => value + 1); }}>Refresh</button>
         )}
         {canClear && (
-          <button type="button" className="push-button small ml-auto text-error" disabled={reading || rows?.length === 0}
-            onClick={() => setConfirm(true)}>Clear All…</button>
+          <DestructiveButton icon={Trash2} className="small ml-auto" disabled={reading || rows?.length === 0}
+            onClick={() => setConfirm(true)}>Clear All…</DestructiveButton>
         )}
       </div>
       {reading && <p className="text-[11px] text-secondary" role="status">Reading notifications…</p>}

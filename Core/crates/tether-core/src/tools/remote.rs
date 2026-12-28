@@ -1,7 +1,6 @@
 //! The tools a paired remote client may call: the debugging panel of the browser page.
 //!
-//! Pairing is the authorization here and this list is the limit. A call on the list is not put to
-//! the person at the Mac as a question, so the list holds tools that read the screen, apps, logs
+//! Pairing authorizes most calls on this list. It includes tools that read the screen, apps, logs
 //! and diagnostic reports, start and quit apps, open a link, read an app's UIKit views through
 //! LookinServer, read what an app saved, or change reversible settings on the device. It excludes
 //! tools that erase data, write or delete an app's files, run JavaScript in a web view, build or
@@ -15,7 +14,8 @@
 //! the host (or in the daemon's terminal): every time, as for an agent, with the browser named as
 //! the caller. Pairing is not consent to lose an app's data. Such a call may wait for the answer
 //! longer than the others, and is withdrawn when the browser goes away: see
-//! [`asks_the_person`].
+//! [`asks_the_person`]. A standalone host can also set up and remove control of a paired
+//! iPhone or iPad. Both calls require fresh approval in the host terminal for that exact device.
 //! `system_action` takes only actions that open system UI or that a person does with their hands
 //! on the device, and that store nothing: opening Control Center (Quick Settings), Notification
 //! Center (the notification shade) or Spotlight, a shake and a touch of the fingerprint sensor.
@@ -255,7 +255,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 90] = [
+pub const REMOTE_TOOLS: [RemoteTool; 92] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &[
@@ -462,6 +462,14 @@ pub const REMOTE_TOOLS: [RemoteTool; 90] = [
     RemoteTool {
         tool: Tool::UninstallApp,
         arguments: &["bundle_id"],
+    },
+    RemoteTool {
+        tool: Tool::SetUpDeviceControl,
+        arguments: &["team", "bundle_prefix"],
+    },
+    RemoteTool {
+        tool: Tool::RemoveDeviceControl,
+        arguments: &[],
     },
     RemoteTool {
         tool: Tool::ReadLogs,
@@ -761,7 +769,10 @@ fn may_offer(tool: Tool) -> bool {
 /// Whether a remote client's call to the tool named `name` is put to the person at the host. A
 /// host gives such a call time for the answer, and withdraws it when the client goes away.
 pub fn asks_the_person(name: &str) -> bool {
-    name == Tool::UninstallApp.name() || name == Tool::ClearAppData.name()
+    name == Tool::UninstallApp.name()
+        || name == Tool::ClearAppData.name()
+        || name == Tool::SetUpDeviceControl.name()
+        || name == Tool::RemoveDeviceControl.name()
 }
 
 /// Every listed tool: [`REMOTE_TOOLS`], then [`REMOTE_HOST_TOOLS`].
@@ -834,9 +845,11 @@ fn check_browser_name(name: &str, what: &str) -> Result<(), String> {
 }
 
 impl Tool {
-    /// The browser tracks ownership and cleanup of these resources by the device ID it sent.
+    /// Capture cleanup and consent must stay bound to the device ID the browser sent.
     pub(super) fn requires_exact_browser_id(self) -> bool {
-        self.is_network() || matches!(self, Self::StartRecording | Self::StopRecording)
+        self.is_network()
+            || self.is_device_control()
+            || matches!(self, Self::StartRecording | Self::StopRecording)
     }
 }
 
@@ -863,7 +876,7 @@ pub fn remote_arguments(
     // name resolution start a capture that its matching cleanup cannot find.
     if spec.tool.requires_exact_browser_id() && device_id != device_id.trim() {
         return Err(ToolFailure::Invalid(
-            "Select the exact device ID for recording or network capture.".into(),
+            "Select the exact device ID for this action.".into(),
         ));
     }
     let device_id = device_id.trim();
@@ -1938,6 +1951,8 @@ mod tests {
                 "terminate_app",
                 "open_url",
                 "uninstall_app",
+                "set_up_device_control",
+                "remove_device_control",
                 "read_logs",
                 "list_crash_reports",
                 "read_crash_report",

@@ -150,15 +150,27 @@ impl ControlCall {
     /// The question before the call: title, detail and what completes "The user declined to …".
     pub fn approval(&self, client: &str, device: &str) -> (String, String, String) {
         match self {
-            Self::SetUp { team, .. } => {
+            Self::SetUp {
+                team,
+                bundle_prefix,
+            } => {
                 let signed = match team {
                     Some(team) => format!("signed with the developer team {team}"),
                     None => "signed with your developer team".to_owned(),
                 };
+                let prefix = bundle_prefix
+                    .as_ref()
+                    .map(|value| format!(" with bundle ID prefix {value}"))
+                    .unwrap_or_default();
+                let remember = if team.is_some() || bundle_prefix.is_some() {
+                    " Tether remembers these signing choices for future setups on this host."
+                } else {
+                    ""
+                };
                 (
                     format!("Let Tether control {device}?"),
                     format!(
-                        "{client} wants Tether to control {device}: touches, keys and buttons go to it live over its own input service, which installs nothing. When a team is known, and where that service cannot be reached, Tether also builds its test runner, {signed}, and installs it on {device} to read the screen and type any text. Only this device is changed; remove_device_control or `tether control off` takes it off again."
+                        "{client} wants Tether to control {device}. Live input sends touches, keys and button presses without installing anything. With a team, Tether also installs its test runner{prefix}, {signed}, to read the screen and type any text. Devices without live input require the runner.{remember} Only this device is changed. Use Remove Control or `tether control off` to stop control and remove the runner."
                     ),
                     format!("let Tether control {device}"),
                 )
@@ -215,27 +227,59 @@ pub async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &ControlCall,
+    browser: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let app = app_host(host)?;
     if let Some(message) = refusal(device) {
         return Err(ToolFailure::Failed(message));
     }
+    // Xcode and CoreDevice failures can include signing identities and paths on the host.
+    let failure = |message: String| {
+        ToolFailure::Failed(if browser {
+            match call {
+                ControlCall::SetUp { .. } => "Couldn’t set up control. Check that the device is connected and unlocked. For the test runner, check signing and Enable UI Automation.".into(),
+                ControlCall::Remove => "Couldn’t remove control. Reconnect the device, unlock it and try again.".into(),
+            }
+        } else {
+            message
+        })
+    };
     match call {
         ControlCall::SetUp {
             team,
             bundle_prefix,
         } => {
-            let text = app
-                .set_up_device_control(&device.id, team.as_deref(), bundle_prefix.as_deref())
-                .await
-                .map_err(ToolFailure::Failed)?;
+            let setup =
+                app.set_up_device_control(&device.id, team.as_deref(), bundle_prefix.as_deref());
+            // Dropping the host future cancels the Swift setup task, including a runner build.
+            let text = super::session::unless_cancelled(setup)
+                .await?
+                .map_err(failure)?;
             Ok(ToolOutput::text(text).with_summary(format!("Set up control of {}", device.name)))
         }
         ControlCall::Remove => {
-            let text = app
+            // Consent is already gone even when uninstalling the runner failed. Keep the
+            // underlying CoreDevice diagnostic for the CLI and agents only.
+            let warning = app
                 .remove_device_control(&device.id)
                 .await
-                .map_err(ToolFailure::Failed)?;
+                .map_err(failure)?;
+            let name = &device.name;
+            let text = match warning {
+                Some(reason) => {
+                    let detail = if browser {
+                        ".".to_owned()
+                    } else {
+                        format!(" from it: {reason}")
+                    };
+                    format!(
+                        "Tether won't control {name} any more, but could not remove the test runner{detail} Delete the app named TetherDriverUITests-Runner on the device."
+                    )
+                }
+                None => format!(
+                    "Tether no longer controls {name}, and its test runner is off the device; the mirror keeps working."
+                ),
+            };
             Ok(ToolOutput::text(text).with_summary(format!("Removed control of {}", device.name)))
         }
     }

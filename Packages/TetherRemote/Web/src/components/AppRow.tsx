@@ -1,6 +1,7 @@
 // One app in the Apps tab: its launch and quit buttons, and the menu with the rest, which a
 // secondary click on the row opens too.
 
+import { DestructiveButton } from '../ui/MacControls.tsx';
 import { Ellipsis, Play, RotateCw, Square } from 'lucide-react';
 import type { InstalledAppEntry } from '../lib/tools.ts';
 import { MacContextMenu, MacMenu, MacMenuItem, MacMenuSeparator } from '../ui/MacMenu.tsx';
@@ -105,7 +106,7 @@ export function AppRow({
               <MacTooltip label={launchLabel}>
                 <button
                   type="button"
-                  className="push-button small w-[26px] h-[24px] px-0"
+                  className="push-button small w-[26px] px-0"
                   aria-label={`${launchLabel} ${label}`}
                   disabled={launching}
                   onClick={onLaunch}
@@ -118,15 +119,10 @@ export function AppRow({
             )}
             {canQuit && app.running && (
               <MacTooltip label="Quit">
-                <button
-                  type="button"
-                  className="push-button small w-[26px] h-[24px] px-0 text-error"
+                <DestructiveButton icon={Square} className="[&>svg]:size-2.5 [&>svg]:fill-current"
                   aria-label={`Quit ${label}`}
                   disabled={quitting}
-                  onClick={onQuit}
-                >
-                  <Square className="w-2.5 h-2.5 fill-current" strokeWidth={1.8} aria-hidden />
-                </button>
+                  onClick={onQuit} />
               </MacTooltip>
             )}
             <MacMenu

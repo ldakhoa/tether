@@ -31,7 +31,7 @@ import type { PlayingRoute } from '../lib/routes.ts';
 import { buildStatusBarArgs, parseJSON, replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device, MirrorView, RemoteResult } from '../types.ts';
-import { MacSegmentedControl } from '../ui/MacControls.tsx';
+import { DestructiveButton, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
@@ -188,6 +188,7 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
   }, [sync]);
 
   const settings = state?.settings;
+  const slowAnimations = settings?.slow_animations?.value;
   const location = state?.settings.location;
   const volume = state?.settings.volume;
   const canChange = toolNames.has('set_device_setting');
@@ -215,10 +216,12 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
   const utilities = (
     <Fragment key="utilities">
       {device.kind === 'simulator' && (device.platform === 'ios' || device.platform === 'ipadOs') && (
-        <SimulatorControls callTool={callTool} toolNames={toolNames} />
+        <SimulatorControls callTool={callTool} toolNames={toolNames} deviceId={device.id}
+          slowAnimations={typeof slowAnimations === 'boolean' ? slowAnimations : undefined}
+          onSlowAnimationsChange={() => void sync()} />
       )}
       {device.kind === 'emulator' && device.platform === 'android' && (
-        <SimulatorControls callTool={callTool} toolNames={toolNames} memoryWarningOnly />
+        <SimulatorControls callTool={callTool} toolNames={toolNames} deviceId={device.id} memoryWarningOnly />
       )}
       <SimulationControls device={device} mirror={mirror} callTool={callTool} toolNames={toolNames} />
     </Fragment>
@@ -766,16 +769,13 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
             </button>
             {canClear && (
               <MacTooltip label="Clear Location">
-                <button
-                  type="button"
-                  className="push-button small"
+                <DestructiveButton icon={Trash2} className="small"
                   aria-label="Clear Location"
                   disabled={locked}
                   onClick={() => void clearLocation()}
                 >
-                  <Trash2 className="w-3 h-3" strokeWidth={1.9} aria-hidden />
                   Clear
-                </button>
+                </DestructiveButton>
               </MacTooltip>
             )}
           </div>
@@ -814,9 +814,9 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
         </div>
       )}
       {!canSet && canClear && (
-        <button type="button" className="push-button small" disabled={locked} onClick={() => void clearLocation()}>
+        <DestructiveButton icon={Trash2} className="small" disabled={locked} onClick={() => void clearLocation()}>
           Clear Location
-        </button>
+        </DestructiveButton>
       )}
       {error && <p className="text-[11.5px] text-error break-words" role="alert">{error}</p>}
     </MacCollapsibleCard>
@@ -1207,14 +1207,12 @@ function StatusBarControls({ isAndroid, toolNames, busy, sync }: {
               Apply
             </button>
             {canClear && (
-              <button
-                type="button"
-                className="push-button small"
+              <DestructiveButton icon={Trash2} className="small"
                 disabled={busy}
                 onClick={() => void sync('clear_status_bar')}
               >
                 Clear
-              </button>
+              </DestructiveButton>
             )}
           </div>
         </form>

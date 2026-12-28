@@ -57,6 +57,8 @@ import { errorMessage } from '../types.ts';
 import type { CallTool, Device } from '../types.ts';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { GlassControls } from '../ui/WindowGlass.tsx';
+import { DestructiveButton, MacSegmentedControl } from '../ui/MacControls.tsx';
+import { MacContextMenu, MacMenuItem, MacMenuSeparator } from '../ui/MacMenu.tsx';
 
 export interface ReviewTabProps {
   device: Device;
@@ -81,11 +83,12 @@ export interface ReviewTabProps {
   onDiscardText: () => void;
   onCancelReview: () => void;
   onSelectNote: (id: string, openEditor?: boolean) => void;
+  onStartAddRegion: (id: string) => void;
   onDeleteNote: (id: string) => void;
   onContextChange: (next: ReviewContextOptions) => void;
   onSubmit: () => Promise<SavedReviewRecord | null>;
   onApprove: (requestId?: string | null) => Promise<void>;
-  onCopyText: (text: string) => Promise<void>;
+  onCopyText: (text: string) => Promise<boolean>;
   onPendingUpdated: (pending: readonly PendingReviewRequest[]) => void;
   onBeginPendingRead?: () => (pending: readonly PendingReviewRequest[]) => void;
 }
@@ -126,6 +129,7 @@ export function ReviewTab({
   onDiscardText,
   onCancelReview,
   onSelectNote,
+  onStartAddRegion,
   onDeleteNote,
   onContextChange,
   onSubmit,
@@ -205,10 +209,11 @@ export function ReviewTab({
     active: mountedRef.current && activeRef.current,
   }), [liveDeviceRegistration]);
 
-  const flashCopied = useCallback((key: string) => {
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1600);
-  }, []);
+  useEffect(() => {
+    if (copiedKey === null) return;
+    const timer = setTimeout(() => setCopiedKey(null), 1600);
+    return () => clearTimeout(timer);
+  }, [copiedKey]);
 
   // A back action or a new selection retires every outstanding read, including
   // a list refresh started by an earlier write. A list never changes navigation.
@@ -396,8 +401,7 @@ export function ReviewTab({
       notes,
       context,
     });
-    await onCopyText(text);
-    flashCopied('draft');
+    setCopiedKey(await onCopyText(text) ? 'draft' : null);
   }
 
   async function handleCopySaved(review: SavedReviewRecord) {
@@ -410,8 +414,7 @@ export function ReviewTab({
       notes: asDrafts,
       context: review.context,
     });
-    await onCopyText(text);
-    flashCopied(review.id);
+    setCopiedKey(await onCopyText(text) ? review.id : null);
   }
 
   async function handleDeleteReview(target: Pick<ReviewSummaryRecord, 'id' | 'editToken'>) {
@@ -494,8 +497,8 @@ export function ReviewTab({
           ) : (
             notes.map((note) => {
               const isSelected = selectedNoteId === note.id;
-              return (
-                <div key={note.id} className="group relative">
+              const row = (
+                <div className="group relative">
                   <button
                     type="button"
                     disabled={submitting}
@@ -547,7 +550,7 @@ export function ReviewTab({
                     className={`absolute top-2 right-2 flex items-center gap-0.5 transition-opacity ${
                       isSelected
                         ? 'opacity-100 pointer-events-auto'
-                        : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto'
+                        : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto'
                     }`}
                   >
                     <button
@@ -562,20 +565,23 @@ export function ReviewTab({
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
-                    <button
-                      type="button"
-                      title="Delete Note (⌫)"
+                    <DestructiveButton icon={Trash2} className="size-5! [&>svg]:size-3"
+                      aria-label="Delete Note" title="Delete Note (⌫)"
                       disabled={submitting}
-                      className="grid place-items-center w-5 h-5 rounded text-secondary hover:text-error"
                       onClick={(e) => {
                         e.stopPropagation();
                         onDeleteNote(note.id);
-                      }}
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
+                      }} />
                   </div>
                 </div>
+              );
+              return (
+                <MacContextMenu key={note.id} trigger={row}>
+                  <MacMenuItem label="Edit Note" disabled={submitting} onClick={() => onSelectNote(note.id, true)} />
+                  <MacMenuItem label="Add Another Region" disabled={submitting} onClick={() => onStartAddRegion(note.id)} />
+                  <MacMenuSeparator />
+                  <MacMenuItem label="Delete Note" disabled={submitting} destructive onClick={() => onDeleteNote(note.id)} />
+                </MacContextMenu>
               );
             })
           )}
@@ -629,17 +635,13 @@ export function ReviewTab({
 
           {editingReviewId ? (
             <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                className="push-button text-[11px] px-2.5 py-1"
-                onClick={onCancelReview}
-              >
-                Cancel
-              </button>
+              <DestructiveButton icon={Trash2} className="small" disabled={submitting} onClick={onCancelReview}>
+                Discard Edits
+              </DestructiveButton>
               <div className="flex-1" />
               <button
                 type="button"
-                className="push-button primary text-[11px] px-2.5 py-1"
+                className="push-button small primary"
                 disabled={notes.length === 0 || submitting}
                 onClick={() => void onSubmit()}
               >
@@ -650,7 +652,7 @@ export function ReviewTab({
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                className="push-button text-[11px] px-2.5 py-1 inline-flex items-center gap-1"
+                className="push-button small"
                 disabled={notes.length === 0 || submitting}
                 onClick={() => void handleCopyDraft()}
               >
@@ -661,7 +663,7 @@ export function ReviewTab({
               {!pendingRequest && (
                 <button
                   type="button"
-                  className="push-button primary text-[11px] px-2.5 py-1"
+                  className="push-button small primary"
                   disabled={notes.length === 0 || submitting}
                   onClick={() => void onSubmit()}
                 >
@@ -723,15 +725,10 @@ export function ReviewTab({
                   <Pencil className="w-3 h-3" />
                   Edit
                 </button>
-                <button
-                  type="button"
+                <DestructiveButton icon={Trash2} className="size-6!"
                   title="Delete Review"
                   aria-label="Delete Review"
-                  className="grid place-items-center w-6 h-6 rounded-md text-secondary hover:text-error hover:bg-hover transition-colors"
-                  onClick={() => void handleDeleteReview(detail)}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                  onClick={() => void handleDeleteReview(detail)} />
               </>
             )}
           </div>
@@ -778,7 +775,7 @@ export function ReviewTab({
                   <div className="pt-1">
                     <button
                       type="button"
-                      className="push-button small inline-flex items-center gap-1.5"
+                      className="push-button small"
                       title="Copy review as Markdown prompt for Claude Code, T3, or Cursor"
                       onClick={() => void handleCopySaved(detail)}
                     >
@@ -836,7 +833,7 @@ export function ReviewTab({
                 </div>
                 <button
                   type="button"
-                  className="push-button small inline-flex items-center gap-1.5"
+                  className="push-button small"
                   onClick={() => void handleCopySaved(detail)}
                 >
                   {isCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
@@ -933,28 +930,22 @@ export function ReviewTab({
         <div className="mb-2 rounded-xl border border-separator p-2 text-[12px]">
           <label>
             Draft text from before the disconnect
-            <textarea readOnly value={recoveredText} className="mt-1 block w-full select-text" />
+            <textarea readOnly value={recoveredText} className="mac-textarea mt-1 block min-h-14 select-text font-sans text-[12px]" />
           </label>
           <p>Check your saved reviews before sending these notes again.</p>
-          <button type="button" className="push-button small mt-1" onClick={onDiscardText}>Discard Text</button>
+          <DestructiveButton icon={Trash2} className="small mt-1" onClick={onDiscardText}>Discard Text</DestructiveButton>
         </div>
       )}
 
       {(summaries.length > 1 || filter === 'open') && (
-        <div className="grid grid-cols-2 gap-1 p-0.5 mb-2 rounded-lg bg-hover text-[11px]">
-          {(['all', 'open'] as const).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              className={`py-1 rounded-md font-medium transition-colors ${
-                filter === mode ? 'bg-card text-primary shadow-xs' : 'text-secondary hover:text-primary'
-              }`}
-              onClick={() => setFilter(mode)}
-            >
-              {mode === 'all' ? 'All' : 'Open'}
-            </button>
-          ))}
-        </div>
+        <GlassControls className="mb-2">
+          <MacSegmentedControl
+            ariaLabel="Reviews"
+            value={filter}
+            options={[{ value: 'all', label: 'All' }, { value: 'open', label: 'Open' }]}
+            onChange={setFilter}
+          />
+        </GlassControls>
       )}
 
       {pendingRequest && (
@@ -1007,8 +998,8 @@ export function ReviewTab({
           visibleSummaries.map((item) => {
             const relTime = formatRelativeReviewTime(item.updatedAt || item.createdAt);
             const thumbUrl = thumbnailCache.getForSummary(device.id, item, { scope: callTool });
-            return (
-              <div key={item.id} className="group relative">
+            const row = (
+              <div className="group relative">
                 <button
                   type="button"
                   onClick={() => void readSummary(item)}
@@ -1023,7 +1014,7 @@ export function ReviewTab({
                       )}
                     </div>
                     {item.screenCount > 1 && (
-                      <span className="absolute -right-1 -bottom-1 px-1 py-0.2 rounded-full bg-accent text-white text-[8.5px] font-bold tabular-nums leading-tight">
+                      <span className="absolute -right-1 -bottom-1 px-1 py-0.2 rounded-full bg-accent text-on-accent text-[8.5px] font-bold tabular-nums leading-tight">
                         +{item.screenCount - 1}
                       </span>
                     )}
@@ -1079,7 +1070,7 @@ export function ReviewTab({
 
                 <ChevronRight className="w-3 h-3 text-secondary opacity-45 group-hover:opacity-90 absolute right-2.5 bottom-2.5 pointer-events-none transition-opacity" />
 
-                <div className="absolute top-2 right-2 flex items-center gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity">
+                <div className="absolute top-2 right-2 flex items-center gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity">
                   {!readOnlyHistory && (
                     <button
                       type="button"
@@ -1105,20 +1096,26 @@ export function ReviewTab({
                     {copiedKey === item.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                   </button>
                   {!readOnlyHistory && (
-                    <button
-                      type="button"
-                      title="Delete Review"
-                      className="grid place-items-center w-5 h-5 rounded text-secondary hover:text-error"
+                    <DestructiveButton icon={Trash2} className="size-5! [&>svg]:size-3"
+                      aria-label="Delete Review" title="Delete Review"
                       onClick={(e) => {
                         e.stopPropagation();
                         void handleDeleteReview(item);
-                      }}
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
+                      }} />
                   )}
                 </div>
               </div>
+            );
+            return (
+              <MacContextMenu key={item.id} trigger={row}>
+                <MacMenuItem label="Open Review" onClick={() => void readSummary(item)} />
+                {!readOnlyHistory && <MacMenuItem label="Edit Annotations" onClick={() => void editReview(item)} />}
+                <MacMenuItem label="Copy Prompt" onClick={() => void readSummary(item, true)} />
+                {!readOnlyHistory && <>
+                  <MacMenuSeparator />
+                  <MacMenuItem label="Delete Review" destructive onClick={() => void handleDeleteReview(item)} />
+                </>}
+              </MacContextMenu>
             );
           })
         )}
@@ -1225,7 +1222,8 @@ function SavedNoteRow({
               value={reopenComment}
               onChange={(e) => setReopenComment(e.target.value)}
               placeholder="What still needs fixing?"
-              className="w-full rounded-md border border-separator bg-hover px-2 py-1 text-[11.5px] text-primary outline-none focus:border-accent"
+              aria-label="What still needs fixing?"
+              className="mac-input"
             />
             <div className="flex items-center justify-between">
               <button

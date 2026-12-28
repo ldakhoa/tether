@@ -1,21 +1,37 @@
 import { Camera } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CA_DEBUG_OPTIONS, CAMERA_MIRRORS, parseCameraFeed } from '../lib/simulatorTools.ts';
-import type { CADebugOption, CameraMirror } from '../lib/simulatorTools.ts';
+import {
+  CA_DEBUG_OPTIONS, CAMERA_MIRRORS, debugOptions, parseCameraFeed, rememberDebugOption,
+  type CADebugOption, type CameraMirror,
+} from '../lib/simulatorTools.ts';
 import { replyText } from '../lib/tools.ts';
-import { errorMessage } from '../types.ts';
-import type { CallTool } from '../types.ts';
-import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
-import { Icon } from './Icon.tsx';
 import { forPeople } from '../lib/wording.ts';
+import { errorMessage, type CallTool } from '../types.ts';
+import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
+import { MacSelect } from '../ui/MacSelect.tsx';
+import { MacSwitch } from '../ui/MacSwitch.tsx';
+import { Icon } from './Icon.tsx';
+
+// The host may have selected a source the browser can only display.
+const cameraSources = [{ value: 'off', label: 'Off' }, { value: 'placeholder', label: 'Placeholder' }];
+
+function cameraTitle(source: string) {
+  if (source === 'mac_camera') return 'Mac Camera';
+  return source.charAt(0).toUpperCase() + source.slice(1).replaceAll('_', ' ');
+}
 
 /**
  * The simulator's camera feed and debugging tools. `memoryWarningOnly` keeps only Simulate
  * Memory Warning, for an Android emulator, which has neither the camera feed nor the overlays.
  */
-export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = false }: {
+export function SimulatorControls({
+  deviceId, callTool, toolNames, slowAnimations, onSlowAnimationsChange, memoryWarningOnly = false,
+}: {
+  deviceId: string;
   callTool: CallTool;
   toolNames: ReadonlySet<string>;
+  slowAnimations?: boolean;
+  onSlowAnimationsChange?: () => void;
   memoryWarningOnly?: boolean;
 }) {
   const canReadCamera = !memoryWarningOnly && toolNames.has('get_camera_feed');
@@ -23,10 +39,11 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
   const canSetDebug = !memoryWarningOnly && toolNames.has('set_ca_debug');
   const canWarn = toolNames.has('simulate_memory_warning');
   const [camera, setCamera] = useState<ReturnType<typeof parseCameraFeed> | null>(null);
+  const sourceTitle = camera ? cameraTitle(camera.source) : undefined;
   // Why the camera's state could not be read. It stays in the camera's own card: the read is the
   // page's, not something the person asked for.
   const [cameraProblem, setCameraProblem] = useState('');
-  const [debug, setDebug] = useState<Partial<Record<CADebugOption, boolean>>>({});
+  const [debug, setDebug] = useState(() => debugOptions(deviceId));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
@@ -79,12 +96,10 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
   function setDebugOption(option: CADebugOption, enabled: boolean) {
     void run(async (current) => {
       replyText(await callTool('set_ca_debug', { option, enabled }), 'debug reply');
-      if (current()) {
-        setDebug((previous) => ({ ...previous, [option]: enabled }));
-        // The reply names the option as the tool does; say it as the switch does.
-        const label = CA_DEBUG_OPTIONS.find(([key]) => key === option)?.[1] ?? option;
-        setStatus(`Turned “${label}” ${enabled ? 'on' : 'off'}.`);
-      }
+      const next = rememberDebugOption(deviceId, option, enabled);
+      if (!current()) return;
+      setDebug(next);
+      if (option === 'slow_animations') onSlowAnimationsChange?.();
     });
   }
 
@@ -93,7 +108,7 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
       {(canReadCamera || canSetCamera) && (
         <MacCollapsibleCard ariaLabelledBy="simulator-camera" title="Simulator Camera"
           icon={<Camera className="w-[15px] h-[15px]" aria-hidden />}
-          summary={cameraProblem ? 'Unavailable' : camera?.source.replaceAll('_', ' ')}>
+          summary={cameraProblem ? 'Unavailable' : sourceTitle}>
           {cameraProblem && <p id="camera-problem" className="text-[11.5px] text-secondary break-words">{cameraProblem}</p>}
           {canReadCamera && (
             <button type="button" className="push-button small" disabled={busy}
@@ -101,20 +116,34 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
           )}
           {canSetCamera && !cameraProblem && (
             <>
-              <div className="flex gap-1.5">
-                <button type="button" className="push-button small" aria-pressed={camera?.source === 'placeholder'}
-                  disabled={busy} onClick={() => changeCamera({ source: 'placeholder' })}>Placeholder</button>
-                <button type="button" className="push-button small" aria-pressed={camera?.source === 'off'}
-                  disabled={busy} onClick={() => changeCamera({ source: 'off' })}>Off</button>
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <label htmlFor="camera-source">Camera Source</label>
+                <MacSelect
+                  id="camera-source"
+                  ariaLabel="Camera Source"
+                  variant="popup"
+                  placeholder={sourceTitle ?? 'Choose…'}
+                  value={camera?.source ?? null}
+                  disabled={busy}
+                  options={cameraSources}
+                  onValueChange={source => {
+                    if (source === 'off' || source === 'placeholder') changeCamera({ source });
+                  }}
+                />
               </div>
-              <label className="flex items-center justify-between gap-2 text-[11px]">
-                Preview Mirroring
-                <select className="mac-input capitalize" value={camera?.mirror ?? ''} disabled={busy}
-                  onChange={(event) => changeCamera({ mirror: event.target.value as CameraMirror })}>
-                  {!camera && <option value="" disabled>Choose…</option>}
-                  {CAMERA_MIRRORS.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
-                </select>
-              </label>
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <label htmlFor="preview-mirroring">Preview Mirroring</label>
+                <MacSelect
+                  id="preview-mirroring"
+                  ariaLabel="Preview Mirroring"
+                  variant="popup"
+                  placeholder="Choose…"
+                  value={camera?.mirror ?? null}
+                  disabled={busy}
+                  options={CAMERA_MIRRORS.map(value => ({ value, label: value[0].toUpperCase() + value.slice(1) }))}
+                  onValueChange={mirror => changeCamera({ mirror: mirror as CameraMirror })}
+                />
+              </div>
             </>
           )}
         </MacCollapsibleCard>
@@ -123,20 +152,21 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
         <MacCollapsibleCard ariaLabelledBy="simulator-debug" title={memoryWarningOnly ? 'Debugging' : 'Simulator Debugging'}
           icon={<Icon name="slow-anim" />}>
           {canSetDebug && <h3 className="text-[11px] text-secondary">Core Animation Debug Overlays</h3>}
-          {canSetDebug && CA_DEBUG_OPTIONS.map(([option, label]) => (
-            <div key={option} className="flex items-center justify-between gap-2 text-[11px]">
-              <span>{label}</span>
-              <div className="mac-segmented flex-none" role="group" aria-label={label}>
-                {[false, true].map((enabled) => (
-                  <button key={String(enabled)} type="button" className="mac-segmented-item"
-                    aria-pressed={(debug[option] ?? false) === enabled} disabled={busy}
-                    onClick={() => setDebugOption(option, enabled)}>
-                    {enabled ? 'On' : 'Off'}
-                  </button>
-                ))}
-              </div>
+          {canSetDebug && (
+            <div className="divide-y divide-separator">
+              {CA_DEBUG_OPTIONS.map(([option, label]) => (
+                <div key={option} className="flex items-center justify-between gap-2 min-h-[35px] text-[12px]">
+                  <label htmlFor={`ca-debug-${option}`}>{label}</label>
+                  <MacSwitch
+                    id={`ca-debug-${option}`}
+                    checked={(option === 'slow_animations' ? slowAnimations : undefined) ?? debug[option] ?? false}
+                    disabled={busy}
+                    onCheckedChange={(enabled) => setDebugOption(option, enabled)}
+                  />
+                </div>
+              ))}
             </div>
-          ))}
+          )}
           {canWarn && (
             <button type="button" className="push-button small" disabled={busy} onClick={() => void run(async (current) => {
               const text = replyText(await callTool('simulate_memory_warning'), 'memory warning reply');

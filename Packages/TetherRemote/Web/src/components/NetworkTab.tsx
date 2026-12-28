@@ -58,7 +58,7 @@ import { replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device } from '../types.ts';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
-import { MacFilterField, MacSegmentedControl } from '../ui/MacControls.tsx';
+import { DestructiveButton, MacFilterField, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
@@ -552,9 +552,10 @@ export function NetworkTab({ callTool, device, active, canRelaunch }: NetworkTab
         >
           <Share className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />
         </FooterButton>
-        <FooterButton label="Clear" disabled={busy !== '' || (entries.length === 0 && recorded === 0)} onClick={() => void run('clear', 'network_clear')}>
-          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />
-        </FooterButton>
+        <MacTooltip label="Clear" side="top">
+          <DestructiveButton icon={Trash2} className="size-7!" aria-label="Clear"
+            disabled={busy !== '' || (entries.length === 0 && recorded === 0)} onClick={() => void run('clear', 'network_clear')} />
+        </MacTooltip>
         {capturing ? (
           <FooterButton label="Stop Capture" disabled={busy !== ''} onClick={() => void run('stop', 'network_stop')}>
             <Square className="w-3 h-3" strokeWidth={2.2} fill="currentColor" aria-hidden />

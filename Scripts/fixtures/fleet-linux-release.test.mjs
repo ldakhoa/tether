@@ -3,15 +3,16 @@
 // image's moving tags only move forward. The real commands are rehearsed by
 // .github/workflows/fleet-linux-programs.yml.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const scripts = fileURLToPath(new URL('../../Tools/tether-distribution/', import.meta.url))
-const archives = ['aarch64', 'x86_64'].map(arch => `tether-fleet-1.2.3-${arch}-unknown-linux-musl.tar.gz`)
+const archive = 'tether-1.2.3-linux.tar.gz'
 
 // A release is a folder with a file per asset. FAIL_UPLOAD names an upload that stops halfway.
 const gh = `#!/usr/bin/env bash
@@ -98,7 +99,11 @@ function stand(t) {
         writeFileSync(join(folder, 'bin', name), text)
         chmodSync(join(folder, 'bin', name), 0o755)
     }
-    for (const name of archives) writeFileSync(join(folder, 'dist', name), 'built ' + name)
+    writeFileSync(join(folder, 'dist', archive), 'built ' + archive)
+    // Intermediate CLI archives must never be published, even when present.
+    for (const arch of ['x86_64', 'aarch64']) {
+        writeFileSync(join(folder, 'dist', `tether-fleet-1.2.3-${arch}-unknown-linux-musl.tar.gz`), 'internal')
+    }
     const run = (script, args, env = {}) => spawnSync('bash', [join(scripts, script), ...args], {
         cwd: folder, encoding: 'utf8', timeout: 20_000,
         env: { PATH: `${join(folder, 'bin')}:${process.env.PATH}`, STAND: folder, HOME: folder, ...env },
@@ -113,33 +118,74 @@ function stand(t) {
     return { folder, run, release, calls, sign, upload: env => run('publish-release.sh', ['v1.2.3', 'dist'], env) }
 }
 
-test('the archives and their SHA256SUMS are added to a release, once', t => {
+test('the Linux launchers select the native program and preserve arguments through a symlink', t => {
+    const { folder } = stand(t)
+    const root = join(folder, 'Tether Linux')
+    mkdirSync(join(root, 'bin'), { recursive: true })
+    const uname = join(folder, 'bin', 'uname')
+    writeFileSync(uname, '#!/bin/sh\necho "$MACHINE"\n')
+    chmodSync(uname, 0o755)
+    for (const command of ['tether-hub', 'tether-fleet']) {
+        const launcher = join(root, 'bin', command)
+        copyFileSync(join(scripts, 'linux-launcher.sh'), launcher)
+        const link = join(folder, command)
+        symlinkSync(launcher, link)
+        const run = machine => spawnSync(link, ['one two', '--flag'], {
+            encoding: 'utf8',
+            env: { PATH: `${folder}/bin:${process.env.PATH}`, MACHINE: machine },
+        })
+        for (const [machine, arch] of [['x86_64', 'x64'], ['aarch64', 'arm64']]) {
+            mkdirSync(join(root, arch, 'bin'), { recursive: true })
+            const binary = join(root, arch, 'bin', command)
+            writeFileSync(binary, `#!/bin/sh\necho "${arch} ${command} $# $1 $2"\n`)
+            chmodSync(binary, 0o755)
+            const result = run(machine)
+            assert.equal(result.status, 0, result.stderr)
+            assert.equal(result.stdout, `${arch} ${command} 2 one two --flag\n`)
+        }
+        const unsupported = run('riscv64')
+        assert.equal(unsupported.status, 1)
+        assert.match(unsupported.stderr, /requires x64 or ARM64 Linux/)
+    }
+})
+
+test('only the universal archive and its SHA256SUMS are added to a release, once', t => {
     const s = stand(t)
     const first = s.upload()
     assert.equal(first.status, 0, first.stderr)
-    assert.deepEqual(Object.keys(s.release()), ['SHA256SUMS', ...archives])
-    assert.match(s.release().SHA256SUMS, new RegExp(`^[0-9a-f]{64}  ${archives[0]}\n[0-9a-f]{64}  ${archives[1]}\n$`))
+    assert.deepEqual(Object.keys(s.release()), ['SHA256SUMS', archive])
+    const digest = createHash('sha256').update('built ' + archive).digest('hex')
+    assert.equal(s.release().SHA256SUMS, `${digest}  ${archive}\n`)
     const uploads = s.calls().match(/release upload \S+ \S+/g)
-    assert.equal(uploads.length, 3)
+    assert.equal(uploads.length, 2)
     assert.ok(uploads.at(-1).endsWith('SHA256SUMS'), 'the list of checksums goes last')
     assert.ok(!s.calls().includes('--clobber'))
 
     const again = s.upload()
     assert.equal(again.status, 0, again.stderr)
-    assert.equal(s.calls().match(/release upload/g).length, 3)
+    assert.equal(s.calls().match(/release upload/g).length, 2)
+})
+
+test('a missing universal package stops publication even with both internal archives', t => {
+    const s = stand(t)
+    rmSync(join(s.folder, 'dist', archive))
+    const result = s.upload()
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /tether-1\.2\.3-linux\.tar\.gz is missing/)
+    assert.equal(s.calls(), '')
 })
 
 test('an upload that stopped halfway is finished by running it again', t => {
     const s = stand(t)
-    assert.notEqual(s.upload({ FAIL_UPLOAD: archives[1] }).status, 0)
-    assert.deepEqual(Object.keys(s.release()), [archives[0]])
+    assert.notEqual(s.upload({ FAIL_UPLOAD: 'SHA256SUMS' }).status, 0)
+    assert.deepEqual(Object.keys(s.release()), [archive])
     const again = s.upload()
     assert.equal(again.status, 0, again.stderr)
-    assert.deepEqual(Object.keys(s.release()), ['SHA256SUMS', ...archives])
+    assert.deepEqual(Object.keys(s.release()), ['SHA256SUMS', archive])
 })
 
 test('a file with other content, or half a file, stops the upload before it adds anything', t => {
-    for (const name of [archives[1], 'SHA256SUMS']) {
+    for (const name of [archive, 'SHA256SUMS']) {
         const s = stand(t)
         writeFileSync(join(s.folder, 'release', name), 'something else')
         const result = s.upload()
@@ -148,20 +194,20 @@ test('a file with other content, or half a file, stops the upload before it adds
         assert.deepEqual(s.release(), { [name]: 'something else' })
     }
     const s = stand(t)
-    writeFileSync(join(s.folder, 'release', archives[0]), '')
-    writeFileSync(join(s.folder, 'starter', archives[0]), '')
+    writeFileSync(join(s.folder, 'release', archive), '')
+    writeFileSync(join(s.folder, 'starter', archive), '')
     const result = s.upload()
     assert.equal(result.status, 1)
     assert.match(result.stderr, /unfinished upload/)
     assert.ok(!s.calls().includes('release upload'))
 })
 
-test('the checksums of a release are signed once its archives match them', t => {
+test('the checksums of a release are signed once its archive matches them', t => {
     const s = stand(t)
     assert.equal(s.upload().status, 0)
     const first = s.sign()
     assert.equal(first.status, 0, first.stderr)
-    assert.deepEqual(Object.keys(s.release()), ['SHA256SUMS', 'SHA256SUMS.sig', ...archives])
+    assert.deepEqual(Object.keys(s.release()), ['SHA256SUMS', 'SHA256SUMS.sig', archive])
     assert.equal(s.release()['SHA256SUMS.sig'], `release+/${s.release().SHA256SUMS.length}==\n`)
     assert.match(s.calls(), /sign_update \S+\/SHA256SUMS\n/)
 
@@ -182,19 +228,19 @@ test('nothing is signed or added for a release that is not what its checksums sa
     let s = stand(t)
     assert.match(s.sign().stderr, /no SHA256SUMS/)
     assert.equal(s.upload().status, 0)
-    writeFileSync(join(s.folder, 'release', archives[0]), 'replaced after the build')
+    writeFileSync(join(s.folder, 'release', archive), 'replaced after the build')
     const changed = s.sign()
     assert.equal(changed.status, 1)
     assert.match(changed.stderr, /does not match its SHA256SUMS/)
     assert.ok(!signed(s))
 
-    for (const list of ['', `${'0'.repeat(64)}  ${archives[0]}\n`, `${'0'.repeat(64)}  ${archives[0]}\n`.repeat(3), `${'0'.repeat(64)}  other.tar.gz\n`]) {
+    for (const list of ['', `${'0'.repeat(64)}  ${archive}\n`.repeat(2), `${'0'.repeat(64)}  other.tar.gz\n`]) {
         s = stand(t)
         assert.equal(s.upload().status, 0)
         writeFileSync(join(s.folder, 'release', 'SHA256SUMS'), list)
         const result = s.sign()
         assert.equal(result.status, 1)
-        assert.match(result.stderr, /does not list the two archives/)
+        assert.match(result.stderr, /does not list tether-1\.2\.3-linux\.tar\.gz and nothing else/)
         assert.ok(!signed(s))
     }
 
@@ -228,7 +274,7 @@ test('no release, a tag that is no version and a missing archive upload nothing'
     const none = s.upload()
     assert.equal(none.status, 1)
     assert.match(none.stderr, /there is no release v1\.2\.3/)
-    rmSync(join(s.folder, 'dist', archives[0]))
+    rmSync(join(s.folder, 'dist', archive))
     assert.match(s.upload().stderr, /is missing/)
     assert.ok(!s.calls().includes('release upload'))
 })
@@ -303,7 +349,7 @@ test('an image that lacks a processor type is left alone', t => {
     assert.doesNotMatch(half.calls(), /^(push|load) |imagetools create/m)
 })
 
-test('before checkout, only manual runs require a release newer than v0.8.0', t => {
+test('before checkout, manual and release runs require a release newer than v0.8.0', t => {
     const workflow = readFileSync(join(scripts, '../../.github/workflows/fleet-linux-programs.yml'), 'utf8')
     const beforeCheckout = workflow.split('      - uses: actions/checkout@')[0]
     const check = beforeCheckout.split('        run: |\n')[1]
@@ -327,5 +373,7 @@ test('before checkout, only manual runs require a release newer than v0.8.0', t 
     for (const tag of ['v0.8.1', 'v0.10.0', 'v1.0.0']) {
         assert.equal(run(tag).ref, 'ref=refs/tags/' + tag)
     }
+    assert.equal(run('v1.2.3', 'release').ref, 'ref=refs/tags/v1.2.3')
+    assert.equal(run('v1.2.3-rc1', 'release').status, 1)
     assert.equal(run('', 'pull_request').ref, 'ref=abc123')
 })

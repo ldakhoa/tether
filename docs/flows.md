@@ -453,18 +453,16 @@ whole run was recorded.
 
 #### Install the client from a release
 
-On an x86_64 or arm64 Linux runner, choose a release after 0.8.0 with a Linux archive.
-The action can install it without a Rust toolchain.
+On an x86_64 or arm64 Linux runner, choose a release with `tether-<version>-linux.tar.gz`.
+The action verifies the universal archive and extracts the native CLI without a Rust toolchain.
 
 ```yaml title="Inputs that use a release"
     install: release
-    version: '0.9.0'
-    sha256: <the archive's line in the release's SHA256SUMS, without the file name>
+    version: '<version>'
+    sha256: <the 64 hex digits for the Linux archive in SHA256SUMS>
 ```
 
-`sha256` is that of the archive for the runner's processor,
-`tether-fleet-<version>-x86_64-unknown-linux-musl.tar.gz` or
-`…-aarch64-unknown-linux-musl.tar.gz`. A matrix over both needs one value for each. Copy it when you
+Use the same `sha256` for both architectures in a matrix. Copy it when you
 choose the version, so that the job accepts that file and no other. If the download fails, the
 checksum differs or the program is not that version, the step fails. It never uses another client.
 The action and the client are versioned apart, so keep the action pinned to a commit that goes with

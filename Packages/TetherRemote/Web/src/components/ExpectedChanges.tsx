@@ -1,4 +1,6 @@
-import { X } from 'lucide-react';
+import { MacSelect } from '../ui/MacSelect.tsx';
+import { DestructiveButton } from '../ui/MacControls.tsx';
+import { CircleMinus, X } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { changeError, changeKey, toggleNumbers } from '../lib/flowEffects.ts';
 import type { ReplayChecks } from '../lib/flowChecks.ts';
@@ -102,11 +104,11 @@ export function ExpectedChanges({ allowNumberMatching, initial, unmetIndices, su
             }}>
             {row.item.ignore_numbers ? 'Match Exactly' : 'Ignore Numbers'}
           </button>}
-          <button type="button" className="push-button" aria-label={`Remove ${description(row)}`}
+          <DestructiveButton icon={CircleMinus} aria-label={`Remove ${description(row)}`}
             onClick={() => {
               if (allowNumberMatching) restore.current = { index, toggle: false };
               setRows(others());
-            }}>Remove</button>
+            }}>Remove</DestructiveButton>
         </li>;
       })}
     </ul>}
@@ -126,24 +128,24 @@ export function ExpectedChanges({ allowNumberMatching, initial, unmetIndices, su
       setName(''); setRole(''); setChecked(''); setSelected('');
     }}>
       <div className="flex flex-wrap gap-2">
-        <select className="mac-input" aria-label="Expected result" value={list} onChange={event => setList(event.target.value === 'gone' ? 'gone' : 'appear')}>
-          <option value="appear">Appears</option><option value="gone">Disappears</option>
-        </select>
-        <select className="mac-input" aria-label="Match by" value={byLabel ? 'text' : 'id'} onChange={event => setByLabel(event.target.value === 'text')}>
-          <option value="id">ID</option><option value="text">Exact label</option>
-        </select>
+        <MacSelect ariaLabel="Expected result" value={list}
+          options={[{ value: 'appear', label: 'Appears' }, { value: 'gone', label: 'Disappears' }]}
+          onValueChange={value => setList(value === 'gone' ? 'gone' : 'appear')} />
+        <MacSelect ariaLabel="Match by" value={byLabel ? 'text' : 'id'}
+          options={[{ value: 'id', label: 'ID' }, { value: 'text', label: 'Exact label' }]}
+          onValueChange={value => setByLabel(value === 'text')} />
         <input ref={nameRef} className="mac-input min-w-28 flex-1" aria-label="Expected identifier or label" autoComplete="off" maxLength={160}
           value={name} onChange={event => setName(event.target.value)} placeholder={byLabel ? 'Exact label' : 'Identifier'} />
       </div>
       <div className="flex flex-wrap gap-2">
         <input className="mac-input min-w-24 flex-1" aria-label="Role" autoComplete="off" maxLength={60}
           placeholder="Role (optional)" value={role} onChange={event => setRole(event.target.value)} />
-        <select className="mac-input" aria-label="Checked state" value={checked} onChange={event => setChecked(event.target.value)}>
-          <option value="">Any check state</option><option value="true">Checked</option><option value="false">Unchecked</option>
-        </select>
-        <select className="mac-input" aria-label="Selection state" value={selected} onChange={event => setSelected(event.target.value)}>
-          <option value="">Any selection</option><option value="true">Selected</option><option value="false">Not selected</option>
-        </select>
+        <MacSelect ariaLabel="Checked state" value={checked}
+          options={[{ value: '', label: 'Any check state' }, { value: 'true', label: 'Checked' }, { value: 'false', label: 'Unchecked' }]}
+          onValueChange={setChecked} />
+        <MacSelect ariaLabel="Selection state" value={selected}
+          options={[{ value: '', label: 'Any selection' }, { value: 'true', label: 'Selected' }, { value: 'false', label: 'Not selected' }]}
+          onValueChange={setSelected} />
         <button className="push-button" disabled={Boolean(error)}>Add Check</button>
       </div>
       {name && error && <p role="status" className="text-error">{error}</p>}

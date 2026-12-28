@@ -5,7 +5,9 @@
 
 import { Check, Copy, Plus } from 'lucide-react';
 import { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { KeyboardEvent, ReactNode } from 'react';
+import { copyText } from '../lib/saving.ts';
+import { MacContextMenu, MacMenuItem } from '../ui/MacMenu.tsx';
+import type { KeyboardEvent, ReactNode, SyntheticEvent } from 'react';
 import { inspectorFocus, restoreInspectorFocus } from '../lib/inspectorFocus.ts';
 import type { Connection } from '../lib/connection.ts';
 import { appHint } from '../lib/appUpload.ts';
@@ -34,6 +36,7 @@ import {
   replyText,
   shortTime,
   type InstalledAppEntry as InstalledApp,
+  type LogEntry,
 } from '../lib/tools.ts';
 import { MacFilterField, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
@@ -42,7 +45,7 @@ import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
 import { AccessibilityTab } from './AccessibilityTab.tsx';
 import { AppActions } from './AppActions.tsx';
 import type { SessionStatus } from '../lib/sessionStatus.ts';
-import { DeviceInfo } from './DeviceInfo.tsx';
+import { DeviceInfo, type ControlAction } from './DeviceInfo.tsx';
 import { DeviceSettings } from './DeviceSettings.tsx';
 import { DiagnosticReports } from './DiagnosticReports.tsx';
 import { LogProcess } from './LogProcess.tsx';
@@ -156,7 +159,39 @@ class Inspector extends Component<InspectorProps, unknown, Element | null> {
   }
 }
 
+// One menu for the log, even for a long stream. Snapshot the text before
+// opening it, since Follow can replace the clicked line while the menu is up.
+function LogContextMenu({ lines, onCopy, children }: {
+  lines: readonly LogEntry[];
+  onCopy: (text: string) => void;
+  children: ReactNode;
+}) {
+  const [text, setText] = useState('');
+  function rememberLine(event: SyntheticEvent<HTMLDivElement>) {
+    const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-log-index]') : null;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)
+      && event.currentTarget.contains(selection.focusNode) && (!row || selection.containsNode(row, true))) {
+      setText(selection.toString());
+    } else {
+      setText(row ? lines[Number(row.dataset.logIndex)]?.text ?? '' : '');
+    }
+  }
+  const list = (
+    <div className="mac-card inspector-list flex flex-1 flex-col min-h-0 overflow-hidden"
+      onContextMenuCapture={rememberLine} onTouchStartCapture={rememberLine}>
+      {children}
+    </div>
+  );
+  return (
+    <MacContextMenu trigger={list}>
+      <MacMenuItem label="Copy" disabled={!text} onClick={() => onCopy(text)} />
+    </MacContextMenu>
+  );
+}
+
 interface ToolsPanelProps {
+  control?: ControlAction;
   offeredTools: RemoteTool[];
   open: boolean;
   reviewBuildId: number | null;
@@ -204,6 +239,7 @@ interface VisibleInspectorTab {
 }
 
 export function ToolsPanel({
+  control,
   offeredTools,
   open,
   reviewBuildId,
@@ -310,7 +346,7 @@ export function ToolsPanel({
   const [logsLevel, setLogsLevel] = useState('info');
   const [logsWindow, setLogsWindow] = useState(String(LOG_SECONDS));
   const [logsFollow, setLogsFollow] = useState(true);
-  const [copiedLogs, setCopiedLogs] = useState(false);
+  const [logCopy, setLogCopy] = useState<'copied' | 'failed' | null>(null);
 
   const generationRef = useRef(0);
   const logsListRef = useRef<HTMLOListElement>(null);
@@ -464,13 +500,14 @@ export function ToolsPanel({
     wasAtBottomRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
   }
 
-  function copyVisibleLogs() {
-    if (!filteredLogs.length) return;
-    const content = filteredLogs.map((line) => line.text).join('\n');
-    navigator.clipboard?.writeText(content).then(() => {
-      setCopiedLogs(true);
-      setTimeout(() => setCopiedLogs(false), 1600);
-    }).catch(() => {});
+  useEffect(() => {
+    if (!logCopy) return;
+    const timer = setTimeout(() => setLogCopy(null), logCopy === 'copied' ? 1600 : 4000);
+    return () => clearTimeout(timer);
+  }, [logCopy]);
+
+  async function copyLogs(content: string) {
+    setLogCopy(await copyText(content) ? 'copied' : 'failed');
   }
 
   function showTab(id: string) {
@@ -598,6 +635,7 @@ export function ToolsPanel({
           aria-labelledby="tab-info"
         >
           <DeviceInfo
+            control={control}
             device={selectedDevice}
             mirrorView={mirrorView}
             statistics={statistics}
@@ -826,15 +864,15 @@ export function ToolsPanel({
                   />
                 )}
               />
-              <MacTooltip label={copiedLogs ? 'Copied' : 'Copy Visible Logs'}>
+              <MacTooltip label={logCopy === 'copied' ? 'Copied' : 'Copy Visible Logs'}>
                 <button
                   type="button"
                   aria-label="Copy visible logs"
                   disabled={!filteredLogs.length}
-                  onClick={copyVisibleLogs}
+                  onClick={() => void copyLogs(filteredLogs.map(line => line.text).join('\n'))}
                   className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
                 >
-                  {copiedLogs
+                  {logCopy === 'copied'
                     ? <Check className="w-3.5 h-3.5 text-success" strokeWidth={2.2} aria-hidden />
                     : <Copy className="w-3.5 h-3.5" strokeWidth={1.85} aria-hidden />}
                 </button>
@@ -866,7 +904,7 @@ export function ToolsPanel({
                 {showFrameworks ? 'Hide' : 'Show'} {frameworkCount} framework {frameworkCount === 1 ? 'line' : 'lines'}
               </button>
             )}
-            <div className="mac-card inspector-list flex flex-1 flex-col min-h-0 overflow-hidden">
+            <LogContextMenu key={deviceId} lines={filteredLogs} onCopy={copyLogs}>
               <ol
                 ref={logsListRef}
                 id="logs-list"
@@ -887,12 +925,12 @@ export function ToolsPanel({
                     <li
                       key={`note-${index}`}
                       className="py-1 px-1 text-secondary italic whitespace-pre-wrap break-words"
-                      data-note="true"
+                      data-log-index={index} data-note="true"
                     >
                       {forPeople(line.text)}
                     </li>
                   ) : line.event ? (
-                    <li key={`${line.time}-${index}`} data-event={line.event} title={line.text}
+                    <li key={`${line.time}-${index}`} data-log-index={index} data-event={line.event} title={line.text}
                       className="flex items-center gap-2 py-1.5 px-1 text-secondary tabular-nums">
                       <span className="text-tertiary">{shortTime(line.time)}</span>
                       <span className="font-sans font-medium">{line.message} · PID {line.pid}</span>
@@ -902,7 +940,7 @@ export function ToolsPanel({
                     <li
                       key={`${line.time}-${index}`}
                       className="py-1 px-1 whitespace-pre-wrap break-words"
-                      data-level={line.level}
+                      data-log-index={index} data-level={line.level}
                       title={line.time}
                     >
                       {buildLogs && line.pid !== undefined && line.pid !== filteredLogs[index - 1]?.pid && (
@@ -929,14 +967,14 @@ export function ToolsPanel({
                   )
                 ))}
               </ol>
-            </div>
+            </LogContextMenu>
 
             <footer className="inspector-footer flex flex-none items-center gap-2 min-h-[36px] mt-auto -mx-3 pl-3.5 pr-2 py-1 border-t border-separator">
               <span className="inspector-status flex-1 min-w-0 text-[11px] text-secondary break-words">
                 <span id="logs-count">
                   {logs.length ? `${filteredLogs.length} of ${logs.length} lines` : ''}
                 </span>
-                <span id="logs-status" role="status">{logsStatus}</span>
+                <span id="logs-status" role="status">{logCopy === 'failed' ? 'Couldn’t copy logs to the clipboard.' : logsStatus}</span>
               </span>
               <MacTooltip label="Refresh Logs" side="top">
                 <button

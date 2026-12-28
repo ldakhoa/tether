@@ -167,8 +167,15 @@ final class DaemonBrowser: AgentBrowserManager {
     private func host() throws -> RemoteControlServer {
         guard !closed, let agent else { throw CancellationError() }
         if let remote { return remote }
+        var controlStatus: AgentToolRunner.ControlStatus?
+        if options.hub == nil && settings.offersDeviceControl {
+            controlStatus = { [settings] deviceID, checkLock in
+                try await settings.controlStatus(deviceID: deviceID, checkLock: checkLock)
+            }
+        }
         let runner = AgentToolRunner(
-            server: agent, isAttended: { [approvals] in await approvals.interactive }, unlock: unlock, requests: requests
+            server: agent, isAttended: { [approvals] in await approvals.interactive }, unlock: unlock,
+            requests: requests, controlStatus: controlStatus
         )
         // A Fleet pairing must never grant authority over standalone
         // host credentials or the scope of an external choice service.

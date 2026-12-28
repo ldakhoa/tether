@@ -3,10 +3,11 @@
 // app's DeviceContextMenu, DeviceActionItems and RotateButton: the same names, order, groups and
 // device kinds. A row's item that does not apply to the device's state right now is shown
 // greyed out, as on the Mac; one whose tool this host does not offer at all, or that has no
-// meaning in a browser (Show in Finder, Unpair…, Set Up Control…, Remove from List), is left out.
+// meaning in a browser (Show in Finder, Unpair…, Remove from List), is left out.
 // Each destructive action asks for confirmation in the page.
 
 import type { Device, HardwareButton, Orientation, RemoteResult } from '../types.ts';
+import { controlLabel, offersControl, type ControlStatus } from './deviceControl.ts';
 import { DUPLICATE_TOOL, EDIT_TOOL } from './emulatorEdit.ts';
 import { nameProblem } from './newSimulator.ts';
 import { canErase, canRestart } from './powerCycle.ts';
@@ -51,8 +52,11 @@ const isManaged = (device: Pick<Device, 'kind' | 'platform'>): boolean =>
 
 export type RowAction =
   | 'openInNewWindow'
+  | 'addToCanvas'
+  | 'removeFromCanvas'
   | 'reconnect'
   | 'stopMirroring'
+  | 'control'
   | 'copyIdentifier'
   | 'rename'
   | 'clone'
@@ -91,6 +95,9 @@ export interface RowMenuContext {
   canCopy: boolean;
   /** Whether the page can open another window of itself. */
   canOpenWindow?: boolean;
+  /** Current membership and whether there is space for another device. */
+  canvas?: 'member' | 'available' | 'full';
+  control?: ControlStatus;
   /** Whether the page is starting or shutting the device down already. */
   busy: boolean;
   /** Why this person may not act on the device (`heldReason`): someone else holds it. */
@@ -99,7 +106,7 @@ export interface RowMenuContext {
 
 /** The row actions that only look or open the page's own windows; the rest act on the device. */
 const LOOKING_ROW_ACTIONS: ReadonlySet<RowAction> = new Set<RowAction>([
-  'openInNewWindow', 'reconnect', 'stopMirroring', 'copyIdentifier',
+  'openInNewWindow', 'addToCanvas', 'removeFromCanvas', 'reconnect', 'stopMirroring', 'copyIdentifier',
 ]);
 
 /** What the Mac calls the device's identifier: "UDID", "AVD Name" or "ADB Serial". */
@@ -153,8 +160,11 @@ export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuE
 
   const mirror: RowMenuItem[] = [];
   if (context.canOpenWindow ?? true) mirror.push(item('openInNewWindow', 'Open in New Window', booted));
+  if (context.canvas === 'member') mirror.push(item('removeFromCanvas', 'Remove from Canvas', true));
+  else if (context.canvas) mirror.push(item('addToCanvas', 'Add to Canvas', context.canvas === 'available'));
   mirror.push(item('reconnect', 'Reconnect', booted && (context.mirroring || Boolean(context.mirrorStopped))));
   mirror.push(item('stopMirroring', 'Stop Mirroring', booted && context.mirroring));
+  if (offersControl(device, context.tools)) mirror.push(item('control', controlLabel(context.control), true));
   groups.push(mirror);
 
   if (context.canCopy) {
@@ -166,8 +176,8 @@ export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuE
     const stopped = device.state === 'shutdown' && !busy;
     if (context.tools.has(RENAME_TOOL)) changes.push(item('rename', 'Rename…', !busy));
     if (isIOSSimulator(device)) {
-      if (context.tools.has(CLONE_TOOL)) changes.push(item('clone', 'Clone…', stopped));
-      if (context.tools.has(ERASE_TOOL) && !canErase(device, context.tools)) changes.push(item('erase', 'Erase Content and Settings…', stopped, true));
+      if (context.tools.has(CLONE_TOOL)) changes.push(item('clone', 'Duplicate…', stopped));
+      if (context.tools.has(ERASE_TOOL) && !canErase(device, context.tools)) changes.push(item('erase', 'Erase All Content and Settings…', stopped, true));
     }
     if (isAndroidEmulator(device)) {
       // All three change files the running emulator holds open, so only while it is stopped.
@@ -187,7 +197,7 @@ export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuE
   if (device.kind !== 'physical' && device.canBoot) {
     if (booted) {
       lifecycle.push(item('restart', canRestart(device, context.tools) ? 'Restart…' : 'Restart', !busy));
-      lifecycle.push(item('shutDown', 'Shut Down…', !busy));
+      lifecycle.push(item('shutDown', 'Shut Down…', !busy, true));
     } else {
       lifecycle.push(item('start', 'Start', device.state === 'shutdown' && !busy));
       if (isAndroidEmulator(device) && context.tools.has(BOOT_TOOL)) {

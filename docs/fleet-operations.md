@@ -785,10 +785,13 @@ the hub updates it, its workers are updated with it.
 
 #### Linux worker updates
 
-On Linux or in WSL 2, [install the Linux archive](fleet-cli.md#install) as
+On Linux or in WSL 2, [install the native Fleet CLI](fleet-cli.md#install) as
 `~/.local/bin/tether-fleet` for the account running the [systemd user service](#workers-of-a-linux-machine).
-Use an x86_64 or arm64 machine with `/usr/bin/curl` and the system’s CA certificates. Install a
-version that supports updates once. The machine needs to reach GitHub over HTTPS.
+Use an x86_64 or arm64 machine with `/usr/bin/curl`, system CA certificates and HTTPS access to GitHub.
+
+Workers that expect separate `tether-fleet` downloads need a one-time manual upgrade.
+Let jobs finish, run `tether-fleet service stop`, follow the native CLI install steps above
+and run `~/.local/bin/tether-fleet service start`. Later updates use the universal archive.
 
 In [`tether-fleet join`](fleet-disposable-workers.md#join-with-one-command), turn on **Let hub
 administrators update Tether**. In a script, include `updates` in the complete list passed to
@@ -806,16 +809,17 @@ tether-hub host update "Build machine"
 
 Update the hub first. It requests its own version unless you name an older one with
 `--version`. A worker at or above that version stays as it is.
-The machine downloads that release’s `SHA256SUMS`, its signature `SHA256SUMS.sig` and the archive
-for its own processor from the Tether repository, checks the signature against the release key
-it was built with, then the digest, and starts the program with
-`--version` before stopping any service. A release without the signature is not installed. Only `bin/tether-fleet` is replaced. If the new service
-fails to come back, the unit runs the copy in `$XDG_STATE_HOME/tether-update/Previous`
+The machine checks that release’s `SHA256SUMS` against its signature, `SHA256SUMS.sig`, with the
+release key it was built with, and `tether-<version>-linux.tar.gz` against `SHA256SUMS`. A release
+without the signature is not installed.
+It selects `x64/bin/tether-fleet` or `arm64/bin/tether-fleet` locally and checks its
+`--version` before stopping any service. Only `~/.local/bin/tether-fleet` is replaced.
+If the new service fails to come back, the unit runs the copy in `$XDG_STATE_HOME/tether-update/Previous`
 (`~/.local/state/tether-update/Previous` by default). A later successful update returns it to
 `~/.local/bin/tether-fleet`.
 
 Run `tether-fleet update --version <x.y.z>` on the worker machine to start the same process
-locally. Without a version it uses the latest release, which must include the Linux archives.
+locally. Without a version it uses the latest release, which must include the universal Linux archive.
 A terminal supervisor, a system unit, a container or an installation elsewhere needs a manual
 upgrade. Stop the workers first, install the new program as before and restart the workers.
 

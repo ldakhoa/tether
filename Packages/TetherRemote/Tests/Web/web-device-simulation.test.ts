@@ -78,8 +78,8 @@ test('clone and erase only target stopped Apple handheld simulators, even if one
   const options = (device: Device, busy = false) => deviceRowMenu(device, { tools, canCopy: false, busy, mirroring: false })
     .filter((entry) => entry !== 'separator' && (entry.action === 'clone' || entry.action === 'erase'));
   assert.deepEqual(options(stopped), [
-    { action: 'clone', label: 'Clone…', disabled: false },
-    { action: 'erase', label: 'Erase Content and Settings…', disabled: false, destructive: true },
+    { action: 'clone', label: 'Duplicate…', disabled: false },
+    { action: 'erase', label: 'Erase All Content and Settings…', disabled: false, destructive: true },
   ]);
   for (const entries of [options(ios), options(stopped, true)]) {
     assert.equal(entries.length, 2);

@@ -1,6 +1,6 @@
 // Sidebar sheets for naming a device or its copy, and confirming destructive changes.
 
-import { Copy, Eraser, Pencil, Trash2 } from 'lucide-react';
+import { Eraser, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { errorMessage, type Device } from '../types.ts';
@@ -10,7 +10,7 @@ import {
 import type { EraseKind, ErasePrompt } from '../lib/deviceActions.ts';
 import { MAX_SIMULATOR_NAME } from '../lib/newSimulator.ts';
 import { replyText } from '../lib/tools.ts';
-import { ErrorBox, Footer, Header, useModal } from './EmulatorEditDialogs.tsx';
+import { DialogError, DialogFooter, DialogHeader, useModal } from '../ui/MacDialog.tsx';
 import type { CallDeviceTool } from './EmulatorEditDialogs.tsx';
 
 export function NameDeviceDialog({ device, clone, onClose, callDeviceTool, onSaved }: {
@@ -52,12 +52,11 @@ export function NameDeviceDialog({ device, clone, onClose, callDeviceTool, onSav
     }
   }
 
-  const Icon = clone ? Copy : Pencil;
   return (
     <dialog
       ref={dialogRef}
       id="rename-device-dialog"
-      className="dialog"
+      className="dialog device-form-dialog"
       aria-labelledby="rename-device-title"
       aria-busy={renaming}
       onCancel={(event) => {
@@ -66,13 +65,13 @@ export function NameDeviceDialog({ device, clone, onClose, callDeviceTool, onSav
       onClose={onClose}
     >
       <form className="flex flex-col gap-4" onSubmit={(event) => void handleSubmit(event)}>
-        <Header
+        <DialogHeader
           id="rename-device-title"
-          icon={<Icon className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />}
-          title={clone ? 'Clone Simulator' : 'Rename Device'}
-          subtitle={clone ? `Copy “${device?.name ?? ''}” with its apps, data and settings.` : `Enter a new name for “${device?.name ?? ''}”.`}
+          title={clone ? `Duplicate “${device?.name ?? ''}”` : 'Rename Device'}
+          subtitle={clone ? 'The copy includes this simulator’s apps, data and settings. It has its own device identifier.'
+            : `Enter a new name for “${device?.name ?? ''}”.`}
         />
-        <div className="flex flex-col gap-1.5">
+        <div className="mac-card flex flex-col gap-1.5 p-3">
           <input
             id="rename-device-name"
             type="text"
@@ -91,8 +90,9 @@ export function NameDeviceDialog({ device, clone, onClose, callDeviceTool, onSav
             <p id="rename-device-name-problem" className="text-[11px] text-error break-words">{problem}</p>
           )}
         </div>
-        <ErrorBox message={error} />
-        <Footer busy={renaming} busyLabel={clone ? 'Cloning…' : 'Renaming…'} action={clone ? 'Clone' : 'Rename'} ready={ready} onClose={onClose} />
+        <DialogError message={error} />
+        <DialogFooter busyLabel={renaming ? (clone ? 'Duplicating…' : 'Renaming…') : undefined}
+          action={clone ? 'Duplicate' : 'Rename'} ready={ready} onClose={onClose} />
       </form>
     </dialog>
   );
@@ -181,27 +181,20 @@ export function ConfirmEraseDialog({ id, kind, target, prompt, onClose, onConfir
       onClose={onClose}
     >
       <form className="flex flex-col gap-4" onSubmit={(event) => void handleSubmit(event)}>
-        <div className="flex items-start gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-error/14 text-error flex-none">
-            <Icon className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />
-          </div>
-          <div className="min-w-0">
-            <h2 id={`${id}-title`} className="text-[14px] font-semibold text-primary break-words">
-              {prompt.title}
-            </h2>
-            <p id={`${id}-message`} className="mt-1 text-[12px] leading-relaxed text-secondary break-words">
-              {prompt.message}
-            </p>
-          </div>
-        </div>
-        <ErrorBox message={error} />
-        <Footer
-          busy={erasing}
-          busyLabel={prompt.busyLabel}
+        <DialogHeader
+          id={`${id}-title`}
+          title={prompt.title}
+          subtitleId={`${id}-message`}
+          subtitle={prompt.message}
+          icon={<Icon className="size-7 text-error shrink-0" strokeWidth={1.6} aria-hidden />}
+        />
+        <DialogError message={error} />
+        <DialogFooter
+          busyLabel={erasing ? prompt.busyLabel : undefined}
           action={prompt.button}
           ready={Boolean(target) && !erasing}
           onClose={onClose}
-          destructive
+          destructiveIcon={Icon}
         />
       </form>
     </dialog>

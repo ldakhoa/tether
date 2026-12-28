@@ -85,8 +85,9 @@ pub trait FfiAppHost: Send + Sync {
         bundle_prefix: Option<String>,
     ) -> Result<String, FfiAppError>;
 
-    /// Uninstalls the test runner from the device and forgets the choice.
-    async fn remove_device_control(&self, device_id: String) -> Result<String, FfiAppError>;
+    /// Removes control. Returns a diagnostic only if the runner could not be uninstalled.
+    async fn remove_device_control(&self, device_id: String)
+    -> Result<Option<String>, FfiAppError>;
 }
 
 pub struct AppHostAdapter(pub Arc<dyn FfiAppHost>);
@@ -162,7 +163,7 @@ impl AppHost for AppHostAdapter {
             .map_err(message)
     }
 
-    async fn remove_device_control(&self, device_id: &str) -> Result<String, String> {
+    async fn remove_device_control(&self, device_id: &str) -> Result<Option<String>, String> {
         self.0
             .remove_device_control(device_id.to_owned())
             .await
@@ -232,8 +233,11 @@ mod tests {
             ))
         }
 
-        async fn remove_device_control(&self, device_id: String) -> Result<String, FfiAppError> {
-            Ok(format!("Removed {device_id}."))
+        async fn remove_device_control(
+            &self,
+            device_id: String,
+        ) -> Result<Option<String>, FfiAppError> {
+            Ok(Some(format!("Could not uninstall on {device_id}.")))
         }
 
         async fn export_diagnostics(
@@ -299,7 +303,7 @@ mod tests {
         );
         assert_eq!(
             adapter.remove_device_control("A").await,
-            Ok("Removed A.".to_owned())
+            Ok(Some("Could not uninstall on A.".to_owned()))
         );
     }
 

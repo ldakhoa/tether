@@ -1,7 +1,19 @@
 // Shared macOS-style inspector building blocks: segmented control, grouped section, filter field.
 
-import { ListFilter, X } from 'lucide-react';
-import type { ReactNode, Ref } from 'react';
+import { ListFilter, X, type LucideIcon } from 'lucide-react';
+import type { ComponentProps, ReactNode, Ref } from 'react';
+
+/** Destructive actions keep the standard button surface. The symbol and label carry the warning. */
+export function DestructiveButton({ icon: Icon, className = '', children, ...props }:
+  ComponentProps<'button'> & { icon: LucideIcon }) {
+  return (
+    <button type="button" {...props}
+      className={`push-button destructive text-error ${children == null ? 'min-w-0! size-[26px] shrink-0 p-0!' : ''} ${className}`.trim()}>
+      <Icon className="size-3.5 shrink-0" strokeWidth={2} aria-hidden />
+      {children}
+    </button>
+  );
+}
 
 export function MacSegmentedControl<T extends string>({
   value,
@@ -48,7 +60,7 @@ export function MacSection({
   return (
     <section className="flex flex-col gap-1.5" aria-labelledby={titleId}>
       {(title || action) && (
-        <div className="flex items-center justify-between gap-2 px-1">
+        <div className="mac-section-heading flex items-center justify-between gap-2 px-1">
           {title && (
             <h3
               id={titleId}

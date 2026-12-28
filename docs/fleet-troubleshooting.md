@@ -429,7 +429,7 @@ stages. Unless the answer says otherwise, the version from before still runs.
 | `hub_here` | The Mac runs from the same installation as the hub. | On that computer, run `tether update --backup <folder>`. |
 | `update_busy` | Another update runs on the Mac. | Wait for it: `tether update --check`. |
 | `older_version`, `version_unavailable` | The version is older than the one that runs, or the package manager does not offer it. | Name another version, or none. Homebrew offers only its newest. |
-| `release_unavailable` | The Linux archive, its `SHA256SUMS` or `SHA256SUMS.sig` could not be downloaded. | Check the selected [release](https://github.com/ldakhoa/tether/releases), HTTPS access and the system’s CA certificates. A release is signed a little after its archives appear: try again later. |
+| `release_unavailable` | The Linux archive, its `SHA256SUMS` or `SHA256SUMS.sig` could not be downloaded. | Check the selected [release](https://github.com/ldakhoa/tether/releases), HTTPS access and the system’s CA certificates. The universal archive must finish downloading within 10 minutes. A release is signed a little after its archive appears: try again later. |
 | `invalid_release` | The archive, checksum, signature of the checksums or version did not match. | Keep the previous version and check the [Linux release](fleet-operations.md#linux-worker-updates) with its publisher. |
 | `lookup_failed` | The package manager did not answer. | Check that the machine reaches the internet. |
 | `backup_needed`, `backup_failed` | A hub needs a folder for its backup, or its state cannot be copied there. | Name a folder with enough space, one you may write to, with `--backup`. The lines below the message say more. |

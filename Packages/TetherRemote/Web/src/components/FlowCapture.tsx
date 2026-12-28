@@ -1,4 +1,8 @@
-import { ListChecks, Pause, Play, Trash2 } from 'lucide-react';
+import { DialogHeader } from '../ui/MacDialog.tsx';
+import { MacDisclosure } from '../ui/MacCollapsible.tsx';
+import { MacSelect } from '../ui/MacSelect.tsx';
+import { MacCheckbox, DestructiveButton } from '../ui/MacControls.tsx';
+import { CircleMinus, ListChecks, Pause, Play, Scissors, Trash2 } from 'lucide-react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import type { Connection } from '../lib/connection.ts';
@@ -16,7 +20,7 @@ import { copyText, saveBlob } from '../lib/saving.ts';
 import { freshDeviceCommand, readTree } from '../lib/flowReplay.ts';
 import type { Pass, ReplayNetwork, Verification } from '../lib/flowReplay.ts';
 import { ReplayFlow } from './ReplayFlow.tsx';
-import { STEP_PAGE, StepImage, StepPages, StepRange, stepTitle } from './FlowPictures.tsx';
+import { StepImage, StepList, StepPages, StepRange } from './FlowPictures.tsx';
 import { ExpectedChanges, ObservedChanges } from './ExpectedChanges.tsx';
 import { checkLabel } from '../lib/flowLabels.ts';
 import { AfterTap, ExpectedLabels } from './AfterTap.tsx';
@@ -46,12 +50,7 @@ function Sheet({ title, onCancel, children }: { title: string; onCancel: () => v
     <dialog ref={dialog} className="dialog w-[min(540px,calc(100vw-32px))]!"
       aria-labelledby="flow-title" onCancel={(event) => { event.preventDefault(); onCancel(); }}>
       <div className="flex flex-col gap-3 text-[12px] leading-relaxed text-secondary">
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-accent/14 text-accent">
-            <ListChecks className="w-4.5 h-4.5" aria-hidden />
-          </div>
-          <h2 id="flow-title" className="text-[14px] font-semibold text-primary">{title}</h2>
-        </div>
+        <DialogHeader id="flow-title" title={title} icon={<ListChecks className="size-7 text-accent shrink-0" aria-hidden />} />
         {children}
       </div>
     </dialog>
@@ -76,31 +75,31 @@ export function FlowCaptureLayer(props: CaptureProps) {
       <p>Turn actions you send to this device into a test you can run with <code>tether flow</code>. Steps stay in this tab until you save them. Leaving this device or losing the connection discards them.</p>
       {props.canMatch && <p>Choose <strong>Match Next</strong> before a tap to look up the control’s accessibility identifier. Without a match, touches are omitted unless you include positions.</p>}
       {props.canMatch && <label className="flex items-start gap-2">
-        <input className="mt-0.5" type="checkbox" checked={matchLabels} onChange={event => setMatchLabels(event.target.checked)} />
+        <MacCheckbox className="mt-0.5" checked={matchLabels} onChange={event => setMatchLabels(event.target.checked)} />
         <span><strong className="text-primary">Match by label when an ID is missing</strong><br />Match Next can save a unique label verbatim in the flow. Use test screens only. Review labels before sharing.</span>
       </label>}
       {props.canMatch && <label className="flex items-start gap-2">
-        <input className="mt-0.5" type="checkbox" checked={suggest} onChange={(event) => setSuggest(event.target.checked)} />
+        <MacCheckbox className="mt-0.5" checked={suggest} onChange={(event) => setSuggest(event.target.checked)} />
         <span><strong className="text-primary">Suggest expected changes</strong><br />Read the screen twice after a matched press. Match also checks for swipes that can scroll to an ID. Suggestions may include private labels. Choose checks individually or include observed changes after Verify.</span>
       </label>}
       {props.canMatch && <label className="flex items-start gap-2">
-        <input className="mt-0.5" type="checkbox" checked={pictures} onChange={event => setPictures(event.target.checked)} />
+        <MacCheckbox className="mt-0.5" checked={pictures} onChange={event => setPictures(event.target.checked)} />
         <span><strong className="text-primary">Keep step pictures in this tab</strong><br />Compare screens, review skipped taps and pick labels after a tap. Pictures and labels may show personal data. Use test screens only. Pictures stay in this tab. Only labels you choose go in the file.</span>
       </label>}
       {(canDetect || detect) && <label className="flex items-start gap-2">
-        <input className="mt-0.5" type="checkbox" checked={detect} onChange={event => setDetect(event.target.checked)} />
+        <MacCheckbox className="mt-0.5" checked={detect} onChange={event => setDetect(event.target.checked)} />
         <span><strong className="text-primary">Detect on-screen keys</strong><br />{canDetect
           ? 'Check keyboard bounds during capture. Group recognized keys into a private input and add Done or Search only if the keyboard closes. Wait for each check before tapping.'
           : 'Detection is unavailable. Turn it off to start capture.'}</span>
       </label>}
       {(canDetect || remember) && <label className="flex items-start gap-2">
-        <input className="mt-0.5" type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />
+        <MacCheckbox className="mt-0.5" checked={remember} onChange={event => setRemember(event.target.checked)} />
         <span><strong className="text-primary">Keep matched field values in this tab</strong><br />{canDetect
           ? 'Test data only. Read the screen twice after typing pauses. Wait for confirmation before Done or Search. Only input names go in YAML unless you choose Keep as Text.'
           : 'Field reading is unavailable. Turn it off to start capture.'}</span>
       </label>}
       <label className="flex items-start gap-2 text-primary">
-        <input className="mt-0.5" type="checkbox" checked={coordinates} onChange={(event) => setCoordinates(event.target.checked)} />
+        <MacCheckbox className="mt-0.5" checked={coordinates} onChange={(event) => setCoordinates(event.target.checked)} />
         Include positions for swipes and unmatched touches
       </label>
       <p>Positions can reveal keyboard or PIN taps. Choose Group Keys before touching the on-screen keyboard, or pause. Computer keystrokes and pasted text become placeholders. The file never includes pictures or links.</p>
@@ -160,7 +159,7 @@ function FieldValue({ capture, steps, index, connection, deviceId, canRead }: {
         <button type="button" className="push-button" onClick={() => change(mode === 'text' ? 'secret' : 'text')}>
           {mode === 'text' ? 'Make Secret' : 'Keep as Text'}
         </button>
-        <button type="button" className="push-button" onClick={() => change('forget')}>Forget Value</button>
+        <DestructiveButton icon={CircleMinus} onClick={() => change('forget')}>Forget Value</DestructiveButton>
       </div>
     </> : <>
       <p>Read the current screen once to keep the final value of <code className="break-all">{source}</code> in this tab for replay. Use only on test data. By default, YAML includes just the input name.</p>
@@ -198,7 +197,6 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
   const pendingPicture = useRef<{ picture: Picture; time: number } | null>(null);
   const { deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight } = screen;
   const full = steps.length >= HISTORY_LIMIT;
-  const offset = index - index % STEP_PAGE;
   const replay = page === 'match' || page === 'verify';
   const canClear = canClearApp(launch, build);
   const stopReplay = useRef<AbortController | null>(null);
@@ -548,7 +546,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
           onChange={event => changeStartup(event.target.value, false)} /></label>
         {!validLaunch && <p className="text-error">Enter an app identifier, not a link or path.</p>}
         {selection.rotation && <p>Start in {selection.rotation.replace('_', ' ')}. Replay and YAML include a turn {launch.trim() ? 'after launch' : 'before the first step'}.</p>}
-        <label className="flex items-start gap-2 text-primary"><input type="checkbox" className="mt-0.5" disabled={!canClear}
+        <label className="flex items-start gap-2 text-primary"><MacCheckbox className="mt-0.5" disabled={!canClear}
           checked={clear} onChange={event => changeStartup(launch, event.target.checked)} />Clear app data before launch</label>
         {clear ? <p className="text-error">Match, Verify and the saved flow will each ask to permanently delete this app’s data. The app stays installed. Simulator Keychain items remain.</p>
           : !canClear && <p>{!build ? 'Enter the exact bundle ID or package name to enable clearing data.'
@@ -559,20 +557,12 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
               <StepPages count={steps.length} index={index} onChange={selectStep} />
-              <select className="mac-input w-full h-auto!" aria-label="Captured steps" size={Math.min(7, Math.max(2, steps.length))}
-                value={index} onChange={event => selectStep(Number(event.target.value))}>
-                {steps.slice(offset, offset + STEP_PAGE).map((step, local) => {
-                  const position = offset + local;
-                  return <option key={position} value={position} className="py-1" title={JSON.stringify(step)}>
-                    {position + 1}. {capture.tapDecision(position)?.kept === false && 'Skipped · '}{capture.fragile(position) && 'Fragile · '}{typeof step === 'object' && 'scroll' in step && 'Auto · '}{stepTitle(step)}{capture.afterTap(position)?.checks.length ? ' · Checked' : ''}
-                  </option>;
-                })}
-              </select>
+              <StepList steps={steps} capture={capture} index={index} onChange={selectStep} />
               <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
                 {capture.fragile(index) && <span className="rounded bg-warning/15 px-1.5 text-warning">Fragile</span>}
                 {typeof selected === 'object' && 'scroll' in selected && <span className="rounded bg-accent/15 px-1.5 text-primary">Auto</span>}
                 {typeof selected === 'object' && 'viewport' in selected && <span className="rounded bg-control px-1.5">Position · {selected.viewport?.join(' × ')}</span>}
-                {selected && <details className="min-w-0"><summary className="cursor-pointer">Step details</summary><code className="break-all">{JSON.stringify(selected)}</code></details>}
+                {selected && <MacDisclosure className="min-w-0" title="Step details"><code className="break-all">{JSON.stringify(selected)}</code></MacDisclosure>}
               </div>
             </div>
             {capture.pictureCount > 0 && <div className="w-1/4 text-center [&>canvas]:max-h-36">{selectedFrame ? <StepImage frame={selectedFrame} /> : 'No picture'}</div>}
@@ -589,7 +579,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
             onRemove={row => capture.removeCandidate(index, row)} />}
           {canRename && <>
             <label className="flex items-start gap-2 text-primary">
-              <input className="mt-0.5" type="checkbox" checked={Boolean(selected.type.clear)} disabled={Boolean(capture.fields.mode(selected))}
+              <MacCheckbox className="mt-0.5" checked={Boolean(selected.type.clear)} disabled={Boolean(capture.fields.mode(selected))}
                 onChange={event => capture.replaceContents(index, event.target.checked)} />Replace the focused field’s contents
             </label>
             <p>{selected.type.clear ? 'Replacement uses the entire final text and needs Android 13 or later on emulators.' : 'Replay types at the cursor without clearing the field.'}</p>
@@ -618,28 +608,34 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
             }}>
               Expected Changes…{selected.expect ? ` (${changes(selected.expect).length})` : capture.suggestions(selected).length ? ' •' : ''}
             </button>}
-            <button type="button" className="push-button" disabled={!index} onClick={() => { capture.splice(0, index); setIndex(0); }}>Trim Before</button>
-            <button type="button" className="push-button" disabled={index === steps.length - 1} onClick={() => capture.splice(index + 1, steps.length - index - 1)}>Trim After</button>
-            <button type="button" className="push-button" onClick={() => {
+            <DestructiveButton icon={Scissors} disabled={!index} onClick={() => { capture.splice(0, index); setIndex(0); }}>
+              Trim Before
+            </DestructiveButton>
+            <DestructiveButton icon={Scissors} disabled={index === steps.length - 1}
+              onClick={() => capture.splice(index + 1, steps.length - index - 1)}>
+              Trim After
+            </DestructiveButton>
+            <DestructiveButton icon={Trash2} onClick={() => {
               capture.splice(index, 1);
               setIndex(Math.max(0, Math.min(steps.length - 2, index)));
-            }}><Trash2 size={12} aria-hidden />Remove</button>
+            }}>Remove</DestructiveButton>
           </div>
         </> : <p>No steps yet. Resume capture or add a check.</p>}
         <div className="flex flex-wrap items-center gap-2">
-          <select className="mac-input" aria-label="Edit step" value={operation} onChange={(event) => { setOperation(event.target.value); setSelector(''); }}>
-            <option value="visible">Check ID appears</option><option value="absent">Check ID disappears</option>
-            <option value="visibleLabel">Check label appears</option><option value="absentLabel">Check label disappears</option>
-            <option value="target" disabled={!canReplace}>Target by ID</option>
-            <option value="secret" disabled={!canRename}>Rename private input</option>
-          </select>
+          <MacSelect ariaLabel="Edit step" value={operation} onValueChange={value => { setOperation(value); setSelector(''); }}
+            options={[
+              { value: 'visible', label: 'Check ID appears' }, { value: 'absent', label: 'Check ID disappears' },
+              { value: 'visibleLabel', label: 'Check label appears' }, { value: 'absentLabel', label: 'Check label disappears' },
+              { value: 'target', label: 'Target by ID', disabled: !canReplace },
+              { value: 'secret', label: 'Rename private input', disabled: !canRename },
+            ]} />
           <input className="mac-input min-w-0 flex-1" aria-label={rename ? 'Environment name' : 'Control identifier or label'} autoComplete="off" maxLength={160} value={selector}
             onChange={(event) => setSelector(event.target.value)} placeholder={rename ? 'Name, not value' : operation.endsWith('Label') ? 'Exact label' : 'Identifier'} />
           <button type="button" className="push-button" disabled={!canEdit} onClick={applyEdit}>{rename ? 'Rename' : operation === 'target' ? 'Replace' : 'Add After'}</button>
         </div>
         {renameError && <p role="status" className="text-error">{renameError}</p>}
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <button type="button" className="push-button mr-auto" onClick={() => setPage('discard')}>Discard…</button>
+          <DestructiveButton icon={Trash2} className="mr-auto" onClick={() => setPage('discard')}>Discard…</DestructiveButton>
           <button type="button" className="push-button" onClick={() => setPage('capture')}>Back</button>
           {canReplay && <>
             <button type="button" className="push-button" disabled={!canRun} onClick={() => setPage('match')}>Match…</button>
@@ -694,7 +690,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       </Sheet>}
       {page === 'export' && file && <Sheet title={file.name} onCancel={() => setPage('edit')}>
         {verifiedChanges && verifiedChanges.count > 0 && <label className="flex items-start gap-2">
-          <input type="checkbox" className="mt-0.5" checked={includeChanges} onChange={event => {
+          <MacCheckbox className="mt-0.5" checked={includeChanges} onChange={event => {
             setIncludeChanges(event.target.checked);
             setExportNotice('');
           }} />
@@ -702,7 +698,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
             {verifiedChanges.verifyOnly ? `${verifiedChanges.verifyOnly} seen only in Verify because Match couldn’t compare the screens. ` : ''}
             Check for private labels and changing values. IDs and labels are saved as plain text.</span>
         </label>}
-        <textarea className="mac-input h-auto! max-h-64 overflow-auto font-mono text-[11px]" ref={preview} aria-label="Flow YAML"
+        <textarea className="mac-textarea max-h-64 overflow-auto font-mono text-[11px]" ref={preview} aria-label="Flow YAML"
           rows={Math.min(13, file.count + 5)} spellCheck={false} readOnly value={file.yaml} />
         {additions ? <div className="flex flex-wrap items-center gap-2">
           <p className="min-w-40 flex-1">Verify observed these changes but didn’t require them. Add them to the draft to test this exact file.</p>
@@ -739,7 +735,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
         <p>All captured steps and edits will be lost.</p>
         <div className="flex justify-end gap-2">
           <button type="button" className="push-button" onClick={() => setPage('edit')}>Cancel</button>
-          <button type="button" className="push-button" onClick={onClose}>Discard Flow</button>
+          <DestructiveButton icon={Trash2} onClick={onClose}>Discard Flow</DestructiveButton>
         </div>
       </Sheet>}
     </>

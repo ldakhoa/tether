@@ -10,6 +10,9 @@ private let iPhone = "FAKE-IPHONE"
     let browser = try await pairedBrowser(daemon)
     let tools = try await browser.tools().map(\.name)
     #expect(tools.contains("describe_ui"))
+    for name in ["get_device_control", "set_up_device_control", "remove_device_control"] {
+        #expect(!tools.contains(name))
+    }
     #expect(!tools.contains { $0.hasPrefix("network_") })
     do {
         _ = try await browser.callTool("network_status", on: iPhone)

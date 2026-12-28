@@ -205,7 +205,7 @@ codex mcp add tether -- /Applications/Tether.app/Contents/MacOS/tether-mcp
 <details>
 <summary>Apple・Android デバイスの設定</summary>
 
-- **Apple** — シミュレータ、ビルド、オプションの UI テストランナーには Xcode が必要です。iPhone や iPad は Mac とペアリングし、デベロッパモードを有効にしてロックを解除し、Tether で **Set Up Control…** を選びます。
+- **Apple** — シミュレータ、ビルド、オプションの UI テストランナーには Xcode が必要です。iPhone や iPad は Mac とペアリングし、デベロッパモードを有効にしてロックを解除し、Mac アプリまたは[スタンドアロン版のブラウザページ](docs/standalone.md#real-iphones-and-ipads)で **Set Up Control…** を選びます。
 - **Android** — Android SDK Platform-Tools をインストールします。実機では USB デバッグを許可し、エミュレータを使う場合はエミュレータとシステムイメージをインストールします。
 
 リアルタイムのログは iOS シミュレータと Android で確認できます。iPhone と iPad の実機ではまだ利用できません。

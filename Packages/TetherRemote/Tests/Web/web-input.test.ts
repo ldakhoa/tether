@@ -33,7 +33,7 @@ class Stage extends EventTarget {
 const screen = { x: 20, y: 40, width: 100, height: 200 };
 const touchTarget = { type: 'touches', deviceId: 'test-phone' };
 
-function fixture(t) {
+function fixture(t, onViewOnlyTap?) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const frames = new Map<number, () => void>();
   let nextFrame = 0;
@@ -68,7 +68,7 @@ function fixture(t) {
   };
   const input = new InputController({
     protocol: wasm, connection: { send: (message) => sent.push(message) }, mirror, stage,
-    touchVisuals: visuals,
+    touchVisuals: visuals, onViewOnlyTap,
   });
   t.after(() => input.destroy());
 
@@ -722,6 +722,36 @@ test('while the screen is held, nothing done on the stage reaches the device', (
   assert.deepEqual([...new Set(f.sent.map(({ type }) => type))].sort(), ['button', 'key', 'text', 'touches']);
 });
 
+test('keyboard capture leaves focused browser controls and handled keys alone', (t) => {
+  const f = fixture(t);
+  f.mirror.capabilities.keyboard = true;
+  f.input.setCapturesKeyboard(true);
+  class Target {
+    ownerDocument = { querySelector: () => null };
+    selector: string;
+    constructor(selector: string) { this.selector = selector; }
+    closest(selectors: string) { return selectors.split(', ').includes(this.selector) ? this : null; }
+  }
+  const previous = globalThis.HTMLElement;
+  (globalThis as any).HTMLElement = Target;
+  t.after(() => { (globalThis as any).HTMLElement = previous; });
+  function space(selector: string, handled = false) {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key: ' ', code: 'Space' });
+    Object.defineProperty(event, 'target', { value: new Target(selector) });
+    if (handled) event.preventDefault();
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+  for (const selector of ['input', '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="slider"]',
+    '[role="combobox"]', '[role="listbox"]', '[role="menu"]', 'button[aria-expanded]', 'dialog[open]']) {
+    assert.equal(space(selector), false, selector);
+  }
+  space('body', true);
+  assert.deepEqual(f.sent, []);
+  assert.equal(space('body'), true);
+  assert.deepEqual(f.sent.map(message => message.type), ['key']);
+});
+
 test('holding the screen lifts the fingers that are down first', (t) => {
   const f = fixture(t);
   const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: false };
@@ -1030,4 +1060,15 @@ test('⌘C and ⌘X are taken for the clipboard, and ⌘V is left for the browse
   takes = false;
   assert.equal(press('c'), true);
   assert.deepEqual(sent.map((message) => message.type), ['key']);
+});
+
+test('a view-only tap offers setup for that screen without sending input', t => {
+  const ids = [];
+  const f = fixture(t, id => ids.push(id));
+  f.mirror.capabilities.touch = false;
+  f.dispatch('pointerdown', { pointerType: 'mouse', button: 0, clientX: 170, clientY: 190 });
+  f.mirror.acceptsPoint = () => false;
+  f.dispatch('pointerdown', { pointerType: 'mouse', button: 0, clientX: 100, clientY: 50 });
+  assert.deepEqual(ids, ['test-phone']);
+  assert.deepEqual(f.sent, []);
 });

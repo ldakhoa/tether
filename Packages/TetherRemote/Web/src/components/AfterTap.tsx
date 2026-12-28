@@ -1,9 +1,10 @@
-import { X } from 'lucide-react';
+import { MacSelect } from '../ui/MacSelect.tsx';
+import { CircleMinus } from 'lucide-react';
 import { useState } from 'react';
 import { checkLabel, labelAt, labelKey, picturePoint, timeOrDate } from '../lib/flowLabels.ts';
 import type { TapResult } from '../lib/flowLabels.ts';
 import type { StepPicture } from '../lib/flowPictures.ts';
-import { MacSegmentedControl } from '../ui/MacControls.tsx';
+import { DestructiveButton, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { StepImage } from './FlowPictures.tsx';
 
 interface Props {
@@ -23,9 +24,7 @@ export function ExpectedLabels({ labels, missing, onSelect, onRemove }: {
     <span className="mr-1 font-medium text-primary">Expected</span>
     {labels.map(label => <span key={label} className="inline-flex min-w-0 max-w-full items-center rounded-md bg-accent/12 text-primary">
       <button type="button" title={label} className="min-w-0 truncate py-0.5 pl-2 hover:underline" onClick={() => onSelect(label)}>{missing.has(label) && 'Must be gone · '}{label}</button>
-      <button type="button" aria-label={`Remove ${label}`} className="shrink-0 rounded-md p-1.5 hover:bg-hover" onClick={() => onRemove(label)}>
-        <X className="size-3" aria-hidden />
-      </button>
+      <DestructiveButton icon={CircleMinus} className="size-6!" aria-label={`Remove ${label}`} onClick={() => onRemove(label)} />
     </span>)}
   </div>;
 }
@@ -75,10 +74,10 @@ export function AfterTap({ before, result, initial, allowNew, remaining, onSave,
             expected: labels.filter(item => expected.includes(item.label)).map(item => item.frame), selected: selected?.frame }} />
         </button>
         {labels.length ? <div className="flex items-center gap-2">
-          <select className="mac-input min-w-0 flex-1" aria-label={prior ? 'Label that must be gone' : 'Visible label'} value={index} onChange={event => select(Number(event.target.value))}>
-            <option value={-1} disabled>Choose a label…</option>
-            {labels.map((item, position) => <option key={position} value={position}>{item.label}</option>)}
-          </select>
+          <MacSelect className="min-w-0 flex-1" ariaLabel={prior ? 'Label that must be gone' : 'Visible label'}
+            value={index < 0 ? null : String(index)} placeholder="Choose a label…"
+            options={labels.map((item, position) => ({ value: String(position), label: item.label }))}
+            onValueChange={value => select(Number(value))} />
           <button type="button" className="push-button" disabled={!selected || added || room <= 0}
             onClick={() => { setExpected([...expected, selected.label]); setNotice(''); }}>{added ? 'Added' : prior ? 'Must Be Gone' : 'Add Check'}</button>
         </div> : <p>No selectable labels on this screen. You can still add a check by ID in Review.</p>}

@@ -6,14 +6,14 @@
 // sent.
 
 import { Popover } from '@base-ui/react/popover';
-import { CornerDownLeft, Delete, Fingerprint, KeyRound, LockKeyholeOpen } from 'lucide-react';
+import { CircleMinus, CornerDownLeft, Delete, Fingerprint, KeyRound, LockKeyholeOpen } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { KeypadSession, LONGEST_PASSCODE, keypadControls, keypadKeyFor, screenButtonPlace } from '../lib/passcodeKeypad.ts';
 import type { KeypadEntry, KeypadKey, KeypadRequest } from '../lib/passcodeKeypad.ts';
 import { watchPasscodeTyping } from '../lib/passcodeTyping.ts';
 import type { Rect, RemoteResult, Size } from '../types.ts';
-import { MacSegmentedControl } from '../ui/MacControls.tsx';
+import { DestructiveButton, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 
 // The open keypad hears a key before anything else on the page: the device's keyboard capture and
@@ -273,9 +273,9 @@ function Keypad({ session, open, deviceName, onClose, onAskAtMac, asking }: {
             {controls.saved.label}
           </button>
           {controls.saved.note && <p id="unlock-saved-note" className="text-[11px] text-secondary">{controls.saved.note}</p>}
-          <button type="button" className="push-button w-full text-error!" disabled={state.working} onClick={() => session.forget()}>
+          <DestructiveButton icon={CircleMinus} className="w-full" disabled={state.working} onClick={() => session.forget()}>
             Forget Passcode
-          </button>
+          </DestructiveButton>
         </div>
       )}
 

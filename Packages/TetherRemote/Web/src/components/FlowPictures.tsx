@@ -1,5 +1,6 @@
+import { MacSelect } from '../ui/MacSelect.tsx';
 import { Slider } from '@base-ui/react/slider';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Action, FlowCapture, ReplayStep, Target } from '../lib/flowCapture.ts';
 import type { Mismatch, StepPicture } from '../lib/flowPictures.ts';
 import { labelOutlines } from '../lib/flowLabels.ts';
@@ -124,14 +125,57 @@ export function StepPages({ count, index, onChange }: { count: number; index: nu
   const pages = Math.ceil(count / STEP_PAGE);
   return <div className="flex items-center gap-1">
     <button type="button" className="push-button" disabled={!page} onClick={() => onChange(page * STEP_PAGE - 1)}>Previous</button>
-    <select className="mac-input min-w-0 flex-1" aria-label="Step group" value={page}
-      onChange={event => onChange(Number(event.target.value) * STEP_PAGE)}>
-      {Array.from({ length: pages }, (_, position) => <option key={position} value={position}>
-        {position * STEP_PAGE + 1}–{Math.min(count, (position + 1) * STEP_PAGE)}
-      </option>)}
-    </select>
+    <MacSelect className="min-w-0 flex-1" ariaLabel="Step group" value={String(page)}
+      onValueChange={value => onChange(Number(value) * STEP_PAGE)}
+      options={Array.from({ length: pages }, (_, position) => ({
+        value: String(position),
+        label: `${position * STEP_PAGE + 1}–${Math.min(count, (position + 1) * STEP_PAGE)}`,
+      }))} />
     <button type="button" className="push-button" disabled={page === pages - 1} onClick={() => onChange((page + 1) * STEP_PAGE)}>Next</button>
   </div>;
+}
+
+/** Keep several steps in view, even on a small screen, and scroll only this list as selection moves. */
+export function StepList({ steps, capture, index, onChange }: {
+  steps: readonly Action[]; capture: FlowCapture; index: number; onChange: (index: number) => void;
+}) {
+  const id = useId();
+  const list = useRef<HTMLDivElement>(null);
+  const offset = index - index % STEP_PAGE;
+  useLayoutEffect(() => {
+    const box = list.current;
+    const item = box?.children[index - offset] as HTMLElement | undefined;
+    if (!box || !item) return;
+    const top = item.offsetTop;
+    if (top < box.scrollTop) box.scrollTop = top;
+    else if (top + item.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = top + item.offsetHeight - box.clientHeight;
+  }, [index, offset]);
+  return (
+    <div ref={list} role="listbox" tabIndex={0} aria-label="Captured steps" aria-activedescendant={`${id}-${index}`}
+      className="mac-card thin-scroll relative max-h-[190px] overflow-y-auto overscroll-contain p-1"
+      onKeyDown={event => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        const next = event.key === 'ArrowUp' ? index - 1 : event.key === 'ArrowDown' ? index + 1
+          : event.key === 'PageUp' ? index - 7 : event.key === 'PageDown' ? index + 7
+          : event.key === 'Home' ? 0 : event.key === 'End' ? steps.length - 1 : undefined;
+        if (next === undefined) return;
+        event.preventDefault();
+        onChange(Math.min(steps.length - 1, Math.max(0, next)));
+      }}>
+      {steps.slice(offset, offset + STEP_PAGE).map((step, local) => {
+        const position = offset + local;
+        return (
+          <div key={position} id={`${id}-${position}`} role="option" aria-selected={index === position}
+            aria-posinset={position + 1} aria-setsize={steps.length}
+            className="h-[26px] truncate rounded-[7px] px-2 leading-[26px] text-primary hover:bg-hover aria-selected:bg-accent aria-selected:text-on-accent"
+            title={JSON.stringify(step)} onClick={() => { list.current?.focus({ preventScroll: true }); onChange(position); }}>
+            {position + 1}. {capture.tapDecision(position)?.kept === false && 'Skipped · '}{capture.fragile(position) && 'Fragile · '}
+            {typeof step === 'object' && 'scroll' in step && 'Auto · '}{stepTitle(step)}{capture.afterTap(position)?.checks.length ? ' · Checked' : ''}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 function RangeNumber({ label, value, min, max, onChange }: {

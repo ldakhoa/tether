@@ -12,6 +12,7 @@ function page(t: TestContext) {
     disabled = false;
     isContentEditable = false;
     ownerDocument = { querySelector: () => null };
+    closest(selectors: string) { return selectors.split(', ').includes(this.tagName.toLowerCase()) ? this : null; }
   }
   class Input extends Element {
     tagName = 'INPUT';

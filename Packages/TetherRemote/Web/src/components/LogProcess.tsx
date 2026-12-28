@@ -22,7 +22,7 @@ export function LogProcess({ build, selected, lines, onSelect }: LogProcessProps
         setDraft(null);
       }}>
         <input aria-label="Exact process name" autoFocus autoComplete="off" spellCheck={false}
-          className="flex-1 min-w-0 rounded-[7px] h-[26px] px-2 text-[12px] bg-input-bg border border-input-border focus:border-accent"
+          className="mac-input flex-1 min-w-0"
           placeholder="Exact process name" maxLength={255} value={draft} onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => { if (event.key === 'Escape') setDraft(null); }} />
         <button className="push-button" type="button" onClick={() => setDraft(null)}>Cancel</button>

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Signs the SHA256SUMS of a release's Linux programs with the update key and adds the signature
+# Signs the SHA256SUMS of a release's Linux archive with the update key and adds the signature
 # to the release as SHA256SUMS.sig. An installed tether-fleet updates itself only from a release
 # that has it. Run it on the Mac that makes releases, after the Fleet Linux programs workflow has
-# added the archives, with the `gh` command signed in (or GH_TOKEN) and GH_REPO or this checkout:
+# added the archive, with the `gh` command signed in (or GH_TOKEN) and GH_REPO or this checkout:
 #
 #   Tools/tether-distribution/sign-release.sh v0.9.0
 #
 # The key is the one that signs the Mac app's updates (Scripts/release-mac.sh says how it is made
 # and kept): the private half is read from the login keychain, or from the file in
-# TETHER_SPARKLE_KEY_FILE, and never leaves this Mac. The signature says that these are the
-# archives of the release, so the script first checks that the release's archives match the
-# checksums it is about to sign, and afterwards that the signature is one the installed
+# TETHER_SPARKLE_KEY_FILE, and never leaves this Mac. The signature says that this is the
+# archive of the release, so the script first checks that the release's archive matches the
+# checksum it is about to sign, and afterwards that the signature is one the installed
 # programs accept. Nothing in the release is overwritten.
 #
 # TETHER_SIGN_UPDATE names another sign_update than the one of the Sparkle package, and
@@ -40,14 +40,14 @@ fetch() {
 }
 fetch SHA256SUMS "$scratch"
 
-# Exactly the two archives of this version, each once: what the installed programs expect.
-expected=$(printf 'tether-fleet-%s-%s-unknown-linux-musl.tar.gz\n' "$version" aarch64 "$version" x86_64)
-[[ $(sed -E 's/^[0-9a-f]{64}  //' "$scratch/SHA256SUMS") == "$expected" ]] ||
-  fail "SHA256SUMS of release $tag does not list the two archives of $version and nothing else"
-while IFS= read -r name; do fetch "$name" "$scratch"; done <<< "$expected"
+# Exactly the archive of this version, once: what the installed programs expect.
+archive="tether-$version-linux.tar.gz"
+[[ $(sed -E 's/^[0-9a-f]{64}  //' "$scratch/SHA256SUMS") == "$archive" ]] ||
+  fail "SHA256SUMS of release $tag does not list $archive and nothing else"
+fetch "$archive" "$scratch"
 if command -v sha256sum > /dev/null; then check=(sha256sum -c); else check=(shasum -a 256 -c); fi
 (cd "$scratch" && "${check[@]}" SHA256SUMS > /dev/null) ||
-  fail "an archive of release $tag does not match its SHA256SUMS; nothing was signed"
+  fail "the archive of release $tag does not match its SHA256SUMS; nothing was signed"
 
 sign_update=${TETHER_SIGN_UPDATE:-}
 [[ -n $sign_update ]] || sign_update="$("$root/Scripts/release-mac.sh" --sparkle-tools)/sign_update"

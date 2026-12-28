@@ -101,14 +101,14 @@ test('a running device being mirrored offers the mirror, Restart and Shut Down�
     'Open in New Window', 'Reconnect', 'Stop Mirroring', '—',
     'Copy UDID', '—',
     'Rename…', 'Delete…!', '—',
-    'Restart', 'Shut Down…',
+    'Restart', 'Shut Down…!',
   ]);
   // A running emulator is renamed and deleted as on the Mac; the rest waits until it is stopped.
   assert.deepEqual(labels(deviceRowMenu(emulator({ state: 'booted' }), context())), [
     'Open in New Window', '(Reconnect)', '(Stop Mirroring)', '—',
     'Copy AVD Name', '—',
     'Rename…', '(Edit…)', '(Duplicate…)', '(Wipe Data…!)', 'Delete…!', '—',
-    'Restart', 'Shut Down…',
+    'Restart', 'Shut Down…!',
   ]);
 });
 
@@ -132,6 +132,21 @@ test('the menu leaves out what the host does not offer, rather than greying it f
     labels(deviceRowMenu(simulator({ canBoot: false }), context({ canCopy: false, tools: none }))),
     ['Open in New Window', '(Reconnect)', '(Stop Mirroring)'],
   );
+});
+
+test('canvas and control actions stay in the mirror group and respect the host offer', () => {
+  const tools = new Set(['get_device_control', 'set_up_device_control', 'remove_device_control']);
+  const control = { enabled: true, hasTeam: false, live: true };
+  assert.deepEqual(labels(deviceRowMenu(phone(), context({ tools, mirroring: true, canvas: 'member', control }))), [
+    'Open in New Window', 'Remove from Canvas', 'Reconnect', 'Stop Mirroring', 'Control Settings…', '—', 'Copy UDID',
+  ]);
+  assert.deepEqual(labels(deviceRowMenu(phone(), context({ tools, canOpenWindow: false, canvas: 'full' }))), [
+    '(Add to Canvas)', '(Reconnect)', '(Stop Mirroring)', 'Set Up Control…', '—', 'Copy UDID',
+  ]);
+  assert.ok(labels(deviceRowMenu(simulator(), context({ tools, canvas: 'available' }))).includes('Add to Canvas'));
+  assert.ok(!deviceRowMenu(simulator(), context({ tools })).some(entry => entry !== 'separator' && entry.action === 'control'));
+  tools.delete('remove_device_control');
+  assert.ok(!deviceRowMenu(phone(), context({ tools, control })).some(entry => entry !== 'separator' && entry.action === 'control'));
 });
 
 test('a real device offers its mirror and copying, and nothing that changes or erases it', () => {

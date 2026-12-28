@@ -5,8 +5,7 @@
 #   Tools/tether-distribution/linux-programs.sh x86_64-unknown-linux-musl
 #
 # It writes build/fleet-release/tether-fleet-<version>-<target>.tar.gz and, beside it, a .sha256
-# file holding its line of the release's SHA256SUMS. The same commit and tools give the same bytes,
-# so that a release upload that failed halfway can be run again.
+# file for the package assembly and tests. These intermediate files stay in CI.
 set -euo pipefail
 
 target=${1-}

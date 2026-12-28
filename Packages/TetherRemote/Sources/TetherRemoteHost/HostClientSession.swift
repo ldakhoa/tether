@@ -42,6 +42,9 @@ actor HostClientSession {
     private var requestWait: (id: UUID, request: UInt32, task: Task<Void, Never>)?
     private let logWatch = BrowserLogWatch()
     private var replays: [String: (request: UInt32, call: UUID)] = [:]
+    /// Cancel can withdraw only this connection's setup on the named device, never
+    /// a request from another page or an earlier opening of the sheet.
+    private var controlSetups: [String: (request: UInt32, call: UUID)] = [:]
 
     /// Whether this client streams the device, opens it or installs an app on it now.
     func uses(_ deviceID: String) -> Bool {
@@ -190,6 +193,7 @@ actor HostClientSession {
         callsOutlivingConnection.removeAll()
         await logWatch.stop()
         replays.removeAll()
+        controlSetups.removeAll()
         input.finish()
         inputTask?.cancel()
         for fold in runningFolds.values { fold.cancel() }
@@ -645,12 +649,13 @@ actor HostClientSession {
         if tool == "save_review", version < 16 {
             return refuse(.unsupported, "Reload the browser page to submit a review.")
         }
-        if tool == "flow_cancel" {
+        if tool == "flow_cancel" || tool == RemoteToolLimits.cancelControlSetup {
             struct Stop: Decodable { let requestId: UInt32 }
             guard let stop = try? JSONDecoder().decode(Stop.self, from: Data(argumentsJSON.utf8)) else {
-                return refuse(.failed, "Specify the step to stop.")
+                return refuse(.failed, "Specify the request to stop.")
             }
-            if let replay = replays[deviceID], replay.request == stop.requestId { toolCalls[replay.call]?.cancel() }
+            let running = tool == "flow_cancel" ? replays[deviceID] : controlSetups[deviceID]
+            if let running, running.request == stop.requestId { toolCalls[running.call]?.cancel() }
             link.send(.reply(requestId: requestID, result: .tool(RemoteToolLimits.reply(RemoteToolOutput(text: "{}")))))
             return
         }
@@ -810,6 +815,11 @@ actor HostClientSession {
             toolCalls[callID] = task
             return
         }
+        let settingUpControl = tool == RemoteToolLimits.setUpControl
+        if settingUpControl {
+            guard controlSetups[deviceID] == nil else { return refuse(.busy, "Control setup is already in progress on this device.") }
+            controlSetups[deviceID] = (requestID, callID)
+        }
         let withdrawal = SessionWithdrawal()
         let task = Task.detached { [weak self] in
             let result: ReplyResult
@@ -896,9 +906,12 @@ actor HostClientSession {
                 result = .failed(RemoteError(code: .failed, message: error.localizedDescription))
                 server.log("tool: \(tool) failed: \(error.localizedDescription)")
             }
-            // A call its session withdrew still answers: the page is still there.
-            if !Task.isCancelled || withdrawal.isWithdrawn { link.send(.reply(requestId: requestID, result: result)) }
-            await self?.toolCallEnded(callID)
+            // End the setup before answering so a retry can run immediately. The page
+            // still needs the original reply after Cancel or a session withdrawal.
+            await self?.toolCallEnded(callID, setupOn: settingUpControl ? deviceID : nil)
+            if !Task.isCancelled || withdrawal.isWithdrawn || settingUpControl {
+                link.send(.reply(requestId: requestID, result: result))
+            }
             server.outlivedCallEnded(callID)
         }
         withdrawal.attach(task)
@@ -960,7 +973,8 @@ actor HostClientSession {
         try check()
     }
 
-    private func toolCallEnded(_ id: UUID) {
+    private func toolCallEnded(_ id: UUID, setupOn deviceID: String? = nil) {
+        if let deviceID, controlSetups[deviceID]?.call == id { controlSetups[deviceID] = nil }
         toolCalls[id] = nil
         callsOutlivingConnection.remove(id)
     }
