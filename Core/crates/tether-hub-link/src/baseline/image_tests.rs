@@ -355,6 +355,8 @@ fn nothing_is_removed_while_it_is_in_use_and_then_only_that_version() {
     for (id, kind) in [("shop@1", Kind::Image), ("phone@1", Kind::Recipe)] {
         let held = hold(&w.pool, id).unwrap();
         assert!(remove(&w.pool, id, None, true).is_err());
+        // A program that another thread starts has a copy of the lock's file until it runs.
+        let _copy = held.lock.0.try_clone().unwrap();
         drop(held);
         // Without `apply` it only says what it would do.
         assert_eq!(remove(&w.pool, id, None, false), Ok(kind));

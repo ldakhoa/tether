@@ -58,7 +58,15 @@ pub struct Spool {
 }
 
 /// The right to take a spool's events to the hub. It ends with the value or the process.
-pub(crate) struct Turn(#[allow(dead_code)] OwnedFd);
+pub(crate) struct Turn(OwnedFd);
+
+impl Drop for Turn {
+    /// Closing the file is not enough: a program that another thread is starting at this moment has
+    /// a copy of it until it runs.
+    fn drop(&mut self) {
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
+}
 
 #[derive(Default, Deserialize, Serialize)]
 struct Stored {
@@ -372,8 +380,11 @@ mod tests {
         assert!(spool.turn().is_none());
         // Whoever has the turn keeps nobody from adding.
         spool.add(&[event(2)]).unwrap();
+        // A program that another thread starts has a copy of the file until it runs.
+        let copy = turn.0.try_clone().unwrap();
         drop(turn);
         assert!(spool.turn().is_some());
+        drop(copy);
         let folder = private_dir(CWD, &spool.folder).unwrap();
         let lock = lock_file(&folder, LOCK).unwrap();
         flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
