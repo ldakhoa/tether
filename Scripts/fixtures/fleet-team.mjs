@@ -43,11 +43,12 @@ export async function checkTeamRefusal({ context, origin, account, qaAccess, unt
         assert.ok(admin.evaluate('document.activeElement?.textContent === ' + JSON.stringify(confirm)))
         admin.evaluate('performance.clearResourceTimings(), true')
         admin.run(['press', 'Enter'])
+        // Members renders a failed change in the roster, even when the row is gone.
         await until('member change refusal', () => admin.evaluate(
-            'document.querySelector("#message.failure[role=status]")?.textContent.includes("No such team member.") === true'
+            'document.querySelector("#members [role=alert]")?.textContent.trim() === "No such team member."'
             + ' && !!document.querySelector("#members select:enabled")'))
         const result = admin.evaluate(`(() => {
-            const message = document.querySelector('#message')
+            const message = document.querySelector('#members [role=alert]')
             const focus = document.activeElement
             const rows = [...document.querySelectorAll('#members [data-member]')]
             const stale = rows.some(row => row.dataset.member === ${JSON.stringify(id)})
@@ -62,7 +63,7 @@ export async function checkTeamRefusal({ context, origin, account, qaAccess, unt
                 messageVisible: visible(message), focusVisible: visible(focus),
                 focusRestored: focus.matches(${JSON.stringify(action === 'role' ? '#members select:enabled' : '#members button:enabled')}),
                 confirmedClosed: !document.querySelector('dialog[open]'),
-                falseSuccess: message.textContent.includes('Saved.'),
+                falseSuccess: document.querySelector('#message').textContent.includes('Saved.'),
                 unchanged: [...document.querySelectorAll('#members select')].every(select => select.value !== 'developer'),
             }
         })()`)
