@@ -283,6 +283,36 @@ public struct NetworkConditions: Hashable, Sendable, Codable {
 
 // MARK: Capture status
 
+/// The user name and password a device's proxy asks for, typed into its Wi-Fi proxy settings under
+/// Authentication.
+public struct NetworkProxyCredentials: Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible,
+    CustomReflectable
+{
+    public var user: String
+    public var password: String
+
+    public init(user: String, password: String) {
+        self.user = user
+        self.password = password
+    }
+
+    /// Letters a person can read off a screen and type without changing the phone's keyboard:
+    /// lowercase, without i, l and o, which look like other characters.
+    static let passwordLetters = Array("abcdefghjkmnpqrstuvwxyz")
+
+    /// Credentials nobody can guess: 12 letters from the system's secure random source.
+    public static func random() -> NetworkProxyCredentials {
+        var source = SystemRandomNumberGenerator()
+        let password = (0..<12).map { _ in passwordLetters[Int.random(in: passwordLetters.indices, using: &source)] }
+        return NetworkProxyCredentials(user: "tether", password: String(password))
+    }
+
+    /// Leaves the password out, so that it stays out of logs.
+    public var description: String { "NetworkProxyCredentials(user: \(user))" }
+    public var debugDescription: String { description }
+    public var customMirror: Mirror { Mirror(self, children: ["user": user]) }
+}
+
 public struct NetworkCaptureStatus: Hashable, Sendable {
     public enum Routing: String, Sendable, Codable {
         /// Tether puts the device on the proxy (simulators and Android emulators), and trusts the
@@ -315,6 +345,9 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
     /// Mac's address on the local network for a phone.
     public var proxyHost: String?
     public var proxyPort: Int?
+    /// What the proxy asks for, while capturing a device on the local network: without them, anyone
+    /// else there could use it. Nil for a proxy only this Mac reaches.
+    public var proxyCredentials: NetworkProxyCredentials?
     /// Where the device downloads Tether's root certificate while capturing, e.g.
     /// "http://192.168.1.20:9090/". Nil with automatic routing.
     public var certificateDownloadURL: URL?
@@ -339,6 +372,7 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
         routing: Routing = .manual,
         proxyHost: String? = nil,
         proxyPort: Int? = nil,
+        proxyCredentials: NetworkProxyCredentials? = nil,
         certificateDownloadURL: URL? = nil,
         hasSeenTraffic: Bool = false,
         hasDownloadedCertificate: Bool = false,
@@ -353,6 +387,7 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
         self.routing = routing
         self.proxyHost = proxyHost
         self.proxyPort = proxyPort
+        self.proxyCredentials = proxyCredentials
         self.certificateDownloadURL = certificateDownloadURL
         self.hasSeenTraffic = hasSeenTraffic
         self.hasDownloadedCertificate = hasDownloadedCertificate

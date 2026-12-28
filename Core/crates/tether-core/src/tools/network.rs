@@ -624,13 +624,16 @@ pub fn status_text(
                 .as_deref()
                 .unwrap_or("(unknown)");
             let trusted = status.certificate_trust == CertificateTrust::Trusted;
+            let mut set_proxy = format!(
+                "Set the Wi-Fi HTTP proxy to {host}:{port} (Settings > Wi-Fi > the network's (i) button > Configure Proxy > Manual)."
+            );
+            if let Some(NetworkProxyCredentials { user, password }) = &status.proxy_credentials {
+                set_proxy.push_str(&format!(
+                    " There, turn on Authentication and enter the username {user} and the password {password}. The password is new each time capture starts."
+                ));
+            }
             let mut steps = [
-                (
-                    status.has_seen_traffic,
-                    format!(
-                        "Set the Wi-Fi HTTP proxy to {host}:{port} (Settings > Wi-Fi > the network's (i) button > Configure Proxy > Manual)."
-                    ),
-                ),
+                (status.has_seen_traffic, set_proxy),
                 (
                     status.has_downloaded_certificate || trusted,
                     format!(
@@ -961,6 +964,8 @@ pub fn status_json(
         "android": android,
         "proxyHost": status.proxy_host,
         "proxyPort": status.proxy_port,
+        "proxyUser": status.proxy_credentials.as_ref().map(|c| &c.user),
+        "proxyPassword": status.proxy_credentials.as_ref().map(|c| &c.password),
         "certificateUrl": status.certificate_download_url,
         "certificateTrust": match status.certificate_trust {
             CertificateTrust::Unknown => "unknown",
@@ -1395,8 +1400,12 @@ pub(super) async fn run(
             Ok(ToolOutput::text(text))
         }
         NetworkCall::Status { json } => {
-            let status = guarded(network.status(id)).await?;
+            let mut status = guarded(network.status(id)).await?;
             remember_capture(&status);
+            if remote_work.is_some() {
+                // A browser cannot set up a phone, so it is not given the way into its proxy.
+                status.proxy_credentials = None;
+            }
             let count = guarded(network.select_requests(id, &everything))
                 .await?
                 .recorded;
@@ -2035,6 +2044,32 @@ mod tests {
         status.proxy_port = Some(9090);
         status.certificate_download_url = Some("http://192.168.1.20:9090/".into());
         status
+    }
+
+    #[test]
+    fn a_proxy_with_a_password_says_what_to_type() {
+        let mut status = manual();
+        assert!(!status_text("Fake Phone", false, &status, None).contains("Authentication"));
+        assert_eq!(
+            status_json("Fake Phone", false, &status, 0)["proxyPassword"],
+            Value::Null
+        );
+        status.proxy_credentials = Some(NetworkProxyCredentials {
+            user: "tether".into(),
+            password: "madeuppassword".into(),
+        });
+        let text = status_text("Fake Phone", false, &status, None);
+        assert!(
+            text.contains("turn on Authentication and enter the username tether and the password madeuppassword."),
+            "{text}"
+        );
+        let json = status_json("Fake Phone", false, &status, 0);
+        assert_eq!(json["proxyUser"], "tether");
+        assert_eq!(json["proxyPassword"], "madeuppassword");
+        assert!(!format!("{status:?}").contains("madeuppassword"));
+        // Nothing is said about a proxy that is gone.
+        status.is_capturing = false;
+        assert!(!status_text("Fake Phone", false, &status, None).contains("madeuppassword"));
     }
 
     #[test]

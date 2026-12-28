@@ -257,6 +257,23 @@ pub enum CertificateTrust {
     Rejected,
 }
 
+/// The user name and password a device's proxy asks for, typed into its Wi-Fi proxy settings
+/// under Authentication.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NetworkProxyCredentials {
+    pub user: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for NetworkProxyCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The password stays out of logs.
+        f.debug_struct("NetworkProxyCredentials")
+            .field("user", &self.user)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkCaptureStatus {
     pub device_id: String,
@@ -272,6 +289,9 @@ pub struct NetworkCaptureStatus {
     /// Mac's address on the local network for a phone.
     pub proxy_host: Option<String>,
     pub proxy_port: Option<u16>,
+    /// What the proxy asks for, while capturing a device on the local network: without them,
+    /// anyone else there could use it. `None` for a proxy only this Mac reaches.
+    pub proxy_credentials: Option<NetworkProxyCredentials>,
     /// Where the device downloads Tether's root certificate while capturing, e.g.
     /// "http://192.168.1.20:9090/". `None` with automatic routing.
     pub certificate_download_url: Option<String>,
@@ -301,6 +321,7 @@ impl NetworkCaptureStatus {
             routing: NetworkRouting::Manual,
             proxy_host: None,
             proxy_port: None,
+            proxy_credentials: None,
             certificate_download_url: None,
             has_seen_traffic: false,
             has_downloaded_certificate: false,
@@ -692,6 +713,10 @@ pub mod fake {
                 } else {
                     status.proxy_host = Some("192.168.1.20".into());
                     status.proxy_port = Some(9090);
+                    status.proxy_credentials = Some(NetworkProxyCredentials {
+                        user: "tether".into(),
+                        password: "fakepassword".into(),
+                    });
                     status.certificate_download_url = Some("http://192.168.1.20:9090/".into());
                 }
             }

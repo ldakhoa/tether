@@ -1603,7 +1603,24 @@ mod network {
         }
         assert!(!network.calls().iter().any(|c| c.starts_with("start")));
         assert!(h.approvals.asked_titles().is_empty());
-        // Reading a capture the person started on the Mac is allowed.
+        // Reading a capture the person started on the Mac is allowed, without the way into its proxy.
+        let mut phone = NetworkCaptureStatus::new("FAKE-PHONE");
+        phone.is_capturing = true;
+        phone.proxy_host = Some("192.0.2.4".into());
+        phone.proxy_port = Some(9300);
+        phone.proxy_credentials = Some(NetworkProxyCredentials {
+            user: "tether".into(),
+            password: "madeuppassword".into(),
+        });
+        network.set_status(phone);
+        for arguments in ["{}", r#"{"format":"json"}"#] {
+            let status = call_on(&h, true, "FAKE-PHONE", "network_status", arguments)
+                .await
+                .unwrap()
+                .joined_text();
+            assert!(status.contains("192.0.2.4"), "{status}");
+            assert!(!status.contains("madeuppassword"), "{status}");
+        }
         call_on(&h, true, "FAKE-PHONE", "network_status", "{}")
             .await
             .unwrap();

@@ -8,9 +8,10 @@ internal import TetherCoreFFI
 ///
 /// A device whose session is a `NetworkRoutingSession` (a simulator or an Android emulator) is
 /// routed automatically: its proxy listens on loopback and the session is pointed at it. Any
-/// other device is routed by hand: its proxy listens on every interface, and a person points the
-/// device at this Mac's address on the local network and installs the certificate from
-/// `certificateDownloadURL`.
+/// other device is routed by hand: its proxy listens on every interface and asks for a password
+/// made for this capture, so that no other device on the network can use it. A person points the
+/// device at this Mac's address on the local network with that password, and installs the
+/// certificate from `certificateDownloadURL`.
 ///
 /// Call `stopAllCaptures()` before the app quits so no simulator or emulator is left pointing at
 /// a proxy that is gone.
@@ -30,6 +31,8 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService, NetworkReq
         var routing: NetworkCaptureStatus.Routing
         /// This Mac as the device reaches it.
         var proxyHost: String
+        /// What the proxy asks for; nil when only this Mac reaches it.
+        var credentials: NetworkProxyCredentials?
         /// The session the device was routed through; nil when routed by hand or once taken off
         /// the proxy.
         var routedSession: (any NetworkRoutingSession)?
@@ -156,9 +159,12 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService, NetworkReq
                     + "Connect this Mac to the same Wi-Fi network as the device, then start capture again."
             )
         }
-        setCapture(Capture(routing: .manual, proxyHost: host, routedSession: nil), for: deviceID)
+        let credentials = NetworkProxyCredentials.random()
+        setCapture(Capture(routing: .manual, proxyHost: host, credentials: credentials, routedSession: nil), for: deviceID)
         do {
-            _ = try await engine.start(deviceId: deviceID.rawValue, bind: .lan, port: nil)
+            _ = try await engine.startProtected(
+                deviceId: deviceID.rawValue, bind: .lan, port: nil,
+                credentials: FfiNetworkProxyCredentials(user: credentials.user, password: credentials.password))
         } catch let error as FfiNetworkEngineError {
             publish(deviceID)
             throw Self.deviceError(error)
@@ -376,6 +382,7 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService, NetworkReq
             routing: routing,
             proxyHost: host,
             proxyPort: port,
+            proxyCredentials: capturing ? capture?.credentials : nil,
             certificateDownloadURL: downloadURL,
             hasSeenTraffic: engine.hasSeenTraffic,
             hasDownloadedCertificate: engine.hasDownloadedCertificate,
@@ -409,6 +416,8 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService, NetworkReq
         case .NotCapturing(let message):
             .operationFailed(message)
         case .InvalidConditions(let message):
+            .operationFailed(message)
+        case .InvalidCredentials(let message):
             .operationFailed(message)
         }
     }

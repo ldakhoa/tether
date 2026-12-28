@@ -78,6 +78,12 @@ enum DemoContent {
     /// records each action and performs nothing.
     static let appActions: AppActionKinds = [.pushNotifications, .permissions, .statusBar, .keychainReset]
 
+    /// Whether `-DemoNetworkMode setup` asks for a connected iPhone that is still to be put on the
+    /// capture proxy.
+    static func wantsNetworkSetup(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
+        !options.isTestHost && defaults.string(forKey: "DemoNetworkMode")?.lowercased() == "setup"
+    }
+
     /// Whether `-DemoDuo` asks for the iPhone Duo.
     static func wantsDuo(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
         !options.isTestHost && defaults.bool(forKey: duoKey)
@@ -105,6 +111,12 @@ enum DemoContent {
         var devices = lakeside ? Lakeside.devices() : FakeBackend.sampleDevices()
         if wantsDuo(options: options, defaults: defaults) {
             devices.append(Lakeside.duo())
+        }
+        if wantsNetworkSetup(options: options, defaults: defaults),
+            let phone = devices.firstIndex(where: { $0.id == Lakeside.phoneID })
+        {
+            devices[phone].state = .booted
+            devices[phone].unavailabilityReason = nil
         }
         let canvas = wantsCanvas(options: options, defaults: defaults)
         let running = canvas || wantsRunningAndroid(options: options, defaults: defaults)
