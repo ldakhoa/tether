@@ -35,6 +35,17 @@ export function browser({ measureWire = false } = {}) {
     }
 }
 
+// Direct Fleet links hide the device list. Only the person controlling the
+// selected device sees End Session in the bar above its screen.
+export function showsOwnedScreen(doc) {
+    const screen = doc.querySelector('canvas#screen')
+    const action = doc.querySelector('#session-bar')?.querySelector('button')
+    return Boolean(screen?.offsetWidth && screen.offsetHeight && action?.offsetWidth && action.offsetHeight
+        && !action.disabled && action.innerText.trim() === 'End Session')
+}
+
+const ownedScreen = '(' + showsOwnedScreen.toString() + ')(document)'
+
 // A separate browser member must own the same disposable guest before MCP.
 // Validate each document independently. Resume never inherits a prior count.
 export function webWireSample(raw) {
@@ -65,7 +76,7 @@ export async function checkRemoteWire({ origin, name, invite, until, held, chall
         qa.login(origin, { action: 'accept', secret: invite, name: 'QA', password: randomBytes(24).toString('hex') })
         qa.run(['fill', 'input[aria-label="Find devices"]', name])
         qa.run(['find', 'role', 'button', 'click', '--name', 'Open ' + name + ' on Demo', '--exact'])
-        const picture = () => qa.evaluate('location.pathname === "/h/demo/" && document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
+        const picture = () => qa.evaluate('location.pathname === "/h/demo/" && ' + ownedScreen)
         const size = async () => {
             await until('browser picture', picture)
             await until('matching active browser hold', () => held(true))
@@ -333,7 +344,7 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             const sessionId = await until('browser boot session', () => readSessionId() ?? undefined)
             return await interrupt({ hostId, deviceId, memberId, sessionId, readSessionId })
         }
-        const picture = () => qa.evaluate('document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
+        const picture = () => qa.evaluate(ownedScreen)
         await until('QA boot and picture', picture)
         await until('active marker and hold', active)
         const session = qa.evaluate('new URL(location.href).searchParams.get("session")')
@@ -356,7 +367,7 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
     try {
         qa.login(origin, { action: 'accept', secret: invite, name: 'QA', password })
         qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPhone on Demo'])
-        const picture = () => qa.evaluate('document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
+        const picture = () => qa.evaluate(ownedScreen)
         await until('QA picture', picture)
         const session = qa.evaluate('new URL(location.href).searchParams.get("session")')
         assert.ok(session)
@@ -417,7 +428,7 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
             other.login(origin, { action: 'sign_in', email: 'qa@example.com', password })
             other.run(['open', 'about:blank'])
             other.run(['open', origin + '/' + bookmark])
-            const resumed = () => other.evaluate('document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
+            const resumed = () => other.evaluate(ownedScreen)
             await until('second QA browser resumed', resumed)
             assert.equal(other.evaluate('new URL(location.href).searchParams.get("session")'), session)
             qa.run(['open', origin + path])
@@ -446,7 +457,8 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
             missing.search = '?device=removed-device' + (canvas ? '&build=12' : '')
             qa.evaluate('localStorage.setItem("tether.remote.canvasActive", "' + canvas + '"), true')
             qa.run(['open', missing.href])
-            await until('inventory after missing device link', () => qa.evaluate('document.body.innerText.includes("Fake iPhone")'))
+            qa.run(['click', '#sidebar-show'])
+            await until('inventory after missing device link', () => qa.evaluate('document.querySelector("#sidebar")?.innerText.includes("Fake iPhone") === true'))
             assert.ok(qa.evaluate('document.body.innerText.includes("Device Unavailable")'), 'missing device did not stay pinned')
             assert.equal(qa.evaluate('localStorage.getItem("tether.remote.canvasActive")'), String(canvas))
             assert.equal(picture(), false)

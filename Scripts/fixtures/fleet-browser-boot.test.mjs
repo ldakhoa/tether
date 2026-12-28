@@ -16,6 +16,7 @@ import {
     inspectFleetOpenControls,
     parseFleetDeviceRoute,
     selectFleetOpenControl,
+    showsOwnedScreen,
 } from './fleet-browser.mjs'
 import {
     assertFreshAndroidBoot,
@@ -243,7 +244,9 @@ function createFixtureDocument(nodes = [], bodyText = '') {
             tagName: (spec.tag ?? 'button').toUpperCase(),
             inDisabledFieldset: Boolean(spec.inDisabledFieldset),
             offsetWidth: spec.offsetWidth ?? 0,
+            offsetHeight: spec.offsetHeight ?? 0,
             innerText: spec.text ?? '',
+            querySelector(sel) { return createFixtureDocument(spec.children).querySelector(sel) },
             get disabled() { return attrs.has('disabled') },
             getAttribute(name) { return attrs.has(name) ? String(attrs.get(name)) : null },
             hasAttribute(name) { return attrs.has(name) },
@@ -664,6 +667,20 @@ test('selectFleetOpenControl and escapeCssString match actual React attributes w
     }
 })
 
+test('browser ownership needs the selected screen and its visible End Session action', () => {
+    const screen = { tag: 'canvas', attrs: { id: 'screen' }, offsetWidth: 320, offsetHeight: 480 }
+    const end = { tag: 'button', text: 'End Session', offsetWidth: 90, offsetHeight: 28 }
+    const bar = action => ({ tag: 'div', attrs: { id: 'session-bar' }, children: [action] })
+    const visible = (...nodes) => showsOwnedScreen(createFixtureDocument(nodes, 'Yours'))
+    assert.ok(showsOwnedScreen(createFixtureDocument([screen, bar(end)])))
+    assert.equal(visible(screen, end), false)
+    assert.equal(visible(screen, bar({ ...end, text: 'Take Control…' })), false)
+    assert.equal(visible(screen, bar({ ...end, attrs: { disabled: '' } })), false)
+    assert.equal(visible(screen, bar({ ...end, offsetWidth: 0 })), false)
+    assert.equal(visible({ ...screen, attrs: { id: 'preview' } }, bar(end)), false)
+    assert.equal(visible({ ...screen, offsetHeight: 0 }, bar(end)), false)
+})
+
 test('checkBrowserBoot pins host and device before Start across React and fallback DOMs and rejects disabled, decoy, duplicate and route-drift cases', async t => {
     const sandbox = makeSandbox(t)
     const stateFile = join(sandbox.root, 'state.json')
@@ -829,15 +846,18 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
     assert.equal(pollAttempts, 2)
     assert.equal(readClicks()[0].dataListKey, `device:${HOST_ID}\n${AVD}`)
 
-    // 5. Positive (ordinary non-interrupt demo branch unchanged): clicks by accessible name on Demo.
+    // 5. A direct link hides the sidebar. The visible session bar still offers End Session.
     resetLogs()
     writeState({
         memberId: MEMBER_ID,
         href: `${ORIGIN}/h/demo/?device=FAKE-IPAD&session=${BROWSER_SESSION}`,
-        bodyText: 'Yours',
+        bodyText: 'Fake iPad is yours since 10 AM. End Session',
         dom: [
             startButtonNode('Fake iPad'),
-            { tag: 'canvas', attrs: {}, offsetWidth: 320 },
+            { tag: 'div', attrs: { id: 'session-bar' }, children: [
+                { tag: 'button', text: 'End Session', offsetWidth: 90, offsetHeight: 28 },
+            ] },
+            { tag: 'canvas', attrs: { id: 'screen' }, offsetWidth: 320, offsetHeight: 480 },
         ],
     })
     await checkBrowserBoot({
