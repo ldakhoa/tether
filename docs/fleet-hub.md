@@ -39,7 +39,7 @@ Enter its version without the leading `v` when prompted. The example starts a lo
 )
 ```
 
-Open <http://localhost:48640/>. For remote access, follow [Operating a fleet](fleet-operations.md).
+Open `http://localhost:48640/`. For remote access, follow [Operating a fleet](fleet-operations.md).
 
 Add the extracted `bin/` directory to your `PATH` to use both commands from another terminal.
 The [Fleet CLI](fleet-cli.md) provides MCP, Android setup and diagnostics, worker commands and
