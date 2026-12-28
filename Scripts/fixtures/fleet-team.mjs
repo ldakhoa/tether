@@ -219,8 +219,9 @@ export async function checkContributorRemoval({ context, origin, account, archiv
             assert.equal(result.status, 200)
             assert.equal(result.bytes, data.bytes)
             assert.equal(result.path, data.recording)
-            assert.equal(result.author, removed ? '' : 'Tester')
-            assert.match(result.label, removed ? /^Download recording from .+/ : /^Download recording by Tester$/)
+            // A retained recording uses the same masked name as the comment.
+            assert.equal(result.author, article.author)
+            assert.equal(result.label, 'Download recording by ' + article.author)
         }
         await inspect(false)
         admin.run(['open', origin + '/account#team'])
