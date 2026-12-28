@@ -56,6 +56,7 @@ struct Hub {
     delay_video_until_finish: Option<Barrier>,
     interrupt: Option<(&'static str, i32, bool)>,
     gate: Option<Barrier>,
+    gate_tool: &'static str,
     waits: Mutex<VecDeque<(&'static str, Admission)>>,
     /// The hub's answer to a booking when no device is left; the token names no feature when null.
     /// A device is held once and is busy from then on.
@@ -86,6 +87,7 @@ impl Default for Hub {
             delay_video_until_finish: None,
             interrupt: None,
             gate: None,
+            gate_tool: "type_text",
             waits: Mutex::default(),
             booking_refusal: Value::Null,
             log: Mutex::default(),
@@ -185,7 +187,7 @@ impl Hub {
         if !matches!(first, Reply::Ready) {
             return;
         }
-        let mut first_input = true;
+        let mut gate = self.gate.as_ref();
         while let Ok(request) = agent::receive::<Request>(&mut stream, agent::MAX_REQUEST).await {
             let tool = request.tool.as_str();
             self.log(&format!("{letter}:{tool}"), json!(request.arguments));
@@ -194,11 +196,9 @@ impl Hub {
                 self.log(&format!("{letter}:closed"), Value::Null);
                 return;
             }
-            if first_input
-                && tool == "type_text"
-                && let Some(gate) = &self.gate
+            if tool == self.gate_tool
+                && let Some(gate) = gate.take()
             {
-                first_input = false;
                 gate.wait().await;
             }
             if letter == "A" && tool == self.close {
@@ -2374,6 +2374,9 @@ fn one_install_denial_leaves_unstarted_flows_for_other_workers() {
     let hub = Hub {
         devices: vec![row("A"), row("B")],
         refuse: "install_app",
+        // B could otherwise finish every flow before A gets to ask for an install.
+        gate: Some(Barrier::new(2)),
+        gate_tool: "install_app",
         ..Hub::default()
     };
     let (ran, trace) = hub.run(
@@ -2389,24 +2392,15 @@ fn one_install_denial_leaves_unstarted_flows_for_other_workers() {
         ],
         &[],
     );
-    assert_eq!(ran.code, 0);
-    assert_eq!(
-        trace
-            .actions()
-            .iter()
-            .filter(|action| **action == "B:launch_app")
-            .count(),
-        3
-    );
-    assert!(!trace.actions().contains(&"A:launch_app"));
-    assert_eq!(
-        trace
-            .actions()
-            .iter()
-            .filter(|action| action.ends_with("disconnect_device"))
-            .count(),
-        2
-    );
+    let actions = trace.actions();
+    assert_eq!(ran.code, 0, "{} {actions:?}", ran.stderr);
+    let count = |name: &str| actions.iter().filter(|action| **action == name).count();
+    assert_eq!(count("A:install_app"), 1, "{actions:?}");
+    assert_eq!(count("B:install_app"), 1, "{actions:?}");
+    assert_eq!(count("A:launch_app"), 0, "{actions:?}");
+    assert_eq!(count("B:launch_app"), 3, "{actions:?}");
+    assert_eq!(count("A:disconnect_device"), 1, "{actions:?}");
+    assert_eq!(count("B:disconnect_device"), 1, "{actions:?}");
 }
 
 #[test]
