@@ -227,7 +227,7 @@ test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore,
 	done; \
 	if (( $${#failed[@]} )); then echo "error: tests failed in: $${failed[*]}" >&2; exit 1; fi
 
-.PHONY: fleet-web fleet-docs test-fleet-web test-web
+.PHONY: fleet-web fleet-docs test-fleet-web test-web test-web-dependencies
 fleet-web: ## Build only the Fleet dashboard
 	$(FLEET_HEAVY) pnpm --dir Fleet/Web install --frozen-lockfile
 	$(FLEET_HEAVY) pnpm --dir Fleet/Web run build
@@ -236,10 +236,13 @@ fleet-docs: ## Build the Fleet guides with VitePress
 	$(FLEET_HEAVY) pnpm --dir Tools/fleet-docs install --frozen-lockfile
 	$(FLEET_HEAVY) pnpm --dir Tools/fleet-docs run build
 
-test-fleet-web: fleet-web ## Check the dashboard without a device or WebAssembly
+test-web-dependencies: ## Check browser dependencies across branch switches
+	$(FLEET_HEAVY) bash Scripts/fixtures/web-dependencies.test.sh
+
+test-fleet-web: fleet-web test-web-dependencies ## Check the dashboard without a device or WebAssembly
 	$(FLEET_HEAVY) pnpm --dir Fleet/Web run test
 
-test-web: web-client ## Build and test both browser clients
+test-web: web-client test-web-dependencies ## Build and test both browser clients
 	$(HEAVY) pnpm --dir $(WEB) run test
 	$(HEAVY) pnpm --dir Fleet/Web run test
 	$(HEAVY) node --test 'Tools/tether-middleware/test/*.test.mjs'

@@ -152,22 +152,14 @@ web_fingerprint() {
         \( -name node_modules -o -path Fleet/Web/dist \) -prune -o -type f ! -name .DS_Store -print0 \
         | LC_ALL=C sort -z | xargs -0 stat -f '%N %z %m' | shasum -a 256 | awk '{print $1}')
 }
-# Keep a receipt in each installation. Switching branches can change the manifest or
-# lockfile without making it newer than node_modules. Check both before reusing the page.
+# shellcheck source=lib/web-dependencies.sh
+source "$ROOT/Scripts/lib/web-dependencies.sh"
 export PATH="$NODE_DIR:$PATH"
-for project in "$WEB_PROJECT" "$ROOT/Fleet/Web"; do
-    (
-        cd "$project"
-        installed=node_modules/.tether-install
-        inputs="$(shasum -a 256 package.json pnpm-lock.yaml)"
-        if [[ ! -x node_modules/.bin/vite || ! -x node_modules/.bin/tsc \
-            || ! -f "$installed" || "$(cat "$installed")" != "$inputs" ]]; then
-            echo "==> pnpm install --frozen-lockfile (${project#"$ROOT"/})"
-            pnpm install --frozen-lockfile
-            printf '%s\n' "$inputs" > "$installed"
-        fi
-    )
-done
+(
+    cd "$ROOT"
+    ensure_web_dependencies Packages/TetherRemote/Web "$WEB_BUILD_STAMP"
+    ensure_web_dependencies Fleet/Web "$WEB_BUILD_STAMP"
+)
 fingerprint="$(web_fingerprint)"
 if [[ -f "$WEB_OUT/index.html" && -s "$WEB_OUT/THIRD-PARTY-LICENSES.txt" \
     && -s "$WEB_OUT/dashboard/ui.js" && -s "$WEB_OUT/dashboard/ui.css" \

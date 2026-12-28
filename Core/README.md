@@ -126,9 +126,10 @@ on each into `Packages/TetherRemote/Web/src/pkg/`, and builds the page in
 `Packages/TetherRemote/Web` with Vite into `Packages/TetherRemote/Sources/TetherRemoteHost/Web/`,
 which the package bundles. The [browser build](../Packages/TetherRemote/Web/README.md#building)
 needs Node.js 22.18 or later and pnpm. The script looks for Node on `PATH` and in Homebrew's
-folders. It runs `pnpm install --frozen-lockfile` in each web project on the first build and
-when that project's `package.json` or `pnpm-lock.yaml` changes. It skips Vite when both pages
-are up to date.
+folders. It runs `pnpm install --frozen-lockfile` on the first build and when a project's
+`package.json` or `pnpm-lock.yaml` changes. It also checks pnpm's installed lockfile in each
+project so that switching branches after a separate install rebuilds the pages with the
+right dependencies. It skips Vite when both pages are up to date.
 
 Install the WebAssembly target and command-line tool from the repository root.
 
