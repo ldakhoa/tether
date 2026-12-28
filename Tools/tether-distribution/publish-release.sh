@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Adds the Linux archives of tether-fleet and their SHA256SUMS to a release that exists, with the
-# `gh` command, which needs GH_TOKEN and GH_REPO.
+# Adds the Linux archive and SHA256SUMS to an existing release.
+# The `gh` command needs GH_TOKEN and GH_REPO.
 #
 #   Tools/tether-distribution/publish-release.sh v0.9.0 build/fleet-release
 #
@@ -17,13 +17,9 @@ dist=$(cd "$2" && pwd)
 
 fail() { echo "error: $1" >&2; exit 1; }
 
-archives=()
-for target in aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
-  name="tether-fleet-$version-$target.tar.gz"
-  [[ -f $dist/$name ]] || fail "$name is missing"
-  archives+=("$name")
-done
-(cd "$dist" && sha256sum "${archives[@]}" > SHA256SUMS)
+archive="tether-$version-linux.tar.gz"
+[[ -s $dist/$archive ]] || fail "$archive is missing"
+(cd "$dist" && sha256sum "$archive" > SHA256SUMS)
 
 assets=$(gh release view "$tag" --json assets --jq '.assets[] | [.name, .state] | @tsv') ||
   fail "there is no release $tag to add to"
@@ -31,8 +27,8 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
 missing=()
-# SHA256SUMS goes last: a release that has it has the archives it lists.
-for name in "${archives[@]}" SHA256SUMS; do
+# SHA256SUMS goes last: a release that has it has the archive it lists.
+for name in "$archive" SHA256SUMS; do
   # "=" and the state of the file of this name, or nothing when the release has none.
   state=$(awk -F '\t' -v name="$name" '$1 == name { print "=" $2 }' <<< "$assets")
   case "$state" in

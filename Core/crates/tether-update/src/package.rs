@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tether_components::Cancel;
-use tether_components::run::{Ended, Limits, Patience, query, work};
+use tether_components::run::{Ended, Limits, Patience, query, query_with_timeout, work};
 use tether_service::files::current_user;
 
 use crate::state::{Folder, Output};
@@ -186,7 +186,7 @@ impl Package {
         Err(Self::unknown(&program))
     }
 
-    /// The release archive is installed as a single executable. In particular this is
+    /// A worker installs only its native CLI from the release archive. In particular this is
     /// never a package owning all of ~/.local, nor the symlink of another package manager.
     pub fn linux(program: &Path, home: &Path) -> Result<Self, Reason> {
         let home = home.canonicalize().map_err(|_| Reason::UnknownInstall)?;
@@ -353,7 +353,9 @@ impl Package {
     /// What a person runs to do the same by hand.
     pub fn by_hand(&self, version: Option<Version>) -> String {
         match self.method {
-            Method::Linux => "install bin/tether-fleet from the checked Linux archive".to_owned(),
+            Method::Linux => {
+                "install the native tether-fleet from the checked Linux archive".to_owned()
+            }
             Method::Homebrew => format!("brew upgrade {FORMULA}"),
             Method::Npm => format!(
                 "npm install --global {NPM_PACKAGE}@{}",
@@ -521,6 +523,14 @@ pub struct Tools<'a> {
 
 impl Tools<'_> {
     fn download(&self, package: &Package, url: &str, limit: usize) -> Option<Vec<u8>> {
+        // Allow ten minutes for both architectures and the dashboard, as in Fleet Flow.
+        // Leave curl five seconds to exit before the parent stops it.
+        let seconds = if url.ends_with("-linux.tar.gz") {
+            600
+        } else {
+            55
+        };
+        let max_time = seconds.to_string();
         // --disable first: a local curl configuration must never change the request.
         let words = [
             "--disable",
@@ -534,14 +544,15 @@ impl Tools<'_> {
             "--fail",
             "--silent",
             "--max-time",
-            "55",
+            &max_time,
             url,
         ];
         let command = package.command(self.folder, self.variable, &words);
-        query(
-            Some(command),
+        query_with_timeout(
+            command,
             limit,
             &Patience::new(&Cancel::default(), Duration::ZERO),
+            Duration::from_secs(seconds + 5),
         )
     }
 

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 const VERSION: &str = "1.2.3";
 const SCRIPT: &[u8] = b"#!/bin/sh\necho tether-fleet 1.2.3\n";
+const ARM_SCRIPT: &[u8] = b"#!/bin/sh\n# arm64\necho tether-fleet 1.2.3\n";
 const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
 
 fn archive(items: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
@@ -14,6 +15,9 @@ fn archive(items: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
         let mut header = tar::Header::new_ustar();
         header.set_path(path).unwrap();
         header.set_entry_type(kind);
+        if kind.is_symlink() {
+            header.set_link_name("../web").unwrap();
+        }
         header.set_size(bytes.len() as u64);
         header.set_mode(0o755);
         header.set_cksum();
@@ -26,19 +30,48 @@ fn assets() -> (String, Vec<u8>) {
     use tar::EntryType::Regular;
     let bytes = archive(&[
         ("LICENSE", Regular, b"license"),
-        ("RUST-NOTICES.txt", Regular, b"notices"),
-        ("bin/tether-fleet", Regular, SCRIPT),
+        ("bin/tether-fleet", Regular, b"launcher"),
+        ("web/dashboard/ui.js", Regular, b"dashboard"),
+        ("x64/bin", tar::EntryType::Directory, b""),
+        ("x64/RUST-NOTICES.txt", Regular, b"notices"),
+        ("x64/web", tar::EntryType::Symlink, b""),
+        ("x64/bin/tether-hub", Regular, b"hub"),
+        ("x64/bin/tether-fleet", Regular, SCRIPT),
+        ("arm64/bin/tether-fleet", Regular, ARM_SCRIPT),
     ]);
     let hash = format!("{:x}", Sha256::digest(&bytes));
-    let sums = format!(
-        "{hash}  tether-fleet-1.2.3-aarch64-unknown-linux-musl.tar.gz\n\
-         {hash}  tether-fleet-1.2.3-x86_64-unknown-linux-musl.tar.gz\n"
-    );
+    let sums = format!("{hash}  tether-1.2.3-linux.tar.gz\n");
     (sums, bytes)
 }
 
+/// Exercise the release workflow's actual tar layout and size limits on both native runners.
 #[test]
-fn only_the_requested_release_and_the_local_architecture_are_downloaded() {
+#[ignore = "requires TETHER_LINUX_RELEASE pointing to the assembled release directory"]
+fn stage_the_assembled_linux_release() {
+    let dir = PathBuf::from(std::env::var_os("TETHER_LINUX_RELEASE").unwrap());
+    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let archive = format!("tether-{version}-linux.tar.gz");
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Folder::at(temp.path().join("updates"));
+    folder.open().unwrap();
+    let fetch = |url: &str, limit: usize| {
+        let name = url.rsplit('/').next()?;
+        let file = if name == SUMS {
+            dir.join(format!("{archive}.sha256"))
+        } else {
+            assert_eq!(name, archive);
+            dir.join(name)
+        };
+        let bytes = fs::read(file).unwrap();
+        assert!(bytes.len() <= limit);
+        Some(bytes)
+    };
+    assert_eq!(newest(&fetch), Ok(version));
+    stage(&folder, version, std::env::consts::ARCH, &fetch).unwrap();
+}
+
+#[test]
+fn the_same_release_stages_only_the_native_worker() {
     let temp = tempfile::tempdir().unwrap();
     let folder = Folder::at(temp.path().join("updates"));
     folder.open().unwrap();
@@ -54,10 +87,7 @@ fn only_the_requested_release_and_the_local_architecture_are_downloaded() {
                 assert_eq!(limit, LIST_BYTES);
                 Some(list.as_bytes().to_vec())
             } else {
-                assert_eq!(
-                    url,
-                    format!("{base}/tether-fleet-1.2.3-{arch}-unknown-linux-musl.tar.gz")
-                );
+                assert_eq!(url, format!("{base}/tether-1.2.3-linux.tar.gz"));
                 assert_eq!(limit, ARCHIVE_BYTES);
                 Some(archive.clone())
             }
@@ -66,7 +96,14 @@ fn only_the_requested_release_and_the_local_architecture_are_downloaded() {
         let digest = stage(&folder, version, arch, &fetch).unwrap();
         assert_eq!(fs::read(&destination).unwrap(), b"old");
         install(&folder, &destination, digest).unwrap();
-        assert_eq!(fs::read(&destination).unwrap(), SCRIPT);
+        assert_eq!(
+            fs::read(&destination).unwrap(),
+            if arch == "aarch64" {
+                ARM_SCRIPT
+            } else {
+                SCRIPT
+            }
+        );
         assert_eq!(
             fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
             0o700
@@ -116,7 +153,7 @@ fn bad_releases_and_damage_during_drain_leave_the_installed_program_alone() {
     assert_eq!(attempt(&list.replace(VERSION, "1.2.4"), &archive), invalid);
     assert_eq!(attempt(&list.repeat(2), &archive), invalid);
     let wrong_program = self::archive(&[(
-        "bin/tether-fleet",
+        "x64/bin/tether-fleet",
         tar::EntryType::Regular,
         b"#!/bin/sh\necho other-program 1.2.3\n",
     )]);
@@ -126,7 +163,7 @@ fn bad_releases_and_damage_during_drain_leave_the_installed_program_alone() {
         invalid
     );
     assert_eq!(
-        attempt(&list.replace("x86_64", "i386"), &archive),
+        attempt(&list.replace("-linux.", "-darwin."), &archive),
         Err(Reason::VersionUnavailable)
     );
     assert_eq!(attempt("no checksum", &archive), invalid);
@@ -153,16 +190,18 @@ fn bad_releases_and_damage_during_drain_leave_the_installed_program_alone() {
 #[test]
 fn only_one_regular_executable_can_come_out_of_the_archive() {
     use tar::EntryType::{Link, Regular, Symlink};
-    let binary = ("bin/tether-fleet", Regular, SCRIPT);
+    let binary = ("x64/bin/tether-fleet", Regular, SCRIPT);
     for items in [
         vec![],
+        vec![("bin/tether-fleet", Regular, SCRIPT)],
+        vec![("arm64/bin/tether-fleet", Regular, ARM_SCRIPT)],
         vec![binary, binary],
         vec![binary, ("bin/other", Regular, SCRIPT)],
-        vec![("bin/tether-fleet", Symlink, b"")],
-        vec![("bin/tether-fleet", Link, b"")],
-        vec![("bin/tether-fleet", Regular, b"")],
+        vec![("x64/bin/tether-fleet", Symlink, b"")],
+        vec![("x64/bin/tether-fleet", Link, b"")],
+        vec![("x64/bin/tether-fleet", Regular, b"")],
     ] {
-        assert_eq!(program(&archive(&items)), None);
+        assert_eq!(program(&archive(&items), "x64/bin/tether-fleet"), None);
     }
 }
 
@@ -416,10 +455,14 @@ fn a_hub_update_waits_for_the_hold_and_rolls_back_when_the_device_does_not_recon
         let curl = root.join("usr/bin/curl");
         executable(&curl, br#"#!/bin/sh
 test "$1" = --disable || exit 2
-for url; do :; done
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = --max-time ]; then timeout=$2; fi
+  shift
+done
+url=$1
 case "$url" in
-  https://github.com/ldakhoa/tether/releases/download/v1.2.3/SHA256SUMS) cat SHA256SUMS ;;
-  https://github.com/ldakhoa/tether/releases/download/v1.2.3/tether-fleet-1.2.3-*-unknown-linux-musl.tar.gz) cat archive ;;
+  https://github.com/ldakhoa/tether/releases/download/v1.2.3/SHA256SUMS) test "$timeout" = 55 && cat SHA256SUMS ;;
+  https://github.com/ldakhoa/tether/releases/download/v1.2.3/tether-1.2.3-linux.tar.gz) test "$timeout" = 600 && cat archive ;;
   *) exit 2 ;;
 esac
 "#);
