@@ -22,8 +22,9 @@ struct RecordingContentTests {
             session.fakeDisplay.startAnimating(framesPerSecond: 33)
             defer { session.fakeDisplay.stopAnimating() }
             try await Task.sleep(for: .seconds(1))
+            let recorded = (clock.now - began).seconds
             let url = try await recorder.stopRecording(deviceID: session.device.id)
-            let wallTime = (clock.now - began).seconds
+            let untilStopped = (clock.now - began).seconds
 
             #expect(url == recording.url)
             #expect(url.pathExtension == "mp4")
@@ -32,7 +33,10 @@ struct RecordingContentTests {
             #expect(movie.audioTrackCount == 0)
             #expect(movie.size == CGSize(width: 390, height: 844))
             #expect(movie.codec == kCMVideoCodecType_H264)
-            #expect(abs(movie.duration - wallTime) < 0.25, "Movie lasts \(movie.duration)s, recording \(wallTime)s")
+            // The movie ends somewhere in the call that stops it, which also finishes the file. On a busy
+            // Mac that alone can take longer than the 0.25 s allowed here.
+            #expect(movie.duration > recorded - 0.25, "Movie lasts \(movie.duration)s, recording \(recorded)s")
+            #expect(movie.duration < untilStopped + 0.25, "Movie lasts \(movie.duration)s, stopped after \(untilStopped)s")
             // About 33 changes in a second, plus the first picture and the last one held at the end.
             #expect((15...70).contains(movie.frameCount), "\(movie.frameCount) frames")
             #expect(movie.presentationTimes.first == 0)

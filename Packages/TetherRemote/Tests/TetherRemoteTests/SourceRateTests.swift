@@ -74,7 +74,11 @@ import Testing
     /// Pictures a second a viewer that asked for `maxFps` gets of a device that draws 120, and the
     /// formats it is told of after the first.
     private func received(maxFps: UInt8, stamped: Bool, codec: VideoCodec = .h264) async throws -> (rate: Double, formats: [StreamInfo]) {
-        let loop = try await Loopback()
+        // A ninth of an iPhone's pixels, and encoded at the same size: copying whole screens 120 times a
+        // second can take all that a virtual Mac has, and is not what these tests are about.
+        let loop = try await Loopback(makeSession: {
+            $0.id == "FAKE-IPHONE" ? FakeSession(device: $0, pixelSize: CGSize(width: 402, height: 874), scale: 1) : nil
+        })
         defer { loop.server.stop() }
         let client = try await loop.pairCore()
         defer { client.close(.closedByClient) }

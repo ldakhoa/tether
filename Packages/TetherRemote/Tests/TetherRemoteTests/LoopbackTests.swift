@@ -24,9 +24,10 @@ struct Loopback {
         deviceSessions: ((DeviceRegistry) async -> DeviceSessions)? = nil,
         deviceSound: Bool = false, devices: [DeviceDescriptor]? = nil,
         offer: DeviceOffer = .everything, allowsLiveView: Bool = true,
+        makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)? = nil,
         log: @escaping @Sendable (String) -> Void = { _ in }, logsStreamStatistics: Bool = false
     ) async throws {
-        backend = FakeBackend(devices: devices)
+        backend = FakeBackend(devices: devices, makeSession: makeSession)
         registry = DeviceRegistry(backends: [backend], offer: offer)
         await registry.start()
         await registry.refresh()

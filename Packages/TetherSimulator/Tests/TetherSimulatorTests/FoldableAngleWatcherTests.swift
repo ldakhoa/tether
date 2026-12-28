@@ -70,11 +70,11 @@ struct FoldableAngleWatcherTests {
         #expect(dirIgnored == nil)
     }
 
-    @Test func buffersChunkedLinesPassesDeviceSetAndClosesInputOnStop() async throws {
+    @Test(.timeLimit(.minutes(1))) func buffersChunkedLinesPassesDeviceSetAndClosesInputOnStop() async throws {
         let capturedArgs = Locked<[String]>([])
         let capturedEnv = Locked<[String: String]>([:])
         let closedInput = Locked(false)
-        let received = Locked<[Double]>([])
+        let (angles, angle) = AsyncStream<Double>.makeStream()
 
         let (stream, continuation) = AsyncStream<Data>.makeStream()
         let watcher = try FoldableAngleWatcher.start(
@@ -91,9 +91,7 @@ struct FoldableAngleWatcherTests {
                     continuation.finish()
                 }
             },
-            onAngle: { angle in
-                received.withLock { $0.append(angle) }
-            }
+            onAngle: { angle.yield($0) }
         )
 
         #expect(capturedArgs.withLock { $0 } == [
@@ -106,15 +104,16 @@ struct FoldableAngleWatcherTests {
         // Deliver partial chunks, invalid noise, and valid angles.
         continuation.yield(Data("ang".utf8))
         continuation.yield(Data("le 15.5\nnoise line\nangle 130.0\nangle 999\n".utf8))
-        try await waitUntil { received.withLock { $0.count == 2 } }
-        #expect(received.withLock { $0 } == [15.5, 130.0])
+        var received = angles.makeAsyncIterator()
+        #expect(await received.next() == 15.5)
+        #expect(await received.next() == 130.0)
 
         watcher.stop()
         #expect(closedInput.withLock { $0 })
     }
 
-    @Test func realProcessExitsCleanlyWhenWatcherStops() async throws {
-        let angles = Locked<[Double]>([])
+    @Test(.timeLimit(.minutes(1))) func realProcessExitsCleanlyWhenWatcherStops() async throws {
+        let (angles, angle) = AsyncStream<Double>.makeStream()
         // Small shell script behaving like the guest watcher: prints one angle, then waits for EOF on stdin.
         let watcher = try FoldableAngleWatcher.start(
             udid: "unused",
@@ -128,19 +127,11 @@ struct FoldableAngleWatcherTests {
                     [:]
                 )
             },
-            onAngle: { angle in angles.withLock { $0.append(angle) } }
+            onAngle: { angle.yield($0) }
         )
 
-        try await waitUntil { angles.withLock { $0 == [120.5] } }
+        var received = angles.makeAsyncIterator()
+        #expect(await received.next() == 120.5)
         watcher.stop()
-    }
-
-    private func waitUntil(timeout: Duration = .seconds(3), _ condition: @Sendable () -> Bool) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        Issue.record("Timed out waiting for watcher condition")
     }
 }
