@@ -5,10 +5,8 @@
 <h1 align="center">Tether</h1>
 
 <p align="center">
-  Mac とブラウザで使える、オールインワンのデバイスアプリ。<br>
-  iPhone、iPad、Android 実機、シミュレータ、エミュレータの画面を映して操作できます。<br>
-  Claude Code、Codex、Cursor も MCP 経由で同じ画面でテストし、いつでも操作を引き継げます。<br>
-  Tether Fleet を使えば、手元の Mac がチーム全員で使えるセルフホストのデバイスファームになります。
+  <b>Tether for Mac</b> は iOS と Android の画面をミラーリングします。自分で操作することも、MCP 経由でコーディングエージェントに任せることもできます。<br>
+  <a href="#tether-fleet"><b>Tether Fleet</b></a> なら、Mac 1 台でチーム全員が使える iOS と Android のテスト環境を構築できます。
 </p>
 
 <p align="center">
@@ -35,7 +33,9 @@
 
 ## インストール
 
-**macOS 26 以降を搭載した Apple シリコン Mac** が必要です。[Tether をダウンロード](https://github.com/ldakhoa/tether/releases/latest)して「アプリケーション」にドラッグするか、Homebrew でインストールします。
+Fleet に招待された方は、インストールせずに[ブラウザから参加](docs/team-simulators.md#join-your-team)できます。
+
+Tether for Mac には **macOS 26 以降を搭載した Apple シリコン Mac** が必要です。[Tether をダウンロード](https://github.com/ldakhoa/tether/releases/latest)して「アプリケーション」にドラッグするか、Homebrew でインストールします。
 
 ```sh
 brew install --cask ldakhoa/tether/tether
@@ -53,45 +53,63 @@ tether serve
 
 ## Mac でもブラウザでもなめらか
 
-![Tether のブラウザ画面。中央に Lakeside を開いた iPhone Duo シミュレータ、左にデバイス一覧、右にデバイスの設定が並ぶ](App/Screenshots/browser-dark.webp)
+Mac アプリでもブラウザでも、最大 **60 fps** でデバイスの画面を映します。[キャンバス](docs/remote.md#the-canvas)に最大 9 台のデバイスを並べて、同じアプリを同時にテストできます。
 
-Mac アプリでもブラウザでも、最大 60 fps で画面を映します。`tether serve` が表示するペアリング用リンクを開けば、ページ上でタップ、ドラッグ、文字入力、録画、デバッグができます。1 つのキャンバスに最大 9 台のデバイスを並べられます。
+<picture>
+  <source media="(max-width: 680px) and (prefers-color-scheme: light)" srcset="App/Screenshots/browser-canvas-compact-light.webp">
+  <source media="(max-width: 680px)" srcset="App/Screenshots/browser-canvas-compact-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="App/Screenshots/browser-canvas-light.webp">
+  <img src="App/Screenshots/browser-canvas-dark.webp" width="100%" alt="iPhone 17、Pixel 9（Android）、iPad、Apple Watch、iPhone Duo に表示した Lakeside。左にデバイス一覧、右のインスペクタに iPhone Duo の折りたたみ操作が表示されています。">
+</picture>
 
-- **すばやい応答。** 静止した iPhone シミュレータの画面をタップすると、**28 ms** でページに結果が表示されます。バージョン 0.7.0 の頃は 44 ms でした。
-- **安定した動き。** 60 Hz のディスプレイで Mac アプリが落とすフレームは、1,200 フレームあたり 0.2 です。バージョン 0.7.0 までは 21 でした。
-- **正確な色。** Chrome で表示した sRGB と Display P3 の色の誤差は、255 段階のうち 1 段階以内です。Display P3 の表示には対応ディスプレイが必要です。
-
-タップの時間は、シミュレータと同じ Mac の Chrome で測った中央値です。フレーム数は、デバイスを接続せずにフレームを再生して測りました。[各数値の測定方法を見る](docs/benchmarks.md#the-live-mirror)
+[デモ端末 4 台](docs/benchmarks.md#in-the-app)をキャンバスに並べたテストでは、Mac アプリは表示用に毎秒 **60 フレーム** を macOS に渡しました。 [iPhone シミュレータ 1 台を使った別のテスト](docs/benchmarks.md#the-browser-page)では、タップの結果が同じ Mac 上の Chrome に表示されるまでの時間は中央値で **28 ms** でした。
 
 ## Tether Fleet
 
-**チームの Mac を共有のデバイスラボに。** Fleet は、すべての Mac にあるシミュレータとエミュレータを 1 つのページにまとめます。チームメンバーはブラウザで開けます。コーディングエージェントや CI ジョブには、次に空いたデバイスが割り当てられます。セルフホスト型で、Mac 1 台から始められます。Fleet は現在ベータ版です。
+**Mac 1 台から、チームで使えるテスト環境を。**
 
-[![Mac ごとにデバイスの空き状況を表示する Fleet ダッシュボード](https://tethercli.space/fleet/devices-dark.webp)](https://fleet-demo.tethercli.space/)
+1 台の Mac で Fleet と iOS シミュレータ、Android エミュレータを動かします。招待されたメンバーは、Windows や Linux でもブラウザからデバイスを選んでアプリをテストできます。
 
-**[Fleet のデモを試す](https://fleet-demo.tethercli.space/)** · [Fleet の仕組み](https://tethercli.space/fleet/) · [Fleet ドキュメント](https://tethercli.space/fleet/docs/)
+**[Fleet をセットアップ](docs/team-simulators.md#set-up-a-fleet)** · [サンプルビルドを試す](https://tethercli.space/fleet/#testing)（ログイン不要）
 
-デモはサンプルデータを使用し、ログイン不要です。
+<a href="https://tethercli.space/fleet/#how-it-works">
+  <picture>
+    <source media="(max-width: 680px) and (prefers-color-scheme: light)" srcset="App/Screenshots/fleet-host-compact-light.webp">
+    <source media="(max-width: 680px)" srcset="App/Screenshots/fleet-host-compact-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="App/Screenshots/fleet-host-light.webp">
+    <img src="App/Screenshots/fleet-host-dark.webp" width="100%" alt="1 台の Mac で Fleet をホスト。Windows のブラウザから iOS シミュレータ、Linux のブラウザから Android エミュレータを同じアドレスで操作できます。">
+  </picture>
+</a>
 
-- **Mac がなくてもビルドをレビュー。** 一度アップロードすれば、チームメンバーがブラウザ上のシミュレータで開き、ビルドにコメントを残せます。
-- **クラウドのエージェントに iPhone を。** Linux 上のエージェントが、あなたの Mac で動く iOS シミュレータでアプリを操作できます。
-- **テストは順番待ちできます。** 条件に合うデバイスがすべて使用中なら、CI ジョブは列に並び、空きしだい始まります。
-- **テストが失敗した理由がわかる。** 実行ごとに各手順と失敗したチェックを確認でき、動画も残せます。
+[Mac を追加](docs/fleet-macs.md#adding-macs)すると、同時に使えるデバイスが増えます。チームが開くアドレスは変わりません。
 
-[![サンプルアプリ Lakeside の Fleet 実行レポート。Reserve をタップすると Booking failed と表示され、手順が失敗した](https://tethercli.space/fleet/runs-dark.webp)](https://fleet-demo.tethercli.space/)
+[Device Router](https://tethercli.space/fleet/#how-it-works) が[コーディングエージェント](docs/fleet-agents.md)や [CI ジョブ](docs/flows.md#run-on-a-fleet)のために空いているデバイスを探します。どの Mac もリクエストを処理できない場合は順番を待ちます。
+
+[Tether Fleet](https://tethercli.space/fleet/) はセルフホスト型のオープンソースソフトウェアで、現在はベータ版です。 [セキュリティガイド](docs/fleet-security.md)
+
+<details>
+<summary>チームでビルドをレビューするには</summary>
+
+メンバーと[ビルドを共有](docs/fleet-pilot.md)すると、ブラウザからアプリを試してビルドにコメントを残し、そのリンクを送ってもらえます。
+
+<p align="center">
+  <a href="https://tethercli.space/fleet/#review-ios"><img src="App/Screenshots/fleet-review.png" width="600" alt="iPhone シミュレータと、このビルドに対するレビュー担当者のコメント。"></a>
+</p>
+
+[ローカルで 30 回計測](docs/fleet-benchmarks.md)し、毎回リンク先に正しいコメントが表示されました。表示までの時間は中央値で **103 ミリ秒** でした。2 つのブラウザアカウントと Fleet ハブは同じ Mac（M5 Pro、メモリ 24 GB）で動かしました。
+
+</details>
 
 ### 名前を指定してデバイスを借りる
 
-Mac で `tether lend` を一度実行すると、アクセスを許可した人がデバイスを借りられます。
+Mac で `tether lend` を実行すると、一時的なデバイスを貸し出せます。既存のシミュレータを貸し出すには、`tether join` で対象を選び、**Agents can control them** をオンにします。初期設定ではオフです。[別のコンピュータから借りる](docs/fleet-lend-and-borrow.md#borrow-a-device)には、デバイス制御用のトークンも必要です。
 
 ```sh
 tether borrow "iPhone 17 Pro"
 tether return
 ```
 
-空きがなければ、余裕のある Mac が新しく作ります。どの Mac もいっぱいなら順番待ちになります。新しく作られたデバイスは返却すると削除されます。`tether lend` が手持ちのシミュレータを貸し出すことはありません。
-
-すでにあるシミュレータを共有するには、`tether join` を実行して一覧から選びます。
+[Device Router](https://tethercli.space/fleet/#how-it-works) はまず、指定した機種で空いているものを探します。空きがなければ、一時デバイスの作成を許可した Mac に CPU とメモリの余裕がある場合に限り、新しく作成します。作成できない場合は順番を待ちます。一時デバイスは返却時に削除されます。
 
 `join`、`lend`、`borrow`、`return` は 0.8.0 の次のリリースから使えます。それまでは [Tether をソースからビルド](#ソースからビルド)してください。[貸し出しと借用について詳しく](docs/fleet-lend-and-borrow.md)
 
