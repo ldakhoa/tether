@@ -6,6 +6,11 @@ and the same limits on sign-ins from one address.
 Keep the default if you don't control the proxy. No address, not even loopback, is trusted to set
 forwarding headers unless you list it.
 
+The hub cannot know that a proxy stands in front of it. When an account request with forwarding
+headers comes from an address that is not listed, it logs a warning that names the address, once
+for each of the first four such addresses. If the address is your proxy's, list it. If it is a
+visitor's, who can write such headers too, nothing is wrong.
+
 For a proxy on the hub machine that connects from `127.0.0.1`:
 
 ```sh
@@ -133,6 +138,11 @@ hub skips the trusted hop on the right and counts attempts against `198.51.100.7
   reading from the right, an entry before the first unlisted IP is not a bare IP, more than 15
   listed proxies come first, or every address is listed, the hub uses the direct peer.
   `Forwarded` and `X-Real-IP` are not alternatives. A reported address never grants local access.
+- A peer that is **not listed** counts as the client itself, whatever forwarding headers it
+  sends. When it is a reverse proxy, everyone behind it shares its address and every sign-in
+  limit kept per address: five wrong passwords for an account make that account's sign-ins wait
+  for all of them, its owner included. The hub logs a warning that names such a peer the first
+  time it sends an account request with forwarding headers.
 - A listed peer that sends no `X-Forwarded-For` at all leaves the client unknown, and the hub
   logs a warning the first time. It cannot tell those clients apart, so they share every sign-in
   limit: five wrong passwords for an account from any one of them make that account's sign-ins

@@ -5,6 +5,7 @@
 //!   export HAR and `curl`, and get Tether's root certificate.
 //! - [`model`]: requests, bodies, events and capture status.
 //! - [`policy`]: which clients the proxy serves and where they may connect.
+//! - [`ProxyCredentials`]: the user name and password a proxy on the network can ask for.
 //! - [`conditions`]: slow, unreliable or offline network conditions for a device's traffic.
 //!
 //! Each device gets its own listener, so every request belongs to the device whose port it
@@ -33,6 +34,7 @@ pub use model::{
     Bind, Body, BodyPart, CaptureStatus, CertificateTrust, Event, Header, Request, RequestKind,
     RequestState,
 };
+pub use proxy::gate::ProxyCredentials;
 pub use store::EventStream;
 
 /// What can go wrong, in words a person can act on.

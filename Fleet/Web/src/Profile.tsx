@@ -98,7 +98,7 @@ function ProfileForm({ settings, editor, saving, cancel, save, failure, clearFai
       </>}
       <p className="detail">{editor === 'change_email'
         ? 'Keep using your current address until the new one is confirmed by email or by another administrator. This replaces any earlier request.'
-        : editor === 'password' ? 'Other sessions, administrator tokens and any pending email change will end. You stay signed in here.'
+        : editor === 'password' ? 'Other sessions, administrator tokens and any pending email change will end. You stay signed in here. Your other tokens keep working: check them under Tokens afterwards.'
         : 'Other browser sessions will end. You stay signed in here and your tokens keep working.'}</p>
     </>}
     {(error || failure) && <p className="text-xs text-error" role="alert">{error || failure}</p>}

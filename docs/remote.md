@@ -170,6 +170,11 @@ Settings ▸ Remote ▸ New Pairing Codes Expire After. Each code pairs one devi
 and allows five attempts. With `tether serve`, the private link stays available for new
 browsers until the server stops or five attempts fail.
 
+A connection has ten seconds to say who it is. The Mac lets eight iPhones and iPads get that far
+at once, two of them from one address, so that one machine on the network cannot keep the other
+devices out by connecting and sending nothing. Browser pages are counted apart from devices,
+eight at once: they all arrive through the page server on the Mac.
+
 ### Mirror and control
 
 - On the [standalone page](standalone.md#real-iphones-and-ipads), select a connected iPhone or

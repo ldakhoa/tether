@@ -631,6 +631,12 @@ replace `fleet.example.com` with the hub's name and run `docker compose up -d` b
 the hub's health with `tether-hub health`, starts the proxy once the hub answers, and gives the hub
 60 seconds to stop cleanly before Docker kills it.
 
+The file gives the proxy a fixed address on the Compose network, `172.28.48.2`, and names it in
+`TETHER_HUB_TRUSTED_PROXIES`. The hub then counts each visitor by their own address. Without that
+it would take the proxy for its only visitor, and five wrong passwords for an account would keep
+its owner waiting too: see [Trusted reverse proxies](fleet-proxy.md). If your network already uses
+`172.28.48.0/24`, change it in the four places where the file has it.
+
 Only the proxy is reachable from outside; the hub's port stays inside the Compose network. Manage
 the fleet from outside the container with the same commands, run inside it:
 

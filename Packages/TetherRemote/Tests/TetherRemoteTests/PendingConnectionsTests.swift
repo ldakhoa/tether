@@ -39,4 +39,32 @@ import Testing
         #expect(admit(&pending, "192.0.2.4", true) == false)
     }
 }
+
+/// Which connections the remote-control listener lets start a handshake.
+@Suite struct HandshakeAdmissionTests {
+    private func admits(_ address: String, _ pending: [String]) -> Bool {
+        RemoteControlServer.admitsHandshake(from: address, pending: pending)
+    }
+
+    @Test func oneAddressCannotKeepTheOthersOut() {
+        let held = Array(repeating: "192.0.2.4", count: RemoteControlServer.maxPendingConnectionsPerAddress)
+        #expect(admits("192.0.2.4", Array(held.dropLast())))
+        #expect(!admits("192.0.2.4", held))
+        // Another machine still gets in.
+        #expect(admits("192.0.2.5", held))
+    }
+
+    @Test func thisMacIsOnlyHeldToTheOverallLimit() {
+        let pages = Array(repeating: "127.0.0.1", count: RemoteControlServer.maxPendingConnections - 1)
+        #expect(admits("127.0.0.1", pages))
+        #expect(admits("::1", pages))
+        #expect(!admits("127.0.0.1", pages + ["127.0.0.1"]))
+    }
+
+    @Test func nobodyGetsInOnceTheOverallLimitIsReached() {
+        let devices = (1...RemoteControlServer.maxPendingConnections).map { "192.0.2.\($0)" }
+        #expect(!admits("192.0.2.200", devices))
+        #expect(admits("192.0.2.200", Array(devices.dropLast())))
+    }
+}
 #endif

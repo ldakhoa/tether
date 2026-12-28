@@ -1296,6 +1296,8 @@ async fn change_account(
     let client = peer.client(request.headers());
     if client == accounts::Client::Unknown {
         shared.sign_ins.warn_unknown_client(peer.address());
+    } else if peer.unlisted() && passed_on(request.headers()) {
+        shared.sign_ins.warn_unlisted_proxy(peer.address());
     }
     // Without an origin only the token counts: see `script_change`.
     let scripted = !same_origin(shared, request.headers());

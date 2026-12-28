@@ -14,6 +14,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use super::forward::bare_host;
+use super::gate::Gate;
 use super::shape::Socket;
 use super::tunnel::insert_tunnel;
 use crate::conditions::{Conditions, Refusal};
@@ -29,17 +30,20 @@ const HEAD_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_HEAD: usize = 16 * 1024;
 
 /// Records what `stream`'s client tried to reach, then resets the connection. Request bodies
-/// are not read.
+/// are not read. A client that owes the proxy a password and does not send it is reset without
+/// a record: it is not the device.
 pub(crate) async fn refuse_offline(
     inner: Arc<Inner>,
     device: Arc<DeviceState>,
     conditions: Arc<Conditions>,
+    gate: Option<Arc<Gate>>,
     mut stream: TcpStream,
 ) {
     let head = timeout(HEAD_TIMEOUT, read_head(&mut stream))
         .await
         .unwrap_or_default();
-    if let Some(attempt) = Attempt::parse(&head) {
+    let admitted = gate.is_none_or(|gate| gate.admits_head(&head));
+    if let Some(attempt) = Attempt::parse(&head).filter(|_| admitted) {
         device.saw_traffic();
         let state = RequestState::Failed(Refusal::Offline.reason(&conditions));
         // Nothing was waited for, so there is no latency to report.
@@ -152,7 +156,9 @@ impl Attempt {
             .take_while(|line| !line.is_empty())
             .filter_map(|line| {
                 let (name, value) = line.split_once(':')?;
-                Some(Header::new(name.trim(), value.trim()))
+                // The proxy's own password is not part of what the app sent.
+                (!name.trim().eq_ignore_ascii_case("proxy-authorization"))
+                    .then(|| Header::new(name.trim(), value.trim()))
             })
             .collect();
         Some(Self::Http {

@@ -809,7 +809,9 @@ tether-hub host update "Build machine"
 
 Update the hub first. It requests its own version unless you name an older one with
 `--version`. A worker at or above that version stays as it is.
-The machine checks `tether-<version>-linux.tar.gz` against that release’s `SHA256SUMS`.
+The machine checks that release’s `SHA256SUMS` against its signature, `SHA256SUMS.sig`, with the
+release key it was built with, and `tether-<version>-linux.tar.gz` against `SHA256SUMS`. A release
+without the signature is not installed.
 It selects `x64/bin/tether-fleet` or `arm64/bin/tether-fleet` locally and checks its
 `--version` before stopping any service. Only `~/.local/bin/tether-fleet` is replaced.
 If the new service fails to come back, the unit runs the copy in `$XDG_STATE_HOME/tether-update/Previous`

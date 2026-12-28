@@ -1,12 +1,20 @@
 //! The universal archive made by Tools/tether-distribution/linux-package.sh. The hub can
 //! name only a release version. Select the native worker locally and check it before draining.
+//!
+//! The release's `SHA256SUMS` names the archive, and `SHA256SUMS.sig` is its Ed25519
+//! signature, made at release time with the key that also signs the Mac app's updates. The
+//! private half of that key is never on GitHub, so whoever can change a release's files
+//! there still cannot make this program install theirs.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use flate2::read::GzDecoder;
+use ring::signature::{ED25519, UnparsedPublicKey};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use tether_components::run::new_program_version;
@@ -15,7 +23,12 @@ use crate::{Reason, Version, state::Folder};
 
 const RELEASES: &str = "https://github.com/ldakhoa/tether/releases";
 const SUMS: &str = "SHA256SUMS";
+const SIGNATURE: &str = "SHA256SUMS.sig";
 const LIST_BYTES: usize = 4096;
+const SIGNATURE_BYTES: usize = 256;
+/// The public half of the key releases are signed with, in base64: TETHER_UPDATE_PUBLIC_KEY
+/// in Project.swift, which the Mac app checks its own updates against.
+pub const PUBLIC_KEY: &str = "u2mofIntiagzWv8QYnaXyqE+GVRIohCbhFcfOeJA2ec=";
 const ARCHIVE_BYTES: usize = 128 << 20;
 const PROGRAM_BYTES: u64 = 256 << 20;
 const UNPACKED_BYTES: u64 = 512 << 20;
@@ -52,10 +65,54 @@ fn entry(list: &[u8]) -> Result<(Version, String), Reason> {
     found.ok_or(Reason::VersionUnavailable)
 }
 
+#[cfg(not(test))]
+fn public_key() -> Vec<u8> {
+    STANDARD.decode(PUBLIC_KEY).unwrap_or_default()
+}
+
+/// Tests sign their releases with a key of their own.
+#[cfg(test)]
+fn public_key() -> Vec<u8> {
+    tests::public_key()
+}
+
+/// True when `signature`, the text of `SHA256SUMS.sig`, is the release key's signature of
+/// `list`: 64 bytes in base64 on one line.
+fn signed(list: &[u8], signature: &[u8], key: &[u8]) -> bool {
+    let Ok(signature) = std::str::from_utf8(signature) else {
+        return false;
+    };
+    let Ok(signature) = STANDARD.decode(signature.trim_end_matches(['\r', '\n'])) else {
+        return false;
+    };
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(list, &signature)
+        .is_ok()
+}
+
+/// True when `signature` (the text of a `.sig` file: base64 on one line) is the release
+/// key's signature of `bytes`. For checking a signature before it is added to a release.
+pub fn signed_by_release_key(bytes: &[u8], signature: &[u8]) -> bool {
+    STANDARD
+        .decode(PUBLIC_KEY)
+        .is_ok_and(|key| signed(bytes, signature, &key))
+}
+
+/// The checksums of the release at `base`, once their signature has been checked. A release
+/// whose signature has not been added yet is not there to install.
+fn list(base: &str, download: Download) -> Result<Vec<u8>, Reason> {
+    let list = download(&format!("{base}/{SUMS}"), LIST_BYTES).ok_or(Reason::ReleaseUnavailable)?;
+    let signature = download(&format!("{base}/{SIGNATURE}"), SIGNATURE_BYTES)
+        .ok_or(Reason::ReleaseUnavailable)?;
+    if !signed(&list, &signature, &public_key()) {
+        return Err(Reason::InvalidRelease);
+    }
+    Ok(list)
+}
+
 pub fn newest(download: Download) -> Result<Version, Reason> {
     member(std::env::consts::ARCH)?;
-    let url = format!("{RELEASES}/latest/download/{SUMS}");
-    let list = download(&url, LIST_BYTES).ok_or(Reason::ReleaseUnavailable)?;
+    let list = list(&format!("{RELEASES}/latest/download"), download)?;
     entry(&list).map(|(version, _)| version)
 }
 
@@ -156,7 +213,7 @@ pub fn stage(
     let member = member(arch)?;
     let name = format!("tether-{version}-linux.tar.gz");
     let base = format!("{RELEASES}/download/v{version}");
-    let list = download(&format!("{base}/{SUMS}"), LIST_BYTES).ok_or(Reason::ReleaseUnavailable)?;
+    let list = list(&base, download)?;
     let (offered, hash) = entry(&list)?;
     if offered != version {
         return Err(Reason::InvalidRelease);

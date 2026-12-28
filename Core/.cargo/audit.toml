@@ -1,0 +1,9 @@
+# What `cargo audit` leaves out of its report, and why. CI runs it from this folder
+# (.github/workflows/dependencies.yml).
+[advisories]
+ignore = [
+    # curve25519-dalek 4.1.3, which spake2 0.4.0 needs. The flaw is in the crate's AVX-512 code,
+    # which a 4.x release only builds with a nightly compiler: rust-toolchain.toml pins a stable
+    # one. Take this line out when spake2 moves to curve25519-dalek 5.
+    "RUSTSEC-2026-0620",
+]

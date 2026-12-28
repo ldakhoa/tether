@@ -45,6 +45,8 @@ pub(super) struct Peer<'a> {
     proxies: Option<&'a HashSet<IpAddr>>,
     /// The hub's SSH tunnel: a proxy on another machine whose clients are never on this network.
     tunnel: bool,
+    /// The request came to the HTTP listener from an address `--trusted-proxies` does not name.
+    unlisted: bool,
 }
 
 impl<'a> Peer<'a> {
@@ -53,6 +55,7 @@ impl<'a> Peer<'a> {
             address,
             proxies: None,
             tunnel: false,
+            unlisted: false,
         }
     }
 
@@ -64,15 +67,26 @@ impl<'a> Peer<'a> {
             address: IpAddr::from([127, 0, 0, 1]),
             proxies: Some(trusted),
             tunnel: true,
+            unlisted: false,
         }
     }
 
     pub(super) fn new(address: IpAddr, trusted: &'a HashSet<IpAddr>) -> Self {
+        let listed = trusted.contains(&address);
         Self {
             address,
-            proxies: trusted.contains(&address).then_some(trusted),
+            proxies: listed.then_some(trusted),
             tunnel: false,
+            unlisted: !listed,
         }
+    }
+
+    /// Whether `--trusted-proxies` could name this peer and does not. When such a peer sends the
+    /// headers a proxy adds, it is probably a reverse proxy nobody listed: the hub then takes
+    /// the proxy's address for the client's, for everyone behind it together. A peer of the
+    /// hub's own HTTPS listener is never a listed proxy, so this is false for it.
+    pub(super) fn unlisted(&self) -> bool {
+        self.unlisted
     }
 
     pub(super) fn direct_loopback(&self) -> bool {
@@ -261,6 +275,18 @@ mod tests {
             assert_eq!(peer.video_link(&headers, false), "external", "{address}");
             assert_eq!(peer.video_link(&headers, true), "external", "{address}");
         }
+    }
+
+    /// Only a peer of the HTTP listener that `--trusted-proxies` leaves out can be a proxy the
+    /// operator forgot to list.
+    #[test]
+    fn only_an_http_peer_that_is_not_listed_counts_as_unlisted() {
+        let proxies = HashSet::from([ip("127.0.0.1")]);
+        assert!(Peer::new(ip("172.18.0.3"), &proxies).unlisted());
+        assert!(Peer::new(ip("::1"), &proxies).unlisted());
+        assert!(!Peer::new(ip("127.0.0.1"), &proxies).unlisted());
+        assert!(!Peer::direct(ip("172.18.0.3")).unlisted());
+        assert!(!Peer::tunnel(&proxies).unlisted());
     }
 
     #[test]

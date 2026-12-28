@@ -211,9 +211,23 @@ async function saveProfile(fields) {
     if (action === 'cancel_email_change') return 'Address request cancelled.';
     if (action === 'approve_email_change') return 'Address approved.';
     if (action === 'refuse_email_change') return 'Address request declined.';
-    if (action === 'password' && result.admin_tokens_ended) return 'Password changed. Administrator tokens ended · ' + result.admin_tokens_ended;
-    return action === 'password' ? 'Password changed.' : 'Display name saved.';
+    return action === 'password' ? passwordChanged(result) : 'Display name saved.';
   } finally { busy = false; }
+}
+
+/**
+ * What to say after a password change. Administrator tokens end with the old password. The
+ * member's other tokens keep working, so the count reminds them to look: whoever knew the old
+ * password could have made one.
+ */
+function passwordChanged(result) {
+  let text = 'Password changed.';
+  const ended = result.admin_tokens_ended;
+  if (ended) text += ended === 1 ? ' 1 administrator token ended.' : ` ${ended} administrator tokens ended.`;
+  const kept = result.tokens_kept;
+  if (kept === 1) text += ' 1 token of yours still works: revoke it under Tokens if you did not create it.';
+  else if (kept > 1) text += ` ${kept} tokens of yours still work: under Tokens, revoke any you did not create.`;
+  return text;
 }
 
 /** Where a person goes once they are signed in, when no page sent them here. */
@@ -270,7 +284,7 @@ async function submit(control, action, fields, redirect = false, onError = messa
     const accepted = result.delivery === 'accepted';
     if (accepted) announce(`Mail server accepted the email. The link expires ${expiry(result.expires)}.`);
     else if (result.token || result.link) showSecret(result, action);
-    else if (result.admin_tokens_ended) announce('Password changed. Administrator tokens ended: ' + result.admin_tokens_ended + '.');
+    else if (action === 'password') announce(passwordChanged(result));
     else if (action === 'revoke') announce('Token revoked.');
     else if (action === 'revoke_reset') announce('Password reset link revoked.');
     else announce(action === 'revoke_invitation' ? 'Invitation revoked.' : 'Saved.');

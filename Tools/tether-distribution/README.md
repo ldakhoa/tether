@@ -68,6 +68,14 @@ match the version in `Core/Cargo.toml`. Older tags use the packaging scripts the
   failed halfway, use **Re-run failed jobs**, which uploads the files the run already built. If the
   release holds an unfinished file, delete it there first. A repository with immutable releases
   refuses files on a published release: add them while the release is a draft.
+- Then sign the checksums on the Mac that makes releases:
+  `Tools/tether-distribution/sign-release.sh v0.9.0`. It checks that the release's archive matches
+  `SHA256SUMS`, signs that file with the key that signs the Mac app's updates
+  ([Scripts/release-mac.sh](../../Scripts/release-mac.sh) says where it is kept) and adds
+  `SHA256SUMS.sig`. Installed `tether-fleet` programs update only from a release that has it, so
+  until then they report `release_unavailable` and stay as they are. The signature says the
+  archive is the one this workflow built, so look at the run before signing. With immutable
+  releases, sign while the release is still a draft.
 - The image is pushed once the archive is in the release. It gets the tag `<version>`,
   `<major>.<minor>` when no release of that line is newer, and
   `latest` when no release at all is newer. Drafts and pre-releases do not count. A version that

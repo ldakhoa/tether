@@ -152,14 +152,14 @@ also contain account details, password hashes, hashed access credentials and [lo
 
 | Credential | Lifetime | Kept as | How to end it |
 | --- | --- | --- | --- |
-| Password | Until changed. 8 characters at least, at most 1,024 bytes. | A salted PBKDF2-HMAC-SHA512 hash, 220,000 rounds, in `hub.json`. | A reset link lasts 2 hours. |
+| Password | Until changed. 8 characters at least, at most 1,024 bytes, and not one of the [passwords tried first](#limits-against-abuse). | A salted PBKDF2-HMAC-SHA512 hash, 220,000 rounds, in `hub.json`. | A reset link lasts 2 hours. |
 | Invitation link for an account | 7 days | Only its hash in `hub.json`. With [email delivery](fleet-people.md#email-invitations-and-password-resets), the selected relay and recipient also receive the link. | Revoke the pending invitation or issue another one. |
 | Password reset link | 2 hours | Only its hash in `hub.json`. Email delivery has the same disclosure as an invitation. | Revoke the reset, issue another one or change the password. |
 | Shared invitation link | Until it is removed with `tether-hub invite remove`, or until the hub's first administrator account is created, which turns shared invitations off. See [Shared invitations](fleet-people.md#shared-invitations-without-accounts) | In `hub.json`. | `tether-hub invite remove`, which also signs out every browser that joined with it. A removed link answers "This invite link is not valid (any more). …" |
 | Browser session of a member | 7 days; the newest 20 per account are kept | `sessions.json`. In the browser, a cookie named `__Host-tether-hub` under HTTPS, else `tether-hub`, with `Path=/`, `HttpOnly` and `SameSite=Strict`, and `Secure` under HTTPS. | It expires and the hub keeps only the newest 20. A password reset ends a person's sessions and revokes their tokens, and removing a member revokes their tokens ([Adding people](fleet-people.md)). |
 | Browser session through a sign-in proxy | Until the token's `exp` plus 60 seconds, at most 7 days; a newer token moves the end | `sessions.json`, with the time it began and a hash of the issuer and subject. The same cookie. A second cookie, `__Host-tether-hub-signed-out` (else `tether-hub-signed-out`), `HttpOnly`, `SameSite=Lax`, holds a hash of the issuer and subject after **Sign Out**. | It expires with the token; removing the person, a role change or a password reset ends it as for any session, and so does unlinking the sign-in that opened it. |
 | Browser session of a shared invitation | 30 days; at most 100 per invitation | `sessions.json`. The same cookie. | It expires; removing the invitation signs out every browser that joined with it. |
-| API token (`thub_api_…`) | 1 to 365 days, or no expiry; at most 100 per account | Only a SHA-256 hash. It carries 256 random bits. | Revoke it in **Settings ▸ Tokens**. A password reset or removal of the person who created it ends it too. |
+| API token (`thub_api_…`) | 1 to 365 days, or no expiry; at most 100 per account | Only a SHA-256 hash. It carries 256 random bits. | Revoke it in **Settings ▸ Tokens**. A password reset or removal of the person who created it ends it too. A password change does not: the page then says how many tokens of that person still work, so that they can revoke one they did not create. |
 | [Sign-in of a command line](fleet-people.md#sign-in-a-command-line) that waits for a member, on unless the operator turns off `cli-logins` | 10 minutes and one use; at most 64 at once, 8 from one address | Only hashes of its two codes, in memory. The user code is one of 25.6 billion, and five wrong ones a minute are allowed for a member and an address. The API token is made when the command line fetches it. | Refuse it on the page, restart the hub or wait. |
 | Administrator token (`thub_admin_…`), off unless the operator turns on `admin-tokens` | 1 to 90 days | Only a SHA-256 hash. It carries 256 random bits. | Revoke it in **Settings ▸ Tokens** or with [`tether hub token revoke`](fleet-hub.md#tokens-nobody-uses), or turn `admin-tokens` off. It stops when its owner is no longer an administrator; a password reset, a password change or removal of the owner ends it too. |
 | Service headers file (`--hub-headers`, `TETHER_HUB_HEADERS_FILE`, `TETHER_FLEET_HEADERS_FILE`) | Until the access proxy revokes its service token | A JSON file only its owner can read. The values are never printed, logged or passed as arguments. | Revoke the service token at the proxy, then delete the file. |
@@ -581,9 +581,13 @@ ask. A machine that only runs [workers](fleet-operations.md#machines-that-only-r
 
 An administrator can ask the machine to install a newer released version of Tether, up to the
 hub’s own, and restart its Tether services. On [Linux and WSL 2](fleet-operations.md#linux-worker-updates)
-the user can also opt in through `tether-fleet join`. The worker downloads the matching archive and
-`SHA256SUMS` from the same GitHub release over HTTPS. The checksum detects a damaged or mismatched
-archive. Trust in the publisher still depends on the repository and the system’s trusted certificates.
+the user can also opt in through `tether-fleet join`. The worker downloads the matching archive,
+`SHA256SUMS` and `SHA256SUMS.sig` from the same GitHub release over HTTPS. The checksum detects a
+damaged or mismatched archive. The signature is made when the release is, with the key that signs
+the Mac app’s updates; its private half is kept off GitHub, and the worker holds the public half. A
+release whose files were changed on GitHub afterwards, or that has no signature, is not installed.
+The signature covers updates only: the first [install](fleet-cli.md#install) of `tether-fleet` is
+checked against `SHA256SUMS` alone.
 
 What it does not:
 
@@ -687,6 +691,14 @@ whole store is limited to 20,480 MiB, both set in **Settings → Defaults**. See
   (HTTP 429). Only four password checks run at once for people who are not signed in, and a
   sign-in that cannot start within 5 seconds is also answered 429. The hub keeps the failures of
   4,096 account and address pairs in full, and the waits of up to 200,000 more.
+- **Passwords.** The waits leave someone who guesses a few hundred tries a day for an account
+  from each address they have, so no account may have a password those tries would go to: a
+  common word, alone or with a few digits and signs around it (`Welcome@2026`, `P@ssw0rd!`), one
+  character or group repeated, or a run along the keyboard, the alphabet or the digits
+  (`qwerty123`, `1qaz2wsx`). The hub knows a short list of English words and nothing about the
+  person, so a name or a birthday still passes, and a password chosen before this rule stays
+  until it is changed. The hub has no second factor of its own: where you need one, put the hub
+  behind a [sign-in proxy](fleet-proxy.md) whose provider asks for it.
 - **Account changes.** Four changes by signed-in members run at once (passwords, roles, invitations,
   tokens, removing a member), and one per member: a member who sends many at once waits behind
   their own, and holds up nobody else's. Four more of a member's changes may wait for their turn;

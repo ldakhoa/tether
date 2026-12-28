@@ -5,12 +5,19 @@
 #
 # then replace fleet.example.com with the hub's name and run `docker compose up -d` here. Only the
 # proxy is reachable from outside; the hub's port stays inside the Compose network.
+#
+# The proxy has a fixed address on that network, and the hub trusts that address to say who each
+# visitor is (X-Forwarded-For). Without it the hub would take the proxy for its only visitor, and
+# a few wrong passwords for an account would keep its owner waiting as well. If your network
+# already uses 172.28.48.0/24, change it in the four places below.
 services:
   hub:
     image: tether-hub
     restart: unless-stopped
     environment:
       TETHER_HUB_PUBLIC_ORIGIN: https://fleet.example.com
+      # The proxy's address, as `ipv4_address` gives it below.
+      TETHER_HUB_TRUSTED_PROXIES: 172.28.48.2
     volumes:
       - hub-state:/var/lib/tether-hub
     # The image has no shell: the check runs the hub's own command.
@@ -35,6 +42,16 @@ services:
       - "443:443"
     volumes:
       - proxy-data:/data
+    networks:
+      default:
+        ipv4_address: 172.28.48.2
+networks:
+  default:
+    ipam:
+      config:
+        # Docker hands out addresses from `ip_range`, so none of them is the proxy's.
+        - subnet: 172.28.48.0/24
+          ip_range: 172.28.48.128/25
 volumes:
   hub-state:
   proxy-data:

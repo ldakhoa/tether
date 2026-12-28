@@ -42,7 +42,7 @@ runs:
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
         echo "key=bindings-v3-$TOOLCHAIN-$digest-$node_version-$pnpm_version" >> "$GITHUB_OUTPUT"
 
-    - uses: actions/cache/restore@v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       id: cache
       with:
         path: ${{ runner.temp }}/bindings.tar.gz
@@ -66,7 +66,7 @@ runs:
         Scripts/heavy.sh python3 -B Scripts/ci/bindings.py pack "$RUNNER_TEMP/bindings.tar.gz"
 
     # Saved before the tests run, so a retry or the next push does not build again after a failure.
-    - uses: actions/cache/save@v6
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: steps.cache.outputs.cache-hit != 'true'
       with:
         path: ${{ runner.temp }}/bindings.tar.gz
@@ -74,7 +74,7 @@ runs:
 
     # Pull requests start from the newest build of main. Their own would only push that one out of
     # the repository's cache.
-    - uses: actions/cache/save@v6
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: >-
         steps.cache.outputs.cache-hit != 'true' && steps.rust.outputs.cache-hit != 'true'
         && github.ref == 'refs/heads/main'

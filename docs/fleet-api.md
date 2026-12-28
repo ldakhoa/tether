@@ -1666,7 +1666,7 @@ only from the hub's own machine while the hub has no public address; otherwise u
 | action | string | `setup`. |
 | name | string | The administrator's name, 1 to 60 characters. |
 | email | string | Their email address. |
-| password | string | At least 8 characters and at most 1,024 bytes. |
+| password | string | At least 8 characters and at most 1,024 bytes, and not one of the [passwords tried first](fleet-security.md#limits-against-abuse). |
 
 ### `POST /api/account` action `sign_in`
 
@@ -1697,7 +1697,9 @@ seven days, and an account keeps its 20 newest.
 Changes your password. Every session of yours ends, unused reset links stop working, and this
 browser is signed in again with a new cookie. Your administrator tokens end, each with an
 `admin.token-revoked` event, because whoever knew the old password could have made one. Your other
-tokens keep working.
+tokens keep working, so that no Mac leaves the fleet and no script stops, and the reply says how
+many there are. If someone else may have known the old password, look through them and
+[revoke](#post-apiaccount-action-revoke) each one you did not create.
 
 **Callers:** members.
 
@@ -1706,7 +1708,7 @@ tokens keep working.
 | Status | Meaning |
 | --- | --- |
 | 200 | Done. |
-| 400 | The new password is too short or too long. |
+| 400 | The new password is too short, too long or one of the [passwords tried first](fleet-security.md#limits-against-abuse). |
 | 401 | The current password is wrong. |
 
 **Body**
@@ -1722,6 +1724,7 @@ tokens keep working.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | admin_tokens_ended | integer | How many administrator tokens of yours ended. |
+| tokens_kept | integer | How many other tokens of yours still work: API tokens and Mac tokens that have not run out. |
 
 ### `POST /api/account` action `sign_out_others`
 
@@ -2282,7 +2285,7 @@ revoked or expired.
 | action | string | `accept`. |
 | secret | string | The part after `#` in the link. |
 | name | string | Your name, 1 to 60 characters. |
-| password | string | At least 8 characters. |
+| password | string | At least 8 characters and at most 1,024 bytes, and not one of the [passwords tried first](fleet-security.md#limits-against-abuse). |
 
 ### `POST /api/account` action `role`
 

@@ -5,6 +5,10 @@ Use Node.js 22.18 or later and pnpm. From this directory, run
 VitePress prints under `/fleet/docs/`. Edit the Markdown in `../../docs/`; the files in
 `pages/` include those guides without copying their contents.
 
+Keep the development server on this computer: do not pass `--host`. VitePress 1 runs on Vite 5,
+whose development server has known flaws that someone on the same network could use, and no
+stable VitePress runs on a newer Vite yet. The built site holds none of that code.
+
 The Architecture section includes the [engineering handbook](../../docs/fleet-architecture.md)
 and its five chapters. VitePress renders their Mermaid blocks as SVG at build time.
 The diagram viewer in `.vitepress/theme/FleetDiagram.vue` fits the preview to the article.

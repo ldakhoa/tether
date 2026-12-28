@@ -243,6 +243,15 @@ of their own. The optional `ios-simulator` label requests a separate Mac for sim
 The iOS Simulator workflow runs live backend and session tests nightly and on manual dispatch
 using a disposable iPhone simulator.
 
+The Dependencies workflow looks for known flaws in what Tether is built from, when a lockfile
+changes and every Monday: the crates in `Core/Cargo.lock` with `cargo audit`, and the packages the
+two browser pages ship with `pnpm audit --prod`. [`Core/.cargo/audit.toml`](Core/.cargo/audit.toml)
+lists the advisories it leaves out, each with the reason. Run `cargo audit` in `Core/` yourself
+after `cargo install cargo-audit --locked`. The same workflow fails when a workflow names an
+action by a tag: write the full commit and put the version in a comment
+(`uses: actions/checkout@<commit> # v7`), because a tag can be moved to other code and a commit
+cannot.
+
 Open a pull request against `main`. Before you do:
 
 - Run the checks in [CLAUDE.md](CLAUDE.md#building-and-checking) for the parts you touched: the

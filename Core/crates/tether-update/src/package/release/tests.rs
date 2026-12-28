@@ -1,6 +1,7 @@
 use super::*;
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::os::unix::fs::symlink;
 use std::time::Duration;
 
@@ -24,6 +25,20 @@ fn archive(items: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
         tar.append(&header, bytes).unwrap();
     }
     tar.into_inner().unwrap().finish().unwrap()
+}
+
+/// The key the tests' releases are signed with. The real one never leaves its keychain.
+fn key() -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap()
+}
+
+pub(super) fn public_key() -> Vec<u8> {
+    key().public_key().as_ref().to_vec()
+}
+
+/// What `SHA256SUMS.sig` holds for `list`.
+fn signature(list: &str) -> String {
+    format!("{}\n", STANDARD.encode(key().sign(list.as_bytes())))
 }
 
 fn assets() -> (String, Vec<u8>) {
@@ -86,6 +101,9 @@ fn the_same_release_stages_only_the_native_worker() {
             if url == format!("{base}/SHA256SUMS") {
                 assert_eq!(limit, LIST_BYTES);
                 Some(list.as_bytes().to_vec())
+            } else if url == format!("{base}/SHA256SUMS.sig") {
+                assert_eq!(limit, SIGNATURE_BYTES);
+                Some(signature(&list).into_bytes())
             } else {
                 assert_eq!(url, format!("{base}/tether-1.2.3-linux.tar.gz"));
                 assert_eq!(limit, ARCHIVE_BYTES);
@@ -117,10 +135,11 @@ fn the_same_release_stages_only_the_native_worker() {
     );
     assert_eq!(
         newest(&|url, _| {
-            assert_eq!(
-                url,
-                "https://github.com/ldakhoa/tether/releases/latest/download/SHA256SUMS"
-            );
+            let latest = "https://github.com/ldakhoa/tether/releases/latest/download";
+            if url == format!("{latest}/SHA256SUMS.sig") {
+                return Some(signature(&list).into_bytes());
+            }
+            assert_eq!(url, format!("{latest}/SHA256SUMS"));
             Some(list.as_bytes().to_vec())
         }),
         Ok(version)
@@ -138,14 +157,13 @@ fn bad_releases_and_damage_during_drain_leave_the_installed_program_alone() {
     fs::write(&destination, "old").unwrap();
     let attempt = |sums: &str, bytes: &[u8]| {
         stage(&folder, version, ARCHES[0], &|url, _| {
-            Some(
-                if url.ends_with("/SHA256SUMS") {
-                    sums.as_bytes()
-                } else {
-                    bytes
-                }
-                .to_vec(),
-            )
+            Some(if url.ends_with("/SHA256SUMS") {
+                sums.as_bytes().to_vec()
+            } else if url.ends_with("/SHA256SUMS.sig") {
+                signature(sums).into_bytes()
+            } else {
+                bytes.to_vec()
+            })
         })
     };
     let invalid = Err(Reason::InvalidRelease);
@@ -185,6 +203,77 @@ fn bad_releases_and_damage_during_drain_leave_the_installed_program_alone() {
         Err(Reason::InvalidRelease)
     );
     assert_eq!(fs::read(&destination).unwrap(), b"old");
+}
+
+#[test]
+fn a_release_is_installed_only_with_the_release_keys_signature_of_its_checksums() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = Folder::at(temp.path().join("updates"));
+    folder.open().unwrap();
+    let (list, archive) = assets();
+    let version = Version::parse(VERSION).unwrap();
+    // What `SHA256SUMS.sig` holds, or None for a release that has none.
+    let attempt = |sums: &str, signature: Option<&[u8]>| {
+        let fetch = |url: &str, _| {
+            if url.ends_with("/SHA256SUMS") {
+                Some(sums.as_bytes().to_vec())
+            } else if url.ends_with("/SHA256SUMS.sig") {
+                signature.map(<[u8]>::to_vec)
+            } else {
+                Some(archive.clone())
+            }
+        };
+        (
+            stage(&folder, version, ARCHES[0], &fetch).map(|_| ()),
+            newest(&fetch).map(|_| ()),
+        )
+    };
+    let right = signature(&list);
+    assert_eq!(attempt(&list, Some(right.as_bytes())), (Ok(()), Ok(())));
+    assert_eq!(
+        attempt(&list, Some(right.trim_end().as_bytes())),
+        (Ok(()), Ok(()))
+    );
+    let _ = fs::remove_file(staged(&folder));
+
+    // A release that has no signature yet is not there to install.
+    let missing = Err(Reason::ReleaseUnavailable);
+    assert_eq!(attempt(&list, None), (missing, missing));
+
+    // Whoever can replace the release's files can make checksums that match their archive,
+    // but not the signature of those checksums.
+    let invalid = Err(Reason::InvalidRelease);
+    let theirs = self::archive(&[("bin/tether-fleet", tar::EntryType::Regular, SCRIPT)]);
+    let changed = list.replace(&list[..64], &format!("{:x}", Sha256::digest(&theirs)));
+    let other_key = Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
+    let other = STANDARD.encode(other_key.sign(list.as_bytes()));
+    for (sums, signature) in [
+        (changed.as_str(), right.as_bytes()),
+        (list.as_str(), other.as_bytes()),
+        (list.as_str(), b"".as_slice()),
+        (list.as_str(), b"not base64".as_slice()),
+        (list.as_str(), &right.as_bytes()[..40]),
+        (list.as_str(), format!(" {right}").as_bytes()),
+    ] {
+        assert_eq!(
+            attempt(sums, Some(signature)),
+            (invalid, invalid),
+            "{}",
+            String::from_utf8_lossy(signature)
+        );
+    }
+    assert!(!staged(&folder).exists());
+}
+
+#[test]
+fn the_release_key_is_the_one_the_mac_app_checks_its_updates_against() {
+    let project = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../Project.swift");
+    let project = fs::read_to_string(project).unwrap();
+    assert!(
+        project.contains(&format!("\"TETHER_UPDATE_PUBLIC_KEY\": \"{PUBLIC_KEY}\"")),
+        "PUBLIC_KEY in release.rs and TETHER_UPDATE_PUBLIC_KEY in Project.swift differ"
+    );
+    assert_eq!(STANDARD.decode(PUBLIC_KEY).unwrap().len(), 32);
 }
 
 #[test]
@@ -462,6 +551,7 @@ done
 url=$1
 case "$url" in
   https://github.com/ldakhoa/tether/releases/download/v1.2.3/SHA256SUMS) test "$timeout" = 55 && cat SHA256SUMS ;;
+  https://github.com/ldakhoa/tether/releases/download/v1.2.3/SHA256SUMS.sig) test "$timeout" = 55 && cat SHA256SUMS.sig ;;
   https://github.com/ldakhoa/tether/releases/download/v1.2.3/tether-1.2.3-linux.tar.gz) test "$timeout" = 600 && cat archive ;;
   *) exit 2 ;;
 esac
@@ -485,6 +575,7 @@ esac
         let state = machine.plan(&program, &ask, "a1".into()).unwrap();
         assert_eq!(state.package.manager, curl);
         let (sums, archive) = assets();
+        fs::write(folder.path().join("SHA256SUMS.sig"), signature(&sums)).unwrap();
         fs::write(folder.path().join("SHA256SUMS"), sums).unwrap();
         fs::write(folder.path().join("archive"), archive).unwrap();
         folder.write_state(&state).unwrap();

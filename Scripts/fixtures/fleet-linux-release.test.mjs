@@ -38,6 +38,20 @@ case $2 in
 esac
 `
 
+// Signs like Sparkle's tool, with a signature that is the file's size. SIGNED_BY names the key.
+const signUpdate = `#!/usr/bin/env bash
+set -eu
+echo "sign_update $*" >> "$STAND/calls"
+[[ \${SIGNED_BY-release} != nobody ]] || exit 1
+printf 'sparkle:edSignature="%s+/%s==" length="%s"\\n' "\${SIGNED_BY-release}" "$(wc -c < "\${!#}" | tr -d ' ')" 1
+`
+
+// Accepts what the release key signed, as the installed programs do.
+const checkSignature = `#!/usr/bin/env bash
+set -eu
+[[ $(cat "$2") == "release+/$(wc -c < "$1" | tr -d ' ')==" ]]
+`
+
 // A registry is a folder with a file per tag, holding the digests the tag stands for.
 const docker = `#!/usr/bin/env bash
 set -eu
@@ -81,7 +95,7 @@ function stand(t) {
     const folder = mkdtempSync(join(tmpdir(), 'tether-linux-release-'))
     t.after(() => rmSync(folder, { recursive: true, force: true }))
     for (const name of ['bin', 'release', 'starter', 'registry', 'dist']) mkdirSync(join(folder, name))
-    for (const [name, text] of [['gh', gh], ['docker', docker]]) {
+    for (const [name, text] of [['gh', gh], ['docker', docker], ['sign_update', signUpdate], ['check-signature', checkSignature]]) {
         writeFileSync(join(folder, 'bin', name), text)
         chmodSync(join(folder, 'bin', name), 0o755)
     }
@@ -97,7 +111,11 @@ function stand(t) {
     const release = () => Object.fromEntries(readdirSync(join(folder, 'release')).sort()
         .map(name => [name, readFileSync(join(folder, 'release', name), 'utf8')]))
     const calls = () => existsSync(join(folder, 'calls')) ? readFileSync(join(folder, 'calls'), 'utf8') : ''
-    return { folder, run, release, calls, upload: env => run('publish-release.sh', ['v1.2.3', 'dist'], env) }
+    const sign = (env, tag = 'v1.2.3') => run('sign-release.sh', [tag], {
+        TETHER_SIGN_UPDATE: join(folder, 'bin', 'sign_update'),
+        TETHER_CHECK_SIGNATURE: join(folder, 'bin', 'check-signature'), ...env,
+    })
+    return { folder, run, release, calls, sign, upload: env => run('publish-release.sh', ['v1.2.3', 'dist'], env) }
 }
 
 test('the Linux launchers select the native program and preserve arguments through a symlink', t => {
@@ -182,6 +200,69 @@ test('a file with other content, or half a file, stops the upload before it adds
     assert.equal(result.status, 1)
     assert.match(result.stderr, /unfinished upload/)
     assert.ok(!s.calls().includes('release upload'))
+})
+
+test('the checksums of a release are signed once its archive matches them', t => {
+    const s = stand(t)
+    assert.equal(s.upload().status, 0)
+    const first = s.sign()
+    assert.equal(first.status, 0, first.stderr)
+    assert.deepEqual(Object.keys(s.release()), ['SHA256SUMS', 'SHA256SUMS.sig', archive])
+    assert.equal(s.release()['SHA256SUMS.sig'], `release+/${s.release().SHA256SUMS.length}==\n`)
+    assert.match(s.calls(), /sign_update \S+\/SHA256SUMS\n/)
+
+    const again = s.sign()
+    assert.equal(again.status, 0, again.stderr)
+    assert.match(again.stdout, /already/)
+    assert.equal(s.calls().match(/release upload \S+ \S+SHA256SUMS\.sig/g).length, 1)
+
+    const keyFile = s.sign({ TETHER_SPARKLE_KEY_FILE: '/Users/someone/key' })
+    assert.equal(keyFile.status, 0, keyFile.stderr)
+    assert.match(s.calls(), /sign_update --ed-key-file \/Users\/someone\/key \S+\/SHA256SUMS\n/)
+})
+
+test('nothing is signed or added for a release that is not what its checksums say', t => {
+    const signed = s => s.calls().includes('sign_update')
+    const uploaded = s => /release upload \S+ \S+\.sig/.test(s.calls())
+
+    let s = stand(t)
+    assert.match(s.sign().stderr, /no SHA256SUMS/)
+    assert.equal(s.upload().status, 0)
+    writeFileSync(join(s.folder, 'release', archive), 'replaced after the build')
+    const changed = s.sign()
+    assert.equal(changed.status, 1)
+    assert.match(changed.stderr, /does not match its SHA256SUMS/)
+    assert.ok(!signed(s))
+
+    for (const list of ['', `${'0'.repeat(64)}  ${archive}\n`.repeat(2), `${'0'.repeat(64)}  other.tar.gz\n`]) {
+        s = stand(t)
+        assert.equal(s.upload().status, 0)
+        writeFileSync(join(s.folder, 'release', 'SHA256SUMS'), list)
+        const result = s.sign()
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, /does not list tether-1\.2\.3-linux\.tar\.gz and nothing else/)
+        assert.ok(!signed(s))
+    }
+
+    // A key that is not the release key, and a tool that cannot sign.
+    for (const [by, message] of [['another', /not one tether-fleet accepts/], ['nobody', /could not sign/]]) {
+        s = stand(t)
+        assert.equal(s.upload().status, 0)
+        const result = s.sign({ SIGNED_BY: by })
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, message)
+        assert.ok(!uploaded(s))
+    }
+
+    s = stand(t)
+    assert.equal(s.upload().status, 0)
+    writeFileSync(join(s.folder, 'release', 'SHA256SUMS.sig'), 'someone else\n')
+    const other = s.sign()
+    assert.equal(other.status, 1)
+    assert.match(other.stderr, /another SHA256SUMS\.sig already/)
+    assert.equal(s.release()['SHA256SUMS.sig'], 'someone else\n')
+
+    assert.equal(stand(t).sign({}, 'latest').status, 64)
 })
 
 test('no release, a tag that is no version and a missing archive upload nothing', t => {

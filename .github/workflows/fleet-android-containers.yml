@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Build both, which hold no native code
@@ -43,7 +43,7 @@ jobs:
           Tools/LakesideDemo/build-android.sh "$RUNNER_TEMP/lakeside"
           Scripts/build-android-agent.sh
           cp "$RUNNER_TEMP/lakeside/LakesideDemo.apk" Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex "$RUNNER_TEMP/apps"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fleet-android-containers-apps
           path: ${{ runner.temp }}/apps
@@ -69,7 +69,7 @@ jobs:
         env:
           FLEET_RUNNER: ${{ runner.environment }}
         run: test "$FLEET_RUNNER" = github-hosted
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Get adb, binder and the image
@@ -91,7 +91,7 @@ jobs:
           node-version: 26
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -101,7 +101,7 @@ jobs:
           key: fleet-android-containers-${{ matrix.machine }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
           restore-keys: |
             fleet-android-containers-${{ matrix.machine }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: fleet-android-containers-apps
           path: ${{ runner.temp }}/apps
@@ -113,7 +113,7 @@ jobs:
         run: Scripts/fixtures/fleet-android-containers/run.sh
       - name: Keep the logs, without tokens
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fleet-android-containers-${{ matrix.machine }}
           path: ${{ runner.temp }}/fleet-android-containers

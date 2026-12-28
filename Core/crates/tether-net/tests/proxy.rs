@@ -8,9 +8,11 @@ use futures_util::future::join_all;
 use http::{HeaderValue, Request as HttpRequest};
 use http_body_util::BodyExt;
 use tether_net::{
-    Bind, BodyPart, CertificateTrust, Engine, EngineConfig, Event, RequestKind, RequestState,
+    Bind, BodyPart, CertificateTrust, Conditions, Engine, EngineConfig, Event, ProxyCredentials,
+    RequestKind, RequestState,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 use common::*;
 
@@ -880,6 +882,148 @@ async fn a_guests_proxy_does_not_lead_to_this_macs_loopback() {
         String::from_utf8_lossy(&text).contains("own loopback address"),
         "{text:?}"
     );
+}
+
+/// `Proxy-Authorization` for a user name and password.
+fn basic(user: &str, password: &str) -> String {
+    use base64::Engine as _;
+    let pair = format!("{user}:{password}");
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(pair)
+    )
+}
+
+#[tokio::test]
+async fn a_proxy_with_a_password_serves_only_clients_that_send_it() {
+    let pki = pki("password");
+    let h = harness("password", &pki, |_| {}).await;
+    let origin = http_origin().await;
+    let credentials = ProxyCredentials::new("tether", "correct horse").unwrap();
+    let port = h
+        .engine
+        .start_protected(&h.device, Bind::Lan, Some(0), credentials.clone())
+        .await
+        .unwrap();
+    let get = |authorization: Option<String>| {
+        let mut req =
+            HttpRequest::get(format!("http://{origin}/chunked")).header("host", origin.to_string());
+        if let Some(authorization) = authorization {
+            req = req.header("proxy-authorization", authorization);
+        }
+        req.body(full("")).unwrap()
+    };
+
+    // Without the password, or with a wrong one, nothing is sent on or recorded.
+    let mut client = proxy_client(port).await;
+    for wrong in [None, Some(basic("tether", "wrong horse"))] {
+        let response = client.send_request(get(wrong)).await.unwrap();
+        assert_eq!(response.status(), 407);
+        assert_eq!(
+            response.headers()["proxy-authenticate"],
+            "Basic realm=\"Tether\", charset=\"UTF-8\""
+        );
+        body_bytes(response).await;
+    }
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream
+        .write_all(format!("CONNECT {origin} HTTP/1.1\r\nHost: {origin}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let head = read_head(&mut stream).await;
+    assert!(head.starts_with("HTTP/1.1 407"), "{head}");
+    assert!(h.engine.requests(&h.device).is_empty());
+    assert!(!h.engine.status(&h.device).has_seen_traffic);
+
+    // The setup page hands out only the public certificate, so it needs no password.
+    let page = HttpRequest::get("/tether-ca.pem")
+        .header("host", format!("127.0.0.1:{port}"))
+        .body(full(""))
+        .unwrap();
+    assert_eq!(client.send_request(page).await.unwrap().status(), 200);
+
+    // With it, the same connection is served, and the password goes no further.
+    let response = client
+        .send_request(get(Some(basic("tether", "correct horse"))))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    body_bytes(response).await;
+    let recorded = h.wait_for("the request", completed).await;
+    assert!(
+        !recorded
+            .request_headers
+            .iter()
+            .any(|h| h.name.eq_ignore_ascii_case("proxy-authorization")),
+        "{:?}",
+        recorded.request_headers
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "CONNECT {origin} HTTP/1.1\r\nHost: {origin}\r\nProxy-Authorization: {}\r\n\r\n",
+                basic("tether", "correct horse")
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let head = read_head(&mut stream).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+
+    // Starting again with the same password changes nothing; without one, the proxy is
+    // reopened on its port and asks no more.
+    let again = h
+        .engine
+        .start_protected(&h.device, Bind::Lan, None, credentials)
+        .await
+        .unwrap();
+    assert_eq!(again, port);
+    assert_eq!(client.send_request(get(None)).await.unwrap().status(), 407);
+
+    // Offline, an attempt is put on record before the connection is reset, but only the
+    // device's own: one without the password leaves nothing.
+    let offline = Conditions {
+        label: "Offline".into(),
+        offline: true,
+        ..Default::default()
+    };
+    h.engine
+        .set_conditions(&h.device, Some(offline))
+        .await
+        .unwrap();
+    h.engine.clear(&h.device);
+    for authorization in [String::new(), basic("tether", "correct horse")] {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let head = format!(
+            "GET http://{origin}/offline HTTP/1.1\r\nHost: {origin}\r\n\
+             Proxy-Authorization: {authorization}\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest).await;
+        assert!(rest.is_empty(), "{rest:?}");
+        if authorization.is_empty() {
+            assert!(h.engine.requests(&h.device).is_empty());
+        }
+    }
+    let attempt = h.wait_for("the offline attempt", failed).await;
+    assert_eq!(h.engine.requests(&h.device).len(), 1);
+    assert!(
+        !attempt
+            .request_headers
+            .iter()
+            .any(|h| h.name.eq_ignore_ascii_case("proxy-authorization")),
+        "{:?}",
+        attempt.request_headers
+    );
+    h.engine.set_conditions(&h.device, None).await.unwrap();
+
+    let open = h.engine.start(&h.device, Bind::Lan).await.unwrap();
+    assert_eq!(open, port);
+    let mut client = proxy_client(port).await;
+    assert_eq!(client.send_request(get(None)).await.unwrap().status(), 200);
 }
 
 #[tokio::test]
