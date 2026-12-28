@@ -51,6 +51,7 @@ function run(steps: ReplayStep[], respond?: (call: Call) => RemoteResult | Promi
 }
 
 for (const [code, message] of [
+  ['typing-replacement-refused', 'The simulator sandbox blocks automatic typing for this text. The field was not cleared. Use keys for US keyboard input.'],
   ['paste-unchanged', 'The focused field did not change after Paste. Check the field before trying again.'],
   ['typing-unchanged', 'The focused field did not change after typing. Check the field before trying again.'],
   ['typing-unfocused', 'No field in the page took the typed text. Tap the field before typing into it.'],

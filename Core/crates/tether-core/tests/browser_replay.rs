@@ -340,6 +340,10 @@ async fn private_typing_reports_only_known_field_warnings() {
     let harness = setup();
     for (warning, reason) in [
         (
+            "The simulator sandbox blocks automatic typing for this text. The field was not cleared. Use keys for US keyboard input.",
+            "typing-replacement-refused",
+        ),
+        (
             "The focused field did not change after Paste. Check the field before trying again.",
             "paste-unchanged",
         ),

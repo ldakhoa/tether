@@ -358,6 +358,7 @@ pub trait FfiSessionHost: Send + Sync {
 
     async fn send_key(&self, key: u16, phase: FfiKeyPhase) -> Result<(), FfiDeviceError>;
     async fn press(&self, keystroke: FfiKeystroke) -> Result<(), FfiDeviceError>;
+    async fn check_auto_replacement(&self, text: String) -> Result<(), FfiDeviceError>;
     async fn type_text(&self, text: String) -> Result<(), FfiDeviceError>;
     async fn type_text_routed(
         &self,
@@ -890,6 +891,13 @@ impl DeviceSession for SessionAdapter {
     async fn press(&self, keystroke: Keystroke) -> DeviceResult<()> {
         let _span = trace::span("input_dispatch");
         Ok(self.0.press(keystroke.into()).await?)
+    }
+
+    async fn check_auto_replacement(&self, text: &str) -> DeviceResult<()> {
+        if self.capabilities().contains(Capabilities::SANDBOXED) {
+            self.0.check_auto_replacement(text.to_owned()).await?;
+        }
+        Ok(())
     }
 
     async fn type_text(&self, text: &str) -> DeviceResult<()> {

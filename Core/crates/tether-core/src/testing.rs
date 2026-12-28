@@ -1210,6 +1210,12 @@ impl FakeSession {
         self.state().typing_failure = message.map(str::to_owned);
     }
 
+    fn typing_strokes(text: &str) -> DeviceResult<Vec<Keystroke>> {
+        keystrokes_for(text).ok_or_else(|| {
+            DeviceError::Unsupported("typing characters outside the US keyboard layout".into())
+        })
+    }
+
     pub fn set_hidden_focus(&self, identifier: Option<&str>) {
         self.state().hidden_focus = identifier.map(str::to_owned);
     }
@@ -1717,15 +1723,16 @@ impl DeviceSession for FakeSession {
         Ok(())
     }
 
+    // The fake types only on the US keyboard, so it can reject other characters up front.
+    async fn check_auto_replacement(&self, text: &str) -> DeviceResult<()> {
+        Self::typing_strokes(text).map(|_| ())
+    }
+
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
         if let Some(message) = self.state().typing_failure.clone() {
             return Err(DeviceError::OperationFailed(message));
         }
-        let Some(strokes) = keystrokes_for(text) else {
-            return Err(DeviceError::Unsupported(
-                "typing characters outside the US keyboard layout".into(),
-            ));
-        };
+        let strokes = Self::typing_strokes(text)?;
         {
             let state = self.state();
             if state.refuse_unfocused

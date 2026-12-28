@@ -191,6 +191,10 @@ impl DeviceSession for UprightSession {
         self.inner.press(keystroke).await
     }
 
+    async fn check_auto_replacement(&self, text: &str) -> DeviceResult<()> {
+        self.inner.check_auto_replacement(text).await
+    }
+
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
         self.inner.type_text(text).await
     }

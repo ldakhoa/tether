@@ -260,6 +260,9 @@ Tether may offer more tools than this file lists.
   Delete or Return. If the app does not confirm the edit, check the field before retrying.
 - `fill`: `fields`* (each one of `label`, `identifier` or `ref`, `text`*, `clear`), `submit`. A
   `ref` field takes the same live checks as a tap by ref, and is refused the same way.
+  In the simulator sandbox, `fill` and automatic `type_text` stop before clearing a field
+  if they detect that the replacement needs the blocked direct typing helper. Check the
+  field after any other failure. Earlier fields in a `fill` may already have changed.
 - `press_key`: `sequence` (up to 200 keys, e.g. `["cmd+a","delete","tab"]`) or `key` (return, escape, tab, space, delete, an arrow, home, end, pageup,
   pagedown or one character), `modifiers` (`shift`, `control`, `option`, `command`).
   `key: ime_action` takes no modifiers. It invokes the focused field's action on Android 11+

@@ -315,6 +315,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
       } else if (privateFlow) {
         result.message = 'The step failed. Check the device and the private input.';
         if (typeof step === 'object' && 'type' in step) {
+          if (response.reason === 'typing-replacement-refused') result.message = 'The simulator sandbox blocks automatic typing for this text. The field was not cleared. Use keys for US keyboard input.';
           if (response.reason === 'paste-unchanged') result.message = 'The focused field did not change after Paste. Check the field before trying again.';
           if (response.reason === 'typing-unchanged') result.message = 'The focused field did not change after typing. Check the field before trying again.';
           if (response.reason === 'typing-unfocused') result.message = 'No field in the page took the typed text. Tap the field before typing into it.';

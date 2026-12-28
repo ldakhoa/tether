@@ -188,6 +188,8 @@ public protocol DeviceSession: AnyObject, Sendable {
     func sendKey(_ key: HIDKey, phase: KeyPhase) async throws
     /// Presses and releases one key with its modifiers held.
     func press(_ keystroke: Keystroke) async throws
+    /// Refuse an unsupported automatic replacement before the caller clears the field. Sends no input.
+    func checkAutoReplacement(_ text: String) async throws
     /// Types into whatever has keyboard focus on the device. The default covers the US keyboard
     /// layout; a backend that can enter any text (accents, emoji, CJK) overrides it.
     func typeText(_ text: String) async throws
@@ -455,6 +457,8 @@ extension DeviceSession {
     public func sendLiveTouches(_ touches: [TouchPoint]) async throws {
         try await sendTouches(touches)
     }
+
+    public func checkAutoReplacement(_ text: String) async throws {}
 
     public func typeText(_ text: String, route: TypingRoute) async throws {
         guard route == .keys else {

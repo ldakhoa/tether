@@ -38,3 +38,28 @@ struct DirectTyping {
         }
     }
 }
+
+extension SimulatorSession {
+    public func checkAutoReplacement(_ text: String) async throws {
+        guard capabilities.contains(.sandboxed), let policy = directTyping else { return }
+        try checkOpen()
+        try Task.checkCancellation()
+        try await policy.checkSandboxReplacement(text) { try await self.foregroundApp() }
+    }
+}
+
+extension DirectTyping {
+    /// With a direct typing policy, auto never pastes non-keyboard text. The sandbox
+    /// blocks the helper, including for printable strings sent to opted-in web apps.
+    func checkSandboxReplacement(_ text: String, foreground: () async throws -> AppInfo?) async throws {
+        if USKeyboardLayout.keystrokes(for: text) != nil {
+            guard checksKeyboardText(text) else { return }
+            let app = try? await foreground()
+            try Task.checkCancellation()
+            if let app, app.processID != nil, !(allows(app) && webBundles.contains(app.bundleID)) {
+                return
+            }
+        }
+        throw DeviceError.operationFailed("The simulator sandbox blocks automatic typing for this text. The field was not cleared. Use keys for US keyboard input.")
+    }
+}
