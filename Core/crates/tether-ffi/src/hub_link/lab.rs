@@ -276,6 +276,9 @@ fn sentence(state: PhoneState) -> &'static str {
         PhoneState::Absent(AbsentReason::DifferentPhone) => {
             "Another phone answers under this phone's ID."
         }
+        PhoneState::Absent(AbsentReason::UnsupportedOs) => {
+            "Check the phone's system version. Lab phones need iOS or iPadOS 17 or later, or Android 10 or later."
+        }
         PhoneState::Absent(AbsentReason::DeveloperModeOff) => "Developer Mode is off.",
         PhoneState::Absent(AbsentReason::Unknown) => {
             "Tether cannot tell whether the phone is ready."
@@ -322,6 +325,54 @@ mod tests {
             lab: None,
             tags: Vec::new(),
             traits: Default::default(),
+        }
+    }
+
+    #[test]
+    fn only_a_supported_lab_system_can_cross_the_link_as_ready() {
+        use tether_core::lab::{Form, hold::AbsentReason, supported_os};
+        use tether_hub_link::lab::valid_row;
+
+        for (platform, form, alias) in [
+            (LabPlatform::Ios, Form::Phone, "lab-ios-0123abcd"),
+            (LabPlatform::Ios, Form::Tablet, "lab-ios-0123abcd"),
+            (LabPlatform::Android, Form::Phone, "lab-android-0123abcd"),
+        ] {
+            let listed = swift_row("local-id", "physical");
+            let mut phone = Offered {
+                alias: alias.into(),
+                platform,
+                model: "Lab device".into(),
+                os: String::new(),
+                abis: vec![],
+                form,
+                tags: vec![],
+                state: PhoneState::Ready,
+            };
+            for os in ["", "unknown", "9.1", "10", "16.7", "17.0", "27.2.1"] {
+                phone.os = os.into();
+                let summary = row(&phone, Some(&listed));
+                let lab = summary.lab.as_ref().unwrap();
+                assert_eq!(
+                    valid_row(&summary, lab),
+                    supported_os(platform, os),
+                    "{platform:?} {os}"
+                );
+            }
+            phone.os.clear();
+            phone.state = PhoneState::Absent(AbsentReason::UnsupportedOs);
+            let summary = row(&phone, Some(&listed));
+            let lab = summary.lab.as_ref().unwrap();
+            assert!(valid_row(&summary, lab));
+            assert_eq!(summary.state, "unavailable");
+            assert_eq!(lab.state, "absent");
+            assert_eq!(lab.reason.as_deref(), Some("unsupported_os"));
+            assert!(
+                summary
+                    .unavailable_reason
+                    .unwrap()
+                    .contains("system version")
+            );
         }
     }
 

@@ -1,7 +1,7 @@
 # Lab phones for agents and CI
 
 A Mac in a fleet can lend real iPhones, iPads and Android phones to the hub's agents and CI, as it
-lends simulators and emulators. Only phones the Mac's operator enrolled by hand are ever offered.
+lends simulators and emulators. Only phones enrolled locally on that Mac are ever offered.
 A phone nobody enrolled is never listed to an agent, never held and never changed, whatever tool,
 alias or booking an agent tries.
 
@@ -13,6 +13,10 @@ CI](fleet-device-control.md) covers virtual devices.
 
 - Use a Mac that does nothing else. Every tool on that Mac can see a phone plugged into it, which is
   why a Mac that lends phones takes agents and nobody else (`--fleet-agents-only`).
+- Use iOS or iPadOS 17 or later, or Android 10 or later. Tether checks the current system
+  at enrollment, when offering the phone and again before a hold or cleanup. Plugging in a
+  phone alone grants no access. Keep automatic enrollment off unless every phone on the
+  cables is a dedicated test device.
 - Use phones that are only for testing. Cleanup removes every app that was not on the phone when you
   enrolled it, with its data. It undoes nothing else ([What cleanup does not
   undo](#what-cleanup-does-not-undo)), so give a phone only to tokens that trust each other.
@@ -135,7 +139,7 @@ A phone's state is one of:
 | `ready` | Connected, unlocked, trusted and clean. A holder may take it. |
 | `held` | A holder has it. |
 | `cleaning` | Tether is cleaning it: after a hold, after it was out of sight, or because `tether serve` started. |
-| `absent` | Missed two checks in a row: `unplugged`, `locked`, `untrusted`, `different_phone`, `developer_mode_off` or `state_unknown`. |
+| `absent` | Two consecutive checks found `unplugged`, `locked`, `untrusted`, `developer_mode_off` or `state_unknown`. A single report of `different_phone` or `unsupported_os` suffices. |
 | `blocked` | Cleanup failed. Tether tries again; after the fifth failure it stops, and enrolling the phone again releases it once you have checked it. An install that does not end within ten minutes after its hold blocks the phone the same way, at once. |
 
 No phone is `ready` until the Mac has checked it once. Only a `ready` phone is given to a holder. A
@@ -146,12 +150,15 @@ A phone that was out of Tether's sight is cleaned before it is offered again, wh
 meanwhile: one that was `absent`, every free phone when the Mac slept or did not check for more than
 a minute, and every phone when `tether serve` starts.
 
-A hold on an `absent` phone ends:
+A hold on an `absent` phone ends in any of these cases.
 
-- after one minute of absence, for example when the phone is locked or an iPhone is unplugged;
-- as soon as `adb` no longer lists an Android phone, for example when it is unplugged;
-- at the first check that finds another phone under its ID, as at a network address that changed
-  hands. The other phone is not cleaned.
+- The phone has been absent for a minute, for example when locked or when an iPhone is unplugged.
+- `adb` stops listing an Android phone, for example when it is unplugged.
+- A check finds another phone under its ID, as at a network address that changed hands.
+  The other phone is never cleaned.
+- An otherwise ready phone reports an unsupported or missing system version. Check the
+  version and the Mac's device tools. Cleanup waits for the enrolled phone to report
+  a supported system again.
 
 When one tool (`devicectl` or `adb`) fails once, its phones keep their last state; after two
 failures in a row they are `absent` with `state_unknown`, and holds on them end after a minute at
@@ -239,7 +246,7 @@ a `status` and the reasons in its way:
 | `device_busy` | Another holder has it. |
 | `device_cleaning` | It is being cleaned and is free afterwards. |
 | `device_locked` | It is locked. Someone has to unlock it. |
-| `device_absent` | The Mac does not see it, or cannot use it as it is: unplugged, not trusted, or without Developer Mode. |
+| `device_absent` | Check the connection, trust, Developer Mode and reported system version at the Mac. |
 | `device_blocked` | Its cleanup failed. The operator has to look at it if the next attempts fail too. |
 | `pool_refused` | Your token's device pool does not name it. Only its alias and platform are shown. |
 | `wrong_target` | With `--build`: the build is for a simulator or for the other platform. |
@@ -338,6 +345,11 @@ Cleanup removes apps. Everything else a holder changed stays for the next one:
 - accounts signed in to, and certificates and profiles added;
 - the data of the apps the phone keeps, and files, photos and browser history;
 - a passcode.
+
+If someone set up [network capture](standalone.md#capture-network-traffic-without-the-app)
+on an iPhone or iPad, have the operator stop capture, restore the previous Wi-Fi proxy
+and remove any test certificate before handover. A lab hold never grants permission
+to configure that proxy.
 
 So all tokens that may hold a phone must trust each other. Where they do not, give each its own
 phones, with aliases or tags in the [device pool](#name-the-phones-in-a-device-pool), and reset a

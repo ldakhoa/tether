@@ -5,13 +5,13 @@
 //! - Only phones in the enrollment file exist here. A phone is offered under its alias, never
 //!   under its ID, serial or address.
 //! - Before a hold is granted, the phone must be plugged in (or on the network when enrolled with
-//!   `--allow-network`), ready, and have the hardware ID it was enrolled with. The marker of the
+//!   `--allow-network`), ready, running a supported OS and have its enrolled hardware ID. The marker of the
 //!   hold is written to the enrollment file before the grant is returned.
 //! - Every call of the holder passes [`HeldPhones::holds`]: the phone is enrolled and its marker
 //!   names this holder.
 //! - A phone counts as absent after two checks in a row that did not find it ready. A hold on a
-//!   phone absent for a minute ends. When another phone answers under its ID, one check is enough
-//!   and the hold ends at once. An absent phone is cleaned when it comes back, before it is
+//!   phone absent for a minute ends. A different phone or an unsupported system ends the hold
+//!   at the first check. An absent phone is cleaned when it comes back, before it is
 //!   offered again.
 //! - When a hold ends the marker becomes a cleanup, which removes every app that was not on the
 //!   phone at enrollment and every app the holder installed, then lists the apps again. Only a
@@ -65,6 +65,7 @@ pub enum AbsentReason {
     Locked,
     Untrusted,
     DifferentPhone,
+    UnsupportedOs,
     DeveloperModeOff,
     /// The phone answered but Tether cannot tell whether it is ready.
     Unknown,
@@ -77,9 +78,15 @@ impl AbsentReason {
             Self::Locked => "locked",
             Self::Untrusted => "untrusted",
             Self::DifferentPhone => "different_phone",
+            Self::UnsupportedOs => "unsupported_os",
             Self::DeveloperModeOff => "developer_mode_off",
             Self::Unknown => "state_unknown",
         }
+    }
+
+    /// An otherwise ready phone answered, but it can no longer satisfy the enrollment.
+    fn immediate(self) -> bool {
+        matches!(self, Self::DifferentPhone | Self::UnsupportedOs)
     }
 }
 
@@ -506,6 +513,9 @@ impl LabHost {
         match seen.condition {
             // It does not say which phone it is.
             Condition::Ready if seen.hardware.is_none() => Some(AbsentReason::Unknown),
+            Condition::Ready if !super::supported_os(seen.platform, &seen.os) => {
+                Some(AbsentReason::UnsupportedOs)
+            }
             Condition::Ready => None,
             Condition::Locked => Some(AbsentReason::Locked),
             Condition::Untrusted | Condition::DebuggingNotAllowed => Some(AbsentReason::Untrusted),
@@ -607,10 +617,10 @@ impl LabHost {
                             .misses
                             .entry(phone.alias.clone())
                             .or_insert((0, reason, now));
-                        // Another phone under this ID is no hiccup of a cable or a tool.
-                        entry.0 = match reason {
-                            AbsentReason::DifferentPhone => MISSES,
-                            _ => entry.0.saturating_add(1),
+                        entry.0 = if reason.immediate() {
+                            MISSES
+                        } else {
+                            entry.0.saturating_add(1)
                         };
                         entry.1 = reason;
                         if entry.0 >= MISSES {
@@ -1004,7 +1014,7 @@ impl LabHost {
                         let (count, since) = inner.failures.get(&phone.platform)?;
                         (*count >= MISSES).then_some((AbsentReason::Unknown, *since))?
                     };
-                    (reason == AbsentReason::DifferentPhone || now - since >= limit)
+                    (reason.immediate() || now - since >= limit)
                         .then(|| (alias.clone(), hold.lease.clone(), reason))
                 })
                 .collect()
