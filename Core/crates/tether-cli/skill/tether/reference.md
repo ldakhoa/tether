@@ -220,8 +220,8 @@ Tether may offer more tools than this file lists.
 
 - For a local `tap` on a switch or checkbox, pair a `ref` with `if_checked` set to its current
   boolean state. A mismatch or a failed live hit test stops the press. Read the screen after
-  dispatch. Never fall back to coordinates or an unguarded tap. In Fleet use a flow with
-  `turn_on` or `turn_off` for conditional input.
+  dispatch. Never fall back to coordinates or an unguarded tap. In Fleet, set the desired
+  switch state in a flow and verify the result.
 
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled, offscreen or unstable. An element that moved since the ref was
