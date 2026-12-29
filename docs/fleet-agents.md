@@ -334,8 +334,10 @@ client separately.
 
 For a **new** virtual device, `--allow-download` requires `--create` and an exact system.
 The hub must offer `booking-download` and the pool and Mac must allow it. On the hub machine
-`tether-hub config get component-installs` reads the policy. `match.allowDownload` belongs to
-a booking and `--state-dir` selects the settings folder. Neither is a [settings key](fleet-configuration.md#the-settings-file).
+`tether-hub config get component-installs` reads the policy. `match.allowDownload` belongs to a
+booking. Use `tether-hub config get state-dir` to see the active settings folder. Only
+`--state-dir` or `TETHER_HUB_STATE_DIR` can select a different folder. `config set state-dir`
+refuses to write it to the [settings file](fleet-configuration.md#the-settings-file).
 
 ## When it doesn't work
 
