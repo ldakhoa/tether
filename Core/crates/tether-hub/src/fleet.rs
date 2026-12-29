@@ -2891,6 +2891,9 @@ impl Shared {
                     if !names.is_empty() {
                         row["pools"] = serde_json::json!(names);
                     }
+                    if let Some(location) = rules.device_location(mac) {
+                        row["device_location"] = serde_json::json!(location);
+                    }
                     if host.service_except {
                         row["service_except"] = true.into();
                     }
