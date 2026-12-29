@@ -38,6 +38,7 @@ test('rolling past the history limit keeps new and existing tap pairs attached t
   tap(capture, 900);
   tap(capture, 3000, { horizontal: 0.25, frame: picture(255) });
   assert.equal(capture.getSnapshot().dropped, 2);
+  capture.chooseTaps(new Map([[HISTORY_LIMIT - 3, false]]));
   assert.deepEqual(capture.selection().excluded, [HISTORY_LIMIT - 3]);
   capture.splice(0, HISTORY_LIMIT - 3);
   assert.deepEqual(capture.selection().positions, [1, 2]);
@@ -47,11 +48,14 @@ test('rolling past the history limit keeps new and existing tap pairs attached t
   assert.deepEqual(capture.selection().positions, [0, 1]);
 });
 
-test('a repeated tap on unchanged content stays reviewable but only the retry enters replay and YAML', () => {
+test('repeated taps enter replay and YAML in order until the user explicitly skips one', () => {
   const capture = repeats();
   const raw = capture.getSnapshot().steps;
   assert.equal(raw.length, 2);
-  assert.deepEqual(capture.tapDecision(0), { reason: 'repeat', kept: false });
+  assert.deepEqual(capture.tapDecision(0), { reason: 'repeat', kept: true });
+  assert.deepEqual(capture.selection().positions, [0, 1]);
+  assert.equal(flowFile('Repeat', '', capture.selection().steps, '').count, 2);
+  capture.chooseTaps(new Map([[0, false]]));
   assert.deepEqual(capture.selection().positions, [1]);
   assert.equal(capture.selection().steps[0], raw[1]);
   const projected = capture.selection().steps;
@@ -75,7 +79,8 @@ test('repeated unique controls are recognized but different IDs, different sizes
   const capture = new FlowCapture(false);
   tap(capture, 0, { id: 'save' });
   tap(capture, 700, { id: 'save', horizontal: 0.7 });
-  assert.deepEqual(capture.selection().excluded, [0]);
+  assert.deepEqual(capture.tapDecision(0), { reason: 'repeat', kept: true });
+  assert.deepEqual(capture.selection().excluded, []);
   for (const second of [{ id: 'cancel' }, {}, { id: 'save', duration: 500 }, { id: 'save', display: { ...screen, pointHeight: 810 } }]) {
     const trial = new FlowCapture(true);
     tap(trial, 0, { id: 'save' });
@@ -151,6 +156,7 @@ test('only the first tap inside a moving list after a fast swipe is skipped; a t
 
 test('trimming, inserting a check and deleting a supporting gesture cannot attach omissions to unrelated actions', () => {
   const capture = repeats();
+  capture.chooseTaps(new Map([[0, false]]));
   assert.equal(capture.tapDecision(0, 0, 1), undefined);
   capture.splice(0, 0, 'back');
   assert.deepEqual(capture.selection().excluded, [1]);

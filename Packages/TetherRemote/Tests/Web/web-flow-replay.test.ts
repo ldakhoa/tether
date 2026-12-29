@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FlowCapture, STEP_LIMIT, canClearApp, flowFile, flowInput, flowSteps, inputNameError } from '../../Web/src/lib/flowCapture.ts';
+import { readFileSync } from 'node:fs';
+import { FlowCapture, STEP_LIMIT, canClearApp, flowFile, flowInput, flowSteps, inputNameError, isPress, matchTargets } from '../../Web/src/lib/flowCapture.ts';
 import type { CaptureScreen, Press } from '../../Web/src/lib/flowCapture.ts';
 import { finishPass, freshDeviceCommand, inputNames, matchPress, replayFlow } from '../../Web/src/lib/flowReplay.ts';
+import { effectSample, observeChanges, transition } from '../../Web/src/lib/flowEffects.ts';
 import { repairIds } from '../../Web/src/lib/flowRepairs.ts';
 import { OfflineMonitor } from '../../Web/src/lib/offline.ts';
 import { holdStream, isStreamHeld, noteRestart } from '../../Web/src/lib/streamHold.ts';
@@ -818,12 +820,13 @@ test('Match sends the original position, proposes an ID and only suggests effect
   assert.deepEqual(replay.messages()[2], { mode: 'match', step: press });
   const result = replay.events.at(-1)!.result!;
   assert.equal(result.id, 'save');
+  assert.deepEqual(result.at, [0.5, 0.3333]);
   assert.equal(result.observed?.length, 2);
   const capture = new FlowCapture(true);
   capture.edit([press]);
-  capture.editPress(0, { id: result.id! });
+  capture.editPress(0, { id: result.id!, matched: true, at: result.at });
   const matched = capture.getSnapshot().steps[0] as Press;
-  assert.deepEqual(matched, { tap: { id: 'save' } });
+  assert.deepEqual(matched, { tap: { id: 'save', at: [0.5, 0.3333] } });
   capture.observeMatch(matched, result.observed!);
   assert.deepEqual(capture.suggestions(matched), []);
   capture.editPress(0, { changes: [{ list: 'gone', item: { id: 'save' } }] });
@@ -1000,6 +1003,7 @@ function retryDraft() {
     }
   }
   capture.setPaused(true);
+  capture.chooseTaps(new Map([[0, false]]));
   return capture;
 }
 
@@ -1083,5 +1087,173 @@ test('a switch never falls back to a plain press on a missing or contradictory r
     assert.equal(await replayFlow(trial.options), 'failed');
     assert.equal(trial.calls.length, 3);
     assert.equal(trial.events.at(-1)?.result?.evidence.state_change, evidence.state_change);
+  }
+});
+
+type Row = Omit<TreeElement, 'children' | 'path'> & { parent?: number };
+interface IntentCase {
+  name: string;
+  screen: ElementTree['screen'];
+  point: [number, number];
+  before: Row[];
+  after: Row[];
+  later?: Row[];
+  holdMs?: number;
+  expected: ReplayStep;
+}
+
+const examples: IntentCase[] = JSON.parse(readFileSync(new URL('../../../../Scripts/fixtures/flow-capture.json', import.meta.url), 'utf8'));
+
+function fixtureTree(example: IntentCase, rows: Row[]) {
+  const root: TreeElement = { path: '0', children: [] };
+  const elements: TreeElement[] = [];
+  for (const { parent, ...data } of rows) {
+    const owner = parent === undefined ? root : elements[parent];
+    const element: TreeElement = { ...data, children: [], path: owner.path + '.' + owner.children.length };
+    elements.push(element);
+    owner.children.push(element);
+  }
+  return { screen: example.screen, root, omitted: 0 };
+}
+
+async function recorded(example: IntentCase, options: { stale?: boolean; interrupt?: boolean; slow?: boolean; positions?: boolean } = {}) {
+  const { width, height } = example.screen;
+  const landscape = width > height;
+  const display: CaptureScreen = { ...screen, orientation: landscape ? 'landscapeLeft' : 'portrait',
+    pointWidth: landscape ? height : width, pointHeight: landscape ? width : height };
+  const first = fixtureTree(example, example.before);
+  const second = fixtureTree(example, example.after);
+  const last = fixtureTree(example, example.later ?? example.after);
+  const capture = new FlowCapture(options.positions ?? true);
+  capture.matchNext(matchTargets(first, display, true), 0);
+  const time = (options.stale ? 4000 : 10) + (example.holdMs ?? 40);
+  const [x, y] = [example.point[0] / width, example.point[1] / height];
+  for (const phase of ['began', 'ended'] as const) {
+    const touch = { phase, finger: 0, x: landscape ? 1 - y : x, y: landscape ? x : y };
+    capture.receive({ deviceId: display.deviceId, touches: [touch] }, display,
+      phase === 'began' ? time - (example.holdMs ?? 40) : time);
+  }
+  const press = capture.getSnapshot().steps[0];
+  assert.ok(isPress(press), example.name);
+  const initial = effectSample(first)!;
+  const trees = [second, last];
+  await observeChanges(initial, async () => trees.shift()!, () => !options.interrupt || trees.length > 0,
+    async () => {}, undefined, (after, later) => {
+      if ('tap' in press && 'id' in press.tap) {
+        capture.observedSwitch(press, transition(press.tap.id, initial, after, later, options.slow ? 3001 : 2000), time);
+      }
+    });
+  capture.setPaused(true);
+  return { display, capture, first, second, last, press };
+}
+
+async function matchRecorded(draft: Awaited<ReturnType<typeof recorded>>, reach = 'verified', refuse = false) {
+  const { display, capture, first, second, last } = draft;
+  const selection = capture.selection();
+  const actions = [...flowSteps(selection.steps, '', false, selection.rotation)];
+  const reads = [first, second, last];
+  const replay = run(actions, call => {
+    if (call.tool === 'describe_ui') return reply(reads.shift());
+    const { mode } = JSON.parse(call.argumentsJson);
+    if (mode === 'check') return reply(refuse ? { status: 'refused' } : ready);
+    return reply({ ...passed, evidence: { reach } });
+  });
+  capture.startMatch();
+  const status = await replayFlow({ ...replay.options, screen: () => display, mode: 'match', observe: true, capture });
+  return { replay, status, result: replay.events.at(-1)?.result };
+}
+
+for (const example of examples) {
+  test('Browser and MCP capture the same YAML action · ' + example.name, async () => {
+    const draft = await recorded(example);
+    const { capture, display, press } = draft;
+    const { status, result } = await matchRecorded(draft);
+    assert.equal(status, 'passed');
+    const expected = example.expected;
+    const intent = typeof expected === 'object' && ('turn_on' in expected || 'turn_off' in expected);
+    const wanted = intent ? 'turn_on' in expected : undefined;
+    assert.equal(result?.checked, wanted);
+    assert.equal(capture.getSnapshot().steps[0], press, 'a verified suggestion still needs consent');
+    if (wanted !== undefined) {
+      capture.applySwitch(0, press, wanted);
+      capture.splice(1, 0, { visible: { id: 'sound', checked: wanted } });
+    }
+    const { steps } = capture.selection();
+    const yaml = flowFile('Intent', '', steps, '').yaml;
+    const rows = yaml.split('\n').filter(line => line.startsWith('  - ')).map(line => JSON.parse(line.slice(4)));
+    assert.deepEqual(rows[0], expected);
+    if (wanted === undefined) return;
+    assert.deepEqual(rows[1], { visible: { id: 'sound', checked: wanted } });
+    for (const changed of [false, true]) {
+      const verification = run([...steps], call => {
+        const { step, mode } = JSON.parse(call.argumentsJson);
+        if (mode === 'check') return reply(ready);
+        const evidence = step.visible ? {} : changed ? { state_change: 'changed', reach: 'verified', effect: 'confirmed' }
+          : { state_change: 'already_satisfied' };
+        return reply({ ...passed, evidence });
+      });
+      assert.equal(await replayFlow({ ...verification.options, capture, screen: () => display }), 'passed');
+      assert.deepEqual(verification.messages().filter(action => action.mode === 'verify').map(action => action.step), rows);
+    }
+  });
+}
+
+test('withholding positions does not turn an off-center touch into a switch command', async () => {
+  const exact = await recorded(examples[0], { positions: false });
+  assert.equal((await matchRecorded(exact)).result?.checked, true);
+  const offset = await recorded({ ...examples[0], point: [100, 90] }, { positions: false });
+  assert.deepEqual(offset.press, { tap: { id: 'sound' } });
+  assert.equal((await matchRecorded(offset)).result?.checked, undefined);
+  offset.capture.applySwitch(0, offset.press, true);
+  assert.equal(offset.capture.getSnapshot().steps[0], offset.press);
+});
+
+test('stale, interrupted, refused or unverified evidence leaves the switch press for review', async () => {
+  for (const mode of ['stale', 'interrupted', 'slow', 'lost approval', 'unverified', 'different row', 'no frame', 'missing approval']) {
+    const draft = await recorded(examples[0], { stale: mode === 'stale', interrupt: mode === 'interrupted', slow: mode === 'slow' });
+    const { capture, press } = draft;
+    if (mode === 'lost approval') capture.refused();
+    if (mode === 'different row') draft.last.root.children[0].label = 'Other';
+    if (mode === 'no frame') delete draft.last.root.children[0].frame;
+    const { status, result, replay } = await matchRecorded(draft, mode === 'unverified' ? 'delivered' : 'verified', mode === 'missing approval');
+    if (mode === 'missing approval') {
+      assert.equal(status, 'failed');
+      assert.deepEqual(replay.messages().map(message => message.mode), ['check']);
+    }
+    assert.equal(result?.checked, undefined, mode);
+    capture.applySwitch(0, press, true);
+    assert.equal(capture.getSnapshot().steps[0], press, mode);
+    assert.equal(capture.reviewPress(press), true);
+  }
+});
+
+test('Match keeps nested positions through Edit, independent expectations and Verify for taps and holds', async () => {
+  const example = examples.find(item => item.name === 'Nested button near the right edge')!;
+  const controls = fixtureTree(example, example.before);
+  for (const hold of [false, true]) {
+    const original: Press = hold ? { long_press: { target: [0.275, 0.1125], duration_ms: 800 }, viewport: [400, 800] }
+      : { tap: [0.275, 0.1125], viewport: [400, 800] };
+    const draft = new FlowCapture(true);
+    draft.edit([original]);
+    draft.setPaused(true);
+    const display = { ...screen, pointWidth: 400, pointHeight: 800 };
+    const match = run([original], call => call.tool === 'describe_ui' ? reply(controls) : reply(call.requestId === 1 ? ready : passed));
+    assert.equal(await replayFlow({ ...match.options, capture: draft, mode: 'match', screen: () => display }), 'passed');
+    const result = match.events.at(-1)!.result!;
+    assert.equal(result.id, 'bookmark');
+    assert.deepEqual(result.at, [0.875, 0.25]);
+    draft.editPress(0, { id: result.id!, matched: true, at: result.at });
+    draft.editPress(0, { id: 'renamed' });
+    draft.editPress(0, { id: 'invalid', at: [2, -1] });
+    draft.editPress(0, { changes: [{ list: 'appear', item: { id: 'confirmed' } }] });
+    const { steps } = draft.selection();
+    const target = { id: 'renamed' };
+    const at = [0.875, 0.25];
+    const expect = { appear: [{ id: 'confirmed' }] };
+    assert.deepEqual(steps, [hold ? { long_press: { target, at, duration_ms: 800 }, expect } : { tap: { ...target, at }, expect }]);
+    const verify = run([...steps], call => reply(call.requestId === 1 ? ready : { ...passed, evidence: { reach: 'verified', effect: 'confirmed' } }));
+    assert.equal(await replayFlow({ ...verify.options, capture: draft, screen: () => display }), 'passed');
+    assert.deepEqual(verify.messages().at(-1).step, steps[0]);
+    assert.deepEqual(JSON.parse(flowFile('Edited', '', steps, '').yaml.split('  - ')[1]), steps[0]);
   }
 });
