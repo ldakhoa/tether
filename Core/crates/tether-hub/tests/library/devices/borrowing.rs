@@ -447,6 +447,53 @@ impl Mixed {
 }
 
 #[tokio::test]
+async fn a_mixed_slot_keeps_the_matching_platform_open_for_an_account() {
+    let mut mac = Mixed::new("borrow-platform-limits", 0).await;
+    mac.setup
+        .set(&[
+            ("ios-devices-per-account", "1"),
+            ("android-devices-per-account", "1"),
+            ("devices-per-account", "1"),
+        ])
+        .await;
+    mac.slot().await;
+    let phone = mac.asks(a_pro()).await;
+    assert_eq!(mac.made(&phone).await, "Test iphone-17-pro");
+    mac.slot().await;
+
+    // The overall limit applies even when there is room for the other platform.
+    let android = mac.asks(a_pixel()).await;
+    mac.setup
+        .seen(&android, "the account limit", |r| {
+            r["code"] == "account_full"
+        })
+        .await;
+    assert_eq!(mac.slots[1].0.asked(), 0);
+    mac.setup.cancel(&android).await;
+    mac.setup.set(&[("devices-per-account", "2")]).await;
+
+    // The first waiter needs iOS. The same slot can make a Pixel for the next request,
+    // which explicitly accepts either kind, without making the first waiter change kind.
+    let waiting = mac.asks(a_pro()).await;
+    mac.setup
+        .seen(&waiting, "the iOS limit", |r| r["code"] == "account_full")
+        .await;
+    let either = mac
+        .asks(json!({"match":{"create":true}, "waitSeconds":60}))
+        .await;
+    assert_eq!(mac.made(&either).await, "Pixel 9");
+    mac.waits(&waiting).await;
+    assert_eq!(mac.slots[1].0.asked(), 1);
+    mac.gives_back(&phone, 0).await;
+    mac.slot().await;
+    assert_eq!(mac.made(&waiting).await, "Test iphone-17-pro");
+    assert_eq!(mac.slots[2].0.asked(), 1);
+    mac.gives_back(&either, 1).await;
+    mac.gives_back(&waiting, 2).await;
+    mac.stop().await;
+}
+
+#[tokio::test]
 async fn six_iphones_do_not_keep_an_emulator_from_its_place_nor_wait_for_it() {
     let mut mac = Mixed::new("borrow-mixed-phones", 1).await;
     mac.slot().await;

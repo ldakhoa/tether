@@ -12,6 +12,8 @@ const sections: Record<string, Record<string, string>> = {
     'queue-wait': 'Default wait',
     'queue-wait-max': 'Maximum wait',
     'devices-per-account': 'Devices per account',
+    'ios-devices-per-account': 'iOS and iPadOS devices per account',
+    'android-devices-per-account': 'Android devices per account',
     routing: 'Device selection',
     'inspection-release-wait': 'Inspection release timeout',
   },

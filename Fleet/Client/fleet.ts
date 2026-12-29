@@ -179,7 +179,11 @@ export interface TokenStatus {
   expiresAt: number | null;
   /** null when the hub does not divide its Macs into pools. */
   pools: { host: string; mode: string; maxLeaseSeconds: number | null }[] | null;
-  limits: Record<string, number | null>;
+  limits: Record<string, number | null> & {
+    /** One account across its device tokens. Older hubs omit these fields and null means off. */
+    iosDevicesPerAccount?: number | null;
+    androidDevicesPerAccount?: number | null;
+  };
   hub: { version: string; features: string[] };
 }
 

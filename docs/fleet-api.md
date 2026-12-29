@@ -3449,6 +3449,8 @@ no other token.
 | limits.leaseMax | integer | The longest booking, in seconds. |
 | limits.leaseIdle | integer | How long a hold lasts without a request, in seconds. |
 | limits.devicesPerAccount | integer\|null | How many devices an account may hold at once. |
+| limits.iosDevicesPerAccount | integer\|null | How many iOS and iPadOS devices an account may hold in total. Older hubs omit this field. |
+| limits.androidDevicesPerAccount | integer\|null | How many Android devices an account may hold at once. Older hubs omit this field. |
 | limits.queuePerAccount | integer | How many devices an account may wait for on one Mac. |
 | limits.queuePerMac | integer | How many may wait on one Mac. |
 | hub | object | The hub. |

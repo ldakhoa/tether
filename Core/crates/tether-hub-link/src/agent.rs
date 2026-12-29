@@ -700,7 +700,7 @@ pub const RESERVED: &str = "Device already in use.";
 pub const QUEUE_EXPIRED: &str = "Device queue wait expired.";
 /// The hub's answer when the queue, or the account's part of it, is full.
 pub const QUEUE_FULL: &str = "Device queue is full.";
-/// The hub's answer to an account that holds as many devices as `devices-per-account` allows.
+/// The hub's answer to an account that holds as many devices as its total or platform limit allows.
 pub const ACCOUNT_FULL: &str =
     "Your account already holds as many devices as this hub allows at once. Let one go, or wait.";
 
