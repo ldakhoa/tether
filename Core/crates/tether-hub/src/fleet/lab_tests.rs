@@ -273,6 +273,68 @@ async fn a_mac_that_did_not_declare_lab_phones_cannot_report_them() {
 }
 
 #[tokio::test]
+async fn an_older_mac_cannot_offer_a_phone_with_an_unsupported_or_missing_system() {
+    for (id, old, supported, other) in [
+        (PHONE, "16.7", "17.0", OTHER_PHONE),
+        (OTHER_PHONE, "9", "10", PHONE),
+    ] {
+        let phones = [id, other];
+        let all = grant(&phones);
+        let hub = lab_hub(Some(&all));
+        let phone = |os: Option<&str>| {
+            let mut device = row(id, "physical", Some(vec![]));
+            device.os_version = os.map(str::to_owned);
+            device
+        };
+        let sibling = row(other, "physical", Some(vec![]));
+        let (mut mac, connection) = connect_with_id(
+            &hub,
+            lab_features(),
+            vec![phone(Some(supported)), sibling.clone()],
+        );
+        let revisions = || lock(&hub.shared.hosts)[&hub.mac].agent_revisions.clone();
+        let original = revisions();
+        let held = hub
+            .shared
+            .reserve_agent(&hub.mac, other, &original[other])
+            .unwrap();
+        for os in [None, Some(""), Some("unknown"), Some(old)] {
+            hub.shared
+                .set_devices(&hub.mac, connection, vec![phone(os), sibling.clone()]);
+            assert!(!revisions().contains_key(id), "{id} {os:?}");
+            assert!(
+                hub.shared
+                    .reserve_agent(&hub.mac, id, &original[id])
+                    .is_err()
+            );
+            assert_eq!(revisions()[other], original[other]);
+            assert!(!held.disconnected.is_cancelled());
+        }
+        drop(held);
+        hub.shared.set_devices(
+            &hub.mac,
+            connection,
+            vec![phone(Some(supported)), sibling.clone()],
+        );
+        let restored = revisions();
+        assert_ne!(restored[id], original[id]);
+        assert!(
+            hub.shared
+                .reserve_agent(&hub.mac, other, &original[other])
+                .is_ok()
+        );
+        let returned = hub
+            .shared
+            .reserve_agent(&hub.mac, id, &restored[id])
+            .unwrap();
+        hub.shared.set_devices(&hub.mac, connection, vec![sibling]);
+        assert!(returned.disconnected.is_cancelled());
+        assert!(returned.open().await.is_err());
+        assert!(mac.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
 async fn rows_that_only_pretend_to_be_lab_phones_are_dropped() {
     let all = grant(&[PHONE, "tag:ci"]);
     let hub = lab_hub(Some(&all));
@@ -375,6 +437,7 @@ async fn a_phone_that_is_not_ready_is_listed_and_refuses_every_claim_until_it_is
         ("cleaning", None, Code::DeviceCleaning),
         ("absent", Some("locked"), Code::DeviceLocked),
         ("absent", Some("unplugged"), Code::DeviceAbsent),
+        ("absent", Some("unsupported_os"), Code::DeviceAbsent),
         ("absent", None, Code::DeviceAbsent),
         ("blocked", None, Code::DeviceBlocked),
         ("something newer", None, Code::DeviceBusy),

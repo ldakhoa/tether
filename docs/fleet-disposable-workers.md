@@ -3,6 +3,32 @@
 Limit how many disposable workers run on a Mac, and run a worker that is used once and then
 removed. The workers are part of [device control for agents and CI](fleet-device-control.md).
 
+## Choose a device host
+
+Start with the [host requirements](fleet.md#requirements). Match the app to the offered
+platform, target and CPU. A simulator build, an iPhone build and an Android APK serve
+different devices. For Android, check `traits.abi` before relying on translated code.
+
+| Host and runtime | Display and control | What the operator provides and keeps |
+| --- | --- | --- |
+| Apple silicon Mac, macOS 26 or later, iOS or iPadOS simulator | Mac browser sessions and agent control, subject to the host's permissions | Install Xcode and the selected runtime. For a single-use worker, keep the baseline and delete the job's simulator. |
+| Apple silicon Mac, Android emulator | Mac browser sessions and agent control | Install the SDK, tools, JDK and an `arm64-v8a` image. Retire the job's virtual device. |
+| [Intel Mac](standalone.md#intel-macs), experimental macOS 26 source build | Test the demo and each installed runtime before offering it | Build the standalone host and use `x86_64` simulator slices or Android images. Check disposal on the same machine. |
+| [Linux with KVM](#workers-on-a-linux-machine), Intel or AMD x86-64 | Headless Android emulator with software graphics. The holder's live screen and adb each need a separate opt-in. | Give the service account access to KVM and a local SDK with a matching image. Retire each virtual device. |
+| [Local Docker on Linux](#android-in-a-container-without-kvm), Android 11 or later | Software display, one-finger input, no leased adb or emulator console | Use a trusted dedicated host, a rootful Linux engine, binder and a local image for the CPU pinned by digest. Remove each container, data volume and network. The kernel is shared. |
+| [Windows 11 x86-64](#a-windows-pc) through WSL 2 | The Linux emulator and its controls run inside the distribution | Enable virtualization, systemd and nested KVM. Keep worker data on the Linux file system. WSL 1 and Windows 10 cannot supply this worker. |
+| [Experimental iPhone worker](#experimental-single-use-iphone-worker), x86-64 Linux | Portrait screenshots, elements and basic agent input. No paired browser or live screen. | Supply an authorized runtime and schema 1 launcher. Check the created device and its directory are gone before slot reuse. |
+| [Dedicated USB lab](fleet-lab-phones.md), agents-only Mac | iOS and iPadOS 17 or later need separate control setup. Android 10 or later needs USB debugging. | Enroll each test phone and grant its pool. Cleanup keeps pre-existing apps, their data and device settings. |
+
+Native Windows hosts and alternative container engines are unsupported. A new host
+adapter would need to report installed images, CPU and acceleration, create one
+private device per lease, route only the controls it offers and recover interrupted
+cleanup. A Windows adapter would also need native service and process supervision.
+A container adapter would need local engine, image, network and volume checks.
+Before enabling either, test a compatible job and a refused build on a disposable
+machine, interrupt one of two workers and prove that its replacement starts clean
+while the other job continues. Keep the slot closed when deletion cannot be confirmed.
+
 ## One supervisor for a Mac's workers
 
 `tether-fleet worker` keeps a Mac's disposable devices ready. You describe what to keep ready in
