@@ -1,11 +1,11 @@
-//! Usage: one row per finished booking and refusals counted per hour, token and reason, kept for
+//! Usage: one row per finished booking, requests without grants, and hourly refusal counts kept for
 //! `--usage-days` (90 by default) and read by `tether-hub usage`, `GET /api/operations/usage`,
 //! `tether-fleet bookings stats --since` and the connect times in `devices explain`.
 //!
 //! The same table holds the device sessions that were no booking, for the list of sessions
 //! (`GET /api/account/sessions`). Every figure here counts bookings alone.
 //!
-//! The rows hold ids, model and platform names, codes and milliseconds. Deleting a member or a
+//! The rows hold ids, model, pool and platform names, codes and milliseconds. Deleting a member or a
 //! token keeps the figures; the names are only ever looked up from `hub.json`, so they go with it.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::bookings::{Ending, Facts};
+use super::bookings::{Ending, Facts, Requested};
 
 /// The most finished grants kept, whatever their age.
 pub const MAX_GRANT_ROWS: i64 = 200_000;
@@ -39,12 +39,24 @@ pub(crate) struct Grant {
     pub held_ms: u64,
 }
 
+/// A request rejected at admission or ended without a grant. Never a device session.
+#[derive(Clone, Debug)]
+pub(crate) struct Attempt {
+    pub request: Requested,
+    pub ended: i64,
+    pub token: Option<String>,
+    pub outcome: &'static str,
+    pub reason: &'static str,
+    pub queued: bool,
+}
+
 /// The hour, the token and the reason that refusals are counted by.
 pub(crate) type Refusal = (i64, String, &'static str);
 
 #[derive(Default)]
 pub(crate) struct Pending {
     grants: VecDeque<Grant>,
+    attempts: HashMap<String, Attempt>,
     refusals: HashMap<Refusal, u64>,
     pub(crate) dropped: u64,
 }
@@ -55,6 +67,19 @@ impl Pending {
             self.dropped += 1;
         } else {
             self.grants.push_back(grant);
+        }
+    }
+
+    pub(crate) fn ungranted(&mut self, attempt: Attempt) {
+        if let Some(earlier) = self.attempts.get_mut(&attempt.request.hash) {
+            // A retry may have reached the queue after an earlier admission refusal.
+            if !earlier.queued && attempt.queued {
+                *earlier = attempt;
+            }
+        } else if self.attempts.len() < QUEUE_LIMIT {
+            self.attempts.insert(attempt.request.hash.clone(), attempt);
+        } else {
+            self.dropped += 1;
         }
     }
 
@@ -69,24 +94,25 @@ impl Pending {
         }
     }
 
-    pub(crate) fn take(&mut self) -> (Vec<Grant>, Vec<(Refusal, u64)>) {
-        (
-            self.grants.drain(..).collect(),
-            self.refusals.drain().collect(),
-        )
+    pub(crate) fn take(&mut self) -> Batch {
+        Batch {
+            grants: self.grants.drain(..).collect(),
+            attempts: self.attempts.drain().map(|(_, value)| value).collect(),
+            refusals: self.refusals.drain().collect(),
+        }
     }
 
     /// Puts back what could not be written, within the bounds.
-    pub(crate) fn restore(
-        &mut self,
-        grants: Vec<Grant>,
-        refusals: Vec<((i64, String, &'static str), u64)>,
-    ) {
+    pub(crate) fn restore(&mut self, batch: Batch) {
         let newer = std::mem::take(&mut self.grants);
-        for grant in grants.into_iter().chain(newer) {
+        for grant in batch.grants.into_iter().chain(newer) {
             self.grant(grant);
         }
-        for (key, count) in refusals {
+        let newer = std::mem::take(&mut self.attempts);
+        for attempt in batch.attempts.into_iter().chain(newer.into_values()) {
+            self.ungranted(attempt);
+        }
+        for (key, count) in batch.refusals {
             if let Some(existing) = self.refusals.get_mut(&key) {
                 *existing += count;
             } else if self.refusals.len() < REFUSAL_KEYS {
@@ -95,6 +121,56 @@ impl Pending {
                 self.dropped += count;
             }
         }
+    }
+}
+
+pub(crate) struct Batch {
+    pub grants: Vec<Grant>,
+    pub attempts: Vec<Attempt>,
+    pub refusals: Vec<(Refusal, u64)>,
+}
+
+impl Batch {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.grants.is_empty() && self.attempts.is_empty() && self.refusals.is_empty()
+    }
+
+    pub(crate) fn insert(&self, transaction: &Connection) -> rusqlite::Result<()> {
+        insert(transaction, &self.grants, &self.refusals)?;
+        if self.attempts.is_empty() {
+            return Ok(());
+        }
+        // The first terminal result wins. A queued outcome supersedes an earlier refusal,
+        // and a finished grant always wins, even if a rejection was buffered later.
+        let mut insert = transaction.prepare_cached(
+            "INSERT INTO usage_ungranted (request_hash, ended, token_id, requested_pool,
+                                          platform, outcome, reason, queued)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+             WHERE NOT EXISTS (SELECT 1 FROM usage_grants WHERE request_hash = ?1)
+             ON CONFLICT(request_hash) DO UPDATE SET
+                ended=excluded.ended, token_id=excluded.token_id,
+                requested_pool=excluded.requested_pool, platform=excluded.platform,
+                outcome=excluded.outcome, reason=excluded.reason, queued=excluded.queued
+             WHERE NOT usage_ungranted.queued AND excluded.queued",
+        )?;
+        for attempt in &self.attempts {
+            let request = &attempt.request;
+            insert.execute(params![
+                request.hash,
+                attempt.ended,
+                attempt.token,
+                request.pool,
+                request.platform,
+                attempt.outcome,
+                attempt.reason,
+                attempt.queued,
+            ])?;
+        }
+        transaction.execute(
+            "DELETE FROM usage_ungranted WHERE id <= (SELECT max(id) FROM usage_ungranted) - ?1",
+            [MAX_GRANT_ROWS],
+        )?;
+        Ok(())
     }
 }
 
@@ -109,16 +185,26 @@ pub(crate) fn insert(
     refusals: &[((i64, String, &'static str), u64)],
 ) -> rusqlite::Result<()> {
     {
+        // Ignore a second end, including a replay in a later batch. A skipped INSERT OR IGNORE
+        // would still advance the sequence and evict an unrelated grant at the row limit.
         let mut insert = transaction.prepare_cached(
             "INSERT INTO usage_grants
                 (started, ended, host_id, model, platform, token_id, member_id, run_id, outcome,
                  reason, queue_ms, attach_ms, ready_ms, first_reply_ms, boot_reply_ms,
-                 first_frame_ms, granted_ms, kind, host_label, device_id, device_label)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?21)",
+                 first_frame_ms, granted_ms, kind, host_label, device_id, device_label,
+                 requested_pool, request_reply_ms, request_hash)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                    ?18, ?19, ?20, ?21, ?22, ?23, ?24
+             WHERE NOT EXISTS (SELECT 1 FROM usage_grants WHERE request_hash = ?24)",
         )?;
+        let mut supersede =
+            transaction.prepare_cached("DELETE FROM usage_ungranted WHERE request_hash = ?1")?;
         for grant in grants {
             let (facts, ending) = (&grant.facts, &grant.ending);
+            let request = facts.request.as_ref();
+            if let Some(request) = request {
+                supersede.execute([&request.hash])?;
+            }
             insert.execute(params![
                 grant.started,
                 grant.ended,
@@ -141,6 +227,9 @@ pub(crate) fn insert(
                 facts.label,
                 facts.device,
                 facts.name,
+                request.and_then(|r| r.pool.as_deref()),
+                number(ending.request_reply_ms),
+                request.map(|r| &r.hash),
             ])?;
         }
         let mut count = transaction.prepare_cached(
@@ -168,6 +257,7 @@ pub(crate) fn insert(
 pub(crate) fn prune(database: &Connection, now: i64, days: u32) -> rusqlite::Result<()> {
     let oldest = now - i64::from(days) * 86_400;
     database.execute("DELETE FROM usage_grants WHERE ended < ?1", [oldest])?;
+    database.execute("DELETE FROM usage_ungranted WHERE ended < ?1", [oldest])?;
     database.execute(
         "DELETE FROM usage_refusals WHERE hour < ?1",
         [oldest.div_euclid(3600)],
@@ -202,6 +292,9 @@ pub enum GroupBy {
     Member,
     Token,
     Model,
+    Pool,
+    Platform,
+    Outcome,
 }
 
 impl GroupBy {
@@ -211,7 +304,10 @@ impl GroupBy {
             "member" => Ok(Self::Member),
             "token" => Ok(Self::Token),
             "model" => Ok(Self::Model),
-            _ => Err("--by is mac, member, token or model.".into()),
+            "pool" => Ok(Self::Pool),
+            "platform" => Ok(Self::Platform),
+            "outcome" => Ok(Self::Outcome),
+            _ => Err("--by is mac, member, token, model, pool, platform or outcome.".into()),
         }
     }
 
@@ -221,6 +317,13 @@ impl GroupBy {
             Self::Member => "member_id",
             Self::Token => "token_id",
             Self::Model => "model",
+            Self::Pool => "requested_pool",
+            // Use the booking filter's platform families, including iPads under iOS.
+            Self::Platform => {
+                "CASE lower(platform) WHEN 'ios' THEN 'ios' WHEN 'ipados' THEN 'ios'
+                 WHEN 'android' THEN 'android' END"
+            }
+            Self::Outcome => "outcome",
         }
     }
 
@@ -230,48 +333,127 @@ impl GroupBy {
             Self::Member => "member",
             Self::Token => "token",
             Self::Model => "model",
+            Self::Pool => "pool",
+            Self::Platform => "platform",
+            Self::Outcome => "outcome",
         }
     }
 }
 
-/// One group's figures.
-#[derive(Clone, Debug, Default, Serialize)]
-pub(crate) struct Group {
-    pub key: Option<String>,
-    pub bookings: u64,
-    pub device_ms: u64,
-    pub refusals: u64,
-    pub queue_ms: Percentiles,
-    pub connect_ms: Percentiles,
+/// The JSON fields and the column headings used by the command and CSV, in query order.
+const TIMINGS: [(&str, &str); 8] = [
+    ("queue_ms", "queue"),
+    ("connect_ms", "connect"),
+    ("attach_ms", "attach"),
+    ("ready_ms", "ready"),
+    ("boot_reply_ms", "boot reply"),
+    ("first_reply_ms", "first reply"),
+    ("request_reply_ms", "request to reply"),
+    ("first_frame_ms", "first frame"),
+];
+
+#[derive(Default)]
+struct Group {
+    bookings: u64,
+    ungranted: u64,
+    device_ms: u64,
+    refusals: u64,
+    expired: u64,
+    timings: [Vec<u64>; TIMINGS.len()],
 }
 
-/// Usage from `since` on, grouped by `by`. Refusals are counted per token, so they appear only
-/// when grouping by token (and in the totals).
-pub(crate) fn summary(database: &Connection, since: i64, by: GroupBy) -> rusqlite::Result<Value> {
-    let mut groups: BTreeMap<Option<String>, (Group, Vec<u64>, Vec<u64>)> = BTreeMap::new();
-    let mut total = (Group::default(), Vec::new(), Vec::new());
+impl Group {
+    fn finish(self, key: Option<String>) -> Value {
+        let mut figures = json!({
+            "key": key, "requests": self.bookings + self.ungranted,
+            "bookings": self.bookings, "device_ms": self.device_ms,
+            "refusals": self.refusals, "expired": self.expired,
+        });
+        for ((field, _), values) in TIMINGS.into_iter().zip(self.timings) {
+            if field == "first_frame_ms" {
+                figures["missing_frames"] = json!(self.bookings - values.len() as u64);
+            }
+            figures[field] = json!(percentiles(values));
+        }
+        figures
+    }
+}
+
+/// Count terminal requests only. A cancellation or shutdown is never a refusal.
+/// The command and a device token's history share this classification.
+fn ungranted(
+    database: &Connection,
+    since: i64,
+    by: GroupBy,
+    token: Option<&str>,
+    reasons: &mut BTreeMap<String, u64>,
+    mut add: impl FnMut(Option<String>, String, bool, u64),
+) -> rusqlite::Result<()> {
+    let key = match by {
+        GroupBy::Mac | GroupBy::Model | GroupBy::Member => "NULL",
+        _ => by.column(),
+    };
     let mut query = database.prepare(&format!(
-        "SELECT {}, granted_ms, queue_ms, coalesce(ready_ms, attach_ms)
-         FROM usage_grants WHERE ended >= ?1 AND kind = 'booking'",
-        by.column()
+        "SELECT {key}, outcome, reason, count(*) FROM usage_ungranted
+         WHERE ended >= ?1 AND (?2 IS NULL OR token_id = ?2) GROUP BY 1, 2, 3",
     ))?;
-    let rows = query.query_map([since], |row| {
-        Ok((
-            row.get::<_, Option<String>>(0)?,
-            row.get::<_, Option<i64>>(1)?,
-            row.get::<_, Option<i64>>(2)?,
-            row.get::<_, Option<i64>>(3)?,
-        ))
-    })?;
-    for row in rows {
-        let (key, held, queue, connect) = row?;
-        let entry = groups.entry(key.clone()).or_default();
-        entry.0.key = key;
-        for (group, queues, connects) in [entry, &mut total] {
+    let mut rows = query.query(params![since, token])?;
+    while let Some(row) = rows.next()? {
+        let outcome: String = row.get(1)?;
+        let count = row.get::<_, i64>(3)? as u64;
+        let refused = matches!(outcome.as_str(), "declined" | "queue-expired");
+        if refused {
+            *reasons.entry(row.get(2)?).or_default() += count;
+        }
+        add(row.get(0)?, outcome, refused, count);
+    }
+    Ok(())
+}
+
+/// Usage from `since` on. Only hourly counts without a request ID are limited to token groups.
+pub(crate) fn summary(database: &Connection, since: i64, by: GroupBy) -> rusqlite::Result<Value> {
+    // A later grant may replace a refusal. Read both from the same snapshot.
+    let database = database.unchecked_transaction()?;
+    let mut groups: BTreeMap<Option<String>, Group> = BTreeMap::new();
+    let mut total = Group::default();
+    // The offline command can read an earlier hub's database without migrating it.
+    let previous: bool = database.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('usage_grants') WHERE name = 'requested_pool')",
+        [],
+        |row| row.get(0),
+    )?;
+    let key = if by == GroupBy::Pool && previous {
+        "NULL"
+    } else {
+        by.column()
+    };
+    let columns = TIMINGS
+        .map(|(field, _)| match field {
+            "connect_ms" => "coalesce(ready_ms, attach_ms)",
+            "request_reply_ms" if previous => "NULL",
+            _ => field,
+        })
+        .join(", ");
+    let mut query = database.prepare(&format!(
+        "SELECT {key}, granted_ms, outcome = 'expired', {columns}
+         FROM usage_grants WHERE ended >= ?1 AND kind = 'booking'",
+    ))?;
+    let mut rows = query.query([since])?;
+    while let Some(row) = rows.next()? {
+        let entry = groups.entry(row.get(0)?).or_default();
+        let held = row.get::<_, Option<i64>>(1)?.unwrap_or_default().max(0) as u64;
+        let expired = row.get::<_, bool>(2)?;
+        for group in [&mut *entry, &mut total] {
             group.bookings += 1;
-            group.device_ms += held.unwrap_or(0).max(0) as u64;
-            queues.extend(queue.map(|n| n.max(0) as u64));
-            connects.extend(connect.map(|n| n.max(0) as u64));
+            group.device_ms += held;
+            group.expired += u64::from(expired);
+        }
+        for (index, (group, all)) in entry.timings.iter_mut().zip(&mut total.timings).enumerate() {
+            if let Some(ms) = row.get::<_, Option<i64>>(index + 3)? {
+                let ms = ms.max(0) as u64;
+                group.push(ms);
+                all.push(ms);
+            }
         }
     }
     let mut refusals: BTreeMap<String, u64> = BTreeMap::new();
@@ -292,30 +474,50 @@ pub(crate) fn summary(database: &Connection, since: i64, by: GroupBy) -> rusqlit
         let count = count.max(0) as u64;
         *refusals.entry(token).or_default() += count;
         *reasons.entry(reason).or_default() += count;
-        total.0.refusals += count;
+        total.refusals += count;
     }
     if by == GroupBy::Token {
         for (token, count) in &refusals {
             let key = (token != NO_TOKEN).then(|| token.clone());
-            let entry = groups.entry(key.clone()).or_default();
-            entry.0.key = key;
-            entry.0.refusals += count;
+            groups.entry(key).or_default().refusals += count;
         }
     }
-    let finish = |(mut group, queues, connects): (Group, Vec<u64>, Vec<u64>)| {
-        group.queue_ms = percentiles(queues);
-        group.connect_ms = percentiles(connects);
-        group
-    };
-    let groups: Vec<Group> = groups.into_values().map(finish).collect();
-    Ok(json!({
+    let unattributed = total.refusals;
+    if !previous {
+        ungranted(
+            &database,
+            since,
+            by,
+            None,
+            &mut reasons,
+            |key, outcome, refused, count| {
+                for group in [groups.entry(key).or_default(), &mut total] {
+                    group.ungranted += count;
+                    if refused {
+                        group.refusals += count;
+                    }
+                    if outcome == "queue-expired" {
+                        group.expired += count;
+                    }
+                }
+            },
+        )?;
+    }
+    let mut summary = json!({
         "since": since,
         "by": by.name(),
         "minimumSamples": MIN_SAMPLES,
-        "total": finish(total),
+        "total": total.finish(None),
         "refusalReasons": reasons,
-        "groups": groups,
-    }))
+        "unattributedRefusals": unattributed,
+    });
+    summary["groups"] = Value::Array(
+        groups
+            .into_iter()
+            .map(|(key, group)| group.finish(key))
+            .collect(),
+    );
+    Ok(summary)
 }
 
 /// Connect times (ready, else attached, in milliseconds) of finished grants on Mac `host` for
@@ -347,16 +549,17 @@ pub(crate) fn token_history(
     token: &str,
     since: i64,
 ) -> rusqlite::Result<Value> {
+    let database = database.unchecked_transaction()?;
     let mut query = database.prepare_cached(
         "SELECT outcome, queue_ms, attach_ms, ready_ms, first_reply_ms, boot_reply_ms,
-                first_frame_ms, granted_ms
+                first_frame_ms, granted_ms, request_reply_ms
          FROM usage_grants WHERE token_id = ?1 AND ended >= ?2 AND kind = 'booking'
          ORDER BY ended DESC, id DESC LIMIT 100000",
     )?;
     let mut outcomes: BTreeMap<String, u64> = BTreeMap::new();
-    let mut columns: [Vec<u64>; 7] = Default::default();
+    let mut columns: [Vec<u64>; 8] = Default::default();
     let rows = query.query_map(params![token, since], |row| {
-        let mut values = [None; 7];
+        let mut values = [None; 8];
         for (index, value) in values.iter_mut().enumerate() {
             *value = row.get::<_, Option<i64>>(index + 1)?;
         }
@@ -382,6 +585,19 @@ pub(crate) fn token_history(
         let (reason, count) = row?;
         refusals.insert(reason, count.max(0) as u64);
     }
+    let unattributed = refusals.values().sum::<u64>();
+    let grants = outcomes.values().sum::<u64>();
+    let mut attempts = BTreeMap::<String, u64>::new();
+    ungranted(
+        &database,
+        since,
+        GroupBy::Outcome,
+        Some(token),
+        &mut refusals,
+        |_, outcome, _, count| {
+            *attempts.entry(outcome).or_default() += count;
+        },
+    )?;
     let [
         queue,
         attach,
@@ -390,11 +606,15 @@ pub(crate) fn token_history(
         boot_reply,
         first_frame,
         granted,
+        request_reply,
     ] = columns;
     Ok(json!({
         "since": since,
         "minimumSamples": MIN_SAMPLES,
-        "grants": granted.len(),
+        "requests": grants + attempts.values().sum::<u64>(),
+        "noGrantOutcomes": attempts,
+        "unattributedRefusals": unattributed,
+        "grants": grants,
         "outcomes": outcomes,
         "refusals": refusals,
         "totalGrantedMs": granted_total,
@@ -402,6 +622,7 @@ pub(crate) fn token_history(
         "attachMs": percentiles(attach),
         "readyMs": percentiles(ready),
         "firstReplyMs": percentiles(first_reply),
+        "requestReplyMs": percentiles(request_reply),
         "bootReplyMs": percentiles(boot_reply),
         "firstFrameMs": percentiles(first_frame),
         "grantedMs": percentiles(granted),
@@ -495,7 +716,7 @@ pub(crate) fn names(fleet: &crate::store::Fleet, by: GroupBy) -> HashMap<String,
             .into_iter()
             .map(|(id, (name, _))| (id, name))
             .collect(),
-        GroupBy::Model => HashMap::new(),
+        GroupBy::Model | GroupBy::Pool | GroupBy::Platform | GroupBy::Outcome => HashMap::new(),
     }
 }
 
@@ -565,7 +786,10 @@ pub(crate) fn write_table(
     by: GroupBy,
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
-    let rows = rows(summary, by);
+    // Keep the summary readable in a terminal. The detailed timings go below it, one
+    // stage per line, instead of another twenty columns across.
+    let mut rows = vec![headings(by)];
+    rows.extend(groups(summary).map(|(label, group)| cells(label, group)));
     let widths: Vec<usize> = (0..rows[0].len())
         .map(|column| {
             rows.iter()
@@ -588,67 +812,122 @@ pub(crate) fn write_table(
             .collect();
         writeln!(out, "{}", line.join("  ").trim_end())?;
     }
+    if summary["total"]["bookings"].as_u64().unwrap_or(0) > 0 {
+        writeln!(
+            out,
+            "\n{:<width$}  {:<16}  {:>7}  {:>9}  {:>9}",
+            by.name(),
+            "timing",
+            "samples",
+            "p50 ms",
+            "p90 ms",
+            width = widths[0]
+        )?;
+        for (label, group) in groups(summary) {
+            if group["bookings"] == 0 {
+                continue;
+            }
+            let mut label = label.replace(char::is_control, "?");
+            for (field, title) in TIMINGS {
+                let time = &group[field];
+                writeln!(
+                    out,
+                    "{label:<width$}  {title:<16}  {:>7}  {:>9}  {:>9}",
+                    figure(&time["samples"]),
+                    figure(&time["p50"]),
+                    figure(&time["p90"]),
+                    width = widths[0]
+                )?;
+                label.clear();
+            }
+        }
+    }
     Ok(())
 }
 
-/// The summary as rows of text, a header first and the total last.
-fn rows(summary: &Value, by: GroupBy) -> Vec<Vec<String>> {
-    let duration = |ms: u64| {
-        let minutes = ms / 60_000;
-        format!("{}:{:02}", minutes / 60, minutes % 60)
-    };
-    let figure = |value: &Value| value.as_u64().map_or("-".to_owned(), |n| n.to_string());
-    let row = |label: String, group: &Value| -> Vec<String> {
-        vec![
-            label,
-            figure(&group["bookings"]),
-            duration(group["device_ms"].as_u64().unwrap_or(0)),
-            figure(&group["refusals"]),
-            figure(&group["queue_ms"]["p50"]),
-            figure(&group["queue_ms"]["p90"]),
-            figure(&group["connect_ms"]["p50"]),
-            figure(&group["connect_ms"]["p90"]),
-        ]
-    };
-    let mut rows = vec![
-        [
-            by.name(),
-            "bookings",
-            "device time",
-            "refusals",
-            "queue p50 ms",
-            "queue p90 ms",
-            "connect p50 ms",
-            "connect p90 ms",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    ];
-    for group in summary["groups"].as_array().into_iter().flatten() {
-        let label = match (group["name"].as_str(), group["key"].as_str()) {
-            (Some(name), _) => name.to_owned(),
-            (None, Some(key)) => key.to_owned(),
-            (None, None) => "(none)".to_owned(),
-        };
-        rows.push(row(label, group));
-    }
-    rows.push(row("total".to_owned(), &summary["total"]));
-    rows
+fn groups(summary: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    summary["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|group| {
+            let label = group["name"]
+                .as_str()
+                .or_else(|| group["key"].as_str())
+                .unwrap_or("(none)");
+            (label, group)
+        })
+        .chain(std::iter::once(("total", &summary["total"])))
+}
+
+fn figure(value: &Value) -> String {
+    value.as_u64().map_or("-".to_owned(), |n| n.to_string())
+}
+
+// Preserve the first eight columns of existing exports.
+fn headings(by: GroupBy) -> Vec<String> {
+    [
+        by.name(),
+        "bookings",
+        "device time",
+        "refusals",
+        "queue p50 ms",
+        "queue p90 ms",
+        "connect p50 ms",
+        "connect p90 ms",
+        "expired",
+        "missing frames",
+        "requests",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+fn cells(label: &str, group: &Value) -> Vec<String> {
+    let minutes = group["device_ms"].as_u64().unwrap_or(0) / 60_000;
+    vec![
+        label.to_owned(),
+        figure(&group["bookings"]),
+        format!("{}:{:02}", minutes / 60, minutes % 60),
+        figure(&group["refusals"]),
+        figure(&group["queue_ms"]["p50"]),
+        figure(&group["queue_ms"]["p90"]),
+        figure(&group["connect_ms"]["p50"]),
+        figure(&group["connect_ms"]["p90"]),
+        figure(&group["expired"]),
+        figure(&group["missing_frames"]),
+        figure(&group["requests"]),
+    ]
 }
 
 /// The summary as comma-separated values, safe to open in a spreadsheet. A figure that is not
 /// known is an empty cell.
 pub(crate) fn csv(summary: &Value, by: GroupBy) -> String {
-    rows(summary, by)
-        .iter()
-        .map(|cells| {
-            let cells: Vec<&str> = cells
-                .iter()
-                .map(|cell| if cell == "-" { "" } else { cell })
-                .collect();
-            crate::journal::csv_line(&cells) + "\n"
-        })
-        .collect()
+    let mut header = headings(by);
+    let mut extra = vec![];
+    for (field, title) in TIMINGS {
+        header.push(format!("{title} samples"));
+        extra.push((field, "samples"));
+        if !matches!(field, "queue_ms" | "connect_ms") {
+            for rank in ["p50", "p90"] {
+                header.push(format!("{title} {rank} ms"));
+                extra.push((field, rank));
+            }
+        }
+    }
+    let mut output = crate::journal::csv_line(&header) + "\n";
+    for (label, group) in groups(summary) {
+        let mut row = cells(label, group);
+        row.extend(extra.iter().map(|&(field, key)| figure(&group[field][key])));
+        for cell in &mut row[1..] {
+            if cell == "-" {
+                cell.clear();
+            }
+        }
+        output.push_str(&crate::journal::csv_line(&row));
+        output.push('\n');
+    }
+    output
 }
 
 /// How long connect figures for one Mac and model are reused before they are read again.

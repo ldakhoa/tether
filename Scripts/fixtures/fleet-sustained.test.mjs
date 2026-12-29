@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { ledger, recovery, soft, sustained, sustainedSeconds } from './fleet-sustained.mjs'
+import { ledger, recovery, requestUsage, soft, sustained, sustainedSeconds } from './fleet-sustained.mjs'
 
 function folder(context) {
     const directory = mkdtempSync(join(tmpdir(), 'tf-sustained-test-'))
@@ -104,4 +104,75 @@ test('a refused or lost reply becomes an error value instead of ending the run',
     const refused = await soft(async () => { throw new Error('connect_device: already in use' + 'x'.repeat(500)) })('s', 'connect_device')
     assert.match(refused.error, /^connect_device: already in use/)
     assert.ok(refused.error.length <= 200)
+})
+
+test('ten requests agree with booking usage by pool, platform and outcome', () => {
+    // The same counts as the hub fixture. Its extra historical refusal carries no request ID.
+    const mobile = { client: 'one', pool: 'mobile', platform: 'ios' }
+    const lab = { client: 'one', pool: 'lab', platform: 'android' }
+    const rows = [
+        { ...mobile, request: 0, outcome: 'declined' },
+        { ...mobile, request: 0, stage: 'worker-report' },
+        { ...mobile, request: 0, stage: 'pending' },
+        ...Array.from({ length: 5 }, (_, n) => ({ ...mobile, platform: n === 1 ? 'iPadOS' : 'iOS',
+            request: n, outcome: 'ended', granted: true,
+            device_ms: 60_000, grant_ms: n * 100, request_reply_ms: (n + 1) * 500, first_frame_ms: (n + 1) * 100 })),
+        { ...mobile, request: 0, outcome: 'expired', granted: true, device_ms: 100 },
+        { ...lab, platform: 'Android', request: 5, outcome: 'expired', granted: true, device_ms: 15_000 },
+        { ...lab, request: 6, outcome: 'cancelled', granted: true, device_ms: 5_000 },
+        { ...lab, request: 7, outcome: 'declined' },
+        { ...lab, request: 7, outcome: 'declined' },
+        { ...lab, request: 8, outcome: 'declined' },
+        { ...lab, request: 8, outcome: 'queue-expired', queued: true },
+        { ...lab, request: 9, outcome: 'cancelled-before-grant', queued: true },
+    ]
+    for (const [by, name] of [['pool', 'mobile'], ['platform', 'ios'], ['outcome', 'ended']]) {
+        const { total, groups } = requestUsage(rows, by)
+        assert.deepEqual([total.requests, total.bookings, total.refusals, total.expired, total.missing_frames, total.device_ms],
+            [10, 7, 2, 2, 2, 320_000])
+        const group = groups.find(group => group.key === name)
+        assert.equal(group.requests, 5)
+        assert.equal(group.grant_ms.samples, 5) // The zero observation counts.
+        assert.deepEqual([group.request_reply_ms.samples, group.request_reply_ms.p50, group.request_reply_ms.p90], [5, 1500, 2500])
+        assert.deepEqual([group.first_frame_ms.samples, group.first_frame_ms.p50, group.first_frame_ms.p90], [5, 300, 500])
+        assert.equal(groups.reduce((sum, group) => sum + group.requests, 0), 10)
+        if (by === 'platform') assert.equal(groups.find(row => row.key === 'android').requests, 5)
+    }
+    const sparse = requestUsage(rows.filter(row => row.request !== 4)).total.request_reply_ms
+    assert.deepEqual([sparse.samples, sparse.p50, sparse.p90], [4, null, null])
+})
+
+test('a failed watch retains its grant and a client timeout has no zero-time sample', async context => {
+    const directory = folder(context)
+    let now = 0, calls = 0, releases = 0
+    const call = async (_session, tool) => {
+        if (tool === 'connect_device') {
+            if (++calls === 7) {
+                now = 100_000
+                return { timedOut: true }
+            }
+            now += [0, 100, 200, 300, 400, 600][calls - 1]
+            return { watchUrl: 'synthetic' }
+        }
+        if (tool === 'disconnect_device') releases++
+        return {}
+    }
+    const summary = await sustained({ seconds: 90, clients: [{ name: 'one', call }], target: {}, ledger: ledger(directory),
+        now: () => now, sleep: async ms => { now += ms },
+        watch: async (_, sample, during) => {
+            if (calls === 6) return undefined
+            now += 50
+            sample.received = now
+            await during(() => {})
+            return 1
+        },
+    })
+    assert.deepEqual([summary.requests, summary.bookings, summary.turns, summary.errors, summary.expired, releases], [7, 6, 5, 1, 1, 6])
+    assert.deepEqual([summary.grantSamples, summary.grantMedianMs, summary.grantP90Ms], [6, 200, 600])
+    assert.deepEqual([summary.replySamples, summary.requestReplyMedianMs, summary.requestReplyP90Ms], [5, 250, 450])
+    assert.deepEqual([summary.missingFrames, summary.frameSamples, summary.firstFrameP90Ms], [1, 5, 50])
+    const events = readFileSync(join(directory, 'events.csv'), 'utf8').split('\n').filter(line => line.includes(',request_finished,'))
+    assert.equal(events.length, 7)
+    assert.match(events[5], /outcome=failed,grant_ms=600,first_frame_ms=,request_reply_ms=,/)
+    assert.match(events[6], /outcome=connection-timeout,grant_ms=,/)
 })
