@@ -55,10 +55,10 @@ See `reference.md` beside this file for each tool's arguments.
   `describe_ui` with `reach` checks targets without tapping. A reachable point is not proof of an effect.
 - Use coordinates only for content missing from the tree. Take them from a fresh `screenshot`.
 - Text: `fill` completes several fields at once (`fields` holds `label`, `identifier` or `ref`
-  and `text` for each; `submit=true` presses Return after the last). A ref read before the
-  keyboard came up still names its field or button once the form has moved. `type_text` types into
-  the focused field (`clear=true` replaces it, Android 13+ on emulators). Only when safe to submit, use `press_key` with `key=ime_action` for the field's action. Otherwise `press_key` sends one key
-  (return, tab, escape, a letter) with `modifiers` held. On a simulator, text the US keyboard layout cannot type goes in through the pasteboard, only while Simulator's Automatically Sync Pasteboard is off on the Mac; the refusal says so. An Android emulator with a window of its own takes only what its keys type, for the same reason. `copy_selection` (`cut`) returns what is selected on the device and `set_clipboard` puts text on its clipboard, on simulators and Android emulators.
+  and `text` per field). A ref follows its field or button when the keyboard moves the form. `submit=true` presses Return after the last field. `type_text` edits the focused field. `clear=true` replaces its contents (Android 13+ on emulators).
+  `press_key` sends a single key (return, tab, escape, a letter) with optional `modifiers`. Use `key=ime_action` only when safe to submit. On iPhone and iPad simulators, `typing: keys` uses the US keyboard.
+  If the Mac has no apps enabled for direct typing, the default `auto` route pastes text outside the US layout only when Simulator's Automatically Sync Pasteboard is off. If direct typing is enabled on the Mac, `auto` can clear the field before an edit fails in the sandbox. Leave `clear` off on retries.
+  A windowed Android emulator takes only what its keys type. On simulators and Android emulators, `copy_selection` (`cut`) returns the selection and `set_clipboard` puts text on the device clipboard.
 - `scroll` reveals more content in the chosen `direction`. Use `until` for a target and `inside` for a container.
   `drag` between refs using `from` and `to`. Use `set_slider` with a target percentage or `gesture` for timed or multi-finger paths.
 - `swipe` takes `from_x`, `from_y`, `to_x`, `to_y` or a curved `path`. For `pinch`, a `scale` above 1 zooms in.

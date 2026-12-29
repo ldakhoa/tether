@@ -3009,7 +3009,12 @@ async fn type_text(
         && session.device().kind == DeviceKind::Simulator
         && crate::keyboard::keystrokes_for(text).is_none()
     {
-        return Err(ToolFailure::Failed(crate::flow::KEYS_US_ONLY.into()));
+        let warning = if session.capabilities().contains(Capabilities::SANDBOXED) {
+            crate::flow::KEYS_US_ONLY_SANDBOX
+        } else {
+            crate::flow::KEYS_US_ONLY
+        };
+        return Err(ToolFailure::Failed(warning.into()));
     }
     if let Some(hardware) = hardware {
         if clear {

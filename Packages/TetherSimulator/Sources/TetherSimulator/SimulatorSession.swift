@@ -757,6 +757,16 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         }
     }
 
+    static func keystrokes(for text: String, capabilities: DeviceCapabilities) throws -> [Keystroke] {
+        guard let strokes = USKeyboardLayout.keystrokes(for: text) else {
+            if capabilities.contains(.sandboxed) {
+                throw DeviceError.operationFailed("Typing with keys enters US keyboard characters only. The simulator sandbox blocks direct typing. If no apps are enabled for direct typing on this Mac, try auto without clear to paste.")
+            }
+            throw DeviceError.operationFailed("Typing with keys enters US keyboard characters only. Use auto typing for this text.")
+        }
+        return strokes
+    }
+
     /// Typing over the route a run asked for. `.direct` needs the operator's list, like the
     /// automatic route for other scripts, and then sends every character that way. `.keys` never
     /// leaves the keyboard, so text the US layout cannot make is refused.
@@ -764,9 +774,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
         switch route {
         case .keys:
-            guard let strokes = USKeyboardLayout.keystrokes(for: text) else {
-                throw DeviceError.operationFailed("Typing with keys enters US keyboard characters only. Use auto typing for this text.")
-            }
+            let strokes = try Self.keystrokes(for: text, capabilities: capabilities)
             try await typeKeys(text, strokes)
         case .direct, .directReplace:
             guard device.platform == .iOS || device.platform == .iPadOS else {

@@ -35,6 +35,7 @@ const DIRECT_ELSEWHERE: &str =
     "This device does not support direct typing outside an iOS or iPadOS simulator.";
 pub(crate) const KEYS_US_ONLY: &str =
     "Typing with keys enters US keyboard characters only. Use auto typing for this text.";
+pub(crate) const KEYS_US_ONLY_SANDBOX: &str = "Typing with keys enters US keyboard characters only. The simulator sandbox blocks direct typing. If no apps are enabled for direct typing on this Mac, try auto without clear to paste.";
 
 pub fn paste_warning(tool: &str, message: &str) -> Option<&'static str> {
     match (tool, message) {
@@ -50,6 +51,7 @@ pub fn paste_warning(tool: &str, message: &str) -> Option<&'static str> {
         ("type_text", DIRECT_NOT_LISTED) => Some(DIRECT_NOT_LISTED),
         ("type_text", DIRECT_ELSEWHERE) => Some(DIRECT_ELSEWHERE),
         ("type_text", KEYS_US_ONLY) => Some(KEYS_US_ONLY),
+        ("type_text", KEYS_US_ONLY_SANDBOX) => Some(KEYS_US_ONLY_SANDBOX),
         _ => None,
     }
 }

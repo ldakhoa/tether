@@ -258,8 +258,9 @@ Tether may offer more tools than this file lists.
 - `scroll`: `direction`* (`up` | `down` | `left` | `right`), `distance` (0 to 1), `until` (target), `inside` (container), `max_passes` (1–50, default 10), `stop_before_lift` (reduce gliding). Use the same selectors as `drag`. With `until` it drags without momentum: straight to a target the tree already places beyond the edge, even against `direction`, otherwise a page at a time with overlap. It fails as soon as the content stops moving and names the end it reached; `distance` then caps each drag.
 - `type_text`: `text`*, `clear` (replace the focused field; Android emulators need Android 13+
   with the helper), `submit` (hardware Return). Set `layout` for explicit hardware keystrokes. By default a simulator is typed to
-  with the US keyboard layout; text it has no key for goes in through the pasteboard, only while
-  Simulator's Automatically Sync Pasteboard is off on the Mac, and is refused otherwise.
+  with the US keyboard layout. On iPhone and iPad simulators, when no apps are enabled for direct
+  typing, `auto` pastes other text only while Simulator's Automatically Sync Pasteboard is off
+  on the Mac. With sync on, Tether refuses to paste.
   `typing` (`auto`, `direct` with the Mac's opt-in, `keys` for US characters) picks the route.
   With `direct` and `clear: true`, the app gets a single replacement. A refused edit sends no
   Delete or Return. The simulator sandbox does not support `direct`, even with the Mac's opt-in.
@@ -1245,7 +1246,10 @@ tether-fleet device disconnect ci
   keeps a disposable device for later bookings and ends the hold. They take the words of the local
   `tether` commands; `device logs --help` lists one command's options. A Linux worker's emulator
   refuses some steps with a sentence that says so: do not retry them there.
-  `--typing direct|keys` picks how `device type` enters text.
+  `--typing direct|keys` picks how `device type` enters text. If `keys` refuses a character
+  on a sandboxed simulator and the host has no apps enabled for direct typing, try `auto`
+  without `--clear` to paste. With direct typing enabled on the host, `auto` with `--clear`
+  can empty the field before the sandbox blocks the edit.
 - Pass `--lease-seconds`: without it the hub's default length applies, or 10 minutes if it has none.
   The hub's own limit decides (one hour unless changed); its refusal says what it is.
 - More actions: `tap --label Tags --at 0.9,0.5` for a place inside an element, `rotate`,

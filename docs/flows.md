@@ -47,7 +47,12 @@ runs one file at a time. The report stays in file order. All device names and id
 distinct booted devices before any action starts, even when there are fewer files than devices.
 The usual holds and approval prompts still apply. There is no automatic retry on another device.
 
-On Apple simulators, characters outside the US keyboard layout may require Paste.
+On an iPhone or iPad simulator, `--typing keys` checks that the US keyboard can enter the
+entire string before clearing a field. If the host has no apps enabled for direct typing,
+the default `auto` route pastes other text when Simulator's Automatically Sync Pasteboard
+is off. Try it without `clear`. With direct typing enabled on the host, `auto` with
+`clear: true` can empty the field before a direct edit fails in the simulator sandbox.
+
 For trusted test apps, the host can enable [direct typing](remote.md#direct-unicode-typing)
 to avoid both pasteboards. WKWebView requires a separate opt-in that also checks
 multi-character printable ASCII. Launch the app through that host and tap the field first.
