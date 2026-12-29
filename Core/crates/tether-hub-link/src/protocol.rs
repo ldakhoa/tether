@@ -150,6 +150,9 @@ pub const FEATURE_LEASE_PORTS: &str = "lease_ports_v1";
 /// The Mac refuses port rules outside the ports a channel names for its pool. A hub whose pool
 /// names ports gives ports only to a Mac that lists this.
 pub const FEATURE_LEASE_PORT_LIST: &str = "lease_port_list_v1";
+/// The host's own policy permits a private reverse rule for Metro. Availability only.
+pub const FEATURE_LEASE_METRO: &str = "lease_metro_v1";
+pub const METRO_PORT: u16 = 8081;
 /// The Mac lends adb for each Android device a client holds. Sent only when the owner turned it
 /// on.
 pub const FEATURE_LEASE_ADB: &str = "lease_adb_v1";

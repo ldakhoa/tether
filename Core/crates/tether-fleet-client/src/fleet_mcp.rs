@@ -35,7 +35,7 @@ pub const PHYSICAL: Opt = Opt::flag(
 );
 pub const ALLOW_INSTALLS: Opt = Opt::flag(
     "allow-installs",
-    "With fleet --allow-devices: let the agent request installation of library builds by ID, subject to Mac approval.",
+    "With fleet --allow-devices, request installation of library builds by ID, subject to Mac approval. Preload requires a private booking. With --share-live, share the Watch link before calling install_app.",
 );
 pub const ALLOW_PRIVATE_DOWNLOADS: Opt = Opt::flag(
     "allow-private-downloads",
@@ -639,6 +639,7 @@ impl Fleet {
             )
         {
             if call.name == "connect_device" {
+                devices.check_preload(&arguments)?;
                 let waits = self
                     .waits_for(&arguments)
                     .map_err(|message| McpError::invalid_params(message, None))?;

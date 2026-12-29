@@ -375,6 +375,9 @@ impl Route {
     }
 }
 
+#[path = "../library/archives.rs"]
+#[allow(dead_code)]
+mod archives;
 use super::fixtures::{apk, jpeg, mp4, png, webp};
 use Who::*;
 
@@ -1119,7 +1122,7 @@ fn bookings() -> Vec<Route> {
         format!("/api/v1/bookings/{id}{action}")
     };
     let choose = |lease: u64| json!({"sessionId":"{sim}","revision":"{sim_rev}","label":"Nightly","meta":{"ticket":"QA-1"},"leaseSeconds":lease,"maxLeaseSeconds":1200,"waitSeconds":30});
-    let waiting = json!({"sessionId":"{sim}","revision":"{sim_rev}","leaseSeconds":60,"waitSeconds":300,"runId":run});
+    let waiting = json!({"sessionId":"{sim}","revision":"{sim_rev}","leaseSeconds":60,"waitSeconds":300,"runId":run,"preloadBuildId":"#{sim_build}"});
     let missing = json!({"sessionId":"{sim}","revision":ANY_REVISION,"leaseSeconds":60});
     let post = |route: Route, id: &str, action: &str, status, body: Value| {
         route
@@ -1137,6 +1140,12 @@ fn bookings() -> Vec<Route> {
     );
     let mut routes = Vec::new();
 
+    routes.push(
+        Route::new("POST /api/v1/builds")
+            .call(Admin, "/api/v1/builds", 201)
+            .form("Notes.app.zip", archives::simulator_bundle(), &[])
+            .save("sim_build", "/id"),
+    );
     let make = Route::new("POST /api/v1/bookings/:id");
     let route = post(make, &first, "", 200, choose(600))
         .header("tether-agent-label", "\"contract-agent 1a2b\"");
