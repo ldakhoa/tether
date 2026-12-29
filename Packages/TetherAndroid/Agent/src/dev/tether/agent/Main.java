@@ -266,7 +266,7 @@ public final class Main {
             Surface inputSurface = null;
             MirrorSession mirror = null;
             try {
-                codec = createEncoder(videoW, videoH, DEFAULT_BITRATE);
+                codec = createEncoder(videoW, videoH, DEFAULT_BITRATE, true);
                 inputSurface = codec.createInputSurface();
                 codec.start();
                 mirror = startMirror(current, videoW, videoH, inputSurface);
@@ -363,13 +363,14 @@ public final class Main {
         return new int[]{w, h};
     }
 
-    private static MediaFormat buildEncoderFormat(int width, int height, int bitrate, boolean lowLatencyExtras) {
+    private static MediaFormat buildEncoderFormat(int width, int height, int bitrate,
+                                                  boolean lowLatencyExtras, boolean repeatFrames) {
         MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, DEFAULT_FPS);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
-        format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
+        if (repeatFrames) format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
         if (Build.VERSION.SDK_INT >= 29) {
             format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) DEFAULT_FPS);
             if (lowLatencyExtras) {
@@ -385,18 +386,20 @@ public final class Main {
         return format;
     }
 
-    static MediaCodec createEncoder(int width, int height, int bitrate) throws IOException {
+    static MediaCodec createEncoder(int width, int height, int bitrate, boolean repeatFrames) throws IOException {
         // 1. Hardware AVC encoder with realtime low-latency hints.
         try {
             MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             try {
-                codec.configure(buildEncoderFormat(width, height, bitrate, true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                codec.configure(buildEncoderFormat(width, height, bitrate, true, repeatFrames),
+                        null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 return codec;
             } catch (Throwable ignored) {
                 // Retry without optional vendor low-latency keys (some OEM drivers reject KEY_LATENCY).
                 try {
                     codec.reset();
-                    codec.configure(buildEncoderFormat(width, height, bitrate, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    codec.configure(buildEncoderFormat(width, height, bitrate, false, repeatFrames),
+                            null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                     return codec;
                 } catch (Throwable retryFailed) {
                     codec.release();
@@ -409,7 +412,8 @@ public final class Main {
         for (String name : new String[]{"c2.android.avc.encoder", "OMX.google.h264.encoder"}) {
             try {
                 MediaCodec sw = MediaCodec.createByCodecName(name);
-                sw.configure(buildEncoderFormat(width, height, bitrate, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                sw.configure(buildEncoderFormat(width, height, bitrate, false, repeatFrames),
+                        null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 return sw;
             } catch (Throwable ignored) {
             }
