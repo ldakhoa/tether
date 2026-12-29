@@ -234,6 +234,12 @@ fn describe(
         "serviceTier": entry["service_tier"], "model": entry["model"], "capabilities": capabilities,
         "hidden": entry["hidden"] == true, "favorite": entry["favorite"] == true,
     });
+    summary["metro"] = booking::metro::offer(
+        &summary,
+        host["agents_excluded"] != true
+            && host["metro_port"] == true
+            && capabilities.contains(&Feature::Ports.name()),
+    );
     // What the Mac says of its devices, left out when it says nothing.
     if let Some(tags) = entry.get("tags") {
         summary["tags"] = tags.clone();
@@ -1732,38 +1738,40 @@ pub(super) async fn library_file(
 /// The build `id`, whatever device it is for.
 async fn stored_file(shared: &Arc<Shared>, id: i64) -> Result<LibraryFile, &'static str> {
     let shared = shared.clone();
-    tokio::task::spawn_blocking(move || {
-        let database = shared.history.database();
-        let download = library::download(&database, "builds", id, crate::fleet::now())
-            .map_err(|_| "Choose an existing build whose review is not Done.")?;
-        let info = library::build(&database, id, &library::Contributors::new())
-            .map_err(|_| "No such build.")?;
-        let platform = match info["platform"].as_str() {
-            Some("ios") => Platform::Ios,
-            Some("android") => Platform::Android,
-            _ => return Err("No such build."),
-        };
-        let size = info["bytes"]
-            .as_u64()
-            .filter(|size| (1..=build::LIMIT).contains(size))
-            .ok_or("Choose a build no larger than 500 MiB.")?;
-        Ok(LibraryFile {
-            name: download.file,
-            digest: library::archive_digest(&database, id)
-                .map_err(|_| "Cannot check the build digest.")?,
-            bytes: size,
-            bundle: info["bundle_id"].as_str().map(str::to_owned),
-            abis: info["abis"].as_array().map(|list| {
-                let names: Vec<_> = list.iter().filter_map(Value::as_str).collect();
-                names.join(",")
-            }),
-            platform,
-            for_devices: info["target"] == "device",
-            minimum_os: info["minimum_os"].as_str().map(str::to_owned),
-        })
+    tokio::task::spawn_blocking(move || stored_file_in(&shared.history.database(), id))
+        .await
+        .map_err(|_| "The build library is unavailable.")?
+}
+
+/// Bookings already hold the database when they check a new pin.
+fn stored_file_in(database: &rusqlite::Connection, id: i64) -> Result<LibraryFile, &'static str> {
+    let download = library::download(database, "builds", id, crate::fleet::now())
+        .map_err(|_| "Choose an existing build whose review is not Done.")?;
+    let info = library::build(database, id, &library::Contributors::new())
+        .map_err(|_| "No such build.")?;
+    let platform = match info["platform"].as_str() {
+        Some("ios") => Platform::Ios,
+        Some("android") => Platform::Android,
+        _ => return Err("No such build."),
+    };
+    let size = info["bytes"]
+        .as_u64()
+        .filter(|size| (1..=build::LIMIT).contains(size))
+        .ok_or("Choose a build no larger than 500 MiB.")?;
+    Ok(LibraryFile {
+        name: download.file,
+        digest: library::archive_digest(database, id)
+            .map_err(|_| "Cannot check the build digest.")?,
+        bytes: size,
+        bundle: info["bundle_id"].as_str().map(str::to_owned),
+        abis: info["abis"].as_array().map(|list| {
+            let names: Vec<_> = list.iter().filter_map(Value::as_str).collect();
+            names.join(",")
+        }),
+        platform,
+        for_devices: info["target"] == "device",
+        minimum_os: info["minimum_os"].as_str().map(str::to_owned),
     })
-    .await
-    .map_err(|_| "The build library is unavailable.")?
 }
 
 /// Sends a stored build to the Mac for `install_app`, in one of `owner`'s turns to read builds.

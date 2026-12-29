@@ -210,6 +210,7 @@ fn the_page_names_the_route_and_what_a_mac_says_it_offers() {
         protocol::FEATURE_LEASE_FILES,
         protocol::FEATURE_LEASE_PORTS,
         protocol::FEATURE_LEASE_PORT_LIST,
+        protocol::FEATURE_LEASE_METRO,
         protocol::FEATURE_LEASE_ADB,
         protocol::FEATURE_LEASE_COMMANDS,
         protocol::FEATURE_LEASE_EGRESS,
