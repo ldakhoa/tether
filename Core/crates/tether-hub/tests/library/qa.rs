@@ -73,6 +73,47 @@ async fn wait_session(fleet: &Fleet, cookie: &str, id: &str) {
 }
 
 #[tokio::test]
+async fn interrupted_archives_leave_only_the_build_under_review() {
+    let mut fleet = Fleet::start("qa-archive").await;
+    let owner = admin(&fleet).await;
+    let build = add(&fleet, &owner).await;
+    let file = format!("/api/v1/builds/{}/file", build["id"]);
+    let original = fleet.get(&file, &owner).await;
+    assert_eq!(original.status, StatusCode::OK);
+    let zip = simulator_bundle();
+    for (name, partial) in [
+        ("Notes.app.zip", &zip[..zip.len() / 2]),
+        ("Notes.tar.gz", &b"\x1f\x8b\x08\x00"[..]),
+    ] {
+        let reply = upload(
+            &fleet,
+            &owner,
+            "/api/v1/builds",
+            multipart(name, partial, &[]),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{name}");
+        assert_eq!(count(&fleet), 1);
+        let list = ok(fleet.get("/api/v1/builds", &owner).await);
+        assert_eq!(list["total"], 1);
+        assert_eq!(list["items"][0]["id"], build["id"]);
+        assert_eq!(fleet.get(&file, &owner).await.body, original.body);
+    }
+    let next = ok(upload(
+        &fleet,
+        &owner,
+        "/api/v1/builds",
+        multipart("Notes.app.zip", &zip, &[]),
+    )
+    .await);
+    assert_ne!(next["id"], build["id"]);
+    assert_eq!(next["platform"], "ios");
+    assert_ne!(next["app_id"], build["app_id"]);
+    assert_eq!(count(&fleet), 2);
+    fleet.stop().await;
+}
+
+#[tokio::test]
 async fn qa_install_and_reset_are_granted_once_only_to_the_confirmed_cold_or_resumed_target() {
     for ios in [false, true] {
         let mut fleet = Fleet::start(if ios { "qa-ios" } else { "qa-android" }).await;
