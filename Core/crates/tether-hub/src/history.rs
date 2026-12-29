@@ -147,6 +147,13 @@ pub(crate) const MIGRATIONS: &[&str] = &[
      );
      CREATE INDEX usage_ungranted_by_end ON usage_ungranted (ended);
      CREATE INDEX usage_ungranted_by_token ON usage_ungranted (token_id, ended);",
+    // An older reply need not be a success. A cleanup can finish after the grant row
+    // was written. Only a pending confirmation has a temporary generation to match.
+    "ALTER TABLE usage_grants ADD COLUMN first_reply_failed INTEGER;
+     ALTER TABLE usage_grants ADD COLUMN request_success_ms INTEGER;
+     ALTER TABLE usage_grants ADD COLUMN cleanup_state TEXT;
+     ALTER TABLE usage_grants ADD COLUMN cleanup_ms INTEGER;
+     ALTER TABLE usage_grants ADD COLUMN cleanup_generation TEXT;",
 ];
 
 /// One report, as the hub records it.

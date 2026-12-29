@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chartRows, displayTime, groups, metrics, usagePath, usageView } from '../Web/src/bookingUsage.ts';
+import { chartRows, displayTime, groups, metricNotes, metrics, usagePath, usageView } from '../Web/src/bookingUsage.ts';
 
 const few = { samples: 4, p50: null, p90: null };
 const total = { name: null, key: null, bookings: 2, device_ms: 200, refusals: 1, queue_ms: few, connect_ms: few };
@@ -46,6 +46,25 @@ test('a missing reply or frame never becomes an instant one in the usage chart',
   assert.equal(chartRows(data, 'expired', 'p50')[0].text, '1');
   // An earlier hub has no measurement for this stage at all.
   assert.equal(chartRows([total], 'request_reply_ms', 'p90')[0].text, 'Unavailable');
+});
+
+test('a forwarded error, a successful command and a confirmed cleanup are separate observations', () => {
+  const measured = { ...total, bookings: 5, failed_first_replies: 2, unknown_first_replies: 1,
+    request_reply_ms: { samples: 5, p50: 1500, p90: 2500 }, request_success_ms: few,
+    cleanup_ms: { samples: 5, p50: 25, p90: 100 }, cleanup_confirmed: 5,
+    release_observed: 0, cleanup_pending: 0, cleanup_unconfirmed: 0 };
+  for (const key of ['request_success_ms', 'cleanup_ms', 'failed_first_replies', 'unknown_first_replies',
+    'cleanup_confirmed', 'release_observed', 'cleanup_pending', 'cleanup_unconfirmed'] as const) {
+    assert.ok(metrics[key]);
+    assert.equal(chartRows([total], key, 'p50')[0].text, 'Unavailable');
+  }
+  assert.equal(chartRows([measured], 'request_reply_ms', 'p50')[0].text, '1.5 s');
+  assert.equal(chartRows([measured], 'request_success_ms', 'p50')[0].text, 'Too few samples');
+  assert.equal(chartRows([measured], 'failed_first_replies', 'p50')[0].text, '2');
+  assert.equal(chartRows([measured], 'cleanup_ms', 'p90')[0].text, '100 ms');
+  assert.equal(chartRows([measured], 'release_observed', 'p50')[0].text, '0');
+  assert.match(metricNotes.request_success_ms!, /command/);
+  assert.match(metricNotes.release_observed!, /confirm/);
 });
 
 test('a period with only refusals offers the token chart even when the current group has no rows', () => {

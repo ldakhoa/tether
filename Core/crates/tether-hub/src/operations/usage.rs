@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::bookings::{Ending, Facts, Requested};
+use super::bookings::{Cleanup, Ending, Facts, Requested};
 
 /// The most finished grants kept, whatever their age.
 pub const MAX_GRANT_ROWS: i64 = 200_000;
@@ -56,6 +56,7 @@ pub(crate) type Refusal = (i64, String, &'static str);
 #[derive(Default)]
 pub(crate) struct Pending {
     grants: VecDeque<Grant>,
+    cleanups: HashMap<(String, uuid::Uuid), Cleanup>,
     attempts: HashMap<String, Attempt>,
     refusals: HashMap<Refusal, u64>,
     pub(crate) dropped: u64,
@@ -67,6 +68,18 @@ impl Pending {
             self.dropped += 1;
         } else {
             self.grants.push_back(grant);
+        }
+    }
+
+    pub(crate) fn cleanup(&mut self, hash: String, generation: uuid::Uuid, result: Cleanup) {
+        let key = (hash, generation);
+        if matches!(result, Cleanup::Pending(_)) || self.cleanups.contains_key(&key) {
+            return;
+        }
+        if self.cleanups.len() >= QUEUE_LIMIT {
+            self.dropped += 1;
+        } else {
+            self.cleanups.insert(key, result);
         }
     }
 
@@ -97,6 +110,7 @@ impl Pending {
     pub(crate) fn take(&mut self) -> Batch {
         Batch {
             grants: self.grants.drain(..).collect(),
+            cleanups: std::mem::take(&mut self.cleanups),
             attempts: self.attempts.drain().map(|(_, value)| value).collect(),
             refusals: self.refusals.drain().collect(),
         }
@@ -107,6 +121,10 @@ impl Pending {
         let newer = std::mem::take(&mut self.grants);
         for grant in batch.grants.into_iter().chain(newer) {
             self.grant(grant);
+        }
+        let newer = std::mem::take(&mut self.cleanups);
+        for ((hash, generation), result) in batch.cleanups.into_iter().chain(newer) {
+            self.cleanup(hash, generation, result);
         }
         let newer = std::mem::take(&mut self.attempts);
         for attempt in batch.attempts.into_iter().chain(newer.into_values()) {
@@ -126,17 +144,35 @@ impl Pending {
 
 pub(crate) struct Batch {
     pub grants: Vec<Grant>,
+    cleanups: HashMap<(String, uuid::Uuid), Cleanup>,
     pub attempts: Vec<Attempt>,
     pub refusals: Vec<(Refusal, u64)>,
 }
 
 impl Batch {
     pub(crate) fn is_empty(&self) -> bool {
-        self.grants.is_empty() && self.attempts.is_empty() && self.refusals.is_empty()
+        self.grants.is_empty()
+            && self.cleanups.is_empty()
+            && self.attempts.is_empty()
+            && self.refusals.is_empty()
     }
 
     pub(crate) fn insert(&self, transaction: &Connection) -> rusqlite::Result<()> {
         insert(transaction, &self.grants, &self.refusals)?;
+        if !self.cleanups.is_empty() {
+            let mut complete = transaction.prepare_cached(
+                "UPDATE usage_grants SET cleanup_state=?3, cleanup_ms=?4, cleanup_generation=NULL
+                 WHERE request_hash=?1 AND cleanup_generation=?2 AND cleanup_state='pending'",
+            )?;
+            for ((hash, generation), result) in &self.cleanups {
+                complete.execute(params![
+                    hash,
+                    generation.to_string(),
+                    result.state(),
+                    result.ms()
+                ])?;
+            }
+        }
         if self.attempts.is_empty() {
             return Ok(());
         }
@@ -178,6 +214,31 @@ fn number(value: Option<u64>) -> Option<i64> {
     value.map(|n| i64::try_from(n).unwrap_or(i64::MAX))
 }
 
+impl Cleanup {
+    fn state(self) -> &'static str {
+        match self {
+            Self::Pending(_) => "pending",
+            Self::Confirmed(_) => "confirmed",
+            Self::Observed => "observed",
+            Self::Unconfirmed => "unconfirmed",
+        }
+    }
+
+    fn ms(self) -> Option<i64> {
+        match self {
+            Self::Confirmed(ms) => number(ms),
+            _ => None,
+        }
+    }
+
+    fn generation(self) -> Option<String> {
+        match self {
+            Self::Pending(id) => Some(id.to_string()),
+            _ => None,
+        }
+    }
+}
+
 /// Writes finished grants and refusal counts. Call it inside the writer's transaction.
 pub(crate) fn insert(
     transaction: &Connection,
@@ -192,9 +253,10 @@ pub(crate) fn insert(
                 (started, ended, host_id, model, platform, token_id, member_id, run_id, outcome,
                  reason, queue_ms, attach_ms, ready_ms, first_reply_ms, boot_reply_ms,
                  first_frame_ms, granted_ms, kind, host_label, device_id, device_label,
-                 requested_pool, request_reply_ms, request_hash)
+                 requested_pool, request_reply_ms, request_hash, first_reply_failed,
+                 request_success_ms, cleanup_state, cleanup_ms, cleanup_generation)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                    ?18, ?19, ?20, ?21, ?22, ?23, ?24
+                    ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29
              WHERE NOT EXISTS (SELECT 1 FROM usage_grants WHERE request_hash = ?24)",
         )?;
         let mut supersede =
@@ -230,6 +292,11 @@ pub(crate) fn insert(
                 request.and_then(|r| r.pool.as_deref()),
                 number(ending.request_reply_ms),
                 request.map(|r| &r.hash),
+                ending.first_reply_failed,
+                number(ending.request_success_ms),
+                ending.cleanup.map(Cleanup::state),
+                ending.cleanup.and_then(Cleanup::ms),
+                ending.cleanup.and_then(Cleanup::generation),
             ])?;
         }
         let mut count = transaction.prepare_cached(
@@ -341,7 +408,7 @@ impl GroupBy {
 }
 
 /// The JSON fields and the column headings used by the command and CSV, in query order.
-const TIMINGS: [(&str, &str); 8] = [
+const TIMINGS: [(&str, &str); 10] = [
     ("queue_ms", "queue"),
     ("connect_ms", "connect"),
     ("attach_ms", "attach"),
@@ -350,7 +417,50 @@ const TIMINGS: [(&str, &str); 8] = [
     ("first_reply_ms", "first reply"),
     ("request_reply_ms", "request to reply"),
     ("first_frame_ms", "first frame"),
+    ("request_success_ms", "request success"),
+    ("cleanup_ms", "cleanup"),
 ];
+
+// Count the same evidence in the operations summary and a token's history.
+const RESULTS: [(&str, &str); 6] = [
+    ("failed_first_replies", "failedFirstReplies"),
+    ("unknown_first_replies", "unknownFirstReplies"),
+    ("cleanup_confirmed", "cleanupConfirmed"),
+    ("release_observed", "releaseObserved"),
+    ("cleanup_pending", "cleanupPending"),
+    ("cleanup_unconfirmed", "cleanupUnconfirmed"),
+];
+
+#[derive(Default)]
+struct Results([u64; RESULTS.len()]);
+
+impl Results {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<[bool; RESULTS.len()]> {
+        use rusqlite::types::ValueRef::Text;
+        let failed: Option<bool> = row.get("first_reply_failed")?;
+        let cleanup = row.get_ref("cleanup_state")?;
+        Ok([
+            failed == Some(true),
+            failed.is_none() && row.get::<_, Option<i64>>("first_reply_ms")?.is_some(),
+            cleanup == Text(b"confirmed"),
+            cleanup == Text(b"observed"),
+            cleanup == Text(b"pending"),
+            cleanup == Text(b"unconfirmed"),
+        ])
+    }
+
+    fn observe(&mut self, observed: [bool; RESULTS.len()]) {
+        for (count, seen) in self.0.iter_mut().zip(observed) {
+            *count += u64::from(seen);
+        }
+    }
+
+    fn insert(self, target: &mut Value, token: bool) {
+        for ((field, name), count) in RESULTS.into_iter().zip(self.0) {
+            target[if token { name } else { field }] = json!(count);
+        }
+    }
+}
 
 #[derive(Default)]
 struct Group {
@@ -359,6 +469,7 @@ struct Group {
     device_ms: u64,
     refusals: u64,
     expired: u64,
+    results: Results,
     timings: [Vec<u64>; TIMINGS.len()],
 }
 
@@ -375,6 +486,7 @@ impl Group {
             }
             figures[field] = json!(percentiles(values));
         }
+        self.results.insert(&mut figures, false);
         figures
     }
 }
@@ -417,10 +529,11 @@ pub(crate) fn summary(database: &Connection, since: i64, by: GroupBy) -> rusqlit
     let mut groups: BTreeMap<Option<String>, Group> = BTreeMap::new();
     let mut total = Group::default();
     // The offline command can read an earlier hub's database without migrating it.
-    let previous: bool = database.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('usage_grants') WHERE name = 'requested_pool')",
+    let (previous, prior_results): (bool, bool) = database.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('usage_grants') WHERE name = 'requested_pool'),
+                NOT EXISTS(SELECT 1 FROM pragma_table_info('usage_grants') WHERE name = 'first_reply_failed')",
         [],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let key = if by == GroupBy::Pool && previous {
         "NULL"
@@ -431,11 +544,17 @@ pub(crate) fn summary(database: &Connection, since: i64, by: GroupBy) -> rusqlit
         .map(|(field, _)| match field {
             "connect_ms" => "coalesce(ready_ms, attach_ms)",
             "request_reply_ms" if previous => "NULL",
+            "request_success_ms" | "cleanup_ms" if prior_results => "NULL",
             _ => field,
         })
         .join(", ");
+    let results = if prior_results {
+        "NULL AS first_reply_failed, NULL AS cleanup_state"
+    } else {
+        "first_reply_failed, cleanup_state"
+    };
     let mut query = database.prepare(&format!(
-        "SELECT {key}, granted_ms, outcome = 'expired', {columns}
+        "SELECT {key}, granted_ms, outcome = 'expired', {columns}, {results}
          FROM usage_grants WHERE ended >= ?1 AND kind = 'booking'",
     ))?;
     let mut rows = query.query([since])?;
@@ -443,10 +562,12 @@ pub(crate) fn summary(database: &Connection, since: i64, by: GroupBy) -> rusqlit
         let entry = groups.entry(row.get(0)?).or_default();
         let held = row.get::<_, Option<i64>>(1)?.unwrap_or_default().max(0) as u64;
         let expired = row.get::<_, bool>(2)?;
+        let observed = Results::read(row)?;
         for group in [&mut *entry, &mut total] {
             group.bookings += 1;
             group.device_ms += held;
             group.expired += u64::from(expired);
+            group.results.observe(observed);
         }
         for (index, (group, all)) in entry.timings.iter_mut().zip(&mut total.timings).enumerate() {
             if let Some(ms) = row.get::<_, Option<i64>>(index + 3)? {
@@ -552,27 +673,25 @@ pub(crate) fn token_history(
     let database = database.unchecked_transaction()?;
     let mut query = database.prepare_cached(
         "SELECT outcome, queue_ms, attach_ms, ready_ms, first_reply_ms, boot_reply_ms,
-                first_frame_ms, granted_ms, request_reply_ms
+                first_frame_ms, granted_ms, request_reply_ms, request_success_ms, cleanup_ms,
+                first_reply_failed, cleanup_state
          FROM usage_grants WHERE token_id = ?1 AND ended >= ?2 AND kind = 'booking'
          ORDER BY ended DESC, id DESC LIMIT 100000",
     )?;
     let mut outcomes: BTreeMap<String, u64> = BTreeMap::new();
-    let mut columns: [Vec<u64>; 8] = Default::default();
-    let rows = query.query_map(params![token, since], |row| {
-        let mut values = [None; 8];
-        for (index, value) in values.iter_mut().enumerate() {
-            *value = row.get::<_, Option<i64>>(index + 1)?;
-        }
-        Ok((row.get::<_, String>(0)?, values))
-    })?;
+    let mut columns: [Vec<u64>; 10] = Default::default();
+    let mut rows = query.query(params![token, since])?;
+    let mut results = Results::default();
     let mut granted_total = 0u64;
-    for row in rows {
-        let (outcome, values) = row?;
+    while let Some(row) = rows.next()? {
+        results.observe(Results::read(row)?);
+        let outcome: String = row.get(0)?;
         *outcomes.entry(outcome).or_default() += 1;
-        for (column, value) in columns.iter_mut().zip(values) {
+        for (index, column) in columns.iter_mut().enumerate() {
+            let value: Option<i64> = row.get(index + 1)?;
             column.extend(value.map(|n| n.max(0) as u64));
         }
-        granted_total += values[6].unwrap_or(0).max(0) as u64;
+        granted_total += row.get::<_, Option<i64>>("granted_ms")?.unwrap_or(0).max(0) as u64;
     }
     let mut refusals: BTreeMap<String, u64> = BTreeMap::new();
     let mut query = database.prepare_cached(
@@ -607,8 +726,10 @@ pub(crate) fn token_history(
         first_frame,
         granted,
         request_reply,
+        request_success,
+        cleanup,
     ] = columns;
-    Ok(json!({
+    let mut history = json!({
         "since": since,
         "minimumSamples": MIN_SAMPLES,
         "requests": grants + attempts.values().sum::<u64>(),
@@ -623,10 +744,14 @@ pub(crate) fn token_history(
         "readyMs": percentiles(ready),
         "firstReplyMs": percentiles(first_reply),
         "requestReplyMs": percentiles(request_reply),
+        "requestSuccessMs": percentiles(request_success),
+        "cleanupMs": percentiles(cleanup),
         "bootReplyMs": percentiles(boot_reply),
         "firstFrameMs": percentiles(first_frame),
         "grantedMs": percentiles(granted),
-    }))
+    });
+    results.insert(&mut history, true);
+    Ok(history)
 }
 
 /// One finished session of a device, as the list of sessions shows it.
@@ -840,6 +965,15 @@ pub(crate) fn write_table(
                 )?;
                 label.clear();
             }
+            for (field, _) in RESULTS {
+                writeln!(
+                    out,
+                    "{label:<width$}  {}  {}",
+                    field.replace('_', " "),
+                    figure(&group[field]),
+                    width = widths[0]
+                )?;
+            }
         }
     }
     Ok(())
@@ -915,10 +1049,12 @@ pub(crate) fn csv(summary: &Value, by: GroupBy) -> String {
             }
         }
     }
+    header.extend(RESULTS.map(|(field, _)| field.replace('_', " ")));
     let mut output = crate::journal::csv_line(&header) + "\n";
     for (label, group) in groups(summary) {
         let mut row = cells(label, group);
         row.extend(extra.iter().map(|&(field, key)| figure(&group[field][key])));
+        row.extend(RESULTS.map(|(field, _)| figure(&group[field])));
         for cell in &mut row[1..] {
             if cell == "-" {
                 cell.clear();
