@@ -778,6 +778,10 @@ What else is allowed?
 - A script names the answers: `--android 36,35`, `--allow installs,screen,adb` or `--allow none`, and
   `--yes`. Without `--allow` a new machine allows `installs`. With `--json`, `joined` says that the
   machine has its place in the fleet, and `ready` how many devices can be borrowed now.
+- When you rerun `join --yes` without `--android`, every saved system image must still be installed.
+  If one is missing, the service keeps its previous settings and permissions and no new link is used.
+  Restore the missing image or select the replacement versions with `--android`. To stop lending
+  instead, use `tether-fleet join leave`.
 - To allow [updates from the hub](fleet-operations.md#linux-worker-updates), keep the service in
   the background and select **Let hub administrators update Tether** or include `updates` in
   `--allow`. This is off by default and requires the Linux program in `~/.local/bin`.

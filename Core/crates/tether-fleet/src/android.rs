@@ -234,12 +234,23 @@ impl Sdk {
                 "Found aapt.",
                 "Install Android SDK Build-Tools for aapt.",
             ),
-            Check::optional(
-                "image",
-                self.phone_image().is_some(),
-                "Found a phone system image for this architecture.",
-                "Install an Android phone system image matching the host architecture.",
-            ),
+            match (self.phone_image(), abi()) {
+                (Some(package), _) => Check::new(
+                    "image",
+                    Status::Ok,
+                    format!("The installed Android phone image is {package}."),
+                ),
+                (_, Some(arch)) => Check::new(
+                    "image",
+                    Status::Warning,
+                    format!("Install an Android phone system image for {arch} with SDK Manager."),
+                ),
+                _ => Check::new(
+                    "image",
+                    Status::Warning,
+                    "No supported phone image matches this processor. Use an x86_64 or arm64 host.",
+                ),
+            },
             Check::optional(
                 "avd",
                 configured,
