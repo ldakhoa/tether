@@ -228,6 +228,7 @@ export interface BuildRow {
   edit: (() => void) | null;
   test: (() => void) | null;
   schedule: (() => void) | null;
+  previewDeletion?: (() => void) | null;
   remove?: (() => void) | null;
 }
 

@@ -514,6 +514,41 @@ pub fn preview(
     Ok(json!({"build": build, "total": total, "recordings": recordings, "comments": comments}))
 }
 
+/// Count the material tied to this build in the caller's read transaction. Include
+/// expired recordings awaiting cleanup. No row here proves a transfer has stopped.
+pub fn deletion_preview(
+    database: &Connection,
+    build_id: i64,
+    names: &Contributors<'_>,
+) -> Result<Value> {
+    let build = build(database, build_id, names)?;
+    Ok(database.query_row(
+        "WITH runs AS (SELECT id,status FROM flow_runs WHERE build_id=?1)
+         SELECT (SELECT COUNT(*) FROM builds
+                 WHERE app_id=(SELECT app_id FROM builds WHERE id=?1) AND id<>?1) AS siblings,
+                (SELECT COUNT(*) FROM comments WHERE build_id=?1) AS comments,
+                (SELECT COUNT(file) FROM comments WHERE build_id=?1) AS images,
+                (SELECT COUNT(*) FROM recordings WHERE build_id=?1) AS recordings,
+                (SELECT COUNT(*) FROM runs) AS runs,
+                (SELECT COUNT(*) FROM runs WHERE status='running') AS running,
+                (SELECT COUNT(screenshot) FROM flow_cases WHERE run_id IN (SELECT id FROM runs)) AS screenshots,
+                (SELECT COUNT(file) FROM flow_videos WHERE run_id IN (SELECT id FROM runs)) AS videos,
+                (SELECT COUNT(*) FROM review_deliveries WHERE build_id=?1) AS deliveries",
+        [build_id],
+        |row| {
+            let count = |name: &str| row.get::<_, i64>(name);
+            Ok(json!({
+                "build": build, "siblings": count("siblings")?,
+                "comments": count("comments")?, "images": count("images")?,
+                "recordings": count("recordings")?, "runs": count("runs")?,
+                "running": count("running")?, "screenshots": count("screenshots")?,
+                "videos": count("videos")?, "deliveries": count("deliveries")?,
+                "liveUse": "unknown"
+            }))
+        },
+    )?)
+}
+
 pub fn installed_build(database: &Connection, receipt: &str, platform: &str) -> Option<Value> {
     let platform = match platform.to_ascii_lowercase().as_str() {
         "android" => "android",

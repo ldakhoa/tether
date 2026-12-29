@@ -408,6 +408,122 @@ async fn session_builds_require_a_matching_download_member_platform_and_digest()
 }
 
 #[tokio::test]
+async fn deletion_preview_needs_a_signed_in_writer_even_for_an_unused_build() {
+    let mut fleet = Fleet::start("preview-unused").await;
+    let admin = admin(&fleet).await;
+    let viewer = colleague(&fleet, &admin, "viewer").await;
+    let build = ok(upload(
+        &fleet,
+        &admin,
+        "/api/v1/builds",
+        multipart("sample.apk", &apk(), &[]),
+    )
+    .await);
+    let path = "/api/v1/builds/1/deletion-preview";
+    assert_eq!(fleet.get(path, "").await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(fleet.get(path, &viewer).await.status, StatusCode::FORBIDDEN);
+    let write = json!({"action":"token","name":"CI","host":false,"write":true});
+    let token = ok(send(&fleet, &admin, "POST", "/api/account", write).await);
+    let header = format!("Bearer {}", token["token"].as_str().unwrap());
+    assert_eq!(
+        fleet
+            .send("GET", path, &[("authorization", &header)], "")
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        ok(fleet.get(path, &admin).await),
+        json!({"build":build,"siblings":0,"comments":0,"images":0,"recordings":0,
+            "runs":0,"running":0,"screenshots":0,"videos":0,"deliveries":0,"liveUse":"unknown"})
+    );
+    assert_eq!(count(&fleet), 1);
+    assert_eq!(ok(fleet.get("/api/v1/builds/1", &admin).await), build);
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn deletion_preview_keeps_review_history_and_the_schedule_while_a_flow_finishes() {
+    let mut fleet = Fleet::start("preview-review").await;
+    let admin = admin(&fleet).await;
+    let qa = colleague(&fleet, &admin, "qa").await;
+    add(&fleet, &admin).await;
+    let sibling = add(&fleet, &admin).await;
+    let build = "/api/v1/builds/1";
+    let preview = "/api/v1/builds/1/deletion-preview";
+    let schedule = "/api/v1/builds/1/schedule-deletion";
+    let status = json!({"status_label":"In Progress","build_number":"12"});
+    let edited = ok(send(&fleet, &qa, "PATCH", build, status).await);
+    ok(upload(
+        &fleet,
+        &qa,
+        "/api/v1/comments",
+        multipart("note.png", &png(), &[("build_id", "1")]),
+    )
+    .await);
+    ok(upload(
+        &fleet,
+        &qa,
+        "/api/v1/recordings/upload?buildId=1",
+        multipart("review.webm", b"\x1a\x45\xdf\xa3recording", &[]),
+    )
+    .await);
+    let run = ok(send(
+        &fleet,
+        &qa,
+        "POST",
+        "/api/v1/runs",
+        json!({"client":"test","buildId":1,"flows":[{"name":"Review"}]}),
+    )
+    .await);
+    let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
+    let flow = format!("{path}/flows/0");
+    let passed = json!({"status":"passed","steps":[],"durationMs":2});
+    ok(send(&fleet, &qa, "POST", &flow, passed).await);
+    let image = format!("{flow}/screenshot");
+    ok(upload(&fleet, &qa, &image, png()).await);
+    let scheduled = ok(send(&fleet, &qa, "POST", schedule, json!({})).await);
+    let mut selected = edited.clone();
+    selected["delete_after"] = scheduled["delete_after"].clone();
+    let database = rusqlite::Connection::open_with_flags(
+        fleet.state_dir.join(tether_hub::history::DATABASE_FILE),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let audit = || -> (i64, i64, i64) {
+        database
+            .query_row(
+                "SELECT COUNT(*),COALESCE(SUM(repeated),0),
+                        (SELECT COUNT(*) FROM discarded_files) FROM ops_events",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+    };
+    let before = audit();
+    let mut expected = json!({"build":selected,"siblings":1,"comments":2,"images":1,"recordings":1,
+        "runs":1,"running":1,"screenshots":1,"videos":0,"deliveries":0,"liveUse":"unknown"});
+    for actor in [&qa, &admin] {
+        assert_eq!(ok(fleet.get(preview, actor).await), expected);
+    }
+    assert_eq!(audit(), before);
+    assert_eq!(count(&fleet), 5);
+    assert_eq!(ok(fleet.get(build, &qa).await), selected);
+    assert_eq!(ok(fleet.get("/api/v1/builds/2", &qa).await), sibling);
+    assert_eq!(fleet.get(&image, &qa).await.body, png());
+
+    let finish = json!({"status":"passed","exitCode":0});
+    ok(send(&fleet, &qa, "POST", &format!("{path}/finish"), finish).await);
+    expected["running"] = json!(0);
+    assert_eq!(ok(fleet.get(preview, &qa).await), expected);
+    ok(send(&fleet, &qa, "DELETE", schedule, json!({})).await);
+    expected["build"] = edited;
+    assert_eq!(ok(fleet.get(preview, &qa).await), expected);
+    assert_eq!(count(&fleet), 5);
+    fleet.stop().await;
+}
+
+#[tokio::test]
 async fn immediate_deletion_preserves_the_app_and_sibling_build_and_blocks_running_flows() {
     let mut fleet = Fleet::start("delete-build").await;
     let admin = admin(&fleet).await;
