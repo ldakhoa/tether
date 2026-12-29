@@ -359,6 +359,57 @@ test('changes to the flow action exercise the combined download on both Linux ru
     assert.ok(proof.includes('name: program-tether') && install > proof.indexOf('name: program-tether'))
 })
 
+test('the Linux runners check source installs on pull requests only', () => {
+    const workflow = readFileSync(join(scripts, '../../.github/workflows/fleet-linux-programs.yml'), 'utf8')
+    const programs = workflow.split('\n  programs:\n')[1].split('\n  proof:\n')[0]
+    for (const runner of ['ubuntu-24.04', 'ubuntu-24.04-arm']) assert.ok(programs.includes('runner: ' + runner + '\n'))
+    const source = programs.split('      - name: ').find(step => step.includes('test.py --source "$VERSION"'))
+    assert.ok(source)
+    assert.match(source, /if: github\.event_name == 'pull_request'\n/)
+    assert.ok(source.includes('VERSION: ${{ needs.source.outputs.version }}'))
+})
+
+test('source install checks the new program, reuses it on PATH and never falls back after a failed build', t => {
+    const { folder } = stand(t)
+    const bin = join(folder, 'bin')
+    const write = (name, script) => writeFileSync(join(bin, name), '#!/bin/bash\nset -eu\n' + script, { mode: 0o755 })
+    write('jq', 'exit 0')
+    write('tether-fleet', 'echo fallback >&2; exit 1')
+    write('cargo', `
+        [[ $PWD -ef "$GITHUB_ACTION_PATH/../../../Core" ]]
+        [[ "$*" == "install --locked --jobs 4 --root $6 --path crates/tether-fleet" ]]
+        [[ "$6" == "$RUNNER_TEMP"/fleet-cli.* && -d "$6" ]]
+        [[ -z \${TETHER_HUB_URL-} && -z \${TETHER_HUB_API_TOKEN-} && -z \${TETHER_HUB_RUN_TOKEN-} ]]
+        mkdir "$6/bin"
+        cp "$(dirname "$0")/built" "$6/bin/tether-fleet"
+    `)
+    write('built', `
+        if [[ "$*" == --version ]]; then
+            echo "version ($INSTALL_CLIENT)" >&2
+            echo tether-fleet 1.2.3
+        else
+            [[ "$1 $2" == "flow check" && $(cat "$3") == 'steps: [back]' ]]
+            echo checked >&2
+        fi
+    `)
+    const check = version => spawnSync('python3', ['-B', join(scripts, '../../.github/actions/fleet-flow/test.py'), '--source', version], {
+        cwd: folder, encoding: 'utf8', timeout: 10_000,
+        env: { PATH: bin + ':' + process.env.PATH, HOME: folder, TMPDIR: folder },
+    })
+    const installed = check('1.2.3')
+    assert.equal(installed.status, 0, installed.stderr)
+    assert.match(installed.stderr, /version \(true\)[\s\S]*version \(false\)[\s\S]*checked/)
+    const mismatch = check('1.2.4')
+    assert.equal(mismatch.status, 1)
+    assert.match(mismatch.stderr, /Expected tether-fleet 1\.2\.4 with install=true/)
+    assert.doesNotMatch(mismatch.stderr, /fallback|checked/)
+    write('cargo', 'echo stopped >&2; exit 19')
+    const failed = check('1.2.3')
+    assert.equal(failed.status, 1)
+    assert.match(failed.stderr, /stopped/)
+    assert.doesNotMatch(failed.stderr, /fallback|checked/)
+})
+
 test('before checkout, manual and release runs require a release newer than v0.8.0', t => {
     const workflow = readFileSync(join(scripts, '../../.github/workflows/fleet-linux-programs.yml'), 'utf8')
     const beforeCheckout = workflow.split('      - uses: actions/checkout@')[0]

@@ -449,6 +449,36 @@ def prepare_step():
     return textwrap.dedent(step.split('      run: |\n', 1)[1])
 
 
+def check_source(version, root):
+    """Build with the action, then exercise that same client with installation disabled."""
+    env = dict(PATH=os.environ['PATH'], HOME=root, RUNNER_TEMP=root, GITHUB_ACTION_PATH=SCRIPT.parent,
+               RUSTUP_HOME=os.environ.get('RUSTUP_HOME', Path.home() / '.rustup'),
+               CARGO_TARGET_DIR=root / 'target', RELEASE_VERSION='', RELEASE_SHA256='')
+    for name in ('CARGO_HOME', 'CARGO_NET_OFFLINE'):
+        if name in os.environ:
+            env[name] = os.environ[name]
+
+    def prepare(install):
+        output = root / install
+        result = subprocess.run(['bash', '-c', prepare_step()], cwd=root, check=True,
+                                env=dict(env, INSTALL_CLIENT=install, GITHUB_OUTPUT=output),
+                                stdout=subprocess.PIPE, text=True)
+        if result.stdout.strip() != f'tether-fleet {version}':
+            raise ValueError(f'Expected tether-fleet {version} with install={install}')
+        return Path(output.read_text().removeprefix('client=').strip()).resolve(strict=True)
+
+    client = prepare('true')
+    if not client.is_relative_to(root) or client.parts[-2:] != ('bin', 'tether-fleet'):
+        raise ValueError('Expected a new client in the temporary install folder')
+    env['PATH'] = f'{client.parent}:{env["PATH"]}'
+    if prepare('false') != client:
+        raise ValueError('Expected the installed client on PATH')
+    flow = root / 'example.yaml'
+    flow.write_text('steps: [back]\n')
+    subprocess.run([client, 'flow', 'check', flow], cwd=root, env=env, check=True, timeout=30)
+    print(f'Checked tether-fleet {version} from source and on PATH on {os.uname().machine}')
+
+
 def install_package(folder, version, root):
     """Run the action's real installer on the combined archive, then give that client to Action."""
     name = f'tether-{version}-linux.tar.gz'
@@ -576,6 +606,9 @@ class ReleaseClient(unittest.TestCase):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as temporary:
+        if sys.argv[1] == '--source':
+            check_source(sys.argv[2], Path(temporary).resolve())
+            sys.exit(0)
         if sys.argv[1] == '--package':
             _, folder, version = sys.argv[1:4]
             del sys.argv[1:4]
