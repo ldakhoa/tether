@@ -237,6 +237,7 @@ impl Job {
         let stopped = Stopped {
             state: &file.daemon_state(self.slot),
             storage: &storage,
+            expected_build: None,
             // A worker says that a device is ready only after both.
             whole: true,
             quiet: true,
