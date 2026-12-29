@@ -462,17 +462,21 @@ fn instructions_prints_each_guide_without_a_hub_or_a_token() {
         invoke(&mut command, expected)
     };
     assert_eq!(print(&[], 0), print(&["testing"], 0));
-    for (topic, phrase) in [
-        ("testing", "list_builds"),
-        ("flows", "flow check"),
-        ("migration", "flow import"),
-        ("ci", "close-run"),
+    for (topic, phrases) in [
+        ("testing", ["list_builds", "tether-fleet flow check"]),
+        ("flows", ["flow check", "tether-fleet flow run"]),
+        ("migration", ["flow import", "tether-fleet flow import"]),
+        ("ci", ["close-run", "tether-fleet flow run"]),
     ] {
         let text = print(&[topic], 0);
-        assert!(text.contains(phrase), "{topic}: {text}");
+        for phrase in phrases {
+            assert!(text.contains(phrase), "{topic}: {text}");
+        }
+        assert!(!text.contains("tether flow "), "{topic}: {text}");
+        let json: Value = serde_json::from_str(&print(&[topic, "--json"], 0)).unwrap();
+        assert_eq!(json["topic"], topic);
+        assert_eq!(json["text"], text);
     }
-    let json: Value = serde_json::from_str(&print(&["ci", "--json"], 0)).unwrap();
-    assert_eq!(json["topic"], "ci");
     for words in [&["deploy"][..], &["ci", "flows"]] {
         assert!(print(words, 2).contains("name one topic"), "{words:?}");
     }
