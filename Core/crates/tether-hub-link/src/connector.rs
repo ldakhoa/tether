@@ -53,6 +53,11 @@ pub trait HostActions: Send + Sync + 'static {
         false
     }
 
+    /// Private startup evidence for the one device of a disposable worker.
+    fn worker_preparation(&self) -> Option<crate::protocol::WorkerPreparation> {
+        None
+    }
+
     /// Whether this Mac's device agents restart a held device with the build its hold installed
     /// ([`crate::agent::RESTART_WITH_BUILD`]). Listed to the hub only with agents allowed.
     fn restarts_with_build(&self) -> bool {
@@ -1764,12 +1769,23 @@ async fn report_devices(
             } else {
                 None
             };
-            let report = (devices, capacity);
+            let worker = if actions.single_use() && devices.len() == 1 {
+                actions
+                    .worker_preparation()
+                    .filter(|w| w.device == devices[0].id)
+            } else {
+                None
+            };
+            let report = (devices, capacity, worker);
             if last.as_ref() != Some(&report) {
                 last = Some(report.clone());
-                let (devices, capacity) = report;
+                let (devices, capacity, worker) = report;
                 if outgoing
-                    .send(HostMessage::Devices { devices, capacity })
+                    .send(HostMessage::Devices {
+                        devices,
+                        capacity,
+                        worker,
+                    })
                     .await
                     .is_err()
                 {
@@ -2026,6 +2042,7 @@ mod tests {
         let message = control_text(&HostMessage::Devices {
             devices: Vec::new(),
             capacity: None,
+            worker: None,
         });
         let mut body = message.into_text().unwrap().to_string();
         body.extend(std::iter::repeat_n(' ', MAX_MESSAGE_BYTES - body.len()));

@@ -1491,8 +1491,11 @@ time and refusals. Use `--by pool` for the requested pool, `--by platform` for t
 family or `--by outcome` to separate queue timeouts and cancellations from finished leases.
 Each timing needs five samples to report p50 and p90. Leave missing times unknown. The first
 delivered reply can be an error. Check the time to the first successful command reply.
-An earlier unclassified reply leaves that time unknown. The cleanup time counts only an
-acknowledgement on the original connection. Check the command result before reporting success.
+An earlier unclassified reply leaves that time unknown. Cleanup requires an acknowledgement
+or verified deletion of the same worker on the original connection. Check the command result
+before reporting success. Count confirmed cold starts as a subset of cold grants. Leave
+unknown starts unclassified. Unused warm time comes from retained retirement notices and
+belongs only to the fleet total.
 
 `tether hub alerts list` shows
 where the hub sends its alerts and `alerts check` checks `alerts.json`, both without sending

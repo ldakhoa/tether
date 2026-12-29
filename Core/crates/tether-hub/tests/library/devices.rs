@@ -74,6 +74,7 @@ mod waiting;
 struct TestMac {
     dedicated: bool,
     disposable_android: bool,
+    preparation: Option<tether_hub_link::protocol::WorkerPreparation>,
     /// What the host says the emulator of a disposable worker can do.
     android_capabilities: Vec<String>,
     twins: bool,
@@ -293,6 +294,10 @@ impl HostActions for TestMac {
 
     fn single_use(&self) -> bool {
         self.disposable_android
+    }
+
+    fn worker_preparation(&self) -> Option<tether_hub_link::protocol::WorkerPreparation> {
+        self.preparation.clone()
     }
 
     fn reports_baselines(&self) -> bool {

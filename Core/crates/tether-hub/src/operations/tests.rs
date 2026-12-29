@@ -642,6 +642,116 @@ fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
 }
 
 #[test]
+fn usage_worker_counts_and_idle_reconcile_without_attributing_unused_time_to_a_token() {
+    use super::bookings::WorkerStart::{Cold, Warm};
+    use serde_json::json;
+    use tether_hub_link::protocol::WorkerBackend::{AndroidContainer, Avd, X86sim};
+
+    let database = database();
+    let since = 1_800_000_000 - usage::DEFAULT_SINCE;
+    let starts = [
+        Some(Cold { started: true }),
+        Some(Cold { started: false }),
+        Some(Cold { started: false }),
+        Some(Warm(Avd)),
+        Some(Warm(Avd)),
+        Some(Warm(AndroidContainer)),
+        Some(Warm(X86sim)),
+        Some(Warm(X86sim)),
+        None,
+        None,
+    ];
+    let grants: Vec<_> = starts
+        .into_iter()
+        .enumerate()
+        .map(|(index, worker)| {
+            let mut g = grant(since, "mac-1", "token-1", 0, 50);
+            let platform = if index < 6 { "android" } else { "ios" };
+            g.facts.request = Some(request(&format!("worker-{index}"), "mobile", platform));
+            g.facts.platform = Some(platform.into());
+            g.ending.worker = worker;
+            g
+        })
+        .collect();
+    // Five warm intervals, one claimed worker and one unused cold worker.
+    let reports: Vec<_> = [Some(0), Some(20), Some(60), Some(80), Some(120), None, None]
+        .into_iter()
+        .enumerate()
+        .map(|(index, ms)| {
+            let mut row = record(since, Event::DeviceDeleted, Detail::default());
+            row.origin = Some(format!("worker:{}", uuid::Uuid::new_v4()));
+            row.detail
+                .more
+                .counts
+                .insert("worker_claimed".into(), u32::from(index == 5));
+            if let Some(ms) = ms {
+                row.detail.more.counts.insert("unused_warm_ms".into(), ms);
+            }
+            row
+        })
+        .collect();
+    for _ in 0..2 {
+        usage::insert(&database, &grants, &[]).unwrap();
+        events::insert(&database, &reports).unwrap();
+    }
+    // An older hub took UUIDs and arbitrary counts. They prove no worker identity.
+    let mut older = record(since, Event::DeviceDeleted, Detail::default());
+    older.origin = Some(uuid::Uuid::new_v4().to_string());
+    older.detail.more.counts =
+        [("worker_claimed".into(), 0), ("unused_warm_ms".into(), 900)].into();
+    let past = record(since - 1, Event::DeviceDeleted, Detail::default());
+    events::insert(&database, &[older, past]).unwrap();
+
+    let token = usage::token_history(&database, "token-1", since).unwrap();
+    assert!(token.get("idle").is_none());
+    for by in [GroupBy::Pool, GroupBy::Platform, GroupBy::Outcome] {
+        let summary = usage::summary(&database, since, by).unwrap();
+        let total = &summary["total"];
+        assert_eq!(total["bookings"], 10);
+        assert_eq!(
+            total["idle"],
+            json!({
+                "retirements": 8, "unclassified": 1, "unused_ms": 280,
+                "duration_ms": {"samples": 5, "p50": 60, "p90": 120}
+            })
+        );
+        let rows = summary["groups"].as_array().unwrap();
+        assert!(rows.iter().all(|row| row.get("idle").is_none()));
+        let csv = usage::csv(&summary, by);
+        let mut lines = csv.lines();
+        let headings = lines.next().unwrap().split(',');
+        let cells: std::collections::HashMap<_, _> = headings
+            .zip(lines.next_back().unwrap().split(','))
+            .collect();
+        assert!(lines.all(|line| line.ends_with(",,,,,,")));
+        assert_eq!(cells["unused warm samples"], "5");
+        assert_eq!(cells["unused warm ms"], "280");
+        assert_eq!(cells["unused warm p90 ms"], "120");
+        for (field, name, expected) in [
+            ("cold_grants", "coldGrants", 3u64),
+            ("cold_starts", "coldStarts", 1),
+            ("warm_avd_hits", "warmAvdHits", 2),
+            ("warm_container_hits", "warmContainerHits", 1),
+            ("warm_x86sim_hits", "warmX86simHits", 2),
+            ("unknown_worker_starts", "unknownWorkerStarts", 2),
+        ] {
+            assert_eq!(total[field], expected);
+            assert_eq!(token[name], expected);
+            assert_eq!(cells[&field.replace('_', " ")[..]], expected.to_string());
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row[field].as_u64().unwrap())
+                    .sum::<u64>(),
+                expected
+            );
+        }
+    }
+    let next = usage::summary(&database, since + 1, GroupBy::Outcome).unwrap();
+    assert_eq!(next["total"]["idle"]["duration_ms"]["samples"], 0);
+    assert!(next["total"]["idle"]["unused_ms"].is_null());
+}
+
+#[test]
 fn usage_reads_old_grants_before_and_after_the_pool_migration() {
     let mut database = Connection::open_in_memory().unwrap();
     let previous = MIGRATIONS
@@ -662,6 +772,8 @@ fn usage_reads_old_grants_before_and_after_the_pool_migration() {
         )
         .unwrap();
     let before = usage::summary(&database, 150, GroupBy::Pool).unwrap();
+    assert_eq!(before["total"]["unknown_worker_starts"], 2);
+    assert_eq!(before["total"]["cold_grants"], 0);
     let results = MIGRATIONS
         .iter()
         .position(|step| step.contains("ADD COLUMN first_reply_failed"))
@@ -1337,6 +1449,7 @@ fn sender(mac: &str, connection: u64) -> super::host_events::Sender<'_> {
         label: "Studio Mac",
         connection,
         previous_end: None,
+        worker: None,
     }
 }
 
@@ -1418,8 +1531,176 @@ fn connecting_again_does_not_let_a_mac_report_more_events_a_minute() {
     assert_eq!(taken("mac-1"), 121);
 }
 
+fn worker_sender(connection: u64, generation: uuid::Uuid) -> super::host_events::Sender<'static> {
+    use tether_hub_link::protocol::{WorkerBackend, WorkerPreparation};
+    let mut from = sender("mac-1", connection);
+    from.worker = Some(WorkerPreparation {
+        generation: generation.to_string(),
+        device: "device-1".into(),
+        backend: WorkerBackend::Avd,
+        prestarted: true,
+    });
+    from
+}
+
+fn retirement(
+    generation: uuid::Uuid,
+    claimed: u32,
+    unused: Option<u32>,
+) -> tether_hub_link::protocol::HostEvent {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
+    let mut more = More {
+        id: Some(generation.to_string()),
+        counts: [("worker_claimed".into(), claimed)].into(),
+        ..Default::default()
+    };
+    if let Some(ms) = unused {
+        more.counts.insert("unused_warm_ms".into(), ms);
+    }
+    HostEvent {
+        device: Some("device-1".into()),
+        more: Some(Box::new(more)),
+        ..HostEvent::new(HostEventKind::Retired, crate::fleet::now())
+    }
+}
+
+#[test]
+fn worker_deletion_witness_needs_a_matching_live_worker_and_consistent_claim() {
+    use super::host_events::{DeletionScope, ReleaseEvidence, Reports};
+    let generation = uuid::Uuid::new_v4();
+    let from = worker_sender(7, generation);
+    let received = tokio::time::Instant::now();
+    let observe = |source: &super::host_events::Sender<'_>, id: uuid::Uuid, claimed, unused| {
+        let journal = Journal::default();
+        let reports = Reports::default();
+        let word = reports.deletion("mac-1", "device-1", DeletionScope::Worker(7, generation));
+        let event = retirement(id, claimed, unused);
+        reports.receive(&journal, source, vec![event.clone(), event], 0, received);
+        let mut kept = journal.kept();
+        assert_eq!(kept.len(), 1);
+        let observed = *word.borrow();
+        (observed, kept.remove(0).2.more.counts)
+    };
+    let (witness, counts) = observe(&from, generation, 1, None);
+    assert_eq!(
+        witness,
+        Some(ReleaseEvidence::Deleted {
+            connection: 7,
+            generation,
+            received
+        })
+    );
+    assert_eq!(counts["worker_claimed"], 1);
+    let (unused, counts) = observe(&from, generation, 0, Some(20));
+    assert_eq!(unused, None);
+    assert_eq!(counts["unused_warm_ms"], 20);
+    for (observed, counts) in [
+        observe(&from, generation, 1, Some(20)),
+        observe(&from, generation, 0, None),
+        observe(&from, uuid::Uuid::new_v4(), 1, None),
+        observe(&sender("mac-1", 8), generation, 0, Some(20)),
+    ] {
+        assert_eq!(observed, None);
+        assert!(counts.is_empty());
+    }
+}
+
+#[test]
+fn a_retirement_only_wakes_its_own_generation_and_connection_even_over_the_limit() {
+    use super::host_events::{DeletionScope, PER_MINUTE, ReleaseEvidence, Reports};
+    use tether_hub_link::protocol::{HostEvent, HostEventKind};
+
+    let reports = Reports::default();
+    let journal = Journal::default();
+    let now = tokio::time::Instant::now();
+    let watch = |connection, generation| {
+        reports.deletion(
+            "mac-1",
+            "device-1",
+            DeletionScope::Worker(connection, generation),
+        )
+    };
+    let old = uuid::Uuid::new_v4();
+    let new = uuid::Uuid::new_v4();
+    let first = watch(7, old);
+    let next = watch(7, new);
+    let reconnected = watch(8, new);
+    let expected = |connection, generation| {
+        Some(ReleaseEvidence::Deleted {
+            connection,
+            generation,
+            received: now,
+        })
+    };
+    let tell = |source, events| reports.receive(&journal, &source, events, 0, now);
+    let noise = HostEvent::new(HostEventKind::Provisioned, crate::fleet::now());
+    tell(sender("mac-1", 7), vec![noise; PER_MINUTE as usize]);
+    tell(worker_sender(7, old), vec![retirement(old, 1, None)]);
+    assert_eq!(*first.borrow(), expected(7, old));
+    assert_eq!(*next.borrow(), None);
+    assert_eq!(*reconnected.borrow(), None);
+
+    // A replay over the new connection, a legacy report and conflicting
+    // counts all leave both later observers waiting.
+    let mut legacy = retirement(new, 1, None);
+    legacy.more = None;
+    tell(sender("mac-1", 8), vec![legacy.clone()]);
+    let mut failed = retirement(old, 1, None);
+    failed.event = HostEventKind::CleanupUnconfirmed;
+    tell(
+        worker_sender(8, new),
+        vec![
+            retirement(old, 1, None),
+            legacy,
+            failed,
+            retirement(new, 1, Some(10)),
+        ],
+    );
+    assert_eq!(*next.borrow(), None);
+    assert_eq!(*reconnected.borrow(), None);
+    tell(worker_sender(7, new), vec![retirement(new, 1, None)]);
+    assert_eq!(*next.borrow(), expected(7, new));
+    assert_eq!(*reconnected.borrow(), None);
+    tell(worker_sender(8, new), vec![retirement(new, 1, None)]);
+    assert_eq!(*reconnected.borrow(), expected(8, new));
+    assert_eq!(*first.borrow(), expected(7, old));
+}
+
+#[test]
+fn a_worker_failure_and_retirement_with_the_same_id_are_distinct_in_the_journal() {
+    use super::host_events::{DeletionScope, ReleaseEvidence, Reports};
+    use tether_hub_link::protocol::HostEventKind;
+
+    let reports = Reports::default();
+    let journal = Journal::default();
+    let generation = uuid::Uuid::new_v4();
+    let from = worker_sender(7, generation);
+    let word = reports.deletion("mac-1", "device-1", DeletionScope::Worker(7, generation));
+    let now = tokio::time::Instant::now();
+    let tell = |event: tether_hub_link::protocol::HostEvent| {
+        reports.receive(&journal, &from, vec![event.clone(), event], 0, now);
+    };
+    let mut failed = retirement(generation, 1, None);
+    failed.event = HostEventKind::CleanupUnconfirmed;
+    failed.more.as_mut().unwrap().counts.clear();
+    tell(failed);
+    assert_eq!(*word.borrow(), Some(ReleaseEvidence::Unconfirmed));
+    tell(retirement(generation, 1, None));
+    assert_eq!(
+        *word.borrow(),
+        Some(ReleaseEvidence::Deleted {
+            connection: 7,
+            generation,
+            received: now
+        })
+    );
+    assert_eq!(numbers(&journal, Event::DeviceQuarantined).len(), 1);
+    assert_eq!(numbers(&journal, Event::DeviceDeleted).len(), 1);
+}
+
 #[test]
 fn a_deletion_is_told_to_who_waits_for_it_even_from_a_mac_over_its_limit() {
+    use super::host_events::DeletionScope;
     use tether_hub_link::protocol::{HostEvent, HostEventKind};
     let journal = Journal::default();
     let reports = super::host_events::Reports::default();
@@ -1435,18 +1716,24 @@ fn a_deletion_is_told_to_who_waits_for_it_even_from_a_mac_over_its_limit() {
         };
         reports.receive(&journal, &sender(mac, 1), vec![event; count], 0, now);
     };
-    let word = reports.deletion("mac-1", "device-1");
-    let other = reports.deletion("mac-1", "device-2");
+    let word = reports.deletion("mac-1", "device-1", DeletionScope::Legacy);
+    let other = reports.deletion("mac-1", "device-2", DeletionScope::Legacy);
     tell("mac-2", HostEventKind::Retired, "device-1", 1);
     assert_eq!(*word.borrow(), None, "another Mac's word");
     tell("mac-1", HostEventKind::Provisioned, "device-1", 500);
     assert_eq!(*word.borrow(), None, "another event");
     tell("mac-1", HostEventKind::CleanupUnconfirmed, "device-1", 1);
-    assert_eq!(*word.borrow(), Some(false));
+    assert_eq!(
+        *word.borrow(),
+        Some(super::host_events::ReleaseEvidence::Unconfirmed)
+    );
     // A later attempt of the Mac may still delete it, and then it is gone for good.
     tell("mac-1", HostEventKind::Retired, "device-1", 1);
     tell("mac-1", HostEventKind::CleanupUnconfirmed, "device-1", 1);
-    assert_eq!(*word.borrow(), Some(true));
+    assert_eq!(
+        *word.borrow(),
+        Some(super::host_events::ReleaseEvidence::Observed)
+    );
     assert_eq!(*other.borrow(), None);
 }
 

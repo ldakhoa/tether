@@ -318,6 +318,7 @@ pub async fn run(
                                             label: &record.name,
                                             connection,
                                             previous_end,
+                                            worker: shared.worker_of(&record.id, connection),
                                         },
                                         events,
                                         dropped,
@@ -375,10 +376,14 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
         HostMessage::Creation { booking, progress } => {
             shared.note_creation(id, connection, &booking, progress);
         }
-        HostMessage::Devices { devices, capacity } => {
+        HostMessage::Devices {
+            devices,
+            capacity,
+            worker,
+        } => {
             // First, so that whoever waits is woken by the devices and sees both.
             shared.set_capacity(id, connection, capacity);
-            shared.set_devices(id, connection, devices);
+            shared.set_worker_devices(id, connection, devices, worker);
         }
         HostMessage::PairingCode { request, code } => {
             let digits: String = code.chars().filter(char::is_ascii_digit).collect();

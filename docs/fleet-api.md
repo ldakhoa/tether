@@ -4788,11 +4788,17 @@ restart. Percentiles appear from five samples.
 | requestSuccessMs | Percentiles? | From queue entry to the first verified successful command reply. |
 | failedFirstReplies | integer? | Bookings where the first forwarded command reply reported failure. |
 | unknownFirstReplies | integer? | First replies whose status was unknown, including older records. |
-| cleanupMs | Percentiles? | From the release request to acknowledged cleanup on the same connection. |
-| cleanupConfirmed | integer? | Bookings with cleanup acknowledged on the original connection. |
-| releaseObserved | integer? | Releases observed in inventory or through a deletion notice without a matching worker generation. |
+| cleanupMs | Percentiles? | From release or hold end to acknowledged cleanup or verified worker deletion on the original connection. |
+| cleanupConfirmed | integer? | Bookings with acknowledged cleanup or verified deletion of the worker that held the device. |
+| releaseObserved | integer? | Releases seen in inventory or a deletion notice without a verified cleanup for that booking. |
 | cleanupPending | integer? | Bookings still awaiting confirmation at the last update. |
 | cleanupUnconfirmed | integer? | Bookings whose release or deletion the hub could not confirm. |
+| coldGrants | integer? | Ready grants from disposable workers whose devices were shut down at dispatch. |
+| coldStarts | integer? | Cold grants with a confirmed successful boot reply, counted once per booking. |
+| warmAvdHits | integer? | Ready grants from Android workers that had already started their virtual device. |
+| warmContainerHits | integer? | Ready grants from Android workers that had already started their container. |
+| warmX86simHits | integer? | Ready grants from iOS workers that had already started x86sim. |
+| unknownWorkerStarts | integer? | Bookings without enough evidence of worker preparation, including older records and other hosts. |
 | bootReplyMs | Percentiles? | With `since`: time to the first boot reply. |
 | firstFrameMs | Percentiles? | With `since`: time to the first picture. |
 
@@ -5115,11 +5121,22 @@ no sample. The requested pool can be absent even when the Mac belongs to a pool.
 | total.request_success_ms | Percentiles | From queue entry to the first verified successful command reply. |
 | total.failed_first_replies | integer | Bookings where the first forwarded command reply reported failure. |
 | total.unknown_first_replies | integer | First replies whose status was unknown, including older records. |
-| total.cleanup_ms | Percentiles | From the release request to acknowledged cleanup on the same connection. |
-| total.cleanup_confirmed | integer | Bookings with cleanup acknowledged on the original connection. |
-| total.release_observed | integer | Releases observed in inventory or through a deletion notice without a matching worker generation. |
+| total.cleanup_ms | Percentiles | From release or hold end to acknowledged cleanup or verified worker deletion on the original connection. |
+| total.cleanup_confirmed | integer | Bookings with acknowledged cleanup or verified deletion of the worker that held the device. |
+| total.release_observed | integer | Releases seen in inventory or a deletion notice without a verified cleanup for that booking. |
 | total.cleanup_pending | integer | Bookings still awaiting confirmation at the last update. |
 | total.cleanup_unconfirmed | integer | Bookings whose release or deletion the hub could not confirm. |
+| total.cold_grants | integer | Ready grants from disposable workers whose devices were shut down at dispatch. |
+| total.cold_starts | integer | Cold grants with a confirmed successful boot reply, counted once per booking. |
+| total.warm_avd_hits | integer | Ready grants from Android workers that had already started their virtual device. |
+| total.warm_container_hits | integer | Ready grants from Android workers that had already started their container. |
+| total.warm_x86sim_hits | integer | Ready grants from iOS workers that had already started x86sim. |
+| total.unknown_worker_starts | integer | Bookings without enough evidence of worker preparation, including older records and other hosts. |
+| total.idle | object | Retained retirement notices for the period. Unused workers have no booking or group. |
+| total.idle.retirements | integer | Retirement notices, including unclassified ones. |
+| total.idle.unclassified | integer | Notices without a verified claim or unused state. |
+| total.idle.unused_ms | integer\|null | Total measured warm time of workers retired without a claim, or `null` when none was measured. |
+| total.idle.duration_ms | Percentiles | Measured warm intervals for those unused workers. |
 | total.first_frame_ms | Percentiles | From client attachment to the first published frame. |
 | groups | [object] | One entry per group. |
 | groups[].key | string\|null | The group value or `null` when unknown. |
@@ -5140,11 +5157,17 @@ no sample. The requested pool can be absent even when the Mac belongs to a pool.
 | groups[].request_success_ms | Percentiles | From queue entry to the first verified successful command reply. |
 | groups[].failed_first_replies | integer | Bookings where the first forwarded command reply reported failure. |
 | groups[].unknown_first_replies | integer | First replies whose status was unknown, including older records. |
-| groups[].cleanup_ms | Percentiles | From the release request to acknowledged cleanup on the same connection. |
-| groups[].cleanup_confirmed | integer | Bookings with cleanup acknowledged on the original connection. |
-| groups[].release_observed | integer | Releases observed in inventory or through a deletion notice without a matching worker generation. |
+| groups[].cleanup_ms | Percentiles | From release or hold end to acknowledged cleanup or verified worker deletion on the original connection. |
+| groups[].cleanup_confirmed | integer | Bookings with acknowledged cleanup or verified deletion of the worker that held the device. |
+| groups[].release_observed | integer | Releases seen in inventory or a deletion notice without a verified cleanup for that booking. |
 | groups[].cleanup_pending | integer | Bookings still awaiting confirmation at the last update. |
 | groups[].cleanup_unconfirmed | integer | Bookings whose release or deletion the hub could not confirm. |
+| groups[].cold_grants | integer | Ready grants from disposable workers whose devices were shut down at dispatch. |
+| groups[].cold_starts | integer | Cold grants with a confirmed successful boot reply, counted once per booking. |
+| groups[].warm_avd_hits | integer | Ready grants from Android workers that had already started their virtual device. |
+| groups[].warm_container_hits | integer | Ready grants from Android workers that had already started their container. |
+| groups[].warm_x86sim_hits | integer | Ready grants from iOS workers that had already started x86sim. |
+| groups[].unknown_worker_starts | integer | Bookings without enough evidence of worker preparation, including older records and other hosts. |
 | groups[].first_frame_ms | Percentiles | From client attachment to the first published frame. |
 | text | string? | With `format=text`: the figures as `tether-hub usage` prints them. |
 

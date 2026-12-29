@@ -616,7 +616,7 @@ An observed zero counts. A missing time contributes no sample.
 | Request to first reply | From joining the queue to that reply, including preparation and the wait for the client. Earlier rows leave it unknown. |
 | Request to first successful reply | From joining the queue to the first forwarded command reply that reported success. Earlier failures count towards the wait. |
 | First frame | From the socket upgrade to the first frame the hub published. Some bookings never ask for a frame. |
-| Time to confirm cleanup | From the release request to the host's acknowledgement over the original connection. Excludes devices that must be deleted. |
+| Time to confirm cleanup | From the release request to the host's acknowledgement. With `retention: none`, from release or hold end to verified deletion on the same connection. |
 
 The stages can overlap. The first command reply must reach the client connection. The hub
 excludes the initial handshake, its own preparation commands and the disconnect reply. It
@@ -626,12 +626,30 @@ settings. A larger streamed reply, an unrecognised reply or an older record leav
 unknown. An unknown reply before the first known success leaves that timing unknown too.
 A successful command reply alone cannot show whether the caller's work succeeded.
 
-The hub counts confirmed cleanups separately from observed releases. A change to the device
-list or a deletion notice names the device but does not identify a particular worker generation.
-Neither adds a timing sample. A pending
-count means the hub was still waiting at its last update, which can survive a restart. If the
+The hub counts confirmed cleanups separately from observed releases. When a booking
+requires deletion, the worker confirms it after release for the device it claimed, on the
+original connection and with the same worker generation. A change to the device list, a
+notice from a different connection or a notice without this evidence adds no timing sample.
+A pending count means the hub was still waiting at its last update, which can survive a restart. If the
 wait ends without confirmation, the hub counts an unconfirmed release. Older rows can have no
 cleanup information. Each update applies only to the original booking.
+
+**Worker starts** count bookings that received a ready reply from a disposable worker.
+The hub checks the preparation reported by that worker against the state of the device
+when the hub sent the request. A warm Android virtual device, Android container or iOS
+x86sim worker had already started the device. A cold grant took a device that was shut
+down. Confirmed cold starts count only the cold grants with a successful boot reply,
+once per booking. A missing or failed boot reply leaves the grant in the cold count.
+Older workers, other hosts, incomplete grants and conflicting preparation reports count
+under **Unknown worker starts**. The hub never infers preparation from tags or speed.
+
+**Unused warm workers** have no booking. The totals show the time from the worker
+finishing startup until it stopped accepting claims, for workers retired without ever
+accepting one. The hub counts one verified retirement per generation. A crash or a
+missing interval supplies no time. Unclassified notices stay visible and an absent
+total is unknown. These figures cover only retained retirement events in the period
+(30 days by default with `--event-days`). They can cover less time than booking usage.
+CSV shows these figures on the total row only.
 
 Device time counts how long the lease was held, with an estimate from elapsed time
 less queue time when the exact duration is missing. It ends before any later cleanup.

@@ -44,6 +44,7 @@ export function BookingUsage() {
       const rows = chartRows(data.groups, metric, percentile);
       const reasons = Object.entries(data.refusalReasons).sort((a, b) => b[1] - a[1]);
       const total = data.total;
+      const idle = total.idle;
       const overall = total[metric];
       const view = usageView(total, metric, by);
       return <>
@@ -65,7 +66,15 @@ export function BookingUsage() {
         {total.expired != null && total.missing_frames != null && <p className="text-xs text-secondary">
           Expired {total.expired.toLocaleString()} · No recorded frame {total.missing_frames.toLocaleString()}
         </p>}
-        {view === 'empty' ? <p className="fleet-empty">No usage in this period. Try a longer period.</p> :
+        {idle && idle.retirements > 0 && <div className="my-3 text-xs text-secondary">
+          <p>Unused warm workers · {idle.duration_ms.samples.toLocaleString()} samples · Total {idle.unused_ms == null ? 'unknown' : displayTime(idle.unused_ms)}
+            {' '}· p50 {displayTime(idle.duration_ms.p50)} · p90 {displayTime(idle.duration_ms.p90)}</p>
+          <p>Across {idle.retirements.toLocaleString()} retained retirement notices, {idle.unclassified.toLocaleString()} unclassified.
+            {' '}Only workers retired without a claim contribute time. Event retention may cover a shorter period.</p>
+        </div>}
+        {view === 'empty' ? <p className="fleet-empty">
+          {idle?.retirements ? 'No bookings' : 'No usage'} in this period. Try a longer period.
+        </p> :
           view === 'ungranted' ? <div role="status" className="my-3 flex flex-wrap items-center gap-2">
             <p>No request reserved a device in this period.</p>
             <Button variant="outline" onClick={() => { group('outcome'); measure('requests'); show(20); }}>

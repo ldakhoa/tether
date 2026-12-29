@@ -151,6 +151,30 @@ test('ten requests agree with booking usage by pool, platform and outcome', () =
     assert.deepEqual([unknown.unknown_first_replies, unknown.request_success_ms.samples, unknown.cleanup_ms.samples], [1, 0, 0])
 })
 
+test('the ten worker grants and the separate retirement notices agree with the hub', () => {
+    const rows = ['cold_started', 'cold', 'cold', 'warm_avd', 'warm_avd', 'warm_container',
+        'warm_x86sim', 'warm_x86sim', undefined, 'future'].map((worker_start, request) => ({
+        worker_start, request, client: 'one', pool: 'mobile', platform: request < 6 ? 'android' : 'ios',
+        outcome: 'ended', granted: true, device_ms: 60_000,
+    }))
+    rows.push(rows[0], { ...rows[1], worker_start: 'cold_started' }, { ...rows[0], request: 10, outcome: undefined })
+    const notices = [0, 20, 60, 80, 120, undefined, undefined].map((unused_warm_ms, n) => ({
+        generation: 'worker-' + n, worker_claimed: Number(n === 5), unused_warm_ms,
+    }))
+    notices.push(notices[2], { worker_claimed: 0, unused_warm_ms: 900 })
+    for (const by of ['pool', 'platform', 'outcome']) {
+        const { total, groups } = requestUsage(rows, by, notices)
+        assert.deepEqual([total.bookings, total.cold_grants, total.cold_starts, total.warm_avd_hits,
+            total.warm_container_hits, total.warm_x86sim_hits, total.unknown_worker_starts], [10, 3, 1, 2, 1, 2, 2])
+        assert.deepEqual(total.idle, { retirements: 8, unclassified: 1, unused_ms: 280,
+            duration_ms: { samples: 5, p50: 60, p90: 120, p95: 120, max: 120 } })
+        assert.ok(groups.every(row => !('idle' in row)))
+    }
+    const sparse = requestUsage([], 'pool', notices.slice(0, 4)).total.idle
+    assert.deepEqual([sparse.duration_ms.samples, sparse.duration_ms.p90, sparse.unused_ms], [4, null, 160])
+    assert.equal(requestUsage([]).total.idle.unused_ms, null)
+})
+
 test('a failed watch retains its grant and a client timeout has no zero-time sample', async context => {
     const directory = folder(context)
     let now = 0, calls = 0, releases = 0
