@@ -20,6 +20,8 @@ pub mod emulator;
 mod engine;
 #[cfg(test)]
 mod fake_adb;
+#[cfg(test)]
+mod fake_program;
 pub mod gate;
 pub mod grpc;
 pub mod guest;
