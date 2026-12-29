@@ -539,6 +539,7 @@ mod tests {
         assert!(PASSED.contains(&tether_service::BUNDLE_IDENTIFIER_VARIABLE));
         assert!(PASSED.contains(&"XDG_STATE_HOME"));
         assert!(!PASSED.contains(&"TETHER_HUB_API_TOKEN"));
+        assert!(!PASSED.contains(&tether_android_host::container::DISK_VARIABLE));
     }
 
     #[test]

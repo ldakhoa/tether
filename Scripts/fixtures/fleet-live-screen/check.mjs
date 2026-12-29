@@ -22,7 +22,7 @@ import { promisify } from 'node:util'
 import { intervals, motion } from './timing.mjs'
 import { attach } from '../../../Fleet/Client/device.ts'
 import { bookingId, fleetClient } from '../../../Fleet/Client/fleet.ts'
-import { compare, jpegSize, pause, picture, Screen, units } from './screen.mjs'
+import { compare, jpegSize, pause, picture, readAndroid, Screen, units } from './screen.mjs'
 import { dashboard } from './browser.mjs'
 
 const run = promisify(execFile)
@@ -128,13 +128,16 @@ const processor = pid => {
 }
 
 const [WIDE, HIGH] = [90, 200]
+function greyArgs(codec, turn = '') {
+    const input = typeof codec === 'string'
+        ? ['-f', { jpeg: 'mjpeg', png: 'png_pipe', h264: 'h264' }[codec]]
+        : ['-f', 'rawvideo', '-pixel_format', codec.format, '-video_size', codec.size]
+    return ['-v', 'error', ...input, '-i', '-', '-vf', `${turn}scale=${WIDE}:${HIGH},format=gray`, '-f', 'rawvideo', '-']
+}
 /// A small grey copy of the last picture in `data`, however it is encoded.
 function small(data, codec, name, turn = '') {
-    const format = { jpeg: 'mjpeg', png: 'png_pipe', h264: 'h264' }[codec]
-    const ffmpeg = (...args) => execFileSync('ffmpeg', ['-v', 'error', '-f', format, '-i', '-', ...args],
-        { input: data, maxBuffer: 1 << 28 })
     if (name) writeFileSync(join(out, `${name}.${codec === 'jpeg' ? 'jpg' : 'h264'}`), data)
-    const grey = ffmpeg('-vf', `${turn}scale=${WIDE}:${HIGH},format=gray`, '-f', 'rawvideo', '-')
+    const grey = execFileSync('ffmpeg', greyArgs(codec, turn), { input: data, maxBuffer: 1 << 28 })
     return grey.subarray(-WIDE * HIGH)
 }
 /// What a viewer of this socket sees now.
@@ -148,12 +151,30 @@ function shown(screen, name) {
 /// gives a device that was turned to the left as the person holds it.
 function screencap() {
     const [program, ...args] = adb('exec-out', 'screencap -p')
-    const png = execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 })
+    return checkedPng(execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 }))
+}
+function checkedPng(png) {
     assert.ok(png.subarray(1, 4).toString() === 'PNG' && png.subarray(-8, -4).toString() === 'IEND', 'incomplete Android screenshot')
     return png
 }
 function captured({ turned = false } = {}) {
     return small(screencap(), 'png', undefined, turned ? 'transpose=1,' : '')
+}
+// Do not block the receiving socket while sampling Android or a dashboard JPEG.
+async function decode(data, codec, remaining, turn = '') {
+    const task = run('ffmpeg', greyArgs(codec, turn), { encoding: 'buffer', maxBuffer: 1 << 28, timeout: remaining() })
+    const sent = new Promise((resolve, reject) => {
+        task.child.stdin.once('error', reject)
+        task.child.stdin.end(data, resolve)
+    })
+    const [{ stdout }] = await Promise.all([task, sent])
+    assert.equal(stdout.length, WIDE * HIGH, 'expected one complete picture')
+    return stdout
+}
+async function captureAndroid(remaining, turn = '') {
+    // Keep PNG compression on a busy emulator out of the 15 s comparison.
+    const { input, pixels } = await readAndroid(adb, env, remaining)
+    return decode(pixels, input, remaining, turn)
 }
 /// Until the screen stands still.
 const still = async screen => {
@@ -373,7 +394,7 @@ try {
         for (const [from, to] of [[0.8, 0.2], [0.2, 0.8], [0.2, 0.8]]) {
             const [before, own] = [shown(screen), captured({ turned: true })]
             await screen.drag([from, 0.5], [to, 0.5])
-            const now = await screen.afterDrag(own, () => captured({ turned: true }))
+            const now = await screen.afterDrag(own, remaining => captureAndroid(remaining, 'transpose=1,'))
             const after = shown(screen)
             moved.push(compare(after, before).apart)
             itself.push(compare(now, own).apart)
@@ -492,10 +513,15 @@ try {
                     if (message.seq) answers.set(message.seq, message.type)
                 }
             }
+            const display = remaining => {
+                const latest = frames.at(-1)
+                assert.equal(latest.codec, 'jpeg')
+                return decode(latest.data, 'jpeg', remaining)
+            }
             try {
                 await until('an emulator picture in the dashboard', 150, () => frames.length)
                 assert.equal(frames[0].codec, 'jpeg')
-                const home = await viewer.dashboardPicture(captured, () => shown(viewer))
+                const home = await viewer.dashboardPicture(captureAndroid, display)
                 assert.match(await resumed(), /launcher/i)
                 let seq = 0
                 for (let n = 0; n <= 12; n++) {
@@ -506,7 +532,7 @@ try {
                 }
                 await until('the swipe', 15, () => answers.size === seq)
                 assert.ok([...answers.values()].every(answer => answer === 'accepted'))
-                const drawer = await viewer.dashboardPicture(captured, () => shown(viewer), home)
+                const drawer = await viewer.dashboardPicture(captureAndroid, display, home)
                 const movement = (key) => compare(drawer[key], home[key]).apart.toFixed(1)
                 say(`      one swipe moved Android by ${movement('device')} and the dashboard by ${movement('shown')}`)
                 assert.match(await resumed(), /launcher/i)
