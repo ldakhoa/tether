@@ -28,3 +28,8 @@ tether-service = { path = "../tether-service", features = ["testing"] }
 
 [lints]
 workspace = true
+
+# The offline controller and its service stand-ins are only built as an example.
+[[example]]
+name = "rollout"
+test = true
