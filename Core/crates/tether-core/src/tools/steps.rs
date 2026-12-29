@@ -42,6 +42,22 @@ pub(super) async fn read(session: &dyn DeviceSession) -> Result<UiElement, ToolF
     Ok(unless_cancelled(session.ui_tree()).await??)
 }
 
+/// A live read of the screen, and how much people had used the device before it: see
+/// [`super::person_input`].
+pub(super) struct Screen {
+    pub(super) tree: UiElement,
+    pub(super) person_input: u64,
+}
+
+pub(super) async fn read_screen(
+    host: &ToolHost,
+    session: &dyn DeviceSession,
+) -> Result<Screen, ToolFailure> {
+    let person_input = host.person_input.count(session);
+    let tree = read(session).await?;
+    Ok(Screen { tree, person_input })
+}
+
 /// Whether `condition` holds on `tree`: a matching element is there, or with `gone` none is.
 pub(super) fn holds(condition: &WaitCondition, tree: &UiElement) -> bool {
     ui::matches(&condition.query, tree).is_empty() == condition.gone
@@ -68,20 +84,21 @@ pub(super) fn describe_unmet(condition: &WaitCondition) -> String {
 }
 
 /// Judges a `when` condition on live reads, waiting up to its `timeout_ms` for it to hold.
-/// Returns whether it held and the last tree read, which is the screen as it is now.
+/// Returns whether it held and the last read, which is the screen as it is now.
 pub(super) async fn judge(
+    host: &ToolHost,
     session: &dyn DeviceSession,
     condition: &WaitCondition,
-) -> Result<(bool, UiElement), ToolFailure> {
+) -> Result<(bool, Screen), ToolFailure> {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(condition.timeout_ms);
     loop {
-        let tree = read(session).await?;
-        if holds(condition, &tree) {
-            return Ok((true, tree));
+        let screen = read_screen(host, session).await?;
+        if holds(condition, &screen.tree) {
+            return Ok((true, screen));
         }
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            return Ok((false, tree));
+            return Ok((false, screen));
         }
         pause(WHEN_PAUSE.min(deadline - now)).await?;
     }
@@ -90,17 +107,18 @@ pub(super) async fn judge(
 /// What the screen did after one run of a repeated step.
 pub(super) enum AfterRun {
     /// The condition holds on this read.
-    Met(UiElement),
+    Met(Screen),
     /// The tree changed and has come to rest without the condition holding: the step may run
     /// again, judged from this tree.
-    Changed(UiElement),
-    /// The tree is still the one read before the run.
-    Unchanged,
+    Changed(Screen),
+    /// The tree on this read is still the one read before the run.
+    Unchanged(Screen),
 }
 
 /// Reads the screen after a run until the condition holds, or the tree has changed and two reads
 /// in a row agree (at rest), or [`NO_CHANGE_WINDOW`] has passed with the tree as it was before.
 pub(super) async fn after_run(
+    host: &ToolHost,
     session: &dyn DeviceSession,
     before: &UiElement,
     condition: &WaitCondition,
@@ -109,16 +127,16 @@ pub(super) async fn after_run(
     let start = tokio::time::Instant::now();
     let mut previous: Option<UiElement> = None;
     loop {
-        let tree = read(session).await?;
-        if holds(condition, &tree) {
-            return Ok(AfterRun::Met(tree));
+        let screen = read_screen(host, session).await?;
+        if holds(condition, &screen.tree) {
+            return Ok(AfterRun::Met(screen));
         }
-        if &tree == before {
+        if &screen.tree == before {
             if start.elapsed() >= NO_CHANGE_WINDOW {
-                return Ok(AfterRun::Unchanged);
+                return Ok(AfterRun::Unchanged(screen));
             }
-        } else if previous.as_ref() == Some(&tree) {
-            return Ok(AfterRun::Changed(tree));
+        } else if previous.as_ref() == Some(&screen.tree) {
+            return Ok(AfterRun::Changed(screen));
         }
         if start.elapsed() >= REST_LIMIT {
             return Err(ToolFailure::Failed(format!(
@@ -126,7 +144,7 @@ pub(super) async fn after_run(
                 REST_LIMIT.as_secs()
             )));
         }
-        previous = Some(tree);
+        previous = Some(screen.tree);
         pause(AFTER_RUN_PAUSE).await?;
     }
 }

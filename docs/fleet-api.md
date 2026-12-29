@@ -3403,6 +3403,8 @@ no other token.
 | limits.leaseMax | integer | The longest booking, in seconds. |
 | limits.leaseIdle | integer | How long a hold lasts without a request, in seconds. |
 | limits.devicesPerAccount | integer\|null | How many devices an account may hold at once. |
+| limits.iosDevicesPerAccount | integer\|null | How many iOS and iPadOS devices an account may hold in total. Older hubs omit this field. |
+| limits.androidDevicesPerAccount | integer\|null | How many Android devices an account may hold at once. Older hubs omit this field. |
 | limits.queuePerAccount | integer | How many devices an account may wait for on one Mac. |
 | limits.queuePerMac | integer | How many may wait on one Mac. |
 | hub | object | The hub. |
@@ -4038,9 +4040,15 @@ the data.
 | 4 to 7 | The picture's number. A gap is what was dropped for a reader that was slow. |
 | 8 to 15 | When it was taken, in microseconds of a clock that only runs forward. |
 
-A picture is 4 MiB at most. A reader that falls behind loses pictures up to the next key picture, or
-gets only the newest JPEG. One that takes nothing for 10 seconds, or answers no ping for as long,
-is ended with `stalled`. A screen that does not change sends no pictures.
+A picture is at most 4 MiB including the header. The worker queues up to 4 MiB of pictures
+in addition to a write in progress. A reader that falls behind loses pictures up to the next
+key picture, or gets only the newest JPEG. A change of format replaces the old queued pictures
+and their description. A screen that does not change sends no pictures.
+
+A write blocked for 10 seconds or a client that stops answering pings ends the connection.
+The hub sends `stalled` if it can. If the hold ends or a write stalls partway through a
+message, the socket can close without an end notice. Discard the unfinished message and
+check the booking before reconnecting. Do not repeat input whose result is unknown.
 
 You send, each with a `seq` larger than the last one:
 
@@ -6662,8 +6670,11 @@ runs. It ends when the run does. One person publishes at most twelve views and a
 
 ### `GET /api/watch/:id`
 
-Watches one view from a signed-in browser, with the hub's own `origin`. Four people watch a view
-at once, two connections each. After the first message come the pictures, the steps, `lagged` when
+Watches one view from a signed-in browser, with the hub's own `origin`. A view takes up to four
+connections in total and up to two per person. Watch and Live Grid share the latest picture
+of a feed (up to 1 MiB). Each viewer writes one message at a time. A viewer that falls behind
+skips older pictures, and a write blocked for four seconds closes only that viewer's connection.
+After the first message come the pictures, the steps, `lagged` when
 steps were dropped, `stalled` when nothing came from the device for 30 seconds, and `ended`. When a
 stalled view goes on, `live` comes again and then the latest picture. States may be added: ignore
 one you do not know.

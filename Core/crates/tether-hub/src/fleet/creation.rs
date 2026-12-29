@@ -6,17 +6,18 @@
 //! its life. The device belongs to the booking's token from the moment the Mac names it, and
 //! nobody can claim it on another way ([`LiveHost::check_reservation`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use tether_components::Platform;
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::creation::{Entry, Progress, Report};
 use tether_hub_link::protocol::HubMessage;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentLease, AgentPurpose, AgentSlot, CircuitError, LiveHost, Shared, lock};
+use super::{AgentLease, AgentPurpose, AgentSlot, CircuitError, LiveHost, Shared, SlotOwner, lock};
 use crate::secrets;
 
 /// Where the Mac's agent leases count a device that is being made. No device has this id.
@@ -204,6 +205,11 @@ impl<'a> Creation<'a> {
         if made != Some(device) || !host.matches_agent(device, revision) {
             return Err(CircuitError::NotConnected);
         }
+        // The grant must consume the same platform slot as the order.
+        let reserved = host.agent_leases.get(PLACE).and_then(AgentSlot::claim);
+        if reserved.is_none_or(|owner| owner.platform != host.device_platform(device)) {
+            return Err(CircuitError::NotConnected);
+        }
         if host.agent_cold(device) != Some(false) || host.agent_leases.contains_key(device) {
             return Err(CircuitError::Busy);
         }
@@ -276,6 +282,20 @@ impl Shared {
             .collect()
     }
 
+    /// Kinds that would exceed an account limit now. A worker may still have room for another
+    /// kind. The grant itself always checks again under the hosts lock.
+    pub(crate) fn capped_kinds(&self, hash: &str) -> HashSet<&'static str> {
+        use tether_hub_link::creation::{EMULATOR, SIMULATOR};
+        let Some(owner) = self.device_principal(hash) else {
+            return HashSet::from([SIMULATOR, EMULATOR]);
+        };
+        let usage = self.account_usage(&lock(&self.hosts));
+        [(SIMULATOR, Platform::Ios), (EMULATOR, Platform::Android)]
+            .into_iter()
+            .filter_map(|(kind, platform)| usage.full(&owner, Some(platform)).then_some(kind))
+            .collect()
+    }
+
     /// Takes the slot of Mac `id` for a booking of account `owner`, made with the token whose hash
     /// is `token`. The Mac hears nothing before [`Creation::ask`]. The slot counts for the account
     /// like a device it holds, and is held to what a start of a listed device is held to.
@@ -287,8 +307,12 @@ impl Shared {
         owner: &str,
     ) -> Result<Creation<'a>, CircuitError> {
         let mut hosts = lock(&self.hosts);
-        let counts = self.apply_account_limit(&mut hosts);
-        let full = self.at_account_limit(&counts, owner);
+        let counts = self.apply_account_limit(&hosts);
+        let platform = if emulator {
+            Platform::Android
+        } else {
+            Platform::Ios
+        };
         let host = hosts
             .get_mut(id)
             .filter(|host| self.routes_agents(host) && !host.cancel.is_cancelled())
@@ -304,7 +328,7 @@ impl Shared {
         if let Some(limit) = limit {
             return Err(CircuitError::Limit(limit));
         }
-        if full {
+        if counts.full(owner, Some(platform)) {
             return Err(CircuitError::AccountFull);
         }
         let order = secrets::random_secret();
@@ -323,7 +347,10 @@ impl Shared {
         host.agent_leases.insert(
             PLACE.to_owned(),
             AgentSlot::Making {
-                owner: Some(owner.to_owned()),
+                owner: Some(SlotOwner {
+                    principal: owner.to_owned(),
+                    platform: Some(platform),
+                }),
             },
         );
         let creation = Creation {
@@ -337,7 +364,7 @@ impl Shared {
             progress,
             disconnected: host.cancel.child_token(),
         };
-        self.apply_account_limit(&mut hosts);
+        self.apply_account_limit(&hosts);
         Ok(creation)
     }
 
@@ -473,6 +500,72 @@ mod tests {
         assert_eq!(shared.account_slots("account").0, 0);
         let again = shared.reserve_creation("mac", false, "two", "other");
         assert!(again.is_ok());
+    }
+
+    #[test]
+    fn an_order_takes_one_platform_place_and_cannot_switch_at_adoption() {
+        let (_folder, shared) = agent_hub();
+        let (_other, other) = agent_host(&shared, "other");
+        let (mut receiver, connection) = slot(&shared);
+        shared.set_limits(crate::settings::Limits {
+            ios_devices_per_account: Some(1),
+            android_devices_per_account: Some(1),
+            ..Default::default()
+        });
+        let held = shared
+            .reserve_agent_for("other", "a", &other["a"], Some("account"))
+            .unwrap();
+        assert!(matches!(
+            shared.reserve_creation("mac", false, "one", "account"),
+            Err(CircuitError::AccountFull)
+        ));
+        assert!(open(&shared));
+        let android = shared
+            .reserve_creation("mac", true, "one", "account")
+            .unwrap();
+        assert_eq!(shared.account_slots("account").0, 2);
+        drop(android);
+        drop(held);
+        let ios = shared
+            .reserve_creation("mac", false, "two", "account")
+            .unwrap();
+        assert!(matches!(
+            shared.reserve_agent_for("other", "a", &other["a"], Some("account")),
+            Err(CircuitError::AccountFull)
+        ));
+        drop(ios);
+        assert_eq!(shared.account_slots("account").0, 0);
+        let mut order = shared
+            .reserve_creation("mac", true, "two", "account")
+            .unwrap();
+        // A worker returning an iPhone for an Android slot cannot turn it into an iOS hold.
+        let pixel = Entry {
+            platform: "android".into(),
+            model_key: "google/pixel-9".into(),
+            name: "Pixel 9".into(),
+            form: Some("phone".into()),
+            os_version: "16".into(),
+            abi: Some("arm64-v8a".into()),
+            image: "android-36.google_apis.arm64-v8a".into(),
+        };
+        order.ask(&pixel, None).unwrap();
+        let booking = ordered(&mut receiver);
+        let revision = list(&shared, "booted");
+        shared.note_creation(
+            "mac",
+            connection,
+            &booking,
+            Progress::Ready {
+                device: DEVICE.into(),
+            },
+        );
+        assert!(matches!(
+            order.adopt(DEVICE, &revision),
+            Err(CircuitError::NotConnected)
+        ));
+        drop(order);
+        assert_eq!(cancelled(&mut receiver), [booking]);
+        assert_eq!(shared.account_slots("account").0, 0);
     }
 
     #[test]

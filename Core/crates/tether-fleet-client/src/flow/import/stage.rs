@@ -1,6 +1,6 @@
 //! Only the local importer picks the operations of a proposal.
 //! Verify every statement against the original file, including its test boundary.
-use super::{MAX_STEPS, files};
+use super::{MAX_STEPS, files, scope};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -22,23 +22,26 @@ fn declaration(line: &str, ext: &str) -> bool {
         })
 }
 
-/// A complete test class can name its app without opening an Xcode project. Keep an explicit
-/// bundle on the launch step so the flow parser refuses a build for a different app.
-fn application(line: &str) -> Option<Value> {
-    if line == "let app = XCUIApplication()" {
-        return Some(json!("launch"));
-    }
+/// A literal bundle constrains even a test that needs manual steps.
+pub(super) fn swift_bundle(line: &str) -> Option<&str> {
     let app = line
         .strip_prefix("let app = XCUIApplication(bundleIdentifier:")?
         .strip_suffix(')')?
         .trim()
         .strip_prefix('"')?
         .strip_suffix('"')?;
-    super::exact_app_id(app).then(|| json!({"launch":{"bundle_id":app}}))
+    super::exact_app_id(app).then_some(app)
 }
 
-/// Recognize the whole file, one declaration or statement per line. Never extract a test
-/// from a larger suite or ignore a fixture, a helper or a second launch.
+fn application(line: &str) -> Option<Value> {
+    if line == "let app = XCUIApplication()" {
+        return Some(json!("launch"));
+    }
+    swift_bundle(line).map(|app| json!({"launch":{"bundle_id":app}}))
+}
+
+/// Recognize the entire selected case, one declaration or statement per line.
+/// Include every fixture and body statement, and require exactly one launch.
 pub(super) fn swift_case(text: &str, report: &Value) -> Option<Value> {
     // A bare carriage return may end a line comment in Swift before Rust sees a newline.
     if text.lines().any(|line| line.contains('\r')) {
@@ -53,16 +56,16 @@ pub(super) fn swift_case(text: &str, report: &Value) -> Option<Value> {
     lines.next_if(|(_, line)| *line == "import XCTest")?;
     lines.next_if(|(_, line)| *line == "@MainActor");
     let (_, class) = lines.next()?;
-    let name = class
-        .strip_prefix("final ")
-        .unwrap_or(class)
-        .strip_prefix("class ")?
-        .strip_suffix(": XCTestCase {")?;
-    if !name.starts_with(|c: char| c.is_ascii_alphabetic())
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        return None;
-    }
+    scope::class_name(class)?;
+    let mut candidates = report["items"]
+        .as_array()?
+        .iter()
+        .filter(|item| item["kind"] == "candidate");
+    let mut next_step = |line| {
+        let candidate = candidates.next()?;
+        (candidate["origin"]["line"] == line).then(|| candidate["step"].clone())
+    };
+    let mut steps = Vec::new();
     let property = lines.next_if(|(_, line)| line.starts_with("let app = "));
     let mut launched = false;
     if lines
@@ -77,11 +80,19 @@ pub(super) fn swift_case(text: &str, report: &Value) -> Option<Value> {
         lines.next_if(|(_, line)| *line == "continueAfterFailure = false");
         launched =
             property.is_some() && lines.next_if(|(_, line)| *line == "app.launch()").is_some();
+        if launched {
+            while let Some((line, _)) = lines.next_if(|(_, line)| *line != "}") {
+                steps.push(next_step(line)?);
+            }
+        }
         lines.next_if(|(_, line)| *line == "}")?;
     }
     lines.next_if(|(_, line)| *line == "@MainActor");
     let (_, method) = lines.next()?;
-    if !declaration(method, "swift") {
+    if !declaration(
+        method.strip_prefix("@MainActor ").unwrap_or(method),
+        "swift",
+    ) {
         return None;
     }
     let (_, app) = property.or_else(|| lines.next())?;
@@ -89,18 +100,17 @@ pub(super) fn swift_case(text: &str, report: &Value) -> Option<Value> {
     if !launched {
         lines.next_if(|(_, line)| *line == "app.launch()")?;
     }
-    let mut candidates = report["items"]
-        .as_array()?
-        .iter()
-        .filter(|item| item["kind"] == "candidate");
-    let mut steps = vec![launch];
+    let body = steps.len();
     while let Some((line, _)) = lines.next_if(|(_, line)| *line != "}") {
-        let candidate = candidates.next()?;
-        if candidate["origin"]["line"] != line {
-            return None;
-        }
-        steps.push(candidate["step"].clone());
+        steps.push(next_step(line)?);
     }
+    if !steps[body..]
+        .iter()
+        .any(|step| step.get("visible").is_some())
+    {
+        return None;
+    }
+    steps.insert(0, launch);
     lines.next_if(|(_, line)| *line == "}")?;
     lines.next_if(|(_, line)| *line == "}")?;
     if lines.next().is_some() || candidates.next().is_some() {
@@ -140,6 +150,9 @@ pub(super) fn draft(report: &Value) -> Option<Value> {
     let text = files::read(path)?;
     if report["source"]["revisions"][0] != files::checksum(text.as_bytes()) {
         return None;
+    }
+    if ext == "swift" && report["source"]["test"].is_string() {
+        return swift_case(&scope::selected(&text, report)?, report);
     }
     if ext == "swift" && report.get("draft").is_some() {
         return swift_case(&text, report);

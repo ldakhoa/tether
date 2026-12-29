@@ -324,6 +324,7 @@ public struct HostPersonRequests: PersonRequests {
         }
         var outcome = DeviceAutomation.Outcome.unsupported
         if let device = await device(of: request), let action = Self.action(for: request, on: device) {
+            PersonInput.shared.note(device.id)
             outcome = await body(action, device)
         }
         if outcome == .done || outcome == .doneNotSaved {

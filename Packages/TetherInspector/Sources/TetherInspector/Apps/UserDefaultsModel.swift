@@ -186,6 +186,7 @@ public final class UserDefaultsModel: Identifiable {
         isRelaunching = true
         defer { isRelaunching = false }
         do {
+            PersonInput.shared.note(session.device.id)
             try await session.launchApp(bundleID: app.bundleID, options: AppLaunchOptions(terminateRunning: true))
             isRelaunched = true
         } catch {

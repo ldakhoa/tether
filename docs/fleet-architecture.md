@@ -557,6 +557,23 @@ establish native input, network extension behavior or production TLS. Use the
 appropriate isolated platform fixtures for those. Follow the repository's shared
 Mac rules and `make check` for the full suite.
 
+### Two-host simulation
+
+Use the repository's Node version and the following test to run a hub, two
+synthetic hosts, a team member, an MCP client and a CI client on loopback.
+Setting `TETHER_TEST_NODE` makes a missing or unsupported runtime a test failure.
+
+```sh
+TETHER_TEST_NODE="$(command -v node)" Scripts/heavy.sh cargo test --manifest-path Core/Cargo.toml \
+  --locked -j 4 -p tether-fleet --test real_hub two_hosts_contend_and_recover -- --nocapture
+```
+
+The driver confirms the winner of each booking, the independent job on the
+second host, and a live Watch frame. It loses a booking response, interrupts
+a tap and waits for cleanup and recovery. The report includes counts and
+elapsed milliseconds. The test uses its own directory and endpoints. It
+cannot verify a physical host's cleanup or the latency of a real network.
+
 ## Failure diagnosis
 
 Capture the operation, approximate time, client type and last successful boundary.

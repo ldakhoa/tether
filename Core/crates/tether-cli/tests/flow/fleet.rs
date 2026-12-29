@@ -3182,6 +3182,100 @@ final class HomeTests: XCTestCase {
 }
 
 #[test]
+fn a_swift_report_approves_only_the_selected_method_and_the_original_revision() {
+    const SOURCE: &str = r#"import XCTest
+final class Notes: XCTestCase {
+    let app = XCUIApplication()
+    func testOpen() {
+        app.launch()
+        XCTAssertTrue(app.buttons["open"].exists)
+    }
+    func testOther() {
+        app.launch()
+        XCTAssertTrue(app.buttons["other"].exists)
+    }
+    func testManual() {
+        app.launch()
+        login()
+        XCTAssertTrue(app.buttons["open"].exists)
+    }
+}
+"#;
+    let world = allow();
+    let review = || {
+        let imported = world.tether(&[
+            "flow",
+            "import",
+            "--from",
+            "xcuitest",
+            "Suite.swift",
+            "--resume",
+            "--json",
+        ]);
+        assert_eq!(imported.code, 1);
+        imported.json()
+    };
+    let first = SOURCE.split_once("    func testOther(").unwrap().0;
+    file(&world, "Suite.swift", &format!("{first}}}\n"));
+    let single = review();
+    let old = single["flows"][0]["report"].as_str().unwrap();
+    assert_eq!(old, ".tether/import/Suite.report.json");
+    file(&world, "Suite.swift", SOURCE);
+    let entries = review();
+    let path = |i: usize| entries["flows"][i]["report"].as_str().unwrap();
+    let checksum = |path: &str| {
+        let saved = std::fs::read_to_string(world.folder().join(path)).unwrap();
+        let report: Value = serde_json::from_str(&saved).unwrap();
+        report["checksum"].as_str().unwrap().to_owned()
+    };
+    let replay = |chosen: &str, reviewed: &str, expected| {
+        let mut hub = Hub::default();
+        hub.devices[0]["revision"] = json!("R".repeat(43));
+        hub.devices[0]["capabilities"] = json!(["agents_only", "single_use"]);
+        hub.elements.push(json!({"ref":"@e1","identifier":"open","role":"Button","enabled":true,"center":{"x":100,"y":200}}));
+        let (run, trace) = hub.run(
+            &world,
+            &[
+                chosen,
+                "--promote-import",
+                "Suite.swift",
+                "--reviewed-import",
+                &checksum(reviewed),
+                "--build",
+                "7",
+                "--capabilities",
+                "single_use",
+                "--parallel",
+                "1",
+                "--within",
+                "0.1",
+            ],
+            &[],
+        );
+        assert_eq!(
+            run.code, expected,
+            "{} {} {trace:?}",
+            run.stdout, run.stderr
+        );
+        if expected != 0 {
+            assert!(trace.actions().is_empty(), "{trace:?}");
+        }
+    };
+    // The old one-method report still exists, but no longer describes this file.
+    replay(old, old, 2);
+    replay(path(0), path(1), 2);
+    replay(path(2), path(2), 2);
+    file(&world, "Suite.swift", &SOURCE.replace("other", "changed"));
+    replay(path(0), path(0), 2);
+    file(&world, "Suite.swift", SOURCE);
+    replay(path(0), path(0), 0);
+    let verified = world.folder().join(".tether/verified");
+    let flow = std::fs::read_to_string(verified.join("Suite.Notes.testOpen.yaml")).unwrap();
+    assert!(flow.contains("open") && !flow.contains("other"));
+    assert_eq!(std::fs::read_dir(verified).unwrap().count(), 1);
+}
+
+#[test]
 fn only_a_reviewed_proposal_can_be_replayed_and_promoted_for_its_build() {
     use std::os::unix::fs::PermissionsExt;
     const REVIEW: &str = ".tether/import/main.report.json";

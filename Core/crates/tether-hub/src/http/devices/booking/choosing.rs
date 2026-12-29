@@ -85,8 +85,8 @@ pub(super) struct Choice {
     /// Who does not allow that download, when nobody's Mac may do it.
     switched_off: Option<Switch>,
     installing: Installing,
-    /// Whether its account held as many devices as it may when it last asked for a slot.
-    at_limit: bool,
+    /// The kinds this account cannot take now, even on a worker that makes either kind.
+    capped: HashSet<&'static str>,
     /// Why no model or system is what the request names, while none is.
     unfound: Option<Unfound>,
     /// Until when that is no reason to refuse it: the booking follows one from before the hub
@@ -131,7 +131,7 @@ impl Choice {
             sites: Vec::new(),
             switched_off: None,
             installing: Installing::default(),
-            at_limit: false,
+            capped: HashSet::new(),
             unfound: None,
             settles: None,
             looked: Instant::now(),
@@ -305,9 +305,14 @@ impl Choice {
         makers: &[catalog::Maker],
     ) -> Vec<Opening> {
         match &self.criteria {
-            Some(wanted) if selection.creates() => {
-                preparing::openings(shared, makers, wanted, selection, &self.refused_slots)
-            }
+            Some(wanted) if selection.creates() => preparing::openings(
+                shared,
+                makers,
+                wanted,
+                selection,
+                &self.refused_slots,
+                &self.capped,
+            ),
             _ => Vec::new(),
         }
     }
@@ -346,6 +351,9 @@ impl Choice {
 
     /// Reads the fleet again.
     fn look(&mut self, shared: &Shared, hash: &str, selection: &Selection) {
+        if selection.creates() {
+            self.capped = shared.capped_kinds(hash);
+        }
         self.look_with(shared, hash, selection, None);
     }
 
@@ -419,6 +427,13 @@ impl Choice {
             // Something can be made. Until it is, a slot is what the booking waits for, or room on
             // the Macs that have one.
             if !self.openings.is_empty() {
+                if self
+                    .openings
+                    .iter()
+                    .all(|one| self.capped.contains(one.entry.kind()))
+                {
+                    return Code::AccountFull;
+                }
                 let mut short = (self.openings.iter())
                     .map(|opening| shared.bookings.shorts.of(opening))
                     .collect::<Option<Vec<_>>>()
@@ -604,7 +619,6 @@ impl Choice {
         selection: &Selection,
         why: &mut Option<End>,
     ) -> Result<Option<Slot<'a>>, End> {
-        self.at_limit = false;
         if self.openings.is_empty() || unattended(shared, key) {
             return Ok(None);
         }
@@ -625,7 +639,9 @@ impl Choice {
             let creation = match creation {
                 Ok(creation) => creation,
                 Err(reason) => {
-                    self.at_limit |= matches!(reason, CircuitError::AccountFull);
+                    if matches!(reason, CircuitError::AccountFull) {
+                        self.capped = shared.capped_kinds(&key.0);
+                    }
                     why.get_or_insert(match reason {
                         CircuitError::Overloaded => ("busy", Code::HostPressure),
                         CircuitError::Limit(limit) => ("busy", limit.code()),
@@ -660,7 +676,9 @@ impl Choice {
             }
             // The program may have taken its time: the token's rules, the Mac's offer and the
             // tags are read again, with nothing in between them and the order.
-            self.look(shared, &key.0, selection);
+            // Keep the kind chosen before the grant. The reservation itself may have
+            // filled the account's last place for it.
+            self.look_with(shared, &key.0, selection, None);
             let fits = (self.openings.iter()).any(|now| now.same(&opening));
             if fits
                 && creation
@@ -969,11 +987,10 @@ impl Choice {
         changed
     }
 
-    /// Record matching slots with room for this kind of device. Once an attempt to
-    /// take a slot reports the account limit, let others pass until the next try.
+    /// Keep our turn only for slots where both the account and worker have room for this kind.
     pub(super) fn note_openings(&self, entry: &mut Entry) {
         entry.openings = (self.openings.iter())
-            .filter(|opening| !self.at_limit && !opening.full)
+            .filter(|opening| !self.capped.contains(opening.entry.kind()) && !opening.full)
             .map(|opening| opening.host.clone())
             .collect();
         let named =
@@ -994,11 +1011,15 @@ impl Choice {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let line = entries.get(key).and_then(|own| {
-            let shares =
-                |entry: &Entry| (self.openings.iter()).any(|opening| entry.wants_slot(opening));
+            let eligible = || {
+                self.openings
+                    .iter()
+                    .filter(|opening| !self.capped.contains(opening.entry.kind()))
+            };
+            let shares = |entry: &Entry| eligible().any(|opening| entry.wants_slot(opening));
             let ahead = (entries.values())
                 .filter(|entry| entry.status == "pending" && entry.before(own) && shares(entry));
-            (!self.openings.is_empty() && !self.at_limit).then(|| ahead.count() + 1)
+            eligible().next().map(|_| ahead.count() + 1)
         });
         if let Some(entry) = entries.get_mut(key) {
             if changed {
