@@ -9,6 +9,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 /// the command output for success, or turn a control message into an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReplyResult {
+    Done,
     Success,
     Failed,
     Unknown,
@@ -17,8 +18,8 @@ pub(super) enum ReplyResult {
 impl ReplyResult {
     pub(super) fn of(reply: &Reply) -> Self {
         match reply {
-            Reply::Done { .. }
-            | Reply::Gesture { .. }
+            Reply::Done { .. } => Self::Done,
+            Reply::Gesture { .. }
             | Reply::Image { .. }
             | Reply::FlowVideo { .. }
             | Reply::VideoChunk { .. } => Self::Success,
@@ -106,10 +107,14 @@ mod tests {
 
     #[tokio::test]
     async fn reply_observation_needs_a_complete_typed_reply_and_a_successful_write() {
-        use super::ReplyResult::{Failed, Success, Unknown};
+        use super::ReplyResult::{Done, Failed, Success, Unknown};
         let mut forwarded = Vec::new();
         for (body, expected) in [
-            (r#"{"status":"done","text":"failed"}"#, Success),
+            (r#"{"status":"done","text":"failed"}"#, Done),
+            (
+                r#"{"status":"image","mime":"image/png","data":"image"}"#,
+                Success,
+            ),
             (r#"{"message":"done","status":"failed"}"#, Failed),
             (r#"{"status":"done"}"#, Unknown),
             (r#"{"status":"done","text":"ok","extra":1}"#, Unknown),

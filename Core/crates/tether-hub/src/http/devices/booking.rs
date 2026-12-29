@@ -3,7 +3,8 @@
 use super::*;
 use crate::fleet::away::{AwayDevice, ListedHold, RETRY_SECONDS, Return, Unknown};
 use crate::fleet::{Release, now};
-use crate::operations::bookings::Cleanup;
+use crate::operations::bookings::{Cleanup, WorkerStart};
+use crate::operations::host_events::ReleaseEvidence;
 use http::Method;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -925,11 +926,11 @@ impl Replies {
     }
 
     pub(super) fn record(&self, result: outbound::ReplyResult, elapsed: u64) {
-        use outbound::ReplyResult::{Failed, Success, Unknown};
+        use outbound::ReplyResult::{Done, Failed, Success, Unknown};
         let _ = self.first.set((elapsed, result));
         let _ = self.success.set(match result {
             Failed => return,
-            Success => Some(elapsed),
+            Done | Success => Some(elapsed),
             Unknown => None,
         });
     }
@@ -940,7 +941,7 @@ impl Replies {
 
     fn first_failed(&self) -> Option<bool> {
         match self.first.get()?.1 {
-            outbound::ReplyResult::Success => Some(false),
+            outbound::ReplyResult::Done | outbound::ReplyResult::Success => Some(false),
             outbound::ReplyResult::Failed => Some(true),
             outbound::ReplyResult::Unknown => None,
         }
@@ -957,6 +958,7 @@ pub(super) struct Measurements {
     pub(super) release_started: OnceLock<Instant>,
     pub(super) cleanup_ms: OnceLock<u64>,
     pub(super) boot_reply: OnceLock<u64>,
+    pub(super) boot_done: OnceLock<()>,
     pub(super) first_frame: OnceLock<u64>,
     /// The services of the last start in this booking that the Mac carried out as asked.
     pub(super) tier: Mutex<Option<ServiceTier>>,
@@ -1098,7 +1100,7 @@ struct Entry {
     /// Whether the Mac let the device go: `pending`, `done` or `unconfirmed`, and since when.
     released: Option<(&'static str, i64)>,
     /// Where the Mac's word about the device's deletion arrives, for retention `none`.
-    deletion: Option<watch::Receiver<Option<bool>>>,
+    deletion: Option<watch::Receiver<Option<ReleaseEvidence>>>,
     /// Whether the device was deleted: `yes` or `unconfirmed`, once the hub knows.
     deleted: Option<&'static str>,
     /// The hub's id of the save its holder asked for, once the Mac was asked.
@@ -1185,6 +1187,20 @@ impl Entry {
                 .and_then(|m| *m.replies.success.get()?)
                 .and_then(from_request),
             cleanup: None,
+            worker: self
+                .release
+                .worker
+                .get()
+                .filter(|_| grant.is_some_and(|g| g.0 == "ready"))
+                .map(|worker| {
+                    if worker.prestarted {
+                        WorkerStart::Warm(worker.backend)
+                    } else {
+                        WorkerStart::Cold {
+                            started: sample.is_some_and(|m| m.boot_done.get().is_some()),
+                        }
+                    }
+                }),
             boot_reply_ms: sample.and_then(|m| m.boot_reply.get().copied()),
             first_frame_ms: sample.and_then(|m| m.first_frame.get().copied()),
             granted_ms: self.granted_ms,
@@ -2738,7 +2754,10 @@ fn checked(
                     Cleanup::Confirmed(sample.and_then(|m| m.cleanup_ms.get().copied()))
                 } else {
                     let generation = uuid::Uuid::new_v4();
-                    opened = Some((connection, entry.release.clone(), generation));
+                    let start = sample
+                        .filter(|m| m.grant.get().is_some_and(|g| g.0 == "ready"))
+                        .map(|m| m.release_started.get().copied().unwrap_or(ended));
+                    opened = Some((connection, entry.release.clone(), generation, start));
                     Cleanup::Pending(generation)
                 });
             }
@@ -2784,29 +2803,31 @@ fn checked(
             })
             .await;
         }
-        if let Some((connection, release, generation)) = opened {
+        if let Some((connection, release, generation, start)) = opened {
             let gone = deletion.is_some();
             let hold = release.hold.get().cloned();
             let ended = async {
                 match deletion {
-                    Some(deletion) => deleted(deletion).await,
-                    None => released(&hub, (&facts.host, &facts.device), connection, hold).await,
+                    Some(deletion) => worker_cleanup(deleted(deletion).await, &release, start),
+                    None => {
+                        match released(&hub, (&facts.host, &facts.device), connection, hold).await {
+                            "done" => Cleanup::Observed,
+                            _ => Cleanup::Unconfirmed,
+                        }
+                    }
                 }
             };
-            let state = tokio::select! {
+            let result = tokio::select! {
                 state = ended => state,
-                _ = hub.shutdown.cancelled() => "unconfirmed",
+                _ = hub.shutdown.cancelled() => Cleanup::Unconfirmed,
+            };
+            let state = match result {
+                Cleanup::Observed | Cleanup::Confirmed(_) => "done",
+                _ => "unconfirmed",
             };
             // The original grant may already have been written. Complete only that
             // row, even if a new booking now has the same device or request key.
             if let Some(request) = &facts.request {
-                // Inventory and deletion notices name the device. If a worker reused
-                // that name, neither would identify this particular generation.
-                let result = if state == "done" {
-                    Cleanup::Observed
-                } else {
-                    Cleanup::Unconfirmed
-                };
                 hub.operations.cleanup(request, generation, result);
             }
             let mut entries = hub.bookings.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -2828,12 +2849,36 @@ fn checked(
     booked(receipt)
 }
 
-/// Whether the Mac deleted the device after its hold: `done` with its word, else `unconfirmed`.
-async fn deleted(mut deletion: watch::Receiver<Option<bool>>) -> &'static str {
+/// A device ID alone cannot distinguish two lifetimes of a disposable worker.
+fn worker_cleanup(evidence: ReleaseEvidence, release: &Release, start: Option<Instant>) -> Cleanup {
+    match evidence {
+        ReleaseEvidence::Deleted {
+            connection,
+            generation,
+            received,
+        } if release.connection.get() == Some(&connection)
+            && release
+                .worker
+                .get()
+                .is_some_and(|w| w.generation == generation.to_string()) =>
+        {
+            match start {
+                Some(start) if received >= start => {
+                    Cleanup::Confirmed(Some(received.duration_since(start).as_millis() as u64))
+                }
+                _ => Cleanup::Observed,
+            }
+        }
+        ReleaseEvidence::Observed if release.worker.get().is_none() => Cleanup::Observed,
+        _ => Cleanup::Unconfirmed,
+    }
+}
+
+async fn deleted(mut deletion: watch::Receiver<Option<ReleaseEvidence>>) -> ReleaseEvidence {
     let word = tokio::time::timeout(DELETION_WATCH, deletion.wait_for(Option::is_some)).await;
     match word {
-        Ok(Ok(word)) if *word == Some(true) => "done",
-        _ => "unconfirmed",
+        Ok(Ok(word)) => word.unwrap_or(ReleaseEvidence::Unconfirmed),
+        _ => ReleaseEvidence::Unconfirmed,
     }
 }
 
@@ -3374,7 +3419,11 @@ async fn hold(
         if !matches!(written, Ok(Ok(()))) {
             return ("unavailable", Code::HubUnavailable);
         }
-        let deletion = (shared.operations.reports).deletion(host, &target.device);
+        let deletion =
+            shared
+                .operations
+                .reports
+                .deletion(host, &target.device, lease.deletion_scope());
         if let Some(entry) = (shared.bookings.live.lock())
             .unwrap_or_else(|e| e.into_inner())
             .get_mut(key)
@@ -3420,6 +3469,7 @@ async fn hold(
                 release_started: OnceLock::new(),
                 cleanup_ms: OnceLock::new(),
                 boot_reply: OnceLock::new(),
+                boot_done: OnceLock::new(),
                 first_frame: OnceLock::new(),
                 tier: Mutex::default(),
                 guest: entry.handover.as_ref().and_then(handover::Handover::guest),
@@ -3720,17 +3770,109 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_deletion_is_confirmed_only_by_the_macs_word() {
-        let word = |sent: Option<bool>| async move {
-            let (sender, receiver) = watch::channel(sent);
-            let state = deleted(receiver).await;
-            drop(sender);
-            state
-        };
-        assert_eq!(word(Some(true)).await, "done");
-        assert_eq!(word(Some(false)).await, "unconfirmed");
+    async fn worker_cleanup_verifies_the_connection_and_generation_before_timing_deletion() {
+        use tether_hub_link::protocol::{WorkerBackend, WorkerPreparation};
         let start = Instant::now();
-        assert_eq!(word(None).await, "unconfirmed");
+        let release = Release::default();
+        let generation = uuid::Uuid::new_v4();
+        release.connection.set(7).unwrap();
+        release
+            .worker
+            .set(WorkerPreparation {
+                generation: generation.to_string(),
+                device: "one".into(),
+                backend: WorkerBackend::X86sim,
+                prestarted: true,
+            })
+            .unwrap();
+        tokio::time::advance(Duration::from_millis(320)).await;
+        let received = Instant::now();
+        let same = ReleaseEvidence::Deleted {
+            connection: 7,
+            generation,
+            received,
+        };
+        // Time waiting for the ledger after the notice arrived is not cleanup.
+        tokio::time::advance(Duration::from_millis(55)).await;
+        assert_eq!(
+            worker_cleanup(same, &release, Some(start)),
+            Cleanup::Confirmed(Some(320))
+        );
+        assert_eq!(worker_cleanup(same, &release, None), Cleanup::Observed);
+        assert_eq!(
+            worker_cleanup(same, &release, Some(Instant::now())),
+            Cleanup::Observed
+        );
+        for stale in [
+            ReleaseEvidence::Deleted {
+                connection: 8,
+                generation,
+                received,
+            },
+            ReleaseEvidence::Deleted {
+                connection: 7,
+                generation: uuid::Uuid::new_v4(),
+                received,
+            },
+            ReleaseEvidence::Observed,
+        ] {
+            assert_eq!(
+                worker_cleanup(stale, &release, Some(start)),
+                Cleanup::Unconfirmed
+            );
+        }
+        let legacy = Release::default();
+        assert_eq!(
+            worker_cleanup(ReleaseEvidence::Observed, &legacy, Some(start)),
+            Cleanup::Observed
+        );
+        assert_eq!(
+            worker_cleanup(same, &legacy, Some(start)),
+            Cleanup::Unconfirmed
+        );
+        assert_eq!(
+            worker_cleanup(ReleaseEvidence::Unconfirmed, &release, Some(start)),
+            Cleanup::Unconfirmed
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deletion_is_confirmed_only_by_the_macs_word() {
+        use crate::operations::host_events::{DeletionScope, Reports, Sender};
+        use tether_hub_link::protocol::{
+            HostEvent, HostEventKind, WorkerBackend, WorkerPreparation,
+        };
+
+        let generation = uuid::Uuid::new_v4();
+        let reports = Reports::default();
+        let unmatched = reports.deletion("mac", "one", DeletionScope::Worker(7, generation));
+        let source = Sender {
+            mac: "mac",
+            label: "Test",
+            connection: 7,
+            previous_end: None,
+            worker: Some(WorkerPreparation {
+                generation: generation.to_string(),
+                device: "one".into(),
+                backend: WorkerBackend::Avd,
+                prestarted: true,
+            }),
+        };
+        // A legacy notice for the same device does not end the wait.
+        let mut stale = HostEvent::new(HostEventKind::Retired, now());
+        stale.device = Some("one".into());
+        let start = Instant::now();
+        reports.receive(
+            &crate::journal::Journal::default(),
+            &source,
+            vec![stale],
+            0,
+            start,
+        );
+        assert_eq!(deleted(unmatched).await, ReleaseEvidence::Unconfirmed);
+        assert_eq!(start.elapsed(), DELETION_WATCH);
+        let uncertain = reports.deletion("mac", "one", DeletionScope::Uncertain);
+        assert_eq!(deleted(uncertain).await, ReleaseEvidence::Unconfirmed);
         assert_eq!(start.elapsed(), DELETION_WATCH);
     }
 
@@ -3878,6 +4020,7 @@ mod tests {
             release_started: OnceLock::new(),
             cleanup_ms: OnceLock::new(),
             boot_reply: OnceLock::new(),
+            boot_done: OnceLock::new(),
             first_frame: OnceLock::new(),
             tier: Mutex::default(),
             guest: None,
@@ -3903,6 +4046,29 @@ mod tests {
         assert_eq!(other.first_ms(), Some(20));
         assert_eq!(other.first_failed(), None);
         assert_eq!(other.success.get(), Some(&None));
+        use tether_hub_link::protocol::{WorkerBackend, WorkerPreparation};
+        entry
+            .release
+            .worker
+            .set(WorkerPreparation {
+                generation: uuid::Uuid::new_v4().to_string(),
+                device: "one".into(),
+                backend: WorkerBackend::AndroidContainer,
+                prestarted: false,
+            })
+            .unwrap();
+        assert_eq!(entry.ending("expired").worker, None);
+        sample.grant.set(("ready", 10)).unwrap();
+        sample.boot_reply.set(25).unwrap();
+        assert_eq!(
+            entry.ending("ended").worker,
+            Some(WorkerStart::Cold { started: false })
+        );
+        sample.boot_done.set(()).unwrap();
+        assert_eq!(
+            entry.ending("ended").worker,
+            Some(WorkerStart::Cold { started: true })
+        );
     }
 
     #[test]

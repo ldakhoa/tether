@@ -67,6 +67,13 @@ function timing(values) {
 
 function figures(rows) {
     const held = rows.filter(row => row.granted)
+    const starts = new Map()
+    for (const { worker_start: kind } of held) starts.set(kind, (starts.get(kind) ?? 0) + 1)
+    const coldStarts = starts.get('cold_started') ?? 0
+    const coldGrants = (starts.get('cold') ?? 0) + coldStarts
+    const avd = starts.get('warm_avd') ?? 0
+    const container = starts.get('warm_container') ?? 0
+    const x86sim = starts.get('warm_x86sim') ?? 0
     return {
         requests: rows.length, bookings: held.length,
         refusals: rows.filter(row => ['declined', 'queue-expired'].includes(row.outcome)).length,
@@ -86,12 +93,33 @@ function figures(rows) {
         release_observed: held.filter(row => row.cleanup === 'observed').length,
         cleanup_pending: held.filter(row => row.cleanup === 'pending').length,
         cleanup_unconfirmed: held.filter(row => row.cleanup === 'unconfirmed').length,
+        cold_grants: coldGrants, cold_starts: coldStarts,
+        warm_avd_hits: avd, warm_container_hits: container, warm_x86sim_hits: x86sim,
+        unknown_worker_starts: held.length - coldGrants - avd - container - x86sim,
     }
+}
+
+// Only the hub can supply these verified retirement notices. An unused worker
+// has no client request to group it with. A replay of its generation counts once.
+function idle(notices) {
+    const seen = new Set()
+    const durations = []
+    let unclassified = 0, retirements = 0
+    for (const { generation, worker_claimed: claimed, unused_warm_ms: ms } of notices) {
+        if (generation && seen.has(generation)) continue
+        if (generation) seen.add(generation)
+        retirements++
+        if (generation && claimed === 0 && Number.isInteger(ms) && ms >= 0 && ms <= 0xffffffff) {
+            durations.push(ms)
+        } else if (!generation || (claimed !== 0 && claimed !== 1) || ms != null) unclassified++
+    }
+    return { retirements, unclassified, duration_ms: timing(durations),
+        unused_ms: durations.length ? durations.reduce((sum, value) => sum + value, 0) : null }
 }
 
 // Only terminal records have an outcome. Retries use the same client and request number.
 // A queued result replaces a refusal and a grant replaces either. Never group by device id.
-export function requestUsage(records, by = 'outcome') {
+export function requestUsage(records, by = 'outcome', retirements = []) {
     assert.ok(['pool', 'platform', 'outcome'].includes(by))
     const requests = new Map()
     const rank = row => row.granted ? 3 : row.queued ? 2 : 1
@@ -109,7 +137,7 @@ export function requestUsage(records, by = 'outcome') {
         return platform === 'android' ? 'android' : null
     }
     const groups = Array.from(Map.groupBy(rows, label), ([key, items]) => ({ key, ...figures(items) }))
-    return { by, minimumSamples: 5, total: figures(rows), groups }
+    return { by, minimumSamples: 5, total: { ...figures(rows), idle: idle(retirements) }, groups }
 }
 
 // One client's turn after turn: queue for the device, watch it, tap and swipe, release.

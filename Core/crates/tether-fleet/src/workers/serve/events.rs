@@ -170,13 +170,37 @@ fn for_the_hub(event: &str, fields: &[(&str, &str)]) -> Option<HostEvent> {
         "cleanup_stalled" => (HostEventKind::CleanupStalled, field("stage")),
         _ => return None,
     };
+    // The spool acknowledges by ID. Life::end emits just one of these two
+    // terminal outcomes, so only that outcome can use the worker's generation.
+    let more = if matches!(
+        kind,
+        HostEventKind::Retired | HostEventKind::CleanupUnconfirmed
+    ) {
+        field("worker_generation").and_then(|id| {
+            let generation = uuid::Uuid::parse_str(&id).ok()?;
+            let mut more = tether_hub_link::protocol::More {
+                id: Some(generation.to_string()),
+                ..Default::default()
+            };
+            if kind == HostEventKind::Retired {
+                for key in ["worker_claimed", "unused_warm_ms"] {
+                    if let Some(number) = field(key).and_then(|value| value.parse().ok()) {
+                        more.counts.insert(key.into(), number);
+                    }
+                }
+            }
+            Some(Box::new(more))
+        })
+    } else {
+        None
+    };
     Some(HostEvent {
         event: kind,
         at: 0,
         device: field("device"),
         reason,
         count,
-        more: None,
+        more,
     })
 }
 
@@ -302,6 +326,36 @@ pub mod tests {
             ]
         );
         assert_eq!(events[0].at, 1_700_000_000);
+    }
+
+    #[test]
+    fn worker_usage_reports_only_a_terminal_generation_and_bounded_numbers() {
+        let id = "3da4726c-dda1-40c7-a3c2-c676c8bb70b4";
+        let fields = [
+            ("worker_generation", id),
+            ("worker_claimed", "0"),
+            ("unused_warm_ms", "750"),
+            ("unrelated", "private"),
+            ("path", "/private"),
+        ];
+        let event = for_the_hub("retired", &fields).unwrap();
+        let more = event.more.unwrap();
+        assert_eq!(more.id.as_deref(), Some(id));
+        assert_eq!(more.counts.len(), 2);
+        assert_eq!(more.counts["unused_warm_ms"], 750);
+        let failed = for_the_hub("cleanup_unconfirmed", &fields).unwrap();
+        let more = failed.more.unwrap();
+        assert_eq!(more.id.as_deref(), Some(id));
+        assert!(more.counts.is_empty());
+        for event in ["warmed", "provisioned", "worker_crashed"] {
+            assert!(for_the_hub(event, &fields).unwrap().more.is_none());
+        }
+        assert!(
+            for_the_hub("retired", &[("worker_generation", "unknown")])
+                .unwrap()
+                .more
+                .is_none()
+        );
     }
 
     #[test]

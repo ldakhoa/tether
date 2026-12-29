@@ -19,7 +19,7 @@ use tether_hub_link::device_traits::{
 use tether_hub_link::lease::Feature;
 use tether_hub_link::lease::scope::LeaseConfig;
 use tether_hub_link::protocol::{
-    DeviceSummary, HostEvent, MemberRef, RuntimeInventory, SessionTarget,
+    DeviceSummary, HostEvent, MemberRef, RuntimeInventory, SessionTarget, WorkerPreparation,
 };
 use tether_hub_link::system::HostSystem;
 use tether_hub_link::watch::FrameSize;
@@ -198,6 +198,7 @@ pub struct Host {
     /// The way to the device's adb, when this machine's owner lets agents use it.
     pub adb: Option<Arc<dyn AdbHost>>,
     pub device: DeviceSummary,
+    pub preparation: WorkerPreparation,
     /// Where the holds are written down, so a build cut off by a crash is known afterwards.
     pub leases: PathBuf,
     /// The runtimes this worker can report to the hub.
@@ -220,6 +221,7 @@ pub struct Parts {
     /// The way to the device's adb, when this machine's owner lets agents use it.
     pub adb: Option<Arc<dyn AdbHost>>,
     pub device: DeviceSummary,
+    pub preparation: WorkerPreparation,
     pub leases: PathBuf,
     pub runtimes: Vec<String>,
     pub baselines: Option<(PathBuf, Reporter)>,
@@ -236,6 +238,7 @@ impl Host {
             tools: parts.tools,
             adb: parts.adb,
             device: parts.device,
+            preparation: parts.preparation,
             leases: parts.leases,
             runtimes: parts.runtimes,
             baselines: parts
@@ -289,6 +292,10 @@ impl HostActions for Host {
 
     fn single_use(&self) -> bool {
         true
+    }
+
+    fn worker_preparation(&self) -> Option<WorkerPreparation> {
+        Some(self.preparation.clone())
     }
 
     fn reports_traits(&self) -> bool {
@@ -491,6 +498,12 @@ mod tests {
             holds: Holds::new(holds),
             tools: Arc::new(tools),
             adb: None,
+            preparation: WorkerPreparation {
+                generation: uuid::Uuid::new_v4().to_string(),
+                device: "d".into(),
+                backend: tether_hub_link::protocol::WorkerBackend::Avd,
+                prestarted: false,
+            },
             device: row(
                 &descriptor(DeviceState::Shutdown),
                 &image("x86_64"),

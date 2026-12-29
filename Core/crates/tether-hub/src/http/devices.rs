@@ -1411,7 +1411,10 @@ async fn relay(
         };
         let host_reply = matches!(reply, Answer::Host(_) | Answer::Noted(_));
         defaults_sent |= launch && matches!(reply, Answer::Noted(_));
-        let observe = !disconnect && measurements.is_some_and(|m| m.replies.need_result());
+        let observe = !disconnect
+            && measurements.is_some_and(|m| {
+                m.replies.need_result() || (boot.is_some() && m.boot_done.get().is_none())
+            });
         let result = agent::with_deadline(Duration::from_secs(15), async {
             let mut writer = outbound::Writer::new(&mut client, permitted);
             match reply {
@@ -1464,6 +1467,9 @@ async fn relay(
             m.replies.record(result, m.elapsed());
             if let Some(start) = boot {
                 let _ = m.boot_reply.set(start.elapsed().as_millis() as u64);
+                if result == outbound::ReplyResult::Done {
+                    let _ = m.boot_done.set(());
+                }
             }
         }
         if disconnect {
