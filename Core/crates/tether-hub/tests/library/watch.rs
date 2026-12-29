@@ -144,6 +144,8 @@ async fn what_a_viewer_that_stops_reading_costs_the_others() {
         };
         let before = resident_kib();
         let mut highest = before;
+        let start = std::time::Instant::now();
+        let mut released = None;
         let mut times = Vec::with_capacity(FRAMES);
         for number in 0..FRAMES {
             let sent = std::time::Instant::now();
@@ -152,17 +154,34 @@ async fn what_a_viewer_that_stops_reading_costs_the_others() {
             times.push(sent.elapsed());
             if number % 10 == 0 {
                 highest = highest.max(resident_kib());
+                // These two sockets use both of this member's places. Probe between
+                // samples so we can see when the hub frees one without reading the
+                // stopped socket and letting its writes go through.
+                if stalled && released.is_none() {
+                    let mut probe = fleet.socket(&path, Some(&cookie), None).await.unwrap();
+                    let message = watch_message(&mut probe).await;
+                    let reply: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    match reply["state"].as_str() {
+                        Some("full") => {}
+                        Some("live") => released = Some(start.elapsed()),
+                        _ => panic!("the feed ended during measurement"),
+                    }
+                }
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         times.sort();
         println!(
-            "viewer that stops reading: {stalled}; frame time p50 {:?}, p99 {:?}, longest {:?}; \
+            "viewer that stops reading: {stalled}; {FRAMES} pictures of {FRAME_LIMIT} bytes; \
+             frame time p50 {:?}, p99 {:?}, longest {:?}; sampled peak {highest} KiB; \
              memory grew by {} KiB at most",
             times[FRAMES / 2],
             times[FRAMES * 99 / 100],
             times[FRAMES - 1],
             highest - before
         );
+        if stalled {
+            println!("first free place (checked every ten pictures): {released:?}");
+        }
     }
 }

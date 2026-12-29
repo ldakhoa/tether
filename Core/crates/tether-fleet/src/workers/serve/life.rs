@@ -22,7 +22,7 @@ use tether_hub_link::baseline::report::{Reporter, android_sdk};
 use tether_hub_link::connector::{Connector, ConnectorConfig};
 use tether_hub_link::device_filter::SCREEN_H264;
 use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch, SystemLoad};
-use tether_hub_link::protocol::{DeviceSummary, LOAD_INTERVAL};
+use tether_hub_link::protocol::{DeviceSummary, LOAD_INTERVAL, WorkerBackend, WorkerPreparation};
 use tether_hub_link::service_headers::HeaderFile;
 use tether_hub_link::sessions::DEFAULT_GRACE;
 use tether_hub_link::spool::Spool;
@@ -251,6 +251,16 @@ pub enum Provider {
 }
 
 impl Provider {
+    fn worker_backend(&self) -> WorkerBackend {
+        match self {
+            Self::Android { held, .. } if held.baseline.container().is_some() => {
+                WorkerBackend::AndroidContainer
+            }
+            Self::Android { .. } => WorkerBackend::Avd,
+            Self::X86Sim(_) => WorkerBackend::X86sim,
+        }
+    }
+
     fn guest(&self) -> Arc<dyn Guest> {
         match self {
             Self::Android { machine, .. } => machine.clone(),
@@ -442,6 +452,30 @@ struct Life {
     turn: Option<Permit>,
     /// Why the device goes, when nobody took it.
     cause: Option<Cause>,
+    /// Set only after new claims are impossible.
+    usage: Option<WorkerUse>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct WorkerUse {
+    claimed: bool,
+    unused_warm_ms: Option<u32>,
+}
+
+impl WorkerUse {
+    fn closed(
+        claimed: bool,
+        prestarted: Option<tokio::time::Instant>,
+        cause: Option<Cause>,
+    ) -> Self {
+        let unused_warm_ms = prestarted
+            .filter(|_| !claimed && cause != Some(Cause::Crashed))
+            .and_then(|start| start.elapsed().as_millis().try_into().ok());
+        Self {
+            claimed,
+            unused_warm_ms,
+        }
+    }
 }
 
 /// Waits until a device may start ahead of a booking, before anything is reserved or made for it.
@@ -504,6 +538,7 @@ pub async fn live(worker: Worker) -> Result<(), String> {
         releases_before,
         turn: None,
         cause: None,
+        usage: None,
     };
     let mut link = None;
     let lived = life.use_device(&mut link).await;
@@ -562,6 +597,7 @@ impl Life {
                 (row, None)
             }
         };
+        let prestarted = self.worker.options.warm.then(tokio::time::Instant::now);
         let id = row.id.clone();
         self.place.verify_admission()?;
         if self.worker.stops.requested() {
@@ -691,6 +727,13 @@ impl Life {
         }
         // From here nobody gets the device, and the hub is told so before it goes.
         holds.end();
+        // A claim can win at the same instant as a stop, before the select loop
+        // sees it. The sealed hold still knows that it happened.
+        self.usage = Some(WorkerUse::closed(
+            standing.borrow().claimed,
+            prestarted,
+            self.cause,
+        ));
         connector.devices_changed();
         Ok(())
     }
@@ -858,6 +901,12 @@ impl Life {
             holds,
             tools: Arc::new(tools),
             adb,
+            preparation: WorkerPreparation {
+                generation: self.place.generation.clone(),
+                device: device.id.clone(),
+                backend: worker.provider.worker_backend(),
+                prestarted: worker.options.warm,
+            },
             device,
             leases: private(&worker.options.state, LEASES)?,
             runtimes,
@@ -923,9 +972,23 @@ impl Life {
             (Ok(()), Some(device)) => {
                 // The files a tool kept for its agent are nobody's any more.
                 let _ = std::fs::remove_dir_all(self.worker.options.state.join(FILES));
-                let rule = self.cause.map(|cause| ("rule", cause.rule()));
+                let mut fields = Vec::new();
+                if let Some(cause) = self.cause {
+                    fields.push(("rule", cause.rule()));
+                }
+                let unused = self
+                    .usage
+                    .as_ref()
+                    .and_then(|usage| usage.unused_warm_ms)
+                    .map(|ms| ms.to_string());
+                if let Some(usage) = &self.usage {
+                    fields.push(("worker_claimed", if usage.claimed { "1" } else { "0" }));
+                }
+                if let Some(ms) = &unused {
+                    fields.push(("unused_warm_ms", ms));
+                }
                 self.story
-                    .say("retired", &format!("Deleted {device}."), rule.as_slice());
+                    .say("retired", &format!("Deleted {device}."), &fields);
             }
             (Ok(()), None) => {}
             (Err(_), _) => self.story.say(
@@ -967,5 +1030,52 @@ pub fn forget_files(state: &Path) -> Result<(), String> {
             Err("Cannot remove the files of an earlier device.".into())
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::{Cause, Duration, WorkerUse};
+
+    #[tokio::test]
+    async fn worker_usage_does_not_count_a_claim_that_beats_the_stop_as_unused() {
+        use super::super::hold::{Holds, tests::parts};
+        use tether_device_agent::{AgentHost, HoldAnswer, HoldRequest};
+        let holds = Holds::new(parts());
+        let standing = holds.standing();
+        let begun = Some(tokio::time::Instant::now());
+        // The select loop has not read the claim notification when the stop wins.
+        assert_eq!(
+            holds
+                .access("d".into(), "a".into(), HoldRequest::Claim)
+                .await,
+            HoldAnswer::Granted
+        );
+        holds.end();
+        let usage = WorkerUse::closed(standing.borrow().claimed, begun, None);
+        assert!(usage.claimed);
+        assert_eq!(usage.unused_warm_ms, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn worker_usage_excludes_claimed_cold_lost_and_overflowing_intervals() {
+        let began = Some(tokio::time::Instant::now());
+        assert_eq!(
+            WorkerUse::closed(false, began, None).unused_warm_ms,
+            Some(0)
+        );
+        tokio::time::advance(Duration::from_millis(725)).await;
+        assert_eq!(
+            WorkerUse::closed(false, began, Some(Cause::Drained)).unused_warm_ms,
+            Some(725)
+        );
+        assert_eq!(WorkerUse::closed(true, began, None).unused_warm_ms, None);
+        assert_eq!(WorkerUse::closed(false, None, None).unused_warm_ms, None);
+        assert_eq!(
+            WorkerUse::closed(false, began, Some(Cause::Crashed)).unused_warm_ms,
+            None
+        );
+        tokio::time::advance(Duration::from_millis(u64::from(u32::MAX))).await;
+        assert_eq!(WorkerUse::closed(false, began, None).unused_warm_ms, None);
     }
 }

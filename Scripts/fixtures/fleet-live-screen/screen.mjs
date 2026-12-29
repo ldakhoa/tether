@@ -1,7 +1,10 @@
 // The screen socket of a booked device as a program of its own sees it: docs/fleet-api.md, "The
 // messages of a screen socket".
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { CLIENT } from '../../../Fleet/Client/fleet.ts'
 
+const run = promisify(execFile)
 const HEADER = 16
 
 /// One picture of the socket: a header of 16 bytes and the data.
@@ -37,6 +40,45 @@ export function jpegSize(data) {
         if (marker >= 0xffc0 && marker <= 0xffc2) return [data.readUInt16BE(at + 7), data.readUInt16BE(at + 5)]
     }
     throw new Error('a JPEG file without a size')
+}
+
+// Android 35 screencap without -p on the little-endian emulator images.
+// The four words give width, height, pixel format and color space. Each row
+// contains exactly width pixels, even if the display buffer has a longer stride.
+export function rawAndroid(bytes) {
+    if (bytes.length < 16) throw new Error('incomplete Android screenshot header')
+    const width = bytes.readUInt32LE(0), height = bytes.readUInt32LE(4)
+    const format = bytes.readUInt32LE(8), color = bytes.readUInt32LE(12)
+    if ((format !== 1 && format !== 2) || color > 2) throw new Error('unsupported Android screenshot format')
+    if (!width || !height || width > 8192 || height > 8192) {
+        throw new Error('unexpected Android screenshot dimensions')
+    }
+    const expected = 16 + 4 * width * height
+    if (bytes.length !== expected) {
+        throw new Error('unexpected Android screenshot size for ' + width + 'x' + height +
+            ': received ' + bytes.length + ' bytes, expected ' + expected)
+    }
+    const input = { size: `${width}x${height}`, format: format === 1 ? 'rgba' : 'rgb0' }
+    return { input, pixels: bytes.subarray(16) }
+}
+
+// The binary shell uses separate stdout, stderr and exit status packets.
+// exec-out merges diagnostics into the pixels and loses the remote exit status.
+export async function readAndroid(adb, env, remaining) {
+    const [program, ...args] = adb('shell', '-T', '-n', 'screencap')
+    const timeout = remaining()
+    let output
+    try {
+        output = await run(program, args, { env, encoding: 'buffer', maxBuffer: 1 << 26, timeout })
+    } catch (failure) {
+        // An execFile error includes the command and its output. Keep only counts.
+        const status = failure.killed ? 'stopped' : Number.isInteger(failure.code) ? 'exit ' + failure.code : 'failed'
+        const error = new Error('Android capture ' + status + ' (' + (failure.stdout?.length ?? 0) +
+            ' bytes of output, ' + (failure.stderr?.length ?? 0) + ' bytes of diagnostics)')
+        error.killed = failure.killed
+        throw error
+    }
+    return rawAndroid(output.stdout)
 }
 
 /// How far two grey pictures of one size are apart (0 to 255), and how much the first one varies.
@@ -232,12 +274,16 @@ export class Screen {
     /// Sends one input and gives back its answer and how long that took.
     async send(input) {
         const seq = ++this.#seq
-        const began = performance.now()
+        const sentAt = performance.now()
         let answer
-        this.#waiting.set(seq, message => { answer = message })
+        this.#waiting.set(seq, message => {
+            // Time the response when it arrives, before the next poll of until().
+            const at = performance.now()
+            answer = { ...message, sentAt, at, ms: at - sentAt }
+        })
         this.socket.send(JSON.stringify({ ...input, seq }))
         await this.until(`the answer to ${input.type}`, 30, () => answer)
-        return { ...answer, ms: performance.now() - began }
+        return answer
     }
 
     async accepted(input) {
@@ -250,16 +296,16 @@ export class Screen {
         return this.accepted({ type: 'touch', touches: points.map(([x, y], finger) => ({ finger, phase, x, y })) })
     }
 
-    /// One finger from one point to another, in as many steps, and how long each answer took.
+    /// One finger from one point to another, in as many steps, and the timed answers.
     async drag([fromX, fromY], [toX, toY], steps = 12) {
-        const took = [(await this.touch('begin', [fromX, fromY])).ms]
+        const replies = [await this.touch('begin', [fromX, fromY])]
         for (let step = 1; step <= steps; step++) {
             await pause(16)
             const part = step / steps
-            took.push((await this.touch('move', [fromX + (toX - fromX) * part, fromY + (toY - fromY) * part])).ms)
+            replies.push(await this.touch('move', [fromX + (toX - fromX) * part, fromY + (toY - fromY) * part]))
         }
-        took.push((await this.touch('end', [toX, toY])).ms)
-        return took
+        replies.push(await this.touch('end', [toX, toY]))
+        return replies
     }
 
     close() {

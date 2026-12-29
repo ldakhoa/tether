@@ -150,6 +150,9 @@ pub const FEATURE_LEASE_PORTS: &str = "lease_ports_v1";
 /// The Mac refuses port rules outside the ports a channel names for its pool. A hub whose pool
 /// names ports gives ports only to a Mac that lists this.
 pub const FEATURE_LEASE_PORT_LIST: &str = "lease_port_list_v1";
+/// The host's own policy permits a private reverse rule for Metro. Availability only.
+pub const FEATURE_LEASE_METRO: &str = "lease_metro_v1";
+pub const METRO_PORT: u16 = 8081;
 /// The Mac lends adb for each Android device a client holds. Sent only when the owner turned it
 /// on.
 pub const FEATURE_LEASE_ADB: &str = "lease_adb_v1";
@@ -237,6 +240,33 @@ impl RuntimeInventory {
     }
 }
 
+/// What a disposable worker actually prepared. This observation has no effect on
+/// admission, device selection, or the identity of a hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerPreparation {
+    pub generation: String,
+    pub device: String,
+    pub backend: WorkerBackend,
+    pub prestarted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerBackend {
+    Avd,
+    AndroidContainer,
+    X86sim,
+}
+
+// A malformed or newer observation must never cost a Mac its inventory.
+fn preparation<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<WorkerPreparation>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 /// A message from the Mac to the hub on the control channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -258,6 +288,13 @@ pub enum HostMessage {
     /// The Mac's devices, all of them, sent after the welcome and whenever they change.
     Devices {
         devices: Vec<DeviceSummary>,
+        /// Alongside the worker's one device. Absent on earlier links and other Macs.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "preparation"
+        )]
+        worker: Option<WorkerPreparation>,
         /// How much runs on the Mac and what stops its next start, sent only to a hub whose
         /// welcome lists [`FEATURE_ADMISSION`]. A hub from before the limits ignores it, and a Mac
         /// from before sends none. A Mac that sends it also understands the `limits` argument of
@@ -1111,6 +1148,33 @@ pub fn control_socket_config(role: Role) -> WebSocketConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_preparation_is_optional_and_unknown_reports_leave_inventory_intact() {
+        let previous = serde_json::json!({"type":"devices","devices":[]});
+        let mut report = previous.clone();
+        let prepared = WorkerPreparation {
+            generation: "3da4726c-dda1-40c7-a3c2-c676c8bb70b4".into(),
+            device: "d-1".into(),
+            backend: WorkerBackend::AndroidContainer,
+            prestarted: true,
+        };
+        report["worker"] = serde_json::to_value(&prepared).unwrap();
+        assert!(
+            matches!(serde_json::from_value(report.clone()), Ok(HostMessage::Devices {
+            worker: Some(observation), ..
+        }) if observation == prepared)
+        );
+        report["worker"]["backend"] = serde_json::json!("future");
+        for value in [
+            previous.clone(),
+            report,
+            serde_json::json!({"type":"devices","devices":[],"worker":true}),
+        ] {
+            let decoded: HostMessage = serde_json::from_value(value).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), previous);
+        }
+    }
 
     #[test]
     fn old_agent_circuits_do_not_advertise_larger_frames() {

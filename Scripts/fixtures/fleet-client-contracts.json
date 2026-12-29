@@ -1,0 +1,23 @@
+[
+  {"operation":"Discovery","code":"not_signed_in","httpStatus":401,"exitStatus":10,"retryable":false},
+  {"operation":"Discovery","code":"hub_unreachable","exitStatus":3,"retryable":true},
+  {"operation":"Claim","code":"host_offline","httpStatus":503,"receipt":"unavailable","exitStatus":11,"retryable":false},
+  {"operation":"Claim","code":"device_busy","receipt":"busy","exitStatus":11,"retryable":true},
+  {"operation":"Claim","code":"stale_revision","httpStatus":404,"exitStatus":10,"retryable":false},
+  {"operation":"Claim","code":"admission_unavailable","httpStatus":503,"exitStatus":2,"retryable":true,"retryAfterSeconds":5},
+  {"operation":"Attach","code":"attach_expired","receipt":"expired","exitStatus":11,"retryable":false},
+  {"operation":"Setup","code":"system_not_installed","httpStatus":409,"exitStatus":10,"retryable":false},
+  {"operation":"Setup","code":"installs_off","httpStatus":409,"exitStatus":10,"retryable":false},
+  {"operation":"Launch","code":"declined","exitStatus":4,"retryable":false},
+  {"operation":"Read","code":"no_session","exitStatus":9,"retryable":false},
+  {"operation":"Action","code":"action_failed","exitStatus":1,"retryable":false},
+  {"operation":"Action","code":"session_busy","exitStatus":10,"retryable":true},
+  {"operation":"Action","code":"outcome_unknown","exitStatus":8,"retryable":false,"outcome":"unknown"},
+  {"operation":"File transfer","code":"nobody_here","exitStatus":7,"retryable":false},
+  {"operation":"Watch","code":"watching_off","exitStatus":10,"retryable":false},
+  {"operation":"Update","code":"client_too_old","httpStatus":426,"exitStatus":10,"retryable":false,"requiredVersion":"9.1.0"},
+  {"operation":"Update","code":"hub_too_old","exitStatus":10,"retryable":false},
+  {"operation":"End","code":"interrupted","receipt":"interrupted","exitStatus":8,"retryable":false},
+  {"operation":"End","code":"hold_ended","receipt":"ended","exitStatus":8,"retryable":false},
+  {"operation":"End","code":"connection_lost","exitStatus":3,"retryable":false}
+]

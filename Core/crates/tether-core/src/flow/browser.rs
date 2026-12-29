@@ -84,6 +84,7 @@ fn parse(arguments: &str) -> Result<(Mode, Step, Option<String>), ToolFailure> {
         }
         Action::Swipe(swipe) => parsed.viewport.is_some() && swipe.duration_ms <= 30_000,
         Action::Assert(condition) => condition.timeout(max_wait) <= max_wait,
+        Action::SetChecked(state) => state.selector.timeout(max_wait) <= max_wait,
         // The page replays one step at a time, so nothing would bring the device back online.
         Action::Network { .. } => false,
         Action::Scroll { until, .. } => {

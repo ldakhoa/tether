@@ -735,6 +735,7 @@ impl Recording {
             {
                 if let Some(path) = &case.selector_path {
                     step["selectorPath"] = json!(path);
+                    step["sourceSha256"] = json!(case.source_sha256);
                 }
                 step["suggestions"] = problem
                     .suggestions

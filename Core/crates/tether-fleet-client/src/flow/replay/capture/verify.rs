@@ -249,7 +249,12 @@ impl Capture {
                     previously_failed.push(number);
                 }
             } else if step.failed {
-                return Err(refused("failed-block", Some(number)));
+                let code = if step.block.is_some() {
+                    "failed-block"
+                } else {
+                    "unconfirmed-input"
+                };
+                return Err(refused(code, Some(number)));
             } else if contains_private(&step.value, &self.private) {
                 concealed.push(number);
             } else {
@@ -311,12 +316,16 @@ impl Capture {
                 first_launch = false;
             }
             if !skip {
+                if step.review && step.value.get("viewport").is_none() {
+                    notes.push(format!("Review #{number}. The original press was kept."));
+                }
                 if let Some(size) = step.value.get("viewport") {
                     viewport.get_or_insert_with(|| size.clone());
                     if step.block.is_none() {
                         notes.push(format!("Fragile: #{number} uses screen coordinates."));
                     }
                 } else if step.block.is_none()
+                    && !step.review
                     && matches!(step.action.as_str(), "tap" | "long_press")
                 {
                     anchors.insert(steps.len());
@@ -364,7 +373,8 @@ impl Capture {
                 performed |= !matches!(step.action.as_str(), "launch" | "clear_state");
                 expected |= step.value.get("expect").is_some()
                     || matches!(step.action.as_str(), "visible" | "absent" | "field_value");
-                if matches!(step.action.as_str(), "tap" | "long_press")
+                if !step.review
+                    && matches!(step.action.as_str(), "tap" | "long_press")
                     && value.get("expect").is_none()
                 {
                     presses.insert(steps.len());

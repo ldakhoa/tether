@@ -292,6 +292,41 @@ async fn connect(port: u16) -> Option<TcpStream> {
     None
 }
 
+/// Ask the same loopback server that a reversed connection would reach. No proxy, redirects,
+/// credentials or host overrides. Drop both halves of the request on cancellation.
+async fn metro_running(port: u16) -> Option<()> {
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Empty, Limited};
+    use hyper_util::rt::TokioIo;
+
+    let socket = connect(port).await?;
+    let (mut send, connection) = hyper::client::conn::http1::handshake(TokioIo::new(socket))
+        .await
+        .ok()?;
+    let request = http::Request::get("/status")
+        .header(http::header::HOST, format!("localhost:{port}"))
+        .body(Empty::<Bytes>::new())
+        .ok()?;
+    let check = async {
+        let reply = send.send_request(request).await.ok()?;
+        if reply.status() != http::StatusCode::OK {
+            return None;
+        }
+        let bytes = Limited::new(reply.into_body(), 128)
+            .collect()
+            .await
+            .ok()?
+            .to_bytes();
+        (bytes.trim_ascii() == b"packager-status:running").then_some(())
+    };
+    tokio::pin!(check);
+    tokio::select! {
+        result = &mut check => result,
+        // A server may send its complete answer and immediately close.
+        _ = connection => check.await,
+    }
+}
+
 /// Listen on `port` of this machine's loopback addresses, or on a free one for 0.
 pub(super) async fn listeners(port: u16) -> Result<(u16, Vec<TcpListener>), ChannelError> {
     let none_free = || ChannelError::Local("This computer has no free port.".into());
@@ -320,6 +355,44 @@ pub(super) async fn listeners(port: u16) -> Result<(u16, Vec<TcpListener>), Chan
 }
 
 impl LeaseChannel {
+    /// Check local Metro and confirm its private reverse rule on this exact hold. An existing
+    /// rule to another destination is never replaced, and a previous check is never reused.
+    pub(crate) async fn metro(&self, local_port: u16) -> Result<Rule, ChannelError> {
+        use tether_hub_link::protocol::METRO_PORT as DEVICE;
+        self.line.needs_ports(DEVICE)?;
+        if !self.metro_allowed {
+            return Err(ChannelError::Local(format!(
+                "This hold did not confirm private reverse port {DEVICE}. Choose a hold that offers Metro."
+            )));
+        }
+        if self.is_closed() {
+            return Err(ChannelError::Unknown);
+        }
+        if tokio::time::timeout(Duration::from_secs(2), metro_running(local_port))
+            .await
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            return Err(ChannelError::Local(format!(
+                "Metro did not confirm it is running on localhost:{local_port}. Start Metro there and check again."
+            )));
+        }
+        if self.is_closed() {
+            return Err(ChannelError::Unknown);
+        }
+        if let Some(rule) = self.rules().into_iter().find(|one| {
+            one.open
+                && one.direction == Direction::Reverse
+                && one.device_port == DEVICE
+                && one.local_port == local_port
+                && one.target.is_none()
+        }) {
+            return Ok(rule);
+        }
+        self.reverse(DEVICE, local_port).await
+    }
+
     /// Lead `localhost:device_port` on the device to `localhost:local_port` on this machine.
     pub async fn reverse(&self, device_port: u16, local_port: u16) -> Result<Rule, ChannelError> {
         self.line.reverse(device_port, local_port).await

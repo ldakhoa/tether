@@ -294,7 +294,7 @@ async fn lost_booking_reply_keeps_one_deadline_and_only_one_attach() {
         uuid::Uuid::new_v4()
     );
     let path = format!("/api/v1/bookings/{key}");
-    let data = json!({"sessionId":id,"revision":rev,"leaseSeconds":30});
+    let data = json!({"sessionId":id,"revision":rev,"leaseSeconds":30,"maxLeaseSeconds":60});
     let post =
         async |path: &str, body: Value| fleet.send("POST", path, &headers, body.to_string()).await;
     let duplicate =
@@ -304,16 +304,21 @@ async fn lost_booking_reply_keeps_one_deadline_and_only_one_attach() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(get(&path).await.status, StatusCode::NOT_FOUND);
-    // Drop the TCP connection after admission without ever reading a
-    // creation response. The second connection knows only the request ID.
-    let mut lost = tokio::net::TcpStream::connect(fleet.address).await.unwrap();
-    let body = data.to_string();
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        fleet.host(),
-        body.len()
-    );
-    lost.write_all(request.as_bytes()).await.unwrap();
+    // Keep the connection open until a second one sees the change, then drop it unread.
+    let unread = async |route: &str, data: &Value| {
+        let mut socket = tokio::net::TcpStream::connect(fleet.address).await.unwrap();
+        let body = data.to_string();
+        let request = format!(
+            "POST {route} HTTP/1.1\r\nHost: {}\r\nAuthorization: {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            fleet.host(),
+            body.len()
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        socket
+    };
+    // The second connection knows only the request ID.
+    let sent = chrono::Utc::now().timestamp();
+    let lost = unread(&path, &data).await;
     eventually("creation accepted", async || {
         get(&path).await.status == StatusCode::OK
     })
@@ -324,9 +329,13 @@ async fn lost_booking_reply_keeps_one_deadline_and_only_one_attach() {
     })
     .await;
     let saved = ok(get(&path).await);
+    let reserved_by = chrono::Utc::now().timestamp();
+    let deadline = saved["attachBy"].as_i64().unwrap();
+    assert!((sent + 15..=reserved_by + 15).contains(&deadline));
     let repeat = ok(post(&path, data.clone()).await);
+    assert_eq!(repeat["sessionId"], id);
+    assert_eq!(repeat["revision"], rev);
     assert_eq!(repeat["attachBy"], saved["attachBy"]);
-    assert!(repeat["attachBy"].is_number());
     assert!(repeat["queueMs"].is_number());
     let other = format!(
         "/api/v1/bookings/{}-{}",
@@ -371,7 +380,10 @@ async fn lost_booking_reply_keeps_one_deadline_and_only_one_attach() {
         ok(get(&other).await)["status"] == "expired"
     })
     .await;
-    assert_eq!(ok(get(&path).await)["status"], "reserved");
+    // A retry in a later second cannot buy back the time spent waiting.
+    let later = ok(post(&path, data.clone()).await);
+    assert_eq!(later["status"], "reserved");
+    assert_eq!(later["attachBy"], saved["attachBy"]);
     assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
     let queued = format!(
         "/api/v1/bookings/{}-{}",
@@ -380,7 +392,7 @@ async fn lost_booking_reply_keeps_one_deadline_and_only_one_attach() {
     );
     let mut another = data.clone();
     another["waitSeconds"] = json!(10);
-    ok(post(&queued, another).await);
+    ok(post(&queued, another.clone()).await);
     let wait = format!("{queued}?wait=5");
     {
         let first = get(&wait);
@@ -392,6 +404,7 @@ async fn lost_booking_reply_keeps_one_deadline_and_only_one_attach() {
         };
         assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(ok(get(&queued).await)["queuePosition"], 1);
+        assert_eq!(ok(post(&queued, another).await)["queuePosition"], 1);
         ok(post(&format!("{queued}/cancel"), json!({})).await);
         assert_eq!(ok(remaining.await)["status"], "cancelled");
     }
@@ -414,9 +427,27 @@ async fn lost_booking_reply_keeps_one_deadline_and_only_one_attach() {
         connected["queueMs"], connected["attachMs"]
     );
     assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    let renew = format!("{path}/renew");
+    let total = json!({"leaseSeconds":60});
+    let lost = unread(&renew, &total).await;
+    eventually("renewal recorded", async || {
+        ok(get(&path).await)["leaseSeconds"] == 60
+    })
+    .await;
+    drop(lost);
+    let renewed = ok(get(&path).await);
+    assert_eq!(
+        ok(post(&renew, total).await)["expiresAt"],
+        renewed["expiresAt"]
+    );
     let cancel = format!("{path}/cancel");
-    ok(post(&cancel, json!({})).await);
-    eventually("released", async || row().await["busy"] == false).await;
+    let lost = unread(&cancel, &json!({})).await;
+    eventually("released", async || {
+        ok(get(&path).await)["status"] == "cancelled" && row().await["busy"] == false
+    })
+    .await;
+    drop(lost);
+    assert_eq!(ok(post(&cancel, json!({})).await)["status"], "cancelled");
     assert_eq!(ok(post(&path, data.clone()).await)["status"], "cancelled");
     assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
 
@@ -1056,6 +1087,99 @@ async fn booking_reports_only_observed_grants_and_complete_boot_replies() {
     assert!(!summary.to_string().contains("private reason"));
     assert_eq!(probe.claims.load(Ordering::SeqCst), 3);
     assert_eq!(probe.boots.load(Ordering::SeqCst), 2);
+    mac.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn booking_usage_separates_a_failed_reply_a_later_success_and_acknowledged_cleanup() {
+    let (mut fleet, control) = fixture("booking-results").await;
+    let bearer = format!("Bearer {control}");
+    let headers = [("authorization", bearer.as_str())];
+    let page = PageServer::start("mac").await;
+    let probe = Arc::new(Inspection::default());
+    let mac = fleet
+        .connect_actions(
+            &fleet.add_mac("Worker"),
+            &page,
+            Arc::new(TestMac {
+                inspection: Some(probe.clone()),
+                ..Default::default()
+            }),
+            true,
+        )
+        .await;
+    let get = async |path: &str| ok(fleet.send("GET", path, &headers, "").await);
+    let row = async || get("/api/v1/devices?platform=android").await["items"][0].clone();
+    eventually("available device", async || row().await["busy"] == false).await;
+    let device = row().await;
+    let id = device["sessionId"].as_str().unwrap();
+    let rev = device["revision"].as_str().unwrap();
+    let path = format!(
+        "/api/v1/bookings/{}-{}",
+        chrono::Utc::now().timestamp(),
+        uuid::Uuid::new_v4()
+    );
+    let body = json!({"sessionId":id,"revision":rev,"leaseSeconds":30});
+    ok(fleet.send("POST", &path, &headers, body.to_string()).await);
+    eventually("reserved", async || {
+        get(&path).await["status"] == "reserved"
+    })
+    .await;
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let attach = format!("{path}/attach?sessionId={id}&revision={rev}");
+    let mut stream = WsByteStream::new(dial.open(&attach, &control).await.unwrap());
+    assert!(matches!(
+        agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
+        Reply::Ready
+    ));
+    let mut call = async |tool: &str, arguments: Value| -> Reply {
+        agent::send(
+            &mut stream,
+            &json!({"tool":tool,"arguments":arguments}),
+            MAX_REQUEST,
+        )
+        .await
+        .unwrap();
+        agent::receive(&mut stream, MAX_REPLY).await.unwrap()
+    };
+    let legacy = json!({"reach":[{"label":"Legacy"}]});
+    assert!(matches!(
+        call("query_ui_tree", legacy).await,
+        Reply::Failed { .. }
+    ));
+    eventually("recorded first reply", async || {
+        get(&path).await["firstReplyMs"].is_number()
+    })
+    .await;
+    let first = get(&path).await["firstReplyMs"].clone();
+    assert!(matches!(
+        call("query_ui_tree", json!({})).await,
+        Reply::Done { .. }
+    ));
+    assert!(matches!(
+        call("disconnect_device", json!({})).await,
+        Reply::Released
+    ));
+    let history = async || get("/api/v1/bookings/stats?since=24h").await;
+    eventually("saved booking", async || history().await["grants"] == 1).await;
+    let stats = history().await;
+    assert_eq!(get(&path).await["firstReplyMs"], first);
+    assert_eq!(stats["failedFirstReplies"], 1);
+    assert_eq!(stats["unknownFirstReplies"], 0);
+    assert_eq!(stats["cleanupConfirmed"], 1);
+    assert_eq!(stats["releaseObserved"], 0);
+    assert_eq!(stats["cleanupPending"], 0);
+    for key in [
+        "firstReplyMs",
+        "requestReplyMs",
+        "requestSuccessMs",
+        "cleanupMs",
+    ] {
+        assert_eq!(stats[key], json!({"samples":1,"p50":null,"p90":null}));
+    }
+    assert!(!stats.to_string().contains("Unsupported"));
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
     mac.stop().await;
     fleet.stop().await;
 }

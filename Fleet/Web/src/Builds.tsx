@@ -66,6 +66,7 @@ function Build({ build, review = false, preview }: { build: BuildRow; review?: b
       <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={`/?build=${build.id}#runs`}><ListChecks size={14} aria-hidden />Flow Runs</a>
       {build.unavailable ? <span className="text-xs text-secondary">{build.unavailable}</span> :
         <a className={buttonVariants({ variant: 'outline', size: 'sm' })} download href={`/api/v1/builds/${build.id}/file`}>Download build</a>}
+      {build.previewDeletion && <Button variant="outline" size="sm" aria-haspopup="dialog" onClick={build.previewDeletion}>Preview Deletion…</Button>}
       {build.schedule && <Button variant="outline" size="sm" className="ml-auto" onClick={build.schedule}>
         {build.deletion ? 'Keep Build…' : 'Schedule Deletion…'}
       </Button>}
