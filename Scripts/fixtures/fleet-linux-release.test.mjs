@@ -349,6 +349,16 @@ test('an image that lacks a processor type is left alone', t => {
     assert.doesNotMatch(half.calls(), /^(push|load) |imagetools create/m)
 })
 
+test('changes to the flow action exercise the combined download on both Linux runners', () => {
+    const workflow = readFileSync(join(scripts, '../../.github/workflows/fleet-linux-programs.yml'), 'utf8')
+    const paths = workflow.split('  pull_request:\n')[1].split('  workflow_dispatch:\n')[0]
+    assert.ok(paths.includes('".github/actions/fleet-flow/**"'))
+    const proof = workflow.split('\n  package-proof:\n')[1].split('\n  release:\n')[0]
+    assert.match(proof, /runner: \[ubuntu-24\.04, ubuntu-24\.04-arm\]/)
+    const install = proof.indexOf('python3 .github/actions/fleet-flow/test.py --package build/fleet-release "$VERSION"')
+    assert.ok(proof.includes('name: program-tether') && install > proof.indexOf('name: program-tether'))
+})
+
 test('before checkout, manual and release runs require a release newer than v0.8.0', t => {
     const workflow = readFileSync(join(scripts, '../../.github/workflows/fleet-linux-programs.yml'), 'utf8')
     const beforeCheckout = workflow.split('      - uses: actions/checkout@')[0]
@@ -376,4 +386,19 @@ test('before checkout, manual and release runs require a release newer than v0.8
     assert.equal(run('v1.2.3', 'release').ref, 'ref=refs/tags/v1.2.3')
     assert.equal(run('v1.2.3-rc1', 'release').status, 1)
     assert.equal(run('', 'pull_request').ref, 'ref=abc123')
+})
+
+test('the independent consumer checks the exact action, release and checksum in the guide', () => {
+    const root = join(scripts, '../..')
+    const guide = readFileSync(join(root, 'docs/flows.md'), 'utf8')
+    const run = readFileSync(join(root, '.github/workflows/fleet-flow-consumer.yml'), 'utf8')
+    const pinned = guide.match(/uses: ldakhoa\/tether\/\.github\/actions\/fleet-flow@([a-f0-9]{40})\n[\s\S]*?version: '(\d+\.\d+\.\d+)'\n\s+sha256: '([a-f0-9]{64})'/)
+    assert.ok(pinned)
+    assert.ok(run.includes('ref: ' + pinned[1]))
+    assert.ok(run.includes("RELEASE_VERSION: '" + pinned[2] + "'"))
+    assert.ok(run.includes("RELEASE_SHA256: '" + pinned[3] + "'"))
+    assert.match(run, /runner: \[ubuntu-24\.04, ubuntu-24\.04-arm\]/)
+    assert.match(run, /"\$client" flow check /)
+    assert.match(run, /python3 "\$action\/test.py" "\$client"/)
+    assert.doesNotMatch(run, /contents: write|packages: write|workflow_dispatch|pull_request_target/)
 })

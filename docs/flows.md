@@ -460,15 +460,26 @@ whole run was recorded.
 
 On an x86_64 or arm64 Linux runner, choose a release with `tether-<version>-linux.tar.gz`.
 The action verifies the universal archive and extracts the native CLI without a Rust toolchain.
+For 0.9.0, pin the action to the commit below. The action at the `v0.9.0` tag looks for
+separate downloads for each processor and cannot install the combined archive.
 
-```yaml title="Inputs that use a release"
+```yaml title="Run with the Linux client from release 0.9.0"
+- name: Test a build in Fleet
+  uses: ldakhoa/tether/.github/actions/fleet-flow@5b3a1e79bd690f5f7e554175475e81af93e85463
+  with:
+    hub: ${{ secrets.FLEET_ORIGIN }}
+    control-token: ${{ secrets.FLEET_CONTROL }}
+    writer-token: ${{ secrets.FLEET_WRITER }}
+    build: '42'
+    flows: tests/mobile
     install: release
-    version: '<version>'
-    sha256: <the 64 hex digits for the Linux archive in SHA256SUMS>
+    version: '0.9.0'
+    sha256: '058bfe4ff3e532da3b4ab4cb9d10ff17fcb8a6bdc3b32cd850afc65090b0e359'
 ```
 
-Use the same `sha256` for both architectures in a matrix. Copy it when you
-choose the version, so that the job accepts that file and no other. If the download fails, the
+Replace `42` with the ID of your build. Use the same `sha256` for both architectures in
+a matrix. When you change the version, copy the Linux archive's digest from the release's
+`SHA256SUMS`. The updater checks a separate signature on that list. If the download fails, the
 checksum differs or the program is not that version, the step fails. It never uses another client.
 The action and the client are versioned apart, so keep the action pinned to a commit that goes with
 the release. The runner needs `curl`, `tar` and `sha256sum`.
