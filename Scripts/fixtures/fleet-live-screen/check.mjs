@@ -22,7 +22,7 @@ import { promisify } from 'node:util'
 import { intervals, motion } from './timing.mjs'
 import { attach } from '../../../Fleet/Client/device.ts'
 import { bookingId, fleetClient } from '../../../Fleet/Client/fleet.ts'
-import { compare, jpegSize, pause, picture, Screen, units } from './screen.mjs'
+import { compare, jpegSize, pause, picture, rawAndroid, Screen, units } from './screen.mjs'
 import { dashboard } from './browser.mjs'
 
 const run = promisify(execFile)
@@ -129,8 +129,10 @@ const processor = pid => {
 
 const [WIDE, HIGH] = [90, 200]
 function greyArgs(codec, turn = '') {
-    const format = { jpeg: 'mjpeg', png: 'png_pipe', h264: 'h264' }[codec]
-    return ['-v', 'error', '-f', format, '-i', '-', '-vf', `${turn}scale=${WIDE}:${HIGH},format=gray`, '-f', 'rawvideo', '-']
+    const input = typeof codec === 'string'
+        ? ['-f', { jpeg: 'mjpeg', png: 'png_pipe', h264: 'h264' }[codec]]
+        : ['-f', 'rawvideo', '-pixel_format', codec.format, '-video_size', codec.size]
+    return ['-v', 'error', ...input, '-i', '-', '-vf', `${turn}scale=${WIDE}:${HIGH},format=gray`, '-f', 'rawvideo', '-']
 }
 /// A small grey copy of the last picture in `data`, however it is encoded.
 function small(data, codec, name, turn = '') {
@@ -170,9 +172,11 @@ async function decode(data, codec, remaining, turn = '') {
     return stdout
 }
 async function captureAndroid(remaining, turn = '') {
-    const [program, ...args] = adb('exec-out', 'screencap -p')
+    // Keep PNG compression on a busy emulator out of the 15 s comparison.
+    const [program, ...args] = adb('exec-out', 'screencap')
     const { stdout } = await run(program, args, { env, encoding: 'buffer', maxBuffer: 1 << 26, timeout: remaining() })
-    return decode(checkedPng(stdout), 'png', remaining, turn)
+    const { input, pixels } = rawAndroid(stdout)
+    return decode(pixels, input, remaining, turn)
 }
 /// Until the screen stands still.
 const still = async screen => {
