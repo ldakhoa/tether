@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import test from 'node:test'
-import { checkSetup, exercise, reached, readyAgain, targets } from './fleet-two-host.mjs'
+import { checkSetup, exercise, nextGuest, reached, readyAgain, targets } from './fleet-two-host.mjs'
 
 const fixture = {
     mode: 'simulation', origin: 'http://127.0.0.1:4000',
@@ -85,5 +85,21 @@ test('only pending states are polled and a terminal refusal never exposes the re
     for (const status of ['busy', 'cancelled', 'ended', 'interrupted', 'unavailable', 'revoked']) {
         assert.throws(() => reached({ status, message: 'private sample' }, 'reserved'),
             error => error.name === 'Booking_' + status && !String(error).includes('private sample'))
+    }
+})
+
+test('provider cleanup does not let the driver reserve an old inventory row', () => {
+    const old = { name: 'Guest', host: 'A', sessionId: 'first', revision: 'old', busy: false,
+        status: 'ready', state: 'booted', capabilities: ['single_use', 'ui_tree'] }
+    const current = { ...old, sessionId: 'second', revision: 'new' }
+    for (const snapshot of [[], [old], [{ ...old, revision: 'reconnected' }], [{ ...current, status: 'busy' }]]) {
+        assert.equal(nextGuest(snapshot, old), undefined)
+    }
+    assert.equal(nextGuest([current], old), current)
+    assert.throws(() => nextGuest([old, current], old))
+    for (const changed of [{ host: 'B' }, { sessionId: null }, { revision: null }, { revision: 'old' },
+        { capabilities: ['ui_tree'] },
+        { busy: true }, { state: 'shutdown' }]) {
+        assert.throws(() => nextGuest([{ ...current, ...changed }], old))
     }
 })
