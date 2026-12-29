@@ -39,6 +39,19 @@ export function targets(rows) {
     return { first, studio }
 }
 
+// The provider can finish cleanup before its inventory reaches the hub. The old
+// offer may briefly look ready again, even with a fresh revision after reconnect.
+export function nextGuest(items, previous) {
+    const ready = items.filter(row => row.name === 'Guest' && row.status === 'ready')
+    assert.ok(ready.length <= 1)
+    const row = ready[0]
+    if (!row || row.sessionId === previous.sessionId) return undefined
+    assert.ok(row.host === previous.host && row.sessionId && row.revision && row.revision !== previous.revision
+        && row.busy === false && row.state === 'booted' && row.capabilities.includes('single_use')
+        && row.capabilities.includes('ui_tree'))
+    return row
+}
+
 const terminal = new Set(['busy', 'cancelled', 'ended', 'expired', 'interrupted', 'revoked', 'unavailable', 'unconfirmed'])
 
 export function reached(answer, expected) {
@@ -215,14 +228,7 @@ export async function exercise(config, control, mark) {
     const member = page(config)
     const pin = ({ sessionId, revision }) => ({ sessionId, revision })
     const expect = (client, id, status) => until(async () => reached(await client.status(id), status), 30_000)
-    const guest = () => until(async () => {
-        const { items } = await ci.explain()
-        const ready = items.filter(one => one.name === 'Guest' && one.status === 'ready')
-        assert.ok(ready.length <= 1)
-        const row = ready[0]
-        if (row) assert.ok(row.host === first.host && !row.busy && row.capabilities.includes('single_use'))
-        return row
-    })
+    const guest = previous => until(async () => nextGuest((await ci.explain()).items, previous))
     const absent = () => until(async () => !(await ci.devices()).some(one => one.name === 'Guest'))
     const barrier = check => until(async () => check((await control('snapshot')).guest))
     const devices = new Set()
@@ -298,7 +304,7 @@ export async function exercise(config, control, mark) {
         await watch(config, connected.watchUrl, true)
         await screen(sibling, true, 0)
         await control('cleanup')
-        const second = await guest()
+        const second = await guest(first)
         assert.notEqual(second.sessionId, first.sessionId)
         await mcp.call('query_ui_tree', { sessionId: first.sessionId }, true)
         mark('secondGuest')
@@ -319,7 +325,7 @@ export async function exercise(config, control, mark) {
         await assert.rejects(ci.create(bookingId(), { ...pin(second), leaseSeconds: 30 }), FleetError)
         await screen(sibling, true, 0)
         await control('repair')
-        const replacement = await guest()
+        const replacement = await guest(second)
         assert.notEqual(replacement.sessionId, second.sessionId)
         const fresh = await use(await reserve(replacement), replacement)
         await control('late')
@@ -331,7 +337,8 @@ export async function exercise(config, control, mark) {
         await fresh.close()
         await barrier(state => state.cleanups === 3)
 
-        const free = await guest()
+        const free = await guest(replacement)
+        assert.notEqual(free.sessionId, replacement.sessionId)
         const unused = await reserve(free)
         mark('unattached')
         // The socket closing can precede the hub releasing its booking. Wait for
