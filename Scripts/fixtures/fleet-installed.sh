@@ -26,7 +26,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 unset DEBUG TETHER_CI_BINDINGS TETHER_RUST_FAST
-export CARGO_HOME="$work/cargo" RUSTUP_HOME="$work/rustup" npm_config_cache="$work/npm-cache"
+# On macOS /tmp is a symlink. UniFFI computes relative includes from the
+# registry source path to physical template paths. Use the same spelling for
+# both, while keeping the shorter paths for the simulator and daemon sockets.
+tool_root=$(cd "$work" && pwd -P)
+export CARGO_HOME="$tool_root/cargo" RUSTUP_HOME="$tool_root/rustup" npm_config_cache="$tool_root/npm-cache"
 tools="$work/tools"
 prefix="$work/install"
 installed="$prefix/share/tether"
