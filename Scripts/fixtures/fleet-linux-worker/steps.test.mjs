@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { runFlow, verifyTyped } from './customer.mjs'
+import { flows, runFlow, verifyTyped } from './customer.mjs'
 import { Fleet } from './fleet.mjs'
 import { commandsInUnit, emulatorHelper, final, firewallTable, Scrubber, shownWords, Steps, until } from './steps.mjs'
 
@@ -9,6 +11,53 @@ const quiet = options => {
     const lines = []
     return { lines, steps: new Steps({ say: line => lines.push(line), ...options }) }
 }
+
+test('a CI sign-in error shows only a fixed stage, without repeating the action', async t => {
+    const marker = 'private marker\n::error::hidden'
+    const prefix = ['launch', 'visible', 'tap', 'type'].map(name => ({ name, status: 'passed', note: marker }))
+    const failed = { status: 'failed', problem: { kind: 'environment', message: marker }, steps: [] }
+    const report = (flow, fields) => JSON.stringify({ exit_code: 2, flows: [flow], ...fields })
+    const cases = [
+        [report(failed), 'before device assignment'],
+        [report({ ...failed, device: marker }), 'assigned, before launch'],
+        ...prefix.map(({ name }, i) => [report({ ...failed, device: marker,
+            steps: [...prefix.slice(0, i), { name, status: 'failed' }] }), name]),
+        [report({ ...failed, device: marker, steps: [{ name: 'launch', status: 'failed' }] },
+            { release_unconfirmed: true }), 'launch, release unconfirmed'],
+        [report({ status: 'passed', device: marker, steps: prefix }, { release_unconfirmed: true }), 'steps passed, release unconfirmed'],
+        [report({ ...failed, attempts: [{}] }), 'unknown stage'],
+        [report({ ...failed, device: null }), 'unknown stage'],
+        [report({ ...failed, steps: [{ name: 'launch', status: 'failed' }] }), 'unknown stage'],
+        [report(failed, { diagnostic: 'a'.repeat(1 << 20) }), 'unknown stage'],
+        [report({ ...failed, steps: [{ name: 'type', status: 'failed' }] }), 'unknown stage'],
+        [report({ ...failed, steps: [{ name: 'launch', status: marker }] }), 'unknown stage'],
+        [report({ ...failed, steps: [{ name: marker, status: 'failed' }] }), 'unknown stage'],
+        [report(failed, { exit_code: 1 }), 'unknown stage'],
+        [report(failed, { flows: [failed, failed] }), 'unknown stage'],
+        [marker, 'unknown stage'],
+        ['', 'unknown stage'],
+    ]
+    for (const [result, stage] of cases) {
+        const folder = mkdtempSync(join(tmpdir(), 'ci-sign-in-'))
+        t.after(() => rmSync(folder, { recursive: true, force: true }))
+        mkdirSync(join(folder, 'client'))
+        let calls = 0
+        const fleet = { folder, logs: folder, programs: {}, scrubber: new Scrubber(), run(_, { env }) {
+            calls++
+            const path = join(folder, 'results')
+            writeFileSync(path, result)
+            writeFileSync(env.GITHUB_OUTPUT, 'exit-code=2\n' + (result ? `results=${path}\n` : ''))
+            return { status: 2, text: marker }
+        } }
+        const onlySignIn = { run: (id, _, options, work) => id === 'ci-pass' && work() }
+        await assert.rejects(flows(fleet, onlySignIn, {}), error => {
+            assert.equal(error.message.split('\n')[0], `Fleet sign-in exited 2 (${stage}).`)
+            assert.doesNotMatch(error.message, /private marker|::error::/)
+            return true
+        })
+        assert.equal(calls, 1)
+    }
+})
 
 test('the worker uses the requested emulator profile and defaults to phone', async t => {
     const old = process.env.CHECK_PROFILE
@@ -162,6 +211,53 @@ test('missing or repeated text and a persistent system dialog still fail the wor
     for (const [status, after] of [[1, dialog], [1, []], [2, form]]) {
         await assert.rejects(verifyTyped(screenCheck([dialog, after], status), 'one', []), /Could not select/)
     }
+})
+
+const email = { identifier: 'com.example.lakeside:id/email', role: 'TextField', focused: true, enabled: true }
+
+test('the failure summary finds the field after a large photo without logging screen contents', async () => {
+    const { lines, steps } = quiet()
+    const fleet = screenCheck([[
+        { identifier: 'MARKER_ID', label: 'MARKER_PHOTO'.repeat(200) },
+        { identifier: 'com.example.lakeside:id/sign_in_title' },
+        { identifier: 'com.example.lakeside:id/sign_in' },
+        { ...email, value: 'MARKER_INPUT', label: 'MARKER_LABEL' },
+        { role: 'SecureTextField', value: 'MARKER_PASSWORD' },
+    ]])
+    assert.equal(await steps.run('typed', 'typing', {}, () => verifyTyped(fleet, 'one', [])), false)
+    assert.deepEqual(fleet.actions, ['elements'])
+    const note = steps.results[0].note
+    assert.doesNotMatch(lines.join(''), /MARKER|com\.example|android:id/)
+    assert.ok(note.length < 300 && steps.summary('Check').includes(note))
+    assert.match(note, /alert=false wait=false waits=0 title=true button=true fields=1 email=1/)
+    assert.match(note, /focused=true enabled=true offscreen=false value=other/)
+})
+
+test('only a unique ordinary email field contributes a value category, never its contents', async () => {
+    for (const [fields, expected] of [
+        [[], 'email=0'], [[email, email], 'email=2'], [[email], 'value=missing'],
+        [[{ ...email, value: '' }], 'value=empty'], [[{ ...email, value: 'Email' }], 'value=hint'],
+        [[{ ...email, value: 'someone@' }], 'value=prefix'], [[{ ...email, value: 'example.com' }], 'value=suffix'],
+        [[{ ...email, value: form[1].value.repeat(2) }], 'value=repeated'],
+        [[{ ...email, role: 'MARKER_ROLE', value: 'MARKER_INPUT' }], 'value=wrong-role'],
+        [[{ ...email, secure: true, value: 'someone@' }], 'value=secure'],
+        [[{ ...email, identifier: 'MARKER_ID', value: 'MARKER_INPUT' }], 'email=0'],
+    ]) {
+        const fleet = screenCheck([fields])
+        await assert.rejects(verifyTyped(fleet, 'one', []), error => {
+            assert.doesNotMatch(error.message, /MARKER|someone|example\.com|com\.example/)
+            assert.ok(error.message.includes(expected), error.message)
+            return true
+        })
+        assert.deepEqual(fleet.actions, ['elements'])
+    }
+})
+
+test('a covered exact value still fails, reporting only the existing Wait attempts', async () => {
+    const covered = [...dialog, { ...email, value: form[1].value }]
+    const fleet = screenCheck(Array(6).fill(covered))
+    await assert.rejects(verifyTyped(fleet, 'one', []), /alert=true wait=true waits=5 .*value=exact/)
+    assert.deepEqual(fleet.actions, ['elements', ...Array(5).fill(['tap --id android:id/aerr_wait', 'elements']).flat()])
 })
 
 test('a label that looks like a Wait button cannot prompt a tap', async () => {
