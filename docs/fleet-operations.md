@@ -614,10 +614,26 @@ An observed zero counts. A missing time contributes no sample.
 | Boot reply | From sending the boot command to its reply. This alone cannot distinguish a cold start from a warm one. |
 | First reply | From the socket upgrade to forwarding the first command reply from the Mac, including an error reply. |
 | Request to first reply | From joining the queue to that reply, including preparation and the wait for the client. Earlier rows leave it unknown. |
+| Request to first successful reply | From joining the queue to the first forwarded command reply that reported success. Earlier failures count towards the wait. |
 | First frame | From the socket upgrade to the first frame the hub published. Some bookings never ask for a frame. |
+| Time to confirm cleanup | From the release request to the host's acknowledgement over the original connection. Excludes devices that must be deleted. |
 
-The stages can overlap. The hub cannot tell from a delivered reply whether the caller's work
-succeeded. Device time counts how long the lease was held, with an estimate from elapsed time
+The stages can overlap. The first command reply must reach the client connection. The hub
+excludes the initial handshake, its own preparation commands and the disconnect reply. It
+counts a failure separately from a reply whose status is unknown. The hub checks the complete
+reply when it fits the existing 64 KiB relay buffer or the hub already decoded it for launch
+settings. A larger streamed reply, an unrecognised reply or an older record leaves the status
+unknown. An unknown reply before the first known success leaves that timing unknown too.
+A successful command reply alone cannot show whether the caller's work succeeded.
+
+The hub counts confirmed cleanups separately from observed releases. A change to the device
+list or a deletion notice names the device but does not identify a particular worker generation.
+Neither adds a timing sample. A pending
+count means the hub was still waiting at its last update, which can survive a restart. If the
+wait ends without confirmation, the hub counts an unconfirmed release. Older rows can have no
+cleanup information. Each update applies only to the original booking.
+
+Device time counts how long the lease was held, with an estimate from elapsed time
 less queue time when the exact duration is missing. It ends before any later cleanup.
 **Expired** counts queue waits, reservations and leases that timed out. Group requests by outcome
 to separate `queue-expired`, `declined`, `cancelled-before-grant` and `interrupted-before-grant`

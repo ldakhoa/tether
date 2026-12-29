@@ -76,6 +76,16 @@ function figures(rows) {
         grant_ms: timing(held.map(row => row.grant_ms)),
         request_reply_ms: timing(held.map(row => row.request_reply_ms)),
         first_frame_ms: timing(held.map(row => row.first_frame_ms)),
+        // Only fixtures with the hub's typed evidence can supply these. An ordinary
+        // client cannot prove the status of a lost reply or the Mac's cleanup.
+        request_success_ms: timing(held.map(row => row.request_success_ms)),
+        failed_first_replies: held.filter(row => row.first_reply_failed === true).length,
+        unknown_first_replies: held.filter(row => row.first_reply_failed == null && Number.isFinite(row.request_reply_ms)).length,
+        cleanup_ms: timing(held.filter(row => row.cleanup === 'confirmed').map(row => row.cleanup_ms)),
+        cleanup_confirmed: held.filter(row => row.cleanup === 'confirmed').length,
+        release_observed: held.filter(row => row.cleanup === 'observed').length,
+        cleanup_pending: held.filter(row => row.cleanup === 'pending').length,
+        cleanup_unconfirmed: held.filter(row => row.cleanup === 'unconfirmed').length,
     }
 }
 
@@ -152,8 +162,8 @@ export async function worker({ name, call, target, watch, ledger: book, counts, 
                         : action === 2 ? await call(sessionId, 'query_ui_tree')
                         : await call(sessionId, 'tap', { x: 200, y: 400 })
                     counts.inputs++
-                    // The client sees the first successful interaction. The hub can only
-                    // time delivery, including error replies. A thrown error may be a lost reply.
+                    // Keep the client timing separate from the hub's first forwarded reply.
+                    // A thrown error may be a lost reply.
                     if (reply != null && !reply.error) record.request_reply_ms ??= ms(now() - started)
                     if (reply?.error) {
                         counts.inputErrors++

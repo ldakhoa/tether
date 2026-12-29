@@ -1092,6 +1092,99 @@ async fn booking_reports_only_observed_grants_and_complete_boot_replies() {
 }
 
 #[tokio::test]
+async fn booking_usage_separates_a_failed_reply_a_later_success_and_acknowledged_cleanup() {
+    let (mut fleet, control) = fixture("booking-results").await;
+    let bearer = format!("Bearer {control}");
+    let headers = [("authorization", bearer.as_str())];
+    let page = PageServer::start("mac").await;
+    let probe = Arc::new(Inspection::default());
+    let mac = fleet
+        .connect_actions(
+            &fleet.add_mac("Worker"),
+            &page,
+            Arc::new(TestMac {
+                inspection: Some(probe.clone()),
+                ..Default::default()
+            }),
+            true,
+        )
+        .await;
+    let get = async |path: &str| ok(fleet.send("GET", path, &headers, "").await);
+    let row = async || get("/api/v1/devices?platform=android").await["items"][0].clone();
+    eventually("available device", async || row().await["busy"] == false).await;
+    let device = row().await;
+    let id = device["sessionId"].as_str().unwrap();
+    let rev = device["revision"].as_str().unwrap();
+    let path = format!(
+        "/api/v1/bookings/{}-{}",
+        chrono::Utc::now().timestamp(),
+        uuid::Uuid::new_v4()
+    );
+    let body = json!({"sessionId":id,"revision":rev,"leaseSeconds":30});
+    ok(fleet.send("POST", &path, &headers, body.to_string()).await);
+    eventually("reserved", async || {
+        get(&path).await["status"] == "reserved"
+    })
+    .await;
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let attach = format!("{path}/attach?sessionId={id}&revision={rev}");
+    let mut stream = WsByteStream::new(dial.open(&attach, &control).await.unwrap());
+    assert!(matches!(
+        agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
+        Reply::Ready
+    ));
+    let mut call = async |tool: &str, arguments: Value| -> Reply {
+        agent::send(
+            &mut stream,
+            &json!({"tool":tool,"arguments":arguments}),
+            MAX_REQUEST,
+        )
+        .await
+        .unwrap();
+        agent::receive(&mut stream, MAX_REPLY).await.unwrap()
+    };
+    let legacy = json!({"reach":[{"label":"Legacy"}]});
+    assert!(matches!(
+        call("query_ui_tree", legacy).await,
+        Reply::Failed { .. }
+    ));
+    eventually("recorded first reply", async || {
+        get(&path).await["firstReplyMs"].is_number()
+    })
+    .await;
+    let first = get(&path).await["firstReplyMs"].clone();
+    assert!(matches!(
+        call("query_ui_tree", json!({})).await,
+        Reply::Done { .. }
+    ));
+    assert!(matches!(
+        call("disconnect_device", json!({})).await,
+        Reply::Released
+    ));
+    let history = async || get("/api/v1/bookings/stats?since=24h").await;
+    eventually("saved booking", async || history().await["grants"] == 1).await;
+    let stats = history().await;
+    assert_eq!(get(&path).await["firstReplyMs"], first);
+    assert_eq!(stats["failedFirstReplies"], 1);
+    assert_eq!(stats["unknownFirstReplies"], 0);
+    assert_eq!(stats["cleanupConfirmed"], 1);
+    assert_eq!(stats["releaseObserved"], 0);
+    assert_eq!(stats["cleanupPending"], 0);
+    for key in [
+        "firstReplyMs",
+        "requestReplyMs",
+        "requestSuccessMs",
+        "cleanupMs",
+    ] {
+        assert_eq!(stats[key], json!({"samples":1,"p50":null,"p90":null}));
+    }
+    assert!(!stats.to_string().contains("Unsupported"));
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    mac.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
 async fn prefer_warm_requires_an_explicit_pool_and_keeps_order_by_default() {
     let (mut fleet, control) = fixture("warm-routing").await;
     let page = PageServer::start("mac").await;

@@ -376,7 +376,18 @@ fn usage_groups_bookings_device_time_and_refusals() {
     assert_eq!(groups[1]["connect_ms"]["p50"], serde_json::Value::Null);
     let csv = usage::csv(&summary, GroupBy::Mac);
     let row = csv.lines().nth(2).unwrap();
-    assert!(row.ends_with(",,"), "an unknown figure is empty: {row}");
+    let cells: std::collections::HashMap<_, _> = csv
+        .lines()
+        .next()
+        .unwrap()
+        .split(',')
+        .zip(row.split(','))
+        .collect();
+    assert_eq!(
+        cells["first frame p90 ms"], "",
+        "an unknown figure is empty: {row}"
+    );
+    assert_eq!(cells["cleanup p50 ms"], "");
 
     let by_token = usage::summary(&database, 0, GroupBy::Token).unwrap();
     let keys: Vec<_> = by_token["groups"]
@@ -402,6 +413,7 @@ fn usage_groups_bookings_device_time_and_refusals() {
 
 #[test]
 fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
+    use super::bookings::Cleanup;
     use serde_json::json;
     let database = database();
     let since = 1_800_000_000 - usage::DEFAULT_SINCE;
@@ -420,6 +432,9 @@ fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
             g.ending.boot_reply_ms = (n > 0).then_some(40);
             g.ending.first_reply_ms = Some(50 * n as u64);
             g.ending.request_reply_ms = Some(500 * (n as u64 + 1));
+            g.ending.first_reply_failed = Some(n == 0);
+            g.ending.request_success_ms = Some(500 * (n as u64 + 1) + if n == 0 { 25 } else { 0 });
+            g.ending.cleanup = Some(Cleanup::Confirmed(Some(25 * (n as u64 + 1))));
             g.ending.first_frame_ms = Some(100 * (n as u64 + 1));
             g
         })
@@ -433,6 +448,11 @@ fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
         g.held_ms = if outcome == "expired" { 15_000 } else { 5_000 };
         g.ending.ready_ms = None;
         g.ending.attach_ms = (outcome == "cancelled").then_some(90);
+        g.ending.cleanup = Some(if outcome == "expired" {
+            Cleanup::Observed
+        } else {
+            Cleanup::Unconfirmed
+        });
         bookings.push(g);
     }
     // A retry may turn an early refusal into a later grant, or time out in the queue.
@@ -456,6 +476,8 @@ fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
     retry.ended += 20;
     retry.outcome = "expired";
     retry.ending.first_frame_ms = None;
+    retry.ending.first_reply_failed = Some(false);
+    retry.ending.cleanup = Some(Cleanup::Unconfirmed);
     bookings.push(retry.clone());
     bookings.push(grant(since - 1, "mac-1", "token-1", 1, 1));
     let mut direct = grant(since, "mac-1", "token-1", 2, 2);
@@ -502,6 +524,8 @@ fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
     );
     let other = usage::token_history(&database, "another-token", since).unwrap();
     assert_eq!(other["requests"], 0);
+    assert_eq!(other["cleanupConfirmed"], 0);
+    assert_eq!(other["requestSuccessMs"]["samples"], 0);
     assert_eq!(
         history["outcomes"],
         json!({"ended":5,"expired":1,"cancelled":1})
@@ -549,6 +573,19 @@ fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
         );
         assert_eq!(total["first_reply_ms"], history["firstReplyMs"]);
         assert_eq!(total["request_reply_ms"], history["requestReplyMs"]);
+        assert_eq!(total["request_success_ms"], history["requestSuccessMs"]);
+        assert_eq!(total["cleanup_ms"], history["cleanupMs"]);
+        for (field, name, expected) in [
+            ("failed_first_replies", "failedFirstReplies", 1),
+            ("unknown_first_replies", "unknownFirstReplies", 0),
+            ("cleanup_confirmed", "cleanupConfirmed", 5),
+            ("release_observed", "releaseObserved", 1),
+            ("cleanup_pending", "cleanupPending", 0),
+            ("cleanup_unconfirmed", "cleanupUnconfirmed", 1),
+        ] {
+            assert_eq!(total[field], expected);
+            assert_eq!(total[field], history[name]);
+        }
         assert_eq!(total["first_frame_ms"], history["firstFrameMs"]);
         let group = summary["groups"]
             .as_array()
@@ -567,6 +604,12 @@ fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
             json!({"samples":5,"p50":1500,"p90":2500})
         );
         assert_eq!(
+            group["request_success_ms"],
+            json!({"samples":5,"p50":1500,"p90":2500})
+        );
+        assert_eq!(group["cleanup_ms"], json!({"samples":5,"p50":75,"p90":125}));
+        assert_eq!(group["release_observed"], 0);
+        assert_eq!(
             group["first_frame_ms"],
             json!({"samples":5,"p50":300,"p90":500})
         );
@@ -579,6 +622,11 @@ fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
         assert_eq!(cells["request to reply samples"], "5");
         assert_eq!(cells["request to reply p50 ms"], "1500");
         assert_eq!(cells["request to reply p90 ms"], "2500");
+        assert_eq!(cells["request success p90 ms"], "2500");
+        assert_eq!(cells["failed first replies"], "1");
+        assert_eq!(cells["cleanup confirmed"], "5");
+        assert_eq!(cells["cleanup p50 ms"], "75");
+        assert_eq!(cells["cleanup p90 ms"], "125");
         assert_eq!(cells["boot reply p50 ms"], "");
         let mut table = Vec::new();
         usage::write_table(&summary, by, &mut table).unwrap();
@@ -614,6 +662,20 @@ fn usage_reads_old_grants_before_and_after_the_pool_migration() {
         )
         .unwrap();
     let before = usage::summary(&database, 150, GroupBy::Pool).unwrap();
+    let results = MIGRATIONS
+        .iter()
+        .position(|step| step.contains("ADD COLUMN first_reply_failed"))
+        .unwrap();
+    for migration in &MIGRATIONS[previous..results] {
+        database.execute_batch(migration).unwrap();
+    }
+    database
+        .pragma_update(None, "user_version", results as i64)
+        .unwrap();
+    assert_eq!(
+        before,
+        usage::summary(&database, 150, GroupBy::Pool).unwrap()
+    );
     migrate(&mut database).unwrap();
     assert_eq!(
         before,
@@ -628,6 +690,80 @@ fn usage_reads_old_grants_before_and_after_the_pool_migration() {
     assert_eq!(group["first_reply_ms"]["samples"], 1);
     assert_eq!(group["request_reply_ms"]["samples"], 0);
     assert!(group["request_reply_ms"]["p50"].is_null());
+    assert_eq!(group["failed_first_replies"], 0);
+    assert_eq!(group["unknown_first_replies"], 1);
+    assert_eq!(group["request_success_ms"]["samples"], 0);
+    assert_eq!(group["cleanup_ms"]["samples"], 0);
+    assert_eq!(group["cleanup_pending"], 0);
+}
+
+#[test]
+fn usage_cleanup_record_only_accepts_the_same_pending_grant_once() {
+    use super::bookings::Cleanup;
+    let database = database();
+    let mut pending = usage::Pending::default();
+    let generation = uuid::Uuid::new_v4();
+    let result = Cleanup::Confirmed(Some(75));
+    let totals = || usage::summary(&database, 0, GroupBy::Outcome).unwrap()["total"].clone();
+    let mut first = grant(2_000, "mac-1", "token-1", 10, 0);
+    first.facts.request = Some(request("a", "mobile", "ios"));
+    first.ending.cleanup = Some(Cleanup::Pending(generation));
+    // The same Mac and device can already be held for a different request.
+    let mut second = first.clone();
+    let newer = uuid::Uuid::new_v4();
+    second.facts.request = Some(request("b", "mobile", "ios"));
+    second.ending.cleanup = Some(Cleanup::Pending(newer));
+    pending.grant(first.clone());
+    pending.grant(second);
+    pending.cleanup("a".into(), newer, result);
+    pending.cleanup("b".into(), generation, result);
+    pending.take().insert(&database).unwrap();
+    assert_eq!(totals()["cleanup_pending"], 2);
+    assert_eq!(totals()["cleanup_ms"]["samples"], 0);
+
+    // Restore a failed transaction before newer reports. Replaying a terminal end
+    // or a conflicting confirmation cannot replace the first matching result.
+    pending.cleanup("a".into(), generation, result);
+    let failed = pending.take();
+    pending.cleanup("a".into(), generation, Cleanup::Observed);
+    pending.restore(failed);
+    pending.take().insert(&database).unwrap();
+    pending.grant(first);
+    pending.cleanup("a".into(), generation, Cleanup::Confirmed(Some(1)));
+    pending.cleanup("b".into(), newer, Cleanup::Observed);
+    pending.cleanup("b".into(), newer, result);
+    pending.take().insert(&database).unwrap();
+    let total = totals();
+    assert_eq!(total["bookings"], 2);
+    assert_eq!(total["cleanup_pending"], 0);
+    assert_eq!(total["cleanup_confirmed"], 1);
+    assert_eq!(total["release_observed"], 1);
+    assert_eq!(
+        total["cleanup_ms"],
+        serde_json::json!({"samples":1,"p50":null,"p90":null})
+    );
+    let row: (i64, i64) = database
+        .query_row(
+            "SELECT sum(cleanup_ms), count(cleanup_generation) FROM usage_grants",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (75, 0));
+
+    // A reply may arrive before the grant reaches disk. No acknowledgement
+    // should recreate a row pruned under the existing retention policy.
+    let mut third = grant(2_001, "mac-1", "token-1", 10, 0);
+    third.facts.request = Some(request("c", "mobile", "ios"));
+    third.ending.cleanup = Some(Cleanup::Pending(newer));
+    pending.grant(third);
+    pending.cleanup("c".into(), newer, Cleanup::Unconfirmed);
+    pending.take().insert(&database).unwrap();
+    assert_eq!(totals()["cleanup_unconfirmed"], 1);
+    usage::prune(&database, 2_002 + 86_400, 1).unwrap();
+    pending.cleanup("c".into(), newer, result);
+    pending.take().insert(&database).unwrap();
+    assert_eq!(totals()["bookings"], 0);
 }
 
 #[test]
