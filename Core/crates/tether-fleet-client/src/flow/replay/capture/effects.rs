@@ -117,9 +117,11 @@ fn field(item: &Element) -> bool {
 impl Screen {
     fn from(tree: &Snapshot, private: &Private) -> Self {
         let fields = tree.elements.iter().any(field);
+        let transient = super::screen::transient(tree);
         let mut rows = BTreeMap::new();
         for item in &tree.elements {
             let excluded = field(item)
+                || transient(item)
                 || [
                     item.identifier.as_ref(),
                     item.label.as_ref(),
@@ -297,6 +299,23 @@ mod tests {
         }
         let tree = serde_json::from_value(tree).unwrap();
         before(&tree, &Private::from(["hidden-fixture".to_owned()]))
+    }
+
+    #[test]
+    fn a_tab_or_keyboard_button_is_never_automatic_evidence() {
+        for role in ["TabBar", "Keyboard"] {
+            let empty = sample(json!([]));
+            let controls = sample(
+                json!([{"role":role,"frame":{"x":0,"y":60,"width":300,"height":120}},
+                {"role":"Button","identifier":"quick-action","label":"Search"}]),
+            );
+            assert_eq!(
+                empty
+                    .changes(&controls, &controls)
+                    .unwrap_or_else(|error| panic!("{}", error.message)),
+                Value::Null
+            );
+        }
     }
 
     #[test]

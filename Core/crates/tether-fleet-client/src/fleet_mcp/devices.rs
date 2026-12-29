@@ -402,7 +402,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
         json!({
             "text":{"type":"string","minLength":1,"description":"Flow matching order: exact identifier, folded exact label, label substring, then exact input value. Never send a secret."},
             "x":number,"y":number,"identifier":string,"label":string,"ref":string,"holdMs":{"type":"integer","minimum":1,"maximum":60000},
-            "at":{"type":"array","items":{"type":"number","minimum":0,"maximum":1},"minItems":2,"maxItems":2,"description":"Where to touch inside the element, as fractions of its width and height. Beside text, identifier, label or ref, never x and y. Not while capturing."}
+            "at":{"type":"array","items":{"type":"number","minimum":0,"maximum":1},"minItems":2,"maxItems":2,"description":"Where to touch inside the element, as fractions of its width and height. Beside text, identifier, label or ref, never x and y. Capture needs a unique target with a visible frame."}
         }),
         &[],
     );
@@ -1562,12 +1562,6 @@ impl Devices {
             }
             arguments.insert("terminate_running".into(), json!(true));
         }
-        // A recorded step keeps no place inside its element: it would replay at the center.
-        if name == "tap" && arguments.contains_key("at") && state.attached() {
-            return Ok(failure(
-                "End capture before tapping with at, which a recording cannot keep. No input sent.",
-            ));
-        }
         let request = Request {
             tool: name.to_owned(),
             arguments,
@@ -1822,6 +1816,7 @@ impl Devices {
             return Err(NOT_CONNECTED);
         }
         let recording = state.attached() && Capture::records(&request.tool);
+        let observing_since = Instant::now();
         let mut connection = state.current.take().ok_or(LOST)?;
         let mut before = None;
         let mut pending = None;
@@ -1892,6 +1887,10 @@ impl Devices {
                 ("serviceTier".into(), json!(tier)),
             ]);
         }
+        let press = pending.is_some() && request.tool == "tap";
+        if press && let (Some(step), Some(capture)) = (&pending, &mut state.capture) {
+            capture.stage_press(step);
+        }
         let reply = connection.direct(&request).await?;
         let result = match reply {
             // The Mac started nothing and the device stays held.
@@ -1919,16 +1918,39 @@ impl Devices {
                 )]));
             }
             Reply::Done { text } if request.tool != "screenshot" && !request.disconnect() => {
-                if let Some(step) = pending
+                if let Some(mut step) = pending
                     && let Some(capture) = &mut state.capture
                 {
+                    if press {
+                        capture.delivered_press();
+                    }
+                    let watch = before
+                        .as_ref()
+                        .filter(|tree| press && screen::watch_switch(&step, tree, &text));
+                    if watch.is_some() {
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                    }
                     let after = connection.snapshot().await;
+                    if let (Some(first), Ok(Some(next))) = (watch, &after) {
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        if let Some(last) = connection.snapshot().await? {
+                            screen::confirm_switch(
+                                &mut step,
+                                first,
+                                next,
+                                &last,
+                                observing_since.elapsed(),
+                            );
+                        }
+                    }
+                    if press {
+                        capture.finish_press(&mut step, matches!(after, Ok(Some(_))));
+                    }
                     capture.record(
                         step,
                         before.as_ref(),
                         after.as_ref().ok().and_then(Option::as_ref),
                     );
-                    // The step itself is done, so its hold is what is lost.
                     after.map_err(|_| LOST)?;
                 }
                 CallToolResult::success(vec![ContentBlock::text(text)])
@@ -2933,6 +2955,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn captured_switch_waits_for_delivery_and_two_reads_without_repeating_the_press() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let devices = Devices::new(&origin, "test", false, keyboard_access()).unwrap();
+        let cancel = CancellationToken::new();
+        let id = "a".repeat(43);
+        let call = async |name: &str, args: Value| {
+            devices
+                .call(name, args.as_object().unwrap().clone(), &cancel)
+                .await
+                .unwrap()
+        };
+        let hub = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let mut stream = WsByteStream::new(ws);
+            send(&mut stream, &Reply::Ready, MAX_REPLY).await.unwrap();
+            let sample = |checked| Reply::Done {
+                text: json!({"checkedTap":true,"screen":{"width":400,"height":800},
+                    "elements":[{"ref":"@e1","role":"Switch","identifier":"sound","enabled":true,
+                    "label":"Synthetic speaker","checked":checked,"center":{"x":80,"y":100},
+                    "frame":{"x":40,"y":80,"width":80,"height":40}}]})
+                .to_string(),
+            };
+            for (tool, reply) in [
+                ("query_ui_tree", sample(false)),
+                ("tap", Reply::delivered(Some(true))),
+                ("query_ui_tree", sample(true)),
+                ("query_ui_tree", sample(true)),
+                ("query_ui_tree", sample(true)),
+                ("tap", Reply::delivered(None)),
+                ("query_ui_tree", sample(false)),
+                ("query_ui_tree", sample(false)),
+                ("tap", Reply::delivered(Some(true))),
+                ("query_ui_tree", sample(true)),
+            ] {
+                let request: Request = receive(&mut stream, MAX_REQUEST).await.unwrap();
+                assert_eq!(request.tool, tool);
+                if tool == "tap" {
+                    assert_eq!(json!(request.arguments), json!({"ref":"@e1"}));
+                }
+                send(&mut stream, &reply, MAX_REPLY).await.unwrap();
+            }
+            let interrupted: Request = receive(&mut stream, MAX_REQUEST).await.unwrap();
+            assert_eq!(interrupted.tool, "query_ui_tree");
+            // The hold dies after the host confirmed delivery but before
+            // the second tree could confirm that the state settled.
+        };
+        let client = async {
+            let ready = call("connect_device", json!({"sessionId":id,"capture":true})).await;
+            assert_ne!(ready.is_error, Some(true));
+            for lost in [false, false, true] {
+                let reply = call("tap", json!({"sessionId":id,"ref":"@e1"})).await;
+                assert_eq!(reply.is_error == Some(true), lost);
+            }
+            let list = call("list_captured_steps", json!({"sessionId":id})).await;
+            let data: Value =
+                serde_json::from_str(json!(list)["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(data["count"], 3);
+            assert_eq!(data["steps"][0]["action"], "turn_on");
+            for i in [1, 2] {
+                assert_eq!(data["steps"][i]["action"], "tap");
+                assert_eq!(data["steps"][i]["review"], true);
+                assert!(data["steps"][i].get("unconfirmed").is_none());
+            }
+            assert!(!data.to_string().contains("Synthetic speaker"));
+        };
+        timeout(Duration::from_secs(12), async {
+            tokio::join!(hub, client);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn tap_text_resolves_like_a_flow_once_on_the_connected_device() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -2961,6 +3058,7 @@ mod tests {
             };
             let mut exact = button(1, "Details");
             exact["identifier"] = json!("Save");
+            exact["frame"] = json!({"x":10,"y":80,"width":80,"height":40});
             let mut unavailable = button(6, "Disabled");
             unavailable["enabled"] = json!(false);
             let mut field = button(7, "Location");
@@ -2994,6 +3092,9 @@ mod tests {
                 let action: Request = receive(&mut stream, MAX_REQUEST).await.unwrap();
                 assert_eq!(action.tool, "tap");
                 let mut expected = json!({"ref":format!("@e{index}")});
+                if index == 1 {
+                    expected["at"] = json!([0.9, 0.5]);
+                }
                 if index == 2 {
                     expected["holdMs"] = json!(700);
                 }
@@ -3026,6 +3127,7 @@ mod tests {
                 json!({"text":"Save","label":"Save"}),
                 json!({"text":"Save","holdMs":0}),
                 json!({"text":"Save","holdMs":60001}),
+                json!({"text":"Save","at":[1.1,0.5]}),
             ] {
                 let mut args = mixed;
                 args["sessionId"] = json!(id);
@@ -3035,11 +3137,6 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(other.is_error, Some(true));
-            let placed = call("tap", json!({"sessionId":id,"text":"Save","at":[0.9,0.5]}))
-                .await
-                .unwrap();
-            assert_eq!(placed.is_error, Some(true));
-            assert!(json!(placed).to_string().contains("End capture"));
             for text in ["private-sample", "Edit", "Disabled"] {
                 let rejected = call("tap", json!({"sessionId":id,"text":text}))
                     .await
@@ -3049,6 +3146,9 @@ mod tests {
             }
             for text in ["Save", "save", "Madrid", "sum"] {
                 let mut args = json!({"sessionId":id,"text":text});
+                if text == "Save" {
+                    args["at"] = json!([0.9, 0.5]);
+                }
                 if text == "save" {
                     args["holdMs"] = json!(700);
                 }
@@ -3069,7 +3169,9 @@ mod tests {
                 .unwrap();
             let capture: Value =
                 serde_json::from_str(json!(list)["content"][0]["text"].as_str().unwrap()).unwrap();
-            assert_eq!(capture["count"], 4);
+            assert_eq!(capture["count"], 5);
+            assert_eq!(capture["steps"][0]["at"], json!([0.9, 0.5]));
+            assert_eq!(capture["steps"][4]["unconfirmed"], true);
             assert!(!capture.to_string().contains("Madrid"));
         };
         timeout(Duration::from_secs(5), async {

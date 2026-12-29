@@ -341,8 +341,9 @@ the answer is a sentence of the hub for that kind of failure, not the Mac's own 
 `launch_app` also takes `arguments` (named strings, numbers or booleans, restarting the app, with the same rules as
 a flow's launch) and `wait_seconds` (1 to 120, default 30), how long to wait for the app to draw. It returns as soon
 as the app has drawn. `tap` takes `at: [x, y]` beside a selector or `ref` to touch another place than the center
-of the element, as fractions of its size from 0 to 1. While a flow is being captured, `tap` refuses `at`:
-a recorded step would replay at the center.
+of the element, as fractions of its size from 0 to 1. Capture keeps this location for both taps
+and holds. If the recorder cannot identify a unique element and confirm that the location is in
+its visible frame, it refuses the offset before sending input.
 
 `open_url` opens a link on the held device, `terminate_app` ends an app a person installed (never a system app)
 and `rotate` turns the device to an `orientation`. The Mac must support app control; an older Mac or hub is

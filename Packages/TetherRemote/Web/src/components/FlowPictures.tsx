@@ -2,6 +2,7 @@ import { MacSelect } from '../ui/MacSelect.tsx';
 import { Slider } from '@base-ui/react/slider';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Action, FlowCapture, ReplayStep, Target } from '../lib/flowCapture.ts';
+import { isPress, pressPlace } from '../lib/flowCapture.ts';
 import type { Mismatch, StepPicture } from '../lib/flowPictures.ts';
 import { labelOutlines } from '../lib/flowLabels.ts';
 import { tapReasons } from '../lib/flowTaps.ts';
@@ -24,8 +25,12 @@ export function stepTitle(step: Action) {
   if ('type' in step) return `${step.type.clear ? 'Replace text' : 'Type text'} · ${step.type.secret}`;
   if ('turn_on' in step) return `Turn on · ${target(step.turn_on)}`;
   if ('turn_off' in step) return `Turn off · ${target(step.turn_off)}`;
-  if ('tap' in step) return `Tap · ${target(step.tap)}`;
-  if ('long_press' in step) return `Hold · ${target(step.long_press.target)} · ${step.long_press.duration_ms} ms`;
+  if (isPress(step)) {
+    const place = pressPlace(step);
+    const offset = place ? ' at ' + target(place) : '';
+    if ('tap' in step) return `Tap · ${target(step.tap)}${offset}`;
+    return `Hold · ${target(step.long_press.target)}${offset} · ${step.long_press.duration_ms} ms`;
+  }
   if ('swipe' in step) return `Swipe · ${target(step.swipe.from)} → ${target(step.swipe.to)}`;
   if ('scroll' in step) return `Scroll ${step.scroll.direction} to ${step.scroll.until.id}`;
   if ('pinch' in step) return `Pinch · ${target(step.pinch.target)} · ${step.pinch.scale}×`;
