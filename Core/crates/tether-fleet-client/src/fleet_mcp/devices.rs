@@ -507,7 +507,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
         if access.clear_state {
             "Replay one reviewed flow on this held device. Turns off airplane mode on Android emulators. Explicit clear_state permanently clears app data after Mac approval each time. No secrets, device reset, installation or automatic recording."
         } else {
-            "Replay one reviewed flow on this held device. Turns off airplane mode on Android emulators. Use launch by bundle ID, open_url, terminate, tap, double_tap, long_press, pinch, swipe, scroll, rotate, fold, network (offline or online), back, settle, type, key, button, visible, absent, field_value and expect. To read a switch without touching it, use visible with a selector and a boolean checked. No secrets, app reset, installation or automatic recording."
+            "Replay one reviewed flow on this held device. Turns off airplane mode on Android emulators. Use launch by bundle ID, open_url, terminate, tap, double_tap, long_press, pinch, swipe, scroll, rotate, fold, network (offline or online), back, settle, type, key, button, visible, absent, field_value and expect. To read a switch without touching it, use visible with a selector and a boolean checked. Use turn_on or turn_off to set one switch. Do not repeat an uncertain press. No secrets, app reset, installation or automatic recording."
         },
         input,
         if access.flow_files { &[] } else { &["yaml"] },
@@ -910,6 +910,11 @@ fn place_inside(at: &Value) -> bool {
 }
 
 fn valid(id: &str, request: &Request) -> bool {
+    // Only the flow runner sends a conditional tap. Direct taps do not record
+    // its guard, so accepting one could replay an unconditional press.
+    if request.tool == "tap" && request.arguments.contains_key("if_checked") {
+        return false;
+    }
     if request.tool == "tap"
         && let Some(text) = request.arguments.get("text")
     {
@@ -3096,6 +3101,7 @@ mod tests {
             assert!(valid(&id, &request(accepted.clone())), "{accepted}");
         }
         for refused in [
+            json!({"ref":"@e1","if_checked":false}),
             json!({"text":"Save","at":[2,0]}),
             json!({"text":"Save","at":"left"}),
             json!({"ref":"@e1","at":[0.5]}),

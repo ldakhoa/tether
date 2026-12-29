@@ -218,6 +218,11 @@ Tether may offer more tools than this file lists.
   credential settings out of its browser tools. A handoff means no input was sent.
   Inspect fresh refs, clarify the goal or plan in the client.
 
+- For a local `tap` on a switch or checkbox, pair a `ref` with `if_checked` set to its current
+  boolean state. A mismatch or a failed live hit test stops the press. Read the screen after
+  dispatch. Never fall back to coordinates or an unguarded tap. In Fleet, set the desired
+  switch state in a flow and verify the result.
+
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled, offscreen or unstable. An element that moved since the ref was
   read (the keyboard came up, say) is touched at its new place once it holds still there; when that
@@ -904,6 +909,9 @@ layout to stop moving. Use a visibility check first; a still screen may be the w
 To read a switch without pressing it, use `visible: {id: sound, checked: false}`.
 Pick one control with the selector first. Both reads, 200 ms apart, must agree within the
 step's wait. If the device omits the state, report it as unknown.
+Set a switch with `turn_on: {id: sound}` or `turn_off: {id: sound}`. The host checks the
+state again at the press. An already satisfied step sends no input. An uncertain press
+requires inspection before continuing. Never substitute an unconditional tap.
 
 For a touch, use `expect: {appear: [{id: sound, checked: true}], gone: [{text: Enable}]}`
 to require a transition. All additions and removals must hold together in one snapshot within

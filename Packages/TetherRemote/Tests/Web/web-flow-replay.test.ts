@@ -1046,3 +1046,42 @@ test('stale or unfiltered drafts cannot replay and restoring an excluded tap at 
   assert.equal(capture.selection().steps.length, 2);
   assert.deepEqual(replay.messages().filter(message => message.mode).map(message => message.mode), ['check']);
 });
+
+test('switch intent is sent once and an independent checked assertion still runs', async () => {
+  const target = { id: 'sound' };
+  for (const step of [{ turnOn: target }, { turnOff: target }, { turn_on: target }, { turn_off: target }]) {
+    const check = { visible: { ...target, checked: 'turnOn' in step || 'turn_on' in step } };
+    for (const evidence of [{ state_change: 'already_satisfied' },
+      { state_change: 'changed', reach: 'verified', effect: 'confirmed' }]) {
+      const trial = run([step, check], call => {
+        const { mode, step: value } = JSON.parse(call.argumentsJson);
+        if (mode === 'check') return reply(ready);
+        return reply({ ...passed, evidence: 'visible' in value ? {} : evidence });
+      });
+      assert.equal(await replayFlow(trial.options), 'passed');
+      assert.deepEqual(trial.messages(), ['check', 'verify'].flatMap(mode => [step, check].map(step => ({ mode, step }))));
+      const results = trial.events.flatMap(row => row.result ? [row.result] : []);
+      assert.equal(results[0].evidence.state_change, evidence.state_change);
+      assert.equal(results[1].evidence.state_change, undefined);
+    }
+  }
+});
+
+test('a switch never falls back to a plain press on a missing or contradictory result', async () => {
+  const steps = [{ turn_on: { id: 'sound' } }, { visible: { id: 'sound', checked: true } }];
+  for (const evidence of [{}, { reach: 'verified' }, { state_change: 'changed', reach: 'unchecked', effect: 'confirmed' },
+    { state_change: 'already_satisfied', reach: 'verified' }, { state_change: 'changed', reach: 'verified' },
+    { state_change: 'uncertain' }, { state_change: 'refused' }]) {
+    const trial = run(steps, call => reply(call.requestId < 3 ? ready : { ...passed, evidence }));
+    assert.equal(await replayFlow(trial.options), 'failed');
+    assert.equal(trial.calls.length, 3);
+    assert.deepEqual(trial.messages().at(-1), { mode: 'verify', step: steps[0] });
+  }
+  for (const evidence of [{ state_change: 'refused' }, { state_change: 'uncertain' },
+    { state_change: 'uncertain', reach: 'verified' }, { state_change: 'failed', reach: 'verified', effect: 'failed' }]) {
+    const trial = run(steps, call => reply(call.requestId < 3 ? ready : { ...failed, evidence }));
+    assert.equal(await replayFlow(trial.options), 'failed');
+    assert.equal(trial.calls.length, 3);
+    assert.equal(trial.events.at(-1)?.result?.evidence.state_change, evidence.state_change);
+  }
+});

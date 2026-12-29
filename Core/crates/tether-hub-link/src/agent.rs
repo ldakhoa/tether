@@ -527,6 +527,15 @@ impl Request {
                 return Some(("describe_ui", args));
             }
             "screenshot" => ("screenshot", &["format"]),
+            "tap" if args.contains_key("if_checked") => {
+                if args.len() != 2
+                    || !args.get("if_checked")?.is_boolean()
+                    || !args.get("ref")?.is_string()
+                {
+                    return None;
+                }
+                ("tap", &["ref", "if_checked"])
+            }
             "tap" => {
                 let target = &["x", "y", "label", "identifier", "ref", "at"];
                 if let Some(hold) = args.remove("holdMs") {

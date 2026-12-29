@@ -69,6 +69,11 @@ impl ScrollDirection {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TapRequest {
     Direct(TapTarget),
+    /// A single tap by ref, after verifying the switch still has the expected state.
+    Checked {
+        reference: String,
+        expected: bool,
+    },
     Intent(String),
 }
 
@@ -784,6 +789,11 @@ impl ParsedCall {
             super::unlock::refuse_other_arguments(values)?;
         }
         misspelled_argument(tool, values)?;
+        if let Some(guard) = values.get("if_checked")
+            && (tool != Tool::Tap || !guard.is_boolean())
+        {
+            return Err(args.invalid("if_checked", "a boolean guard for tap"));
+        }
         if tool == Tool::ClearAppData
             && let Some(device) = args.string("device")?
             && device.trim() != device
@@ -1215,7 +1225,21 @@ impl ToolCall {
                 ..settle_options(false)?
             }),
             Tool::Tap => Self::Tap {
-                target: if let Some(intent) = args.string("intent")? {
+                target: if args.has("if_checked") {
+                    let invalid_guard =
+                        || invalid("tap: if_checked requires a boolean and a ref alone.".into());
+                    let expected = args.bool("if_checked")?.ok_or_else(invalid_guard)?;
+                    let TapTarget::Ref(reference) = target()? else {
+                        return Err(invalid_guard());
+                    };
+                    if args.has("intent") || crate::ax_refs::ref_number(&reference).is_none() {
+                        return Err(invalid_guard());
+                    }
+                    TapRequest::Checked {
+                        reference,
+                        expected,
+                    }
+                } else if let Some(intent) = args.string("intent")? {
                     let intent = intent.trim();
                     if intent.is_empty()
                         || intent.chars().count() > 256
@@ -2110,6 +2134,10 @@ impl ToolCall {
             Self::Settle(_) => "Wait for the screen to settle".into(),
             Self::Tap { target, .. } => match target {
                 TapRequest::Direct(t) => format!("Tap {}", t.describe()),
+                TapRequest::Checked {
+                    reference,
+                    expected,
+                } => format!("Tap {reference} if checked is {expected}"),
                 TapRequest::Intent(_) => "Choose a control to tap".into(),
             },
             Self::DoubleTap { target, .. } => format!("Double tap {}", target.describe()),

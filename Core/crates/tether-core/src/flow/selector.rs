@@ -11,6 +11,8 @@ use super::format::duration;
 pub struct Snapshot {
     #[serde(default, rename = "pinchRef")]
     pub pinch_ref: bool,
+    #[serde(default, rename = "checkedTap")]
+    pub checked_tap: bool,
     #[serde(default, rename = "scrollSearch")]
     pub scroll_search: bool,
     pub screen: Screen,
@@ -451,6 +453,7 @@ mod tests {
             .collect();
         Snapshot {
             pinch_ref: false,
+            checked_tap: false,
             scroll_search: false,
             elements,
             screen: Screen {

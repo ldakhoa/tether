@@ -48,7 +48,7 @@ function Evidence({ step, next, result, observed, proposed, fleet }: {
   step: ReplayStep; next?: ReplayStep; result: StepResult; observed?: Change[] | null; proposed?: Change[]; fleet: boolean;
 }) {
   const unmet = fleet ? result.unmetIndices : undefined;
-  const { reach, effect } = result.evidence;
+  const { reach, effect, state_change } = result.evidence;
   const required = isPress(step) ? changes(step.expect) : [];
   const followedByCheck = typeof next === 'object' && ('visible' in next || 'absent' in next);
   const note = observed === null ? 'The screen could not be compared. No change was inferred.'
@@ -57,7 +57,10 @@ function Evidence({ step, next, result, observed, proposed, fleet }: {
   return <>
     {unmet ? <p className="text-error">{unmet.length === 1 ? 'One check was not met.' : `${unmet.length} checks were not met.`}</p>
       : result.message && <p className="text-error break-words">{result.message}</p>}
-    {reach && <p>{reachLabels[reach]}{effect ? ` · change ${effect}` : followedByCheck ? ' · separate check follows' : ' · no change checked'}</p>}
+    {state_change === 'already_satisfied' && <p>The switch was already set. No press was needed.</p>}
+    {state_change === 'uncertain' && <p>Check the switch before trying again.</p>}
+    {state_change === 'refused' && <p>The switch was not pressed.</p>}
+    {reach && state_change !== 'uncertain' && <p>{reachLabels[reach]}{effect ? ` · change ${effect}` : followedByCheck ? ' · separate check follows' : ' · no change checked'}</p>}
     {reach === 'unchecked' && <p>The host didn’t return a target receipt. The gesture may have landed on another control.</p>}
     {reach === 'delivered' && isPress(step) && <p>A position has no control ID to confirm.</p>}
     {note && <p className="text-primary">{note}</p>}

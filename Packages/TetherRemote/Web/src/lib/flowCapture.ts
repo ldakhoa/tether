@@ -21,11 +21,12 @@ type Touch = { finger: number; phase: 'began' | 'moved' | 'ended' | 'cancelled';
 export type Press = ({ tap: Target } | { long_press: { target: Target; duration_ms: number } })
   & { viewport?: Position; expect?: Expectation };
 export type Action = 'back' | 'settle' | 'ime_action' | { button: string } | { rotate: string } | { fold: string }
+  | { turn_on: Selector } | { turn_off: Selector }
   | { type: { secret: string; clear?: true } } | Press | ListScroll
   | { swipe: { from: Position; to: Position; duration_ms: number }; viewport: Position }
-  | { pinch: { target: Target; scale: number }; viewport?: Position } | { visible: Selector } | { absent: Selector };
+  | { pinch: { target: Target; scale: number }; viewport?: Position } | { visible: Selector & { checked?: boolean } } | { absent: Selector };
 
-export type ReplayStep = Action | { launch: string } | { clear_state: string };
+export type ReplayStep = Action | { turnOn: Selector } | { turnOff: Selector } | { launch: string } | { clear_state: string };
 
 export function isPress(action?: ReplayStep): action is Press {
   return typeof action === 'object' && ('tap' in action || 'long_press' in action);
