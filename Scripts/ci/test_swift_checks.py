@@ -85,9 +85,10 @@ class MacScheduling(unittest.TestCase):
         root = Path("Scripts/fixtures")
         all_tests = {str(path) for pattern in ("*.test.mjs", "*/*.test.mjs") for path in root.glob(pattern)}
         self.assertCountEqual(fleet.portable_node() + fleet.MAC_NODE, all_tests)
-        for name in ("heavy", "fleet-priority", "fleet-resources", "live-report"):
+        for name in ("heavy", "fleet-priority", "live-report"):
             self.assertIn(f"Scripts/fixtures/{name}.test.mjs", fleet.MAC_NODE)
-        self.assertIn("Scripts/fixtures/ios-session/probe.test.mjs", fleet.portable_node())
+        for name in ("fleet-resources", "ios-session/probe"):
+            self.assertIn(f"Scripts/fixtures/{name}.test.mjs", fleet.portable_node())
 
 
 class PackageBindings(unittest.TestCase):
