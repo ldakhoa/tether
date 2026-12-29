@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { intervals, motion } from './timing.mjs'
-import { compare, jpegSize, picture, units } from './screen.mjs'
+import { checkDisplay, describeChanges, intervals, motion, scrollReport } from './timing.mjs'
+import { compare, jpegSize, picture, Screen, units } from './screen.mjs'
 
 test('reads the header of a picture', () => {
     const bytes = new Uint8Array(20)
@@ -37,11 +37,75 @@ test('tells a black picture and another one from the same', () => {
 
 test('counts changes since the preceding still, without counting repeated frames or slight noise', () => {
     const grey = Buffer.from([15, 15, 15, 16, 18, 18, 18, 18, 0, 0])
-    const pictures = [2, 4, 12.4, 21, 32].map(at => ({ at }))
+    const pictures = [2, 4, 12.4, 21, 32].map((at, i) => ({ at, micros: 1_000_000 + 7000 * i }))
     const swipes = [{ started: 3, ended: 15 }, { started: 15, ended: 32 }, { started: 32, ended: 35 }]
-    assert.deepEqual(motion(grey, 2, pictures, 1, swipes), { changed: 2, nextChangeMs: [9, null, 0] })
+    assert.deepEqual(motion(grey, 2, pictures, 1, swipes), {
+        changed: 2, nextChangeMs: [9, null, 0], nextPictureMs: [1, 6, 0], workerPictureToChangeMs: [7, null, 0],
+    })
     assert.throws(() => motion(grey.subarray(2), 2, pictures, 1, swipes))
     assert.throws(() => motion(grey, 2, pictures, 0, swipes))
+})
+
+test('reports the cold first change apart from repeated key pictures, input acceptance and later swipes', () => {
+    const swipes = Array.from({ length: 6 }, (_, i) => {
+        const started = i * 100
+        return { started, ended: started + 100, begin: started + i + 1, move: started + 20 }
+    })
+    const pictures = [-1, 3, 60, 104, 150, 204, 308, 390, 401, 405, 502, 543]
+        .map((at, number) => ({ at, number, key: true, micros: 1_000_000 + number * 7000 }))
+    const grey = Buffer.from([11, 11, 21, 21, 22, 22, 22, 28, 28, 30, 30, 33])
+    const sample = {
+        profile: 'phone', gpu: 'lavapipe', seconds: 0.6, emulatorCpu: 2.143,
+        pictures: pictures.slice(1), swipes, visible: { ...motion(grey, 1, pictures, 1, swipes), offlineDecodeMs: 724 },
+    }
+    const stats = 'Total frames rendered: 13\n50th percentile: 16ms\n90th percentile: 41ms'
+    const cold = scrollReport({ ...sample, sample: 'cold', codec: 'h264', stats })
+    assert.deepEqual(cold.beginAcceptedMs, [1, 2, 3, 4, 5, 6])
+    assert.deepEqual(cold.firstMoveAcceptedMs, [20, 20, 20, 20, 20, 20])
+    assert.deepEqual(cold.nextPictureMs, [3, 4, 4, 8, 1, 2])
+    assert.deepEqual(cold.nextChangeMs, [60, 50, null, 90, 5, 43])
+    assert.deepEqual(cold.workerPictureToChangeMs, [7, 7, null, 7, 7, 7])
+    assert.deepEqual([cold.appFrames, cold.appP50Ms, cold.appP90Ms], [13, 16, 41])
+    assert.deepEqual([cold.changedFps, cold.fps, cold.emulatorCpu, cold.offlineDecodeMs], [8.3, 18.3, 2.14, 724])
+    assert.match(describeChanges(cold), /cold.*60 ms.*50 ms, no change, 90 ms, 5 ms, 43 ms/)
+
+    // A warm pass can have pictures and accepted input without a single change.
+    const visible = motion(Buffer.alloc(grey.length), 1, pictures, 1, swipes)
+    const warm = scrollReport({ ...sample, sample: 'warm-2', codec: 'jpeg', stats: '', visible })
+    assert.deepEqual(warm.nextChangeMs, Array(6).fill(null))
+    assert.deepEqual([warm.codec, warm.appFrames, warm.appP50Ms, warm.changedFps], ['jpeg', null, null, 0])
+    assert.match(describeChanges(warm), /warm-2.*no change/)
+})
+
+test('the first reply is timed as it arrives, even if the sender polls later', async t => {
+    let now = 100
+    t.mock.method(performance, 'now', () => now)
+    class Socket {
+        addEventListener(name, listener) {
+            if (name !== 'message') return
+            this.receive = message => listener({ data: JSON.stringify(message) })
+            this.receive({ type: 'hello' })
+        }
+        send(input) {
+            now += 3
+            this.receive({ type: 'accepted', seq: JSON.parse(input).seq })
+            now += 9
+        }
+    }
+    t.mock.method(globalThis, 'WebSocket', function () { return new Socket() })
+    const screen = await Screen.open('http://127.0.0.1', 'example', 'sample')
+    const answer = await screen.touch('begin', [0.5, 0.75])
+    assert.deepEqual([answer.sentAt, answer.at, answer.ms, now], [100, 103, 3, 112])
+})
+
+test('the timed profiles require the expected display and lavapipe', () => {
+    const phone = 'Physical size: 1080x2340\nPhysical density: 440'
+    const live = 'Physical size: 648x1404\nPhysical density: 264'
+    checkDisplay('phone', phone, 'lavapipe')
+    checkDisplay('phone-live', live, 'lavapipe')
+    assert.throws(() => checkDisplay('phone', live, 'lavapipe'))
+    assert.throws(() => checkDisplay('phone-live', live + '\nOverride density: 440', 'lavapipe'))
+    for (const gpu of [null, 'host']) assert.throws(() => checkDisplay('phone', phone, gpu), /lavapipe/)
 })
 
 test('compare frame spacing on independent clocks and account for omitted pictures', () => {
