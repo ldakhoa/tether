@@ -399,6 +399,39 @@ A build with its newest review material, for a quick look.
 | comments[].truncated | boolean | Whether `body` was cut. |
 | comments[].image | boolean | Whether the comment has an image. |
 
+### `GET /api/v1/builds/:id/deletion-preview`
+
+Read the [material tied to one build](fleet-builds.md#previewing-deletion) in one
+snapshot. The preview changes nothing, reserves nothing and gives no assurance that
+deletion is safe. A running flow blocks immediate deletion. Check with reviewers
+before removing history, especially when `build.status_label` is `In Progress`.
+
+**Callers:** admin, developer, qa.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The deletion preview. |
+| 400 | The id is invalid. |
+| 404 | No such build. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| build | Build | The selected build, including the current version, archive size and deletion schedule. |
+| siblings | integer | Other builds of the same app, which would stay. |
+| comments | integer | Comments on the build. |
+| images | integer | Attached comment images. |
+| recordings | integer | Stored review recordings, including expired ones awaiting cleanup. |
+| runs | integer | Flow runs, including completed runs and their results. |
+| running | integer | How many of those runs are still running. |
+| screenshots | integer | Flow screenshots still recorded against those runs. |
+| videos | integer | Flow video files still recorded against those runs. |
+| deliveries | integer | Queued review notifications for the build. |
+| liveUse | string | Always `unknown`. The hub cannot rule out open reviews, preloads, installs or downloads. |
+
 ### `PATCH /api/v1/builds/:id`
 
 Changes how a build is shown, or its review status. Send only what changes; `null` or an empty

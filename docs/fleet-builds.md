@@ -158,6 +158,27 @@ to five seconds for its turn. The first download of a build takes one of those t
 hub works out the build's checksum. If none comes within five seconds, the download gets the
 same `503` with `Retry-After` and `X-Tether-Hub: busy`, and can be asked for again.
 
+## Previewing deletion
+
+An Admin, Developer or QA member can open one build and choose **Preview Deletion**.
+Check the app, build ID, version and build number. The file size covers only the build
+archive. Other builds of the same app and the app itself stay in the library.
+
+Keep the build while someone is reviewing it or needs its history. Deleting a build
+also removes its comments and images, recordings, flow runs with their results,
+screenshots and videos, and queued review notifications. The preview counts records
+still in storage, including expired recordings awaiting cleanup. Preserve any evidence
+the team needs before considering removal.
+
+A running flow blocks immediate deletion. **In Progress** is a warning that a review
+may still be active. Ask the team about open reviews, preloads, installs and downloads.
+The hub cannot rule out that activity, even when every count is zero. Reopen the
+preview if anything changes.
+
+**Close** leaves everything as it was. The preview grants no permission to delete,
+reserves no files and leaves any scheduled deletion in place. Use **Keep Build**
+before cleanup to cancel a schedule.
+
 ## Uploading from CI
 
 With a build-write API token in the job's secret environment, use
