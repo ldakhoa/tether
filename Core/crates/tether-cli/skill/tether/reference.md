@@ -218,6 +218,11 @@ Tether may offer more tools than this file lists.
   credential settings out of its browser tools. A handoff means no input was sent.
   Inspect fresh refs, clarify the goal or plan in the client.
 
+- For a local `tap` on a switch or checkbox, pair a `ref` with `if_checked` set to its current
+  boolean state. A mismatch or a failed live hit test stops the press. Read the screen after
+  dispatch. Never fall back to coordinates or an unguarded tap. In Fleet use a flow with
+  `turn_on` or `turn_off` for conditional input.
+
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled, offscreen or unstable. An element that moved since the ref was
   read (the keyboard came up, say) is touched at its new place once it holds still there; when that
@@ -225,11 +230,8 @@ Tether may offer more tools than this file lists.
   Refs also name repeated elements, such as an "Edit" button on each card. A ref holds while the
   screen is unchanged. After a change, the surrounding elements, such as the card’s title, must
   still tell it apart. If you get a stale_ref error, read the screen again and use the new ref
-  at once. A `label` that matches several elements is refused with the list of matches.
-  For a local `tap` on a switch or checkbox, pair a `ref` with `if_checked` set to its current
-  boolean state. A mismatch or a failed live hit test stops the press. Read the screen after
-  dispatch. Never fall back to coordinates or an unguarded tap. In Fleet use a flow with
-  `turn_on` or `turn_off` for conditional input.
+  at once, or tap at `x` and `y`. A `label` that matches several elements is refused with the list
+  of matches.
   An element partly under a navigation bar is touched on the part below the bar; one that shows
   too little below it is refused with "under the bar at the top of the screen", and nothing is
   sent: scroll it into view first. `settle=true` adds the settle status and diff
