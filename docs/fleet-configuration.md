@@ -714,6 +714,16 @@ that is not on a Windows drive. A worker needs no JDK and no command-line tools.
 `--json`, the lines about the machine have ids starting with `serve_`. It installs nothing and
 starts nothing.
 
+For containers, set `limits.container_disk_bytes` in the workers file to reserve free space
+per Android data volume on the engine's disk. The default is 536870912 bytes (512 MiB).
+Use a positive whole number of bytes that leaves room for the 4 GiB floor in a 64-bit
+unsigned count. Two volumes at the default need 5 GiB free. This check governs new starts.
+It does not limit what a running guest can write. See
+[Isolation between sessions](fleet-security.md#isolation-between-sessions).
+
+The supervisor passes this setting to the worker as `TETHER_FLEET_CONTAINER_DISK_BYTES`.
+It ignores that variable in its own environment.
+
 A worker takes these options. The supervisor gives it the first group and its host token, which it
 reads from `TETHER_HUB_TOKEN` only:
 
