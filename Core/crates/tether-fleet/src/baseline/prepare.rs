@@ -17,7 +17,7 @@ use serde_json::Value;
 use tether_android_host::world::{AVD_PREFIX, is_worker_avd_name};
 use tether_fleet_client::worker::image::Step;
 use tether_fleet_client::worker::installed::Installed;
-use tether_fleet_client::worker::{Baseline, Platform, auto, hold, private_dir, version};
+use tether_fleet_client::worker::{Baseline, Platform, auto, changing, hold, private_dir, version};
 
 use super::seal::{self, Machine, Stopped, device_files};
 use crate::workers::child::{self, Reader};
@@ -26,6 +26,7 @@ use crate::workers::store::{self, DirLock};
 use crate::workers::{SOCKET_LIMIT, now_ms};
 
 const STORE: &str = ".tether-preparations";
+const MAX_ENTRIES: usize = 256;
 const DRAIN: &str = ".tether-drain";
 const RECORD: &str = "prep.json";
 const STATE: &str = "state";
@@ -42,6 +43,8 @@ const KEPT: &str =
 const NOT_REMOVED: &str = "Cannot remove the preparation's folder.";
 const UNCONFIRMED_IMAGE: &str =
     "Cannot confirm system.img and Pkg.Revision of the prepared Android system image.";
+const UNCONFIRMED_RUNTIME: &str =
+    "Cannot confirm the installed simulator runtime build. Check the runtime in Xcode.";
 const UNCONFIRMED_DEVICE: &str =
     "Cannot confirm that the preparation started the device it created.";
 
@@ -206,23 +209,36 @@ fn read(dir: &Path, id: &str) -> Result<Option<Record>, String> {
 }
 
 /// The preparations of a pool, in the order of their names, with whether each one's guest runs.
+/// Removal relies on this list even for a stopped preparation, so never return a partial scan.
 pub fn list(pool: &Path) -> Result<Vec<(Record, bool)>, String> {
+    const UNREADABLE: &str =
+        "Cannot read all preparations. Inspect the pool's preparations folder.";
     let dir = pool.join(STORE);
+    match std::fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(UNREADABLE.into()),
+        Ok(_) => {}
+    }
+    let root = private_dir(rustix::fs::CWD, &dir)
+        .map_err(|_| "The pool's preparations are not private to this account.")?;
+    let names = std::fs::read_dir(&dir).map_err(|_| UNREADABLE)?;
     let mut found = Vec::new();
-    if let Ok(names) = std::fs::read_dir(&dir) {
-        private_dir(rustix::fs::CWD, &dir)
-            .map_err(|_| "The pool's preparations are not private to this account.")?;
-        for name in names.take(256).flatten() {
-            let Some(id) = name.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if version(&id).is_err() {
-                continue;
-            }
-            if let Some(record) = read(&dir.join(&id), &id)? {
-                let runs = child::process(record.pid, record.spawned_at).is_some();
-                found.push((record, runs));
-            }
+    for (index, name) in names.enumerate() {
+        if index >= MAX_ENTRIES {
+            return Err(format!(
+                "The preparations folder has more than {MAX_ENTRIES} entries. Save or discard individual preparations first."
+            ));
+        }
+        let name = name.map_err(|_| UNREADABLE)?.file_name();
+        let Some(id) = name.to_str().filter(|id| version(id).is_ok()) else {
+            continue;
+        };
+        // Only a missing record in a real private folder can mean creation was interrupted.
+        private_dir(&root, Path::new(id))
+            .map_err(|_| "A preparation is not a private folder owned by this account.")?;
+        if let Some(record) = read(&dir.join(id), id)? {
+            let runs = child::process(record.pid, record.spawned_at).is_some();
+            found.push((record, runs));
         }
     }
     found.sort_by(|a, b| version(&a.0.id).cmp(&version(&b.0.id)));
@@ -342,16 +358,18 @@ impl Preparation {
         if source.container().is_some() || source.model_and_image().0 == "phone-live" {
             return Err("Choose a Mac simulator or native emulator recipe for preparation.".into());
         }
-        let build = installed.preparation_build(source);
-        if source.platform() == Platform::Android && build.is_none() {
-            return Err(UNCONFIRMED_IMAGE.into());
-        }
+        // A recipe has no saved build to compare against. Record what it will start with,
+        // even for an explicit --from that did not go through the installed model catalog.
+        let build = installed
+            .preparation_build(source)
+            .filter(|build| !build.trim().is_empty())
+            .ok_or(match source.platform() {
+                Platform::Ios => UNCONFIRMED_RUNTIME,
+                Platform::Android => UNCONFIRMED_IMAGE,
+            })?;
         if source.image().is_some() {
             if let Some(stale) = installed.stale(source, None, now_ms() / 1000) {
                 return Err(stale.sentence().into());
-            }
-            if build.is_none() {
-                return Err("Cannot confirm the saved device's installed runtime or image.".into());
             }
             from.verify()?;
         }
@@ -369,7 +387,7 @@ impl Preparation {
                 version: 1,
                 id: id.to_owned(),
                 from: from.baseline.pin(),
-                build,
+                build: Some(build),
                 created_at: now_ms(),
                 state: identity(&dir.join(STATE)).ok_or("Cannot read the new state folder.")?,
                 pid: None,
@@ -390,8 +408,16 @@ impl Preparation {
         Ok(one)
     }
 
+    /// Publish the pinned source under the same lock as removal. Keep the source hold
+    /// from start until launch, but release the pool lock before touching the daemon.
+    fn publish_record(&self) -> Result<(), String> {
+        let _change = changing(&self.pool)?;
+        Baseline::load(&self.pool, &self.record.from)?;
+        self.write()
+    }
+
     fn launch(&mut self, program: &Path) -> Result<(), String> {
-        self.write()?;
+        self.publish_record()?;
         let log = |name: &str| {
             use std::os::unix::fs::OpenOptionsExt;
             std::fs::OpenOptions::new()

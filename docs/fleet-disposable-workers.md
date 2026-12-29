@@ -1184,7 +1184,10 @@ The command records the choice as an `auto-` recipe and pins the preparation to 
 version. An explicit tag has its own recipe so an automatic worker keeps its usual
 image choice. Use `--from` for a specific recipe, hardware settings or saved device.
 Preparation checks a saved device's files, build and service tier before copying.
-It refuses a missing tier or changed build. A kind selects the device hardware.
+It refuses a missing tier or changed build. For iOS it must also confirm and
+record the installed simulator runtime build before starting from a recipe,
+including one named with `--from`. Check the installed runtime in Xcode if
+the build is unavailable. A kind selects the device hardware.
 [Service tiers and the features they keep](fleet-sessions.md#service-tiers-of-a-mac)
 are chosen at start.
 
@@ -1210,7 +1213,14 @@ tether-fleet baseline prepare "$pool" shop@1 --discard
 It deletes only the device that preparation made. A name and version is saved once; prepare `shop@2`
 from `shop@1` to change it.
 
-If the runtime build or image revision changes during preparation, start again.
+If the runtime build or image revision changes during preparation, restore
+the original build before retrying or discard the preparation and start again.
+For iOS, `save` checks the runtime before copying and again after writing
+the copy, before taking the lock to publish it. Keep the runtime installed
+and unchanged until the command finishes. Older preparations without a
+recorded build can still be saved. For those, the checks during a save
+cannot confirm the build that originally started the device.
+
 On Android, preparation and save both require a nonempty `system.img` and a
 single explicit `Pkg.Revision` in the image's `source.properties`. Inventory
 can still list a package from metadata alone. If the disk or revision goes
@@ -1343,8 +1353,20 @@ that choice is replaced once free.
 
 `remove` says what it would delete, and deletes with `--apply`. It refuses a version that a running
 worker or supervisor uses, that a workers file of this pool names or that a preparation is made from.
-If a recipe and a saved device have the same name and version, every use of it is refused; add
-`--recipe` or `--image` to remove one of them.
+A preview reserves nothing. With `--apply`, the command checks again while the pool
+holds off other removals and new preparation records. Paths to the same pool count as
+one pool even when a parent directory has an alias.
+Both preview and removal need a complete list of preparations, including stopped ones.
+The preparations folder and each named preparation must be private directories owned by
+this account. Inspect any unreadable or linked folder before trying again. If the folder
+has more than 256 entries, save or discard individual preparations by name first.
+
+If a recipe and a saved device have the same name and version, neither can start.
+Add `--recipe` or `--image` to remove one of them even when a workers file names the
+version. Every preparation made from that version must pin the one you keep.
+If its pin is missing or no longer matches, inspect the preparation before giving
+it up. You can still run `tether-fleet baseline prepare "$pool" shop@1 --discard`
+with the name of the preparation, even while the collision prevents saving it.
 
 ### Remove a version from another computer
 

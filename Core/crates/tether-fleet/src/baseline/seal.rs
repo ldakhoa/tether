@@ -169,27 +169,38 @@ pub fn seal(
             "The runtime or system image of this device is not installed any more.",
         )
     })?;
+    const CHANGED: &str = "The installed runtime or system image changed. Prepare a new device.";
     if stopped
         .expected_build
         .is_some_and(|expected| expected != build)
         || like.image().is_some_and(|source| source.build != build)
     {
-        return Err(refused(
-            reason::RUNTIME_GONE,
-            "The installed runtime or system image changed. Prepare a new device.",
-        ));
+        return Err(refused(reason::RUNTIME_GONE, CHANGED));
     }
     let facts = Facts {
         source: device.clone(),
-        build,
+        build: build.clone(),
         // Workers and preparations start the full set of services.
         tier: None,
         quiet: stopped.quiet,
         tether: env!("CARGO_PKG_VERSION").to_owned(),
     };
     let files = device_files(stopped.state, like.platform(), device);
-    image::seal_with(pool, id, like, &files, facts, true, step).map_err(|sentence| {
+    // Copying a guest can take minutes. Ask simctl again after writing the copy, before
+    // taking the pool's publication lock. Older preparations have only the save-time build.
+    let mut checked = |stage| {
+        step(stage)?;
+        if stage == Step::Written
+            && like.platform() == Platform::Ios
+            && machine.build_of(like).as_ref() != Some(&build)
+        {
+            return Err(CHANGED);
+        }
+        Ok(())
+    };
+    image::seal_with(pool, id, like, &files, facts, true, &mut checked).map_err(|sentence| {
         let code = match sentence {
+            CHANGED => reason::RUNTIME_GONE,
             EXISTS => reason::NAME_TAKEN,
             image::NO_ROOM => reason::NO_ROOM,
             _ => reason::NOT_SEALED,
