@@ -1239,6 +1239,29 @@ quiet and prints its ID with the options that reach it. Set it up with the `teth
 options. The device is in no hub and no lease can get it. It takes none of the pool's numbered slots,
 but it uses this Mac's memory like any other device. A drained pool prepares nothing.
 
+If you have no recipe yet, give the kind of device in place of `--from`. For example,
+choose one of these preparations on the Mac that holds the pool.
+
+```sh
+tether-fleet baseline prepare "$pool" shop@1 --platform ios --model "iPhone 17" --os 27
+tether-fleet baseline prepare "$pool" checkout@1 --platform android --model pixel-9 --os 36
+```
+
+For iOS the newest installed runtime that fits the version must offer one matching
+simulator type. For Android, `--os` is the API level and `--model` is an emulator profile.
+The Mac needs a native emulator image for that API. If several fit, choose one with
+`--image-tag`, for example `--image-tag google_apis`. The other supported tags are
+`google_apis_playstore`, `default`, `aosp_atd` and `google_atd`. Containers and
+`phone-live` need a Linux worker. Nothing is downloaded.
+
+The command records the choice as an `auto-` recipe and pins the preparation to that
+version. An explicit tag has its own recipe so an automatic worker keeps its usual
+image choice. Use `--from` for a specific recipe, hardware settings or saved device.
+Preparation checks a saved device's files, build and service tier before copying.
+It refuses a missing tier or changed build. A kind selects the device hardware.
+[Service tiers and the features they keep](fleet-sessions.md#service-tiers-of-a-mac)
+are chosen at start.
+
 Two options do the usual steps, in the order you give them, and may be repeated:
 
 ```sh
@@ -1260,6 +1283,18 @@ tether-fleet baseline prepare "$pool" shop@1 --discard
 
 It deletes only the device that preparation made. A name and version is saved once; prepare `shop@2`
 from `shop@1` to change it.
+
+If the runtime build or image revision changes during preparation, start again.
+On Android, preparation and save both require a nonempty `system.img` and a
+single explicit `Pkg.Revision` in the image's `source.properties`. Inventory
+can still list a package from metadata alone. If the disk or revision goes
+missing, restore the matching package before retrying a save. The emulator
+also has to confirm the save after flushing its writes and shutting down.
+If it stops without that confirmation, discard the preparation.
+
+Before downgrading Tether, finish or discard each private preparation with the
+version of `tether-fleet` that started it or a newer version. Older clients
+reject preparation records that include the installed build.
 
 Then use `shop@1` like any other baseline: `"baseline": "shop@1"` in the workers file, or
 `--fleet-baseline`. The pin that `save` prints covers the recipe and the list of saved files.
@@ -1369,8 +1404,16 @@ permissions changed is reported; the contents are not read. `tether-fleet worker
 | `tier_missing` | The reduced set of services it was prepared with is no longer offered. |
 | `too_old` | It is older than `--max-age`, or `limits.baseline_max_age` in the workers file. |
 
-Only the first stops a worker; the others are a reason to prepare a new version. Nothing is repaired,
-downloaded or saved again by itself.
+For existing worker targets, only `runtime_missing` blocks startup. The other reasons are
+warnings. A new private `baseline prepare --from` also refuses a changed or unconfirmed
+build and a missing service tier. Nothing is repaired, downloaded or saved again by itself.
+
+`baseline check --json` gives the version's `pin` and `kind`. A saved device also
+has `ageSeconds`, `serviceTier` and `quiet`, with a `note` if it did not settle.
+The `stale` and `reason` fields explain when to replace it. After a restart a
+warm worker needs the same platform and recipe to count toward its target.
+If the target pins a digest or uses a sandbox, a worker without a record of
+that choice is replaced once free.
 
 `remove` says what it would delete, and deletes with `--apply`. It refuses a version that a running
 worker or supervisor uses, that a workers file of this pool names or that a preparation is made from.
