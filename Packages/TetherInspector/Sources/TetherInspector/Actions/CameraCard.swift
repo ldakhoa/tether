@@ -43,7 +43,7 @@ struct CameraCard: View {
                         .disabled(camera.isChanging || camera.isLaunching)
                 }
                 .sheet(isPresented: $showingInputs, onDismiss: { camera.refresh() }) {
-                    MediaInputsSheet(session: media, deviceName: model.session.device.name, app: model.targetApp)
+                    MediaInputsSheet(session: media, device: model.session.device.id, deviceName: model.session.device.name, app: model.targetApp)
                 }
             }
             RowDivider()

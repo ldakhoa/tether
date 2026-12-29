@@ -121,6 +121,23 @@ async fn a_client_that_stops_reading_loses_the_socket() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn ending_a_hold_during_a_picture_never_flushes_the_rest_to_the_viewer() {
+    let (mut client, mut mac, over) = passing(1).await;
+    frames::send(&mut mac, &Frame::Picture(vec![7; 4096]))
+        .await
+        .unwrap();
+    // Only the first byte of a binary WebSocket frame fits. End the hold before
+    // giving the hub room to send another byte.
+    let reader = client.get_mut();
+    assert_eq!(reader.read_u8().await.unwrap(), 0x82);
+    over.cancel();
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).await.unwrap();
+    assert!(rest.is_empty(), "{} more bytes after the hold", rest.len());
+    closes(&mut mac).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_client_that_answers_no_ping_loses_the_socket() {
     // Its connection still takes what is sent, as one does whose machine went to sleep.
     let (_client, mut mac, _over) = passing(1 << 20).await;

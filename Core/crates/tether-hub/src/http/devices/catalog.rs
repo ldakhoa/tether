@@ -33,6 +33,10 @@ pub(super) struct Maker {
 }
 
 impl Maker {
+    pub(super) fn location(&self) -> Option<&str> {
+        self.host["device_location"].as_str()
+    }
+
     /// Whether the Mac could make a device like `entry` now.
     pub fn is_open(&self, entry: &Entry) -> bool {
         self.catalog.open && !self.catalog.report.is_full(entry.kind())
@@ -116,11 +120,14 @@ struct Count {
 }
 
 /// One row for each different device, which never says whose it would be.
-fn row(entry: &Entry, count: &Count) -> Value {
+fn row(entry: &Entry, location: Option<&str>, count: &Count) -> Value {
     let mut row = json!(entry);
     row["kind"] = entry.kind().into();
     if let Some(tag) = entry.image_tag() {
         row["imageTag"] = tag.into();
+    }
+    if let Some(location) = location {
+        row["deviceLocation"] = location.into();
     }
     row["workers"] = count.workers.into();
     row["open"] = count.open.into();
@@ -135,8 +142,9 @@ pub(super) fn list<'a>(
     let Some(fields) = explain::fields(uri) else {
         return error(shared, StatusCode::BAD_REQUEST, "Repeated device filter.");
     };
-    let filter = match DeviceFilter::parse(&fields) {
-        Ok(filter) => filter,
+    let unrestricted = fields.is_empty();
+    let (filter, requested) = match DeviceFilter::catalog(fields) {
+        Ok(filters) => filters,
         Err(message) => return error(shared, StatusCode::BAD_REQUEST, message),
     };
     let Some(makers) = makers(shared, viewer) else {
@@ -146,13 +154,16 @@ pub(super) fn list<'a>(
             "Device control is not allowed.",
         );
     };
-    let mut found: BTreeMap<&Entry, Count> = BTreeMap::new();
+    let mut found: BTreeMap<(&Entry, Option<&str>), Count> = BTreeMap::new();
     for maker in &makers {
         for entry in &maker.catalog.report.entries {
-            let fits = fields.is_empty()
-                || (maker.describe(shared, entry)).is_some_and(|(row, _)| filter.matches(&row));
+            let fits = unrestricted
+                || maker.describe(shared, entry).is_some_and(|(row, _)| {
+                    filter.matches(&row)
+                        && explain::evaluate(&row, &requested).unmet().next().is_none()
+                });
             if fits {
-                let count = found.entry(entry).or_default();
+                let count = found.entry((entry, maker.location())).or_default();
                 count.workers += 1;
                 count.open += u32::from(maker.is_open(entry));
             }
@@ -162,7 +173,7 @@ pub(super) fn list<'a>(
     let items: Vec<_> = found
         .iter()
         .take(MOST)
-        .map(|(entry, count)| row(entry, count))
+        .map(|((entry, location), count)| row(entry, *location, count))
         .collect();
     let mut answer = json!({"items": items});
     if cut {
@@ -188,7 +199,7 @@ mod tests {
             open: 1,
         };
         assert_eq!(
-            row(&entry, &count),
+            row(&entry, None, &count),
             json!({
                 "platform": "android", "kind": "emulator", "modelKey": "google/pixel-9",
                 "name": "Pixel 9", "form": "phone", "osVersion": "16", "abi": "arm64-v8a",

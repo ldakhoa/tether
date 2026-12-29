@@ -97,6 +97,8 @@ final class SessionAdapter: FfiSessionHost {
 
     func uiTreeProcessId() -> Int32? { session.uiTreeProcessID }
 
+    func personInputCount() -> UInt64 { PersonInput.shared.count(for: session.device.id) }
+
     func pasteText(text: String, insert: Bool) async throws {
         if insert { try await prepareScreen() }
         try await bridging { try await session.pasteText(text, insert: insert) }

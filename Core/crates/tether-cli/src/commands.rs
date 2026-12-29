@@ -5319,6 +5319,16 @@ whether or not tether serve runs; a running host picks up the change on its next
                 "How many devices one account's tokens hold at once over all Macs, 1 to 256 or off (default off). Or TETHER_HUB_DEVICES_PER_ACCOUNT; also a setting.",
             ),
             Opt::value(
+                "ios-devices-per-account",
+                "count|off",
+                "How many iOS and iPadOS devices one account may hold at once across all Macs, 1 to 256 or off (default off). Or TETHER_HUB_IOS_DEVICES_PER_ACCOUNT; also a setting.",
+            ),
+            Opt::value(
+                "android-devices-per-account",
+                "count|off",
+                "How many Android devices one account may hold at once across all Macs, 1 to 256 or off (default off). Or TETHER_HUB_ANDROID_DEVICES_PER_ACCOUNT; also a setting.",
+            ),
+            Opt::value(
                 "booking-records",
                 "duration",
                 "How long an ended booking and its id are remembered, 1h to 24h (default 1h). Or TETHER_HUB_BOOKING_RECORDS; also a setting.",
@@ -7363,6 +7373,8 @@ mod tests {
         let operations = tether_hub::operations::Settings::default();
         assert_eq!(limits.lease_default, None);
         assert_eq!(limits.devices_per_account, None);
+        assert_eq!(limits.android_devices_per_account, None);
+        assert_eq!(limits.ios_devices_per_account, None);
         assert_eq!(operations.log_level, tether_hub::operations::LogLevel::Info);
         let grace = "default 5m".to_owned();
         assert_eq!(sessions::DEFAULT_GRACE.as_secs(), 5 * 60);
@@ -7451,6 +7463,8 @@ mod tests {
                 format!("default {}", limits.queue_per_account),
             ),
             ("hub", "devices-per-account", "default off".into()),
+            ("hub", "android-devices-per-account", "default off".into()),
+            ("hub", "ios-devices-per-account", "default off".into()),
             ("hub", "booking-records", "default 1h".into()),
             (
                 "hub",

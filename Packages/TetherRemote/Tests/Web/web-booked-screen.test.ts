@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { EMULATOR, picture, screenInput, takeOpening } from '../../Web/src/lib/bookedScreen.ts';
+import { BookedScreen, EMULATOR, picture, screenInput, takeOpening } from '../../Web/src/lib/bookedScreen.ts';
 import { openBooking } from '../../../TetherWebShared/bookingPage.ts';
 import { Connection } from '../../Web/src/lib/connection.ts';
 
@@ -79,6 +79,60 @@ class Socket {
   send(text: string) { this.sent.push(JSON.parse(text)); }
   close() { this.readyState = 3; }
 }
+
+function attached(t) {
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+  const images: number[] = [];
+  const notices: string[] = [];
+  const ended: string[] = [];
+  const screen = new BookedScreen('/screen', {
+    ready() {}, notice: name => notices.push(name),
+    frame: image => images.push(image.captureTimeUs), ended: message => ended.push(message),
+  });
+  const socket = Socket.opened.at(-1)!;
+  t.after(() => { screen.close(); globalThis.WebSocket = original; });
+  socket.reply({ type: 'hello', version: 1, codec: 'jpeg', width: 581, height: 1281,
+    point_width: 291, point_height: 641, orientation: 'portrait', features: ['touch', 'key'], fingers: 5 });
+  return { socket, screen, images, notices, ended };
+}
+
+for (const change of ['format', 'orientation']) {
+  test(`an early picture cannot cross a change of ${change} before the listener starts`, t => {
+    const { socket, screen, images } = attached(t);
+    socket.reply(frame(1));
+    socket.reply({ type: change, codec: 'jpeg', width: 1281, height: 581,
+      point_width: 641, point_height: 291, orientation: 'landscape_left' });
+    screen.listen(EMULATOR, info => {
+      assert.equal(info.orientation, 'landscapeLeft');
+      assert.equal(info.width, change === 'format' ? 1281 : 581);
+      return true;
+    });
+    assert.deepEqual(images, []);
+    assert.deepEqual(socket.sent, [{ type: 'keyframe', seq: 1 }]);
+    socket.reply(frame(2));
+    assert.deepEqual(images, [2]);
+  });
+}
+
+test('a large paste is refused locally and a full socket ends input without a replay', t => {
+  const { socket, screen, images, notices, ended } = attached(t);
+  socket.reply(frame(1));
+  screen.listen(EMULATOR, () => true);
+  const type = (text: string) => screen.send({ type: 'text', deviceId: EMULATOR, text });
+  assert.equal(type('界'.repeat(6000)), false);
+  assert.deepEqual(notices, ['inputRefused']);
+  assert.equal(type('ready'), true);
+  socket.bufferedAmount = 65_537;
+  assert.equal(type('late'), false);
+  socket.bufferedAmount = 0;
+  assert.equal(type('after'), false);
+  assert.equal(socket.readyState, 3);
+  assert.equal(ended.length, 1);
+  assert.deepEqual(socket.sent, [{ type: 'text', seq: 2, text: 'ready' }]);
+  socket.reply(frame(2));
+  assert.deepEqual(images, [1]);
+});
 
 test('a cold start outlives polls, a slow device and the initial three minutes', async t => {
   const original = globalThis.WebSocket;

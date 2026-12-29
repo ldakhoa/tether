@@ -607,6 +607,7 @@ private struct UnlockKeypad: View {
     /// Types the code and says whether the device unlocked. A saved one counts as being tried until
     /// the device has answered, so that no agent or browser sends it as well, or a wrong one again.
     private func unlocks(_ value: Passcode, deviceID: DeviceID, isSaved: Bool) async throws -> Bool {
+        PersonInput.shared.note(session.device.id)
         guard isSaved else {
             try await session.enterPasscode(value, by: Self.typist)
             return try await session.confirmsUnlock()
@@ -664,6 +665,7 @@ private struct UnlockKeypad: View {
             case .showKeypad, .submit, .clear: digitsEntered = 0
             }
         }
+        PersonInput.shared.note(session.device.id)
         keys.press(input) { try await session.sendLockScreenInput($0, by: Self.typist) }
     }
 }

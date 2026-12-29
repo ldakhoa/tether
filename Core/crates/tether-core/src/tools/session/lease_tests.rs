@@ -3,7 +3,7 @@ use super::*;
 use crate::device::{DeviceBackend, DeviceRegistry, DeviceSession};
 use crate::goal::{Conversation, ModelError, ModelSetup, ModelStarter, Piece};
 use crate::host::{FixedApprovals, NoObserver};
-use crate::model::{DeviceResult, Rect};
+use crate::model::{DeviceResult, Rect, UiElement};
 use crate::testing::{FakeBackend, FakeSession};
 use async_trait::async_trait;
 use serde_json::json;

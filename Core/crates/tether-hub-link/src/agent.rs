@@ -527,6 +527,15 @@ impl Request {
                 return Some(("describe_ui", args));
             }
             "screenshot" => ("screenshot", &["format"]),
+            "tap" if args.contains_key("if_checked") => {
+                if args.len() != 2
+                    || !args.get("if_checked")?.is_boolean()
+                    || !args.get("ref")?.is_string()
+                {
+                    return None;
+                }
+                ("tap", &["ref", "if_checked"])
+            }
             "tap" => {
                 let target = &["x", "y", "label", "identifier", "ref", "at"];
                 if let Some(hold) = args.remove("holdMs") {
@@ -691,7 +700,7 @@ pub const RESERVED: &str = "Device already in use.";
 pub const QUEUE_EXPIRED: &str = "Device queue wait expired.";
 /// The hub's answer when the queue, or the account's part of it, is full.
 pub const QUEUE_FULL: &str = "Device queue is full.";
-/// The hub's answer to an account that holds as many devices as `devices-per-account` allows.
+/// The hub's answer to an account that holds as many devices as its total or platform limit allows.
 pub const ACCOUNT_FULL: &str =
     "Your account already holds as many devices as this hub allows at once. Let one go, or wait.";
 

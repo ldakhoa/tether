@@ -5,7 +5,7 @@ import {
   PINCH_SLOP, optionFingers, pinchFingers, pinchStartSpan, pinchWheelFactor, type OptionFingers,
 } from './pinch.ts';
 import { crownTurnForKey, crownTurnForWheel, type CrownTurn } from './crown.ts';
-import { clipboardChord, hasCommandKey } from './clipboard.ts';
+import { clipboardChord, hasCommandKey, type PendingCopy } from './clipboard.ts';
 import { elementRect } from './tools.ts';
 import { hasOpenDialog } from './shortcuts.ts';
 import type { Connection } from './connection.ts';
@@ -118,7 +118,7 @@ export interface InputControllerOptions {
    * (`DeviceCopier.pending`). A paste waits for it and types that text instead of what the
    * browser's clipboard held when the paste began.
    */
-  pendingCopy?: () => Promise<string | null> | null;
+  pendingCopy?: () => PendingCopy | null;
   /** Whether this computer's keyboard has a ⌘ key; without one Control copies and pastes. */
   commandKey?: boolean;
   /**
@@ -219,14 +219,16 @@ export class InputController {
       if (this.#mirror.capabilities?.touch) event.preventDefault();
     });
     listen<KeyboardEvent>(stage, 'keydown', (event) => {
-      // Space and Return on a button drawn on the stage press that button.
-      if (event.target !== stage && isButton(event.target)) return;
+      // A control drawn on the stage has its own keyboard handling.
+      if (event.target !== stage && onStageControl(event.target)) return;
       this.#key(event, false);
     });
     listen<KeyboardEvent>(window, 'keydown', (event) => {
       if (!this.#capturesKeyboard) return;
       if (event.target === this.#stage) return;
       if (event.defaultPrevented || isEditableTarget(event.target)) return;
+      // Keep toolbar buttons operable by keyboard, including Release Keyboard itself.
+      if (onStageControl(event.target) && ['Enter', ' ', 'Tab'].includes(event.key)) return;
       this.#key(event, true);
     });
     listen<ClipboardEvent>(document, 'paste', (event) => this.#paste(event));
@@ -383,9 +385,7 @@ export class InputController {
     const capabilities = this.#mirror.capabilities;
     if (this.#held) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    // A button drawn on the frame has its own click, as has the Unlock button on a locked screen: it
-    // neither touches the screen nor takes the keyboard.
-    if ((event.target as Element | null)?.closest?.('.side-button, [data-unlock-screen]')) return;
+    if (onStageControl(event.target)) return;
     if (this.#mirror.isModel3D && capabilities?.buttons && this.#mirror.deviceId) {
       const view = this.#viewPoint(event);
       const hitButton = this.#mirror.model3DHitButton(view.x, view.y);
@@ -666,6 +666,7 @@ export class InputController {
   }
 
   #scroll(event: WheelEvent): void {
+    if (onStageControl(event.target)) return;
     if (this.#held) {
       // A held pinch does not zoom the page instead.
       if (event.ctrlKey && this.#takesPinch(event)) event.preventDefault();
@@ -816,6 +817,7 @@ export class InputController {
 
   /** Whether a pinch here is the device's to take, rather than the browser's page zoom. */
   #takesPinch(event: MouseEvent): boolean {
+    if (onStageControl(event.target)) return false;
     const capabilities = this.#mirror.capabilities;
     return Boolean(this.#mirror.touchTarget && capabilities?.touch && capabilities.multiTouch
       && this.#normalised(this.#viewPoint(event), false));
@@ -962,7 +964,10 @@ export class InputController {
   #keyboardTarget(deviceId: string) {
     const session = this.#keyboardSession;
     const focus = document.activeElement;
+    // A new hold can keep the same mirror and keyboard focus.
+    const control = this.#connection.sessionAccess?.controlKey(deviceId);
     return () => session === this.#keyboardSession && !this.#held && deviceId === this.#mirror.deviceId
+      && control === this.#connection.sessionAccess?.controlKey(deviceId)
       && this.#mirror.capabilities?.keyboard && document.activeElement === focus;
   }
 
@@ -996,7 +1001,10 @@ export class InputController {
       // A held key copies once.
       if (event.repeat) return;
       const current = this.#keyboardTarget(deviceId);
-      if (this.#copy(deviceId, chord === 'cut', () => { if (current()) this.#send(message); })) return;
+      // Only the holder may start a clipboard tool. Otherwise leave the ordinary
+      // key to Connection.send, which also handles booked screens separately.
+      if (this.#connection.sessionAccess?.controlKey(deviceId) !== null
+        && this.#copy(deviceId, chord === 'cut', () => { if (current()) this.#send(message); })) return;
     }
     this.#send(message);
   }
@@ -1020,9 +1028,9 @@ export class InputController {
       type(text);
       return;
     }
-    // The copy bounds its own wait; whatever it brings is what this paste means.
+    // A lost source cancels this paste, including the old clipboard fallback.
     const current = this.#keyboardTarget(deviceId);
-    void pending.then((copied) => { if (current()) type(copied ?? text); });
+    void pending.text.then((copied) => { if (pending.current() && current()) type(copied ?? text); });
   }
 }
 
@@ -1054,8 +1062,9 @@ function sameTarget(a: TouchTarget, b: TouchTarget | null): boolean {
   return b.type === 'foldableTouches' && a.streamId === b.streamId && a.displayRevision === b.displayRevision;
 }
 
-function isButton(target: EventTarget | null): boolean {
-  return typeof HTMLElement === 'function' && target instanceof HTMLElement && target.closest('button') !== null;
+/** A control or message over the picture owns gestures at that point. */
+function onStageControl(target: EventTarget | null): boolean {
+  return Boolean((target as Element | null)?.closest?.('button, a[href], .side-button, [data-unlock-screen], #stage-message'));
 }
 
 /** Whether what has the focus takes typing of its own, so the device must not have it. */

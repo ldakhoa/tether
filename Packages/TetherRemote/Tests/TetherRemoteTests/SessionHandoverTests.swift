@@ -521,11 +521,14 @@ struct SessionHandoverTests {
         let lift = RemoteTouch(finger: 0, phase: .cancelled, x: 0.25, y: 0.75)
         let device = try #require(try await pair.loop.registry.session(for: DeviceID(id)) as? FakeSession)
         try await pair.hold(pair.ana, as: Self.ana)
+        let counted = PersonInput.shared.count(for: DeviceID(id))
         client.send(.touches(deviceId: id, touches: [down]))
         client.send(.touches(deviceId: id, touches: [lift]))
         try await eventually("the matching lift to reach the phone") {
             device.events.contains { if case .touch(.cancelled, _) = $0 { true } else { false } }
         }
+        // Other suites use the same device ID beside this one, so at least these two.
+        #expect(PersonInput.shared.count(for: DeviceID(id)) >= counted + 2)
         client.send(.touches(deviceId: id, touches: [down]))
         try await eventually("a second finger to reach the phone") {
             device.events.filter { if case .touch(.began, _) = $0 { true } else { false } }.count == 2

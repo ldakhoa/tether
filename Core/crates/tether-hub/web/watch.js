@@ -23,7 +23,7 @@ const connectWatchDashboard = (() => {
     ime_action: 'Press keyboard action',
   };
   const messages = {
-    connecting: 'Connecting…', live: 'Live', ended: 'Session ended', retrying: 'Reconnecting…',
+    connecting: 'Connecting…', live: 'Live', stalled: 'Waiting for updates', ended: 'Session ended', retrying: 'Reconnecting…',
     full: 'Four viewers are already connected.', invalid: 'Invalid watch link.', access: 'Sign in to watch.',
   };
   const steps = new Map();
@@ -35,6 +35,7 @@ const connectWatchDashboard = (() => {
   let draw;
   let image;
   let incoming;
+  let pictureVersion = 0;
   let decoding = false;
   let gesture;
   let fade;
@@ -49,6 +50,19 @@ const connectWatchDashboard = (() => {
     status.textContent = messages[name];
     signIn.hidden = name !== 'access';
     if (name === 'access') {
+      // A signed-out browser must not keep the previous member's screen or exports.
+      clearTimeout(fade);
+      finished = false;
+      image?.close();
+      image = gesture = currentTest = null;
+      canvas.width = canvas.height = 1;
+      canvas.hidden = true;
+      placeholder.hidden = false;
+      sections.clear();
+      steps.clear();
+      received = failures = 0;
+      missed = false;
+      render();
       report.hidden = true;
       report.removeAttribute('href');
     }
@@ -240,20 +254,32 @@ const connectWatchDashboard = (() => {
     context.stroke();
   }
 
+  // Keep the last displayed picture on reconnect or a normal end. A decode
+  // started on the old connection may still finish after the next one opens.
+  function discardPending() {
+    pictureVersion++;
+    incoming = null;
+  }
+
   async function frame(bytes) {
     incoming = bytes;
     if (decoding) return;
     decoding = true;
     while (incoming) {
+      const version = pictureVersion;
       const blob = new Blob([incoming], { type: 'image/png' });
       incoming = null;
       try {
         const next = await createImageBitmap(blob);
+        if (version !== pictureVersion) {
+          next.close();
+          continue;
+        }
         image?.close();
         image = next;
         paint();
       } catch {
-        if (!image) placeholder.textContent = 'Could not display this frame.';
+        if (version === pictureVersion && !image) placeholder.textContent = 'Could not display this frame.';
       }
     }
     decoding = false;
@@ -315,7 +341,10 @@ const connectWatchDashboard = (() => {
   }
 
   function receive(data) {
-    if (typeof data !== 'string') return frame(data);
+    if (typeof data !== 'string') {
+      if (status.dataset.state === 'live') void frame(data);
+      return;
+    }
     let event;
     try { event = JSON.parse(data); } catch { return; }
     if (!event || typeof event !== 'object' || Array.isArray(event)) return;
@@ -326,6 +355,9 @@ const connectWatchDashboard = (() => {
     if (event.state === 'live') {
       backoff = 1000;
       state('live');
+    } else if (event.state === 'stalled') {
+      discardPending();
+      state('stalled');
     } else if (event.state === 'lagged') {
       interrupt();
     } else if (event.state === 'ended' || event.state === 'full') {
@@ -333,11 +365,14 @@ const connectWatchDashboard = (() => {
       state(event.state);
       if (finished) render();
       closeSocket();
+      // Sign-out and an ordinary end both arrive as an end notice.
+      if (finished) void checkAccess(null);
     } else if (!event.state) activity(event);
   }
 
   function closeSocket() {
     clearTimeout(retryTimer);
+    discardPending();
     if (socket) {
       socket.onclose = socket.onmessage = null;
       socket.close();
@@ -345,16 +380,26 @@ const connectWatchDashboard = (() => {
     }
   }
 
-  async function reconnect(previous) {
-    if (sections.size) interrupt();
-    state('retrying');
+  async function checkAccess(previous) {
     try {
       const reply = await fetch('/api/account', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
       const account = reply.ok && await reply.json();
-      if (previous !== socket) return;
-      if (account && !account.profile) return state('access');
+      if (previous !== socket) return false;
+      if (reply.status === 401 || reply.status === 403 || (account && !account.profile)) {
+        state('access');
+        return false;
+      }
     } catch {}
+    return previous === socket;
+  }
+
+  async function reconnect(previous) {
     if (previous !== socket) return;
+    discardPending();
+    previous.onmessage = null;
+    if (sections.size) interrupt();
+    state('retrying');
+    if (!await checkAccess(previous) || previous !== socket) return;
     retryTimer = setTimeout(openSocket, backoff);
     backoff = Math.min(10000, backoff * 2);
   }
@@ -377,7 +422,8 @@ const connectWatchDashboard = (() => {
   addEventListener('pageshow', () => {
     if (!paused) return;
     paused = false;
-    if (!finished && sections.size) interrupt();
+    if (finished) return void checkAccess(null);
+    if (sections.size) interrupt();
     openSocket();
   });
   addEventListener('hashchange', () => location.reload());

@@ -353,6 +353,15 @@ pub fn is_element_ref(text: &str) -> bool {
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Exact spelling issued to a reader. Keep the more permissive token recognizer
+/// separate so a malformed ref cannot quietly become a text selector.
+pub(crate) fn ref_number(reference: &str) -> Option<u64> {
+    reference
+        .strip_prefix("@e")
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .filter(|&id| id > 0 && ref_name(id) == reference)
+}
+
 fn ref_name(id: u64) -> String {
     format!("@e{id}")
 }
@@ -369,6 +378,8 @@ pub(crate) struct Snapshot {
     pub(crate) elements: Vec<RefElement>,
     #[serde(rename = "pinchRef")]
     pub(crate) pinch_ref: bool,
+    #[serde(rename = "checkedTap")]
+    pub(crate) checked_tap: bool,
     #[serde(rename = "scrollSearch")]
     pub(crate) scroll_search: bool,
 }
@@ -707,6 +718,7 @@ impl RefState {
         self.published = true;
         Snapshot {
             pinch_ref: true,
+            checked_tap: true,
             scroll_search: true,
             screen: ScreenSize {
                 width: screen.width,
@@ -726,10 +738,8 @@ impl RefState {
                 RefError::Forgotten
             });
         }
-        let id = reference
-            .strip_prefix("@e")
-            .and_then(|digits| digits.parse::<u64>().ok())
-            .filter(|&id| id > 0 && id <= self.issued && ref_name(id) == reference)
+        let id = ref_number(reference)
+            .filter(|&id| id <= self.issued)
             .ok_or(RefError::Unknown)?;
         if !self.ids.contains(&Some(id)) {
             return Err(self.retired(id));

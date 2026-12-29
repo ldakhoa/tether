@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
-const PYTHON: &str = "def test_home(driver):\n    driver.find_element(AppiumBy.ID, open_id).click()\n    assert driver.find_element(AppiumBy.ID, home_id).is_displayed()\n";
+const PYTHON: &str = "def test_home(driver):\n    driver.find_element(AppiumBy.ID, open_id).click()\n    assert driver.find_element(AppiumBy.ID, 'home').is_displayed()\n";
 const DONE: &str = r#"{"done":true}"#;
 
 fn element(id: &str) -> Value {
@@ -73,7 +73,7 @@ fn every_source_format_becomes_a_flow_whose_replayed_bytes_are_published() {
         (
             "maestro",
             "main.yaml",
-            "appId: com.example.Notes\n---\n- launchApp\n- tapOn: {id: open}\n- assertTrue: ${ready}\n",
+            "appId: com.example.Notes\n---\n- launchApp\n- tapOn: {id: open}\n- assertVisible: {id: home, timeout: 1000}\n- takeScreenshot: old\n",
             5,
             "ios",
         ),
@@ -81,21 +81,29 @@ fn every_source_format_becomes_a_flow_whose_replayed_bytes_are_published() {
         (
             "espresso",
             "main.kt",
-            "@Test fun home() {\n  onView(withText(openText)).perform(click())\n  onView(withText(homeText)).check(matches(isDisplayed()))\n}\n",
+            "@Test fun home() {\n  onView(withText(openText)).perform(click())\n  onView(withId(R.id.home)).check(matches(isDisplayed()))\n}\n",
             3,
             "android",
         ),
         (
             "xcuitest",
             "main.swift",
-            "func testHome() {\n  app.buttons[openName].tap()\n  XCTAssertTrue(app.staticTexts[homeName].exists)\n}\n",
+            "func testHome() {\n  app.buttons[openName].tap()\n  XCTAssertTrue(app.staticTexts[\"home\"].exists)\n}\n",
             3,
             "ios",
         ),
     ] {
         let world = allow();
         file(&world, source, text);
-        let cover = format!(r#"{{"step":{{"visible":{{"id":"home"}}}},"covers":[{line}]}}"#);
+        let mut check = json!({"visible":{"id":"home"}});
+        if format == "maestro" {
+            check["visible"]["within"] = json!(1.0);
+        }
+        let mut answer = check.clone();
+        if format == "maestro" {
+            answer["visible"]["within"] = json!(1);
+        }
+        let cover = json!({"step":answer,"covers":[line]}).to_string();
         let program = agent(&world, &[r#"{"step":{"tap":{"id":"open"}}}"#, &cover, DONE]);
         let device = || {
             let mut hub = hub();
@@ -117,13 +125,17 @@ fn every_source_format_becomes_a_flow_whose_replayed_bytes_are_published() {
         assert_eq!(unit["state"], "finished", "{format}: {result}");
         assert_eq!(unit["flow"], ".tether/flows/main.yaml");
         assert_eq!(unit["covered"], json!([line]));
+        assert_eq!(
+            unit["assertionLines"],
+            json!({"source":1,"covered":1,"manual":0,"dropped":0,"pending":0})
+        );
         assert_eq!(unit["turns"], 3);
         assert_eq!(result["complete"], true);
         let flow = read(&world, ".tether/flows/main.yaml");
         assert!(flow.contains("app_id: \"com.example.Notes\""), "{flow}");
-        assert!(flow.ends_with(
-            "steps:\n  - \"launch\"\n  - {\"tap\":{\"id\":\"open\"}}\n  - {\"visible\":{\"id\":\"home\"}}\n"
-        ));
+        assert!(flow.ends_with(&format!(
+            "steps:\n  - \"launch\"\n  - {{\"tap\":{{\"id\":\"open\"}}}}\n  - {check}\n"
+        )));
         assert!(
             !world
                 .folder()
@@ -153,6 +165,249 @@ fn every_source_format_becomes_a_flow_whose_replayed_bytes_are_published() {
         assert_eq!(changed.code, 0, "{} {}", changed.stdout, changed.stderr);
         assert_eq!(starts(&world), 2);
     }
+}
+
+#[test]
+fn a_passing_visible_step_cannot_certify_an_unrelated_or_unknown_source_check() {
+    for (format, file_name, source, line, remaining) in [
+        (
+            "maestro",
+            "main.yml",
+            "appId: com.example.Notes\n---\n- launchApp\n- tapOn: {id: open}\n- assertTrue: ${ready}\n",
+            5,
+            "manual",
+        ),
+        (
+            "maestro",
+            "main.yml",
+            "- assertNotVisible: {id: home}",
+            1,
+            "manual",
+        ),
+        (
+            "maestro",
+            "main.yml",
+            "- assertVisible: {id: home, checked: false, timeout: 1000}\n- takeScreenshot: old",
+            1,
+            "pending",
+        ),
+        (
+            "appium",
+            "main.py",
+            "def test_home(driver):\n    assert driver.find_element(AppiumBy.ID, 'open').is_displayed()",
+            2,
+            "pending",
+        ),
+        (
+            "appium",
+            "main.py",
+            "def test_home(driver):\n    assert driver.find_element(AppiumBy.ID, home_id).is_displayed()",
+            2,
+            "manual",
+        ),
+        (
+            "espresso",
+            "main.kt",
+            "@Test fun home() {\n  onView(withText(homeText)).check(matches(isDisplayed()))\n}",
+            2,
+            "manual",
+        ),
+        (
+            "xcuitest",
+            "main.swift",
+            "func testHome() {\n  XCTAssertTrue(app.staticTexts[homeName].exists)\n}",
+            2,
+            "manual",
+        ),
+    ] {
+        let world = allow();
+        file(&world, file_name, source);
+        let mut device = hub();
+        if format == "espresso" {
+            device.build["platform"] = json!("android");
+            device.devices[0]["kind"] = json!("emulator");
+            device.devices[0]["platform"] = json!("Android");
+        }
+        let cover = json!({"step":{"visible":{"id":"home"}},"covers":[line]}).to_string();
+        let program = agent(&world, &[&cover, DONE, r#"{"stop":"review"}"#]);
+        let (ran, trace) = finish(device, &world, format, file_name, &program, &["--yes"], &[]);
+        assert_eq!(ran.code, 1, "{source}: {} {}", ran.stdout, ran.stderr);
+        let result = ran.json();
+        assert_eq!(result["units"][0]["state"], "stopped", "{result}");
+        assert_eq!(result["units"][0]["covered"], json!([]));
+        let counts = &result["units"][0]["assertionLines"];
+        assert_eq!(counts["covered"], 0);
+        assert_eq!(counts["source"], 1);
+        assert_eq!(counts[remaining], 1, "{source}: {counts}");
+        assert_eq!(result["complete"], false);
+        assert!(!world.folder().join(".tether/flows/main.yaml").exists());
+        assert_eq!(
+            trace
+                .actions()
+                .iter()
+                .filter(|a| a.ends_with(":hold"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn branching_or_unavailable_work_never_starts_the_helper() {
+    for (source, code, state) in [
+        (
+            "def test_home():\n    if active:\n        assert driver.find_element(AppiumBy.ID, 'home').is_displayed()",
+            1,
+            "stopped",
+        ),
+        (PYTHON, 10, "deferred"),
+    ] {
+        let world = allow();
+        file(&world, "main.py", source);
+        let mut device = hub();
+        if state == "deferred" {
+            device.devices.clear();
+        }
+        let program = agent(&world, &[DONE]);
+        let (ran, trace) = finish(
+            device,
+            &world,
+            "appium",
+            "main.py",
+            &program,
+            &["--yes"],
+            &[],
+        );
+        assert_eq!(ran.code, code, "{} {}", ran.stdout, ran.stderr);
+        assert_eq!(ran.json()["units"][0]["state"], state);
+        assert_eq!(starts(&world), 0);
+        assert!(trace.actions().is_empty());
+        assert!(!world.folder().join(".tether/flows/main.yaml").exists());
+    }
+}
+
+#[test]
+fn a_checked_import_needs_the_same_state_and_source_for_promotion() {
+    const SOURCE: &str = "appId: com.example.Notes\n---\n- launchApp\n- extendedWaitUntil: {visible: {id: sound, checked: false}, timeout: 800}\n";
+    const FLOW: &str = ".tether/flows/main.yaml";
+    const VERIFIED: &str = ".tether/verified/main.yaml";
+    for (scenario, code) in [
+        ("match", 0),
+        ("opposite", 1),
+        ("missing", 2),
+        ("weakened", 2),
+        ("removed", 2),
+    ] {
+        let world = allow();
+        file(&world, "main.yml", SOURCE);
+        let imported = world.tether(&["flow", "import", "--from", "maestro", "main.yml", "--json"]);
+        assert_eq!(imported.code, 0, "{}", imported.stdout);
+        assert_eq!(
+            imported.json()["flows"][0]["assertions"],
+            json!({"source":1,"converted":1})
+        );
+        let original = read(&world, FLOW);
+        assert!(original.contains(r#""checked":false"#) && original.contains(r#""within":0.8"#));
+        let mut hub = hub();
+        let mut item = element("sound");
+        item["role"] = json!("Switch");
+        if scenario != "missing" {
+            item["checked"] = json!(scenario == "opposite");
+        }
+        hub.elements = vec![item];
+        if scenario == "weakened" {
+            file(&world, FLOW, &original.replace(r#""checked":false,"#, ""));
+        }
+        if scenario == "removed" {
+            file(
+                &world,
+                "main.yml",
+                SOURCE.split("- extendedWaitUntil").next().unwrap(),
+            );
+        }
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                FLOW,
+                "--promote-import",
+                "main.yml",
+                "--build",
+                "7",
+                "--capabilities",
+                "single_use",
+                "--parallel",
+                "1",
+            ],
+            &[],
+        );
+        assert_eq!(ran.code, code, "{scenario}: {} {}", ran.stdout, ran.stderr);
+        assert!(!trace.actions().contains(&"A:tap"));
+        if scenario == "match" {
+            assert_eq!(read(&world, VERIFIED), original);
+            assert_eq!(trace.actions().last(), Some(&"A:disconnect_device"));
+        } else {
+            assert!(!world.folder().join(VERIFIED).exists());
+            if matches!(scenario, "weakened" | "removed") {
+                assert!(trace.actions().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stopped_unit_resumes_with_its_source_and_job_limit() {
+    const SOURCE: &str = "def test_first():\n    assert driver.find_element(AppiumBy.ID, 'home').is_displayed()\ndef test_second():\n    assert driver.find_element(AppiumBy.ID, 'open').is_displayed()\n";
+    let world = allow();
+    file(&world, "main.py", SOURCE);
+    let run = |answers: &[&str]| {
+        let program = agent(&world, answers);
+        finish(
+            hub(),
+            &world,
+            "appium",
+            "main.py",
+            &program,
+            &["--yes", "--minutes", "1", "--limit", "1"],
+            &[],
+        )
+    };
+    let (stopped, _) = run(&[r#"{"stop":"needs review"}"#]);
+    assert_eq!(stopped.code, 1, "{}", stopped.stdout);
+    assert_eq!(stopped.json()["units"][0]["state"], "stopped");
+    assert_eq!(stopped.json()["units"][1]["state"], "deferred");
+    for unit in stopped.json()["units"].as_array().unwrap() {
+        assert_eq!(
+            unit["assertionLines"],
+            json!({"source":1,"covered":0,"manual":0,"dropped":0,"pending":1})
+        );
+    }
+    let report: Value =
+        serde_json::from_str(&read(&world, ".tether/import/main.report.json")).unwrap();
+    assert_eq!(
+        report["source"]["revisions"][0],
+        tether_fleet_client::skill::digest(SOURCE.as_bytes())
+    );
+    assert_eq!(report["finish"]["units"][0]["state"], "stopped");
+    let (first, _) = run(&[r#"{"step":{"visible":{"id":"home"}},"covers":[2]}"#, DONE]);
+    assert_eq!(first.code, 1, "{}", first.stdout);
+    assert_eq!(first.json()["units"][0]["covered"], json!([2]));
+    assert_eq!(first.json()["units"][1]["state"], "deferred");
+    let saved = read(&world, ".tether/flows/main.test_first.yaml");
+    let (done, trace) = run(&[r#"{"step":{"visible":{"id":"open"}},"covers":[4]}"#, DONE]);
+    assert_eq!(done.code, 0, "{}", done.stdout);
+    assert_eq!(done.json()["units"][0]["test"], "test_first");
+    assert_eq!(done.json()["units"][1]["covered"], json!([4]));
+    assert_eq!(read(&world, ".tether/flows/main.test_first.yaml"), saved);
+    assert!(saved.contains("home"));
+    assert_eq!(
+        trace
+            .actions()
+            .iter()
+            .filter(|a| a.ends_with(":hold"))
+            .count(),
+        2
+    );
+    assert_eq!(starts(&world), 3);
 }
 
 #[test]
@@ -257,6 +512,10 @@ fn dropped_assertions_wait_for_a_person_and_then_pass_the_same_replay() {
     let unit = ran.json()["units"][0].clone();
     assert_eq!(unit["state"], "dropped", "{unit}");
     assert_eq!(unit["dropped"], json!([4]));
+    assert_eq!(
+        unit["assertionLines"],
+        json!({"source":2,"covered":1,"manual":0,"dropped":1,"pending":0})
+    );
     assert!(!ran.stdout.contains("not on the screen"));
     assert!(!read(&world, ".tether/import/main.report.json").contains("not on the screen"));
     assert_eq!(
@@ -305,6 +564,63 @@ fn an_interrupt_during_a_step_releases_the_device_and_ends_the_program() {
 }
 
 #[test]
+fn finishing_swift_tests_keeps_each_prompt_and_checkpoint_with_its_method() {
+    let world = allow();
+    file(
+        &world,
+        "Notes.swift",
+        r#"import XCTest
+class Notes: XCTestCase {
+    let app = XCUIApplication()
+    override func setUp() {
+        app.launch()
+    }
+    func testFirst() {
+        XCTAssertTrue(app.buttons["home"].exists)
+    }
+    func testSecond() {
+        XCTAssertTrue(app.buttons["open"].exists)
+    }
+}
+"#,
+    );
+    let run = |id, line| {
+        let step = json!({"step":{"visible":{"id":id}},"covers":[line]}).to_string();
+        let program = agent(&world, &[&step, DONE]);
+        finish(
+            hub(),
+            &world,
+            "xcuitest",
+            "Notes.swift",
+            &program,
+            &["--yes", "--limit", "1"],
+            &[],
+        )
+    };
+    let (first, _) = run("home", 8);
+    assert_eq!(first.code, 1, "{} {}", first.stdout, first.stderr);
+    assert_eq!(first.json()["units"][0]["covered"], json!([8]));
+    assert_eq!(first.json()["units"][0]["test"], "Notes.testFirst");
+    assert_eq!(first.json()["units"][1]["state"], "deferred");
+    let heard = read(&world, "heard");
+    assert!(heard.contains("app.launch()") && heard.contains("testFirst"));
+    assert!(!heard.contains("testSecond"));
+    let (second, _) = run("open", 11);
+    assert_eq!(second.code, 0, "{} {}", second.stdout, second.stderr);
+    assert_eq!(second.json()["units"][1]["covered"], json!([11]));
+    assert_eq!(starts(&world), 2);
+    let first_flow = ".tether/flows/Notes.Notes.testFirst.yaml";
+    assert!(read(&world, first_flow).contains("home"));
+    assert!(read(&world, ".tether/flows/Notes.Notes.testSecond.yaml").contains("open"));
+    file(&world, first_flow, "manual edit");
+    let (refused, trace) = run("open", 11);
+    assert_eq!(refused.code, 2);
+    assert_eq!(read(&world, first_flow), "manual edit");
+    assert_eq!(starts(&world), 2);
+    assert!(trace.actions().is_empty());
+}
+
+#[test]
 fn a_swift_case_naming_another_app_never_starts_the_agent_or_books_a_device() {
     let world = allow();
     file(
@@ -334,6 +650,40 @@ final class HomeTests: XCTestCase {
     assert!(ran.stdout.contains("different app") || ran.stderr.contains("different app"));
     assert!(trace.actions().is_empty());
     assert_eq!(starts(&world), 0);
+
+    // A missing draft must not hide an explicit target in another method.
+    file(
+        &world,
+        "Home.swift",
+        r#"import XCTest
+final class HomeTests: XCTestCase {
+    func testHome() {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["home"].exists)
+    }
+    func testOther() {
+        let app = XCUIApplication(bundleIdentifier: "com.example.Other")
+        app.launch()
+        configureAccount()
+        XCTAssertTrue(app.staticTexts["home"].exists)
+    }
+}
+"#,
+    );
+    let (ran, trace) = finish(
+        hub(),
+        &world,
+        "xcuitest",
+        "Home.swift",
+        &program,
+        &["--yes"],
+        &[],
+    );
+    assert_eq!(ran.code, 2, "{} {}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("different app") || ran.stderr.contains("different app"));
+    assert!(trace.actions().is_empty());
+    assert_eq!(starts(&world), 0);
 }
 
 #[test]
@@ -348,6 +698,8 @@ fn nothing_is_booked_or_started_without_consent_or_with_options_that_do_not_fit(
         &["--yes", "--agent-timeout", "5"],
         &["--yes", "--minutes", "0"],
         &["--yes", "--minutes", "61"],
+        &["--yes", "--limit", "0"],
+        &["--yes", "--limit", "501"],
         &["--yes", "--session", "x"],
         &["--yes", "--no-install"],
         &["--yes", "--retries", "1"],

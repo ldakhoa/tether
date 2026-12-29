@@ -158,6 +158,9 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   period without a call or renewal. Even if the expiry timer is delayed, the Mac refuses
   late renewals, starts and attempts to reopen or take over the expired session.
   If a boot is in progress, cleanup must finish before another lease can start.
+- **Copy and paste.** You can copy between two devices you hold. If either session
+  changes while a paste waits for text, Web Remote cancels the paste. It also drops
+  late copy replies from an ended session. Check the clipboard before pasting again.
 - **Live Grid** shows [agent sessions explicitly shared with the team](fleet-device-control.md#share-with-everyone-on-the-team).
   Previews use the device name, platform and screen proportions to draw a frame like the one in Web Remote.
   Choose **Watch** to inspect the activity without taking control. Return to **List** for
@@ -487,6 +490,16 @@ Fleet browser streams default to at most 30 fps on Android and an adaptive H.264
 to adjust these values or set a resolution limit for every browser. A Mac keeps its limits of frame rate and
 size in [its settings file](fleet-configuration.md#the-picture-a-browser-gets).
 
+When **Capture Keyboard** is on, Tab still moves between focused toolbar buttons.
+Use Space or Return on **Release Keyboard** to stop sending keys. A button over
+the picture, such as **Unlock**, takes the click itself. Start a swipe or pinch
+on the picture clear of those controls.
+
+If a booked emulator turns or changes size during startup, the page waits for a
+picture of the new screen. If the connection falls behind and input stops, check
+the device and booking before issuing another action. The page never resends
+buffered input on a new connection.
+
 ### Device sound
 
 A Mac started with `tether serve --hub … --device-sound` lets the person holding a device hear it
@@ -503,6 +516,41 @@ For voice tests, separately enable `--browser-microphone` on `tether serve --hub
 `tether hub serve --join`. Only the holder of a supported device can send audio from a browser.
 Each session starts with the microphone off. See [Browser microphone](remote.md#browser-microphone)
 for browser permissions and the additional simulator setup.
+
+### What works during an offline test
+
+On an iPhone or iPad simulator, **Take Offline** can block new external connections.
+Open a **new socket** to test it. A new request can reuse a connection that is still open.
+Read the scope before interpreting a result.
+
+| Active restriction | What to expect |
+| --- | --- |
+| Simulator filter | New external sockets attributed to that simulator are blocked, including those from its extensions. Existing sockets, loopback, UDP port 53 and traffic the Mac cannot attribute still pass. TCP port 53 has no exemption. |
+| Selected app only | The restarted app can close existing external connections and report loss of connectivity. Its loopback connections remain available. Widgets, extensions, separate web view processes and other apps keep their own network access. |
+| Both | The simulator filter applies even if the app cannot confirm its own changes. Check `appTold` and the reported `appParts` before relying on reachability or Swift path callbacks. |
+| Android airplane mode | Wi-Fi can stay on. Check the device report and restore the setting before handing the device back. |
+
+**Bring Online** releases the simulator restriction. Check connectivity separately.
+If the scope changes or the Mac loses confirmation, repeat affected tests.
+[Offline tests](simulator-network.md) covers supported hosts, app notices and recovery.
+
+#### Checking the optional Mac package without installing it
+
+1. On a build Mac, use [the staging procedure](simulator-network.md#building-the-optional-app)
+   with `--stage-only`. Check that **Tether Network.app** contains `TetherNetwork`
+   and its system extension contains `TetherFilterService`. Both bundles require
+   macOS 26 or later and the same positive `TETHER_FILTER_BUILD` (up to nine digits).
+   The current control protocol is version 1. Staging produces no installable release.
+2. For an existing signed candidate, check both signatures separately with
+   `codesign --verify --strict`. Confirm Developer ID Application signatures from
+   the host's team and the identifiers `dev.tether.Tether.Network` and
+   `dev.tether.Tether.Network.Filter`. Check both content filter entitlements,
+   the shared app group, the manager's installation entitlement and the stapled
+   ticket. Reject mismatched builds, missing signatures or unsupported versions.
+3. Verify the [installation guide](simulator-network.md#set-up-the-host) and
+   [removal steps](simulator-network.md#update-recover-or-remove) match the candidate.
+   Stop before installation. A package check proves neither approval on the target Mac
+   nor traffic blocking.
 
 ### Members and the hub
 
