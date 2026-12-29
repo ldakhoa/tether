@@ -228,7 +228,7 @@ where
     M: AsyncRead + AsyncWrite,
 {
     let (sink, mut source) = client.split();
-    let sink = Mutex::new(sink);
+    let sink = Mutex::new(Some(sink));
     let (mut from_mac, to_mac) = tokio::io::split(mac);
     let to_mac = Mutex::new(to_mac);
     let heard = std::sync::Mutex::new(Instant::now());
@@ -311,8 +311,12 @@ where
     };
     // The Mac lifts the fingers as soon as its circuit closes.
     drop((from_mac, to_mac));
+    // Sending a farewell or closing a socket with an unfinished write would
+    // flush the rest of that message after the hold ended.
+    let Some(mut sink) = sink.into_inner() else {
+        return;
+    };
     let _ = timeout(FAREWELL_LIMIT, async {
-        let mut sink = sink.lock().await;
         if let Some(code) = end {
             let message = json!({ "type": "ended", "code": code, "message": code.sentence() });
             sink.send(Message::Text(message.to_string().into())).await?;
@@ -324,17 +328,22 @@ where
 
 /// Send `message` to a client that takes it in time. Otherwise says what the client is told, or
 /// nothing when it is gone.
-async fn write<S>(sink: &Mutex<S>, message: Message) -> Result<(), Option<End>>
+async fn write<S>(sink: &Mutex<Option<S>>, message: Message) -> Result<(), Option<End>>
 where
     S: Sink<Message, Error = tungstenite::Error> + Unpin,
 {
     let sent = async {
-        let mut sink = sink.lock().await;
-        sink.send(message).await
+        // Put the writer back only after a complete send. Dropping this
+        // future during a write also drops the writer and its pending bytes.
+        let mut slot = sink.lock().await;
+        let mut writer = slot.take()?;
+        writer.send(message).await.ok()?;
+        *slot = Some(writer);
+        Some(())
     };
     match timeout(STALLED, sent).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(_)) => Err(None),
+        Ok(Some(())) => Ok(()),
+        Ok(None) => Err(None),
         Err(_) => Err(Some(End::Stalled)),
     }
 }
