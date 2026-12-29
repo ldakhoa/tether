@@ -1,0 +1,198 @@
+// Verify the installed command through its local daemon, independently of
+// the Swift keyboard tests. Never retry an edit, even on transport failure.
+import assert from 'node:assert/strict'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { setTimeout as wait } from 'node:timers/promises'
+import { launchSimulatorHost, readSimulatorInventory, simulatorSet } from './fleet-simulator.mjs'
+import { waitForKeyboardGuest } from './keyboard-ready.mjs'
+
+const phone = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
+const requested = ['26.3.1', '27.0']
+const bundle = 'dev.tether.a11yfixture'
+
+export function selectRuntimes({ runtimes }) {
+    const available = runtimes.filter(row => row.isAvailable === true &&
+        row.supportedDeviceTypes?.some(type => type.identifier === phone) &&
+        /^com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+-\d+(-\d+)?$/.test(row.identifier))
+    const versions = new Map()
+    const ids = new Set()
+    for (const { identifier, version } of available) {
+        assert.match(version, /^\d+\.\d+(\.\d+)?$/)
+        if (parseInt(version, 10) < 26) continue
+        const suffix = identifier.split('.iOS-')[1].replaceAll('-', '.')
+        assert.ok(version === suffix || version.startsWith(suffix + '.'), 'runtime version mismatch')
+        assert.ok(!versions.has(version) && !ids.has(identifier), 'ambiguous iOS runtime')
+        versions.set(version, { identifier, version })
+        ids.add(identifier)
+    }
+    assert.ok(versions.size > 0, 'No installed iPhone 17 runtime for iOS 26 or newer')
+    const matches = requested.filter(v => versions.has(v)).map(v => versions.get(v))
+    const latest = [...versions.keys()].sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0]
+    return matches.length ? matches : [versions.get(latest)]
+}
+
+function parse(text) {
+    try {
+        return JSON.parse(text)
+    } catch {
+        throw new Error('Missing or invalid JSON from the installed CLI')
+    }
+}
+
+// A failed spawn, declined permission or unrelated tool failure is not
+// evidence that a particular edit was refused.
+export function receipt(tool, { status, stdout }, refusal) {
+    assert.equal(status, refusal ? 1 : 0, `unexpected ${tool} exit`)
+    const result = parse(stdout)
+    assert.equal(result.isError ?? false, Boolean(refusal), `unexpected ${tool} result`)
+    const text = result.content?.find(item => item.type === 'text')?.text
+    assert.ok(text && (!refusal || text.includes(refusal)), `missing ${tool} evidence`)
+    return text
+}
+
+export function fieldVisible({ root, omitted }, expected, marker, preserved = false) {
+    assert.ok(root && !omitted, 'incomplete accessibility tree')
+    const nodes = [root]
+    for (const node of nodes) nodes.push(...(node.children ?? []))
+    assert.ok(!nodes.some(node => node.identifier === 'unexpectedPaste'), 'paste attempted')
+    const fields = nodes.filter(node => node.identifier === 'codeField')
+    assert.ok(fields.length <= 1, 'ambiguous code field')
+    if (preserved && fields.length) assert.ok(fields[0].value === expected, 'refusal changed the original field')
+    return fields.length === 1 && (fields[0].value ?? '') === expected &&
+        (!marker || nodes.some(node => node.identifier === marker))
+}
+
+const unchanged = 'The focused field did not change after typing. Check the field before trying again.'
+const focus = 'Focus a field in an app enabled for direct typing on this Mac.'
+export async function exerciseTyping(approved, call, observe) {
+    const type = (text, typing, clear, refusal) => call('type_text', { text, typing, clear }, refusal)
+    call('launch_app', { bundle_id: bundle, arguments: ['--check-typing', '--open-keyboard'], terminate_running: true })
+    await observe('')
+    if (approved) {
+        // The delegate marks refusedReplacement only after rejecting all four
+        // zeros and then seeing a single edit over the original four digits.
+        type('0000', 'keys', false, unchanged)
+        await observe('', 'rejectedZeros4')
+    }
+    type('1234', 'keys', false)
+    await observe('1234')
+    if (!approved) {
+        type('đổi', 'keys', true, 'Typing with keys enters US keyboard characters only. Use auto typing for this text.')
+        await observe('1234', undefined, true)
+        type('đổi', 'auto', true, focus)
+        await observe('1234', undefined, true)
+        type('đổi', 'direct', true, 'listed by this Mac\'s operator in TETHER_SIMULATOR_TEXT_APPS. Nothing was typed.')
+        await observe('1234', undefined, true)
+        call('fill', { fields: [{ identifier: 'codeField', text: 'đổi' }] }, focus)
+        await observe('1234', undefined, true)
+        return
+    }
+    type('é0', 'direct', true, unchanged)
+    await observe('1234', 'refusedReplacement', true)
+    type('đổi', 'direct', true)
+    await observe('đổi')
+    type('東京🙂', 'auto', true)
+    await observe('東京🙂')
+}
+
+async function untilStable(read, count, description) {
+    const end = performance.now() + 60_000
+    let consecutive = 0
+    while (performance.now() < end) {
+        consecutive = read() ? consecutive + 1 : 0
+        if (consecutive === count) return
+        await wait(250)
+    }
+    throw new Error(`No stable readback for ${description}`)
+}
+
+async function profile(work, id, name, approved) {
+    const dir = mkdtempSync(work + '/session-')
+    const socket = dir + '/local.sock'
+    const bin = work + '/install/share/tether/bin'
+    const { HOME, PATH, TMPDIR } = process.env
+    const daemon = launchSimulatorHost(() => spawn(bin + '/tether-daemon', [
+        '--socket', socket, '--state-dir', dir, '--platforms', 'ios', '--no-real-devices',
+        '--no-device-sound', '--detached', '--offer', id,
+        '--allow', 'list_devices,launch_app,describe_ui,type_text,fill',
+    ], {
+        cwd: dir, stdio: 'ignore',
+        env: {
+            HOME, PATH, TMPDIR, TETHER_VIEWPROBE_LIBRARY: bin + '/TetherViewProbe.dylib',
+            TETHER_SIMULATOR_TEXT_APPS: approved ? bundle : 'dev.tether.webfixture',
+        },
+    }))
+    const closed = new Promise(resolve => daemon.once('close', resolve))
+    let failed = false
+    daemon.once('error', () => { failed = true })
+    function call(tool, args, refusal) {
+        const input = tool === 'list_devices' ? args : { device: id, ...args }
+        return receipt(tool, spawnSync(work + '/install/bin/tether', [
+            'call', tool, '--args', JSON.stringify(input), '--json',
+        ], {
+            cwd: dir, encoding: 'utf8', timeout: 90_000, killSignal: 'SIGKILL',
+            env: { HOME: dir, PATH, TMPDIR: dir, TETHER_MCP_SOCKET: socket, TETHER_MCP_NO_LAUNCH: '1' },
+        }), refusal)
+    }
+    try {
+        await untilStable(() => {
+            assert.ok(!failed && daemon.exitCode === null, 'installed daemon unavailable')
+            if (!existsSync(socket)) return false
+            const { devices } = parse(call('list_devices', { format: 'json', state: 'booted' }))
+            if (!devices.length) return false
+            assert.ok(devices.length === 1 && devices[0].id === id && devices[0].name === name,
+                'installed daemon did not isolate the requested simulator')
+            return true
+        }, 1, 'booted simulator')
+        await exerciseTyping(approved, call, (expected, marker, preserved) => untilStable(() => {
+            const tree = parse(call('describe_ui', { format: 'json' }))
+            return fieldVisible(tree, expected, marker, preserved)
+        }, 3, marker ?? 'code field'))
+        console.log(approved ? 'Verified delegate refusal, direct replacement and automatic Unicode entry.'
+            : 'Verified keys, auto, direct and fill refusals with the original field preserved.')
+    } finally {
+        daemon.kill('SIGTERM')
+        const timer = setTimeout(() => daemon.kill('SIGKILL'), 10_000)
+        await closed
+        clearTimeout(timer)
+    }
+}
+
+async function exercise(work, name, runtime) {
+    assert.ok(process.platform === 'darwin' && process.arch === 'arm64' &&
+        process.env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'manual hosted Mac check only')
+    await waitForKeyboardGuest(name, process.env)
+    const id = process.env.TETHER_SIM_UDID
+    const inventory = readSimulatorInventory(execFileSync, true)
+    simulatorSet(inventory, { id, name, firstBoot: false })
+    assert.ok(inventory.devices[runtime]?.some(row => row.udid === id && row.deviceTypeIdentifier === phone),
+        'wrong simulator model or runtime')
+    function guest(...args) {
+        execFileSync('/usr/bin/xcrun', ['simctl', ...args], { timeout: 60_000, stdio: 'ignore' })
+    }
+    guest('spawn', id, 'defaults', 'write', 'com.apple.keyboard.preferences', 'DidShowContinuousPathIntroduction', '-bool', 'YES')
+    guest('spawn', id, 'defaults', 'write', 'com.apple.Accessibility', 'ApplicationAccessibilityEnabled', '-bool', 'YES')
+    for (const key of ['com.apple.accessibility.cache.ax', 'com.apple.accessibility.cache.app.ax']) {
+        guest('spawn', id, 'notifyutil', '-p', key)
+    }
+    guest('install', id, work + '/keyboard/native/TetherA11yFixture.app')
+    await profile(work, id, name, false)
+    await profile(work, id, name, true)
+}
+
+if (import.meta.main) {
+    const [, , action, ...args] = process.argv
+    if (action === 'select') {
+        const selection = selectRuntimes(JSON.parse(readFileSync(0)))
+        for (const version of requested) {
+            if (!selection.some(row => row.version === version)) {
+                console.error(`::warning::Requested iOS ${version} is absent. This run cannot qualify that runtime.`)
+            }
+        }
+        for (const row of selection) console.log(row.identifier, row.version)
+    } else {
+        assert.equal(action, 'exercise')
+        await exercise(...args)
+    }
+}
