@@ -903,6 +903,10 @@ Search controls the pause before lift and stops after three scrolls without prog
 Before a point gesture, swipe or plain scroll the runner waits up to three seconds for the
 layout to stop moving. Use a visibility check first; a still screen may be the wrong screen.
 
+To read a switch without pressing it, use `visible: {id: sound, checked: false}`.
+Pick one control with the selector first. Both reads, 200 ms apart, must agree within the
+step's wait. If the device omits the state, report it as unknown.
+
 For a touch, use `expect: {appear: [{id: sound, checked: true}], gone: [{text: Enable}]}`
 to require a transition. All additions and removals must hold together in one snapshot within
 the run's default wait. Choose an identifier or an exact, case-sensitive label for each. Narrow

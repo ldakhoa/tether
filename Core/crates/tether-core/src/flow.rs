@@ -239,7 +239,7 @@ impl<Control: Driver> Runner<'_, Control> {
                     self.call(*tool, args)?;
                 }
             }
-            Action::Assert(condition) => self.wait(condition)?,
+            Action::Assert(condition) => self.wait(condition, None)?,
             Action::Network { offline } => {
                 if self.driver.cancelled() {
                     return Err(Problem::environment("Replay cancelled."));
@@ -254,6 +254,9 @@ impl<Control: Driver> Runner<'_, Control> {
                         Target::Element(selector) => selector.timeout(self.within),
                         Target::Point(_) => Duration::ZERO,
                     };
+                // If the expected control is already present, keep its identity
+                // across the touch as well as between subsequent observations.
+                let mut expected_control = None;
                 loop {
                     let mut args = args.clone();
                     let snapshot = match target {
@@ -269,7 +272,7 @@ impl<Control: Driver> Runner<'_, Control> {
                         }
                     };
                     if let Some(condition) = &step.expect {
-                        match condition.check(&snapshot) {
+                        match condition.check_control(&snapshot, &mut expected_control) {
                             Ok(()) => {
                                 if !self.private {
                                     evidence.expectations = condition.failure_positions(None);
@@ -305,7 +308,7 @@ impl<Control: Driver> Runner<'_, Control> {
                     break;
                 }
                 if let Some(condition) = &step.expect {
-                    if let Err(problem) = self.wait(condition) {
+                    if let Err(problem) = self.wait(condition, expected_control) {
                         if problem.kind == "product" {
                             if !self.private {
                                 evidence.expectations =
@@ -341,8 +344,32 @@ impl<Control: Driver> Runner<'_, Control> {
         Ok(())
     }
 
-    fn wait(&mut self, condition: &Condition) -> Result<(), Problem> {
+    fn wait(
+        &mut self,
+        condition: &Condition,
+        mut first: Option<selector::Control>,
+    ) -> Result<(), Problem> {
         let deadline = Instant::now() + condition.timeout(self.within);
+        if let Condition::Checked(state) = condition {
+            // A switch can briefly show its default before the app restores it.
+            // Require two consecutive matches a poll apart, within this same wait.
+            let mut matched = false;
+            loop {
+                let snapshot = self.snapshot()?;
+                let item = state.read(&snapshot, &mut first)?;
+                let result = state.test(item);
+                if result.is_ok() && matched && Instant::now() <= deadline {
+                    return Ok(());
+                }
+                matched = result.is_ok();
+                if !retry(deadline) {
+                    result?;
+                    return Err(Problem::product(
+                        "The checked state did not settle in time.",
+                    ));
+                }
+            }
+        }
         loop {
             let snapshot = self.snapshot()?;
             if matches!(condition, Condition::FieldValue(_))

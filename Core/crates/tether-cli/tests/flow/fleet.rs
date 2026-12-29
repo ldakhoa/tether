@@ -3495,6 +3495,41 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
 }
 
 #[test]
+fn a_checked_visibility_step_reads_the_held_device_without_pressing_the_switch() {
+    let world = allow();
+    file(
+        &world,
+        "state.yaml",
+        "steps: [{assertVisible: {id: sound, checked: false}}]",
+    );
+    for checked in [Some(false), None] {
+        let mut item = json!({"ref":"@e1","identifier":"sound","role":"Switch",
+            "enabled":true,"center":{"x":50,"y":40}});
+        if let Some(state) = checked {
+            item["checked"] = json!(state);
+        }
+        let hub = Hub {
+            elements: vec![item],
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(&world, &["state.yaml", "--device", "Test A"], &[]);
+        assert_eq!(
+            ran.code == 0,
+            checked.is_some(),
+            "{} {}",
+            ran.stdout,
+            ran.stderr
+        );
+        let mut expected = vec!["A:hold", "A:check_flow", "A:query_ui_tree"];
+        if checked.is_some() {
+            expected.push("A:query_ui_tree");
+        }
+        expected.push("A:disconnect_device");
+        assert_eq!(trace.actions(), expected);
+    }
+}
+
+#[test]
 fn held_links_and_app_ends_are_checked_first_and_sent_as_device_requests() {
     let world = allow();
     file(

@@ -1427,6 +1427,7 @@ value of `tap`, `double_tap`, `long_press`, `visible` or `absent`:
 steps:
   - tap: Save
   - visible: {id: confirmation}
+  - visible: {id: sound, checked: false}
   - visible: {label: Saved, exact: true}
   - tap: {role: button, label: Close, index: 1, within: 3}
 ```
@@ -1438,6 +1439,14 @@ steps:
 - Mapping fields narrow the match together. `role` uses Tether's role names; `index` starts at zero
   in snapshot order. Touching multiple matches is an error. `visible` needs at least one match;
   `absent` waits for none. These checks use the on-screen accessibility snapshot, not image matching.
+- Use `visible: {id: sound, checked: false}` to read a switch without pressing it.
+  `assertVisible` accepts the same check. Write `true` or `false` without quotes.
+  The selector must identify one control before its state is checked. If several
+  switches share a name, choose a row with `index`, for example
+  `visible: {role: switch, index: 1, checked: true}` for the second switch.
+  A device that omits the state cannot verify this check. Tether reads the same control
+  twice at least 200 ms apart so a brief default at launch does not pass on its own.
+  Both reads must fit in the original wait. Keep the row in place during an indexed check.
 - `--within` sets the default selector wait in seconds (10 by default, 0.001–600). A selector's
   `within` overrides it. `--timeout` remains the connection deadline for each tool call. The runner
   polls conditions, never retries a delivered action, and has no fixed-delay step.
