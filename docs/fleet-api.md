@@ -1032,6 +1032,7 @@ The step reports of one run are limited to 8 MiB together (`413`).
 | steps[].reachNote | string? | A note on it. |
 | steps[].effect | string? | What the step changed on screen. |
 | steps[].selectorPath | string? | Where the selector is in the flow file; used to offer a repair. |
+| steps[].sourceSha256 | string? | Lowercase SHA-256 of the original UTF-8 file bytes, before variable expansion. Send only with a shared selector path. An invalid digest prevents a repair patch. |
 | steps[].suggestions | [object]? | Up to three repairs. |
 | steps[].suggestions[].yaml | string | A replacement selector. |
 | steps[].suggestions[].element | object? | The element it picks. Of this and `expected`, the hub keeps names of up to 128 bytes without control characters and `${`, and drops the rest. |
@@ -7059,6 +7060,7 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | flows[].steps[].suggestions[].patch[].op | string | The operation, `replace`. |
 | flows[].steps[].suggestions[].patch[].path | string | A JSON Pointer into the flow. |
 | flows[].steps[].suggestions[].patch[].value | map | The new selector. |
+| flows[].steps[].suggestions[].patch[].sourceSha256 | string? | The file digest from the failed step. Compare it with the original bytes before editing. Older patches omit it and need manual revision review. |
 | flows[].steps[].expectations | [object]? | The checks that failed, for the last step of a product failure. |
 | flows[].steps[].expectations[].group | "appear"\|"gone" | Which list. |
 | flows[].steps[].expectations[].entry | integer | The check's number. |
