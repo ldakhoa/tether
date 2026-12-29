@@ -107,13 +107,43 @@ async function waitForAndroid(fleet, name, notes) {
     return elements
 }
 
+function emailValue(field) {
+    if (field.secure || field.role === 'SecureTextField') return 'secure'
+    if (field.role !== 'TextField') return 'wrong-role'
+    const { value } = field
+    if (typeof value !== 'string') return 'missing'
+    if (!value) return 'empty'
+    if (value === 'Email') return 'hint'
+    if (value === TYPED) return 'exact'
+    if (value === TYPED.repeat(2)) return 'repeated'
+    if (TYPED.startsWith(value)) return 'prefix'
+    if (TYPED.endsWith(value)) return 'suffix'
+    return 'other'
+}
+
+// Keep the whole diagnosis on the summary's first line. The photo can fill a
+// screen dump before the field appears, and a dump can expose private text.
+function typingSummary(elements, waits) {
+    const has = id => elements.some(e => e.identifier === `${APP}:id/${id}`)
+    const fields = elements.filter(e => e.role === 'TextField')
+    const email = elements.filter(e => e.identifier === `${APP}:id/email`)
+    const summary = `alert=${hasAlert(elements)} wait=${asking(elements)} waits=${waits} ` +
+        `title=${has('sign_in_title')} button=${has('sign_in')} fields=${fields.length} email=${email.length}`
+    if (email.length !== 1) return summary
+    const [field] = email
+    return summary + ` focused=${field.focused === true} enabled=${field.enabled === true} ` +
+        `offscreen=${field.offscreen === true} value=${emailValue(field)}`
+}
+
 export async function verifyTyped(fleet, name, notes) {
     let elements = await elementsOf(fleet, name)
-    for (let left = 5; left && asking(elements); left--) {
+    let waits = 0
+    while (waits < 5 && asking(elements)) {
         elements = await waitForAndroid(fleet, name, notes)
+        waits++
     }
     assert.ok(!hasAlert(elements) && elements.some(e => e.role === 'TextField' && e.value === TYPED),
-        `the text is not on the screen:\n${JSON.stringify(elements).slice(0, 1500)}`)
+        `the text is not on the screen: ${typingSummary(elements, waits)}`)
 }
 
 // Only the fixed sign-in flow runs here. If its report is missing, incomplete

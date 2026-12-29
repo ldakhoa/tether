@@ -158,6 +158,22 @@ function checkedPng(png) {
 function captured({ turned = false } = {}) {
     return small(screencap(), 'png', undefined, turned ? 'transpose=1,' : '')
 }
+// Do not block the receiving socket while sampling Android or a dashboard JPEG.
+async function decode(data, codec, remaining, turn = '') {
+    const task = run('ffmpeg', greyArgs(codec, turn), { encoding: 'buffer', maxBuffer: 1 << 28, timeout: remaining() })
+    const sent = new Promise((resolve, reject) => {
+        task.child.stdin.once('error', reject)
+        task.child.stdin.end(data, resolve)
+    })
+    const [{ stdout }] = await Promise.all([task, sent])
+    assert.equal(stdout.length, WIDE * HIGH, 'expected one complete picture')
+    return stdout
+}
+async function captureAndroid(remaining, turn = '') {
+    const [program, ...args] = adb('exec-out', 'screencap -p')
+    const { stdout } = await run(program, args, { env, encoding: 'buffer', maxBuffer: 1 << 26, timeout: remaining() })
+    return decode(checkedPng(stdout), 'png', remaining, turn)
+}
 /// Until the screen stands still.
 const still = async screen => {
     for (let count = -1, limit = Date.now() + 15_000; count !== screen.pictures.length && Date.now() < limit;) {
@@ -376,7 +392,7 @@ try {
         for (const [from, to] of [[0.8, 0.2], [0.2, 0.8], [0.2, 0.8]]) {
             const [before, own] = [shown(screen), captured({ turned: true })]
             await screen.drag([from, 0.5], [to, 0.5])
-            const now = await screen.afterDrag(own, () => captured({ turned: true }))
+            const now = await screen.afterDrag(own, remaining => captureAndroid(remaining, 'transpose=1,'))
             const after = shown(screen)
             moved.push(compare(after, before).apart)
             itself.push(compare(now, own).apart)
@@ -495,22 +511,6 @@ try {
                     if (message.seq) answers.set(message.seq, message.type)
                 }
             }
-            // This socket's challenge is separate from the timed scroll. Keep
-            // accepting its JPEGs while Android and ffmpeg supply each sample.
-            const decode = async (data, codec, remaining) => {
-                const task = run('ffmpeg', greyArgs(codec), { encoding: 'buffer', maxBuffer: 1 << 28, timeout: remaining() })
-                const sent = new Promise((resolve, reject) => {
-                    task.child.stdin.once('error', reject)
-                    task.child.stdin.end(data, resolve)
-                })
-                const [{ stdout }] = await Promise.all([task, sent])
-                return stdout.subarray(-WIDE * HIGH)
-            }
-            const capture = async remaining => {
-                const [program, ...args] = adb('exec-out', 'screencap -p')
-                const { stdout } = await run(program, args, { env, encoding: 'buffer', maxBuffer: 1 << 26, timeout: remaining() })
-                return decode(checkedPng(stdout), 'png', remaining)
-            }
             const display = remaining => {
                 const latest = frames.at(-1)
                 assert.equal(latest.codec, 'jpeg')
@@ -519,7 +519,7 @@ try {
             try {
                 await until('an emulator picture in the dashboard', 150, () => frames.length)
                 assert.equal(frames[0].codec, 'jpeg')
-                const home = await viewer.dashboardPicture(capture, display)
+                const home = await viewer.dashboardPicture(captureAndroid, display)
                 assert.match(await resumed(), /launcher/i)
                 let seq = 0
                 for (let n = 0; n <= 12; n++) {
@@ -530,7 +530,7 @@ try {
                 }
                 await until('the swipe', 15, () => answers.size === seq)
                 assert.ok([...answers.values()].every(answer => answer === 'accepted'))
-                const drawer = await viewer.dashboardPicture(capture, display, home)
+                const drawer = await viewer.dashboardPicture(captureAndroid, display, home)
                 const movement = (key) => compare(drawer[key], home[key]).apart.toFixed(1)
                 say(`      one swipe moved Android by ${movement('device')} and the dashboard by ${movement('shown')}`)
                 assert.match(await resumed(), /launcher/i)
