@@ -7,6 +7,7 @@ TETHER_ISOLATED_TEST_DEVICES=1 Scripts/with-emulator.sh "$name" Scripts/heavy.sh
     /usr/bin/python3 -IB Scripts/fixtures/android-agent-ci/probe.py "$name" "$apk"
 """
 
+import hashlib
 import os
 import re
 import secrets
@@ -333,15 +334,36 @@ def stop(agent, guest, pid):
     print("Verified guest agent exit after closing all three streams")
 
 
-def probe(name, apk):
-    require(DEX.is_file() and apk.is_file() and apk.name == "Pulse.apk", "build the DEX and Pulse.apk first")
+def dex_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_dex(guest, dex, expected, refused):
+    # Both decisions use the same bounded read of the file about to run.
+    receipt = guest.run("shell", "sha256sum", dex, timeout=10).split()
+
+    def accepts(digest):
+        return receipt == [digest, dex]
+
+    require(accepts(expected), "guest agent DEX identity mismatch")
+    if refused is not None:
+        require(not accepts(refused), "earlier trial accepted the current agent DEX")
+        print("Probe rejected the current SHA-256 for the earlier guest DEX before input", flush=True)
+    print(f"Verified guest agent DEX SHA-256 {expected}", flush=True)
+
+
+def probe(name, apk, agent_file=DEX, *, built_hash=None, refused_hash=None):
+    require(agent_file.is_file() and apk.is_file() and apk.name == "Pulse.apk", "build the DEX and Pulse.apk first")
+    expected = dex_hash(agent_file)
+    require(built_hash is None or expected == built_hash, "agent DEX changed after build")
     guest = Emulator(name)
     token = "tether-pulse-" + secrets.token_hex(10)
     dex = "/data/local/tmp/" + token + ".dex"
     require(not guest.run("shell", "pm", "list", "packages", "dev.tether.pulse"), "Pulse already installed")
     require("Success" in guest.run("install", str(apk), timeout=45).splitlines(), "Pulse install failed")
-    guest.run("push", str(DEX), dex)
+    guest.run("push", str(agent_file), dex)
     guest.run("shell", "chmod", "444", dex)
+    verify_dex(guest, dex, expected, refused_hash)
     # The disposable test AVD has no user credential. Dismiss its initial
     # system keyguard through the verified transport before starting Pulse.
     guest.run("shell", "wm", "dismiss-keyguard")
