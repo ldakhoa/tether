@@ -5,7 +5,7 @@ import {
   PINCH_SLOP, optionFingers, pinchFingers, pinchStartSpan, pinchWheelFactor, type OptionFingers,
 } from './pinch.ts';
 import { crownTurnForKey, crownTurnForWheel, type CrownTurn } from './crown.ts';
-import { clipboardChord, hasCommandKey } from './clipboard.ts';
+import { clipboardChord, hasCommandKey, type PendingCopy } from './clipboard.ts';
 import { elementRect } from './tools.ts';
 import { hasOpenDialog } from './shortcuts.ts';
 import type { Connection } from './connection.ts';
@@ -118,7 +118,7 @@ export interface InputControllerOptions {
    * (`DeviceCopier.pending`). A paste waits for it and types that text instead of what the
    * browser's clipboard held when the paste began.
    */
-  pendingCopy?: () => Promise<string | null> | null;
+  pendingCopy?: () => PendingCopy | null;
   /** Whether this computer's keyboard has a ⌘ key; without one Control copies and pastes. */
   commandKey?: boolean;
   /**
@@ -964,7 +964,10 @@ export class InputController {
   #keyboardTarget(deviceId: string) {
     const session = this.#keyboardSession;
     const focus = document.activeElement;
+    // A new hold can keep the same mirror and keyboard focus.
+    const control = this.#connection.sessionAccess?.controlKey(deviceId);
     return () => session === this.#keyboardSession && !this.#held && deviceId === this.#mirror.deviceId
+      && control === this.#connection.sessionAccess?.controlKey(deviceId)
       && this.#mirror.capabilities?.keyboard && document.activeElement === focus;
   }
 
@@ -998,7 +1001,10 @@ export class InputController {
       // A held key copies once.
       if (event.repeat) return;
       const current = this.#keyboardTarget(deviceId);
-      if (this.#copy(deviceId, chord === 'cut', () => { if (current()) this.#send(message); })) return;
+      // Only the holder may start a clipboard tool. Otherwise leave the ordinary
+      // key to Connection.send, which also handles booked screens separately.
+      if (this.#connection.sessionAccess?.controlKey(deviceId) !== null
+        && this.#copy(deviceId, chord === 'cut', () => { if (current()) this.#send(message); })) return;
     }
     this.#send(message);
   }
@@ -1022,9 +1028,9 @@ export class InputController {
       type(text);
       return;
     }
-    // The copy bounds its own wait; whatever it brings is what this paste means.
+    // A lost source cancels this paste, including the old clipboard fallback.
     const current = this.#keyboardTarget(deviceId);
-    void pending.then((copied) => { if (current()) type(copied ?? text); });
+    void pending.text.then((copied) => { if (pending.current() && current()) type(copied ?? text); });
   }
 }
 

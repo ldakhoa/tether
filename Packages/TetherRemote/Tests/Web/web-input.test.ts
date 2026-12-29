@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { DeviceCopier, type CopyAnswer } from '../../Web/src/lib/clipboard.ts';
 import { InputController } from '../../Web/src/lib/input.ts';
 import { optionFingers, pinchFingers, pinchStartSpan, pinchWheelFactor } from '../../Web/src/lib/pinch.ts';
 import * as wasm from '../../Web/src/pkg/tether_remote_wasm.js';
@@ -828,7 +829,7 @@ test('a paste that starts while a copy is on its way types what that copy brings
   let pending: Promise<string | null> | null = null;
   const input = new InputController({
     protocol: wasm, connection: { send: (message) => sent.push(message) }, mirror: f.mirror, stage: f.stage,
-    pendingCopy: () => pending,
+    pendingCopy: () => pending && { text: pending, current: () => true },
   } as any);
   t.after(() => input.destroy());
   f.mirror.capabilities = { keyboard: true };
@@ -857,16 +858,62 @@ test('a paste that starts while a copy is on its way types what that copy brings
   assert.equal(sent.length, 3);
 });
 
-for (const change of ['device', 'held', 'disconnect', 'destroy', 'blur', 'focus', 'keyboard', 'capture', 'none']) {
+test('paste between two held devices needs the original source even before the paste starts', async t => {
+  const { input, mirror, stage } = fixture(t);
+  input.destroy();
+  mirror.capabilities = { keyboard: true };
+  Object.assign(document, { activeElement: stage });
+  const sent: unknown[] = [];
+  const written: string[] = [];
+  let source = 'hold';
+  const controlKey = (id: string) => id === 'tablet' ? source : 'phone hold';
+  let finish: (reply: CopyAnswer) => void;
+  const copier = new DeviceCopier({
+    controlKey,
+    offered: () => true,
+    copy: () => new Promise(resolve => { finish = resolve; }),
+    environment: () => ({ secure: true, clipboard: { writeText: async text => { written.push(text); } } }),
+    deviceName: () => undefined,
+    say() {},
+  });
+  const keyboard = new InputController({
+    protocol: wasm, mirror, stage,
+    connection: { sessionAccess: { controlKey }, send: (message: unknown) => sent.push(message) },
+    pendingCopy: () => copier.pending(),
+  } as never);
+  t.after(() => keyboard.destroy());
+  for (const change of ['before paste', 'after paste', 'none']) {
+    assert.equal(copier.take('tablet', false, assert.fail), true);
+    if (change === 'before paste') source = 'second';
+    document.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), {
+      clipboardData: { getData: () => 'previous clipboard text' },
+    }));
+    const pending = copier.pending();
+    assert.ok(pending);
+    if (change === 'after paste') source = 'third';
+    finish!({ copied: true, text: 'selection' });
+    await pending.text;
+    assert.deepEqual(sent, change === 'none' ? [{ type: 'text', deviceId: 'test-phone', text: 'selection' }] : []);
+    assert.deepEqual(written, change === 'none' ? ['selection'] : []);
+  }
+});
+
+for (const change of ['device', 'held', 'disconnect', 'destroy', 'blur', 'focus', 'keyboard', 'capture', 'grant', 'spectator', 'none']) {
   test(`pending paste and cut fallback stay with their keyboard target: ${change}`, async context => {
     const view = fixture(context);
     view.input.destroy();
     const sent: unknown[] = [];
-    let fallback: () => void;
+    let control = change === 'spectator' ? null : 'original';
+    let fallback: (() => void) | undefined;
     const pending = Promise.resolve('pending selection');
     const input = new InputController({
-      protocol: wasm, connection: { send: (message: unknown) => sent.push(message) }, mirror: view.mirror, stage: view.stage,
-      pendingCopy: () => pending, copy: (_device: string, _cut: boolean, press: () => void) => { fallback = press; return true; },
+      protocol: wasm, mirror: view.mirror, stage: view.stage,
+      connection: {
+        sessionAccess: { controlKey: () => control },
+        send: (message: unknown) => { if (control) sent.push(message); },
+      },
+      pendingCopy: () => ({ text: pending, current: () => true }),
+      copy: (_device: string, _cut: boolean, press: () => void) => { fallback = press; return true; },
     } as never);
     context.after(() => input.destroy());
     view.mirror.capabilities = { keyboard: true };
@@ -885,8 +932,11 @@ for (const change of ['device', 'held', 'disconnect', 'destroy', 'blur', 'focus'
       case 'focus': Object.assign(document, { activeElement: new Stage() }); break;
       case 'keyboard': view.mirror.capabilities.keyboard = false; break;
       case 'capture': input.setCapturesKeyboard(false); break;
+      case 'grant': control = 'replacement'; break;
+      case 'spectator': control = 'new hold'; break;
     }
-    fallback!();
+    assert.equal(Boolean(fallback), change !== 'spectator');
+    fallback?.();
     await pending;
     assert.equal(sent.length, change === 'none' ? 2 : 0);
   });

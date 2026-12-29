@@ -158,6 +158,9 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   period without a call or renewal. Even if the expiry timer is delayed, the Mac refuses
   late renewals, starts and attempts to reopen or take over the expired session.
   If a boot is in progress, cleanup must finish before another lease can start.
+- **Copy and paste.** You can copy between two devices you hold. If either session
+  changes while a paste waits for text, Web Remote cancels the paste. It also drops
+  late copy replies from an ended session. Check the clipboard before pasting again.
 - **Live Grid** shows [agent sessions explicitly shared with the team](fleet-device-control.md#share-with-everyone-on-the-team).
   Previews use the device name, platform and screen proportions to draw a frame like the one in Web Remote.
   Choose **Watch** to inspect the activity without taking control. Return to **List** for
