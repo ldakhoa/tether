@@ -1593,6 +1593,9 @@ fn operations() -> Vec<Route> {
         )
         .call(Admin, &format!("{usage}?by=member"), 200)
         .call(Admin, &format!("{usage}?by=model&format=csv"), 200)
+        .call(Admin, &format!("{usage}?by=pool"), 200)
+        .call(Admin, &format!("{usage}?by=platform&format=text"), 200)
+        .call(Admin, &format!("{usage}?by=outcome"), 200)
         .call(Nobody, usage, 200)
         .header("authorization", ops)
         .call(Admin, &format!("{usage}?since=soon"), 400)
@@ -2727,6 +2730,7 @@ fn runs() -> Vec<Route> {
                 "steps": [{
                     "index": 0, "name": "tap", "status": "failed", "durationMs": 80, "message": "Tapped Save", "reach": "hit",
                     "reachNote": "Found by label", "effect": "failed", "selectorPath": "/steps/0/tap",
+                    "sourceSha256": "ab".repeat(32),
                     "suggestions": [{"yaml": "{\"id\":\"save\"}", "element": {"id": "save", "label": "Save", "role": "Button"}}],
                     "expectations": [{"group": "appear", "entry": 1, "before": false, "numeric": false, "line": 4, "expected": {"id": "state", "text": "Saved", "role": "text"}}],
                     "removeLines": [[4, 4]]

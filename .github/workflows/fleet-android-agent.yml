@@ -21,7 +21,17 @@ concurrency:
 
 jobs:
   android:
-    name: Android 35 agent video and touch
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - agent: current
+            check: Android 35 agent video and touch
+          - agent: earlier
+            check: Android 35 current reader with earlier agent source
+    env:
+      EARLIER_AGENT_SHA: 1761202695cceada57680faa60da8a667989fa8d
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -39,6 +49,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Check out only the earlier agent sources
+        if: matrix.agent == 'earlier'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.EARLIER_AGENT_SHA }}
+          path: earlier-agent
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /Packages/TetherAndroid/Agent/src/
       - name: Check the target guard, binary protocol and H.264 decoder
         run: python3 -B Scripts/fixtures/android-agent-ci/test_probe.py
       - name: Install the API 35 Google APIs emulator image and build tools
@@ -54,6 +73,7 @@ jobs:
         timeout-minutes: 12
         env:
           FLEET_RUNNER: ${{ runner.environment }}
+          AGENT_UNDER_TEST: ${{ matrix.agent }}
         run: |
           export JAVA_HOME="${JAVA_HOME_17_X64:?}"
           export PATH="$JAVA_HOME/bin:$PATH"

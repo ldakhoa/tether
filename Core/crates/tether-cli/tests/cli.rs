@@ -589,12 +589,14 @@ fn flow_ambiguity_never_taps_and_product_failure_wins_in_mixed_reports() {
     let saved: Value =
         serde_json::from_slice(&std::fs::read(folder.join("failure.json")).unwrap()).unwrap();
     assert_eq!(saved, cases[0]);
+    let source = std::fs::read(world.folder().join("ambiguous.yml")).unwrap();
+    let digest = tether_fleet_client::skill::digest(&source);
     for (number, id) in [(1, "first"), (2, "second")] {
         let file = folder.join(format!("selector-{number}.patch.json"));
         let patch: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         assert_eq!(
             patch,
-            json!([{"op":"replace","path":"/steps/1/tap","value":{"id":id}}])
+            json!([{"op":"replace","path":"/steps/1/tap","value":{"id":id},"sourceSha256":digest}])
         );
     }
     let report = std::fs::read_to_string(world.folder().join("junit.xml")).unwrap();
@@ -642,9 +644,11 @@ fn selector_patches_address_only_the_target_and_leave_the_original_untouched() {
                 .unwrap();
         let path = format!("/steps/1/{action}/target");
         assert_eq!(case["selector_path"], path);
+        let digest = tether_fleet_client::skill::digest(original.as_bytes());
+        assert!(!ran.stdout.contains(&digest));
         assert_eq!(
             patch,
-            json!([{"op":"replace","path":path,"value":{"id":"submit","within":0.001}}])
+            json!([{"op":"replace","path":path,"value":{"id":"submit","within":0.001},"sourceSha256":digest}])
         );
         *doc.pointer_mut(&path).unwrap() = patch[0]["value"].clone();
         options["target"] = patch[0]["value"].clone();
@@ -662,15 +666,39 @@ fn selector_patches_address_only_the_target_and_leave_the_original_untouched() {
             "--write-copy",
             &output,
         ];
+        std::fs::write(&file, original.replace("Saved", "Other")).unwrap();
+        let refused = world.tether(&args);
+        assert_eq!(refused.code, 2);
+        assert!(
+            refused.stderr.contains("file revision"),
+            "{}",
+            refused.stderr
+        );
+        assert!(!world.folder().join(&output).exists());
+        std::fs::write(&file, &original).unwrap();
         let checked = world.tether(&args);
         assert_eq!(checked.code, 0, "{} {}", checked.stdout, checked.stderr);
         assert_eq!(world.tether(&["flow", "check", &output]).code, 0);
         assert_eq!(world.tether(&args).code, 2);
         assert_eq!(
-            std::fs::read_to_string(world.folder().join(output)).unwrap(),
+            std::fs::read_to_string(world.folder().join(&output)).unwrap(),
             doc.to_string()
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        if action == "tap" {
+            let mut legacy = patch;
+            legacy[0].as_object_mut().unwrap().remove("sourceSha256");
+            std::fs::write(&patch_file, legacy.to_string()).unwrap();
+            let mut args = args;
+            args[6] = "legacy.yml";
+            let result = world.tether(&args);
+            assert_eq!(result.code, 0, "{}", result.stderr);
+            assert!(
+                result.stderr.contains("no file revision"),
+                "{}",
+                result.stderr
+            );
+        }
     }
     assert!(phone.touches().is_empty());
 }

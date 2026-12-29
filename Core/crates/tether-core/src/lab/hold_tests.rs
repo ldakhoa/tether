@@ -419,6 +419,56 @@ async fn a_hold_is_refused_for_a_locked_phone_or_another_phone_under_its_id() {
 }
 
 #[tokio::test]
+async fn a_lab_phone_must_still_run_a_supported_system_when_offered_and_held() {
+    for (phone, old, supported) in [
+        (iphone("PHONE-A", "HW-A"), "16.7", "17.0"),
+        (android("SERIAL-A"), "9", "10"),
+    ] {
+        let id = phone.id.clone();
+        let lab = Lab::new(vec![phone, android("UNENROLLED")]);
+        lab.apps(&id, &[KEPT]);
+        let alias = lab.enroll(&id).await.unwrap().alias;
+        let host = lab.host();
+        start(&host).await;
+        assert_eq!(host.snapshot().len(), 1);
+        assert_eq!(state_of(&host.snapshot(), &alias), PhoneState::Ready);
+
+        for version in [old, "", "unknown"] {
+            // The listing can be stale by the time a holder asks.
+            lab.set(&id, |seen| seen.os = version.into());
+            assert!(host.begin_hold(&alias, LEASE).await.is_err(), "{version:?}");
+            assert!(lab.marker(&alias).is_none());
+            let rows = offered(&host).await;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(state_of(&rows, &alias).reason(), Some("unsupported_os"));
+            assert_eq!(lab.marker(&alias).unwrap().phase, Phase::Cleaning);
+            assert!(lab.uninstalled().is_empty());
+
+            lab.set(&id, |seen| seen.os = supported.into());
+            host.tick().await;
+            assert!(lab.marker(&alias).is_none());
+            assert_eq!(state_of(&host.snapshot(), &alias), PhoneState::Ready);
+            assert_eq!(host.snapshot()[0].os, supported);
+        }
+
+        host.begin_hold(&alias, LEASE).await.unwrap();
+        host.installing(&id, LEASE, "com.example.job").unwrap();
+        lab.apps(&id, &[KEPT, "com.example.job"]);
+        // A changed system ends the hold. Cleanup waits for a usable phone.
+        lab.set(&id, |seen| seen.os = old.into());
+        host.tick().await;
+        assert!(!host.holds(&id, LEASE));
+        assert_eq!(lab.marker(&alias).unwrap().phase, Phase::Cleaning);
+        assert!(lab.uninstalled().is_empty());
+        lab.set(&id, |seen| seen.os = supported.into());
+        host.tick().await;
+        assert_eq!(lab.uninstalled(), ["com.example.job"]);
+        assert_eq!(lab.probe.state().apps[&id], [KEPT]);
+        assert_eq!(state_of(&host.snapshot(), &alias), PhoneState::Ready);
+    }
+}
+
+#[tokio::test]
 async fn a_phone_counts_as_absent_only_after_two_checks() {
     let lab = Lab::new(vec![iphone("PHONE-A", "HW-A")]);
     let phone = lab.enroll("PHONE-A").await.unwrap();

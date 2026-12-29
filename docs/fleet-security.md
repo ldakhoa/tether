@@ -334,6 +334,22 @@ secrets of your other servers, so treat it like the file.
   root before it offers the device and never offers adb on it, but one fault in Android or the
   kernel is enough. Its account may use the container engine, which is as good as root too. Use a
   machine that holds nothing else.
+- **Plan for the engine's disk as well as the worker's.** On a Linux worker using a local Docker
+  Engine, `limits.free_disk_gb` covers the worker state folder. For Android data volumes the
+  worker checks the engine's own data root. It keeps a 4 GiB floor plus
+  `limits.container_disk_bytes` for **each** Fleet volume (default 536870912 bytes, or 512 MiB).
+  For example, set `"container_disk_bytes": 1073741824` in `limits` for 1 GiB per device. Two
+  volumes then need 6 GiB free. The worker checks again after it creates the volume and before
+  starting Android. Existing volumes keep the amount they started with across restarts.
+  This check controls admission. It cannot limit writes by running guests or other programs.
+  Use the engine's standard local volume storage on the same filesystem as its data root.
+  Separate mounts, remote engines and Docker Desktop's virtual disk are outside this check.
+- **An interrupted cleanup can leave a claim.** If the disk or a volume's claim cannot be
+  verified, the worker refuses a new device. Check the engine and run `tether-fleet worker check`
+  with the workers file. For a stopped slot, preview `tether-fleet worker recover workers.json 1`
+  with your file and slot, then use `--apply` if the report matches. Recovery requires the private
+  record and verifies the Fleet label on every remaining resource before removing any. A changed
+  owner or an unavailable engine leaves the slot for inspection.
 - **What a shared device does not isolate.** With Simulator's **Automatically Sync Pasteboard** on,
   every simulator on a Mac shares the Mac's clipboard, so a holder can paste what anyone last copied
   there, and what they copy reaches the Mac. See

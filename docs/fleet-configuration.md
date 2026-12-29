@@ -127,7 +127,7 @@ so book again.
 | `device list`, `device tag` | Lists the devices with their tags, and gives one [tags from the hub](fleet-macs.md#tags-from-the-hub). |
 | `settings` | Prints every setting in force and where it came from ([The settings file](#the-settings-file)). |
 | `token list`, `revoke`, `create` | Lists and [revokes tokens](fleet-hub.md#tokens-nobody-uses), and makes an [administrator token](fleet-hub.md#from-another-computer) (`--admin`) or a [view, build or device token](fleet-hub.md#tokens-without-the-fleet-page) (`--kind`). |
-| `usage` | Prints [usage figures](fleet-operations.md#usage): `--since 7d`, `--by mac\|member\|token\|model`, `--json` or `--csv`. |
+| `usage` | Prints [usage figures](fleet-operations.md#usage): `--since 7d`, `--by mac\|member\|token\|model\|pool\|platform\|outcome`, `--json` or `--csv`. |
 | `admission test --request <file>` | Runs the [admission program](fleet-admission.md#try-it-by-hand) once with the request in the file and prints its decision. Books nothing. |
 | `launch-defaults check`, `launch-defaults list` | Checks [`launch-defaults.json`](#launch-defaults), or lists what a launch of each app gets, without the values. |
 | `alerts list`, `alerts check`, `alerts test <name>` | Lists the [alert destinations](fleet-alerts.md), checks `alerts.json`, or sends a test alert now. |
@@ -713,6 +713,16 @@ failure when the emulator without a window, which a worker starts, cannot run. I
 that is not on a Windows drive. A worker needs no JDK and no command-line tools. With
 `--json`, the lines about the machine have ids starting with `serve_`. It installs nothing and
 starts nothing.
+
+For containers, set `limits.container_disk_bytes` in the workers file to reserve free space
+per Android data volume on the engine's disk. The default is 536870912 bytes (512 MiB).
+Use a positive whole number of bytes that leaves room for the 4 GiB floor in a 64-bit
+unsigned count. Two volumes at the default need 5 GiB free. This check governs new starts.
+It does not limit what a running guest can write. See
+[Isolation between sessions](fleet-security.md#isolation-between-sessions).
+
+The supervisor passes this setting to the worker as `TETHER_FLEET_CONTAINER_DISK_BYTES`.
+It ignores that variable in its own environment.
 
 A worker takes these options. The supervisor gives it the first group and its host token, which it
 reads from `TETHER_HUB_TOKEN` only:

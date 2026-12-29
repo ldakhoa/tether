@@ -351,3 +351,8 @@ async fn queued_preload(limit: &str, field: &str) {
 async fn a_closed_preload_releases_the_account_place_to_the_next_pin() {
     queued_preload("devices-per-account", "devicesPerAccount").await;
 }
+
+#[tokio::test]
+async fn a_closed_preload_releases_the_android_place_to_the_next_pin() {
+    queued_preload("android-devices-per-account", "androidDevicesPerAccount").await;
+}

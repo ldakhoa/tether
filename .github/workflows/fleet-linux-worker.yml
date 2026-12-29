@@ -23,6 +23,8 @@ on:
       - "Core/crates/tether-hub-link/src/system.rs"
       - ".github/actions/fleet-flow/**"
       - "Scripts/fixtures/fleet-linux-worker/**"
+      - "Fleet/Client/fleet.ts"
+      - ".github/actions/fleet-client-compat/**"
       - ".github/workflows/fleet-linux-worker.yml"
   workflow_dispatch:
 
@@ -115,6 +117,7 @@ jobs:
           # The runner's image brings compilers for Android that nothing here uses.
           sudo rm -rf "$ANDROID_HOME/ndk"
           df -h /
+      - uses: ./.github/actions/fleet-client-compat
       - name: Check the workers
         env:
           PART: ${{ matrix.part }}

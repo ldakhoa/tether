@@ -8,11 +8,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rustix::fs::{AtFlags, Mode, mkdirat, unlinkat};
 use rustix::io::Errno;
 use rustix::process::Signal;
-use tether_android_host::world::{TEST_AVD_PREFIX, World as AndroidWorld, is_worker_avd_name};
-use tether_fleet_client::worker::Platform;
+use tether_android_host::world::{
+    ADB_SOCKET, Marker as AndroidMarker, MarkerKind, TEST_AVD_PREFIX, World as AndroidWorld,
+    is_worker_avd_name,
+};
+use tether_fleet_client::worker::{Platform, private_dir};
 use tether_hub_link::protocol::{HostEvent, HostEventKind};
 
-use super::child::{self, Reader};
+use super::child;
 use super::config::WorkersFile;
 use super::marker::{self, Record};
 use super::run::{
@@ -103,6 +106,14 @@ fn is_emulator(program: &str) -> bool {
         .is_some_and(|name| name == "emulator" || name.starts_with("qemu-system-"))
 }
 
+fn avd_arguments(command: &str) -> impl Iterator<Item = &str> {
+    let words = command.split_whitespace();
+    words
+        .clone()
+        .zip(words.skip(1))
+        .filter_map(|(option, value)| (option == "-avd").then_some(value))
+}
+
 /// The devices that run: a simulator has a `launchd_sim` whose arguments name a file in the
 /// simulator's own folder, and an emulator is started with the name of its AVD.
 fn running_with(ps: &Path) -> Result<Vec<String>, String> {
@@ -113,8 +124,7 @@ fn running_with(ps: &Path) -> Result<Vec<String>, String> {
         .filter_map(|(pid, program)| {
             let command = &commands.iter().find(|(other, _)| other == pid)?.1;
             if is_emulator(program) {
-                let (_, name) = command.split_once("-avd ")?;
-                return name.split_whitespace().next().map(str::to_owned);
+                return avd_arguments(command).next().map(str::to_owned);
             }
             if Path::new(program).file_name()? != "launchd_sim" {
                 return None;
@@ -155,24 +165,27 @@ pub fn devices(file: &WorkersFile, slot: u8) -> Result<Vec<String>, String> {
 /// left alone. A listing that failed is an error, never "no emulator": recovery would remove the
 /// files of one that still runs.
 fn emulator_with(ps: &Path, avd: &str) -> Result<Option<i32>, String> {
-    let needle = format!("-avd {avd}");
-    let named = processes(ps, "pid=,command=")?
-        .into_iter()
-        .filter(|(_, command)| {
-            command.find(&needle).is_some_and(|at| {
-                let after = command[at + needle.len()..].chars().next();
-                after.is_none_or(char::is_whitespace)
-            })
-        })
-        .collect::<Vec<_>>();
+    let commands = processes(ps, "pid=,command=")?;
     // The program's own column: in a command line, a path with spaces looks like arguments.
     let programs = processes(ps, "pid=,comm=")?;
-    Ok(named.iter().find_map(|(pid, _)| {
-        programs
-            .iter()
-            .any(|(other, program)| other == pid && is_emulator(program))
-            .then_some(*pid)
-    }))
+    let mut found = None;
+    for (pid, command) in commands {
+        let names = avd_arguments(&command).collect::<Vec<_>>();
+        if !names.contains(&avd)
+            || !programs
+                .iter()
+                .any(|(other, program)| *other == pid && is_emulator(program))
+        {
+            continue;
+        }
+        if pid <= 1 || names.len() != 1 || found.is_some() {
+            return Err(
+                "Cannot identify a single emulator for the AVD. Inspect it by hand.".into(),
+            );
+        }
+        found = Some(pid);
+    }
+    Ok(found)
 }
 
 /// True when the slot's worker state holds a simulator set, even an empty one. Its worker then
@@ -242,7 +255,7 @@ fn delete_using(
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Guest {
     None,
     Simulator(String),
@@ -254,6 +267,17 @@ pub enum Guest {
     },
     /// The folder of a `tether-fleet worker serve`, and the Android device in it.
     World(Option<String>),
+}
+
+impl Guest {
+    fn device(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Simulator(id) => Some(id),
+            Self::Emulator { name, .. } => (!name.is_empty()).then_some(name.as_str()),
+            Self::World(device) => device.as_deref(),
+        }
+    }
 }
 
 /// Whose private storage is inspected, for the messages.
@@ -274,7 +298,7 @@ impl Place {
 }
 
 /// What one private state folder holds of its guest.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Storage {
     pub guest: Guest,
     pub pending: bool,
@@ -282,7 +306,7 @@ pub struct Storage {
 }
 
 /// A copy that never booted. Older workers put the device set directly in FleetSeed.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 struct Seed {
     set: Option<String>,
     device: Option<String>,
@@ -317,14 +341,15 @@ fn copied_simulator(state: &Path, owner: &str) -> Result<Option<Seed>, String> {
     Ok(Some(Seed { set, device }))
 }
 
+#[derive(serde::Serialize)]
 struct Plan {
     slot: u8,
     storage: Storage,
     /// The pool slot whose record this generation published.
     pool_slot: Option<u8>,
     leftovers: Vec<(u8, String)>,
-    /// There is a device and no logged ID to hold it to.
-    unlogged: bool,
+    /// The plan can be inspected but cannot be applied.
+    blocked: Option<&'static str>,
 }
 
 pub fn is_uuid(text: &str) -> bool {
@@ -339,13 +364,22 @@ pub fn is_uuid(text: &str) -> bool {
 }
 
 fn entries(path: &Path) -> Result<Option<Vec<(String, bool)>>, String> {
+    if std::fs::symlink_metadata(path).is_ok_and(|info| info.is_symlink()) {
+        return Err("The slot's private device storage is a link. Inspect it by hand.".into());
+    }
     let read = match std::fs::read_dir(path) {
         Ok(read) => read,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("Cannot list the slot's private device storage.".into()),
     };
     let mut names = Vec::new();
-    for entry in read.take(1024) {
+    for entry in read {
+        if names.len() == 1024 {
+            return Err(
+                "Too many entries to inspect the slot's private storage. Inspect it by hand."
+                    .into(),
+            );
+        }
         let entry = entry.map_err(|_| "Cannot list the slot's private device storage.")?;
         let kind = entry
             .file_type()
@@ -386,6 +420,67 @@ fn android_device(
         *(if is_avd { avd } else { ini }) = true;
     }
     Ok(found)
+}
+
+/// Opening a world also recovers every marked process, even when the AVD has
+/// already gone. Include that evidence in the device checked against the log.
+fn world_device(world: &Path, owner: &str) -> Result<Option<String>, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let unexpected =
+        || format!("{owner}'s Android worker has an unexpected marker. Inspect it by hand.");
+    let read = |path: &Path, limit| {
+        let bytes = store::read_private(path, limit).map_err(|_| unexpected())?;
+        if bytes.is_some() && !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.nlink() == 1) {
+            return Err(unexpected());
+        }
+        Ok(bytes)
+    };
+    private_dir(rustix::fs::CWD, world).map_err(|_| unexpected())?;
+    let avd = world.join("avd");
+    let found = android_device(
+        owner,
+        entries(&avd)?.unwrap_or_default(),
+        is_worker_avd_name,
+    )?;
+    let mut emulator = found.as_ref().is_some_and(|(_, ini, _)| *ini);
+    let mut device = found.map(|(name, ..)| name);
+    let folder = world.join("markers");
+    if let Some(markers) = entries(&folder)? {
+        private_dir(rustix::fs::CWD, &folder).map_err(|_| unexpected())?;
+        if markers.len() > 2 {
+            return Err(unexpected());
+        }
+        for (file, _) in markers {
+            let bytes = read(&folder.join(&file), 1 << 20)?.ok_or_else(unexpected)?;
+            let marker: AndroidMarker = serde_json::from_slice(&bytes).map_err(|_| unexpected())?;
+            match marker.kind {
+                MarkerKind::Emulator
+                    if is_worker_avd_name(&marker.name)
+                        && file == format!("emulator-{}.json", marker.name)
+                        && device.as_ref().is_none_or(|name| name == &marker.name) =>
+                {
+                    emulator = true;
+                    device = Some(marker.name);
+                }
+                MarkerKind::AdbServer
+                    if file == "adb-server.json"
+                        && marker.name
+                            == format!("localfilesystem:{}", world.join(ADB_SOCKET).display()) => {}
+                _ => return Err(unexpected()),
+            }
+        }
+    }
+    // A container uses the same AVD naming scheme. Its record authorizes
+    // engine cleanup and cannot describe an emulator at the same time. A newer record keeps
+    // the engine's ID in a file beside it, which the cleanup verifies before it deletes.
+    if let Some(name) = &device
+        && let Some(record) = read(&avd.join(format!("{name}.avd/container")), 2)?
+        && (emulator || !matches!(record.as_slice(), b"1\n" | b"2\n"))
+    {
+        return Err(unexpected());
+    }
+    Ok(device)
 }
 
 /// Looks at the private storage of one state folder. The one guest in it must be `logged`, the
@@ -469,14 +564,24 @@ pub fn storage(
         }
     }
     let world = state.join(WORLD);
-    if entries(&world)?.is_some() {
+    if let Some(files) = entries(&world)? {
+        if files.iter().any(|(name, dir)| {
+            !matches!(
+                (name.as_str(), *dir),
+                ("home" | "avd" | "tmp" | "run" | "logs" | "markers", true)
+                    | ("worker.lock" | "adb.sock", false)
+            )
+        }) {
+            return Err(format!(
+                "{owner}'s Android worker folder holds something unexpected. Inspect it by hand."
+            ));
+        }
         if guest != Guest::None {
             return Err(format!(
                 "{owner} holds the devices of two kinds of worker. Inspect it by hand."
             ));
         }
-        let names = entries(&world.join("avd"))?.unwrap_or_default();
-        let device = android_device(owner, names, is_worker_avd_name)?.map(|(name, ..)| name);
+        let device = world_device(&world, owner)?;
         if let Some(name) = &device
             && !logged.map_or(unlogged_allowed, |device| device == name)
         {
@@ -510,7 +615,7 @@ fn inspect(
     )?;
     // The pool record this generation published, if it is still there.
     let state_id = marker::path_identity(&state);
-    let mine = marker::scan(&file.pool)?
+    let mine = marker::checked(&file.pool, record.pool_slot.as_deref())?
         .into_iter()
         .filter(|found| {
             state_id.is_some()
@@ -537,6 +642,10 @@ fn inspect(
             };
             if !pool_record.generation.eq_ignore_ascii_case(generation)
                 || pool_record.slot_name != found.pool_slot.to_string()
+                || record
+                    .pool_slot
+                    .as_ref()
+                    .is_some_and(|slot| slot != &pool_record.slot_name)
                 || pool_record.marker != found.marker
                 || pool_record.slot != found.slot
             {
@@ -549,15 +658,22 @@ fn inspect(
         }
     };
     let leftovers = leftovers(file, &state)?;
-    let unlogged = record.device.is_none()
-        && match &storage.guest {
-            Guest::None => false,
-            Guest::Simulator(_) => true,
-            Guest::Emulator { name, .. } => !name.is_empty(),
-            Guest::World(device) => device.is_some(),
-        };
+    let blocked = match storage.guest.device() {
+        Some(_) if record.device.is_none() => Some(NO_DEVICE_ID),
+        Some(_)
+            if record
+                .generation
+                .as_deref()
+                .is_none_or(|generation| !is_uuid(generation)) =>
+        {
+            Some(
+                "The device has no recorded worker generation. Keep the slot parked and inspect the worker's log.",
+            )
+        }
+        _ => None,
+    };
     Ok(Plan {
-        unlogged,
+        blocked,
         slot,
         storage,
         pool_slot,
@@ -572,26 +688,111 @@ fn leftovers(file: &WorkersFile, state: &Path) -> Result<Vec<(u8, String)>, Stri
     };
     let mut found = Vec::new();
     for number in 1..=marker::POOL_SLOTS {
-        let Ok(Some(names)) = entries(&file.pool.join(number.to_string())) else {
+        let slot = file.pool.join(number.to_string());
+        let Ok(Some(names)) = entries(&slot) else {
             continue;
         };
         for (name, dir) in names {
-            if !dir || !name.starts_with(marker::PREPARING) {
-                continue;
-            }
-            let Ok(fd) = marker::dir(None, file.pool.join(number.to_string()).join(&name)) else {
+            let Some(generation) = name.strip_prefix(marker::PREPARING) else {
                 continue;
             };
-            if marker::read(&fd)
-                .ok()
-                .flatten()
-                .is_some_and(|record| record.state == state)
+            if !dir {
+                continue;
+            }
+            let Ok(fd) = marker::dir(None, slot.join(&name)) else {
+                continue;
+            };
+            // This can predate pool_reserved. The preparing directory's own
+            // record names its generation and the two directories it belongs to.
+            if let Some(record) = marker::read(&fd).ok().flatten()
+                && record.state == state
             {
+                if generation != record.generation
+                    || number.to_string() != record.slot_name
+                    || marker::path_identity(&slot) != Some(record.slot)
+                    || marker::identity(&fd).ok() != Some(record.marker)
+                {
+                    return Err(format!(
+                        "A preparation in pool slot {number} no longer matches its record. Inspect it by hand."
+                    ));
+                }
                 found.push((number, name));
             }
         }
     }
+    found.sort_unstable();
     Ok(found)
+}
+
+const NO_DEVICE_ID: &str = "No device ID was logged, so nothing shows that this slot's worker \
+    created it. Inspect it by hand. Keep the slot parked until its owner can identify the device \
+    from the worker's log or remove it independently. Then inspect the slot again.";
+
+/// A change detector, never proof of ownership. Also identify the actual directories and files:
+/// the same guest name can be reused. The slot and state locks are held across this check.
+fn preview_id(file: &WorkersFile, record: &SlotRecord, plan: &Plan) -> Result<String, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let state = file.daemon_state(plan.slot);
+    let mut paths = vec![file.slot_dir(plan.slot), state.clone()];
+    if let Some(slot) = plan.pool_slot {
+        paths.push(file.pool.join(slot.to_string()).join(marker::OCCUPIED));
+    }
+    for (slot, name) in &plan.leftovers {
+        paths.push(file.pool.join(slot.to_string()).join(name));
+    }
+    if let Some(seed) = &plan.storage.seed {
+        paths.push(
+            state
+                .join(SEED)
+                .join(seed.set.as_deref().unwrap_or_default()),
+        );
+    }
+    if plan.storage.pending {
+        paths.push(state.join(SIMULATORS).join(PENDING));
+    }
+    if let Guest::World(device) = &plan.storage.guest {
+        let root = state.join(WORLD);
+        for name in [
+            "worker.lock",
+            ADB_SOCKET,
+            "avd",
+            "markers",
+            "markers/adb-server.json",
+        ] {
+            paths.push(root.join(name));
+        }
+        if let Some(name) = device {
+            paths.push(root.join(format!("markers/emulator-{name}.json")));
+            for file in ["container", "container-id"] {
+                paths.push(root.join(format!("avd/{name}.avd/{file}")));
+            }
+        }
+        paths.push(root);
+    }
+    let mut android = |home: &Path, name: &str| {
+        paths.push(home.join(format!("{name}.avd")));
+        paths.push(home.join(format!("{name}.ini")));
+    };
+    match &plan.storage.guest {
+        Guest::Simulator(id) => paths.push(state.join(SIMULATORS).join(id)),
+        Guest::Emulator { name, .. } if !name.is_empty() => android(&state.join(EMULATORS), name),
+        Guest::World(Some(name)) => android(&state.join(WORLD).join("avd"), name),
+        _ => {}
+    }
+    let mut files = Vec::new();
+    for path in paths {
+        files.push(match std::fs::symlink_metadata(path) {
+            Ok(meta) if !meta.is_symlink() => {
+                Some((meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            _ => return Err("Cannot identify the slot's files. Inspect the slot again.".into()),
+        });
+    }
+    let bytes = serde_json::to_vec(&(record, plan, files))
+        .map_err(|_| "Cannot describe the parked slot.")?;
+    Ok(tether_service::digest(&bytes))
 }
 
 fn describe(plan: &Plan) -> Vec<String> {
@@ -620,12 +821,8 @@ fn describe(plan: &Plan) -> Vec<String> {
             plan.slot
         )),
     }
-    if plan.unlogged {
-        lines.push(
-            "No device ID was logged, so nothing shows that this slot's worker created it. Look \
-             at it before you apply."
-                .into(),
-        );
+    if let Some(reason) = plan.blocked {
+        lines.push(reason.into());
     }
     if plan.storage.seed.is_some() {
         lines.push("A copy of a saved device that never started is still there.".into());
@@ -698,6 +895,11 @@ pub fn remove_guest(
             pid,
         } => {
             let home = state.join(EMULATORS);
+            if !name.is_empty() && guests.emulator_process(name)? != *pid {
+                return Err(format!(
+                    "{owner}'s emulator changed since inspection. {kept}"
+                ));
+            }
             if let Some(pid) = pid {
                 child::signal(*pid, Signal::TERM);
                 if !wait_until(STOP_WAIT, || {
@@ -746,11 +948,6 @@ fn apply(file: &WorkersFile, plan: &Plan, guests: &dyn Guests) -> Result<(), Str
     remove_guest(&state, &Place::slot(slot), &plan.storage, guests)?;
     if let Some(pool_slot) = plan.pool_slot {
         let slot_path = file.pool.join(pool_slot.to_string());
-        let lock = DirLock::try_take(&slot_path)?.ok_or_else(|| {
-            format!(
-                "Pool slot {pool_slot} is locked by a running worker. Slot {slot} stays parked."
-            )
-        })?;
         // Check again right before removal: the record must still name this state.
         let still = marker::for_state(&file.pool, &state)?;
         if still.as_ref().map(|found| found.pool_slot) != Some(pool_slot) {
@@ -759,10 +956,41 @@ fn apply(file: &WorkersFile, plan: &Plan, guests: &dyn Guests) -> Result<(), Str
             ));
         }
         remove_entry(&slot_path, marker::OCCUPIED, true)?;
-        drop(lock);
+    }
+    if !plan.leftovers.is_empty() && leftovers(file, &state)? != plan.leftovers {
+        return Err(format!(
+            "Slot {slot}'s preparations changed. Inspect it again."
+        ));
     }
     for (pool_slot, name) in &plan.leftovers {
         remove_entry(&file.pool.join(pool_slot.to_string()), name, true)?;
+    }
+    Ok(())
+}
+
+/// Only complete events from this worker's bounded private file count as evidence. Recovery
+/// must neither wait on a pipe nor truncate another file through a link.
+fn read_events(
+    file: &WorkersFile,
+    slot: u8,
+    record: &mut SlotRecord,
+    now: u64,
+) -> Result<(), String> {
+    let Some(bytes) = store::read_private(&child::current_log(file, slot), child::LOG_LIMIT)?
+    else {
+        return Ok(());
+    };
+    if record.offset > bytes.len() as u64 {
+        record.offset = 0;
+    }
+    for line in bytes[record.offset as usize..].split_inclusive(|byte| *byte == b'\n') {
+        let Some(event) = line.strip_suffix(b"\n") else {
+            break;
+        };
+        record.offset += line.len() as u64;
+        if !event.is_empty() && event.len() <= child::LINE_LIMIT {
+            record.apply(event, now);
+        }
     }
     Ok(())
 }
@@ -776,16 +1004,23 @@ fn completed(file: &WorkersFile, slot: u8, record: &SlotRecord) -> SlotRecord {
         return record;
     }
     let mut logged = SlotRecord::default();
-    let _ = Reader::top().scan(&child::current_log(file, slot), |line| {
-        if let Some(line) = line {
-            logged.apply(line, 0);
-        }
-    });
+    if read_events(file, slot, &mut logged, 0).is_err() {
+        return record;
+    }
+    if logged.generation.is_none()
+        || (record.device.is_some() && record.device != logged.device)
+        || (record.pool_slot.is_some() && record.pool_slot != logged.pool_slot)
+    {
+        return record;
+    }
     if record.generation.is_none() {
         record.generation = logged.generation.clone();
     }
-    if record.device.is_none() && record.generation == logged.generation {
-        record.device = logged.device;
+    if record.generation == logged.generation {
+        record.pool_slot = logged.pool_slot;
+        if record.device.is_none() {
+            record.device = logged.device;
+        }
     }
     record
 }
@@ -811,25 +1046,70 @@ fn state_locks(file: &WorkersFile, slot: u8) -> Result<Vec<DirLock>, String> {
     Ok(locks)
 }
 
-/// The device a finished worker left on a slot whose lock the caller holds, for the supervisor to
-/// save: the record with what the worker logged, the device, and the locks that keep every other
-/// process away from it. Only the device the worker said it created is accepted.
+/// The caller holds the supervisor's slot. Take the state locks before the
+/// pool slot and inspect its occupancy again under that lock.
+fn locked_plan(
+    file: &WorkersFile,
+    slot: u8,
+    record: &SlotRecord,
+    unlogged_allowed: bool,
+    guests: &dyn Guests,
+) -> Result<(SlotRecord, Plan, Vec<DirLock>), String> {
+    let mut locks = state_locks(file, slot)?;
+    let record = completed(file, slot, record);
+    let pool = marker::for_state(&file.pool, &file.daemon_state(slot))?;
+    if let Some(found) = &pool {
+        let number = found.pool_slot;
+        let lock = DirLock::try_take(&file.pool.join(number.to_string()))?;
+        locks.push(lock.ok_or_else(|| {
+            format!("Pool slot {number} is locked by a running worker. Slot {slot} stays parked.")
+        })?);
+    }
+    let plan = inspect(file, slot, &record, unlogged_allowed, guests)?;
+    if plan.pool_slot != pool.map(|found| found.pool_slot) {
+        return Err(format!(
+            "Pool occupancy changed. Inspect slot {slot} again."
+        ));
+    }
+    Ok((record, plan, locks))
+}
+
+/// A worker that leaves a device for saving keeps its place occupied. Hold
+/// that same place through sealing, then let recovery take its own locks.
 pub fn at_rest(
     file: &WorkersFile,
     slot: u8,
     record: &SlotRecord,
     guests: &dyn Guests,
 ) -> Result<(SlotRecord, Storage, Vec<DirLock>), String> {
-    let locks = state_locks(file, slot)?;
-    let record = completed(file, slot, record);
-    let state = file.daemon_state(slot);
-    let device = record.device.as_deref();
-    let found = storage(&state, &Place::slot(slot), device, false, guests)?;
-    Ok((record, found, locks))
+    let (record, plan, locks) = locked_plan(file, slot, record, false, guests)?;
+    if plan.pool_slot.is_none() || plan.blocked.is_some() {
+        return Err(format!(
+            "Cannot verify slot {slot}'s reservation for saving."
+        ));
+    }
+    Ok((record, plan.storage, locks))
+}
+
+#[derive(Clone, Copy)]
+enum Request<'a> {
+    Inspect,
+    Apply(Option<&'a str>),
+    Automatic,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Report {
+    #[serde(rename = "report")]
+    pub lines: Vec<String>,
+    applied: bool,
+    clean: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expect: Option<String>,
 }
 
 /// The checked steps, for a slot whose lock the caller holds: refuse while any process uses the
-/// slot's state, inspect what its generation left, and with `apply_it` remove exactly that.
+/// slot's state, inspect what its generation left, and on request remove exactly that.
 /// `worker` is the record when its process may still run, and `None` after a restart: a process
 /// id from before it names some other process now and is never used. Also returns the device it
 /// removed, if there was one.
@@ -838,29 +1118,57 @@ fn checked(
     slot: u8,
     record: &SlotRecord,
     worker: Option<&SlotRecord>,
-    apply_it: bool,
-    unlogged_allowed: bool,
+    request: Request<'_>,
     guests: &dyn Guests,
-) -> Result<(Vec<String>, Option<String>), String> {
+) -> Result<(Report, Option<String>), String> {
     if worker_running(file, slot, worker) {
         return Err(format!(
             "A worker still runs on slot {slot}. Stop it first."
         ));
     }
-    let _locks = state_locks(file, slot)?;
-    let record = completed(file, slot, record);
-    let plan = inspect(file, slot, &record, unlogged_allowed, guests)?;
-    let mut removed = None;
-    if apply_it {
-        apply(file, &plan, guests)?;
-        removed = match &plan.storage.guest {
-            Guest::Simulator(id) => Some(id.clone()),
-            Guest::Emulator { name, .. } if !name.is_empty() => Some(name.clone()),
-            Guest::World(device) => device.clone(),
-            _ => None,
-        };
+    let (record, plan, _locks) = locked_plan(
+        file,
+        slot,
+        record,
+        !matches!(request, Request::Automatic),
+        guests,
+    )?;
+    let mut report = Report {
+        lines: describe(&plan),
+        applied: false,
+        clean: empty_plan(&plan),
+        expect: None,
+    };
+    if matches!(request, Request::Inspect) {
+        if plan.blocked.is_none() {
+            let id = preview_id(file, &record, &plan)?;
+            report.lines.push(format!(
+                "Run again with --apply --expect {id} to free slot {slot} if it still matches this inspection."
+            ));
+            report.expect = Some(id);
+        }
+        return Ok((report, None));
     }
-    Ok((describe(&plan), removed))
+    if let Some(reason) = plan.blocked {
+        return Err(reason.into());
+    }
+    if let Request::Apply(Some(expected)) = request
+        && preview_id(file, &record, &plan)? != expected
+    {
+        return Err(format!(
+            "Slot {slot} changed since the preview. Inspect it again before applying."
+        ));
+    }
+    apply(file, &plan, guests)?;
+    if !empty_plan(&inspect(file, slot, &record, false, guests)?) {
+        return Err(format!(
+            "Something remains on slot {slot}. Inspect it again before applying."
+        ));
+    }
+    report.applied = true;
+    report.clean = true;
+    let removed = plan.storage.guest.device().map(str::to_owned);
+    Ok((report, removed))
 }
 
 /// Takes one slot's lock. The supervisor holds it while it uses the slot and lets go when it
@@ -875,30 +1183,21 @@ fn slot_lock(file: &WorkersFile, slot: u8) -> Result<DirLock, String> {
 fn recover_held(
     file: &WorkersFile,
     slot: u8,
-    apply_it: bool,
+    request: Request<'_>,
     unfollowed: bool,
-    unlogged_allowed: bool,
     guests: &dyn Guests,
-) -> Result<Vec<String>, String> {
+) -> Result<Report, String> {
     let mut record = load_slot(file, slot);
     if record.state != State::Parked && !(unfollowed && record.state.busy()) {
         return Err(format!(
             "Slot {slot} is not parked. Run tether-fleet worker status."
         ));
     }
-    let result = checked(
-        file,
-        slot,
-        &record,
-        Some(&record),
-        apply_it,
-        unlogged_allowed,
-        guests,
-    );
-    let (mut lines, removed) = match result {
+    let result = checked(file, slot, &record, Some(&record), request, guests);
+    let (mut report, removed) = match result {
         Ok(done) => done,
         Err(message) => {
-            if apply_it && !worker_running(file, slot, Some(&record)) {
+            if !matches!(request, Request::Inspect) && !worker_running(file, slot, Some(&record)) {
                 let now = now_ms();
                 let failed = tell::on_slot(HostEventKind::PurgeFailed, now, slot, &record);
                 // Otherwise the slot's next worker tells it. A damaged record stays as it was
@@ -914,11 +1213,8 @@ fn recover_held(
             return Err(message);
         }
     };
-    if !apply_it {
-        lines.push(format!(
-            "Run again with --apply to remove exactly this and free slot {slot}."
-        ));
-        return Ok(lines);
+    if !report.applied {
+        return Ok(report);
     }
     let now = now_ms();
     record.set(State::Free, now, Some("recovered"));
@@ -934,20 +1230,30 @@ fn recover_held(
     }
     save_slot(file, slot, &record)?;
     saving::drop_request(file, slot, &record);
-    lines.push(format!("Recovered slot {slot}. It is free."));
-    Ok(lines)
+    report
+        .lines
+        .push(format!("Recovered slot {slot}. It is free."));
+    Ok(report)
 }
 
-/// `worker recover`. Works beside a running supervisor: it touches only the one parked slot,
-/// and the supervisor takes the slot back once its record says free. A person decides here, after
-/// reading the plan, so a device whose ID was never logged may be removed; one with another ID
-/// may not.
-pub fn recover(
+#[cfg(test)]
+pub(super) fn recover(
     file: &WorkersFile,
     slot: u8,
     apply_it: bool,
     guests: &dyn Guests,
 ) -> Result<Vec<String>, String> {
+    review(file, slot, apply_it, None, guests).map(|result| result.lines)
+}
+
+/// `worker recover` takes just one slot. A preview never grants ownership of an unknown guest.
+pub fn review(
+    file: &WorkersFile,
+    slot: u8,
+    apply_it: bool,
+    expected: Option<&str>,
+    guests: &dyn Guests,
+) -> Result<Report, String> {
     // A slot above a lowered total is followed by nobody, so any record there may be recovered.
     let beyond = slot > file.limits.total
         && (1..=16).contains(&slot)
@@ -957,7 +1263,12 @@ pub fn recover(
     }
     let _lock = slot_lock(file, slot)?;
     let before = load_slot(file, slot);
-    let result = recover_held(file, slot, apply_it, beyond, true, guests);
+    let request = if apply_it {
+        Request::Apply(expected)
+    } else {
+        Request::Inspect
+    };
+    let result = recover_held(file, slot, request, beyond, guests);
     if apply_it && (before.state == State::Parked || (beyond && before.state.busy())) {
         let (removed, failed, kept) = match &result {
             Ok(_) => (1, 0, 0),
@@ -979,7 +1290,7 @@ pub fn after_restart(
     record: &SlotRecord,
     guests: &dyn Guests,
 ) -> Result<Option<String>, String> {
-    checked(file, slot, record, None, true, false, guests).map(|(_, removed)| removed)
+    checked(file, slot, record, None, Request::Automatic, guests).map(|(_, removed)| removed)
 }
 
 /// True when a slot that nobody runs on holds nothing at all: no guest, no cleanup marker and no
@@ -1024,15 +1335,10 @@ pub fn look(
         record.clone()
     };
     let mut plan = inspect(file, slot, &record, true, guests)?;
-    // `recover` itself warns before it removes such a device.
-    plan.unlogged = false;
+    // `recover` itself explains why an unlogged device cannot be removed.
+    plan.blocked = None;
     Ok(Left {
-        device: match &plan.storage.guest {
-            Guest::None => false,
-            Guest::Simulator(_) => true,
-            Guest::Emulator { name, .. } => !name.is_empty(),
-            Guest::World(device) => device.is_some(),
-        },
+        device: plan.storage.guest.device().is_some(),
         nothing: empty_plan(&plan),
         lines: describe(&plan),
     })
@@ -1080,7 +1386,9 @@ pub fn empty(
         }
         let baseline = record.baseline.clone().unwrap_or_default();
         lines.push(match record.state {
-            State::Parked => format!("Slot {slot} is parked. --apply recovers it."),
+            State::Parked => {
+                format!("Slot {slot} is parked. --apply checks ownership before recovery.")
+            }
             State::Held => {
                 format!("Slot {slot} holds a device lease for {baseline}. --apply ends that lease.")
             }
@@ -1180,10 +1488,10 @@ pub fn empty(
                 removed += 1;
                 lines.push(format!("Slot {slot} retired its device."));
             }
-            State::Parked => match recover_held(file, slot, true, false, false, guests) {
+            State::Parked => match recover_held(file, slot, Request::Automatic, false, guests) {
                 Ok(more) => {
                     removed += 1;
-                    lines.extend(more);
+                    lines.extend(more.lines);
                 }
                 Err(message) => {
                     clean = false;
@@ -1235,20 +1543,13 @@ fn stop_unsupervised(file: &WorkersFile, busy: &[u8]) -> Result<bool, String> {
         {
             continue;
         }
-        let mut reader = Reader {
-            offset: record.offset,
-            skipping: false,
-        };
-        let mut events = Vec::new();
-        let _ = reader.read(&child::current_log(file, slot), |line| {
-            events.extend(line.map(<[u8]>::to_vec))
-        });
         let now = now_ms();
-        for line in events {
-            record.apply(&line, now);
-        }
-        record.offset = reader.offset;
-        let left = marker::left_for_state(&file.pool, &file.daemon_state(slot));
+        let left = read_events(file, slot, &mut record, now).is_err()
+            || marker::left_for_state(
+                &file.pool,
+                &file.daemon_state(slot),
+                record.pool_slot.as_deref(),
+            );
         record.finish(None, left, true, now);
         save_slot(file, slot, &record)?;
         if record.state == State::Free {
@@ -1265,7 +1566,7 @@ pub(super) mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
-    use rustix::fs::{XattrFlags, fsetxattr};
+    use rustix::fs::{XattrFlags, fgetxattr, fsetxattr};
     use serde_json::json;
 
     use crate::workers::run::take_locks;
@@ -1275,6 +1576,7 @@ pub(super) mod tests {
     struct Fake {
         deleted: RefCell<Vec<String>>,
         fail: bool,
+        emulator: Option<i32>,
     }
 
     impl Guests for Fake {
@@ -1287,7 +1589,7 @@ pub(super) mod tests {
             Ok(())
         }
         fn emulator_process(&self, _: &str) -> Result<Option<i32>, String> {
-            Ok(None)
+            Ok(self.emulator)
         }
     }
 
@@ -1308,6 +1610,22 @@ pub(super) mod tests {
     fn id(path: &Path) -> String {
         let id = marker::path_identity(path).unwrap();
         format!("{}:{}", id.dev as i64, id.ino)
+    }
+
+    /// Same name and record, on another directory.
+    pub(in crate::workers) fn replace_marker(path: &Path, original: &Path) {
+        let old = marker::dir(None, path).unwrap();
+        let mut bytes = [0u8; 256];
+        let count = fgetxattr(&old, marker::ATTRIBUTE, &mut bytes[..]).unwrap();
+        std::fs::rename(path, original).unwrap();
+        private(path);
+        fsetxattr(
+            marker::dir(None, path).unwrap(),
+            marker::ATTRIBUTE,
+            &bytes[..count],
+            XattrFlags::CREATE,
+        )
+        .unwrap();
     }
 
     /// A parked slot 1 whose worker reserved pool slot 2 and created one simulator.
@@ -1378,16 +1696,62 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn an_interrupted_preparation_must_still_be_the_directory_its_worker_made() {
+        let w = world();
+        let fake = Fake::default();
+        let slot = w.file.pool.join("2");
+        let name = format!("{}{GENERATION}", marker::PREPARING);
+        let staging = slot.join(&name);
+        std::fs::rename(slot.join(marker::OCCUPIED), &staging).unwrap();
+        // No reservation was published, so no pool_reserved or device event exists.
+        std::fs::remove_dir_all(w.file.daemon_state(1).join(SIMULATORS)).unwrap();
+        let mut record = load_slot(&w.file, 1);
+        record.device = None;
+        record.generation = None;
+        save_slot(&w.file, 1, &record).unwrap();
+        let refused = || {
+            let message = recover(&w.file, 1, true, &fake).unwrap_err();
+            assert!(message.contains("no longer matches"), "{message}");
+            assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+        };
+        for other in [
+            slot.join(format!("{}{UDID}", marker::PREPARING)),
+            w.file.pool.join("1").join(&name),
+        ] {
+            std::fs::rename(&staging, &other).unwrap();
+            refused();
+            std::fs::rename(&other, &staging).unwrap();
+        }
+        let original = w.file.state.join("saved");
+        replace_marker(&staging, &original);
+        refused();
+        std::fs::remove_dir(&staging).unwrap();
+        std::fs::rename(&original, &staging).unwrap();
+        recover(&w.file, 1, true, &fake).unwrap();
+        assert!(!staging.exists());
+        assert!(fake.deleted.borrow().is_empty());
+    }
+
+    #[test]
     fn recovery_reports_first_and_applies_exactly_once() {
         let w = world();
         let fake = Fake::default();
-        let report = recover(&w.file, 1, false, &fake).unwrap().join("\n");
+        let inspect = || review(&w.file, 1, false, None, &fake).unwrap();
+        let preview = inspect();
+        let report = preview.lines.join("\n");
+        let pin = preview.expect.as_deref().unwrap();
+        assert_eq!(pin.len(), 16);
+        assert_eq!(inspect().expect, preview.expect);
+        assert!(report.contains(&format!("--apply --expect {pin}")));
         assert!(
             report.contains(UDID) && report.contains("pool slot 2"),
             "{report}"
         );
+        assert!(!preview.clean && !preview.applied);
         assert!(fake.deleted.borrow().is_empty());
-        let done = recover(&w.file, 1, true, &fake).unwrap().join("\n");
+        let response = review(&w.file, 1, true, Some(pin), &fake).unwrap();
+        assert!(response.clean && response.applied && response.expect.is_none());
+        let done = response.lines.join("\n");
         assert!(done.contains("Recovered slot 1"), "{done}");
         assert_eq!(*fake.deleted.borrow(), vec![UDID.to_owned()]);
         assert!(!w.file.pool.join("2").join(marker::OCCUPIED).exists());
@@ -1417,6 +1781,142 @@ pub(super) mod tests {
         assert!(recover(&w.file, 1, true, &fake).is_err());
         assert_eq!(fake.deleted.borrow().len(), 1);
         assert_eq!(tell::waiting(&w.file).len(), 2);
+    }
+
+    #[test]
+    fn a_preview_follows_neither_a_replacement_with_the_same_name_nor_a_new_generation() {
+        for reused_slot in [false, true] {
+            let w = world();
+            let fake = Fake::default();
+            let pin = || {
+                review(&w.file, 1, false, None, &fake)
+                    .unwrap()
+                    .expect
+                    .unwrap()
+            };
+            let before = pin();
+            let state = w.file.daemon_state(1);
+            let pool = w.file.pool.join("2");
+            let occupied = pool.join(marker::OCCUPIED);
+            let device = state.join(SIMULATORS).join(UDID);
+            if reused_slot {
+                let mut record = load_slot(&w.file, 1);
+                let generation = "0F1E2D3C-0000-4000-8000-00000000B002";
+                record.generation = Some(generation.into());
+                save_slot(&w.file, 1, &record).unwrap();
+                let value = format!(
+                    "{generation}:2:{}:{}:{}",
+                    id(&state),
+                    id(&pool),
+                    id(&occupied)
+                );
+                let fd = marker::dir(None, &occupied).unwrap();
+                fsetxattr(
+                    &fd,
+                    marker::ATTRIBUTE,
+                    value.as_bytes(),
+                    XattrFlags::empty(),
+                )
+                .unwrap();
+            } else {
+                std::fs::rename(&device, w.file.state.join("original")).unwrap();
+                private(&device);
+            }
+            let error = review(&w.file, 1, true, Some(&before), &fake).unwrap_err();
+            assert!(error.contains("changed since the preview"), "{error}");
+            assert!(device.is_dir() && occupied.is_dir());
+            assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+            assert!(fake.deleted.borrow().is_empty());
+            assert!(
+                !tell::waiting(&w.file)
+                    .iter()
+                    .any(|event| event["event"] == "purged")
+            );
+            let now = pin();
+            assert_ne!(before, now);
+            review(&w.file, 1, true, Some(&now), &fake).unwrap();
+            assert_eq!(*fake.deleted.borrow(), [UDID]);
+        }
+    }
+
+    #[test]
+    fn a_full_or_unwritable_event_file_never_keeps_a_recovered_slot_occupied() {
+        use tether_hub_link::spool::EVENTS;
+
+        for full in [true, false] {
+            let w = world();
+            let fake = Fake::default();
+            if full {
+                let events = vec![tell::swept(now_ms(), "recover", 1, 0, 0); EVENTS];
+                assert!(tell::at_once(&w.file, &events));
+                assert_eq!(tell::waiting(&w.file).len(), EVENTS);
+            } else {
+                std::fs::write(w.file.pool.join(".tether-events"), "unavailable").unwrap();
+            }
+            recover(&w.file, 1, true, &fake).unwrap();
+            let record = load_slot(&w.file, 1);
+            assert_eq!(record.state, State::Free);
+            assert_eq!(*fake.deleted.borrow(), [UDID]);
+            let waiting = tell::waiting(&w.file);
+            let queued = waiting
+                .iter()
+                .filter(|event| event["event"] == "purged")
+                .count();
+            let deferred = record
+                .past
+                .iter()
+                .filter(|past| past.event == PastEvent::Purged)
+                .count();
+            assert_eq!((queued, deferred), if full { (1, 0) } else { (0, 1) });
+        }
+    }
+
+    #[test]
+    fn an_unreadable_marker_on_the_logged_slot_blocks_recovery_only_there() {
+        let w = world();
+        let fake = Fake::default();
+        let mut record = load_slot(&w.file, 1);
+        record.pool_slot = Some("2".into());
+        save_slot(&w.file, 1, &record).unwrap();
+        let occupied = w.file.pool.join("2").join(marker::OCCUPIED);
+        let unrelated = w.file.pool.join("1").join(marker::OCCUPIED);
+        private(&unrelated);
+        let preview = review(&w.file, 1, false, None, &fake).unwrap();
+        let pin = preview.expect.as_deref().unwrap();
+        let fd = marker::dir(None, &occupied).unwrap();
+        fsetxattr(&fd, marker::ATTRIBUTE, b"damaged", XattrFlags::empty()).unwrap();
+        assert!(marker::left_for_state(
+            &w.file.pool,
+            &w.file.daemon_state(1),
+            Some("2")
+        ));
+        assert!(review(&w.file, 1, false, None, &fake).is_err());
+        assert!(review(&w.file, 1, true, Some(pin), &fake).is_err());
+        assert!(review(&w.file, 1, true, None, &fake).is_err());
+        assert!(after_restart(&w.file, 1, &record, &fake).is_err());
+        assert!(fake.deleted.borrow().is_empty());
+        assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+        assert!(occupied.exists());
+        // An operator removed the damaged marker after checking its owner.
+        std::fs::remove_dir(&occupied).unwrap();
+        assert!(!marker::left_for_state(
+            &w.file.pool,
+            &w.file.daemon_state(1),
+            Some("2")
+        ));
+        assert!(review(&w.file, 1, true, None, &fake).unwrap().clean);
+        assert_eq!(*fake.deleted.borrow(), [UDID]);
+        assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn a_busy_pool_slot_blocks_recovery_before_any_device_is_removed() {
+        let w = world();
+        let fake = Fake::default();
+        let _lock = DirLock::try_take(&w.file.pool.join("2")).unwrap().unwrap();
+        refused(&w, &fake, "locked by a running worker");
+        assert!(w.file.daemon_state(1).join(SIMULATORS).join(UDID).is_dir());
+        assert_eq!(load_slot(&w.file, 1).state, State::Parked);
     }
 
     #[test]
@@ -1470,6 +1970,19 @@ pub(super) mod tests {
         assert!(fake.deleted.borrow().is_empty());
         assert!(w.file.pool.join("2").join(marker::OCCUPIED).exists());
         assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+    }
+
+    #[test]
+    fn a_partial_directory_listing_is_never_taken_for_the_whole_inventory() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..=1024 {
+            std::fs::write(dir.path().join(n.to_string()), []).unwrap();
+        }
+        assert!(
+            entries(dir.path())
+                .unwrap_err()
+                .contains("Too many entries")
+        );
     }
 
     #[test]
@@ -1570,19 +2083,122 @@ pub(super) mod tests {
         world
     }
 
+    fn world_marker(world: &Path, file: &str, kind: MarkerKind, name: &str) {
+        let folder = world.join("markers");
+        private(&folder);
+        let marker = AndroidMarker {
+            kind,
+            name: name.into(),
+            program_folder: world.join("sdk"),
+            written: 1,
+            process: None,
+            boot: None,
+        };
+        store::write_private(&folder.join(file), &serde_json::to_vec(&marker).unwrap()).unwrap();
+    }
+
     #[test]
     fn the_android_folder_of_a_worker_goes_with_its_one_device() {
         let w = world();
         let world = as_linux_worker(&w, ANDROID);
+        let name = format!("emulator-{ANDROID}.json");
+        world_marker(&world, &name, MarkerKind::Emulator, ANDROID);
+        let socket = format!("localfilesystem:{}", world.join(ADB_SOCKET).display());
+        world_marker(&world, "adb-server.json", MarkerKind::AdbServer, &socket);
         let fake = Fake::default();
-        let lines = recover(&w.file, 1, false, &fake).unwrap();
-        assert!(lines[0].contains(ANDROID), "{lines:?}");
+        let preview = review(&w.file, 1, false, None, &fake).unwrap();
+        assert!(preview.lines[0].contains(ANDROID), "{preview:?}");
+        // The same device and file name with a new marker need a fresh preview.
+        world_marker(&world, &name, MarkerKind::Emulator, ANDROID);
+        let error = review(&w.file, 1, true, preview.expect.as_deref(), &fake).unwrap_err();
+        assert!(error.contains("changed since"), "{error}");
         assert!(world.join("avd").join(format!("{ANDROID}.ini")).exists());
-        recover(&w.file, 1, true, &fake).unwrap();
+        assert!(!world.join("worker.lock").exists());
+        let pin = review(&w.file, 1, false, None, &fake)
+            .unwrap()
+            .expect
+            .unwrap();
+        review(&w.file, 1, true, Some(&pin), &fake).unwrap();
         assert!(!world.exists());
         assert_eq!(load_slot(&w.file, 1).state, State::Free);
         assert!(!w.file.pool.join("2").join(marker::OCCUPIED).exists());
         assert!(left_nothing(&w.file, 1, &fake));
+    }
+
+    #[test]
+    fn a_foreign_or_uncertain_android_marker_never_opens_the_world() {
+        let w = world();
+        let world = as_linux_worker(&w, ANDROID);
+        let fake = Fake::default();
+        let other = "Fleet-CI-00000000-0000-4000-8000-00000000A00F";
+        let foreign = format!("emulator-{other}.json");
+        world_marker(&world, &foreign, MarkerKind::Emulator, other);
+        refused(&w, &fake, "unexpected marker");
+        // Without any AVD left a marker can still name a running emulator.
+        std::fs::remove_dir_all(world.join("avd")).unwrap();
+        refused(&w, &fake, "is not the one its worker created");
+        world_marker(&world, &foreign, MarkerKind::Emulator, ANDROID);
+        refused(&w, &fake, "unexpected marker");
+        std::fs::remove_file(world.join("markers").join(foreign)).unwrap();
+        world_marker(
+            &world,
+            "adb-server.json",
+            MarkerKind::AdbServer,
+            "localfilesystem:/other/adb.sock",
+        );
+        refused(&w, &fake, "unexpected marker");
+        let path = world.join("markers/adb-server.json");
+        store::write_private(&path, b"{").unwrap();
+        refused(&w, &fake, "unexpected marker");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("absent", &path).unwrap();
+        refused(&w, &fake, "holds a link");
+        assert!(!world.join("worker.lock").exists());
+    }
+
+    #[test]
+    fn only_the_private_container_record_can_select_engine_cleanup() {
+        let w = world();
+        let world = as_linux_worker(&w, ANDROID);
+        let path = world.join(format!("avd/{ANDROID}.avd/container"));
+        let fake = Fake::default();
+        store::write_private(&path, b"0\n").unwrap();
+        refused(&w, &fake, "unexpected marker");
+        store::write_private(&path, b"1\n").unwrap();
+        refused(&w, &fake, "unexpected marker");
+        store::write_private(&path, b"2\n").unwrap();
+        refused(&w, &fake, "unexpected marker");
+        std::fs::remove_file(world.join(format!("avd/{ANDROID}.ini"))).unwrap();
+        store::write_private(&path, b"3\n").unwrap();
+        refused(&w, &fake, "unexpected marker");
+        let reviewed = || {
+            review(&w.file, 1, false, None, &fake)
+                .unwrap()
+                .expect
+                .unwrap()
+        };
+        store::write_private(&path, b"1\n").unwrap();
+        reviewed();
+        // The container host now writes the engine's ID beside its record. Another ID is
+        // another container, so an earlier review does not cover it.
+        let id = world.join(format!("avd/{ANDROID}.avd/container-id"));
+        store::write_private(&path, b"2\n").unwrap();
+        store::write_private(&id, b"pending\n").unwrap();
+        let earlier = reviewed();
+        store::write_private(&id, format!("{}\n", "a".repeat(64)).as_bytes()).unwrap();
+        assert!(earlier != reviewed());
+        let alias = w.file.state.join("copy");
+        std::fs::hard_link(&path, &alias).unwrap();
+        refused(&w, &fake, "unexpected marker");
+        std::fs::remove_file(alias).unwrap();
+        world_marker(
+            &world,
+            &format!("emulator-{ANDROID}.json"),
+            MarkerKind::Emulator,
+            ANDROID,
+        );
+        refused(&w, &fake, "unexpected marker");
+        assert!(!world.join("worker.lock").exists());
     }
 
     #[test]
@@ -1598,6 +2214,13 @@ pub(super) mod tests {
         // Somebody else's device beside it.
         let w = super::tests::world();
         let world = as_linux_worker(&w, ANDROID);
+        std::fs::write(world.join("unrelated"), "keep").unwrap();
+        refused(&w, &Fake::default(), "holds something unexpected");
+        assert_eq!(
+            std::fs::read_to_string(world.join("unrelated")).unwrap(),
+            "keep"
+        );
+        std::fs::remove_file(world.join("unrelated")).unwrap();
         private(&world.join("avd/Pixel_9.avd"));
         refused(&w, &Fake::default(), "holds something unexpected");
         // A worker that still has the folder.
@@ -1687,14 +2310,109 @@ pub(super) mod tests {
 
     /// The log of a worker that reserved its pool slot and created its device.
     fn log(file: &WorkersFile, generation: &str, device: &str) {
-        std::fs::write(
-            child::current_log(file, 1),
+        store::write_private(
+            &child::current_log(file, 1),
             format!(
                 "{{\"event\":\"pool_reserved\",\"worker_generation\":\"{generation}\",\"pool_slot\":\"2\"}}\n\
                  {{\"event\":\"provisioned\",\"device\":\"{device}\"}}\n"
-            ),
+            ).as_bytes(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_device_from_an_earlier_reservation_does_not_belong_to_the_next_one() {
+        let w = world();
+        let fake = Fake::default();
+        let mut record = load_slot(&w.file, 1);
+        record.device = None;
+        save_slot(&w.file, 1, &record).unwrap();
+        let earlier = "0F1E2D3C-0000-4000-8000-00000000B002";
+        let reserved = |generation: &str| json!({"event":"pool_reserved", "worker_generation":generation, "pool_slot":"2"});
+        let made = json!({"event":"provisioned", "device":UDID, "worker_generation":earlier});
+        let latest = reserved(GENERATION);
+        let elsewhere = json!({"event":"provisioned", "device":UDID, "worker_generation":GENERATION, "pool_slot":"1"});
+        for lines in [
+            format!("{}\n{made}\n{latest}\n", reserved(earlier)),
+            format!("{made}\n{latest}\n"),
+            format!("{latest}\n{made}\n"),
+            format!("{latest}\n{elsewhere}\n"),
+        ] {
+            store::write_private(&child::current_log(&w.file, 1), lines.as_bytes()).unwrap();
+            let preview = review(&w.file, 1, false, None, &fake).unwrap();
+            assert!(!preview.clean && preview.expect.is_none());
+            assert!(recover(&w.file, 1, true, &fake).is_err());
+            assert!(fake.deleted.borrow().is_empty());
+            assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+        }
+        log(&w.file, GENERATION, UDID);
+        recover(&w.file, 1, true, &fake).unwrap();
+        assert_eq!(*fake.deleted.borrow(), [UDID]);
+    }
+
+    #[test]
+    fn a_partial_generation_cannot_authorize_removal_even_without_a_pool_record() {
+        let w = world();
+        let fake = Fake::default();
+        let mut record = load_slot(&w.file, 1);
+        record.generation = Some("abcd-".into());
+        save_slot(&w.file, 1, &record).unwrap();
+        std::fs::remove_dir(w.file.pool.join("2").join(marker::OCCUPIED)).unwrap();
+        let report = review(&w.file, 1, false, None, &fake).unwrap();
+        assert!(report.expect.is_none() && !report.clean);
+        assert!(recover(&w.file, 1, true, &fake).is_err());
+        assert!(fake.deleted.borrow().is_empty());
+        assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+    }
+
+    #[test]
+    fn a_device_name_without_a_generation_cannot_authorize_removal() {
+        let w = world();
+        let fake = Fake::default();
+        let mut record = load_slot(&w.file, 1);
+        record.generation = None;
+        save_slot(&w.file, 1, &record).unwrap();
+        std::fs::remove_dir(w.file.pool.join("2").join(marker::OCCUPIED)).unwrap();
+        let report = review(&w.file, 1, false, None, &fake).unwrap();
+        assert!(report.expect.is_none() && !report.clean && !report.applied);
+        let error = recover(&w.file, 1, true, &fake).unwrap_err();
+        assert!(error.contains("no recorded worker generation"), "{error}");
+        assert!(fake.deleted.borrow().is_empty());
+        assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+    }
+
+    #[test]
+    fn a_link_or_an_unreadable_log_cannot_supply_ownership() {
+        let w = world();
+        let fake = Fake::default();
+        let mut record = load_slot(&w.file, 1);
+        record.device = None;
+        save_slot(&w.file, 1, &record).unwrap();
+        log(&w.file, GENERATION, UDID);
+        let path = child::current_log(&w.file, 1);
+        let other = w.file.state.join("unrelated");
+        std::fs::rename(&path, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        let blocked = || {
+            let preview = review(&w.file, 1, false, None, &fake).unwrap();
+            assert!(!preview.clean && preview.expect.is_none());
+            assert!(
+                recover(&w.file, 1, true, &fake)
+                    .unwrap_err()
+                    .contains("No device ID")
+            );
+            assert!(fake.deleted.borrow().is_empty());
+            assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+        };
+        blocked();
+        std::fs::remove_file(&path).unwrap();
+        private(&path);
+        blocked();
+        std::fs::remove_dir(&path).unwrap();
+        log(&w.file, GENERATION, UDID);
+        recover(&w.file, 1, true, &fake).unwrap();
+        assert_eq!(*fake.deleted.borrow(), [UDID]);
+        assert!(other.exists());
     }
 
     #[test]
@@ -1756,6 +2474,27 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_mac_emulator_that_started_after_inspection_keeps_its_device() {
+        let w = world();
+        let state = w.file.daemon_state(1);
+        std::fs::remove_dir_all(state.join(SIMULATORS)).unwrap();
+        let home = state.join(EMULATORS);
+        private(&home);
+        let device = home.join(format!("{ANDROID}.avd"));
+        private(&device);
+        let place = Place::slot(1);
+        let mut fake = Fake::default();
+        let found = storage(&state, &place, Some(ANDROID), false, &fake).unwrap();
+        fake.emulator = Some(42);
+        let error = remove_guest(&state, &place, &found, &fake).unwrap_err();
+        assert!(error.contains("changed since inspection"), "{error}");
+        assert!(device.exists());
+        fake.emulator = None;
+        remove_guest(&state, &place, &found, &fake).unwrap();
+        assert!(!home.exists());
+    }
+
+    #[test]
     fn a_mac_test_emulator_needs_its_exact_record_even_for_manual_recovery() {
         let w = world();
         let fake = Fake::default();
@@ -1785,7 +2524,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn only_the_logged_device_is_recovered_unless_a_person_accepts_one_with_no_id() {
+    fn only_the_logged_device_is_recovered_even_after_a_person_previews_it() {
         const AVD: &str = "Fleet-CI-00000000-0000-0000-0000-00000000A001";
         const OTHER: &str = "Fleet-CI-00000000-0000-0000-0000-00000000A002";
         let fake = Fake::default();
@@ -1814,11 +2553,27 @@ pub(super) mod tests {
         assert!(!clean, "{report:?}");
         assert!(fake.deleted.borrow().is_empty());
         assert_eq!(load_slot(&w.file, 1).state, State::Parked);
-        // `worker recover` says so in its plan, and a person may then apply it.
-        let report = recover(&w.file, 1, false, &fake).unwrap().join("\n");
-        assert!(report.contains("No device ID was logged"), "{report}");
-        recover(&w.file, 1, true, &fake).unwrap();
-        assert_eq!(*fake.deleted.borrow(), [UDID]);
+        let preview = review(&w.file, 1, false, None, &fake).unwrap();
+        assert!(!preview.clean && !preview.applied);
+        assert!(preview.expect.is_none());
+        let report = preview.lines.join("\n");
+        assert!(
+            report.contains("No device ID was logged") && !report.contains("--apply"),
+            "{report}"
+        );
+        let error = recover(&w.file, 1, true, &fake).unwrap_err();
+        assert!(error.contains("Inspect it by hand"), "{error}");
+        assert!(fake.deleted.borrow().is_empty());
+        assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+        // The owner dealt with the device independently. Its marker still needs cleanup.
+        std::fs::remove_dir(w.file.daemon_state(1).join(SIMULATORS).join(UDID)).unwrap();
+        let preview = review(&w.file, 1, false, None, &fake).unwrap();
+        assert!(!preview.clean && !preview.applied);
+        let pin = preview.expect.as_deref().unwrap();
+        let done = review(&w.file, 1, true, Some(pin), &fake).unwrap();
+        assert!(done.clean && done.applied);
+        assert!(fake.deleted.borrow().is_empty());
+        assert_eq!(load_slot(&w.file, 1).state, State::Free);
     }
 
     #[test]
@@ -1889,6 +2644,23 @@ pub(super) mod tests {
         assert_eq!(emulator_with(&ps, "Fleet-CI-1").unwrap(), Some(42));
         assert_eq!(emulator_with(&ps, "Fleet-CI-3").unwrap(), None);
         assert_eq!(running_with(&ps).unwrap(), ["Fleet-CI-1", "Fleet-CI-12"]);
+        script(
+            "case \"$*\" in\n\
+             *command=*) echo '  40 emulator -no-avd Fleet-CI-1'\n\
+             echo '  41 emulator -avd Fleet-CI-2'\n\
+             echo '  42 emulator -avd Fleet-CI-2'\n\
+             echo '  43 emulator -avd Fleet-CI-3 -avd other';;\n\
+             *) for pid in 40 41 42 43; do echo \"  $pid emulator\"; done;;\n\
+             esac",
+        );
+        assert_eq!(emulator_with(&ps, "Fleet-CI-1").unwrap(), None);
+        for name in ["Fleet-CI-2", "Fleet-CI-3"] {
+            assert!(
+                emulator_with(&ps, name)
+                    .unwrap_err()
+                    .contains("single emulator")
+            );
+        }
         // A running simulator, and a shell that only mentions one.
         let set = "/Users/someone/A pool/FleetDevices";
         let boot = "data/var/run/launchd_bootstrap.plist";

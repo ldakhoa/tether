@@ -315,6 +315,80 @@ fn how_long_a_removed_device_stays_listed_is_a_setting_that_can_be_off() {
 }
 
 #[test]
+fn worker_observation_needs_the_same_connection_backend_device_and_dispatch_state() {
+    let (_folder, shared) = hub();
+    let ios = || phone("one", json!({}));
+    let android = || {
+        phone(
+            "one",
+            json!({"platform":"android","kind":"emulator","state":"shutdown"}),
+        )
+    };
+    let prepared = WorkerPreparation {
+        device: "one".into(),
+        generation: uuid::Uuid::new_v4().to_string(),
+        backend: WorkerBackend::X86sim,
+        prestarted: true,
+    };
+    for features in [sessions(), worker(false)] {
+        let mac = connect(&shared, "test", features);
+        shared.set_worker_devices("test", mac, vec![ios()], Some(prepared.clone()));
+        assert!(shared.worker_of("test", mac).is_none());
+    }
+    let mac = connect(&shared, "test", worker(true));
+    let report =
+        |row, observation| shared.set_worker_devices("test", mac, vec![row], Some(observation));
+    report(android(), prepared.clone());
+    report(
+        ios(),
+        WorkerPreparation {
+            device: "other".into(),
+            ..prepared.clone()
+        },
+    );
+    report(
+        ios(),
+        WorkerPreparation {
+            generation: "invalid".into(),
+            ..prepared.clone()
+        },
+    );
+    assert!(shared.worker_of("test", mac).is_none());
+    report(ios(), prepared.clone());
+    let dispatched = |cold| {
+        lock(&shared.hosts)["test"]
+            .worker_at_dispatch("one", cold)
+            .cloned()
+    };
+    assert_eq!(dispatched(false), Some(prepared.clone()));
+    assert!(dispatched(true).is_none());
+    let replacement = WorkerPreparation {
+        generation: uuid::Uuid::new_v4().to_string(),
+        backend: WorkerBackend::Avd,
+        prestarted: false,
+        ..prepared.clone()
+    };
+    report(android(), replacement.clone());
+    report(ios(), prepared.clone());
+    assert!(
+        shared.worker_of("test", mac).is_none(),
+        "conflicting lifetime"
+    );
+    let new = connect(&shared, "test", worker(true));
+    shared.set_worker_devices("test", new, vec![android()], Some(replacement.clone()));
+    report(ios(), prepared);
+    assert!(shared.worker_of("test", mac).is_none(), "old connection");
+    assert_eq!(dispatched(true), Some(replacement.clone()));
+    assert!(dispatched(false).is_none());
+    shared.set_worker_devices("test", new, vec![], None);
+    assert_eq!(
+        shared.worker_of("test", new),
+        Some(replacement),
+        "retirement can follow the empty list"
+    );
+}
+
+#[test]
 fn a_worker_tells_how_its_prepared_device_stands_and_an_older_one_does_not() {
     let (_folder, shared) = hub();
     let pool = |id: &str| {

@@ -15,6 +15,9 @@ on:
       - "Packages/TetherAndroid/Agent/**"
       - "Scripts/build-android-agent.sh"
       - "Scripts/fixtures/fleet-live-screen/**"
+      - "Fleet/Client/fleet.ts"
+      - ".github/actions/fleet-client-compat/**"
+      - "Scripts/fixtures/fleet-linux-worker/clients*.mjs"
       - ".github/workflows/fleet-live-screen.yml"
   workflow_dispatch:
     inputs:
@@ -72,6 +75,13 @@ jobs:
           node-version: 26
       - name: Test the check's own parts
         run: node --test Scripts/fixtures/fleet-live-screen/*.test.mjs
+      - name: Check turned pixels and repeated pictures
+        run: |
+          classes=$(mktemp -d)
+          "${JAVA_HOME_17_X64:?}/bin/javac" --release 8 -d "$classes" \
+            Packages/TetherAndroid/Agent/src/dev/tether/agent/TurnedPixels.java \
+            Scripts/fixtures/fleet-live-screen/TurnedPixelsTest.java
+          "$JAVA_HOME_17_X64/bin/java" -cp "$classes" dev.tether.agent.TurnedPixelsTest
       - name: Install the API 35 Google APIs emulator image and build tools
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
@@ -104,6 +114,7 @@ jobs:
           trap 'docker rm "$page"' EXIT
           docker cp "$page:/src/Packages/TetherRemote/Sources/TetherRemoteHost/Web" "$RUNNER_TEMP/web"
           echo "CHECK_WEB=$RUNNER_TEMP/web" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/fleet-client-compat
       - name: Watch and touch an emulator
         timeout-minutes: ${{ inputs.profile == 'paired' && 80 || 20 }}
         env:

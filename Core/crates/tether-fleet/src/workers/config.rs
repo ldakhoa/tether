@@ -65,6 +65,9 @@ pub struct Limits {
     pub ios_gb: f64,
     pub android_gb: f64,
     pub free_disk_gb: f64,
+    /// Additional free space counted per Android data volume on the container engine's disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container_disk_bytes: Option<u64>,
     /// The memory pressure at which nothing starts ahead of a booking and an unused started device
     /// is given back. Without it the supervisor stops at `warn` and each worker keeps its own rule.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +108,7 @@ impl Default for Limits {
             ios_gb: 3.0,
             android_gb: 4.0,
             free_disk_gb: 30.0,
+            container_disk_bytes: None,
             pressure: None,
             free_memory: None,
             on_demand: 0,
@@ -570,6 +574,11 @@ impl WorkersFile {
         gb(l.ios_gb, 0.5, 256.0, "ios_gb")?;
         gb(l.android_gb, 0.5, 256.0, "android_gb")?;
         gb(l.free_disk_gb, 4.0, 100_000.0, "free_disk_gb")?;
+        if let Some(bytes) = l.container_disk_bytes
+            && !tether_android_host::container::valid_reserve(bytes)
+        {
+            return Err("limits.container_disk_bytes needs a positive byte count with room for the disk floor.".into());
+        }
         if (l.free_memory).is_some_and(|share| !(1..=MOST_FREE_MEMORY).contains(&share)) {
             return Err(format!(
                 "limits.free_memory must be from 1 to {MOST_FREE_MEMORY} percent."
@@ -1287,6 +1296,9 @@ mod tests {
             json!({"on_demand":3}),
             json!({"boots":0}),
             json!({"free_disk_gb":1}),
+            json!({"container_disk_bytes":0}),
+            json!({"container_disk_bytes":u64::MAX}),
+            json!({"container_disk_bytes":-1}),
             json!({"free_memory":0}),
             json!({"free_memory":91}),
             json!({"pressure":"warning"}),

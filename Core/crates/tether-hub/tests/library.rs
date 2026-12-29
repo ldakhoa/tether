@@ -1472,6 +1472,57 @@ async fn selector_patches_are_scoped_to_the_failed_touch_and_built_from_safe_map
 }
 
 #[tokio::test]
+async fn selector_patches_preserve_valid_revisions_and_never_downgrade_invalid_ones() {
+    let fleet = Fleet::start("library-patch-revision").await;
+    let admin = admin(&fleet).await;
+    let valid = json!("ab".repeat(32));
+    let cases = [
+        (0, valid.clone()),
+        (1, valid.clone()),
+        (0, json!("AB".repeat(32))),
+        (0, json!("g".repeat(64))),
+        (0, json!("a".repeat(63))),
+        (0, Value::Null),
+    ];
+    let flows: Vec<_> = (0..cases.len())
+        .map(|i| json!({"name":format!("revision {i}")}))
+        .collect();
+    let created = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/v1/runs",
+        json!({"client":"test","flows":flows}),
+    )
+    .await);
+    let run = format!("/api/v1/runs/{}", created["id"].as_str().unwrap());
+    for (index, (position, digest)) in cases.iter().enumerate() {
+        let body = json!({"status":"failed","failureKind":"product","durationMs":1,"steps":[{
+            "name":"tap","index":position,"status":"failed","durationMs":1,
+            "selectorPath":"/steps/0/tap","sourceSha256":digest,
+            "suggestions":[{"yaml":r#"{"id":"save"}"#,"patch":[{"op":"remove","path":"/steps"}]}]
+        }]});
+        let route = format!("{run}/flows/{index}");
+        ok(send(&fleet, &admin, "POST", &route, body).await);
+    }
+    let report = ok(fleet.get(&run, &admin).await);
+    for index in 0..cases.len() {
+        let suggestion = &report["flows"][index]["steps"][0]["suggestions"][0];
+        assert_eq!(suggestion["yaml"], r#"{"id":"save"}"#);
+        if index == 0 {
+            assert_eq!(
+                suggestion["patch"],
+                json!([{
+                    "op":"replace","path":"/steps/0/tap","value":{"id":"save"},"sourceSha256":valid
+                }])
+            );
+        } else {
+            assert!(suggestion.get("patch").is_none(), "{suggestion}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn flow_causes_uncover_mixed_failures_without_changing_the_run_outcome() {
     let fleet = Fleet::start("mixed-causes").await;
     let admin = admin(&fleet).await;

@@ -1065,6 +1065,7 @@ The step reports of one run are limited to 8 MiB together (`413`).
 | steps[].reachNote | string? | A note on it. |
 | steps[].effect | string? | What the step changed on screen. |
 | steps[].selectorPath | string? | Where the selector is in the flow file; used to offer a repair. |
+| steps[].sourceSha256 | string? | Lowercase SHA-256 of the original UTF-8 file bytes, before variable expansion. Send only with a shared selector path. An invalid digest prevents a repair patch. |
 | steps[].suggestions | [object]? | Up to three repairs. |
 | steps[].suggestions[].yaml | string | A replacement selector. |
 | steps[].suggestions[].element | object? | The element it picks. Of this and `expected`, the hub keeps names of up to 128 bytes without control characters and `${`, and drops the rest. |
@@ -4831,6 +4832,9 @@ restart. Percentiles appear from five samples.
 | items[].firstFrameMs | Timing | Time to the first picture. |
 | since | integer? | With `since`: where the figures start, in seconds since 1970. |
 | grants | integer? | With `since`: finished grants. |
+| requests | integer? | Finished grants and requests that ended without a grant, counted once each. |
+| noGrantOutcomes | map? | With `since`, how many ended without a grant for each outcome. |
+| unattributedRefusals | integer? | Earlier or direct refusals without a booking ID, included in refusals only. |
 | outcomes | map? | With `since`: how many ended in each way. |
 | refusals | map? | With `since`: how many were refused, for each reason. |
 | totalGrantedMs | integer? | With `since`: time devices were held, in all. |
@@ -4838,7 +4842,22 @@ restart. Percentiles appear from five samples.
 | queueMs | Percentiles? | With `since`: time in the queue. |
 | attachMs | Percentiles? | With `since`: time to attach. |
 | readyMs | Percentiles? | With `since`: time until the Mac was ready. |
-| firstReplyMs | Percentiles? | With `since`: time to the first reply. |
+| firstReplyMs | Percentiles? | From client attachment to the first forwarded command reply. |
+| requestReplyMs | Percentiles? | With `since`, from queue entry to the first forwarded command reply. |
+| requestSuccessMs | Percentiles? | From queue entry to the first verified successful command reply. |
+| failedFirstReplies | integer? | Bookings where the first forwarded command reply reported failure. |
+| unknownFirstReplies | integer? | First replies whose status was unknown, including older records. |
+| cleanupMs | Percentiles? | From release or hold end to acknowledged cleanup or verified worker deletion on the original connection. |
+| cleanupConfirmed | integer? | Bookings with acknowledged cleanup or verified deletion of the worker that held the device. |
+| releaseObserved | integer? | Releases seen in inventory or a deletion notice without a verified cleanup for that booking. |
+| cleanupPending | integer? | Bookings still awaiting confirmation at the last update. |
+| cleanupUnconfirmed | integer? | Bookings whose release or deletion the hub could not confirm. |
+| coldGrants | integer? | Ready grants from disposable workers whose devices were shut down at dispatch. |
+| coldStarts | integer? | Cold grants with a confirmed successful boot reply, counted once per booking. |
+| warmAvdHits | integer? | Ready grants from Android workers that had already started their virtual device. |
+| warmContainerHits | integer? | Ready grants from Android workers that had already started their container. |
+| warmX86simHits | integer? | Ready grants from iOS workers that had already started x86sim. |
+| unknownWorkerStarts | integer? | Bookings without enough evidence of worker preparation, including older records and other hosts. |
 | bootReplyMs | Percentiles? | With `since`: time to the first boot reply. |
 | firstFrameMs | Percentiles? | With `since`: time to the first picture. |
 
@@ -5111,8 +5130,11 @@ that pool target or for the individual worker that reported it. Both expire afte
 
 ### `GET /api/operations/usage`
 
-What finished bookings used, as `tether hub usage` counts it. Refusals are counted per token, so
-the groups hold them only with `by=token`.
+What finished requests used, as `tether hub usage` counts it. Requests without a grant use
+the pool and platform the caller named, if known. Earlier and direct refusals without a
+booking ID are counted only in totals and token groups. The [timings](fleet-operations.md#usage) are in
+milliseconds. Each stage counts only its own observations. A missing reply or frame contributes
+no sample. The requested pool can be absent even when the Mac belongs to a pool.
 
 **Callers:** admin, operations token, administrator token.
 
@@ -5128,7 +5150,7 @@ the groups hold them only with `by=token`.
 | Name | Type | Meaning |
 | --- | --- | --- |
 | since | string? | How far back, such as `90m`, `24h` or `7d` (default), up to `400d`. |
-| by | "mac"\|"member"\|"token"\|"model"? | What to group by; `mac` by default. |
+| by | "mac"\|"member"\|"token"\|"model"\|"pool"\|"platform"\|"outcome"? | What to group by; `mac` by default. |
 | format | "json"\|"csv"\|"text"? | `json` (default), comma-separated values, or JSON with `text`. |
 
 **Reply `200`**
@@ -5136,24 +5158,76 @@ the groups hold them only with `by=token`.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | since | integer | Where the figures start, in seconds since 1970. |
-| by | "mac"\|"member"\|"token"\|"model" | What the groups are. |
+| by | "mac"\|"member"\|"token"\|"model"\|"pool"\|"platform"\|"outcome" | What the groups are. |
 | minimumSamples | integer | Samples a percentile needs. |
-| refusalReasons | map | How many bookings were refused, for each reason. |
+| refusalReasons | map | How many requests were refused, for each reason. |
+| unattributedRefusals | integer | Earlier or direct refusals without a booking ID, excluded from the request count. |
 | total | object | Everything together. |
 | total.key | string\|null | `null`. |
-| total.bookings | integer | Finished bookings. |
+| total.requests | integer | Finished bookings and requests that ended without a grant, counted once each. |
+| total.bookings | integer | Finished bookings that reserved a device. |
 | total.device_ms | integer | Milliseconds devices were held. |
 | total.refusals | integer | Refused bookings. |
 | total.queue_ms | Percentiles | Time in the queue. |
-| total.connect_ms | Percentiles | Time until the device was ready. |
+| total.connect_ms | Percentiles | Time to ready, falling back to attach. |
+| total.expired | integer | Queue waits, reservations or leases that expired. |
+| total.missing_frames | integer | Finished bookings with no frame recorded. |
+| total.attach_ms | Percentiles | From client attachment to opening the Mac connection. |
+| total.ready_ms | Percentiles | From client attachment to ready. |
+| total.boot_reply_ms | Percentiles | From the boot request to its reply. |
+| total.first_reply_ms | Percentiles | From client attachment to the first forwarded command reply. |
+| total.request_reply_ms | Percentiles | From queue entry to the first forwarded command reply. |
+| total.request_success_ms | Percentiles | From queue entry to the first verified successful command reply. |
+| total.failed_first_replies | integer | Bookings where the first forwarded command reply reported failure. |
+| total.unknown_first_replies | integer | First replies whose status was unknown, including older records. |
+| total.cleanup_ms | Percentiles | From release or hold end to acknowledged cleanup or verified worker deletion on the original connection. |
+| total.cleanup_confirmed | integer | Bookings with acknowledged cleanup or verified deletion of the worker that held the device. |
+| total.release_observed | integer | Releases seen in inventory or a deletion notice without a verified cleanup for that booking. |
+| total.cleanup_pending | integer | Bookings still awaiting confirmation at the last update. |
+| total.cleanup_unconfirmed | integer | Bookings whose release or deletion the hub could not confirm. |
+| total.cold_grants | integer | Ready grants from disposable workers whose devices were shut down at dispatch. |
+| total.cold_starts | integer | Cold grants with a confirmed successful boot reply, counted once per booking. |
+| total.warm_avd_hits | integer | Ready grants from Android workers that had already started their virtual device. |
+| total.warm_container_hits | integer | Ready grants from Android workers that had already started their container. |
+| total.warm_x86sim_hits | integer | Ready grants from iOS workers that had already started x86sim. |
+| total.unknown_worker_starts | integer | Bookings without enough evidence of worker preparation, including older records and other hosts. |
+| total.idle | object | Retained retirement notices for the period. Unused workers have no booking or group. |
+| total.idle.retirements | integer | Retirement notices, including unclassified ones. |
+| total.idle.unclassified | integer | Notices without a verified claim or unused state. |
+| total.idle.unused_ms | integer\|null | Total measured warm time of workers retired without a claim, or `null` when none was measured. |
+| total.idle.duration_ms | Percentiles | Measured warm intervals for those unused workers. |
+| total.first_frame_ms | Percentiles | From client attachment to the first published frame. |
 | groups | [object] | One entry per group. |
-| groups[].key | string\|null | The id or model; `null` when a booking had none. |
+| groups[].key | string\|null | The group value or `null` when unknown. |
 | groups[].name | string\|null | The name the hub has for that id. |
-| groups[].bookings | integer | Finished bookings. |
+| groups[].requests | integer | Finished bookings and requests that ended without a grant, counted once each. |
+| groups[].bookings | integer | Finished bookings that reserved a device. |
 | groups[].device_ms | integer | Milliseconds devices were held. |
 | groups[].refusals | integer | Refused bookings. |
 | groups[].queue_ms | Percentiles | Time in the queue. |
-| groups[].connect_ms | Percentiles | Time until the device was ready. |
+| groups[].connect_ms | Percentiles | Time to ready, falling back to attach. |
+| groups[].expired | integer | Queue waits, reservations or leases that expired. |
+| groups[].missing_frames | integer | Finished bookings with no frame recorded. |
+| groups[].attach_ms | Percentiles | From client attachment to opening the Mac connection. |
+| groups[].ready_ms | Percentiles | From client attachment to ready. |
+| groups[].boot_reply_ms | Percentiles | From the boot request to its reply. |
+| groups[].first_reply_ms | Percentiles | From client attachment to the first forwarded command reply. |
+| groups[].request_reply_ms | Percentiles | From queue entry to the first forwarded command reply. |
+| groups[].request_success_ms | Percentiles | From queue entry to the first verified successful command reply. |
+| groups[].failed_first_replies | integer | Bookings where the first forwarded command reply reported failure. |
+| groups[].unknown_first_replies | integer | First replies whose status was unknown, including older records. |
+| groups[].cleanup_ms | Percentiles | From release or hold end to acknowledged cleanup or verified worker deletion on the original connection. |
+| groups[].cleanup_confirmed | integer | Bookings with acknowledged cleanup or verified deletion of the worker that held the device. |
+| groups[].release_observed | integer | Releases seen in inventory or a deletion notice without a verified cleanup for that booking. |
+| groups[].cleanup_pending | integer | Bookings still awaiting confirmation at the last update. |
+| groups[].cleanup_unconfirmed | integer | Bookings whose release or deletion the hub could not confirm. |
+| groups[].cold_grants | integer | Ready grants from disposable workers whose devices were shut down at dispatch. |
+| groups[].cold_starts | integer | Cold grants with a confirmed successful boot reply, counted once per booking. |
+| groups[].warm_avd_hits | integer | Ready grants from Android workers that had already started their virtual device. |
+| groups[].warm_container_hits | integer | Ready grants from Android workers that had already started their container. |
+| groups[].warm_x86sim_hits | integer | Ready grants from iOS workers that had already started x86sim. |
+| groups[].unknown_worker_starts | integer | Bookings without enough evidence of worker preparation, including older records and other hosts. |
+| groups[].first_frame_ms | Percentiles | From client attachment to the first published frame. |
 | text | string? | With `format=text`: the figures as `tether-hub usage` prints them. |
 
 **Reply `200` (`text/csv`)**
@@ -7111,6 +7185,7 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | flows[].steps[].suggestions[].patch[].op | string | The operation, `replace`. |
 | flows[].steps[].suggestions[].patch[].path | string | A JSON Pointer into the flow. |
 | flows[].steps[].suggestions[].patch[].value | map | The new selector. |
+| flows[].steps[].suggestions[].patch[].sourceSha256 | string? | The file digest from the failed step. Compare it with the original bytes before editing. Older patches omit it and need manual revision review. |
 | flows[].steps[].expectations | [object]? | The checks that failed, for the last step of a product failure. |
 | flows[].steps[].expectations[].group | "appear"\|"gone" | Which list. |
 | flows[].steps[].expectations[].entry | integer | The check's number. |

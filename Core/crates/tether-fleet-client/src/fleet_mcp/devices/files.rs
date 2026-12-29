@@ -67,17 +67,6 @@ pub(super) async fn call(
     if !arguments.is_empty() {
         return Err(());
     }
-    // A clean capture is never changed from the side.
-    if state.attached()
-        && matches!(
-            action.as_deref(),
-            Some("install" | "push_app" | "add_media")
-        )
-    {
-        return Ok(failure(
-            "End capture before changing the device through its files. Nothing was sent.",
-        ));
-    }
     let need = |value: Option<String>| value.ok_or(());
     let local = |path: &str| inside(sources.folder, path);
     let action = action.ok_or(())?;
@@ -96,13 +85,20 @@ pub(super) async fn call(
     if !checked {
         return Err(());
     }
+    // Only the holder may use or replace its channel. Replacing it also ends adb and port rules.
+    if state.current.as_ref().is_none_or(|held| held.id != id) {
+        return Ok(failure(super::CONNECT_FIRST));
+    }
+    // A clean capture is never changed from the side.
+    if state.attached() && matches!(action.as_str(), "install" | "push_app" | "add_media") {
+        return Ok(failure(
+            "End capture before changing the device through its files. Nothing was sent.",
+        ));
+    }
     // Downloaded before the channel is asked for: a download that fails changes nothing.
     let fetched = match &url {
         None => None,
         Some(address) => {
-            if state.current.as_ref().is_none_or(|held| held.id != id) {
-                return Ok(failure(super::CONNECT_FIRST));
-            }
             match download::fetch(address, sha256.as_deref(), &sources.rules, cancel).await {
                 Ok(file) => Some(file),
                 Err(problem) => {
@@ -191,6 +187,9 @@ fn cancelled(action: &str) -> CallToolResult {
         ),
     }
 }
+
+#[cfg(test)]
+mod transfers;
 
 #[cfg(test)]
 mod tests {

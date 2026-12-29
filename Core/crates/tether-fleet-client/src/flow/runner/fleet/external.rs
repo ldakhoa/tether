@@ -825,6 +825,56 @@ mod tests {
     }
 
     #[test]
+    fn stopping_one_waiting_command_allows_the_other_to_finish() {
+        use std::io::{Read, Write};
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+
+        let folder = tempfile::tempdir().unwrap();
+        let limit = Duration::from_secs(20);
+        let waiting = || {
+            let (us, child) = UnixStream::pair().unwrap();
+            us.set_read_timeout(Some(limit)).unwrap();
+            let mut command = Command::new("/bin/sh");
+            command
+                .current_dir(folder.path())
+                .env_clear()
+                .stdin(OwnedFd::from(child.try_clone().unwrap()))
+                .stdout(OwnedFd::from(child))
+                .args(["-c", "echo ready; read -r action && echo done"]);
+            (us, command)
+        };
+        std::thread::scope(|scope| {
+            let stop = CancellationToken::new();
+            let (mut first, cancelled) = waiting();
+            let (mut second, kept) = waiting();
+            let run = |command, cancel: CancellationToken| {
+                scope.spawn(move || {
+                    let mut launched = false;
+                    let result = supervise(command, &cancel, limit, &mut launched, |_| Ok(()));
+                    assert!(launched);
+                    result
+                })
+            };
+            let cancelled = run(cancelled, stop.clone());
+            let kept = run(kept, CancellationToken::new());
+            for socket in [&mut first, &mut second] {
+                let mut ready = [0; 6];
+                socket.read_exact(&mut ready).unwrap();
+                assert_eq!(&ready, b"ready\n");
+            }
+            stop.cancel();
+            assert_eq!(cancelled.join().unwrap(), Err("Run cancelled."));
+            assert_eq!(first.read(&mut [0]).unwrap(), 0);
+            second.write_all(b"finish\n").unwrap();
+            let mut result = String::new();
+            second.read_to_string(&mut result).unwrap();
+            assert_eq!(result, "done\n");
+            assert_eq!(kept.join().unwrap(), Ok(0));
+        });
+    }
+
+    #[test]
     fn cancellation_before_start_and_loss_while_running_stop_the_process_group() {
         let root = tempfile::tempdir().unwrap();
         let launch = || {

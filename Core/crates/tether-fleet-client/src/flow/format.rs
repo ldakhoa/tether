@@ -28,6 +28,8 @@ struct Document {
 
 pub struct Flow {
     pub file: String,
+    /// The exact file before parsing and variable expansion. Only shared with selector patches.
+    pub(super) source_sha256: String,
     pub name: String,
     pub app_id: Option<String>,
     pub tags: Vec<String>,
@@ -228,6 +230,7 @@ impl Flow {
         }
         Ok(Self {
             file: path.into(),
+            source_sha256: crate::skill::digest(source.as_bytes()),
             name: doc.name.unwrap_or_else(|| path.into()),
             app_id,
             tags: doc.tags,

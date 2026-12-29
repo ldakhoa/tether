@@ -1218,6 +1218,47 @@ async fn viewers_manage_only_their_own_read_tokens_and_legacy_tokens_have_no_cre
 }
 
 #[tokio::test]
+async fn a_viewers_expired_read_token_stops_working_without_expiring_their_other_token() {
+    let mut fleet = Fleet::start("viewer-expiry").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let issue = async |name: &str| {
+        let request = json!({"action":"token","name":name,"days":1,"host":false,"write":false});
+        let issued = action(&fleet, &viewer, request).await.json();
+        issued["token"].as_str().unwrap().to_owned()
+    };
+    let first = issue("First view").await;
+    let second = issue("Second view").await;
+    assert_eq!(api(&fleet, &first).await, StatusCode::OK);
+    assert_eq!(api(&fleet, &second).await, StatusCode::OK);
+
+    // As with the invitation clock, age one record in the stopped fixture only.
+    fleet.stop().await;
+    let file = fleet.state_dir.join("hub.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let token = state["team"]["people"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .flat_map(|person| person["tokens"].as_array_mut().unwrap())
+        .find(|token| token["name"] == "First view")
+        .unwrap();
+    token["created"] = json!(1);
+    token["expires"] = json!(86_401);
+    std::fs::write(file, state.to_string()).unwrap();
+    fleet.restart().await;
+
+    assert_eq!(api(&fleet, &first).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(api(&fleet, &second).await, StatusCode::OK);
+    let account = fleet.get("/api/account", &viewer).await.json();
+    let tokens = account["tokens"].as_array().unwrap();
+    for (name, expired) in [("First view", true), ("Second view", false)] {
+        let token = tokens.iter().find(|token| token["name"] == name).unwrap();
+        assert_eq!(token["expired"], expired);
+    }
+}
+
+#[tokio::test]
 async fn signing_out_other_browsers_requires_the_current_password_and_preserves_tokens() {
     let mut fleet = Fleet::start("other-browsers").await;
     let admin = cookie(action(&fleet, "", setup()).await);
@@ -1986,7 +2027,19 @@ async fn only_an_admin_can_change_the_workspace_logo_and_a_rejection_preserves_i
     assert!(settings["logo"].is_null());
     let name = json!({"action":"workspace","name":"Example team"});
     assert_eq!(action(&fleet, &admin, name).await.status, StatusCode::OK);
-    let changed = upload_logo(&fleet, &admin, "image/png", png.clone()).await;
+    // A valid PNG at the exact limit. Its text chunk belongs to the upload only.
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let end = png.len() - 12;
+    let mut upload = png[..end].to_vec();
+    upload.extend_from_slice(&((LIMIT - png.len() - 12) as u32).to_be_bytes());
+    upload.extend_from_slice(b"tEXtNote\0");
+    upload.resize(LIMIT - 16, b'x');
+    let mut checksum = flate2::Crc::new();
+    checksum.update(&upload[end + 4..]);
+    upload.extend_from_slice(&checksum.sum().to_be_bytes());
+    upload.extend_from_slice(&png[end..]);
+    assert_eq!(upload.len(), LIMIT);
+    let changed = upload_logo(&fleet, &admin, "image/png", upload).await;
     assert_eq!(changed.status, StatusCode::OK, "{}", changed.text());
     let path = changed.json()["logo"].as_str().unwrap().to_owned();
     assert!(path.starts_with("/api/account/logo/"));
@@ -1995,6 +2048,7 @@ async fn only_an_admin_can_change_the_workspace_logo_and_a_rejection_preserves_i
     assert_eq!(shown.header("content-type"), Some("image/png".into()));
     assert_eq!(shown.header("cache-control"), Some("no-store".into()));
     assert!(shown.body.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(shown.body.len() < LIMIT);
     assert_eq!(fleet.get(&path, "").await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(
         upload_logo(&fleet, "", "image/png", png.clone())
@@ -2056,12 +2110,14 @@ async fn only_an_admin_can_change_the_workspace_logo_and_a_rejection_preserves_i
             "{mime}"
         );
     }
-    assert_eq!(
-        upload_logo(&fleet, &admin, "image/png", vec![0u8; 2 * 1024 * 1024 + 1])
-            .await
-            .status,
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
+    for mime in ["image/png", "image/jpeg"] {
+        assert_eq!(
+            upload_logo(&fleet, &admin, mime, vec![0u8; LIMIT + 1])
+                .await
+                .status,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
     fleet.restart().await;
     for person in [&admin, &viewer] {
         let account = fleet.get("/api/account", person).await.json();
@@ -2078,7 +2134,7 @@ async fn only_an_admin_can_change_the_workspace_logo_and_a_rejection_preserves_i
     photo.write_to(&mut file, image::ImageFormat::Jpeg).unwrap();
     let jpeg = file.into_inner();
     let mut upload = jpeg[..2].to_vec();
-    let mut remaining = 2 * 1024 * 1024 - jpeg.len();
+    let mut remaining = LIMIT - jpeg.len();
     while remaining > 0 {
         let bytes = if remaining > 65004 { 65000 } else { remaining };
         upload.extend_from_slice(&[0xff, 0xfe]);
@@ -2087,7 +2143,7 @@ async fn only_an_admin_can_change_the_workspace_logo_and_a_rejection_preserves_i
         remaining -= bytes;
     }
     upload.extend_from_slice(&jpeg[2..]);
-    assert_eq!(upload.len(), 2 * 1024 * 1024);
+    assert_eq!(upload.len(), LIMIT);
     let changed = upload_logo(&fleet, &admin, "image/jpeg", upload).await;
     assert_eq!(changed.status, StatusCode::OK, "{}", changed.text());
     let replacement = changed.json()["logo"].as_str().unwrap().to_owned();

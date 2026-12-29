@@ -149,6 +149,46 @@ free, and while every Mac is full the request waits in line. One call waits 45 s
 with only that `bookingId` goes on waiting. The request leaves the line five minutes after the last
 call, or when the agent asks for another device.
 
+### What each Fleet client can do
+
+Start `tether-fleet mcp` or `tether mcp fleet` with the least access the job needs. The default
+server reads reports. `--allow-devices` adds device control. The other switches below grant
+independent operations on that hold. The hub and the Mac still decide whether to allow each request.
+Permission to control a device never implies permission to install, reset or share its screen.
+
+The command names below follow `tether-fleet`. The [Node client](../Fleet/Client/README.md)
+books and attaches to a device separately. Its `call` sends one device request at a time.
+A successful reply confirms the request completed. Read the next screen to check the outcome.
+
+| Task | MCP call and result | CLI and Node behavior |
+| --- | --- | --- |
+| Review a build | `get_testing_guide`, `list_builds`, `list_runs`, `get_run` read the guide, build ID and run status | `instructions testing` prints the guide. `builds list` and `runs list` read the same records as `builds()`, `runs()` and `run(id)` |
+| Choose a device | `list_devices`, then `connect_device` with the selected `sessionId` and `revision` | `device connect notes --session "$session" --revision "$revision"`. Pass a unique booking ID, label and pin to `create`. Call `attach` with that ID and pin |
+| Start or end the app | `boot_device`, `launch_app`, `terminate_app` send one request each | `device boot`, `device launch`, `device terminate`. Node calls the same device operations |
+| Read and interact | `query_ui_tree`, then `tap` with `text` set to `Save` resolves one enabled element. No match or multiple matches send no tap | `device elements`, `device tap Save`, `device swipe` and `device type`. In Node, read the tree and pass a reviewed `ref` or label to `tap`, then use `swipe` or `type_text` |
+| Record and verify | `connect_device` with `capture: true` starts a draft. `list_captured_steps` shows candidates. `capture_flow` requires `--allow-clear-state` and returns YAML only after verification | Launch a library build installed on that hold. Check a new result after the action. A series of Node calls alone creates no verified draft |
+| Migrate and replay | `get_testing_guide` with topic `migration` gives review instructions. `run_flow` returns the result of one reviewed YAML flow | Preview with `flow import --from maestro source.yaml --preview --json`. Run with `device flow reviewed.yaml`. Node callers can use the CLI for these operations |
+| Install or clear | `install_app` needs `--allow-installs` and a build ID. A flow with `clear_state` needs `--allow-clear-state`. `restart_with_build` needs both | Enable the relevant switches at `device connect`. Use `device install 7` for build 7 and obtain approval for every reset. Node can send `install_app` with the build ID |
+| Inspect images or logs | `screenshot` returns an image with `--allow-screenshots`. `device_logs` with `action: read` needs `--allow-logs` | `device screenshot screen.png` saves a file. `device logs --last 60` reads recent messages. Treat image bytes and logs as private in any client |
+| Stop a pending action | Supply a progress token to receive updates. Cancel the request by ID. A lost reply leaves the action's effect unknown | A Node abort after dispatch ends the attachment with `OutcomeUnknownError`. Inspect state on a new hold before deciding what to do |
+| Release | `disconnect_device` ends the hold. A second call reports that the device is no longer connected | `device disconnect notes` and Node `close()` can be repeated. Each sends at most one release. Cancel an outstanding booking by its original ID |
+
+Use only approved public `APP_` or `QA_` test variables on an iOS simulator. They restart
+the app. End capture before passing them. Never send private values in command arguments or
+agent prompts. Fleet MCP does not expose `run_goal`. On a separately authorized local Tether
+session, `tether goal "Find Save" --max-steps 2` limits an enabled model to two replies.
+A step limit is an unfinished goal.
+
+To repeat the [loopback exercises](../Scripts/fixtures/fleet-client-exercises.mjs) from the
+repository root, use Node 22.18 or newer. They create private temporary homes and use a synthetic
+device. They check command dispatch and permission handling. They cannot establish how an actual
+app renders, or whether a person will approve a request.
+
+```sh
+Scripts/heavy.sh node --test --test-concurrency=4 Fleet/Tests/node-fleet-exercises.test.ts
+TETHER_TEST_NODE="$(command -v node)" Scripts/heavy.sh cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-fleet --test client_exercises
+```
+
 ## 4. Run flows from CI
 
 On GitHub, use the [fleet-flow action](flows.md#reusable-github-action). Anywhere else, build the

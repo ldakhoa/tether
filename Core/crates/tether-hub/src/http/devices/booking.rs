@@ -3,6 +3,8 @@
 use super::*;
 use crate::fleet::away::{AwayDevice, ListedHold, RETRY_SECONDS, Return, Unknown};
 use crate::fleet::{Release, now};
+use crate::operations::bookings::{Cleanup, WorkerStart};
+use crate::operations::host_events::ReleaseEvidence;
 use http::Method;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -478,6 +480,22 @@ impl Selection {
             .is_some_and(|criteria| criteria.kind.as_deref() == Some(choice::REAL_DEVICE))
     }
 
+    fn requested(&self, shared: &Shared, key: &Key) -> crate::operations::bookings::Requested {
+        let terms = self.criteria.as_ref().filter(|_| !self.keeps_nothing());
+        crate::operations::bookings::Requested {
+            hash: request_hash(key),
+            // A refusal may name a pool that never existed. Keep only operator-defined names.
+            pool: terms
+                .and_then(|m| m.pool.as_ref())
+                .filter(|pool| !shared.macs_of_pool(pool).is_empty())
+                .cloned(),
+            platform: terms
+                .and_then(|m| m.platform.as_deref())
+                .filter(|platform| matches!(*platform, "ios" | "android"))
+                .map(str::to_owned),
+        }
+    }
+
     fn facts(
         &self,
         shared: &Shared,
@@ -894,14 +912,53 @@ async fn expired(mut expires: watch::Receiver<Instant>) {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Replies {
+    first: OnceLock<(u64, outbound::ReplyResult)>,
+    // An unclassified reply might already be a success. Seeing a later success
+    // cannot tell us which was first.
+    success: OnceLock<Option<u64>>,
+}
+
+impl Replies {
+    pub(super) fn need_result(&self) -> bool {
+        self.success.get().is_none()
+    }
+
+    pub(super) fn record(&self, result: outbound::ReplyResult, elapsed: u64) {
+        use outbound::ReplyResult::{Done, Failed, Success, Unknown};
+        let _ = self.first.set((elapsed, result));
+        let _ = self.success.set(match result {
+            Failed => return,
+            Done | Success => Some(elapsed),
+            Unknown => None,
+        });
+    }
+
+    fn first_ms(&self) -> Option<u64> {
+        self.first.get().map(|&(ms, _)| ms)
+    }
+
+    fn first_failed(&self) -> Option<bool> {
+        match self.first.get()?.1 {
+            outbound::ReplyResult::Done | outbound::ReplyResult::Success => Some(false),
+            outbound::ReplyResult::Failed => Some(true),
+            outbound::ReplyResult::Unknown => None,
+        }
+    }
+}
+
 // The relay records only completed writes. The original entry and circuit
 // share these cells so a late reply can never land on a new booking.
 pub(super) struct Measurements {
     pub(super) start: Instant,
     pub(super) stop: CancellationToken,
     pub(super) grant: OnceLock<(&'static str, u64)>,
-    pub(super) first_reply: OnceLock<u64>,
+    pub(super) replies: Replies,
+    pub(super) release_started: OnceLock<Instant>,
+    pub(super) cleanup_ms: OnceLock<u64>,
     pub(super) boot_reply: OnceLock<u64>,
+    pub(super) boot_done: OnceLock<()>,
     pub(super) first_frame: OnceLock<u64>,
     /// The services of the last start in this booking that the Mac carried out as asked.
     pub(super) tier: Mutex<Option<ServiceTier>>,
@@ -1043,7 +1100,7 @@ struct Entry {
     /// Whether the Mac let the device go: `pending`, `done` or `unconfirmed`, and since when.
     released: Option<(&'static str, i64)>,
     /// Where the Mac's word about the device's deletion arrives, for retention `none`.
-    deletion: Option<watch::Receiver<Option<bool>>>,
+    deletion: Option<watch::Receiver<Option<ReleaseEvidence>>>,
     /// Whether the device was deleted: `yes` or `unconfirmed`, once the hub knows.
     deleted: Option<&'static str>,
     /// The hub's id of the save its holder asked for, once the Mac was asked.
@@ -1111,13 +1168,39 @@ impl Entry {
     fn ending(&self, outcome: &'static str) -> crate::operations::bookings::Ending {
         let sample = self.measurements.as_deref();
         let grant = sample.and_then(|m| m.grant.get());
+        // The queue can exclude preparation. Use the two monotonic starts instead.
+        let from_request = |elapsed| {
+            let before_attach = sample?.start.duration_since(self.started).as_millis() as u64;
+            before_attach.checked_add(elapsed)
+        };
+        let first_reply_ms = sample.and_then(|m| m.replies.first_ms());
         crate::operations::bookings::Ending {
             outcome,
             created: self.created,
             queue_ms: self.queue_ms,
             attach_ms: self.attach_ms,
             ready_ms: grant.filter(|g| g.0 == "ready").map(|g| g.1),
-            first_reply_ms: sample.and_then(|m| m.first_reply.get().copied()),
+            first_reply_ms,
+            first_reply_failed: sample.and_then(|m| m.replies.first_failed()),
+            request_reply_ms: first_reply_ms.and_then(from_request),
+            request_success_ms: sample
+                .and_then(|m| *m.replies.success.get()?)
+                .and_then(from_request),
+            cleanup: None,
+            worker: self
+                .release
+                .worker
+                .get()
+                .filter(|_| grant.is_some_and(|g| g.0 == "ready"))
+                .map(|worker| {
+                    if worker.prestarted {
+                        WorkerStart::Warm(worker.backend)
+                    } else {
+                        WorkerStart::Cold {
+                            started: sample.is_some_and(|m| m.boot_done.get().is_some()),
+                        }
+                    }
+                }),
             boot_reply_ms: sample.and_then(|m| m.boot_reply.get().copied()),
             first_frame_ms: sample.and_then(|m| m.first_frame.get().copied()),
             granted_ms: self.granted_ms,
@@ -1186,7 +1269,7 @@ impl Entry {
             "readyMs":grant.filter(|g|g.0=="ready").map(|g|g.1),
             "grantedMs":self.granted_ms,
             "firstFrameMs":sample.and_then(|m|m.first_frame.get()),
-            "firstReplyMs":sample.and_then(|m|m.first_reply.get()),
+            "firstReplyMs":sample.and_then(|m|m.replies.first_ms()),
             "bootReplyMs":sample.and_then(|m|m.boot_reply.get()), "sessionId":session,
             "queuePosition":position,"priority":self.priority,"queueMs":self.queue_ms, "attachMs":self.attach_ms, "maxLeaseSeconds":self.cap,
             "leaseSeconds":self.lifetime.as_ref().map(Lifetime::seconds),
@@ -1305,7 +1388,7 @@ impl Summary {
                 }
             }
             self.frames.push(e.started, m.first_frame.get().copied());
-            self.first.push(e.started, m.first_reply.get().copied());
+            self.first.push(e.started, m.replies.first_ms());
             self.boot.push(e.started, m.boot_reply.get().copied());
         }
     }
@@ -2092,7 +2175,13 @@ async fn book(
         Ok(priority) => decided.priority = Some(priority),
         Err(stop) => {
             if let admitting::Stop::Denied(sentence) = &stop {
-                crate::operations::bookings::rejected(&shared, &key.0, &key.1, "admission-denied");
+                crate::operations::bookings::rejected(
+                    &shared,
+                    &key.0,
+                    &key.1,
+                    &selection.requested(&shared, &key),
+                    "admission-denied",
+                );
                 shared
                     .bookings
                     .deny(key.clone(), selection.clone(), sentence.clone());
@@ -2275,7 +2364,9 @@ fn checked(
     // registry. This function takes the database, then the live bookings, then the registry;
     // that order is safe only while nothing takes the database or the live bookings while it
     // holds the registry. Keep it that way.
-    let rejected = |code| crate::operations::bookings::rejected(shared, hash, &key.1, code);
+    let request = selection.requested(shared, key);
+    let rejected =
+        |code| crate::operations::bookings::rejected(shared, hash, &key.1, &request, code);
     let Some(principal) = shared.device_principal(hash) else {
         rejected("not-allowed");
         return Err(Box::new(not_allowed(shared, hash)));
@@ -2316,7 +2407,9 @@ fn checked(
             }
             Wanted::Any(_) => ("", "", &Value::Null),
         };
-        selection.facts(shared, key, device)
+        let mut facts = selection.facts(shared, key, device);
+        facts.request = Some(request.clone());
+        facts
     });
     // Reads the registry, which must not wait for the locks below.
     let missing = match &target {
@@ -2634,6 +2727,7 @@ fn checked(
         // ledger lock. Cancellation and transport loss still consumed time.
         let ended = Instant::now();
         let mut opened = None;
+        let mut cleanup = None;
         let mut deletion = None;
         let mut used = false;
         let mut facts = facts;
@@ -2655,7 +2749,17 @@ fn checked(
                         .confirmed
                         .load(std::sync::atomic::Ordering::Acquire);
                 entry.released = Some((if done { "done" } else { "pending" }, now()));
-                opened = (!done).then(|| (connection, entry.release.hold.get().cloned()));
+                let sample = entry.measurements.as_deref();
+                cleanup = Some(if done {
+                    Cleanup::Confirmed(sample.and_then(|m| m.cleanup_ms.get().copied()))
+                } else {
+                    let generation = uuid::Uuid::new_v4();
+                    let start = sample
+                        .filter(|m| m.grant.get().is_some_and(|g| g.0 == "ready"))
+                        .map(|m| m.release_started.get().copied().unwrap_or(ended));
+                    opened = Some((connection, entry.release.clone(), generation, start));
+                    Cleanup::Pending(generation)
+                });
             }
             if let Some(sample) = entry.measurements.as_deref()
                 && let Some(&("ready", ready)) = sample.grant.get()
@@ -2683,7 +2787,9 @@ fn checked(
                 facts = known.clone();
             }
             // Under the lock, so that a finished booking has always been recorded.
-            crate::operations::bookings::ended(&hub, &facts, entry.ending(end));
+            let mut ending = entry.ending(end);
+            ending.cleanup = cleanup;
+            crate::operations::bookings::ended(&hub, &facts, ending);
             entry.note(&hub);
         }
         // One that waits when the hub stops keeps its turn for the next start.
@@ -2697,20 +2803,37 @@ fn checked(
             })
             .await;
         }
-        if let Some((connection, hold)) = opened {
+        if let Some((connection, release, generation, start)) = opened {
             let gone = deletion.is_some();
+            let hold = release.hold.get().cloned();
             let ended = async {
                 match deletion {
-                    Some(deletion) => deleted(deletion).await,
-                    None => released(&hub, (&facts.host, &facts.device), connection, hold).await,
+                    Some(deletion) => worker_cleanup(deleted(deletion).await, &release, start),
+                    None => {
+                        match released(&hub, (&facts.host, &facts.device), connection, hold).await {
+                            "done" => Cleanup::Observed,
+                            _ => Cleanup::Unconfirmed,
+                        }
+                    }
                 }
             };
-            let state = tokio::select! {
+            let result = tokio::select! {
                 state = ended => state,
-                _ = hub.shutdown.cancelled() => "unconfirmed",
+                _ = hub.shutdown.cancelled() => Cleanup::Unconfirmed,
             };
+            let state = match result {
+                Cleanup::Observed | Cleanup::Confirmed(_) => "done",
+                _ => "unconfirmed",
+            };
+            // The original grant may already have been written. Complete only that
+            // row, even if a new booking now has the same device or request key.
+            if let Some(request) = &facts.request {
+                hub.operations.cleanup(request, generation, result);
+            }
             let mut entries = hub.bookings.live.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = entries.get_mut(&key) {
+            if let Some(entry) = entries.get_mut(&key)
+                && Arc::ptr_eq(&entry.release, &release)
+            {
                 entry.released = Some((state, now()));
                 if gone {
                     entry.deleted = Some(if state == "done" {
@@ -2726,12 +2849,36 @@ fn checked(
     booked(receipt)
 }
 
-/// Whether the Mac deleted the device after its hold: `done` with its word, else `unconfirmed`.
-async fn deleted(mut deletion: watch::Receiver<Option<bool>>) -> &'static str {
+/// A device ID alone cannot distinguish two lifetimes of a disposable worker.
+fn worker_cleanup(evidence: ReleaseEvidence, release: &Release, start: Option<Instant>) -> Cleanup {
+    match evidence {
+        ReleaseEvidence::Deleted {
+            connection,
+            generation,
+            received,
+        } if release.connection.get() == Some(&connection)
+            && release
+                .worker
+                .get()
+                .is_some_and(|w| w.generation == generation.to_string()) =>
+        {
+            match start {
+                Some(start) if received >= start => {
+                    Cleanup::Confirmed(Some(received.duration_since(start).as_millis() as u64))
+                }
+                _ => Cleanup::Observed,
+            }
+        }
+        ReleaseEvidence::Observed if release.worker.get().is_none() => Cleanup::Observed,
+        _ => Cleanup::Unconfirmed,
+    }
+}
+
+async fn deleted(mut deletion: watch::Receiver<Option<ReleaseEvidence>>) -> ReleaseEvidence {
     let word = tokio::time::timeout(DELETION_WATCH, deletion.wait_for(Option::is_some)).await;
     match word {
-        Ok(Ok(word)) if *word == Some(true) => "done",
-        _ => "unconfirmed",
+        Ok(Ok(word)) => word.unwrap_or(ReleaseEvidence::Unconfirmed),
+        _ => ReleaseEvidence::Unconfirmed,
     }
 }
 
@@ -3167,7 +3314,7 @@ async fn hold(
 ) -> End {
     let host = target.host.as_str();
     let hash = &key.0;
-    let facts = selection.facts(shared, key, (host, &target.device, &target.summary));
+    let mut facts = selection.facts(shared, key, (host, &target.device, &target.summary));
     holding.granted(target.summary["name"].as_str());
     // The pools may have changed while the booking waited. From here on it keeps this one.
     let cap = selection.cap(shared.pool_limit(host));
@@ -3201,6 +3348,8 @@ async fn hold(
             entry.host = target.host.clone();
             entry.device = target.device.clone();
             entry.revision = target.revision.clone();
+            // Keep the requested pool as it was at admission, even if its Macs changed.
+            facts.request = entry.facts.as_mut().and_then(|f| f.request.take());
             entry.facts = Some(facts);
         }
         entry.cap = cap;
@@ -3270,7 +3419,11 @@ async fn hold(
         if !matches!(written, Ok(Ok(()))) {
             return ("unavailable", Code::HubUnavailable);
         }
-        let deletion = (shared.operations.reports).deletion(host, &target.device);
+        let deletion =
+            shared
+                .operations
+                .reports
+                .deletion(host, &target.device, lease.deletion_scope());
         if let Some(entry) = (shared.bookings.live.lock())
             .unwrap_or_else(|e| e.into_inner())
             .get_mut(key)
@@ -3312,8 +3465,11 @@ async fn hold(
                 start: attach_start,
                 stop: entry.stop.clone(),
                 grant: OnceLock::new(),
-                first_reply: OnceLock::new(),
+                replies: Replies::default(),
+                release_started: OnceLock::new(),
+                cleanup_ms: OnceLock::new(),
                 boot_reply: OnceLock::new(),
+                boot_done: OnceLock::new(),
                 first_frame: OnceLock::new(),
                 tier: Mutex::default(),
                 guest: entry.handover.as_ref().and_then(handover::Handover::guest),
@@ -3614,17 +3770,109 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_deletion_is_confirmed_only_by_the_macs_word() {
-        let word = |sent: Option<bool>| async move {
-            let (sender, receiver) = watch::channel(sent);
-            let state = deleted(receiver).await;
-            drop(sender);
-            state
-        };
-        assert_eq!(word(Some(true)).await, "done");
-        assert_eq!(word(Some(false)).await, "unconfirmed");
+    async fn worker_cleanup_verifies_the_connection_and_generation_before_timing_deletion() {
+        use tether_hub_link::protocol::{WorkerBackend, WorkerPreparation};
         let start = Instant::now();
-        assert_eq!(word(None).await, "unconfirmed");
+        let release = Release::default();
+        let generation = uuid::Uuid::new_v4();
+        release.connection.set(7).unwrap();
+        release
+            .worker
+            .set(WorkerPreparation {
+                generation: generation.to_string(),
+                device: "one".into(),
+                backend: WorkerBackend::X86sim,
+                prestarted: true,
+            })
+            .unwrap();
+        tokio::time::advance(Duration::from_millis(320)).await;
+        let received = Instant::now();
+        let same = ReleaseEvidence::Deleted {
+            connection: 7,
+            generation,
+            received,
+        };
+        // Time waiting for the ledger after the notice arrived is not cleanup.
+        tokio::time::advance(Duration::from_millis(55)).await;
+        assert_eq!(
+            worker_cleanup(same, &release, Some(start)),
+            Cleanup::Confirmed(Some(320))
+        );
+        assert_eq!(worker_cleanup(same, &release, None), Cleanup::Observed);
+        assert_eq!(
+            worker_cleanup(same, &release, Some(Instant::now())),
+            Cleanup::Observed
+        );
+        for stale in [
+            ReleaseEvidence::Deleted {
+                connection: 8,
+                generation,
+                received,
+            },
+            ReleaseEvidence::Deleted {
+                connection: 7,
+                generation: uuid::Uuid::new_v4(),
+                received,
+            },
+            ReleaseEvidence::Observed,
+        ] {
+            assert_eq!(
+                worker_cleanup(stale, &release, Some(start)),
+                Cleanup::Unconfirmed
+            );
+        }
+        let legacy = Release::default();
+        assert_eq!(
+            worker_cleanup(ReleaseEvidence::Observed, &legacy, Some(start)),
+            Cleanup::Observed
+        );
+        assert_eq!(
+            worker_cleanup(same, &legacy, Some(start)),
+            Cleanup::Unconfirmed
+        );
+        assert_eq!(
+            worker_cleanup(ReleaseEvidence::Unconfirmed, &release, Some(start)),
+            Cleanup::Unconfirmed
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deletion_is_confirmed_only_by_the_macs_word() {
+        use crate::operations::host_events::{DeletionScope, Reports, Sender};
+        use tether_hub_link::protocol::{
+            HostEvent, HostEventKind, WorkerBackend, WorkerPreparation,
+        };
+
+        let generation = uuid::Uuid::new_v4();
+        let reports = Reports::default();
+        let unmatched = reports.deletion("mac", "one", DeletionScope::Worker(7, generation));
+        let source = Sender {
+            mac: "mac",
+            label: "Test",
+            connection: 7,
+            previous_end: None,
+            worker: Some(WorkerPreparation {
+                generation: generation.to_string(),
+                device: "one".into(),
+                backend: WorkerBackend::Avd,
+                prestarted: true,
+            }),
+        };
+        // A legacy notice for the same device does not end the wait.
+        let mut stale = HostEvent::new(HostEventKind::Retired, now());
+        stale.device = Some("one".into());
+        let start = Instant::now();
+        reports.receive(
+            &crate::journal::Journal::default(),
+            &source,
+            vec![stale],
+            0,
+            start,
+        );
+        assert_eq!(deleted(unmatched).await, ReleaseEvidence::Unconfirmed);
+        assert_eq!(start.elapsed(), DELETION_WATCH);
+        let uncertain = reports.deletion("mac", "one", DeletionScope::Uncertain);
+        assert_eq!(deleted(uncertain).await, ReleaseEvidence::Unconfirmed);
         assert_eq!(start.elapsed(), DELETION_WATCH);
     }
 
@@ -3716,6 +3964,111 @@ mod tests {
         );
         entry.finished = finished;
         entry
+    }
+
+    #[test]
+    fn usage_distinguishes_tokens_and_keeps_only_known_request_dimensions() {
+        let folder = tempfile::tempdir().unwrap();
+        let mac = "0123456789012345678901";
+        let pools = json!({
+            "pools": [{"mac": mac, "mode": "shared", "tokens": []}],
+            "names": {"mobile": [mac]}
+        });
+        std::fs::write(folder.path().join("device-pools.json"), pools.to_string()).unwrap();
+        let shared = Shared::new(
+            crate::store::StateDir::open(folder.path()).unwrap(),
+            crate::history::History::open(folder.path(), now()).unwrap(),
+            crate::origin::OriginPolicy::new(None),
+            Default::default(),
+            None,
+            crate::fleet::FleetRules::default(),
+        )
+        .unwrap();
+        let key = ("first".to_owned(), "same-id".to_owned());
+        let terms = json!({"pool":"mobile","platform":"ios"});
+        let selection = asked(json!({"match": terms}));
+        let request = selection.requested(&shared, &key);
+        assert_eq!(request.pool.as_deref(), Some("mobile"));
+        assert_eq!(request.platform.as_deref(), Some("ios"));
+        assert_eq!(request.hash, request_hash(&key));
+        assert_ne!(
+            request.hash,
+            selection
+                .requested(&shared, &("second".into(), key.1.clone()))
+                .hash
+        );
+        for selection in [
+            asked(json!({"match": terms, "retention":"none"})),
+            asked(json!({"match": {"pool":"not-configured"}})),
+        ] {
+            let limited = selection.requested(&shared, &key);
+            assert_eq!(limited.hash, request.hash);
+            assert_eq!((limited.pool, limited.platform), (None, None));
+        }
+    }
+
+    #[test]
+    fn usage_times_only_the_first_delivered_reply_from_the_start_of_the_request() {
+        let mut entry = entry(false, 1_800_000_000, "agent");
+        entry.queue_ms = Some(25);
+        assert_eq!(entry.ending("expired").request_reply_ms, None);
+        let sample = Arc::new(Measurements {
+            start: entry.started + Duration::from_millis(420),
+            stop: entry.stop.clone(),
+            grant: OnceLock::new(),
+            replies: Replies::default(),
+            release_started: OnceLock::new(),
+            cleanup_ms: OnceLock::new(),
+            boot_reply: OnceLock::new(),
+            boot_done: OnceLock::new(),
+            first_frame: OnceLock::new(),
+            tier: Mutex::default(),
+            guest: None,
+            screen: Default::default(),
+            key: ("agent".into(), "booking".into()),
+        });
+        entry.measurements = Some(sample.clone());
+        assert_eq!(entry.ending("cancelled").request_reply_ms, None);
+        use outbound::ReplyResult::{Failed, Success, Unknown};
+        sample.replies.record(Failed, 80);
+        assert_eq!(entry.ending("ended").request_success_ms, None);
+        sample.replies.record(Success, 95);
+        sample.replies.record(Success, 110);
+        let end = entry.ending("ended");
+        assert_eq!(end.first_reply_ms, Some(80));
+        assert_eq!(end.request_reply_ms, Some(500));
+        assert_eq!(end.first_reply_failed, Some(true));
+        assert_eq!(end.request_success_ms, Some(515));
+        assert_eq!(end.first_frame_ms, None);
+        let other = Replies::default();
+        other.record(Unknown, 20);
+        other.record(Success, 21);
+        assert_eq!(other.first_ms(), Some(20));
+        assert_eq!(other.first_failed(), None);
+        assert_eq!(other.success.get(), Some(&None));
+        use tether_hub_link::protocol::{WorkerBackend, WorkerPreparation};
+        entry
+            .release
+            .worker
+            .set(WorkerPreparation {
+                generation: uuid::Uuid::new_v4().to_string(),
+                device: "one".into(),
+                backend: WorkerBackend::AndroidContainer,
+                prestarted: false,
+            })
+            .unwrap();
+        assert_eq!(entry.ending("expired").worker, None);
+        sample.grant.set(("ready", 10)).unwrap();
+        sample.boot_reply.set(25).unwrap();
+        assert_eq!(
+            entry.ending("ended").worker,
+            Some(WorkerStart::Cold { started: false })
+        );
+        sample.boot_done.set(()).unwrap();
+        assert_eq!(
+            entry.ending("ended").worker,
+            Some(WorkerStart::Cold { started: true })
+        );
     }
 
     #[test]

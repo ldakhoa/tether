@@ -13,7 +13,7 @@ on:
       suite:
         description: Simulator checks to run
         type: choice
-        options: [frame, keyboard]
+        options: [frame, keyboard, installed]
         default: frame
 
 permissions:
@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   ios:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ios-simulator')
+    if: (github.event_name == 'workflow_dispatch' && inputs.suite != 'installed') || contains(github.event.pull_request.labels.*.name, 'ios-simulator')
     runs-on: macos-26
     timeout-minutes: 75
     env:
@@ -172,3 +172,38 @@ jobs:
           Scripts/heavy.sh swift test --package-path Packages/TetherAgent -j "$JOBS" \
             --filter 'HubLinkTests/replacingTheLinkDuringAdmission|HubLinkTests/endingAHoldRequiresTheCurrentLink|HubLinkTests/dedicatedBoot|HubLinkTests/localProof|HubLinkTests/membershipChecksCannotCross|HubLinkTests/reportsOnlyAdvertisedVirtualFeatures' --xunit-output "$reports/link.xml"
           /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --link "$reports"/link*.xml
+
+  # Manual only. The workflow revision supplies the checks and the fixed
+  # candidate supplies every product, fixture app and dashboard byte.
+  installed:
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'installed'
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      JOBS: '4'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+      TETHER_HEAVY_INHERIT_PRIORITY: '1'
+    steps:
+      - name: Require a disposable GitHub-hosted Apple Silicon Mac
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: |
+          test "$FLEET_RUNNER" = github-hosted
+          test "$(uname -sm)" = 'Darwin arm64'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 473c632b9b60fe5fab95f54ce30f1bbf5029f916
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 26
+      - name: Check runtime selection, evidence and refusal handling
+        run: node --test Scripts/fixtures/fleet-installed.test.mjs
+      - name: Build and exercise the staged Release CLI, daemon and dashboard
+        run: bash Scripts/fixtures/fleet-installed.sh
