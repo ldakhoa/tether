@@ -128,6 +128,11 @@ jobs:
           path: build/fleet-release/
           if-no-files-found: error
           retention-days: 7
+      - name: Check the Fleet action with a source build and a preinstalled client
+        if: github.event_name == 'pull_request'
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: python3 .github/actions/fleet-flow/test.py --source "$VERSION"
 
   proof:
     name: Clean machines and hub image on ${{ matrix.arch }}
