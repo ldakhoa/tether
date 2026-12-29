@@ -69,15 +69,20 @@ fn stage_the_assembled_linux_release() {
     let temp = tempfile::tempdir().unwrap();
     let folder = Folder::at(temp.path().join("updates"));
     folder.open().unwrap();
+    // CI assembles the archive before release signing. Sign its actual
+    // checksum list in memory with the same test key as the other fixtures.
+    let sums = fs::read_to_string(dir.join(format!("{archive}.sha256"))).unwrap();
+    let proof = signature(&sums);
     let fetch = |url: &str, limit: usize| {
         let name = url.rsplit('/').next()?;
-        let file = if name == SUMS {
-            dir.join(format!("{archive}.sha256"))
-        } else {
-            assert_eq!(name, archive);
-            dir.join(name)
+        let bytes = match name {
+            SUMS => sums.as_bytes().to_vec(),
+            SIGNATURE => proof.as_bytes().to_vec(),
+            _ => {
+                assert_eq!(name, archive);
+                fs::read(dir.join(name)).unwrap()
+            }
         };
-        let bytes = fs::read(file).unwrap();
         assert!(bytes.len() <= limit);
         Some(bytes)
     };
