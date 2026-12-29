@@ -2369,6 +2369,12 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
     })
 
     for (const [width, height] of [[1440, 900], [390, 844]]) {
+        test(`workspace appearance and logo replacement at ${width}px`, async context => {
+            const { checkWorkspaceAppearance } = await import('./fixtures/fleet-team.mjs')
+            const { origin, account } = await fleet(context)
+            await checkWorkspaceAppearance({ context, origin, account, until, width, height })
+        })
+
         test(`review after contributor removal at ${width}px`, async context => {
             const { checkContributorRemoval } = await import('./fixtures/fleet-team.mjs')
             const { origin, account, archive } = await fleet(context)

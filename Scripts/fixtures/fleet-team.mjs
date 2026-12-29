@@ -7,6 +7,99 @@ import { browser } from './fleet-browser.mjs'
 const role = 'select[aria-label="Role for Tester"]'
 const actions = 'button[aria-label="Actions for tester@example.com"]'
 
+// Run in the browser. Use a generated image with distinct dimensions for each format.
+async function chooseWorkspaceLogo(kind) {
+    const type = kind === 'png' || kind === 'invalid' ? 'image/png' : 'image/jpeg'
+    const canvas = document.createElement('canvas')
+    canvas.width = kind === 'png' ? 32 : 24
+    canvas.height = kind === 'png' ? 24 : 32
+    const context = canvas.getContext('2d')
+    context.fillStyle = kind === 'png' ? '#123456' : '#a02040'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    const data = kind === 'invalid' ? 'incomplete' : kind === 'oversized' ? new Uint8Array(2 * 1024 * 1024 + 1)
+        : await new Promise(resolve => canvas.toBlob(resolve, type))
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([data], 'workspace', { type }))
+    const input = document.querySelector('#logo-file')
+    input.files = transfer.files
+    performance.clearResourceTimings()
+    await input.onchange()
+    const requests = performance.getEntriesByName(location.origin + '/api/account/logo')
+    return {
+        statuses: requests.map(request => request.responseStatus),
+        failed: document.querySelector('#message').classList.contains('failure'),
+        path: document.querySelector('#logo-preview').getAttribute('src'),
+    }
+}
+
+function workspaceImages({ path, team, size }) {
+    const images = [document.querySelector('.fleet-account .fleet-brand')]
+    if (team) images.push(document.querySelector('#logo-preview'))
+    if (!images.every(image => image?.getAttribute('src') === path && image.naturalWidth > 0
+        && (!size || (image.naturalWidth === size[0] && image.naturalHeight === size[1])))) return null
+    return {
+        visible: images.every(image => image.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+            && image.offsetWidth > 0 && image.offsetHeight > 0),
+        overflow: document.documentElement.scrollWidth > innerWidth + 1,
+    }
+}
+
+export async function checkWorkspaceAppearance({ context, origin, account, until, width, height }) {
+    assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
+    const admin = browser()
+    const viewer = browser()
+    const join = async (client, role, name) => {
+        const invite = await account({ action: 'invite', role, email: role + '-appearance@example.com' })
+        client.login(origin, { action: 'accept', secret: invite.link.split('#')[1], name,
+            password: randomBytes(24).toString('hex') })
+        client.run(['set', 'viewport', String(width), String(height)])
+    }
+    const check = async (client, path, size) => {
+        const expectation = JSON.stringify({ path, team: client === admin, size })
+        const state = await until('workspace logo', () => client.evaluate('(' + workspaceImages.toString() + ')(' + expectation + ')'))
+        assert.deepEqual(state, { visible: true, overflow: false })
+    }
+    const choose = kind => admin.evaluate('(' + chooseWorkspaceLogo.toString() + ')(' + JSON.stringify(kind) + ')')
+    const icon = '/fleet-icon.png'
+    try {
+        await join(admin, 'admin', 'Reviewer')
+        admin.run(['open', origin + '/account#team'])
+        await check(admin, icon)
+        await account({ action: 'workspace', name: 'Sample Studio' })
+        admin.run(['reload'])
+        await check(admin, icon)
+        assert.equal(admin.evaluate('document.querySelector("#workspace-form input").value'), 'Sample Studio')
+        const first = choose('png')
+        assert.match(first.path, /^\/api\/account\/logo\/[a-zA-Z0-9_-]+$/)
+        assert.deepEqual(first.statuses, [200])
+        assert.equal(first.failed, false)
+        await check(admin, first.path, [32, 24])
+        for (const [kind, statuses] of [['oversized', []], ['invalid', [400]]]) {
+            assert.deepEqual(choose(kind), { failed: true, statuses, path: first.path })
+            admin.run(['reload'])
+            await check(admin, first.path, [32, 24])
+        }
+        const next = choose('jpeg')
+        assert.deepEqual(next.statuses, [200])
+        assert.equal(next.failed, false)
+        assert.notEqual(next.path, first.path)
+        admin.run(['reload'])
+        await check(admin, next.path, [24, 32])
+        await join(viewer, 'viewer', 'Reader')
+        await check(viewer, next.path, [24, 32])
+        viewer.run(['click', '.fleet-account'])
+        await until('workspace in the member menu', () => viewer.evaluate(
+            'document.querySelector(".fleet-account-info")?.innerText.includes("Sample Studio") === true'))
+        admin.run(['click', '#remove-logo'])
+        await check(admin, icon)
+        viewer.run(['reload'])
+        await check(viewer, icon)
+        context.diagnostic('Workspace ' + width + 'px, PNG and JPEG replaced, refusals preserved the logo')
+    } finally {
+        try { viewer.run(['close']) } finally { admin.run(['close']) }
+    }
+}
+
 export async function checkTeamRefusal({ context, origin, account, qaAccess, until, action, width, height }) {
     assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
     const qa = await qaAccess()
