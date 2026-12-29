@@ -112,27 +112,61 @@ export class Screen {
     // the position on both displays twice, separately from the idle test.
     async dashboardPicture(capture, display, home, wait = pause) {
         const limit = performance.now() + 15_000
-        let previous
-        let last
-        while (performance.now() < limit) {
+        const expired = new Error('dashboard sample expired')
+        const remaining = () => {
+            const ms = Math.ceil(limit - performance.now())
+            if (ms <= 0) throw expired
+            return ms
+        }
+        const connected = () => {
             if (this.closed || this.ended) throw new Error('the dashboard socket ended')
-            const device = capture()
-            const shown = display()
+        }
+        const initial = this.pictures.length
+        const values = (...numbers) => numbers.map(n => n.toFixed(1)).join(', ')
+        let complete = 0, matching = 0
+        let previous, phase, last = 'no pair'
+        while (performance.now() < limit) {
+            connected()
+            const start = performance.now()
+            let device, shown, captured
+            try {
+                phase = 'Android capture'
+                // Keep the socket reading during adb and both decodes. Pick the latest
+                // JPEG only after the independent Android capture has completed.
+                device = await capture(remaining)
+                connected()
+                captured = performance.now()
+                if (captured >= limit) break
+                phase = 'dashboard decode'
+                shown = await display(remaining)
+                connected()
+            } catch (error) {
+                if (error !== expired && !(error.killed && performance.now() >= limit)) throw error
+                break
+            }
             const { apart, spread } = compare(shown, device)
-            const onDevice = home ? compare(device, home.device).apart : 0
-            const onScreen = home ? compare(shown, home.shown).apart : 0
-            last = [apart, spread, onDevice, onScreen].map(n => n.toFixed(1)).join(', ')
+            const onDevice = home && compare(device, home.device).apart
+            const onScreen = home && compare(shown, home.shown).apart
+            const delta = previous && [compare(device, previous.device).apart, compare(shown, previous.shown).apart]
+            last = `gap ${values(apart)}, spread ${values(spread)}, movement ${home ? values(onDevice, onScreen) : 'n/a'}, ` +
+                `previous ${delta ? values(...delta) : 'n/a'}, read ms ${values(captured - start, performance.now() - captured)}`
             if (performance.now() > limit) break
+            complete++
             if (spread > 3 && apart < 6 && (!home || (onDevice > 5 && onScreen > 5))) {
-                if (previous && compare(device, previous.device).apart < 1 && compare(shown, previous.shown).apart < 1)
-                    return { device, shown }
+                matching++
+                if (delta && delta.every(n => n < 1)) return { device, shown }
                 previous = { device, shown }
             } else {
                 previous = undefined
             }
-            await wait(1000)
+            phase = 'sample interval'
+            const left = limit - performance.now()
+            if (left <= 0) break
+            await wait(Math.min(1000, left))
+            if (left < 1000) break
         }
-        throw new Error(`No matching ${home ? 'drawer' : 'launcher'} within 15 s (gap, spread, Android and dashboard movement: ${last})`)
+        throw new Error(`No matching ${home ? 'drawer' : 'launcher'} within 15 s (${complete} complete, ${matching} matching, ` +
+            `${this.pictures.length - initial} new pictures, ended during ${phase}, last ${last})`)
     }
 
     /// A quiet socket alone cannot tell whether a slow Android guest has finished scrolling.

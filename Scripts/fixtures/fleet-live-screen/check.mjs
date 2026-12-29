@@ -128,13 +128,14 @@ const processor = pid => {
 }
 
 const [WIDE, HIGH] = [90, 200]
+function greyArgs(codec, turn = '') {
+    const format = { jpeg: 'mjpeg', png: 'png_pipe', h264: 'h264' }[codec]
+    return ['-v', 'error', '-f', format, '-i', '-', '-vf', `${turn}scale=${WIDE}:${HIGH},format=gray`, '-f', 'rawvideo', '-']
+}
 /// A small grey copy of the last picture in `data`, however it is encoded.
 function small(data, codec, name, turn = '') {
-    const format = { jpeg: 'mjpeg', png: 'png_pipe', h264: 'h264' }[codec]
-    const ffmpeg = (...args) => execFileSync('ffmpeg', ['-v', 'error', '-f', format, '-i', '-', ...args],
-        { input: data, maxBuffer: 1 << 28 })
     if (name) writeFileSync(join(out, `${name}.${codec === 'jpeg' ? 'jpg' : 'h264'}`), data)
-    const grey = ffmpeg('-vf', `${turn}scale=${WIDE}:${HIGH},format=gray`, '-f', 'rawvideo', '-')
+    const grey = execFileSync('ffmpeg', greyArgs(codec, turn), { input: data, maxBuffer: 1 << 28 })
     return grey.subarray(-WIDE * HIGH)
 }
 /// What a viewer of this socket sees now.
@@ -148,7 +149,9 @@ function shown(screen, name) {
 /// gives a device that was turned to the left as the person holds it.
 function screencap() {
     const [program, ...args] = adb('exec-out', 'screencap -p')
-    const png = execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 })
+    return checkedPng(execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 }))
+}
+function checkedPng(png) {
     assert.ok(png.subarray(1, 4).toString() === 'PNG' && png.subarray(-8, -4).toString() === 'IEND', 'incomplete Android screenshot')
     return png
 }
@@ -492,10 +495,31 @@ try {
                     if (message.seq) answers.set(message.seq, message.type)
                 }
             }
+            // This socket's challenge is separate from the timed scroll. Keep
+            // accepting its JPEGs while Android and ffmpeg supply each sample.
+            const decode = async (data, codec, remaining) => {
+                const task = run('ffmpeg', greyArgs(codec), { encoding: 'buffer', maxBuffer: 1 << 28, timeout: remaining() })
+                const sent = new Promise((resolve, reject) => {
+                    task.child.stdin.once('error', reject)
+                    task.child.stdin.end(data, resolve)
+                })
+                const [{ stdout }] = await Promise.all([task, sent])
+                return stdout.subarray(-WIDE * HIGH)
+            }
+            const capture = async remaining => {
+                const [program, ...args] = adb('exec-out', 'screencap -p')
+                const { stdout } = await run(program, args, { env, encoding: 'buffer', maxBuffer: 1 << 26, timeout: remaining() })
+                return decode(checkedPng(stdout), 'png', remaining)
+            }
+            const display = remaining => {
+                const latest = frames.at(-1)
+                assert.equal(latest.codec, 'jpeg')
+                return decode(latest.data, 'jpeg', remaining)
+            }
             try {
                 await until('an emulator picture in the dashboard', 150, () => frames.length)
                 assert.equal(frames[0].codec, 'jpeg')
-                const home = await viewer.dashboardPicture(captured, () => shown(viewer))
+                const home = await viewer.dashboardPicture(capture, display)
                 assert.match(await resumed(), /launcher/i)
                 let seq = 0
                 for (let n = 0; n <= 12; n++) {
@@ -506,7 +530,7 @@ try {
                 }
                 await until('the swipe', 15, () => answers.size === seq)
                 assert.ok([...answers.values()].every(answer => answer === 'accepted'))
-                const drawer = await viewer.dashboardPicture(captured, () => shown(viewer), home)
+                const drawer = await viewer.dashboardPicture(capture, display, home)
                 const movement = (key) => compare(drawer[key], home[key]).apart.toFixed(1)
                 say(`      one swipe moved Android by ${movement('device')} and the dashboard by ${movement('shown')}`)
                 assert.match(await resumed(), /launcher/i)
