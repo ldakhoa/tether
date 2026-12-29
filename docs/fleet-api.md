@@ -3904,6 +3904,7 @@ mean that it is not over.
 | --- | --- | --- |
 | sessionId | string? | The device. Send it with `revision`, or one of `candidates` and `match` instead. |
 | revision | string? | Its revision. |
+| preloadBuildId | integer? | With `sessionId` and `revision`, check this positive library build ID for the booted device before booking and at grant. A missing, closed or incompatible build fails with `requirements`. This never installs a build or imports a URL. |
 | candidates | [object]? | 1 to 15 different devices, any of which will do. |
 | candidates[].sessionId | string | The device. |
 | candidates[].revision | string | Its revision. |
@@ -4354,6 +4355,7 @@ booking.
 | items[].device.kind | string | Its kind. |
 | items[].device.osVersion | string\|null | Its system version. |
 | items[].device.model | string\|null | Its model. |
+| items[].device.metro | Metro | The granted device's route, as in a receipt. |
 | items[].expiresAt | integer\|null | As in a receipt. |
 | items[].code | string\|null | As in a receipt. |
 | items[].reason | string\|null | As in a receipt. |
@@ -4376,6 +4378,7 @@ booking.
 | items[].attachBy | integer\|null | As in a receipt. |
 | items[].label | string\|null | As in a receipt. |
 | items[].agentLabel | string? | As in a receipt. |
+| items[].preloadBuildId | integer? | The owner's requested build, as in a receipt. |
 | items[].meta | map? | As in a receipt. |
 | items[].handover | "open"\|"attached"\|null | As in a receipt. |
 | items[].browserScreen | boolean? | True when the dashboard can open this reserved emulator. |
@@ -4434,6 +4437,7 @@ What other people hold is not here, for an administrator either: they have
 | items[].device.kind | string | Its kind. |
 | items[].device.osVersion | string\|null | Its system version. |
 | items[].device.model | string\|null | Its model. |
+| items[].device.metro | Metro | The granted device's route, as in a receipt. |
 | items[].expiresAt | integer\|null | As in a receipt. |
 | items[].code | string\|null | As in a receipt. |
 | items[].reason | string\|null | As in a receipt. |
@@ -4456,6 +4460,7 @@ What other people hold is not here, for an administrator either: they have
 | items[].attachBy | integer\|null | As in a receipt. |
 | items[].label | string\|null | As in a receipt. |
 | items[].agentLabel | string? | As in a receipt. |
+| items[].preloadBuildId | integer? | The owner's requested build, as in a receipt. |
 | items[].meta | map? | As in a receipt. |
 | items[].handover | "open"\|"attached"\|null | As in a receipt. |
 | items[].serviceTier | object | As in a receipt. |
@@ -6943,13 +6948,13 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | platform | string | `ios` or `android`. |
 | bundle_id | string | The bundle id or package name. |
 | process_name | string | The process name the app runs as. |
-| version_name | string | The version shown: an edit if there is one, else the file's. |
-| build_number | string | The build number shown, likewise. |
+| version_name | string\|null | The edited version or the one in the file. `null` if neither is available. |
+| build_number | string\|null | The edited build number or the one in the file. `null` if neither is available. |
 | version_label | string\|null | A label shown beside the version, if one was given. |
 | status_label | string\|null | The review status: `Backlog`, `In Progress`, `Done` or `Rejected`. |
 | binary | object | What the file itself declares, whatever was edited. |
-| binary.version_name | string | The version in the file. |
-| binary.build_number | string | The build number in the file. |
+| binary.version_name | string\|null | The version in the file, or `null` if absent. |
+| binary.build_number | string\|null | The build number in the file, or `null` if absent. |
 | abis | [string]\|null | The ABIs of an APK's native libraries; empty when it has no native code, `null` for an iOS build or one uploaded before the hub read them. |
 | target | "simulator"\|"device"\|null | What an iOS build is made for; `null` for an APK, which serves both. |
 | minimum_os | string\|null | The oldest iOS version the app declares, if it does. |
@@ -7328,6 +7333,22 @@ sentence. `by` says whether the `hub` or the `mac` refused, and `missing_bytes`,
 For a signed-in member, a session in which a build from the library was installed also has
 `session.build`: `id`, `name`, `bundle_id`, `version_name`, `build_number` and `version_label`.
 
+### Shape `Metro`
+
+The private [Metro route](fleet-files-and-ports.md#reach-a-development-server-from-the-app)
+offered by a particular hold. The hub cannot check a listener on the runner. Only a successful
+`device_ports` check on the attached client reports `prepared`.
+
+**Fields**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| mechanism | "reverse"\|null | A private reverse rule or `null` without one. |
+| devicePort | integer | The app connects to port 8081 on the device's loopback interface. |
+| preparation | "unavailable"\|"unprepared"\|"check_client"\|"ended" | Whether a route is unavailable, needs preparation, must be checked on the attached client or belonged to a hold that ended. |
+| prerequisites | [string] | What the runner needs for the route. |
+| next | string | The next action for this offer. |
+
 ### Shape `DeviceRow`
 
 A device as `GET /api/v1/devices` lists it. A Mac that is paused for agents, disposable workers and
@@ -7376,6 +7397,7 @@ the labels where the operator declared something else than the Mac measured. A d
 | pools | [string]? | The names the operator gave groups that its Mac is in. Left out when there is none. |
 | watching | boolean? | `false` when nobody may open a live view of it; otherwise left out. |
 | hostSystem | "linux-x86_64"\|"linux-arm64"? | What the machine that has it runs when that is not a Mac. |
+| metro | Metro? | The offered route on a connected device, subject to its pool and the actual grant. A stale revision reports `unavailable`. An operator's `metro=yes` label alone proves no route. |
 | startSeconds | integer? | The longest a start of it may take, when its Mac allows more than the usual 360 seconds. |
 | hidden | boolean | Whether the team hid it. |
 | favorite | boolean | Whether the token's owner marked it. |
@@ -7444,6 +7466,7 @@ so ask for the status again while it is `saving`; the booking's events do not te
 | code | string\|null | While `pending`, what it waits for, such as `held` or `host_pressure`; once over, why it ended, such as `queue_expired`, `create_failed`, `attach_expired`, `hold_ended` or `ended_by_operator`. See the [codes](#codes). |
 | label | string\|null | What you said the booking is for. |
 | agentLabel | string? | The name the booking's `tether-agent-label` header gave. Left out of the answer to somebody the booking was [handed to](#post-apiv1bookingsidhandover). |
+| preloadBuildId | integer? | The owner's requested library build, kept when the same request is repeated. Omitted for a guest. An install still needs explicit approval. |
 | meta | map? | The `meta` you booked with, when you sent any. Left out of the answer to somebody the booking was [handed to](#post-apiv1bookingsidhandover). |
 | sessionId | string\|null | The device; `null` until the hub chose one. |
 | revision | string\|null | Its revision. |
@@ -7454,6 +7477,7 @@ so ask for the status again while it is `saving`; the booking's events do not te
 | device.kind | string | `simulator`, `emulator` or `physical`. |
 | device.osVersion | string\|null | Its system version. |
 | device.model | string\|null | Its model. |
+| device.metro | Metro | The granted device's route. A guest without port rights sees `unavailable`. |
 | serviceTier | object | The services of the device. |
 | serviceTier.asked | object\|null | What the booking asked for. |
 | serviceTier.asked.name | string | The tier. |

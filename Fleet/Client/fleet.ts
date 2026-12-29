@@ -69,6 +69,15 @@ export interface Pin {
   revision: string;
 }
 
+/** A hub can describe the private route. Only the attached client can test its local Metro. */
+export interface Metro {
+  mechanism: 'reverse' | null;
+  devicePort: 8081;
+  preparation: 'unavailable' | 'unprepared' | 'check_client' | 'ended';
+  prerequisites: string[];
+  next: string;
+}
+
 export interface Device extends Pin {
   host: string;
   name: string;
@@ -77,6 +86,7 @@ export interface Device extends Pin {
   agentDraining?: boolean;
   agentHeld?: boolean;
   workerImage?: string;
+  metro?: Metro;
   /** What the Mac measured of the device. A trait it did not measure is left out. */
   traits?: Traits;
   /** The operator's inventory, including the worker's physical location when known. */
@@ -189,6 +199,8 @@ export type Selection = Terms & (
 
 export interface Terms {
   runId?: string;
+  /** With sessionId and revision, check this approved library build. Installing it is separate. */
+  preloadBuildId?: number;
   /** Traits to recheck at grant, including for a pin or a list of candidates. */
   require?: string;
   /** Left out, the hub's own default length applies; a hub without one refuses the booking. */
@@ -235,7 +247,9 @@ export interface Receipt {
   /** What the operator's admission program gave the booking; 0 without one. */
   priority?: number;
   /** The device this booking has; null while the hub chooses. An older hub leaves it out. */
-  device?: { host: string; name: string; platform: string; kind: string | null; osVersion: string | null; model: string | null } | null;
+  device?: { host: string; name: string; platform: string; kind: string | null; osVersion: string | null; model: string | null; metro?: Metro } | null;
+  /** The build requested for this pin. This says nothing about whether it was installed. */
+  preloadBuildId?: number;
   /** The tier asked for, what the Mac says the device runs in, and what a start confirmed. */
   serviceTier?: { asked: ServiceTier | null; reported: unknown; confirmed: unknown };
   label?: string | null;
@@ -689,12 +703,20 @@ function tier(value: unknown): boolean {
     || (names(list) && new Set(list).size === list.length && (value.name !== 'stock' || list.length === 0)));
 }
 
+function metro(value: unknown): value is Metro {
+  return object(value) && value.devicePort === 8081 && names(value.prerequisites) && typeof value.next === 'string'
+    && (value.mechanism === null ? value.preparation === 'unavailable'
+      : value.mechanism === 'reverse' && (value.preparation === 'unprepared'
+        || value.preparation === 'check_client' || value.preparation === 'ended'));
+}
+
 function device(value: unknown): value is Device {
   return object(value) && pinned(value) && typeof value.host === 'string' && typeof value.name === 'string'
     && typeof value.platform === 'string' && typeof value.busy === 'boolean'
     && (value.agentDraining === undefined || typeof value.agentDraining === 'boolean')
     && (value.agentHeld === undefined || typeof value.agentHeld === 'boolean')
     && (value.workerImage === undefined || typeof value.workerImage === 'string')
+    && (value.metro === undefined || metro(value.metro))
     && (value.traits === undefined || object(value.traits))
     && (value.declared === undefined || (object(value.declared)
       && Object.values(value.declared).every(item => typeof item === 'string')
@@ -1050,6 +1072,8 @@ export function fleetClient(origin: string, token: string, options: ClientOption
     // Only a hub that chooses devices leaves the device out, and then it says what it answers with.
     const choosing = data.kind === 'booking' && data.sessionId == null && data.revision == null;
     if (!states.some(s => s === data.status) || !(pinned(data) || choosing)) throw new FleetError();
+    if (data.preloadBuildId !== undefined && (!count(data.preloadBuildId) || data.preloadBuildId === 0)) throw new FleetError();
+    if (object(data.device) && data.device.metro !== undefined && !metro(data.device.metro)) throw new FleetError();
     if (data.grant != null && data.grant !== 'ready' && data.grant !== 'waiting' && data.grant !== 'refused') throw new FleetError();
     for (const key of ['leaseSeconds', 'maxLeaseSeconds', 'attachBy', 'expiresAt', 'queuePosition', 'waitSeconds', 'queueMs', 'attachMs', 'readyMs', 'firstReplyMs', 'bootReplyMs', 'firstFrameMs', 'grantedMs']) {
       const value = data[key];
@@ -1113,10 +1137,11 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       return report as unknown as FleetStatus;
     },
     async create(id: string, selection: Selection, signal?: AbortSignal) {
-      const { sessionId, revision, require, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn, follows, runId, metadata, serviceTier, label, meta } = selection;
+      const { sessionId, revision, require, preloadBuildId, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn, follows, runId, metadata, serviceTier, label, meta } = selection;
       if (runId !== undefined) checkId(runId);
       check(require === undefined || (typeof require === 'string' && require.length > 0 && require.length <= 512));
       const which = chosen(selection);
+      check(preloadBuildId === undefined || (sessionId !== undefined && count(preloadBuildId) && preloadBuildId > 0));
       check(serviceTier === undefined || tier(serviceTier));
       check(label === undefined || (typeof label === 'string' && label.trim() === label
         && !/\p{Cc}/u.test(label) && label.length > 0 && Array.from(label).length <= 80));
@@ -1131,7 +1156,8 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       }
       check(metadata === undefined || pairs(metadata));
       check(meta === undefined || shortPairs(meta));
-      const result = await booking(id, '', { ...which, require, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn: untilMyTurn || undefined, follows, runId, metadata, serviceTier, label, meta }, signal);
+      const result = await booking(id, '', { ...which, require, preloadBuildId, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn: untilMyTurn || undefined, follows, runId, metadata, serviceTier, label, meta }, signal);
+      if (result.status !== 'interrupted' && result.preloadBuildId !== preloadBuildId) throw new FleetError();
       if (sessionId !== undefined && result.status !== 'interrupted' && (result.sessionId !== sessionId || result.revision !== revision)) throw new FleetError();
       return result;
     },

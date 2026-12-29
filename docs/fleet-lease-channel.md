@@ -34,6 +34,11 @@ you do not know. The device's row may also list `screen`, which is
 `baselines`, which is [a request on the hold](fleet-device-protocol.md). Neither is ever in this
 `allow`.
 
+The grant may also include `"metro":true` when the host and pool permit private reverse port
+8081 on this device. The explicit Metro check needs both that flag and `ports` before the
+client contacts its own listener. An absent flag leaves the check unavailable. The existing
+manual port rules still follow `allow` and the host and pool port lists.
+
 | Status | When |
 | --- | --- |
 | 101 | The channel is open. |
@@ -250,6 +255,9 @@ A channel needs a hub and a Mac that have it.
   `failed` with the reason.
 - A Mac says `lease_port_list_v1` when it keeps to a pool's list of ports. A pool with such a list
   gives `ports` only to a hold of such a Mac.
+- `lease_metro_v1` alongside `lease_ports_v1` says the host permits a reverse rule for port 8081.
+  The hub checks the pool too. A runner must still obtain a private grant, check its local Metro
+  and ask the host to open the rule. An older host without this signal can still offer ordinary port rules.
 - New requests, codes and words of `allow` are added. An older Mac answers a request it does not
   know with `invalid_request`.
 

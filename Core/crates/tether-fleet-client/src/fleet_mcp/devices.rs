@@ -250,10 +250,14 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
     if access.installs && !access.physical {
         fetched::schema(&mut connect_fields);
     }
-    if access.installs && !access.share_live {
+    if access.share_live && access.installs {
+        connect_fields["bookingId"]["description"] = json!(
+            "Attach a reserved booking once. With sharing, omit preloadBuildId and installUrl, give the user watchUrl, then use install_app with the approved buildId."
+        );
+    } else if access.installs {
         connect_fields["preloadBuildId"] = json!({
             "type":"integer","minimum":1,
-            "description":"Only with explicit install permission. Attach a reserved booking on a booted device and install this library build once, subject to Mac approval. Requires bookingId and revision. Omit capture. Never retry an uncertain install."
+            "description":"Only with explicit install permission. Attach a reserved booking on a booted device and install this library build once, subject to Mac approval. Give bookingId and the exact approved build ID. Omit capture, installUrl and live sharing. Never retry an uncertain install."
         });
     }
     add(
@@ -1076,9 +1080,35 @@ impl Devices {
         self.state.lock().await.current.is_some()
     }
 
-    /// Why no device can be booked now: another call runs, or a device is held already.
+    /// Whether this connection shares a live view.
     pub(super) fn shares_live(&self) -> bool {
         self.share_live
+    }
+
+    /// Reject before changing a queue, fetching a package or consuming an attachment.
+    pub(super) fn check_preload(&self, arguments: &Map<String, Value>) -> Result<(), McpError> {
+        let Some(build) = arguments.get("preloadBuildId") else {
+            return Ok(());
+        };
+        if self.share_live {
+            return Err(McpError::invalid_params(
+                "With live sharing, connect without preloadBuildId or installUrl. Give the user watchUrl, then call install_app with --allow-installs and the approved buildId.",
+                None,
+            ));
+        }
+        if !self.tools.iter().any(|tool| tool.name == "install_app")
+            || !arguments.contains_key("bookingId")
+            || build.as_i64().is_none_or(|id| id <= 0)
+            || ["capture", "installUrl", "installSha256", "reset"]
+                .iter()
+                .any(|key| arguments.contains_key(*key))
+        {
+            return Err(McpError::invalid_params(
+                "Preload needs --allow-installs, a reserved bookingId and a positive library preloadBuildId. Omit capture, reset and installUrl.",
+                None,
+            ));
+        }
+        Ok(())
     }
 
     /// Asks the Mac something light, so that a hold somebody still needs does not count as idle.
@@ -1106,6 +1136,7 @@ impl Devices {
         Err(ended)
     }
 
+    /// Why no device can be booked now: another call runs, or a device is held already.
     pub(super) fn occupied(&self) -> Option<CallToolResult> {
         match self.state.try_lock() {
             Err(_) => Some(failure(RUNNING)),
@@ -1203,6 +1234,9 @@ impl Devices {
         cancel: &CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         let mut install = None;
+        if name == "connect_device" {
+            self.check_preload(&arguments)?;
+        }
         // A request that names no device is refused below, before anything is downloaded.
         if name == "connect_device"
             && arguments
@@ -2704,7 +2738,18 @@ mod tests {
             };
             let args = json!({"sessionId":id,"revision":revision,"bookingId":crate::library::booking_id(),"preloadBuildId":17});
             if !allowed {
-                assert!(connect(args).await.is_err());
+                let error = connect(args).await.unwrap_err();
+                if share_live {
+                    for word in ["watchUrl", "install_app"] {
+                        assert!(error.message.contains(word));
+                        assert!(
+                            spec.input_schema["properties"]["bookingId"]["description"]
+                                .as_str()
+                                .unwrap()
+                                .contains(word)
+                        );
+                    }
+                }
                 continue;
             }
             for invalid in [

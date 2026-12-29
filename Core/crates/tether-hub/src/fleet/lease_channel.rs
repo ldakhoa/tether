@@ -55,6 +55,37 @@ pub(crate) struct ChannelTarget {
 }
 
 impl AgentLease<'_> {
+    /// What to offer before dispatch. The listing may already be using a newer pool.
+    /// A reservation describes the route but cannot open a channel.
+    pub(crate) fn reserved_metro(&self) -> bool {
+        let registry = lock(&self.shared.registry);
+        let hosts = lock(&self.shared.hosts);
+        let Some(host) = hosts.get(self.host) else {
+            return false;
+        };
+        let Some(AgentSlot::Active {
+            purpose: super::AgentPurpose::Automation,
+            phase: AgentPhase::Reserved,
+            revision,
+            rules,
+            cancelled,
+            ..
+        }) = host.agent_leases.get(self.device)
+        else {
+            return false;
+        };
+        let mac = Shared::mac_id(&registry.fleet, host);
+        host.connection == self.connection
+            && !self.disconnected.is_cancelled()
+            && !self.expired()
+            && !cancelled.is_cancelled()
+            && revision == &self.revision
+            && host.matches_agent(self.device, revision)
+            && super::host_current(&registry.fleet, self.host, &host.token_hash)
+            && Shared::metro_port(rules, mac, host)
+            && Shared::lease_allow(rules, mac, host).contains(&Feature::Ports.name())
+    }
+
     /// The hold this lease was dispatched as, once its agent circuit was sent.
     pub(crate) fn channel_target(&self) -> Option<ChannelTarget> {
         Some(ChannelTarget {
@@ -86,6 +117,14 @@ impl Shared {
             .filter(|&&feature| !(named && feature == Feature::Egress))
             .map(|feature| feature.name())
             .collect()
+    }
+
+    /// The additional port restriction for Metro. The hold must also allow ports.
+    pub(super) fn metro_port(rules: &Pools, mac: Option<&str>, host: &LiveHost) -> bool {
+        host.lease_metro
+            && rules
+                .lease_ports(mac)
+                .is_none_or(|ports| ports.contains(tether_hub_link::protocol::METRO_PORT))
     }
 
     /// What a pool row calls the Mac of `host`.
@@ -128,17 +167,28 @@ impl Shared {
     /// Mac's pool. Never what a device row says, which the Mac wrote. Adb, commands and egress
     /// only on Android.
     pub(crate) fn lease_allowed(&self, target: &ChannelTarget, android: bool) -> Vec<Feature> {
+        self.lease_permissions(target, android).0
+    }
+
+    /// Resolve the channel features and Metro port against the same hold and pool snapshot.
+    pub(crate) fn lease_permissions(
+        &self,
+        target: &ChannelTarget,
+        android: bool,
+    ) -> (Vec<Feature>, bool) {
         let fleet = self.fleet();
         let hosts = lock(&self.hosts);
         let Some(host) = hosts.get(&target.host).filter(|host| holds(host, target)) else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let rules = self.rules_of(host, &target.device);
-        Self::lease_allow(&rules, Self::mac_id(&fleet, host), host)
+        let mac = Self::mac_id(&fleet, host);
+        let allow = Self::lease_allow(&rules, mac, host)
             .into_iter()
             .filter_map(Feature::parse)
             .filter(|feature| android || !feature.is_android_only())
-            .collect()
+            .collect();
+        (allow, Self::metro_port(&rules, mac, host))
     }
 
     /// Whether Mac `host` itself offers anything of what is `wanted`, whatever the pools say.
