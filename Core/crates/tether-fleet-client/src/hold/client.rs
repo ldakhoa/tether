@@ -986,9 +986,12 @@ pub(super) fn wait_until_free(store: &Store, name: &str, limit: Duration) -> boo
     true
 }
 
+/// How long a holder that wrote down its end may take to exit and free its name.
+pub(super) const EXIT_WAIT: Duration = Duration::from_secs(5);
+
 /// Whether another holder has the name. One whose record says it ended is about to exit, so it gets
 /// up to `limit` to free the name: `device status` may already have shown the hold as ended.
-fn name_taken(store: &Store, name: &str, limit: Duration) -> bool {
+pub(super) fn name_taken(store: &Store, name: &str, limit: Duration) -> bool {
     let start = std::time::Instant::now();
     while store.alive(name) {
         let ending = store
@@ -1874,7 +1877,7 @@ fn connect(
     store.socket(&name).map_err(usage)?;
     // A machine that connects a name per job keeps only a day of ended sessions.
     store.prune(PRUNE_AFTER);
-    if name_taken(store, &name, Duration::from_secs(5)) {
+    if name_taken(store, &name, EXIT_WAIT) {
         return Err(usage(format!(
             "{name} is already held or connecting on this machine. Run tether-fleet device disconnect {name} first, or choose another NAME."
         )));
