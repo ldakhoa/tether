@@ -1,6 +1,6 @@
 //! Bind publication to this invocation's parsed bytes, never to a previous
 //! run report, an edited file or an agent's opinion about a missing check.
-use super::{Action, Converter, Environment, FORMAT, code, files, stage};
+use super::{Action, Converter, Environment, FORMAT, convert, files, stage};
 use crate::flow::{Flow, fleet::Fleet, format};
 use crate::spec::Parsed;
 use serde_json::{Value, json};
@@ -125,11 +125,15 @@ impl Promotion {
             .into_iter()
             .find(|kind| files::accepts(path, kind))
             .ok_or("Choose one original Swift, Espresso or Appium source file.")?;
-        let mut inputs = files::discover(&[source.to_owned()], None, kind)?;
-        if inputs.len() != 1 || !path.is_file() || inputs[0].report != Path::new(flow) {
-            return Err("Use the matching code report under .tether/import.".into());
+        let inputs = files::discover(&[source.to_owned()], None, kind)?;
+        if inputs.len() != 1 || !path.is_file() {
+            return Err("Choose one original source file.".into());
         }
-        let paths = inputs.remove(0);
+        let mut outcome = convert(inputs, kind, &Environment::cli(&[])?)?
+            .into_iter()
+            .find(|item| item.paths.report == Path::new(flow))
+            .ok_or("Use the matching code report under .tether/import.")?;
+        let paths = &outcome.paths;
         let target = Path::new(".tether/verified").join(paths.flow.file_name().unwrap());
         if files::existing(&target)?.is_some() {
             return Err("Keep or move the existing verified flow before replay.".into());
@@ -143,7 +147,11 @@ impl Promotion {
         if report["checksum"] != checksum {
             return Err("Review this version of the report and its original source first.".into());
         }
-        let mut outcome = code::review(paths, format);
+        // Java and Kotlin can be Espresso or Appium. The source extension
+        // pins the path but only the existing report tells us which format.
+        if format != kind {
+            outcome = convert(vec![outcome.paths], format, &Environment::cli(&[])?)?.remove(0);
+        }
         files::publish(
             std::slice::from_mut(&mut outcome),
             files::Writing::Resume,

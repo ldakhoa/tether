@@ -596,7 +596,7 @@ The [path and overwrite rules](#import-a-mobile-yaml-suite) also apply here. Omi
 
 **Expect exit 1 and a report, not a runnable flow.** Fleet MCP can walk you through the review with
 `get_testing_guide` and `{"topic":"migration"}`. Open
-`.tether/import/LoginTests.report.json`. `testLines` suggests where tests start. Look up
+the path in each `report` field. `testLines` suggests where tests start. Look up
 `origin.line` in the original file (lines start at 1). A `candidate` contains a proposed
 native `step`, for example `app.buttons["login"].tap()` suggests `{"tap":{"id":"login"}}`.
 The report includes paths and literal selector IDs, so keep it local. It omits typed values
@@ -616,10 +616,11 @@ concatenate candidates across tests or replace value checks with visibility chec
    the original test before saving. If a check cannot be expressed, keep the original test
    and record the gap. Run `flow check` and replay any edited YAML before relying on it.
 
-### Convert a single Swift UI test
+### Convert Swift UI tests
 
-For a file like `HomeTests.swift`, Fleet can propose a whole flow offline. It reads the Swift
-source without building the test target or starting a helper.
+Fleet can propose a separate flow for each test method in a Swift file. It reads the source
+without building the test target or starting a helper. For example, save this test as
+`HomeTests.swift`.
 
 ```swift
 import XCTest
@@ -658,14 +659,44 @@ tether-fleet flow run .tether/import/HomeTests.report.json \
 A passing replay with confirmed release saves `.tether/verified/HomeTests.yaml`. Editing the
 source or the report invalidates the review.
 
-Use one `XCTestCase` with one test and one statement per line. Declare `let app` in the
-class or the test. An explicit `XCUIApplication(bundleIdentifier: "com.example.Notes")`
-requires that exact bundle on replay. A simple `setUp()` or `setUpWithError()` may set
-`continueAfterFailure = false` and launch a class property. Launch once. The body can tap
-or double-tap elements by literal identifier and must have at least one `XCTAssertTrue`
-checking `exists` or `waitForExistence(timeout:)` with a literal timeout. If a draft is
-missing, review the gaps manually. Tests with custom setup, helpers, branching or typed
-input still need review.
+Now add a second method inside the class.
+
+```swift
+func testEdit() {
+    let app = XCUIApplication()
+    app.launch()
+    app.cells["note"].press(forDuration: 1.25)
+    XCTAssertTrue(app.buttons["edit"].exists)
+}
+```
+
+Preview the file again with `--preview --json`. For several methods Fleet lists one result
+per test in source order. The `test` field includes the class name, so another class can also
+have a `testEdit`. Run the import without `--preview` to write separate reports such as
+`.tether/import/HomeTests.HomeTests.testEdit.report.json`. Use that report and its own
+reviewed checksum in the replay command above. The verified copy keeps the same stem.
+Never reuse an earlier single-test report. Every report identifies the entire source
+revision, including shared setup. After an edit, review the new reports before replay.
+
+Use `--resume --limit 1` to write one new report at a time. The batch limit of 500 applies
+to the expanded tests. Conflicting output names, including names differing only by case,
+stop the batch before writing. The [overwrite rules](#preview-and-resume-an-import)
+apply to each report.
+
+Use `import XCTest`, plain `XCTestCase` classes and one declaration or statement per line.
+Declare `let app` in the class or the test. An explicit
+`XCUIApplication(bundleIdentifier: "com.example.Notes")` requires that exact bundle on replay.
+Launch once per test, either in the method or in a shared `setUp()` or `setUpWithError()`
+using the class property. Setup may set `continueAfterFailure = false` before launch.
+After launch, use literal identifiers for taps, double taps and presses lasting 1 to 60,000
+whole milliseconds. Each test body must check `exists` or `waitForExistence(timeout:)`
+with `XCTAssertTrue` and a literal timeout where needed.
+
+A helper call, branch, loop, typed input or unsupported assertion leaves a gap at the
+original line. Review that method manually. Other methods can still have drafts.
+Unsupported shared setup affects the entire class. If Fleet cannot identify the test
+boundaries safely, it keeps a single file report for manual review. A draft never means
+the test passed.
 
 ## Import a mobile YAML suite
 
@@ -867,7 +898,7 @@ tether-fleet flow import --from appium tests/ --out review \
 Use `--repair-agent` to distinguish the executable from Tether's `--agent`
 identity. Confirm execution with `--yes`. The default batch limit with a helper
 is one new report. A gap-free conversion consumes a place in the batch but
-never starts the helper. Each incomplete file gets one request with a time
+never starts the helper. Each incomplete report gets one request with a time
 limit of 1 to 600 seconds, default 60. Standard error is discarded. A failed
 program, timeout or invalid response stops the import with exit 2. Earlier
 reports remain available for `--resume`. Resume keeps saved decisions even
@@ -929,8 +960,8 @@ and the test's setup. The proposal starts with a fresh worker and a launch.
 Check every ID and assertion. In particular, a Swift existence query
 becomes a visibility check, and a label can look like an identifier.
 If these assumptions change the test, keep the original and capture the
-missing behavior. Multiple tests, private input, unknown helpers, branches
-and unsupported checks need manual review. Extract a single test body or
+missing behavior. Multiple tests in one report, private input, unknown
+helpers, branches and unsupported checks need manual review. Extract a single test body or
 use a simple one-line Python, Swift, Kotlin or Java test declaration.
 
 Only after reviewing the report, supply its exact `checksum` as

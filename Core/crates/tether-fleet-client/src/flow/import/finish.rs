@@ -434,20 +434,24 @@ fn finish(parsed: &Parsed, as_json: bool, token: Option<&str>) -> Result<i32, Pr
         if outcome.report["complete"] == true {
             continue;
         }
-        if outcome.report["draft"]["steps"][0]["launch"]["bundle_id"]
-            .as_str()
-            .is_some_and(|bundle| bundle != app)
-        {
-            return Err(
-                "The selected build is for a different app than this test launches.".into(),
-            );
-        }
         let units = units::units(outcome).ok_or_else(|| {
             format!(
                 "Cannot read {} as a source.",
                 outcome.paths.source.display()
             )
         })?;
+        if outcome.report["draft"]["steps"][0]["launch"]["bundle_id"]
+            .as_str()
+            .is_some_and(|bundle| bundle != app)
+            || outcome.report["source"]["format"] == "xcuitest"
+                && units
+                    .iter()
+                    .any(|unit| super::code::swift_app_mismatch(&unit.source, &app))
+        {
+            return Err(
+                "The selected build is for a different app than this test launches.".into(),
+            );
+        }
         for unit in units {
             let plan = plan(&unit, &outcome.report, parsed.has("accept-dropped"))?;
             jobs.push(Job {
