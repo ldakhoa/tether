@@ -4315,6 +4315,7 @@ booking.
 | items[].device.kind | string | Its kind. |
 | items[].device.osVersion | string\|null | Its system version. |
 | items[].device.model | string\|null | Its model. |
+| items[].device.metro | Metro | The granted device's route, as in a receipt. |
 | items[].expiresAt | integer\|null | As in a receipt. |
 | items[].code | string\|null | As in a receipt. |
 | items[].reason | string\|null | As in a receipt. |
@@ -4337,6 +4338,7 @@ booking.
 | items[].attachBy | integer\|null | As in a receipt. |
 | items[].label | string\|null | As in a receipt. |
 | items[].agentLabel | string? | As in a receipt. |
+| items[].preloadBuildId | integer? | The owner's requested build, as in a receipt. |
 | items[].meta | map? | As in a receipt. |
 | items[].handover | "open"\|"attached"\|null | As in a receipt. |
 | items[].browserScreen | boolean? | True when the dashboard can open this reserved emulator. |
@@ -4395,6 +4397,7 @@ What other people hold is not here, for an administrator either: they have
 | items[].device.kind | string | Its kind. |
 | items[].device.osVersion | string\|null | Its system version. |
 | items[].device.model | string\|null | Its model. |
+| items[].device.metro | Metro | The granted device's route, as in a receipt. |
 | items[].expiresAt | integer\|null | As in a receipt. |
 | items[].code | string\|null | As in a receipt. |
 | items[].reason | string\|null | As in a receipt. |
@@ -4417,6 +4420,7 @@ What other people hold is not here, for an administrator either: they have
 | items[].attachBy | integer\|null | As in a receipt. |
 | items[].label | string\|null | As in a receipt. |
 | items[].agentLabel | string? | As in a receipt. |
+| items[].preloadBuildId | integer? | The owner's requested build, as in a receipt. |
 | items[].meta | map? | As in a receipt. |
 | items[].handover | "open"\|"attached"\|null | As in a receipt. |
 | items[].serviceTier | object | As in a receipt. |
@@ -6901,13 +6905,13 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | platform | string | `ios` or `android`. |
 | bundle_id | string | The bundle id or package name. |
 | process_name | string | The process name the app runs as. |
-| version_name | string | The version shown: an edit if there is one, else the file's. |
-| build_number | string | The build number shown, likewise. |
+| version_name | string\|null | The edited version or the one in the file. `null` if neither is available. |
+| build_number | string\|null | The edited build number or the one in the file. `null` if neither is available. |
 | version_label | string\|null | A label shown beside the version, if one was given. |
 | status_label | string\|null | The review status: `Backlog`, `In Progress`, `Done` or `Rejected`. |
 | binary | object | What the file itself declares, whatever was edited. |
-| binary.version_name | string | The version in the file. |
-| binary.build_number | string | The build number in the file. |
+| binary.version_name | string\|null | The version in the file, or `null` if absent. |
+| binary.build_number | string\|null | The build number in the file, or `null` if absent. |
 | abis | [string]\|null | The ABIs of an APK's native libraries; empty when it has no native code, `null` for an iOS build or one uploaded before the hub read them. |
 | target | "simulator"\|"device"\|null | What an iOS build is made for; `null` for an APK, which serves both. |
 | minimum_os | string\|null | The oldest iOS version the app declares, if it does. |
