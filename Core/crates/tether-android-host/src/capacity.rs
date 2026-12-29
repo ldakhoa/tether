@@ -70,7 +70,13 @@ impl Room {
 /// Free disk space where `folder` is, or where the nearest folder above it that exists is.
 pub fn free_disk(folder: &Path) -> Option<u64> {
     let existing = folder.ancestors().find(|ancestor| ancestor.exists())?;
-    let path = CString::new(existing.as_os_str().as_encoded_bytes()).ok()?;
+    free_disk_at(existing)
+}
+
+/// Space on an existing filesystem. A missing engine root must never count the space on its
+/// parent, which may be a different disk.
+pub(crate) fn free_disk_at(folder: &Path) -> Option<u64> {
+    let path = CString::new(folder.as_os_str().as_encoded_bytes()).ok()?;
     let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: `path` is a valid C string and `stats` is written by statvfs before it is read.
     let stats = unsafe {
@@ -80,7 +86,7 @@ pub fn free_disk(folder: &Path) -> Option<u64> {
         stats.assume_init()
     };
     #[allow(clippy::unnecessary_cast)]
-    Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+    (stats.f_bavail as u64).checked_mul(stats.f_frsize as u64)
 }
 
 /// The machine's memory in bytes.
@@ -177,12 +183,25 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reading_disk_space_does_not_require_listing_the_engine_folder() {
+        use std::os::unix::fs::DirBuilderExt;
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("engine");
+        std::fs::DirBuilder::new().mode(0o000).create(&root).unwrap();
+        assert!(root.is_dir());
+        assert!(free_disk_at(&root).is_some());
+        std::fs::remove_dir(&root).unwrap();
+    }
+
     #[test]
     fn measures_this_machine() {
         let folder = tempfile::tempdir().unwrap();
         // The folder need not exist yet.
         let room = Room::now(&folder.path().join("not/made/yet"));
         assert!(room.free_disk.is_some());
+        assert!(free_disk_at(&folder.path().join("not/made/yet")).is_none());
         assert!(room.memory_pressure.is_some() || room.available_memory.is_some());
         assert!(total_memory().unwrap() > 1 << 30);
     }

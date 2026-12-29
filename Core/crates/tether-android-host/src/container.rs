@@ -20,7 +20,7 @@
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,15 +40,19 @@ use tokio::time::{Instant, sleep};
 use crate::HostError;
 use crate::adb::{Adb, AdbServer};
 use crate::avd::{self, GpuMode, Profile};
-use crate::capacity::Room;
+use crate::capacity::{Room, free_disk_at};
 use crate::emulator::{RETIRING, StartOptions, home_shows, renderer, screen_draws};
-use crate::engine::{ASK, Engine, Refused, engine_binder};
+use crate::engine::{ASK, About, Engine, Refused, engine_binder};
 use crate::gate::Gate;
 use crate::host::{BACKEND_ID, LeaseRequest, Made, RoomCheck, check_hardware, end_session};
 use crate::reader;
 use crate::sdk::{Sdk, SystemImage, host_abi, is_executable};
 use crate::session::{AndroidSession, SessionParts};
 use crate::world::{Recovery, World, is_worker_avd_name};
+
+mod storage;
+
+pub use storage::{DISK_VARIABLE, valid_reserve};
 
 /// What the `image` of a [`LeaseRequest`] begins with when it names a container image.
 pub const IMAGE_PREFIX: &str = "container/";
@@ -59,6 +63,7 @@ pub const USUAL_MEMORY_MB: u32 = 3072;
 const RECORD: &str = "container";
 /// On everything the engine keeps for a worker.
 const LABEL: &str = "dev.tether.fleet.device=1";
+const DEVICE_LABEL: &str = "dev.tether.fleet.device";
 /// The tag of a [`SystemImage`] that is a container.
 const TAG: &str = "container";
 /// How long the engine may take to make, start, stop or delete one container.
@@ -180,6 +185,16 @@ pub fn find_adb() -> Result<PathBuf, HostError> {
 /// Whether this machine can run `image`: an engine on this machine, binder in its kernel, and the
 /// image, for this processor. Nothing is downloaded.
 pub async fn check(engine: &Engine, image: &str) -> Result<(), HostError> {
+    check_with_reserve(engine, image, storage::DEFAULT_BYTES).await
+}
+
+async fn check_with_reserve(engine: &Engine, image: &str, bytes: u64) -> Result<(), HostError> {
+    let engine = engine.local().await?;
+    let about = check_image(&engine, image).await?;
+    storage::check(&engine, &about.root, bytes, None, free_disk_at).await
+}
+
+async fn check_image(engine: &Engine, image: &str) -> Result<About, HostError> {
     let about = engine.about().await?;
     if engine_binder(&about) == Some(false) {
         return Err(HostError::Setup(
@@ -210,12 +225,18 @@ pub async fn check(engine: &Engine, image: &str) -> Result<(), HostError> {
             "The image is for {architecture} processors, and this machine has another one."
         )));
     }
-    Ok(())
+    Ok(about)
 }
 
 /// What is wrong with this machine for running `images`, one sentence each. For `worker check`; not
 /// for an async thread.
 pub fn problems(images: &[String]) -> Vec<String> {
+    problems_with_reserve(images, None)
+}
+
+/// The same checks with the per-device reserve from the workers file.
+pub fn problems_with_reserve(images: &[String], bytes: Option<u64>) -> Vec<String> {
+    let bytes = bytes.unwrap_or(storage::DEFAULT_BYTES);
     let images = images.to_vec();
     let look = async move {
         let mut problems = Vec::new();
@@ -224,7 +245,7 @@ pub fn problems(images: &[String]) -> Vec<String> {
             Err(error) => problems.push(error.to_string()),
             Ok(engine) => {
                 for image in images {
-                    let error = check(&engine, &image).await.err();
+                    let error = check_with_reserve(&engine, &image, bytes).await.err();
                     problems.extend(error.map(|error| error.to_string()));
                 }
             }
@@ -308,12 +329,19 @@ enum Stand {
     Left(String),
 }
 
+struct Capacity {
+    room: RoomCheck,
+    available: fn(&Path) -> Option<u64>,
+    root: PathBuf,
+    bytes: u64,
+}
+
 struct Inner {
     world: World,
     engine: Engine,
     client: Adb,
     options: ContainerOptions,
-    room: RoomCheck,
+    capacity: Capacity,
     stand: Mutex<Stand>,
     /// One start, stop or deletion at a time.
     work: tokio::sync::Mutex<()>,
@@ -334,13 +362,16 @@ impl ContainerHost {
     /// Checks the machine, locks the folder, deletes what a crashed worker left behind and starts
     /// the private adb server.
     pub async fn open(options: ContainerOptions) -> Result<Self, HostError> {
-        let engine = Engine::find()?;
-        check(&engine, &options.image).await?;
+        let bytes = storage::reserve(std::env::var_os(DISK_VARIABLE).as_deref())?;
+        let engine = Engine::find()?.local().await?;
+        let about = check_image(&engine, &options.image).await?;
         let program = find_adb()?;
         let root = options.root.clone();
         let (world, recovery) = tokio::task::spawn_blocking(move || World::open(&root))
             .await
             .map_err(|error| HostError::Setup(error.to_string()))??;
+        // A crashed worker's own volume has to go before accounting for the next one.
+        storage::check(&engine, &about.root, bytes, None, free_disk_at).await?;
         let server = AdbServer::start(&world, &program).await?;
         let client = server.client();
         let devices = world.avd_home();
@@ -352,7 +383,12 @@ impl ContainerHost {
             Some(server),
             options,
             recovery,
-            room,
+            Capacity {
+                room,
+                available: free_disk_at,
+                root: about.root,
+                bytes,
+            },
         ))
     }
 
@@ -363,7 +399,7 @@ impl ContainerHost {
         server: Option<AdbServer>,
         options: ContainerOptions,
         recovery: Recovery,
-        room: RoomCheck,
+        capacity: Capacity,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -371,7 +407,7 @@ impl ContainerHost {
                 engine,
                 client,
                 options,
-                room,
+                capacity,
                 stand: Mutex::new(Stand::Empty),
                 work: tokio::sync::Mutex::default(),
                 retiring: AtomicBool::new(false),
@@ -395,7 +431,7 @@ impl ContainerHost {
     pub fn check(&self, request: &LeaseRequest) -> Result<(), HostError> {
         self.inner.admitted()?;
         self.inner.profile(request)?;
-        (self.inner.room)(request.memory_mb)
+        (self.inner.capacity.room)(request.memory_mb)
     }
 
     /// Makes the host's one device and leaves it shut down. When it cannot be made, nothing of it
@@ -525,7 +561,7 @@ impl Inner {
             ));
         }
         let profile = self.profile(request)?;
-        (self.room)(request.memory_mb)?;
+        (self.capacity.room)(request.memory_mb)?;
         let name = avd::new_name(self.options.test_names);
         // From here the device is the host's to delete.
         self.set(Stand::Left(name.clone()));
@@ -568,8 +604,12 @@ impl Inner {
             let network = ["network", "create", "--label", LABEL, name];
             self.engine.run(&network, WORK).await?;
         }
-        let volume = ["volume", "create", "--label", LABEL, name];
+        let claim = format!("{}={}", storage::CLAIM, self.capacity.bytes);
+        let volume = [
+            "volume", "create", "--label", LABEL, "--label", &claim, name,
+        ];
         self.engine.run(&volume, WORK).await?;
+        self.check_volume(name).await?;
         let arguments = arguments(name, &self.options.image, profile, request);
         let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
         self.engine.run(&arguments, WORK).await?;
@@ -640,6 +680,17 @@ impl Inner {
         }
     }
 
+    async fn check_volume(&self, name: &str) -> Result<(), HostError> {
+        storage::check(
+            &self.engine,
+            &self.capacity.root,
+            self.capacity.bytes,
+            Some(name),
+            self.capacity.available,
+        )
+        .await
+    }
+
     async fn power_on(&self, id: &str) -> Result<(), HostError> {
         let _work = self.work.lock().await;
         let crashed = matches!(&*self.stand(), Stand::Running(device, running)
@@ -655,7 +706,8 @@ impl Inner {
             }
             _ => return Err(DeviceError::DeviceNotFound(id.into()).into()),
         };
-        (self.room)(device.memory_mb)?;
+        (self.capacity.room)(device.memory_mb)?;
+        self.check_volume(id).await?;
         self.set(Stand::Starting(device.clone()));
         match self.boot(&device).await {
             Ok(running) => {
@@ -1151,6 +1203,27 @@ async fn pass(stream: TcpStream, engine: &Engine, name: &str) {
     }
 }
 
+/// A name in the worker's private directory is necessary, but a resource on the engine may have
+/// been replaced. Check the worker label on each part, even on a retry after partial cleanup.
+async fn owned_part(engine: &Engine, kind: &str, name: &str) -> Result<bool, HostError> {
+    let labels = if kind == "container" {
+        ".Config.Labels"
+    } else {
+        ".Labels"
+    };
+    let format = format!(r#"{{{{index {labels} "{DEVICE_LABEL}"}}}}"#);
+    match engine
+        .call(&[kind, "inspect", "--format", &format, name], ASK)
+        .await?
+    {
+        Err(Refused::Missing) => Ok(false),
+        Ok(label) if label == "1" => Ok(true),
+        _ => Err(HostError::Setup(format!(
+            "Cannot verify that the {kind} belongs to the worker. Inspect the local engine before recovery."
+        ))),
+    }
+}
+
 /// Deletes the container, its network and its volume. What is gone already is no error.
 async fn remove(engine: &Engine, name: &str) -> Result<(), HostError> {
     if !is_worker_avd_name(name) {
@@ -1158,20 +1231,27 @@ async fn remove(engine: &Engine, name: &str) -> Result<(), HostError> {
             "{name} is not a device a worker made."
         )));
     }
+    let engine = engine.local().await?;
+    engine.about().await?;
     let mut problem = None;
     // The engine may still be busy with the end of the container.
     for attempt in 0..4 {
         if attempt > 0 {
             sleep(Duration::from_secs(1)).await;
         }
+        // Refuse the whole cleanup before deleting anything if even one owner is unknown.
+        let container = owned_part(&engine, "container", name).await?;
+        let network = owned_part(&engine, "network", name).await?;
+        let volume = owned_part(&engine, "volume", name).await?;
         problem = None;
-        for part in [
-            &["rm", "--force", "--volumes", name][..],
-            &["network", "rm", name],
-            &["volume", "rm", name],
+        for (present, part) in [
+            (container, &["rm", "--force", "--volumes", name][..]),
+            (network, &["network", "rm", name]),
+            (volume, &["volume", "rm", name]),
         ] {
-            if let Err(Refused::Said(words)) = engine.call(part, WORK).await? {
+            if present && let Err(Refused::Said(words)) = engine.call(part, WORK).await? {
                 problem = Some(words);
+                break;
             }
         }
         if problem.is_none() {
@@ -1187,8 +1267,37 @@ async fn remove(engine: &Engine, name: &str) -> Result<(), HostError> {
 /// Deletes the container a crashed worker left, when the device in `folder` is one. For
 /// [`World`], which then deletes the folder; it stays when this fails. Not for an async thread.
 pub(crate) fn remove_left(folder: &Path, name: &str) -> Result<(), HostError> {
-    if fs::symlink_metadata(folder.join(RECORD)).is_err() {
-        return Ok(());
+    use std::io::{ErrorKind, Read};
+
+    let invalid = || {
+        HostError::Setup(
+            "Cannot verify the worker's container record. Inspect the slot before recovery.".into(),
+        )
+    };
+    match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if meta.is_dir() => {}
+        _ => return Err(invalid()),
+    }
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(folder.join(RECORD))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let meta = file.metadata()?;
+    // SAFETY: geteuid only reads the effective user ID.
+    let user = unsafe { libc::geteuid() };
+    if !meta.is_file() || meta.nlink() != 1 || meta.uid() != user || meta.mode() & 0o077 != 0 {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    file.take(3).read_to_end(&mut bytes)?;
+    if bytes != b"1\n" {
+        return Err(invalid());
     }
     remove_with(Engine::find()?, name)
 }
@@ -1262,6 +1371,27 @@ mod tests {
         fs::write(&program, text).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         Engine::new(program, Some(folder.to_owned()))
+    }
+
+    const LOCAL: &str = r#"case "$1" in
+        context) echo unix:///tmp/fake.sock; exit;;
+        info) echo '{"OSType":"linux"}'; exit;;
+    esac"#;
+
+    fn with_volume(folder: &Path, script: &str) -> Engine {
+        let volume = r#"case "$1 $2" in
+            'volume create') for name in "$@"; do :; done; echo "$name" > "$HOME/guest"; exit;;
+            'volume ls') cat "$HOME/guest"; exit;;
+            'volume inspect')
+                if [ "$3" != --format ]; then
+                    cat <<END
+[{"Name":"$3","Driver":"local","Scope":"local","Mountpoint":"$HOME/volumes/$3/_data","Labels":{"dev.tether.fleet.device":"1","dev.tether.fleet.disk-bytes":"536870912"}}]
+END
+                    exit
+                fi;;
+        esac
+        if [ "$2" = inspect ]; then echo 1; exit; fi"#;
+        engine(folder, &format!("{LOCAL}\n{volume}\n{script}"))
     }
 
     fn calls(folder: &Path) -> Vec<String> {
@@ -1343,7 +1473,7 @@ mod tests {
         let script = "case \"$*\" in *:/system/etc/init/hw*) \
                       echo 'Error response from daemon: Could not find the file /system/etc/init/hw \
                       in container x' >&2; exit 1;; esac";
-        let host = host(at, engine(at, script), Adb::new(at.join("none")));
+        let host = host(at, with_volume(at, script), Adb::new(at.join("none")));
         let error = host.prepare(&small()).await.unwrap_err().to_string();
         assert!(error.contains("does not know"), "{error}");
         assert!(host.is_empty() && host.inner.world.worker_avds().is_empty());
@@ -1360,7 +1490,13 @@ mod tests {
             start: StartOptions::default(),
         };
         let room: RoomCheck = Box::new(|_| Ok(()));
-        ContainerHost::assemble(world, engine, client, None, options, recovery, room)
+        let capacity = Capacity {
+            room,
+            available: |_| Some(5 << 30),
+            root: folder.to_owned(),
+            bytes: storage::DEFAULT_BYTES,
+        };
+        ContainerHost::assemble(world, engine, client, None, options, recovery, capacity)
     }
 
     fn small() -> LeaseRequest {
@@ -1418,7 +1554,7 @@ mod tests {
             at.display(),
             copies()
         );
-        let host = host(at, engine(at, &script), Adb::new(at.join("none")));
+        let host = host(at, with_volume(at, &script), Adb::new(at.join("none")));
         let made = host.prepare(&small()).await.unwrap();
         let id = made.descriptor.id;
         assert!(fs::read_to_string(at.join("seen")).unwrap().contains(&id));
@@ -1449,7 +1585,7 @@ mod tests {
         let at = folder.path();
         let script = "case $1 in create) echo 'Error response from daemon: no' >&2; exit 1;; \
                       rm) echo 'Error response from daemon: No such container: x' >&2; exit 1;; esac";
-        let host = host(at, engine(at, script), Adb::new(at.join("none")));
+        let host = host(at, with_volume(at, script), Adb::new(at.join("none")));
         let error = host.prepare(&small()).await.unwrap_err().to_string();
         assert!(error.contains("refused: no"), "{error}");
         assert!(host.is_empty() && host.inner.world.worker_avds().is_empty());
@@ -1464,12 +1600,122 @@ mod tests {
             "case $1 in rm) echo 'Error response from daemon: busy' >&2; exit 1;; esac; {}",
             copies()
         );
-        let host = host(at, engine(at, &script), Adb::new(at.join("none")));
+        let host = host(at, with_volume(at, &script), Adb::new(at.join("none")));
         let id = host.prepare(&small()).await.unwrap().descriptor.id;
         let error = host.shut_down().await.unwrap_err().to_string();
         assert!(error.contains("did not delete"), "{error}");
         assert!(!host.is_empty());
         assert_eq!(host.inner.world.worker_avds(), [id]);
+    }
+
+    #[tokio::test]
+    async fn a_full_engine_rejects_new_work_and_rechecks_before_start() {
+        fn available(root: &Path) -> Option<u64> {
+            fs::read_to_string(root.join("free")).ok()?.parse().ok()
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let mut host = host(at, with_volume(at, &copies()), Adb::new(at.join("none")));
+        Arc::get_mut(&mut host.inner).unwrap().capacity.available = available;
+        let free = at.join("free");
+        let required = crate::capacity::DISK_FLOOR + storage::DEFAULT_BYTES;
+        fs::write(&free, (required - 1).to_string()).unwrap();
+        let error = host.prepare(&small()).await.unwrap_err().to_string();
+        assert!(error.contains("disk space"), "{error}");
+        assert!(host.is_empty());
+        let refused = calls(at);
+        assert!(
+            refused
+                .iter()
+                .any(|line| line.contains("dev.tether.fleet.disk-bytes=536870912"))
+        );
+        assert!(refused.iter().any(|line| line.starts_with("volume rm ")));
+        assert!(!refused.iter().any(|line| line.starts_with("create ")));
+
+        fs::write(&free, required.to_string()).unwrap();
+        let id = host.prepare(&small()).await.unwrap().descriptor.id;
+        fs::remove_file(&free).unwrap();
+        let error = host.power_on(&id).await.unwrap_err().to_string();
+        assert!(error.contains("measure disk space"), "{error}");
+        assert!(host.is_off(&id));
+        assert!(!calls(at).iter().any(|line| line.starts_with("start ")));
+        host.shut_down().await.unwrap();
+        assert!(host.is_empty());
+    }
+
+    #[tokio::test]
+    async fn racing_workers_count_both_claims_without_touching_a_running_guest() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let names = [avd::new_name(true), avd::new_name(true)];
+        let volumes = names.iter().map(|name| serde_json::json!({
+            "Name":name, "Driver":"local", "Scope":"local",
+            "Mountpoint":at.join("volumes").join(name).join("_data"),
+            "Labels":{ "dev.tether.fleet.device":"1", "dev.tether.fleet.disk-bytes":"536870912" }
+        })).collect::<Vec<_>>();
+        let script = format!(
+            "case \"$2\" in ls) echo '{}';; inspect) echo '{}';; *) exit 1;; esac",
+            names.join("\n"),
+            serde_json::to_string(&volumes).unwrap()
+        );
+        let engine = engine(at, &script);
+        let check = |name| {
+            storage::check(&engine, at, storage::DEFAULT_BYTES, Some(name), |_| {
+                Some((5 << 30) - 1)
+            })
+        };
+        let (left, right) = tokio::join!(check(&names[0]), check(&names[1]));
+        for answer in [left, right] {
+            assert!(answer.unwrap_err().to_string().contains("disk space"));
+        }
+        assert!(
+            calls(at)
+                .iter()
+                .all(|line| line.starts_with("volume ls ") || line.starts_with("volume inspect "))
+        );
+    }
+
+    #[test]
+    fn recovery_keeps_unknown_resources_and_refuses_remote_engines() {
+        let name = avd::new_name(true);
+        for script in [
+            "echo ssh://elsewhere.invalid".to_owned(),
+            format!("{LOCAL}\ncase $1 in volume) echo 0;; *) echo 1;; esac"),
+            format!("{LOCAL}\ncase $1 in network) exit 1;; *) echo 1;; esac"),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let at = folder.path();
+            let error = remove_with(engine(at, &script), &name)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("verify") || error.contains("this machine"),
+                "{error}"
+            );
+            assert!(
+                !calls(at)
+                    .iter()
+                    .any(|line| line.split_whitespace().any(|arg| arg == "rm"))
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_linked_record_never_reaches_an_engine() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let name = avd::new_name(true);
+        let device = at.join(format!("{name}.avd"));
+        record(&device).unwrap();
+        let marker = device.join(RECORD);
+        fs::write(&marker, b"0\n").unwrap();
+        assert!(remove_left(&device, &name).is_err());
+        let other = at.join("other");
+        fs::rename(&marker, &other).unwrap();
+        fs::write(&other, b"1\n").unwrap();
+        std::os::unix::fs::symlink(&other, &marker).unwrap();
+        assert!(remove_left(&device, &name).is_err());
+        assert!(other.is_file() && device.is_dir());
     }
 
     #[test]
@@ -1478,7 +1724,7 @@ mod tests {
         let at = folder.path();
         let name = avd::new_name(true);
         let gone = "echo \"Error response from daemon: No such container: x\" >&2; exit 1";
-        remove_with(engine(at, gone), &name).unwrap();
+        remove_with(engine(at, &format!("{LOCAL}\n{gone}")), &name).unwrap();
         let away = "echo 'Cannot connect to the Docker daemon at unix:///x' >&2; exit 1";
         assert!(remove_with(engine(at, away), &name).is_err());
         assert!(remove_with(engine(at, ""), "--all").is_err());
@@ -1554,7 +1800,7 @@ mod tests {
             let folder = tempfile::tempdir().unwrap();
             let script = format!("case $1 in {info};; image) {answer};; esac");
             let engine = engine(folder.path(), &script);
-            let checked = check(&engine, "android@sha256:0").await;
+            let checked = check_image(&engine.local().await.unwrap(), "android@sha256:0").await;
             match said {
                 None => assert!(checked.is_ok(), "{checked:?}"),
                 Some(said) => {
