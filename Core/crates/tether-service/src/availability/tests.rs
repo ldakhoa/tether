@@ -117,7 +117,9 @@ fn no_second_owner_while_a_trial_can_restart_or_is_still_draining() {
             .rollback(),
         Rollback::Unload
     );
+    // real-time: Fake::sleep advances just the manager's simulated clock.
     fake.sleep(Duration::from_secs(1));
+    assert_eq!(*fake.slept.lock().unwrap(), Duration::from_secs(1));
     assert!(manager.stopped("trial", pid));
     // A missing job alone cannot stand in for the manager's positive process-exit check.
     assert_eq!(
