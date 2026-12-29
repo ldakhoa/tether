@@ -1,4 +1,4 @@
-use super::{Converter, Failure, MAX_STEPS, Outcome, Paths, files};
+use super::{Converter, Failure, MAX_STEPS, Outcome, Paths, files, scope};
 use serde_json::{Value, json};
 
 const REVIEW: Failure = Failure(
@@ -31,8 +31,22 @@ fn identifier<'source>(text: &'source str, prefix: &str) -> Option<&'source str>
     .then_some(id)
 }
 
+fn seconds(literal: &str) -> Option<f64> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let whole = match literal.split_once('.') {
+        Some((whole, decimal)) if digits(decimal) => whole,
+        _ => literal,
+    };
+    if !digits(whole) {
+        return None;
+    }
+    let seconds: f64 = literal.parse().ok()?;
+    (0.001..=600.0).contains(&seconds).then_some(seconds)
+}
+
 fn apple(line: &str) -> Option<Value> {
     let mut within = None;
+    let mut press = None;
     let (query, action) = if let Some(assertion) = line
         .strip_prefix("XCTAssertTrue(")
         .and_then(|rest| rest.strip_suffix(')'))
@@ -43,22 +57,23 @@ fn apple(line: &str) -> Option<Value> {
             let (query, timeout) = assertion
                 .strip_suffix(')')?
                 .split_once(".waitForExistence(timeout:")?;
-            let literal = timeout.trim();
-            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-            let whole = match literal.split_once('.') {
-                Some((whole, decimal)) if digits(decimal) => whole,
-                _ => literal,
-            };
-            if !digits(whole) {
-                return None;
-            }
-            let seconds: f64 = literal.parse().ok()?;
-            if !(0.001..=600.0).contains(&seconds) {
-                return None;
-            }
-            within = Some(seconds);
+            within = Some(seconds(timeout.trim())?);
             (query, "visible")
         }
+    } else if let Some((query, duration)) =
+        line.strip_suffix(')')?.split_once(".press(forDuration:")
+    {
+        let literal = duration.trim();
+        let seconds = seconds(literal)?;
+        if seconds > 60.0
+            || literal
+                .split_once('.')
+                .is_some_and(|(_, part)| part.trim_end_matches('0').len() > 3)
+        {
+            return None;
+        }
+        press = Some((seconds * 1000.0).round() as u64);
+        (query, "long_press")
     } else if let Some(query) = line.strip_suffix(".doubleTap()") {
         (query, "double_tap")
     } else {
@@ -86,6 +101,9 @@ fn apple(line: &str) -> Option<Value> {
     let mut selector = json!({"id":identifier(literal, "")?});
     if let Some(seconds) = within {
         selector["within"] = json!(seconds);
+    }
+    if let Some(ms) = press {
+        selector = json!({"target":selector, "duration_ms":ms});
     }
     Some(json!({(action):selector}))
 }
@@ -222,7 +240,92 @@ impl Blocks {
     }
 }
 
-pub(super) fn review(paths: Paths, format: &str) -> Outcome {
+/// A helper or unsupported check can prevent a draft. Still honor the
+/// explicit app before an agent gets the source or a device.
+pub(super) fn swift_app_mismatch(source: &str, selected: &str) -> bool {
+    let mut blocks = Blocks::default();
+    source.lines().any(|raw| {
+        let line = raw.trim().trim_end_matches(';').trim_end();
+        !blocks.skip(line, false)
+            && super::stage::swift_bundle(line).is_some_and(|id| id != selected)
+    })
+}
+
+/// Preserve the full file revision for each test. Only its own lines and
+/// the members shared by its class take part in the conversion.
+pub(super) fn review(
+    paths: Paths,
+    format: &str,
+    mut add: impl FnMut(Outcome) -> Result<(), String>,
+) -> Result<(), String> {
+    let source = files::read(&paths.source);
+    let revision = source
+        .as_deref()
+        .map(|text| files::checksum(text.as_bytes()));
+    if format == "xcuitest"
+        && let Some(text) = source.as_deref()
+        && !text.contains('\0')
+        && let Some(suite) = scope::swift(text)
+        && suite.tests.len() > 1
+    {
+        if suite.tests.len() > 500 {
+            return Err("Import at most 500 flows at once.".into());
+        }
+        for test in &suite.tests {
+            let selected = test.source(text, &suite);
+            let mut outcome = scan(
+                paths.method(&test.name)?,
+                format,
+                Some(&selected),
+                revision.as_deref(),
+            );
+            let source = &mut outcome.report["source"];
+            source["test"] = json!(test.name);
+            source["line"] = json!(test.first);
+            source["endLine"] = json!(test.last);
+            add(outcome)?;
+        }
+        return Ok(());
+    }
+    add(scan(paths, format, source.as_deref(), revision.as_deref()))
+}
+
+fn swift_gap(statement: &str) -> Option<(&'static str, Failure)> {
+    match statement
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .next()?
+    {
+        "if" | "guard" | "switch" | "else" => Some((
+            "branch",
+            Failure(
+                "conditional",
+                "Review each branch separately and capture the intended path.",
+            ),
+        )),
+        "for" | "while" | "repeat" => Some((
+            "loop",
+            Failure(
+                "loop",
+                "Check how many times this loop runs and recreate each required action.",
+            ),
+        )),
+        _ if statement.ends_with(')')
+            && !statement.contains('=')
+            && statement != "app.launch()" =>
+        {
+            Some((
+                "call",
+                Failure(
+                    "unsupported-call",
+                    "Inspect this call locally and recreate its actions and checks before replay.",
+                ),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn scan(paths: Paths, format: &str, source: Option<&str>, revision: Option<&str>) -> Outcome {
     let mut converter = Converter::default();
     converter.stack.push(paths.source.clone());
     converter.gap("suite", 1, REVIEW, "");
@@ -233,14 +336,7 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
         .source
         .extension()
         .is_some_and(|extension| extension == "py");
-    let source = files::read(&paths.source);
-    let revision = source
-        .as_deref()
-        .map(|text| files::checksum(text.as_bytes()));
-    if source
-        .as_ref()
-        .is_none_or(|text| text.trim().is_empty() || text.contains('\0'))
-    {
+    if source.is_none_or(|text| text.trim().is_empty() || text.contains('\0')) {
         converter.gap(
             "source",
             1,
@@ -250,7 +346,7 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
             ),
             "",
         );
-    } else if let Some(text) = &source {
+    } else if let Some(text) = source {
         for (offset, raw) in text.lines().enumerate() {
             if converter.stopped {
                 break;
@@ -272,6 +368,7 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
                 continue;
             }
             if statement.starts_with("func test")
+                || statement.starts_with("@MainActor func test")
                 || statement.starts_with("def test_")
                 || statement.starts_with("@Test")
                 || statement.starts_with("it(")
@@ -326,7 +423,12 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
                     converter.assertions += 1;
                     converter.gap("assertion", line, CHECK, "");
                 }
-                if !input && !assertion {
+                if format == "xcuitest"
+                    && let Some((command, failure)) = swift_gap(statement)
+                    && (command != "call" || (!input && !assertion))
+                {
+                    converter.gap(command, line, failure, "");
+                } else if !input && !assertion {
                     converter.gap("statement", line, UNKNOWN, "");
                 }
             }
@@ -342,7 +444,7 @@ pub(super) fn review(paths: Paths, format: &str) -> Outcome {
     if format == "xcuitest"
         && !converter.stopped
         && let Some(text) = source
-        && let Some(draft) = super::stage::swift_case(&text, &report)
+        && let Some(draft) = super::stage::swift_case(text, &report)
     {
         report["draft"] = draft;
     }
