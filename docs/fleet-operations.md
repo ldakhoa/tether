@@ -408,8 +408,10 @@ tether-fleet doctor hub --hub https://fleet.example.com
 
 ## Back up and restore
 
-The state folder is the whole hub. It holds password and token hashes, builds and recordings, so
-protect a copy as you protect the hub. Stop the hub and copy the folder:
+The state folder holds the hub's database, accounts, password and token hashes, builds and
+recordings. Protect a copy as you protect the hub. Keep the matching hub version, settings files
+and [certificate files](fleet-access.md#import-a-certificate) with their permissions separately.
+Stop the hub and copy the folder to a new destination for each backup.
 
 ```sh
 tether service stop hub
@@ -417,8 +419,16 @@ ditto ~/.local/state/tether-hub /Volumes/Backup/tether-hub-2026-01-31
 tether service start hub
 ```
 
-To look at a backup without touching the running hub, start a second one on a copy of it. Never
-point two hubs at the same folder.
+A scheduled copy captures one point in time. Fleet has no continuous replication to another
+machine. Choose the interval from the amount of work you can lose. A successful nightly copy
+can still lose nearly 24 hours of changes. Missing a night can double that. Monitor the age of
+the last **verified** copy and alert before it passes your limit. Keep the previous copy until the
+next one passes a restore rehearsal. A backup taken during an upgrade alone gives no fixed interval.
+
+Before starting a restored hub, compare file counts, sizes and checksums with the stopped source.
+A readable database alone can still be missing builds. If the copy is incomplete, keep it aside
+and use the previous verified snapshot. For a rehearsal, work on a fresh copy with outbound
+traffic blocked and a loopback listener. Never point two hubs at the same folder.
 
 ```sh
 ditto /Volumes/Backup/tether-hub-2026-01-31 ~/restore-test
@@ -445,23 +455,24 @@ isolated and complete these checks.
 ### Rehearse a restore
 
 Rehearse a restore on a disposable loopback hub from a macOS checkout after
-`make standalone` (the test starts only the hub it builds). Use Node 24 or
-newer with `sqlite3` and `zip` installed.
+`make standalone`. The test starts only the hub in the local build. Use Node 24
+or newer with its built-in SQLite support and `zip` installed.
 
 ```sh
 Scripts/heavy.sh node --test --test-name-pattern='offline snapshot' Scripts/test-flow-fleet.mjs
 ```
 
-The test copies stopped hub state, revokes a synthetic token, checks
-refusal of an incompatible SQLite schema on a separate copy and restores
-the original snapshot. It compares downloaded build bytes and scans this
-small test backup for literal test credentials. The restored token works
-again until revoked. Outstanding invitations and password resets can also
-reappear, even after someone used or revoked them on the original hub.
+The rehearsal compares the files of a stopped hub with the snapshot and rejects an incomplete
+copy. It also checks that a newer synthetic schema prevents startup. After restoring to an empty
+folder, it checks SQLite integrity, app and build counts, downloaded build bytes and two members'
+access. The earlier role, token, invitation and password reset return with the snapshot. The
+test reconciles them and checks them again after a restart. It scans the small fixture for literal
+test credentials.
 
-The rehearsal checks link and token revocation before and after a restart.
-It uses one binary and a synthetic schema version. Rehearse your actual
-version pair and backup medium separately.
+The output gives copy and recovery times for this fixture. Recovery includes rechecking access
+after the restart. Measure with your own data volume, storage and version pair before setting a
+recovery target. For a rollback after migration, restore the earlier binary and its matching
+pre-upgrade snapshot together. Keep the later state aside for reconciliation.
 
 ## Pause agent admission for maintenance
 
