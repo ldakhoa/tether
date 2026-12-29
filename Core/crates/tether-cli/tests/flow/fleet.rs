@@ -42,6 +42,7 @@ struct Hub {
     /// Those launches wait for another device's first `back`, which waits for their release.
     beside_another: bool,
     elements: Vec<Value>,
+    switch: Option<bool>,
     edit_on_release: Option<PathBuf>,
     /// The screen is empty in every hold after this many.
     elements_in_holds: usize,
@@ -71,6 +72,7 @@ impl Default for Hub {
             listed: false.into(),
             devices: vec![row("A")],
             elements: Vec::new(),
+            switch: None,
             edit_on_release: None,
             elements_in_holds: usize::MAX,
             build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
@@ -188,6 +190,7 @@ impl Hub {
             return;
         }
         let mut gate = self.gate.as_ref();
+        let mut switch = self.switch;
         while let Ok(request) = agent::receive::<Request>(&mut stream, agent::MAX_REQUEST).await {
             let tool = request.tool.as_str();
             self.log(&format!("{letter}:{tool}"), json!(request.arguments));
@@ -326,6 +329,16 @@ impl Hub {
                         mime: "image/png".into(),
                         data: STANDARD.encode(TINY_PNG),
                     },
+                    "query_ui_tree" if switch.is_some() => Reply::Done {
+                        text: json!({"checkedTap":true, "screen":{"width":320,"height":480},
+                            "elements":[{"ref":"@e1","identifier":"sound","role":"Switch", "enabled":true,
+                                "center":{"x":50,"y":40},"checked":switch}]}).to_string(),
+                    },
+                    "tap" if switch.is_some() => {
+                        assert_eq!(json!(request.arguments),json!({"ref":"@e1","if_checked":switch}));
+                        switch = switch.map(|value| !value);
+                        Reply::Done {text:json!({"reach":"verified","point":[50,40]}).to_string()}
+                    }
                     "query_ui_tree" => {
                         let elements: &[Value] = if self.holds() > self.elements_in_holds {
                             &[]
@@ -3169,6 +3182,100 @@ final class HomeTests: XCTestCase {
 }
 
 #[test]
+fn a_swift_report_approves_only_the_selected_method_and_the_original_revision() {
+    const SOURCE: &str = r#"import XCTest
+final class Notes: XCTestCase {
+    let app = XCUIApplication()
+    func testOpen() {
+        app.launch()
+        XCTAssertTrue(app.buttons["open"].exists)
+    }
+    func testOther() {
+        app.launch()
+        XCTAssertTrue(app.buttons["other"].exists)
+    }
+    func testManual() {
+        app.launch()
+        login()
+        XCTAssertTrue(app.buttons["open"].exists)
+    }
+}
+"#;
+    let world = allow();
+    let review = || {
+        let imported = world.tether(&[
+            "flow",
+            "import",
+            "--from",
+            "xcuitest",
+            "Suite.swift",
+            "--resume",
+            "--json",
+        ]);
+        assert_eq!(imported.code, 1);
+        imported.json()
+    };
+    let first = SOURCE.split_once("    func testOther(").unwrap().0;
+    file(&world, "Suite.swift", &format!("{first}}}\n"));
+    let single = review();
+    let old = single["flows"][0]["report"].as_str().unwrap();
+    assert_eq!(old, ".tether/import/Suite.report.json");
+    file(&world, "Suite.swift", SOURCE);
+    let entries = review();
+    let path = |i: usize| entries["flows"][i]["report"].as_str().unwrap();
+    let checksum = |path: &str| {
+        let saved = std::fs::read_to_string(world.folder().join(path)).unwrap();
+        let report: Value = serde_json::from_str(&saved).unwrap();
+        report["checksum"].as_str().unwrap().to_owned()
+    };
+    let replay = |chosen: &str, reviewed: &str, expected| {
+        let mut hub = Hub::default();
+        hub.devices[0]["revision"] = json!("R".repeat(43));
+        hub.devices[0]["capabilities"] = json!(["agents_only", "single_use"]);
+        hub.elements.push(json!({"ref":"@e1","identifier":"open","role":"Button","enabled":true,"center":{"x":100,"y":200}}));
+        let (run, trace) = hub.run(
+            &world,
+            &[
+                chosen,
+                "--promote-import",
+                "Suite.swift",
+                "--reviewed-import",
+                &checksum(reviewed),
+                "--build",
+                "7",
+                "--capabilities",
+                "single_use",
+                "--parallel",
+                "1",
+                "--within",
+                "0.1",
+            ],
+            &[],
+        );
+        assert_eq!(
+            run.code, expected,
+            "{} {} {trace:?}",
+            run.stdout, run.stderr
+        );
+        if expected != 0 {
+            assert!(trace.actions().is_empty(), "{trace:?}");
+        }
+    };
+    // The old one-method report still exists, but no longer describes this file.
+    replay(old, old, 2);
+    replay(path(0), path(1), 2);
+    replay(path(2), path(2), 2);
+    file(&world, "Suite.swift", &SOURCE.replace("other", "changed"));
+    replay(path(0), path(0), 2);
+    file(&world, "Suite.swift", SOURCE);
+    replay(path(0), path(0), 0);
+    let verified = world.folder().join(".tether/verified");
+    let flow = std::fs::read_to_string(verified.join("Suite.Notes.testOpen.yaml")).unwrap();
+    assert!(flow.contains("open") && !flow.contains("other"));
+    assert_eq!(std::fs::read_dir(verified).unwrap().count(), 1);
+}
+
+#[test]
 fn only_a_reviewed_proposal_can_be_replayed_and_promoted_for_its_build() {
     use std::os::unix::fs::PermissionsExt;
     const REVIEW: &str = ".tether/import/main.report.json";
@@ -3397,6 +3504,82 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
         if !matches!(scenario, "passed" | "missing" | "release" | "during") {
             assert!(trace.actions().is_empty(), "{scenario}");
         }
+    }
+}
+
+#[test]
+fn switch_steps_do_not_retry_a_lost_press_or_turn_the_switch_back_on_a_second_run() {
+    let world = allow();
+    for (action, wanted) in [("turnOn", true), ("turnOff", false)] {
+        let step = format!("{{{action}: {{id: sound}}}}");
+        file(
+            &world,
+            "intent.yaml",
+            &format!("steps: [{step}, {step}, {{visible: {{id: sound, checked: {wanted}}}}}]"),
+        );
+        for close in ["", "tap"] {
+            let hub = Hub {
+                switch: Some(!wanted),
+                close,
+                ..Hub::default()
+            };
+            let (ran, trace) = hub.run(&world, &["intent.yaml", "--device", "Test A"], &[]);
+            assert_eq!(
+                ran.code == 0,
+                close.is_empty(),
+                "{} {}",
+                ran.stdout,
+                ran.stderr
+            );
+            let count = |name: &str| {
+                trace
+                    .actions()
+                    .iter()
+                    .filter(|path| path.ends_with(name))
+                    .count()
+            };
+            assert_eq!(count(":tap"), 1);
+            assert_eq!(count(":hold"), 1);
+            assert_eq!(
+                count(":query_ui_tree"),
+                if close.is_empty() { 8 } else { 2 }
+            );
+        }
+    }
+}
+
+#[test]
+fn a_checked_visibility_step_reads_the_held_device_without_pressing_the_switch() {
+    let world = allow();
+    file(
+        &world,
+        "state.yaml",
+        "steps: [{assertVisible: {id: sound, checked: false}}]",
+    );
+    for checked in [Some(false), None] {
+        let mut item = json!({"ref":"@e1","identifier":"sound","role":"Switch",
+            "enabled":true,"center":{"x":50,"y":40}});
+        if let Some(state) = checked {
+            item["checked"] = json!(state);
+        }
+        let hub = Hub {
+            elements: vec![item],
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(&world, &["state.yaml", "--device", "Test A"], &[]);
+        assert_eq!(
+            ran.code == 0,
+            checked.is_some(),
+            "{} {}",
+            ran.stdout,
+            ran.stderr
+        );
+        let mut expected = vec!["A:hold", "A:check_flow", "A:query_ui_tree"];
+        if checked.is_some() {
+            expected.push("A:query_ui_tree");
+        }
+        expected.push("A:disconnect_device");
+        assert_eq!(trace.actions(), expected);
     }
 }
 

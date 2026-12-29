@@ -59,7 +59,7 @@ async fn an_action_returns_its_screen_as_text_and_as_json_when_asked() {
     assert_eq!(
         first_text(&answer),
         concat!(
-            r#"{"action":"Tapped (40, 120).","ui":{"elements":[{"center":{"x":100.0,"y":120.0},"#,
+            r#"{"action":"Tapped (40, 120).","ui":{"checkedTap":true,"elements":[{"center":{"x":100.0,"y":120.0},"#,
             r#""enabled":true,"frame":{"height":40.0,"width":150.0,"x":25.0,"y":100.0},"#,
             r#""label":"Go","ref":"@e1","role":"Button","selected":false}],"pinchRef":true,"#,
             r#""screen":{"height":874.0,"width":402.0},"scrollSearch":true}}"#

@@ -8,7 +8,7 @@ mod talk;
 mod tests;
 mod units;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -381,14 +381,67 @@ fn known(ledger: &Ledger, report: &Value, unit: &Unit, path: &Path) -> Result<bo
     }
 }
 
+fn keeps_assertions(unit: &Unit, record: &Record, data: &[u8]) -> bool {
+    let Ok(mut doc) = serde_yaml_ng::from_slice::<Value>(data) else {
+        return false;
+    };
+    let Some(steps) = doc.get_mut("steps").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut counts = HashMap::new();
+    for mut step in steps.drain(..) {
+        units::normalize_timeout(&mut step);
+        *counts.entry(step).or_insert(0usize) += 1;
+    }
+    unit.assertions.iter().all(|(&line, expected)| {
+        let place = unit.place(line);
+        if record.dropped.contains(&place) {
+            return !record.covered.contains(&place);
+        }
+        let Some(step) = expected else {
+            return false;
+        };
+        let Some(remaining) = counts.get_mut(step) else {
+            return false;
+        };
+        if *remaining == 0 || !record.covered.contains(&place) {
+            return false;
+        }
+        *remaining -= 1;
+        true
+    })
+}
+
 fn plan(unit: &Unit, report: &Value, accept: bool) -> Result<Plan, String> {
     let ledger = Ledger::of(report);
     let published = known(&ledger, report, unit, &unit.flow)?;
     let candidate = known(&ledger, report, unit, &unit.candidate)?;
+    if unit.manual {
+        return Ok(Plan::Keep(Record::new(
+            unit,
+            State::Stopped,
+            "Review branches, loops and unresolved source lines manually. Split this test before finishing it.",
+        )));
+    }
     let record = ledger
         .units
         .into_iter()
         .find(|record| record.test == unit.test);
+    // A report from an older converter may have accepted a different step as
+    // covering this line. Recheck saved bytes before trusting that checkpoint.
+    if let Some(saved) = &record {
+        let path = match saved.state {
+            State::Finished if published => Some(&unit.flow),
+            State::Captured | State::Dropped if candidate => Some(&unit.candidate),
+            _ => None,
+        };
+        if let Some(path) = path {
+            let data = files::existing(path)?.ok_or("The saved flow is gone.")?;
+            if !keeps_assertions(unit, saved, &data) {
+                return Err("The saved flow does not preserve its source checks. Review it and import in a new folder.".into());
+            }
+        }
+    }
     Ok(match record {
         Some(record) if record.state == State::Finished && published => Plan::Keep(record),
         Some(record) if record.state == State::Captured && candidate => Plan::Replay(record),
@@ -434,20 +487,24 @@ fn finish(parsed: &Parsed, as_json: bool, token: Option<&str>) -> Result<i32, Pr
         if outcome.report["complete"] == true {
             continue;
         }
-        if outcome.report["draft"]["steps"][0]["launch"]["bundle_id"]
-            .as_str()
-            .is_some_and(|bundle| bundle != app)
-        {
-            return Err(
-                "The selected build is for a different app than this test launches.".into(),
-            );
-        }
         let units = units::units(outcome).ok_or_else(|| {
             format!(
                 "Cannot read {} as a source.",
                 outcome.paths.source.display()
             )
         })?;
+        if outcome.report["draft"]["steps"][0]["launch"]["bundle_id"]
+            .as_str()
+            .is_some_and(|bundle| bundle != app)
+            || outcome.report["source"]["format"] == "xcuitest"
+                && units
+                    .iter()
+                    .any(|unit| super::code::swift_app_mismatch(&unit.source, &app))
+        {
+            return Err(
+                "The selected build is for a different app than this test launches.".into(),
+            );
+        }
         for unit in units {
             let plan = plan(&unit, &outcome.report, parsed.has("accept-dropped"))?;
             jobs.push(Job {
@@ -717,7 +774,6 @@ impl Work<'_> {
         } else {
             vec![json!({"launch":{"bundle_id":self.app,"terminate_running":true}})]
         };
-        let assertions: Vec<_> = unit.assertions.iter().copied().collect();
         let secrets: Vec<_> = self.options.secrets.keys().map(String::as_str).collect();
         let first = prompt::First {
             format: self.options.parsed.value("from").unwrap_or_default(),
@@ -727,7 +783,7 @@ impl Work<'_> {
             part: unit
                 .lines
                 .map(|(first, last)| (unit.test.as_str(), first, last)),
-            assertions: &assertions,
+            assertions: &unit.assertions,
             converted: &unit.converted,
             opening: &opening,
             secrets: &secrets,
@@ -1025,7 +1081,7 @@ fn next(options: &Options<'_>, unit: &Unit, record: &Record) -> Option<String> {
     if record.state == State::Finished {
         return Some(options.command(&["flow", "run", unit.flow.to_str()?], &[]));
     }
-    if unit.source.len() > units::MAX_SOURCE {
+    if unit.manual || unit.source.len() > units::MAX_SOURCE {
         return None;
     }
     let secret = record.secret.as_deref().map(|name| ["--secret", name]);
@@ -1054,6 +1110,37 @@ fn next(options: &Options<'_>, unit: &Unit, record: &Record) -> Option<String> {
     Some(options.command(&words, &more))
 }
 
+/// The finish protocol identifies distinct source lines. An offline import
+/// may count the same line more than once when it expands a repeated block.
+#[derive(Default, Serialize)]
+struct AssertionLines {
+    source: usize,
+    covered: usize,
+    manual: usize,
+    dropped: usize,
+    pending: usize,
+}
+
+fn assertion_lines(unit: &Unit, record: &Record) -> AssertionLines {
+    let mut counts = AssertionLines {
+        source: unit.assertions.len(),
+        ..AssertionLines::default()
+    };
+    for (&line, step) in &unit.assertions {
+        let place = unit.place(line);
+        if record.dropped.contains(&place) {
+            counts.dropped += 1;
+        } else if unit.manual || step.is_none() {
+            counts.manual += 1;
+        } else if record.covered.contains(&place) {
+            counts.covered += 1;
+        } else {
+            counts.pending += 1;
+        }
+    }
+    counts
+}
+
 fn entry(options: &Options<'_>, outcome: &Outcome, unit: &Unit, record: &Record) -> Value {
     let candidate = matches!(
         record.state,
@@ -1070,6 +1157,7 @@ fn entry(options: &Options<'_>, outcome: &Outcome, unit: &Unit, record: &Record)
         "steps": record.steps,
         "covered": record.covered,
         "dropped": record.dropped,
+        "assertionLines": assertion_lines(unit,record),
         "failedStep": record.failed_step.as_ref().map(|(number, name)| json!({"number":number,"name":name})),
         "secret": record.secret,
         "turns": record.turns,
@@ -1091,13 +1179,15 @@ fn report(options: &Options<'_>, outcome: &Outcome, unit: &Unit, record: &Record
     if let Some((number, name)) = &record.failed_step {
         println!("  failed at step {number} ({name})");
     }
+    let counts = assertion_lines(unit, record);
+    println!(
+        "  {} source assertion lines, {} covered, {} manual, {} dropped, {} pending",
+        counts.source, counts.covered, counts.manual, counts.dropped, counts.pending
+    );
     if record.turns > 0 {
         println!(
-            "  {} steps, {} assertions covered, {} turns, {} minutes",
-            record.steps,
-            record.covered.len(),
-            record.turns,
-            record.minutes
+            "  {} steps, {} turns, {} minutes",
+            record.steps, record.turns, record.minutes
         );
     }
     let lines: BTreeSet<String> = record

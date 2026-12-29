@@ -15,7 +15,11 @@ such as reading logs or running a command in an emulator, is in
   emulator, as if it ran there. Only an emulator that is made for one hold and deleted after it has
   adb ([why](#why-only-a-disposable-emulator)).
 
-All of it belongs to the hold. When it ends for any reason, the Mac stops every transfer, connection
+All of it belongs to the hold. Use the `sessionId` returned for the current connection. A file
+request for another session is refused before it can change this hold's files, adb server or port
+rules.
+
+When the hold ends for any reason, the Mac stops every transfer, connection
 and adb command, closes the ports, deletes the files and only then lets the next person or agent who
 comes through the hub have the device. Files and ports are for simulators and Android emulators; a
 physical device is refused.
@@ -99,11 +103,14 @@ While the device works on `push_app`, `pull_app`, `add_media` or `install`, the 
 device under the capture; an install through files also ends the connection's record of the
 installed build, so a flow checks it again.
 
-The tool never repeats a call. When a call ends without an answer, for example because the hold
-ended, the connection was lost or the agent cancelled the call, the outcome is unknown: call `list`
-and check the device before trying again. A `list` or `get` changes nothing, says so, and can be
-asked again. A cancelled call keeps the hold, except while Fleet MCP was still asking the hub for a
-channel, which ends it.
+The Mac discards an incomplete upload. A replacement takes the old entry's place only after all
+its bytes arrive and the checksum matches. A completed change can still lose its reply. The tool
+never repeats a call. If the outcome is unknown and the hold is still open, call `list` and check
+the device before trying again. A later hold starts with its own empty file list. Copies you
+downloaded to your computer stay there.
+
+A `list` or `get` changes nothing on the Mac and can be asked again. A cancelled call keeps the
+hold, except while Fleet MCP was still asking the hub for a channel, which ends it.
 
 ## A file or a build from a web address
 
@@ -156,6 +163,7 @@ takes an `action`:
 | `reverse` | Leads the device's `localhost:devicePort` to `localhost:localPort` on the agent's machine, for the apps of the device. Without `localPort` it is the same number. With `host` instead, as `api.internal:443`, it leads to that host ([below](#reach-a-private-host-from-the-app)). |
 | `forward` | Leads `localhost:localPort` on the agent's machine to `localhost:devicePort` on the device. Without `localPort` a free port is chosen; the answer says which. |
 | `list` | The rules of this hold, whether each is open, and why one ended or why its last connection went nowhere. |
+| `metro` | With permission, check the local Metro listener on 8081 and open or verify the private reverse rule for that port. Takes only `sessionId` and `action`. |
 | `close` | Ends the rule of `devicePort` in the `direction` given (`reverse` or `forward`), with its connections. |
 | `egress_on`, `egress_off` | With `--allow-egress`, leads the web traffic of a disposable Android emulator through the agent's machine, and ends that ([below](#lead-an-emulators-web-traffic-through-your-machine)). |
 
@@ -172,6 +180,23 @@ What goes through a port does not keep the hold from going idle: a page that rel
 otherwise hold a device for good. Opening and closing a rule counts, as every other call does.
 
 ### Reach a development server from the app
+
+The device list and `devices explain` show `metro.mechanism`, `prerequisites`,
+`preparation` and `next`. On a reserved booking, check `device.metro` again, including
+after a lost reply. A route marked `reverse` and `unprepared` still needs a listener and
+a rule on the actual hold. An operator label such as `metro=yes` cannot establish either.
+If the route is `unavailable`, choose an offer whose host, pool and any simulator sandbox
+allow port 8081. An older host can offer ordinary rules without confirming that specific port.
+
+With Fleet MCP and `--allow-ports`, connect the device and start Metro on the runner.
+With permission, call `device_ports` with the held `sessionId` and `action` set to `metro`.
+It asks only loopback port 8081 for `/status` and checks for `packager-status:running`
+without following redirects. It reports `prepared` only after that check and confirmation
+of the matching reverse rule. A different rule on that port stays in place. The check
+does not prove the device is booted or the app can load a bundle. If needed, boot the
+device and check Metro again before launching the app. The hub reports `check_client` while attached
+because only that client can verify its listener. A restart or lost hold can end a rule.
+Check the current hold before relying on it again.
 
 A React Native app asks `localhost:8081` for its code. With Metro running on the agent's machine:
 

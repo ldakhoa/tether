@@ -21,7 +21,9 @@ const NOT_REPORTED_REASON = 'This host does not report the device’s airplane m
 export interface NetworkState {
   /** Airplane mode; null when the device did not say. */
   airplane: boolean | null;
+  /** A simulator restriction is active. It may cover just the app under test. */
   filtered?: boolean | null;
+  appOnly?: 'confirmed' | 'unconfirmed';
   fleetEmulator?: boolean;
   /** Wi-Fi is on although airplane mode is, so the device is still on the network. */
   wifiOn: boolean;
@@ -62,9 +64,19 @@ export function networkFrom(text: string): NetworkState {
 }
 
 export function simulatorNetworkFrom(text: string): NetworkState {
-  const offline: unknown = JSON.parse(text)?.offline;
-  if (typeof offline !== 'boolean') throw new Error('The Mac could not confirm the simulator’s network state.');
-  return { filtered: offline, airplane: null, wifiOn: false, reason: null };
+  const { offline, scope, appTold } = JSON.parse(text) ?? {};
+  // Earlier hosts only reported the simulator filter, without a scope.
+  if (typeof offline !== 'boolean' || (scope !== undefined && scope !== 'device' && scope !== 'app')) {
+    throw new Error('The Mac could not confirm the simulator’s network state.');
+  }
+  const state: NetworkState = { filtered: offline, airplane: null, wifiOn: false, reason: null };
+  if (offline && scope === 'app') state.appOnly = appTold === true ? 'confirmed' : 'unconfirmed';
+  return state;
+}
+
+function appRestriction(status: NonNullable<NetworkState['appOnly']>): string {
+  const scope = 'This restriction applies to the selected app only.';
+  return status === 'confirmed' ? scope : `${scope} The Mac cannot confirm the app received it.`;
 }
 
 export function usesSimulatorFilter(device: Device | null, tools: ReadonlySet<string>): boolean {
@@ -124,6 +136,7 @@ export function offlineControl(
     return { ...control(reason, `${reason} Click to check again.`), retry: true, label: 'Retry Network Check' };
   }
   if (state.reason) return control(state.reason);
+  if (simulator && state.appOnly) return control(null, `${appRestriction(state.appOnly)} Click to release it.`);
   if (simulator) return control(null, pressed
     ? 'Bring Online: allow new connections again. The filter also releases this simulator before replay or when the session ends.'
     : 'Take Offline: block new external connections from this simulator. Open connections, local servers and UDP DNS still work.');
@@ -140,9 +153,10 @@ export function offlineControl(
  *  could not be read, from the error the change ended in. */
 export function outcome(name: string, take: boolean, state: NetworkState | null, error: string | null): string {
   if (typeof state?.filtered === 'boolean') {
-    if (state.filtered !== take) return `The network filter did not confirm the change on “${name}”. ${error ?? 'Try again.'}`;
-    return take ? `“${name}” blocks new external connections. Test with a new request; open connections can still work.`
-      : `“${name}” is back online.`;
+    if (state.filtered !== take) return `The Mac did not confirm the change on “${name}”. ${error ?? 'Try again.'}`;
+    if (state.appOnly) return appRestriction(state.appOnly);
+    return take ? `“${name}” blocks new external connections. Test with a new connection since open connections can still work.`
+      : `The network restriction on “${name}” was released.`;
   }
   const airplane = state?.airplane ?? null;
   if (airplane === take) {
@@ -244,14 +258,19 @@ export class OfflineMonitor {
 
   #accept(state: NetworkState, warn: boolean): void {
     if (warn && this.#current?.filtered && mode(state) === null) {
-      this.#say(`The Mac can no longer confirm that “${this.#name}” is offline. Recheck tests that relied on it.`);
+      this.#say(`The Mac can no longer confirm the network restriction on “${this.#name}”. Recheck tests that relied on it.`);
+    } else if (warn && this.#current?.filtered && state.appOnly && state.appOnly !== this.#current.appOnly
+      && (!this.#current.appOnly || state.appOnly === 'unconfirmed')) {
+      this.#say(`${appRestriction(state.appOnly)} Recheck tests that relied on the previous setting.`);
     }
     this.#current = state;
     const reported = mode(state);
     if (reported !== null) {
       const offline = reported && !state.wifiOn;
       if (warn && this.#offline && !offline) {
-        this.#say(`“${this.#name}” is back online. Recheck any tests that relied on it being offline.`);
+        this.#say(state.filtered === false
+          ? `The network restriction on “${this.#name}” ended. Recheck tests that relied on it.`
+          : `“${this.#name}” is back online. Recheck any tests that relied on it being offline.`);
       }
       this.#offline = offline;
     }

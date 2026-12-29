@@ -65,7 +65,15 @@ impl Pictures {
 
     /// The pictures from here on look like `format`.
     pub fn format(&self, format: Format) {
-        self.queue().items.push_back(Item::Format(format));
+        let mut queue = self.queue();
+        // The format includes orientation. Retire the old pictures together
+        // with their descriptions, which otherwise collect outside the byte
+        // budget when the screen changes size while a write is blocked.
+        queue.items.clear();
+        queue.bytes = 0;
+        queue.dropping = self.codec == Codec::H264;
+        queue.items.push_back(Item::Format(format));
+        drop(queue);
         self.changed.notify_one();
     }
 
@@ -183,7 +191,11 @@ impl Queue {
             return Some(Next::Ended(code));
         }
         let now = Instant::now();
-        if self.keyframe_due(now).is_some_and(|due| due <= now) {
+        // Opening the screen consumes the first format for the hello. Leave
+        // any request for a key picture for the writer that follows it.
+        if !matches!(self.items.front(), Some(Item::Format(_)))
+            && self.keyframe_due(now).is_some_and(|due| due <= now)
+        {
             self.wants_keyframe = false;
             self.asked = Some(now);
             return Some(Next::Keyframe);
@@ -208,6 +220,65 @@ mod tests {
             Next::Picture(bytes) => u32::from_be_bytes(bytes[4..8].try_into().unwrap()),
             _ => panic!("a picture was expected"),
         }
+    }
+
+    fn format(codec: Codec, width: u32) -> Format {
+        Format {
+            codec,
+            width,
+            height: 400,
+            point_width: f64::from(width),
+            point_height: 400.0,
+            scale: 1.0,
+            orientation: "portrait".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_reader_needs_only_the_format_of_the_remaining_pictures() {
+        for codec in [Codec::H264, Codec::Jpeg] {
+            let pictures = Pictures::new(codec);
+            for width in 100..200 {
+                pictures.format(format(codec, width));
+                pictures.picture(true, 0, b"key");
+                pictures.orientation("landscape_left".into());
+            }
+            assert_eq!(pictures.queue().items.len(), 3);
+            assert_eq!(pictures.queued_bytes(), PICTURE_HEADER + 3);
+            assert!(matches!(pictures.next().await, Next::Format(f) if f.width == 199));
+            assert_eq!(sequence(pictures.next().await), 99);
+            assert!(matches!(pictures.next().await, Next::Orientation(o) if o == "landscape_left"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_format_never_starts_with_a_delta_picture() {
+        let pictures = Pictures::new(Codec::H264);
+        pictures.format(format(Codec::H264, 200));
+        pictures.picture(false, 1, b"delta");
+        assert!(matches!(pictures.next().await, Next::Format(_)));
+        assert!(matches!(pictures.next().await, Next::Keyframe));
+        pictures.picture(true, 2, b"key");
+        assert_eq!(sequence(pictures.next().await), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_reader_at_the_exact_limit_resumes_only_at_a_key_picture() {
+        let pictures = Pictures::new(Codec::H264);
+        let data = vec![0; MAX_PICTURE - PICTURE_HEADER + 1];
+        pictures.picture(true, 0, &data[..MAX_QUEUED - 2 * PICTURE_HEADER - 1]);
+        pictures.picture(false, 1, b"x");
+        assert_eq!(pictures.queued_bytes(), MAX_QUEUED);
+        pictures.picture(false, 2, b"y");
+        assert_eq!(pictures.queued_bytes(), 0);
+        assert!(matches!(pictures.next().await, Next::Keyframe));
+        pictures.picture(true, 3, &data);
+        pictures.picture(false, 4, b"delta");
+        assert_eq!(pictures.queued_bytes(), 0);
+        pictures.picture(true, 5, &data[..data.len() - 1]);
+        assert_eq!(pictures.queued_bytes(), MAX_PICTURE);
+        assert_eq!(sequence(pictures.next().await), 5);
+        assert_eq!(pictures.queued_bytes(), 0);
     }
 
     #[tokio::test(start_paused = true)]

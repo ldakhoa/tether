@@ -125,6 +125,37 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("booking-turns.sql"),
     include_str!("baseline-saves.sql"),
     include_str!("hosts-holding.sql"),
+    // The requested pool and time from joining the queue to the first delivered reply.
+    // Old rows and sessions outside a booking have no request to recognise again.
+    "ALTER TABLE usage_grants ADD COLUMN requested_pool TEXT;
+     ALTER TABLE usage_grants ADD COLUMN request_reply_ms INTEGER;
+     ALTER TABLE usage_grants ADD COLUMN request_hash TEXT;
+     CREATE UNIQUE INDEX usage_grants_by_request ON usage_grants (request_hash)
+     WHERE request_hash IS NOT NULL;
+     -- Keep refusals out of the cap on sessions. One token-scoped ID can be retried and
+     -- later admitted. Only typed outcomes and requested dimensions accompany the hash.
+     CREATE TABLE usage_ungranted (
+        id INTEGER PRIMARY KEY,
+        request_hash TEXT NOT NULL UNIQUE,
+        ended INTEGER NOT NULL,
+        token_id TEXT,
+        requested_pool TEXT,
+        platform TEXT,
+        outcome TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        queued INTEGER NOT NULL
+     );
+     CREATE INDEX usage_ungranted_by_end ON usage_ungranted (ended);
+     CREATE INDEX usage_ungranted_by_token ON usage_ungranted (token_id, ended);",
+    // An older reply need not be a success. A cleanup can finish after the grant row
+    // was written. Only a pending confirmation has a temporary generation to match.
+    "ALTER TABLE usage_grants ADD COLUMN first_reply_failed INTEGER;
+     ALTER TABLE usage_grants ADD COLUMN request_success_ms INTEGER;
+     ALTER TABLE usage_grants ADD COLUMN cleanup_state TEXT;
+     ALTER TABLE usage_grants ADD COLUMN cleanup_ms INTEGER;
+     ALTER TABLE usage_grants ADD COLUMN cleanup_generation TEXT;",
+    // An earlier booking says nothing about the worker's actual preparation.
+    "ALTER TABLE usage_grants ADD COLUMN worker_start TEXT;",
 ];
 
 /// One report, as the hub records it.

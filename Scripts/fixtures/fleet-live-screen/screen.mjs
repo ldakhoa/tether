@@ -1,7 +1,10 @@
 // The screen socket of a booked device as a program of its own sees it: docs/fleet-api.md, "The
 // messages of a screen socket".
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { CLIENT } from '../../../Fleet/Client/fleet.ts'
 
+const run = promisify(execFile)
 const HEADER = 16
 
 /// One picture of the socket: a header of 16 bytes and the data.
@@ -39,6 +42,45 @@ export function jpegSize(data) {
     throw new Error('a JPEG file without a size')
 }
 
+// Android 35 screencap without -p on the little-endian emulator images.
+// The four words give width, height, pixel format and color space. Each row
+// contains exactly width pixels, even if the display buffer has a longer stride.
+export function rawAndroid(bytes) {
+    if (bytes.length < 16) throw new Error('incomplete Android screenshot header')
+    const width = bytes.readUInt32LE(0), height = bytes.readUInt32LE(4)
+    const format = bytes.readUInt32LE(8), color = bytes.readUInt32LE(12)
+    if ((format !== 1 && format !== 2) || color > 2) throw new Error('unsupported Android screenshot format')
+    if (!width || !height || width > 8192 || height > 8192) {
+        throw new Error('unexpected Android screenshot dimensions')
+    }
+    const expected = 16 + 4 * width * height
+    if (bytes.length !== expected) {
+        throw new Error('unexpected Android screenshot size for ' + width + 'x' + height +
+            ': received ' + bytes.length + ' bytes, expected ' + expected)
+    }
+    const input = { size: `${width}x${height}`, format: format === 1 ? 'rgba' : 'rgb0' }
+    return { input, pixels: bytes.subarray(16) }
+}
+
+// The binary shell uses separate stdout, stderr and exit status packets.
+// exec-out merges diagnostics into the pixels and loses the remote exit status.
+export async function readAndroid(adb, env, remaining) {
+    const [program, ...args] = adb('shell', '-T', '-n', 'screencap')
+    const timeout = remaining()
+    let output
+    try {
+        output = await run(program, args, { env, encoding: 'buffer', maxBuffer: 1 << 26, timeout })
+    } catch (failure) {
+        // An execFile error includes the command and its output. Keep only counts.
+        const status = failure.killed ? 'stopped' : Number.isInteger(failure.code) ? 'exit ' + failure.code : 'failed'
+        const error = new Error('Android capture ' + status + ' (' + (failure.stdout?.length ?? 0) +
+            ' bytes of output, ' + (failure.stderr?.length ?? 0) + ' bytes of diagnostics)')
+        error.killed = failure.killed
+        throw error
+    }
+    return rawAndroid(output.stdout)
+}
+
 /// How far two grey pictures of one size are apart (0 to 255), and how much the first one varies.
 /// A picture of one colour, such as a black one, varies by nothing.
 export function compare(one, other) {
@@ -54,6 +96,18 @@ export function compare(one, other) {
 }
 
 export const pause = ms => new Promise(resolve => { setTimeout(resolve, ms) })
+
+// The entire comparison, including each child process, has one deadline.
+function sampleWindow() {
+    const limit = performance.now() + 15_000
+    const expired = new Error('screen sample expired')
+    const remaining = () => {
+        const ms = Math.ceil(limit - performance.now())
+        if (ms <= 0) throw expired
+        return ms
+    }
+    return { limit, remaining, expired }
+}
 
 export class Screen {
     pictures = []
@@ -94,45 +148,90 @@ export class Screen {
     /// The last drag can reach the display after the H.264 stream goes quiet.
     /// Take the first stable pair, even if the picture later fails the comparison.
     async afterDrag(before, capture, wait = pause) {
-        const limit = performance.now() + 15_000
-        let previous = before
-        while (performance.now() < limit) {
+        const { limit, remaining, expired } = sampleWindow()
+        const connected = () => {
+            if (this.closed || this.ended) throw new Error('the socket ended after a drag')
+        }
+        const initial = this.pictures.length
+        let previous = before, complete = 0, moved = 0
+        while (limit - performance.now() >= 1500) {
+            connected()
             const count = this.pictures.length
             await wait(1500)
-            if (this.closed || this.ended) throw new Error('the socket ended after a drag')
-            const current = capture()
+            connected()
+            if (performance.now() >= limit) break
+            let current
+            try {
+                // A frame or disconnect during screencap or decoding counts too.
+                current = await capture(remaining)
+            } catch (error) {
+                if (error !== expired && !(error.killed && performance.now() >= limit)) throw error
+                break
+            }
+            connected()
             if (performance.now() > limit) break
-            if (this.pictures.length === count && previous.equals(current)) return current
+            complete++
+            if (!previous.equals(current)) moved++
+            else if (this.pictures.length === count) return current
             previous = current
         }
-        throw new Error('the screen did not settle after a drag within 15 s')
+        throw new Error(`the screen did not settle after a drag within 15 s (${complete} complete, ` +
+            `${moved} Android changes, ${this.pictures.length - initial} new pictures)`)
     }
 
     // The Android launcher can keep drawing the clock and status bar. Check
     // the position on both displays twice, separately from the idle test.
     async dashboardPicture(capture, display, home, wait = pause) {
-        const limit = performance.now() + 15_000
-        let previous
-        let last
-        while (performance.now() < limit) {
+        const { limit, remaining, expired } = sampleWindow()
+        const connected = () => {
             if (this.closed || this.ended) throw new Error('the dashboard socket ended')
-            const device = capture()
-            const shown = display()
+        }
+        const initial = this.pictures.length
+        const values = (...numbers) => numbers.map(n => n.toFixed(1)).join(', ')
+        let complete = 0, matching = 0
+        let previous, phase, last = 'no pair'
+        while (performance.now() < limit) {
+            connected()
+            const start = performance.now()
+            let device, shown, captured
+            try {
+                phase = 'Android capture'
+                // Keep the socket reading during adb and both decodes. Pick the latest
+                // JPEG only after the independent Android capture has completed.
+                device = await capture(remaining)
+                connected()
+                captured = performance.now()
+                if (captured >= limit) break
+                phase = 'dashboard decode'
+                shown = await display(remaining)
+                connected()
+            } catch (error) {
+                if (error !== expired && !(error.killed && performance.now() >= limit)) throw error
+                break
+            }
             const { apart, spread } = compare(shown, device)
-            const onDevice = home ? compare(device, home.device).apart : 0
-            const onScreen = home ? compare(shown, home.shown).apart : 0
-            last = [apart, spread, onDevice, onScreen].map(n => n.toFixed(1)).join(', ')
+            const onDevice = home && compare(device, home.device).apart
+            const onScreen = home && compare(shown, home.shown).apart
+            const delta = previous && [compare(device, previous.device).apart, compare(shown, previous.shown).apart]
+            last = `gap ${values(apart)}, spread ${values(spread)}, movement ${home ? values(onDevice, onScreen) : 'n/a'}, ` +
+                `previous ${delta ? values(...delta) : 'n/a'}, read ms ${values(captured - start, performance.now() - captured)}`
             if (performance.now() > limit) break
+            complete++
             if (spread > 3 && apart < 6 && (!home || (onDevice > 5 && onScreen > 5))) {
-                if (previous && compare(device, previous.device).apart < 1 && compare(shown, previous.shown).apart < 1)
-                    return { device, shown }
+                matching++
+                if (delta && delta.every(n => n < 1)) return { device, shown }
                 previous = { device, shown }
             } else {
                 previous = undefined
             }
-            await wait(1000)
+            phase = 'sample interval'
+            const left = limit - performance.now()
+            if (left <= 0) break
+            await wait(Math.min(1000, left))
+            if (left < 1000) break
         }
-        throw new Error(`No matching ${home ? 'drawer' : 'launcher'} within 15 s (gap, spread, Android and dashboard movement: ${last})`)
+        throw new Error(`No matching ${home ? 'drawer' : 'launcher'} within 15 s (${complete} complete, ${matching} matching, ` +
+            `${this.pictures.length - initial} new pictures, ended during ${phase}, last ${last})`)
     }
 
     /// A quiet socket alone cannot tell whether a slow Android guest has finished scrolling.
@@ -175,12 +274,16 @@ export class Screen {
     /// Sends one input and gives back its answer and how long that took.
     async send(input) {
         const seq = ++this.#seq
-        const began = performance.now()
+        const sentAt = performance.now()
         let answer
-        this.#waiting.set(seq, message => { answer = message })
+        this.#waiting.set(seq, message => {
+            // Time the response when it arrives, before the next poll of until().
+            const at = performance.now()
+            answer = { ...message, sentAt, at, ms: at - sentAt }
+        })
         this.socket.send(JSON.stringify({ ...input, seq }))
         await this.until(`the answer to ${input.type}`, 30, () => answer)
-        return { ...answer, ms: performance.now() - began }
+        return answer
     }
 
     async accepted(input) {
@@ -193,16 +296,16 @@ export class Screen {
         return this.accepted({ type: 'touch', touches: points.map(([x, y], finger) => ({ finger, phase, x, y })) })
     }
 
-    /// One finger from one point to another, in as many steps, and how long each answer took.
+    /// One finger from one point to another, in as many steps, and the timed answers.
     async drag([fromX, fromY], [toX, toY], steps = 12) {
-        const took = [(await this.touch('begin', [fromX, fromY])).ms]
+        const replies = [await this.touch('begin', [fromX, fromY])]
         for (let step = 1; step <= steps; step++) {
             await pause(16)
             const part = step / steps
-            took.push((await this.touch('move', [fromX + (toX - fromX) * part, fromY + (toY - fromY) * part])).ms)
+            replies.push(await this.touch('move', [fromX + (toX - fromX) * part, fromY + (toY - fromY) * part]))
         }
-        took.push((await this.touch('end', [toX, toY])).ms)
-        return took
+        replies.push(await this.touch('end', [toX, toY]))
+        return replies
     }
 
     close() {

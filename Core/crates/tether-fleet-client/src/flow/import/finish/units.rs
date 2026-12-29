@@ -1,10 +1,11 @@
 //! What is worked out in one go: a flow with gaps, or one test of a source file.
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::super::{FORMAT, Outcome, files};
+use super::super::{FORMAT, Outcome, files, scope};
+use scope::{depths, ending};
 
 /// The most source text given to a model at once.
 pub(super) const MAX_SOURCE: usize = 128 * 1024;
@@ -16,6 +17,19 @@ const CHECKS: [&str; 4] = [
     "extendedWaitUntil",
 ];
 
+/// A source line and its literal checking step. A gap has no step that an agent
+/// can claim to have verified on its own.
+pub(super) type Assertions = BTreeMap<usize, Option<Value>>;
+
+/// A program may write the converter's 1.0 second deadline as the JSON integer 1.
+pub(super) fn normalize_timeout(step: &mut Value) {
+    if let Some(timeout) = step.pointer_mut("/visible/within")
+        && let Some(seconds) = timeout.as_f64()
+    {
+        *timeout = json!(seconds);
+    }
+}
+
 pub(super) struct Unit {
     /// The test's name, or empty for a whole file.
     pub test: String,
@@ -24,7 +38,8 @@ pub(super) struct Unit {
     /// All source text, the main file first. Line numbers run on through the files.
     pub source: String,
     files: Vec<(PathBuf, usize)>,
-    pub assertions: BTreeSet<usize>,
+    pub assertions: Assertions,
+    pub manual: bool,
     pub converted: Vec<(usize, Value)>,
     /// The original clears the app's data before it starts.
     pub starts_clean: bool,
@@ -59,12 +74,22 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
     let mut source = String::new();
     let mut lines = 0;
     let mut starts = Vec::new();
-    for file in &outcome.files {
+    for (index, file) in outcome.files.iter().enumerate() {
+        let read = files::read(file);
+        let revision = read.as_deref().map(|text| files::checksum(text.as_bytes()));
+        if outcome.report["source"]["revisions"][index] != json!(revision) {
+            return None;
+        }
         // A subflow that is missing is a gap of the report. Its place stays, without text.
-        let text = match files::read(file) {
+        let text = match read {
             Some(text) => text,
             None if starts.is_empty() => return None,
             None => String::new(),
+        };
+        let text = if outcome.report["source"]["test"].is_string() {
+            scope::selected(&text, &outcome.report)?
+        } else {
+            text
         };
         starts.push((file.clone(), lines));
         lines += text.lines().count();
@@ -82,7 +107,8 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
         Some(before + line)
     };
     let items = outcome.report["items"].as_array()?;
-    let mut assertions = BTreeSet::new();
+    let mut assertions = Assertions::new();
+    let mut manual = Vec::new();
     let mut converted = Vec::new();
     let mut starts_clean = false;
     let yaml = outcome.report["source"]["format"] == FORMAT;
@@ -96,8 +122,15 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
                     .as_str()
                     .is_some_and(|name| name == "assertion" || CHECKS.contains(&name));
         let Some(line) = number(item) else { continue };
-        if checks {
-            assertions.insert(line);
+        if checks && assertions.insert(line, item.get("step").cloned()).is_some() {
+            // A single line cannot identify two checks, including a repeated subflow.
+            manual.push(line);
+        }
+        if matches!(
+            item["reason"].as_str(),
+            Some("conditional" | "loop" | "unreadable")
+        ) {
+            manual.push(line);
         }
         if yaml && item["kind"] == "step" {
             starts_clean |= step == "clear_state" || step.get("clear_state").is_some();
@@ -113,21 +146,32 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
                     .strip_prefix(name)
                     .is_some_and(|rest| rest.trim_start().starts_with(':'))
             }) {
-                assertions.insert(index + 1);
+                assertions.entry(index + 1).or_insert(None);
             }
         }
     }
-    let unit = |test: String, lines, flow: PathBuf, candidate, assertions| Unit {
-        test,
-        lines,
-        source: source.clone(),
-        files: starts.clone(),
-        assertions,
-        converted: converted.clone(),
-        starts_clean,
-        flow,
-        candidate,
-    };
+    let incomplete = outcome.report["assertions"]["source"]
+        .as_u64()
+        .is_some_and(|n| n > assertions.len() as u64);
+    let unit =
+        |test: String, lines: Option<(usize, usize)>, flow: PathBuf, candidate, assertions| Unit {
+            test,
+            lines,
+            manual: incomplete
+                || manual.iter().any(|line| {
+                    lines.is_none_or(|(first, last)| {
+                        outcome.report["source"]["test"].is_string()
+                            || (first..=last).contains(line)
+                    })
+                }),
+            source: source.clone(),
+            files: starts.clone(),
+            assertions,
+            converted: converted.clone(),
+            starts_clean,
+            flow,
+            candidate,
+        };
     let candidate = |suffix: &str| {
         let name = outcome.paths.report.file_name()?.to_str()?;
         let stem = name.strip_suffix(".report.json")?;
@@ -138,12 +182,25 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
                 .with_file_name(format!("{stem}{suffix}.candidate.yaml")),
         )
     };
+    let original = &outcome.report["source"];
+    if let Some(test) = original["test"].as_str() {
+        return Some(vec![unit(
+            test.to_owned(),
+            Some((
+                original["line"].as_u64()? as usize,
+                original["endLine"].as_u64()? as usize,
+            )),
+            outcome.paths.flow.clone(),
+            candidate("")?,
+            assertions,
+        )]);
+    }
     let tests = (!yaml).then(|| tests(&outcome.report, &source, &outcome.paths.source));
     if let Some(tests) = tests.flatten()
         && tests.len() > 1
         // A check in a helper belongs to no single test. The file is then one unit, so that
         // somebody answers for it.
-        && assertions.iter().all(|line| {
+        && assertions.keys().chain(&manual).all(|line| {
             tests
                 .iter()
                 .any(|(_, first, last)| (first..=last).contains(&line))
@@ -153,7 +210,10 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
         return tests
             .into_iter()
             .map(|(name, first, last)| {
-                let own = assertions.range(first..=last).copied().collect();
+                let own = assertions
+                    .range(first..=last)
+                    .map(|(&line, step)| (line, step.clone()))
+                    .collect();
                 let flow = outcome
                     .paths
                     .flow
@@ -246,91 +306,6 @@ fn name(lines: &[&str]) -> Option<String> {
         }
     }
     None
-}
-
-/// The brackets of each line outside strings and comments: the lowest depth reached in the line
-/// and the depth at its end. `None` when the file does not end where it began.
-fn depths(source: &str) -> Option<Vec<(bool, i32)>> {
-    let mut result = Vec::new();
-    let mut depth = 0;
-    let mut opened = false;
-    let mut comment = 0;
-    let mut quote: Option<&str> = None;
-    let mut rest = source;
-    while let Some(character) = rest.chars().next() {
-        let width = character.len_utf8();
-        if character == '\n' {
-            result.push((opened, depth));
-            opened = false;
-            if quote.is_some_and(|end| end.len() == 1 && end != "`") {
-                // A plain string does not run over lines. This is not a string after all.
-                return None;
-            }
-            rest = &rest[width..];
-            continue;
-        }
-        if let Some(end) = quote {
-            if character == '\\' {
-                let after = rest[width..].chars().next().filter(|c| *c != '\n');
-                rest = &rest[width + after.map_or(0, char::len_utf8)..];
-            } else if let Some(after) = rest.strip_prefix(end) {
-                quote = None;
-                rest = after;
-            } else {
-                rest = &rest[width..];
-            }
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix("/*") {
-            comment += 1;
-            rest = after;
-            continue;
-        }
-        if comment > 0 {
-            if let Some(after) = rest.strip_prefix("*/") {
-                comment -= 1;
-                rest = after;
-            } else {
-                rest = &rest[width..];
-            }
-            continue;
-        }
-        if rest.starts_with("//") {
-            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
-            continue;
-        }
-        if let Some(start) = ["\"\"\"", "\"", "'", "`"]
-            .into_iter()
-            .find(|start| rest.starts_with(start))
-        {
-            quote = Some(start);
-            rest = &rest[start.len()..];
-            continue;
-        }
-        match character {
-            '{' => {
-                depth += 1;
-                opened = true;
-            }
-            '}' => depth -= 1,
-            _ => {}
-        }
-        if depth < 0 {
-            return None;
-        }
-        rest = &rest[width..];
-    }
-    result.push((opened, depth));
-    (depth == 0 && comment == 0 && quote.is_none()).then_some(result)
-}
-
-/// The line on which the first block opened at or after `first` closes again.
-fn ending(depths: &[(bool, i32)], first: usize) -> Option<usize> {
-    let outside = if first == 1 { 0 } else { depths[first - 2].1 };
-    let start = (first..=depths.len())
-        .take(8)
-        .find(|line| depths[line - 1].0)?;
-    (start..=depths.len()).find(|line| depths[line - 1].1 <= outside)
 }
 
 /// The last line of a Python function, by its indentation.

@@ -40,6 +40,8 @@ address. `status`, `logs`, `events`, `usage`, `access`, `admin`, `host` and `inv
 | `--queue-per-mac <number>` | `TETHER_HUB_QUEUE_PER_MAC` | `32` | How many requests may wait for one Mac: 1 to 256. Applies without a restart when set in the settings file. |
 | `--queue-per-account <number>` | `TETHER_HUB_QUEUE_PER_ACCOUNT` | `4` | How many requests one account may have waiting for one Mac, across all its tokens: 1 to 64. Applies without a restart when set in the settings file. |
 | `--devices-per-account <number>` | `TETHER_HUB_DEVICES_PER_ACCOUNT` | `off` | How many devices one account may hold at once over all Macs and tokens: 1 to 256, or `off`. A request over the limit waits in the queue and blocks no other account. Applies without a restart when set in the settings file. |
+| `--ios-devices-per-account <number>` | `TETHER_HUB_IOS_DEVICES_PER_ACCOUNT` | `off` | One account may hold 1 to 256 iOS and iPadOS devices combined, or `off` for no platform limit. Applies across Macs and tokens without a restart when set in the settings file. |
+| `--android-devices-per-account <number>` | `TETHER_HUB_ANDROID_DEVICES_PER_ACCOUNT` | `off` | One account may hold 1 to 256 Android devices, or `off` for no platform limit. Applies across Macs and tokens without a restart when set in the settings file. |
 | `--admission-command <path>` | none | `off` | [Your own program that decides on each new claim](fleet-admission.md): an absolute path, or a JSON list of the path and its arguments. Never run through a shell. Only root and the hub's user may be able to change it. Applies without a restart when set in the settings file. |
 | `--admission-timeout <time>` | `TETHER_HUB_ADMISSION_TIMEOUT` | `5s` | How long that program may take: 1 second to 1 minute. Applies without a restart when set in the settings file. |
 | `--agents-only-macs <on\|off>` | `TETHER_HUB_AGENTS_ONLY_MACS` | `off` | `on` gives agents and CI [only devices on Macs that serve agents alone](fleet-admission.md#two-limits-without-a-program). Applies without a restart when set in the settings file. |
@@ -125,7 +127,7 @@ so book again.
 | `device list`, `device tag` | Lists the devices with their tags, and gives one [tags from the hub](fleet-macs.md#tags-from-the-hub). |
 | `settings` | Prints every setting in force and where it came from ([The settings file](#the-settings-file)). |
 | `token list`, `revoke`, `create` | Lists and [revokes tokens](fleet-hub.md#tokens-nobody-uses), and makes an [administrator token](fleet-hub.md#from-another-computer) (`--admin`) or a [view, build or device token](fleet-hub.md#tokens-without-the-fleet-page) (`--kind`). |
-| `usage` | Prints [usage figures](fleet-operations.md#usage): `--since 7d`, `--by mac\|member\|token\|model`, `--json` or `--csv`. |
+| `usage` | Prints [usage figures](fleet-operations.md#usage): `--since 7d`, `--by mac\|member\|token\|model\|pool\|platform\|outcome`, `--json` or `--csv`. |
 | `admission test --request <file>` | Runs the [admission program](fleet-admission.md#try-it-by-hand) once with the request in the file and prints its decision. Books nothing. |
 | `launch-defaults check`, `launch-defaults list` | Checks [`launch-defaults.json`](#launch-defaults), or lists what a launch of each app gets, without the values. |
 | `alerts list`, `alerts check`, `alerts test <name>` | Lists the [alert destinations](fleet-alerts.md), checks `alerts.json`, or sends a test alert now. |
@@ -188,6 +190,8 @@ A file that sets everything a team usually changes, at its default value except 
     "queue-per-mac": 32,
     "queue-per-account": 4,
     "devices-per-account": "off",
+    "ios-devices-per-account": "off",
+    "android-devices-per-account": "off",
     "booking-records": "1h",
     "recording-limit": 512
   }
@@ -214,7 +218,8 @@ same, and take `--state-dir`:
 
 `set` and `unset` work while the hub runs, and two of them at once never lose a change. A running
 hub reads the file every second. The limits (`lease-default`, `lease-max`, `lease-idle`,
-`queue-per-mac`, `queue-per-account`, `devices-per-account`, `booking-records`,
+`queue-per-mac`, `queue-per-account`, `devices-per-account`, `ios-devices-per-account`,
+`android-devices-per-account`, `booking-records`,
 `booking-records-max`, `inspection-release-wait`, `removed-devices`, `recording-limit`,
 `host-reply-wait`, `queue-wait`, `queue-wait-max`, `routing`, `load-history`,
 `host-retention`, `build-unpacked-max`, `min-free-disk`), `admin-tokens`, `cli-logins`,
@@ -708,6 +713,16 @@ failure when the emulator without a window, which a worker starts, cannot run. I
 that is not on a Windows drive. A worker needs no JDK and no command-line tools. With
 `--json`, the lines about the machine have ids starting with `serve_`. It installs nothing and
 starts nothing.
+
+For containers, set `limits.container_disk_bytes` in the workers file to reserve free space
+per Android data volume on the engine's disk. The default is 536870912 bytes (512 MiB).
+Use a positive whole number of bytes that leaves room for the 4 GiB floor in a 64-bit
+unsigned count. Two volumes at the default need 5 GiB free. This check governs new starts.
+It does not limit what a running guest can write. See
+[Isolation between sessions](fleet-security.md#isolation-between-sessions).
+
+The supervisor passes this setting to the worker as `TETHER_FLEET_CONTAINER_DISK_BYTES`.
+It ignores that variable in its own environment.
 
 A worker takes these options. The supervisor gives it the first group and its host token, which it
 reads from `TETHER_HUB_TOKEN` only:

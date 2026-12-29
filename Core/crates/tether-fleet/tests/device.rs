@@ -57,6 +57,8 @@ struct Hub {
     error: Option<u16>,
     /// Every agent tool the Mac received, in order.
     tools: Vec<String>,
+    /// Close the connection the next time this tool arrives, before sending its reply.
+    lose_reply: Option<&'static str>,
     creates: Vec<Value>,
     renewals: Vec<u64>,
     cancels: usize,
@@ -94,7 +96,7 @@ struct Hub {
     /// The hub also has a Mac install a system for a booking.
     downloads: bool,
     /// What the next answers about a booking say instead of the usual: fields of the receipt, or
-    /// with `http` a refusal of that status.
+    /// with `http` a refusal of that status. Null accepts the request but drops the reply.
     line: std::collections::VecDeque<Value>,
     /// The ID of every booking made.
     made: Vec<String>,
@@ -334,6 +336,9 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
                     None => {
                         if method == "POST" {
                             make(&mut hub, id, body);
+                        }
+                        if told.is_null() {
+                            return;
                         }
                         let mut receipt = receipt(&hub, id);
                         for (key, value) in told.as_object().unwrap() {
@@ -576,6 +581,10 @@ async fn agent_session(mut stream: WsByteStream<tokio::net::TcpStream>, hub: Sha
             let mut hub = hub.lock().unwrap();
             hub.tools.push(request.tool.clone());
             hub.arguments.push(json!(request.arguments));
+            if hub.lose_reply == Some(request.tool.as_str()) {
+                hub.lose_reply = None;
+                break;
+            }
         }
         if let Some(text) = request.arguments.get("text").and_then(Value::as_str) {
             hub.lock().unwrap().typed.push(text.to_owned());
@@ -2215,6 +2224,60 @@ fn control_characters_from_a_mac_or_a_record_never_reach_the_terminal() {
 }
 
 #[test]
+fn a_lost_create_reply_waits_for_the_original_booking_and_attaches_once() {
+    let (origin, hub) = start_hub();
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.books = true;
+        // The POST reaches the hub. Only a later GET can tell the holder it is in line.
+        hub.line = [
+            Value::Null,
+            json!({"status":"pending","queuePosition":1,"sessionId":null,"revision":null,"device":null}),
+            json!({"status":"reserved"}),
+        ]
+        .into();
+    }
+    let machine = Machine::new(&origin);
+    machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--platform",
+            "ios",
+            "--wait",
+            "60",
+        ],
+        0,
+    );
+    let held = machine.status("phone");
+    assert_eq!(held["state"], "held");
+    let id = held["bookingId"].as_str().unwrap();
+    machine.expect(&["device", "disconnect", "phone"], 0);
+    let hub = hub.lock().unwrap();
+    assert_eq!(hub.made, [id]);
+    assert!(hub.bookings[id].attached_at.is_some());
+    assert_eq!((hub.attaches, hub.cancels), (1, 1));
+}
+
+#[test]
+fn an_interrupted_receipt_after_a_lost_create_never_starts_a_second_booking() {
+    let (origin, hub) = start_hub();
+    hub.lock().unwrap().line = [
+        Value::Null,
+        json!({"status":"interrupted","code":"interrupted"}),
+    ]
+    .into();
+    let machine = Machine::new(&origin);
+    let refused = machine.expect(&["device", "connect", "phone", "--platform", "ios"], 8);
+    assert!(refused.contains("interrupted"), "{refused}");
+    let hub = hub.lock().unwrap();
+    assert_eq!(hub.made.len(), 1);
+    assert_eq!((hub.attaches, hub.cancels), (0, 1));
+    assert!(hub.tools.is_empty());
+}
+
+#[test]
 fn a_connecting_session_takes_no_action_and_can_be_stopped() {
     let (origin, hub) = start_hub();
     hub.lock().unwrap().status = Some("pending".into());
@@ -2369,6 +2432,43 @@ fn a_connection_lost_during_an_action_ends_the_hold_with_the_outcome_unknown() {
     );
     assert_eq!(ended["lastAction"]["outcome"], "unknown");
     assert_eq!(hub.lock().unwrap().tools, ["press_key"]);
+}
+
+#[test]
+fn reusing_a_name_never_replays_a_tap_or_install_that_lost_its_reply() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let connect = [
+        "device",
+        "connect",
+        "phone",
+        "--platform",
+        "ios",
+        "--allow-installs",
+        "--agent-label",
+        "runner",
+    ];
+    for (tool, command) in [
+        ("tap", &["device", "tap", "--x", "10", "--y", "20"][..]),
+        ("install_app", &["device", "install", "7"][..]),
+    ] {
+        machine.expect(&connect, 0);
+        hub.lock().unwrap().lose_reply = Some(tool);
+        let lost = machine.expect(command, 8);
+        assert!(lost.contains("outcome is unknown"), "{lost}");
+        let ended = machine.wait_for("phone", "ended", Duration::from_secs(10));
+        assert_eq!(ended["lastAction"]["outcome"], "unknown");
+        assert_eq!(ended["agentLabel"], "runner");
+    }
+
+    // Only an explicit new connection and a fresh command can use the name again.
+    machine.expect(&connect, 0);
+    machine.expect(&["device", "key", "return"], 0);
+    let hub = hub.lock().unwrap();
+    assert_eq!(hub.tools, ["tap", "install_app", "press_key"]);
+    assert_eq!(hub.made.len(), 3);
+    assert_eq!(hub.bookings.len(), 3);
+    assert_eq!(hub.attaches, 3);
 }
 
 #[test]

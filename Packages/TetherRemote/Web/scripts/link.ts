@@ -72,7 +72,6 @@ export function holdWindows(holdMs: number, everyMs: number, untilMs: number, ra
 
 /** Starts the proxy on a free loopback port, forwarding to `targetPort` on this Mac. */
 export async function startLink(targetPort: number, shape: LinkShape): Promise<Link> {
-  const started = performance.now();
   const random = seeded(shape.seed ?? 1);
   const horizon = 3_600_000;
   const holds = [
@@ -95,12 +94,16 @@ export async function startLink(targetPort: number, shape: LinkShape): Promise<L
     return t;
   };
 
+  // Building the windows and waiting for the page must not consume the first hold.
+  // Every connection, including a reconnect after a drop, shares this timeline.
+  let firstConnectionAt: number | undefined;
   const server: Server = createServer((client) => {
     // Accepted while the link was closing: nothing would end it later.
     if (closed) {
       client.destroy();
       return;
     }
+    const started = firstConnectionAt ??= performance.now();
     const upstream = createConnection({ port: targetPort, host: 'localhost' });
     client.on('data', (chunk) => upstream.write(chunk));
     // Each chunk from the host leaves at the latest of: its arrival plus the delay, the end of a

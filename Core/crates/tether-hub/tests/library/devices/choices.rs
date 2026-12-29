@@ -176,6 +176,76 @@ async fn two_requests_for_the_last_fitting_device_take_turns() {
 }
 
 #[tokio::test]
+async fn closing_a_run_spares_a_job_with_the_same_ids_under_another_token() {
+    let probes: [Arc<Inspection>; 2] = Default::default();
+    let macs = probes.iter().map(|probe| TestMac {
+        inspection: Some(probe.clone()),
+        ..Default::default()
+    });
+    let setup = Setup::new("choice-two-jobs", macs.collect()).await;
+    let other = super::sessions::device_token(&setup.fleet, &setup.cookie).await;
+    let devices = by_mac(&setup, 2).await;
+    let id = booking();
+    let run = booking();
+    let own = path(&id);
+    let job = |row: &Value| {
+        json!({
+            "sessionId": row["sessionId"], "revision": row["revision"],
+            "runId": run, "leaseSeconds": 60,
+        })
+    };
+    ok(setup.call("POST", &own, job(&devices[0])).await);
+    ok(setup.guest(&other, "POST", &own, job(&devices[1])).await);
+    let first = setup.reserved(&id).await;
+    let sibling = async || ok(setup.guest(&other, "GET", &own, Value::Null).await);
+    eventually("second job reserved", async || {
+        sibling().await["status"] == "reserved"
+    })
+    .await;
+    let second = sibling().await;
+    assert_eq!(first["sessionId"], devices[0]["sessionId"]);
+    assert_eq!(second["sessionId"], devices[1]["sessionId"]);
+    let _first = setup
+        .connect(&attach(&id, &first), &setup.key)
+        .await
+        .unwrap();
+    let mut hold = setup.connect(&attach(&id, &second), &other).await.unwrap();
+
+    // Close the first run with a request still in flight on the second device.
+    probes[1].stall.store(true, Ordering::SeqCst);
+    let request = json!({"tool": "query_ui_tree", "arguments": {}});
+    agent::send(&mut hold, &request, MAX_REQUEST).await.unwrap();
+    eventually("second job dispatched", async || {
+        probes[1].reading.load(Ordering::SeqCst)
+    })
+    .await;
+    let close = format!("{}/close-run", path(&run));
+    assert_eq!(
+        ok(setup.call("POST", &close, json!({})).await)["matched"],
+        1
+    );
+    setup
+        .seen(&id, "cancelled", |r| r["status"] == "cancelled")
+        .await;
+    assert_eq!(sibling().await["status"], "attached");
+    probes[1].resume_read.notify_one();
+    assert!(matches!(
+        agent::receive(&mut hold, MAX_REPLY).await.unwrap(),
+        Reply::Done { text } if text.contains("Example")
+    ));
+    drop(hold);
+    eventually("second job ended", async || {
+        sibling().await["status"] == "ended"
+    })
+    .await;
+    setup.devices(2).await;
+    for probe in probes {
+        assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    }
+    setup.stop().await;
+}
+
+#[tokio::test]
 async fn a_candidate_that_changes_while_it_is_waited_for_is_never_taken() {
     let changed: [Arc<AtomicBool>; 2] = Default::default();
     let macs = changed.iter().map(|replaced| TestMac {
@@ -775,6 +845,56 @@ async fn the_secret_of_a_booking_opens_that_booking_and_nothing_else() {
         .await;
     let answer = setup.guest(&secret, "GET", &own, Value::Null).await;
     assert_eq!(code(&answer), (403, json!("token_revoked")));
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn an_interrupted_guest_cannot_pass_on_or_repeat_a_claim() {
+    let probe = Arc::new(Inspection::default());
+    let mac = TestMac {
+        inspection: Some(probe.clone()),
+        ..Default::default()
+    };
+    mac.stall_claim.store(true, Ordering::SeqCst);
+    let setup = Setup::new("choice-lost-claim", vec![mac.clone()]).await;
+    setup.devices(1).await;
+    let id = booking();
+    let body = json!({"match": {"platform": "ios"}});
+    ok(setup.ask(&id, body.clone()).await);
+    let receipt = setup.reserved(&id).await;
+    let route = attach(&id, &receipt);
+    let handover = format!("{}/handover", path(&id));
+
+    // Taking the unused secret back leaves the original reservation in place.
+    let revoked = setup.hand_over(&id).await;
+    let kept = ok(setup
+        .call("POST", &format!("{handover}/revoke"), json!({}))
+        .await);
+    assert_eq!(kept["status"], "reserved");
+    assert_eq!(kept["attachBy"], receipt["attachBy"]);
+    let dial = setup.dialer();
+    assert!(dial.open(&route, &revoked).await.is_err());
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
+
+    // Even before the Mac answers, the right to attach has been spent.
+    let guest = setup.hand_over(&id).await;
+    let socket = dial.open(&route, &guest).await.unwrap();
+    eventually("claim reached the Mac", async || {
+        probe.claims.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    let refused = setup.call("POST", &handover, json!({})).await;
+    assert_eq!(code(&refused), (409, json!("already_attached")));
+    assert!(dial.open(&route, &guest).await.is_err());
+    assert!(dial.open(&route, &setup.key).await.is_err());
+    drop(socket);
+    mac.resume_claim.notify_one();
+    setup.seen(&id, "ended", |r| r["status"] == "ended").await;
+    assert_eq!(ok(setup.ask(&id, body).await)["status"], "ended");
+    assert!(dial.open(&route, &guest).await.is_err());
+    assert!(dial.open(&route, &setup.key).await.is_err());
+    setup.devices(1).await;
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
     setup.stop().await;
 }
 

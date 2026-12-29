@@ -5,6 +5,8 @@ use tether_hub_link::Connector;
 use tether_hub_link::device_traits::DeviceTraits;
 
 use super::super::support::{Answer, SteadyLoad};
+use super::admission::{Setup, booking};
+use super::choices::attach;
 use super::*;
 
 const KEY: &str = "apple/iphone-17-pro";
@@ -173,7 +175,7 @@ async fn an_operators_word_never_replaces_a_measurement() {
     let session = lab.ready().await["sessionId"].as_str().unwrap().to_owned();
     mac.stop().await;
     let declare = |traits: &str| {
-        let policy = json!([{"mac":lab.mac_id,"mode":"shared","tokens":[lab.agent_id],
+        let policy = json!([{"mac":lab.mac_id,"mode":"shared","tokens":[lab.agent_id],"device_location":"eu",
             "profiles":[{"session_id":session,"model":"Phone + Pro","os_version":"26.0",
             "traits":traits}]}]);
         std::fs::write(
@@ -182,7 +184,7 @@ async fn an_operators_word_never_replaces_a_measurement() {
         )
         .unwrap();
     };
-    declare("gpu=software,form=phone,metro=yes");
+    declare("gpu=software,form=phone,metro=yes,network=private,play_services=no");
     lab.fleet.restart().await;
     let mac = connect(&lab, &page, actions.clone()).await;
     let row = lab.ready().await;
@@ -201,12 +203,33 @@ async fn an_operators_word_never_replaces_a_measurement() {
         assert_eq!(refused.status, StatusCode::CONFLICT);
     }
     // What agrees, and what only the operator can say, still counts.
-    let rest = lab.explain(&session, "form=phone,metro=yes").await;
+    let rest = lab
+        .explain(
+            &session,
+            "device_location=eu,form=phone,metro=yes,network=private,play_services=no",
+        )
+        .await;
     assert_eq!(rest["status"], "ready", "{rest}");
     let found = &rest["items"][0]["requirements"];
     assert_eq!(found["form"]["source"], "connector");
     assert_eq!(found["metro"]["source"], "operator");
+    // A declared label cannot substitute for a granted private port.
+    assert_eq!(rest["items"][0]["metro"]["preparation"], "unavailable");
+    assert_eq!(rest["items"][0]["metro"]["mechanism"], Value::Null);
+    assert_eq!(found["device_location"]["source"], "operator");
+    for requirement in ["play_services=yes", "network=other", "egress=system_proxy"] {
+        let report = lab.explain(&session, requirement).await;
+        assert_eq!(report["status"], "incompatible", "{report}");
+    }
     mac.stop().await;
+    eventually("the last GPU reading is no longer current", async || {
+        let gone = lab.explain(&session, "gpu=hardware").await;
+        gone["items"][0]["requirements"]["gpu"]
+            == json!({
+                "source": "unknown", "actual": null, "stale": true, "lastKnown": "hardware"
+            })
+    })
+    .await;
 
     // An older Mac measures nothing, so the operator's word is all there is.
     let mac = connect(&lab, &page, TestMac::default()).await;
@@ -226,6 +249,144 @@ async fn an_operators_word_never_replaces_a_measurement() {
     );
     mac.stop().await;
     lab.fleet.stop().await;
+}
+
+#[tokio::test]
+async fn location_follows_the_operator_through_explain_booking_and_a_wait() {
+    let probes: [Arc<Inspection>; 3] = Default::default();
+    let actions = probes.iter().map(|probe| TestMac {
+        tags: vec!["eu".into(), "ci".into()],
+        inspection: Some(probe.clone()),
+        ..Default::default()
+    });
+    let setup = Setup::new("location", actions.collect()).await;
+    setup.devices(3).await;
+    let account = ok(setup.fleet.get("/api/account", &setup.cookie).await);
+    let token = |name: &str| {
+        account["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap()["id"]
+            .clone()
+    };
+    let policy = setup.fleet.state_dir.join("device-pools.json");
+    let configure = |location: &str| {
+        let grants = json!([
+            {"mac":token("Studio 0"),"mode":"shared","tokens":[token("Device")],"device_location":location},
+            {"mac":token("Studio 1"),"mode":"shared","tokens":[token("Device")],"device_location":"us"},
+            {"mac":token("Studio 2"),"mode":"shared","tokens":[token("Device")]},
+        ]);
+        std::fs::write(&policy, grants.to_string()).unwrap();
+    };
+    configure("eu");
+    let route = "/api/v1/devices/explain?platform=ios&capabilities=ui_tree&require=tag=ci,device_location=eu";
+    let report = async || ok(setup.call("GET", route, Value::Null).await);
+    eventually("the pool declarations arrived", async || {
+        report().await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["declared"]["device_location"] == "eu")
+    })
+    .await;
+    let answer = report().await;
+    let selected = token("Device");
+    let dashboard = format!(
+        "{}&tokenId={}",
+        route.replace("/v1/", "/account/"),
+        selected.as_str().unwrap()
+    );
+    let shown = ok(setup.fleet.get(&dashboard, &setup.cookie).await);
+    assert_eq!(shown["status"], answer["status"]);
+    assert_eq!(shown["items"], answer["items"]);
+    let row = |name: &str| {
+        answer["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["host"] == name && row["kind"] == "simulator")
+            .unwrap()
+    };
+    let eu = row("Studio 0");
+    assert_eq!(
+        eu["requirements"]["device_location"],
+        json!({"source":"operator","actual":"eu"})
+    );
+    assert_eq!(row("Studio 1")["missing"], json!(["device_location"]));
+    // A tag of the same name on all three is no declaration.
+    assert_eq!(row("Studio 2")["unknown"], json!(["device_location"]));
+    assert_eq!(row("Studio 2")["reason"], "unreported");
+    let incompatible = format!(
+        "/api/v1/devices/explain?sessionId={}&capabilities=ui_tree,screen,apps&require=device_location=eu",
+        eu["sessionId"].as_str().unwrap()
+    );
+    let unavailable = ok(setup.call("GET", &incompatible, Value::Null).await);
+    assert_eq!(
+        unavailable["items"][0]["missing"],
+        json!(["screen", "apps"])
+    );
+    let old = format!(
+        "{route}&sessionId={}&revision={}",
+        eu["sessionId"].as_str().unwrap(),
+        "A".repeat(43)
+    );
+    let stale = ok(setup.call("GET", &old, Value::Null).await);
+    assert_eq!(stale["items"][0]["reason"], "stale_revision");
+    assert_eq!(
+        stale["items"][0]["requirements"]["device_location"]["stale"],
+        true
+    );
+    let active = ok(setup
+        .call("GET", "/api/v1/bookings/active", Value::Null)
+        .await);
+    assert_eq!(active["items"], json!([]));
+    for probe in &probes {
+        assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.boots.load(Ordering::SeqCst), 0);
+    }
+
+    let id = booking();
+    let ask = json!({"match":{"platform":"ios","require":"tag=ci,device_location=eu"}});
+    ok(setup.ask(&id, ask).await);
+    let got = setup.reserved(&id).await;
+    assert_eq!(got["sessionId"], eu["sessionId"]);
+    let hold = setup.connect(&attach(&id, &got), &setup.key).await.unwrap();
+    assert_eq!(report().await["status"], "busy");
+
+    // Pool changes need no new device revision. A pinned waiter must still lose its place.
+    let waiting = booking();
+    ok(setup
+        .ask(
+            &waiting,
+            json!({
+                "sessionId":eu["sessionId"],"revision":eu["revision"],
+                "waitSeconds":60,"require":"device_location=eu",
+            }),
+        )
+        .await);
+    setup
+        .seen(&waiting, "queued", |r| r["queuePosition"] == 1)
+        .await;
+    configure("us");
+    let ended = setup
+        .seen(&waiting, "location changed", |r| {
+            r["status"] == "unavailable"
+        })
+        .await;
+    assert_eq!(ended["code"], "requirements");
+    drop(hold);
+    setup.devices(3).await;
+    assert!(
+        setup
+            .dialer()
+            .open(&attach(&waiting, eu), &setup.key)
+            .await
+            .is_err()
+    );
+    assert_eq!(probes.map(|p| p.claims.load(Ordering::SeqCst)), [1, 0, 0]);
+    setup.stop().await;
 }
 
 #[tokio::test]

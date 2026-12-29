@@ -11,6 +11,8 @@ use crate::workers::supervisor_running;
 
 pub const PROGRAM: &str = "tether-fleet service";
 const ONLY: Option<Kind> = Some(Kind::Workers);
+const EXAMPLE: &str = "tether-fleet service availability --example [--json]
+  Show offline Mac login and rollback examples. Checks and changes nothing on this machine.";
 
 /// Runs the words after `service` and returns the exit status.
 pub fn run(words: &[String]) -> i32 {
@@ -20,6 +22,23 @@ pub fn run(words: &[String]) -> i32 {
             .any(|word| matches!(word.as_str(), "--help" | "-h" | "help"))
     {
         print!("{}", service::usage(PROGRAM, ONLY));
+        println!("\n{EXAMPLE}");
+        return exit::OK;
+    }
+    // Deliberately separate from all service operations, including status and unit printing.
+    if words[0] == "availability" {
+        let as_json = match &words[1..] {
+            [example] if example == "--example" => false,
+            [example, output] if example == "--example" && output == "--json" => true,
+            _ => {
+                eprintln!("Usage: {EXAMPLE}");
+                return exit::USAGE;
+            }
+        };
+        println!(
+            "{}",
+            tether_service::availability::mac_examples(as_json).trim_end()
+        );
         return exit::OK;
     }
     let request = match service::parse(words, ONLY) {
