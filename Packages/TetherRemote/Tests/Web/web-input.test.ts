@@ -735,8 +735,8 @@ test('keyboard capture leaves focused browser controls and handled keys alone', 
   const previous = globalThis.HTMLElement;
   (globalThis as any).HTMLElement = Target;
   t.after(() => { (globalThis as any).HTMLElement = previous; });
-  function space(selector: string, handled = false) {
-    const event = Object.assign(new Event('keydown', { cancelable: true }), { key: ' ', code: 'Space' });
+  function press(selector: string, code = 'Space', handled = false) {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key: code === 'Space' ? ' ' : code, code });
     Object.defineProperty(event, 'target', { value: new Target(selector) });
     if (handled) event.preventDefault();
     window.dispatchEvent(event);
@@ -744,12 +744,43 @@ test('keyboard capture leaves focused browser controls and handled keys alone', 
   }
   for (const selector of ['input', '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="slider"]',
     '[role="combobox"]', '[role="listbox"]', '[role="menu"]', 'button[aria-expanded]', 'dialog[open]']) {
-    assert.equal(space(selector), false, selector);
+    assert.equal(press(selector), false, selector);
   }
-  space('body', true);
+  // A keyboard user can activate Release Keyboard and move to the next toolbar button.
+  for (const selector of ['button', 'a[href]']) {
+    for (const code of ['Enter', 'Space', 'Tab']) assert.equal(press(selector, code), false, code);
+  }
+  press('body', 'Space', true);
   assert.deepEqual(f.sent, []);
-  assert.equal(space('body'), true);
+  assert.equal(press('body'), true);
   assert.deepEqual(f.sent.map(message => message.type), ['key']);
+});
+
+test('stage controls keep taps, scrolling and pinch gestures off the screen below them', (t) => {
+  const f = fixture(t);
+  const at = { clientX: 170, clientY: 190 };
+  const pointer = { ...at, pointerId: 1, pointerType: 'mouse', button: 0 };
+  for (const selector of ['[data-unlock-screen]', 'button', 'a[href]', '#stage-message']) {
+    const target = { closest: (selectors: string) => selectors.split(', ').includes(selector) ? target : null };
+    const send = (type: string, fields: object) => {
+      const event = Object.assign(new Event(type, { cancelable: true }), fields);
+      Object.defineProperty(event, 'target', { value: target });
+      f.stage.dispatchEvent(event);
+    };
+    send('pointerdown', pointer);
+    send('pointerup', pointer);
+    send('wheel', { ...at, deltaMode: 0, deltaY: 20, deltaX: 0 });
+    f.refresh();
+    send('gesturestart', { ...at, scale: 1 });
+    send('gesturechange', { ...at, scale: 1.5 });
+    send('gestureend', { ...at, scale: 1.5 });
+    t.mock.timers.tick(1000);
+    assert.deepEqual(f.sent, [], selector);
+  }
+  // The same physical point is usable when the control is gone.
+  f.dispatch('pointerdown', pointer);
+  f.dispatch('pointerup', pointer);
+  assert.deepEqual(f.touches().map(touch => touch.phase), ['began', 'ended']);
 });
 
 test('holding the screen lifts the fingers that are down first', (t) => {

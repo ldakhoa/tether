@@ -219,14 +219,16 @@ export class InputController {
       if (this.#mirror.capabilities?.touch) event.preventDefault();
     });
     listen<KeyboardEvent>(stage, 'keydown', (event) => {
-      // Space and Return on a button drawn on the stage press that button.
-      if (event.target !== stage && isButton(event.target)) return;
+      // A control drawn on the stage has its own keyboard handling.
+      if (event.target !== stage && onStageControl(event.target)) return;
       this.#key(event, false);
     });
     listen<KeyboardEvent>(window, 'keydown', (event) => {
       if (!this.#capturesKeyboard) return;
       if (event.target === this.#stage) return;
       if (event.defaultPrevented || isEditableTarget(event.target)) return;
+      // Keep toolbar buttons operable by keyboard, including Release Keyboard itself.
+      if (onStageControl(event.target) && ['Enter', ' ', 'Tab'].includes(event.key)) return;
       this.#key(event, true);
     });
     listen<ClipboardEvent>(document, 'paste', (event) => this.#paste(event));
@@ -383,9 +385,7 @@ export class InputController {
     const capabilities = this.#mirror.capabilities;
     if (this.#held) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    // A button drawn on the frame has its own click, as has the Unlock button on a locked screen: it
-    // neither touches the screen nor takes the keyboard.
-    if ((event.target as Element | null)?.closest?.('.side-button, [data-unlock-screen]')) return;
+    if (onStageControl(event.target)) return;
     if (this.#mirror.isModel3D && capabilities?.buttons && this.#mirror.deviceId) {
       const view = this.#viewPoint(event);
       const hitButton = this.#mirror.model3DHitButton(view.x, view.y);
@@ -666,6 +666,7 @@ export class InputController {
   }
 
   #scroll(event: WheelEvent): void {
+    if (onStageControl(event.target)) return;
     if (this.#held) {
       // A held pinch does not zoom the page instead.
       if (event.ctrlKey && this.#takesPinch(event)) event.preventDefault();
@@ -816,6 +817,7 @@ export class InputController {
 
   /** Whether a pinch here is the device's to take, rather than the browser's page zoom. */
   #takesPinch(event: MouseEvent): boolean {
+    if (onStageControl(event.target)) return false;
     const capabilities = this.#mirror.capabilities;
     return Boolean(this.#mirror.touchTarget && capabilities?.touch && capabilities.multiTouch
       && this.#normalised(this.#viewPoint(event), false));
@@ -1054,8 +1056,9 @@ function sameTarget(a: TouchTarget, b: TouchTarget | null): boolean {
   return b.type === 'foldableTouches' && a.streamId === b.streamId && a.displayRevision === b.displayRevision;
 }
 
-function isButton(target: EventTarget | null): boolean {
-  return typeof HTMLElement === 'function' && target instanceof HTMLElement && target.closest('button') !== null;
+/** A control or message over the picture owns gestures at that point. */
+function onStageControl(target: EventTarget | null): boolean {
+  return Boolean((target as Element | null)?.closest?.('button, a[href], .side-button, [data-unlock-screen], #stage-message'));
 }
 
 /** Whether what has the focus takes typing of its own, so the device must not have it. */
