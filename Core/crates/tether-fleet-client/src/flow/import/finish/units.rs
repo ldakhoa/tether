@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::super::{FORMAT, Outcome, files};
+use super::super::{FORMAT, Outcome, files, scope};
+use scope::{depths, ending};
 
 /// The most source text given to a model at once.
 pub(super) const MAX_SOURCE: usize = 128 * 1024;
@@ -65,6 +66,14 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
             Some(text) => text,
             None if starts.is_empty() => return None,
             None => String::new(),
+        };
+        let text = if outcome.report["source"]["test"].is_string() {
+            if outcome.report["source"]["revisions"][0] != files::checksum(text.as_bytes()) {
+                return None;
+            }
+            scope::selected(&text, &outcome.report)?
+        } else {
+            text
         };
         starts.push((file.clone(), lines));
         lines += text.lines().count();
@@ -138,6 +147,19 @@ pub(super) fn units(outcome: &Outcome) -> Option<Vec<Unit>> {
                 .with_file_name(format!("{stem}{suffix}.candidate.yaml")),
         )
     };
+    let original = &outcome.report["source"];
+    if let Some(test) = original["test"].as_str() {
+        return Some(vec![unit(
+            test.to_owned(),
+            Some((
+                original["line"].as_u64()? as usize,
+                original["endLine"].as_u64()? as usize,
+            )),
+            outcome.paths.flow.clone(),
+            candidate("")?,
+            assertions,
+        )]);
+    }
     let tests = (!yaml).then(|| tests(&outcome.report, &source, &outcome.paths.source));
     if let Some(tests) = tests.flatten()
         && tests.len() > 1
@@ -246,91 +268,6 @@ fn name(lines: &[&str]) -> Option<String> {
         }
     }
     None
-}
-
-/// The brackets of each line outside strings and comments: the lowest depth reached in the line
-/// and the depth at its end. `None` when the file does not end where it began.
-fn depths(source: &str) -> Option<Vec<(bool, i32)>> {
-    let mut result = Vec::new();
-    let mut depth = 0;
-    let mut opened = false;
-    let mut comment = 0;
-    let mut quote: Option<&str> = None;
-    let mut rest = source;
-    while let Some(character) = rest.chars().next() {
-        let width = character.len_utf8();
-        if character == '\n' {
-            result.push((opened, depth));
-            opened = false;
-            if quote.is_some_and(|end| end.len() == 1 && end != "`") {
-                // A plain string does not run over lines. This is not a string after all.
-                return None;
-            }
-            rest = &rest[width..];
-            continue;
-        }
-        if let Some(end) = quote {
-            if character == '\\' {
-                let after = rest[width..].chars().next().filter(|c| *c != '\n');
-                rest = &rest[width + after.map_or(0, char::len_utf8)..];
-            } else if let Some(after) = rest.strip_prefix(end) {
-                quote = None;
-                rest = after;
-            } else {
-                rest = &rest[width..];
-            }
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix("/*") {
-            comment += 1;
-            rest = after;
-            continue;
-        }
-        if comment > 0 {
-            if let Some(after) = rest.strip_prefix("*/") {
-                comment -= 1;
-                rest = after;
-            } else {
-                rest = &rest[width..];
-            }
-            continue;
-        }
-        if rest.starts_with("//") {
-            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
-            continue;
-        }
-        if let Some(start) = ["\"\"\"", "\"", "'", "`"]
-            .into_iter()
-            .find(|start| rest.starts_with(start))
-        {
-            quote = Some(start);
-            rest = &rest[start.len()..];
-            continue;
-        }
-        match character {
-            '{' => {
-                depth += 1;
-                opened = true;
-            }
-            '}' => depth -= 1,
-            _ => {}
-        }
-        if depth < 0 {
-            return None;
-        }
-        rest = &rest[width..];
-    }
-    result.push((opened, depth));
-    (depth == 0 && comment == 0 && quote.is_none()).then_some(result)
-}
-
-/// The line on which the first block opened at or after `first` closes again.
-fn ending(depths: &[(bool, i32)], first: usize) -> Option<usize> {
-    let outside = if first == 1 { 0 } else { depths[first - 2].1 };
-    let start = (first..=depths.len())
-        .take(8)
-        .find(|line| depths[line - 1].0)?;
-    (start..=depths.len()).find(|line| depths[line - 1].1 <= outside)
 }
 
 /// The last line of a Python function, by its indentation.

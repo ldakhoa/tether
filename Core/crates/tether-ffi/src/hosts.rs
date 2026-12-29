@@ -331,6 +331,8 @@ pub trait FfiSessionHost: Send + Sync {
     fn ui_tree_age_ms(&self) -> Option<u64>;
     /// The process of the app whose elements the last `ui_tree` read, when the backend knows it.
     fn ui_tree_process_id(&self) -> Option<i32>;
+    /// How many times a person sent input to the device themselves (`PersonInput`).
+    fn person_input_count(&self) -> u64;
     fn orientation(&self) -> FfiOrientation;
     /// The orientation read from the device now, which can differ from `orientation` when
     /// nobody is watching it.
@@ -825,6 +827,10 @@ impl DeviceSession for SessionAdapter {
 
     fn ui_tree_age(&self) -> Option<Duration> {
         self.0.ui_tree_age_ms().map(Duration::from_millis)
+    }
+
+    fn person_input_count(&self) -> u64 {
+        self.0.person_input_count()
     }
 
     fn ui_tree_process_id(&self) -> Option<i32> {

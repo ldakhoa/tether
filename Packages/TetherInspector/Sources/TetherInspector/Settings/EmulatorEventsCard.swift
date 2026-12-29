@@ -66,6 +66,7 @@ public final class EmulatorEventsModel {
         errorMessage = nil
         defer { isSending = false }
         do {
+            PersonInput.shared.note(session.device.id)
             try await session.send(event)
             status = done
         } catch {

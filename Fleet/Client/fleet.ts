@@ -161,7 +161,11 @@ export interface TokenStatus {
   expiresAt: number | null;
   /** null when the hub does not divide its Macs into pools. */
   pools: { host: string; mode: string; maxLeaseSeconds: number | null }[] | null;
-  limits: Record<string, number | null>;
+  limits: Record<string, number | null> & {
+    /** One account across its device tokens. Older hubs omit these fields and null means off. */
+    iosDevicesPerAccount?: number | null;
+    androidDevicesPerAccount?: number | null;
+  };
   hub: { version: string; features: string[] };
 }
 
@@ -620,6 +624,22 @@ function pinned(value: Record<string, unknown>): boolean {
   return validId(value.sessionId) && validId(value.revision);
 }
 
+/** Only an exact version or catalog image can request a download. The hub checks its catalog and policy. */
+function namesSystem(match: Record<string, string | boolean>): boolean {
+  const ios = match.platform !== 'android' && match.kind !== 'emulator';
+  const android = match.platform !== 'ios' && match.kind !== 'simulator';
+  if (!ios && !android) return false;
+  const version = match.os ?? match.osVersion;
+  if (version !== undefined) {
+    if (typeof version !== 'string') return false;
+    const exact = /^(?:0|[1-9]\d?)(?:\.(?:0|[1-9]\d?)){0,2}$/.test(version);
+    if (!exact && !(android && /^api[1-9]\d{0,2}$/i.test(version))) return false;
+  }
+  if (typeof match.image !== 'string') return version !== undefined;
+  return (ios && /^com\.apple\.CoreSimulator\.SimRuntime\.iOS-(?:0|[1-9]\d?)(?:-(?:0|[1-9]\d?)){1,2}$/.test(match.image))
+    || (android && /^android-[1-9]\d{0,2}\.[a-z_]+\.[\w-]+$/.test(match.image));
+}
+
 /** The fields of a request that say which device, checked and copied. */
 function chosen(selection: Selection): object {
   const { sessionId, revision, candidates, match } = selection;
@@ -635,9 +655,9 @@ function chosen(selection: Selection): object {
     const wanted: Record<string, string | boolean> = {};
     for (const [key, value] of Object.entries(match)) {
       if (value === undefined) continue;
-      if (key === 'create') {
+      if (key === 'create' || key === 'allowDownload') {
         check(typeof value === 'boolean');
-        if (value) wanted.create = true;
+        if (value) wanted[key] = true;
         continue;
       }
       check(MATCH.includes(key) && typeof value === 'string' && value.length > 0 && value.length <= 512);
@@ -647,6 +667,7 @@ function chosen(selection: Selection): object {
     check(wanted.device === undefined || wanted.model === undefined);
     check(wanted.os === undefined || [wanted.osVersion, wanted.minOs, wanted.maxOs].every(one => one === undefined));
     check(!wanted.create || (wanted.baseline === undefined && wanted.kind !== 'device'));
+    check(!wanted.allowDownload || (wanted.create === true && namesSystem(wanted)));
     return { match: wanted };
   }
   check(validId(sessionId) && validId(revision));

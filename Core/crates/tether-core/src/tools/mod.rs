@@ -30,6 +30,7 @@ pub mod lookin;
 pub mod navigation;
 pub mod network;
 mod pending_file;
+mod person_input;
 mod picker;
 pub mod reach;
 pub mod remote;
@@ -251,6 +252,8 @@ pub struct ToolHost {
     pub locks: locks::DeviceLocks,
     /// Every device's refs, diff baselines and tap hints, each its reader's own.
     pub(crate) ax_refs: Arc<crate::ax_refs::RefStore>,
+    /// What people did on each device, and what the agents had seen of it.
+    pub(crate) person_input: person_input::PersonInput,
     /// The temporary simulators agents made, and which connection made each.
     pub temporary: crate::temporary::TemporarySimulators,
     /// The simulators each paired browser made, which bound how many it may make.
@@ -334,6 +337,7 @@ impl ToolHost {
             observer,
             locks: locks::DeviceLocks::default(),
             ax_refs: Default::default(),
+            person_input: Default::default(),
             temporary: crate::temporary::TemporarySimulators::default(),
             remote_simulators: remote::RemoteSimulators::default(),
             remote_snapshots: remote::RemoteSnapshots::default(),

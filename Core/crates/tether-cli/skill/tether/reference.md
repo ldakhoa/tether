@@ -232,6 +232,10 @@ Tether may offer more tools than this file lists.
   still tell it apart. If you get a stale_ref error, read the screen again and use the new ref
   at once, or tap at `x` and `y`. A `label` that matches several elements is refused with the list
   of matches.
+  `x` and `y` name a place, not an element. When a person used the device from the Mac app or a
+  paired page after you last read its screen, such a tap fails with screen_changed and sends
+  nothing. Take a screenshot or call `describe_ui`, then tap again. Input Tether does not see, such
+  as a touch in Simulator.app or on a real device's own screen, is not noticed.
   An element partly under a navigation bar is touched on the part below the bar; one that shows
   too little below it is refused with "under the bar at the top of the screen", and nothing is
   sent: scroll it into view first. `settle=true` adds the settle status and diff
@@ -813,9 +817,11 @@ With explicit permission, `--repair-agent /trusted/local/program --yes` asks for
 gap review. It runs with your OS permissions. Use only an approved offline adapter.
 The default limit becomes one new report, with `--agent-timeout` in seconds.
 Review every suggestion in the report against the original assertions. No automatic replay.
-A single Swift UI test in an `XCTestCase` can have `draft.steps` in its offline
-`flow import --from xcuitest HomeTests.swift` report without a helper. Exit 1 still
-means review is needed. Match the test target to the chosen iOS build before replay.
+`flow import --from xcuitest HomeTests.swift` can propose `draft.steps` offline.
+For several methods, match each `test` to its own report and checksum. Check the
+shared setup and every assertion using the original line numbers. Exit 1 still
+means review is needed. Keep methods with gaps separate from drafts and match
+the test target to the chosen iOS build before replay.
 For one code test, review a staged proposal with the person first. Check all IDs, setup and
 assertions, including existence versus visibility. With their approval, use
 `flow run .tether/import/home.report.json --promote-import home.py --reviewed-import CHECKSUM`

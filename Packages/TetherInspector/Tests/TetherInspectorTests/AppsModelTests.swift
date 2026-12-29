@@ -84,6 +84,30 @@ import TetherInspectorTesting
         #expect(model.busyBundleIDs.isEmpty)
     }
 
+    /// An agent on the same device must look again: see `PersonInput`.
+    @Test func usingAnAppCountsAsThePersonsInput() async throws {
+        // Counts are kept for the whole process, so this device is only this test's.
+        let device = DeviceDescriptor(
+            id: "TEST-APPS-USE", name: "Test iPhone", kind: .simulator, platform: .iOS, osVersion: "27.0",
+            modelName: "iPhone", state: .booted, backendID: "fake")
+        let session = FakeSession(device: device)
+        session.setApps([AppInfo(bundleID: "com.example.Notes", name: "Notes Demo", isDeveloperApp: true)])
+        let model = AppsModel(session: session)
+        await model.refresh()
+        let notes = try #require(model.apps.first)
+        #expect(PersonInput.shared.count(for: device.id) == 0)
+        await model.launch(notes)
+        #expect(PersonInput.shared.count(for: device.id) == 1)
+        await model.terminate(notes)
+        #expect(PersonInput.shared.count(for: device.id) == 2)
+
+        let actions = AppActionsModel(session: session, store: InMemoryAppActionsStore())
+        await actions.refresh()
+        actions.linkText = "myapp://home"
+        await actions.openLink()
+        #expect(PersonInput.shared.count(for: device.id) == 3)
+    }
+
     @Test func terminateReachesTheSessionAndRefreshes() async {
         let model = AppsModel(session: base)
         await model.refresh()

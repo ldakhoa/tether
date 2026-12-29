@@ -163,12 +163,35 @@ forever. One that started at -200 is level with a new one of 0 after two minutes
 the same priority this changes nothing.
 
 A priority never takes a device from whoever holds it and never passes a limit of a pool, an account
-or a Mac. A request held back by its account's `devices-per-account` lets the others past, whatever
-its priority.
+or a Mac. A request held back by an account or platform limit lets the others past, whatever
+its priority. Its booking receipt shows `account_full` when that limit is the first blocker
+and `queuePosition` while it has a place in line.
 
 `tether-fleet bookings list` and each booking's receipt show the priority it was given, and
 `tether-fleet devices list --json` shows for each device how many requests wait and the highest
 priority among them, as `queue`. The event `booking.queued` has it as `priority=<n>`.
+
+### Limit an account by platform
+
+For example, allow each account up to three devices, including at most one iPhone or iPad
+and at most two Android devices.
+
+```sh
+tether-hub config set devices-per-account 3
+tether-hub config set ios-devices-per-account 1
+tether-hub config set android-devices-per-account 2
+```
+
+Each setting defaults to `off` and works independently. The hub counts all the account's
+device tokens across Macs. It uses the authenticated account and the device's reported platform.
+Changing a label or job metadata gives no extra capacity. Creating a device, attaching and
+cleaning up each count as part of one hold. Lowering a limit leaves existing holds alone.
+
+A request for a specific iPhone waits for that iPhone when the account has reached its iOS
+limit. A request that also names an eligible Android device can take that device instead.
+The [token reply](fleet-api.md#get-apiv1token) shows the three limits. The account slots
+in `GET /api/v1/status` describe the overall limit, so a platform can be full even when
+the account has slots left.
 
 ## Tell the program more
 

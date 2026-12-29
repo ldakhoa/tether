@@ -1469,6 +1469,99 @@ test('watch is receive-only, coalesces steps, draws gestures and keeps the last 
   assert.equal(timers.has(1000), false);
 });
 
+test('Watch reports a stalled source and resumes on the same read-only connection', () => {
+  const { socket, sockets, get, timers } = watchPage();
+  socket.emit({ state: 'stalled' });
+  assert.equal(get('watch-status').textContent, 'Waiting for updates');
+  assert.equal(get('watch-placeholder').textContent, 'Waiting for updates');
+  assert.equal(get('watch-retry').hidden, true);
+  socket.emit({ state: 'live' });
+  assert.equal(get('watch-status').textContent, 'Live');
+  assert.equal(get('watch-placeholder').textContent, 'Waiting for the device screen…');
+  assert.equal(sockets.length, 1);
+  assert.equal(timers.size, 0);
+});
+
+test('Watch discards a pending and queued picture after takeover, leaving or reconnecting', async () => {
+  for (const end of ['takeover', 'pagehide', 'reconnect']) {
+    const { context, socket, sockets, canvas, lifecycle, timers } = watchPage();
+    let release!: () => void;
+    let closed = 0, started = 0;
+    context.createImageBitmap = () => new Promise(resolve => {
+      started++;
+      release = () => resolve({ width: 100, height: 200, close() { closed++; } });
+    });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    if (end === 'takeover') socket.emit({ state: 'ended' });
+    if (end === 'pagehide') lifecycle.get('pagehide')!();
+    if (end === 'reconnect') {
+      socket.onclose!({ target: socket });
+      await settle();
+      timers.get(1000)!();
+      sockets[1].emit({ state: 'live' });
+    }
+    release();
+    await settle();
+    assert.equal(canvas.hidden, true, end);
+    assert.equal(closed, 1, end);
+    assert.equal(started, 1, end);
+    if (end === 'reconnect') {
+      sockets[1].onmessage!({ data: new ArrayBuffer(8) });
+      release();
+      await settle();
+      assert.equal(canvas.hidden, false);
+    }
+  }
+});
+
+test('Watch stops retrying and clears the previous account’s picture and activity on lost access', async () => {
+  for (const status of [200, 401, 403]) {
+    const { context, socket, canvas, get, timers } = watchPage();
+    socket.emit({ state: 'live', runId: '0362c1a2-7476-455f-beef-657eabe89a39' });
+    socket.emit({ flow: 1, step: 1, action: 'tap', status: 'running' });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    await settle();
+    assert.equal(canvas.hidden, false);
+    context.fetch = async () => Response.json({}, { status });
+    socket.onclose!({ target: socket });
+    await settle();
+    assert.equal(get('watch-status').textContent, 'Sign in to watch.');
+    assert.equal(get('watch-report').getAttribute('href'), null);
+    assert.equal(canvas.hidden, true);
+    assert.ok(texts(get('watch-activity')).includes('No steps received yet.'));
+    assert.equal(timers.has(1000), false);
+  }
+});
+
+test('Watch checks access when sign-out arrives as an end notice or while an ended tab is away', async () => {
+  for (const away of [false, true]) {
+    const { context, socket, canvas, get, timers, sockets, lifecycle } = watchPage();
+    socket.emit({ state: 'live', runId: '0362c1a2-7476-455f-beef-657eabe89a39' });
+    socket.emit({ flow: 1, step: 1, action: 'tap', status: 'passed' });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    await settle();
+    const signedOut = async () => Response.json({ profile: null });
+    if (!away) context.fetch = signedOut;
+    socket.emit({ state: 'ended' });
+    await settle();
+    if (away) {
+      assert.equal(canvas.hidden, false);
+      assert.equal(get('watch-status').textContent, 'Session ended');
+      lifecycle.get('pagehide')!();
+      context.fetch = signedOut;
+      lifecycle.get('pageshow')!();
+      await settle();
+    }
+    assert.equal(get('watch-status').textContent, 'Sign in to watch.');
+    assert.equal(canvas.hidden, true);
+    assert.equal(get('watch-report').getAttribute('href'), null);
+    assert.ok(texts(get('watch-activity')).includes('No steps received yet.'));
+    assert.equal(timers.has(1000), false);
+    assert.equal(sockets.length, 1);
+  }
+});
+
 const verification = { flow: 3, attempt: 2, steps: 3, refined: false };
 const verifiedSource = '# MCP capture verified on try 2 (2 recorded steps).\nname: Demo\nsteps: [clear_state, launch, back]\n';
 
