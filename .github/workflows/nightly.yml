@@ -1,9 +1,7 @@
 name: Tether Nightly
 
 on:
-  schedule:
-    # 22:07 at UTC+7. GitHub may start a scheduled run hours late.
-    - cron: '7 15 * * *'
+  # Scripts/nightly-mac.sh cuts the daily build on the signing Mac. This needs a runner of its own.
   workflow_dispatch:
 
 permissions:
