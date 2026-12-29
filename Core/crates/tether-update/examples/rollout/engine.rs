@@ -13,6 +13,20 @@ use super::services::{Host, Image, Package, version};
 
 const START: u64 = 86_400;
 
+// Replacing a shared hub can interrupt a hold on any worker, including on return.
+fn check_shared_hub(services: &[Host], slot: usize) -> Result<(), Incident> {
+    if services[slot].role != Role::HubAndWorkers {
+        return Ok(());
+    }
+    if services.iter().any(|s| !s.connected) {
+        return Err(Incident::Disconnected);
+    }
+    if services.iter().any(|s| s.holds != 0) {
+        return Err(Incident::Busy);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Case {
@@ -402,6 +416,7 @@ impl Simulation {
 
     fn recovery(&mut self, group: &[usize]) -> Option<Command> {
         for &i in group {
+            let shared = check_shared_hub(&self.services, i);
             let row = &mut self.control.rows[i];
             let service = &mut self.services[i];
             service.staged = None;
@@ -425,7 +440,7 @@ impl Simulation {
                 continue;
             }
             if service.drained || service.installed != Image::original(row.prior) {
-                if let Err(reason) = service.check(row.generation) {
+                if let Err(reason) = service.check(row.generation).and(shared) {
                     row.incident.get_or_insert(reason);
                     row.phase = Phase::Quarantined;
                     continue;
@@ -518,10 +533,8 @@ impl Simulation {
             self.fail(i, Incident::Timeout);
             return None;
         }
-        if self.services[i].role == Role::HubAndWorkers
-            && self.services.iter().any(|s| s.holds != 0 || !s.connected)
-        {
-            self.fail(i, Incident::Busy);
+        if let Err(reason) = check_shared_hub(&self.services, i) {
+            self.fail(i, reason);
             return None;
         }
         if observing {

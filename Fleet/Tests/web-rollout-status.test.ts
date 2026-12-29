@@ -36,6 +36,16 @@ test('the CLI report keeps the pilot, target and elapsed health separate from ve
   }
 });
 
+test('verification requires compatible migration, return and downgrade facts', () => {
+  const verified = { ...worker, phase: 'verified', healthSeconds: 600 };
+  const complete = (changes: object) => parse({ state: 'complete', machines: [{ ...verified, ...changes }] });
+  assert.ok(complete({ prior: '1.10.0', downgradeApproved: true }));
+  for (const invalid of [
+    { incident: 'health' }, { migration: 'failed' }, { rollback: 'failed' },
+    { prior: '1.10.0', downgradeApproved: false },
+  ]) assert.equal(complete(invalid), null);
+});
+
 test('a stopped rollout can have unfinished recovery and independent operator intent', () => {
   const stopped = { ...worker, operatorStopped: true, observed: null, incident: 'health', phase: 'quarantined' };
   const result = parse({ state: 'stopped', recoveryPending: true, machines: [stopped] });

@@ -89,6 +89,47 @@ fn restarting_at_every_boundary_updates_a_pilot_a_pair_then_the_combined_host() 
 }
 
 #[test]
+fn a_shared_hub_can_only_return_when_every_worker_is_idle_and_reachable() {
+    let mut sim = Simulation::new(Case::Success);
+    for _ in 0..100 {
+        sim.advance().unwrap();
+        if sim.services[3].operations.contains(&Operation::StartHub) {
+            break;
+        }
+    }
+    sim.pause();
+    assert_eq!(sim.control.rows[3].phase, Phase::Observing);
+    let previous = sim.services[3].operations.clone();
+    for (connected, holds, reason) in [
+        (true, 1, Incident::Busy),
+        (false, 0, Incident::Disconnected),
+    ] {
+        let mut interrupted = Simulation::restore(sim.save().unwrap().as_bytes()).unwrap();
+        interrupted.services[0].connected = connected;
+        interrupted.services[0].holds = holds;
+        let sibling = interrupted.services[0].clone();
+        interrupted.resume().unwrap();
+        let end = finish(interrupted);
+        assert_eq!(end.control.state, State::Stopped);
+        assert_eq!(end.control.rows[3].phase, Phase::Quarantined);
+        assert_eq!(end.control.rows[3].incident, Some(reason));
+        assert_eq!(end.services[3].operations, previous);
+        assert_eq!(end.services[0], sibling);
+    }
+    // With the fleet still idle a timed-out pause can safely restore once.
+    sim.control.now = sim.control.schedule.active().unwrap().deadline;
+    sim.resume().unwrap();
+    let end = finish(sim);
+    assert_eq!(end.control.rows[3].phase, Phase::Restored);
+    assert_eq!(end.control.rows[3].incident, Some(Incident::Timeout));
+    use Operation::*;
+    assert_eq!(
+        &end.services[3].operations[previous.len()..],
+        &[DrainWorkers, DrainHub, Restore, StartHub, StartWorkers]
+    );
+}
+
+#[test]
 fn sample_and_display_consume_the_same_projection() {
     let mut sim = Simulation::new(Case::Pilot);
     for _ in 0..40 {

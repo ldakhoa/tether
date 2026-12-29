@@ -71,12 +71,21 @@ function version(value: unknown): value is string {
   return typeof value === 'string' && /^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/.test(value);
 }
 
+function downgrade(prior: string, target: string) {
+  const from = prior.split('.').map(Number);
+  const to = target.split('.').map(Number);
+  const index = from.findIndex((part, i) => part !== to[i]);
+  return index >= 0 && from[index] > to[index];
+}
+
 function machine(row: unknown, slot: number, target: string, pilot: number | null): row is Machine {
   return record(row, ['slot', 'role', 'prior', 'observed', 'phase', 'healthSeconds', 'downgradeApproved',
     'operatorStopped', 'migration', 'rollback', 'incident'])
     && row.slot === slot && known(roleLabel, row.role) && version(row.prior)
     && (row.observed === null || version(row.observed)) && known(phaseLabel, row.phase)
     && (row.phase !== 'verified' || (pilot !== null && row.observed === target
+      && row.incident === null && row.migration === 'applied' && row.rollback === 'eligible'
+      && (!downgrade(row.prior, target) || row.downgradeApproved === true)
       && (slot !== pilot || row.healthSeconds === 600)))
     && (row.phase !== 'restored' || (row.observed === row.prior && row.rollback === 'returned'))
     && typeof row.operatorStopped === 'boolean' && (!row.operatorStopped || row.observed === null)
