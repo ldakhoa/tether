@@ -486,7 +486,12 @@ canvas shows, which devices are on it and where, separately for each Mac it pair
 
 A Mac joined to a [fleet hub](fleet-sessions.md#one-person-per-device), or one started with `tether serve
 --device-sessions` ([standalone](standalone.md#one-person-per-device)), keeps each device for one
-person at a time. Without either, nothing here shows and every browser can use every device.
+person at a time. Without either, nothing here shows and every browser can use every device, also
+while an agent works on it. An agent's tap on a label or ref then finds its element again just before
+the touch. Its tap at bare coordinates is refused if you used the device, from the Mac app or a paired
+page, after the agent last read the screen: what was there may be something else now. A touch already
+sent cannot be called back, and Tether does not see touches in Simulator.app or on a real device's
+own screen.
 
 - **Each device says who has it**, in words, under its name in the sidebar: Free, Yours, In use by
   a named person, An agent is driving it, or Waiting for a named person with the minutes left.

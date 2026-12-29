@@ -227,6 +227,10 @@ Tether may offer more tools than this file lists.
   still tell it apart. If you get a stale_ref error, read the screen again and use the new ref
   at once, or tap at `x` and `y`. A `label` that matches several elements is refused with the list
   of matches.
+  `x` and `y` name a place, not an element. When a person used the device from the Mac app or a
+  paired page after you last read its screen, such a tap fails with screen_changed and sends
+  nothing. Take a screenshot or call `describe_ui`, then tap again. Input Tether does not see, such
+  as a touch in Simulator.app or on a real device's own screen, is not noticed.
   An element partly under a navigation bar is touched on the part below the bar; one that shows
   too little below it is refused with "under the bar at the top of the screen", and nothing is
   sent: scroll it into view first. `settle=true` adds the settle status and diff

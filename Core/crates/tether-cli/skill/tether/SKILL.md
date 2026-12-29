@@ -54,6 +54,7 @@ See `reference.md` beside this file for each tool's arguments.
 - If an element is covered or moving, refresh the tree and clear the obstruction first.
   `describe_ui` with `reach` checks targets without tapping. A reachable point is not proof of an effect.
 - Use coordinates only for content missing from the tree. Take them from a fresh `screenshot`.
+  A tap at coordinates fails with screen_changed when a person used the device after you last read its screen. Nothing was sent: look again before you tap.
 - Text: `fill` completes several fields at once (`fields` holds `label`, `identifier` or `ref`
   and `text` for each; `submit=true` presses Return after the last). A ref read before the
   keyboard came up still names its field or button once the form has moved. `type_text` types into

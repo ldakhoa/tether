@@ -130,6 +130,10 @@ impl DeviceSession for UprightSession {
             .await
     }
 
+    fn person_input_count(&self) -> u64 {
+        self.inner.person_input_count()
+    }
+
     fn prepare_for_input(&self) {
         self.inner.prepare_for_input();
     }

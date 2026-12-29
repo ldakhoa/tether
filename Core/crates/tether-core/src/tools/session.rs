@@ -137,6 +137,8 @@ pub struct ToolSession {
     /// Whose refs, diff baseline and tap hints this session's calls read and use: the local
     /// agents, a pinned session's lease or a person.
     refs: RefOwner,
+    /// What this agent connection last saw of each device's screen.
+    looks: super::person_input::Looks,
     /// Set by [`ToolSession::return_app_files`].
     returns_app_files: AtomicBool,
     /// Set by [`ToolSession::show_session_since`].
@@ -388,6 +390,7 @@ impl ToolSession {
             confirmed: Mutex::new(HashSet::new()),
             owner,
             refs: RefOwner::Agents,
+            looks: Default::default(),
             returns_app_files: AtomicBool::new(false),
             session_since: OnceLock::new(),
             remote_work: None,
@@ -477,6 +480,26 @@ impl ToolSession {
     /// Whose refs this session's calls read and use (see [`RefOwner`]).
     pub(crate) fn ref_owner(&self) -> &RefOwner {
         &self.refs
+    }
+
+    /// How much people had used the device when this connection last saw its screen, or when any
+    /// agent did if this one never has. Only for the local agents, who can share a device with a
+    /// person: a lease keeps others off its device, and a person sees the screen they tap.
+    fn last_look(&self, device_id: &str) -> Option<u64> {
+        if self.refs != RefOwner::Agents {
+            return None;
+        }
+        self.looks
+            .at(device_id)
+            .or_else(|| self.host.person_input.looks.at(device_id))
+    }
+
+    /// The caller is shown the screen as it was once people had used the device `count` times.
+    pub(super) fn note_look(&self, device_id: &str, count: u64) {
+        if self.refs == RefOwner::Agents {
+            self.looks.note(device_id, count);
+            self.host.person_input.looks.note(device_id, count);
+        }
     }
 
     /// The one check for a pinned session's device: a simulator or emulator, or a real phone
@@ -1817,6 +1840,11 @@ impl ToolSession {
             self.device_done.store(false, Ordering::Relaxed);
             self.reached_device.send_replace(true);
         }
+        if self.refs == RefOwner::Person
+            && let Some(device) = device
+        {
+            self.host.person_input.note_tool(tool, &device.id);
+        }
         let result = self
             .within_time_limit(
                 tool,
@@ -1828,6 +1856,12 @@ impl ToolSession {
             .await;
         if result.is_ok() {
             self.device_done.store(true, Ordering::Relaxed);
+            if let (Some(device), Some(count)) = (device, context.report.person_input.get())
+                && context.report.withheld.get().is_none()
+                && super::person_input::shows_places(parsed)
+            {
+                self.note_look(&device.id, *count);
+            }
         }
         if self.service_start.is_none() && matches!(&result, Ok(output) if !output.is_error) {
             context.report.sent_on_success(tool);
@@ -2021,6 +2055,7 @@ impl ToolSession {
                 .map(|(_, lease)| lease.as_ref()),
             owner: self.owner,
             refs: &self.refs,
+            last_look: device.and_then(|device| self.last_look(&device.id)),
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
             lease_file: self.lease_file.get(),
             session_since: self.session_since.get().copied(),
