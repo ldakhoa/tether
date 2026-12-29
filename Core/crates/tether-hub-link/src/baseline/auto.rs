@@ -79,21 +79,55 @@ pub fn choose(
     let Some(spec) = spec else {
         return Ok(None);
     };
+    choose_spec(root, &name, spec).map(Some)
+}
+
+fn choose_spec(root: &Path, name: &str, spec: String) -> Result<Choice, &'static str> {
     let newest = Baseline::list(root)?
         .into_iter()
         .filter(|one| version(one.id()).is_ok_and(|(found, _)| found == name))
         .max_by_key(|one| version(one.id()).map_or(0, |(_, number)| number));
     let next = match newest {
         Some(one) if one.spec() == spec && one.image().is_none() => {
-            return Ok(Some(Choice::Made(Box::new(one))));
+            return Ok(Choice::Made(Box::new(one)));
         }
         Some(one) => version(one.id())?.1.saturating_add(1),
         None => 1,
     };
-    Ok(Some(Choice::New {
+    Ok(Choice::New {
         id: format!("{name}@{next}"),
         spec,
-    }))
+    })
+}
+
+/// Resolve a private preparation to an immutable native recipe, before starting any guest.
+/// A plain kind cannot inherit custom hardware from a previously named recipe.
+pub fn for_preparation(
+    root: &Path,
+    destination: &str,
+    platform: Platform,
+    model: &str,
+    os: &str,
+    image_tag: Option<&str>,
+    installed: &Installed,
+) -> Result<Baseline, &'static str> {
+    let spec = installed.preparation_spec(platform, model, os, image_tag)?;
+    // A one-off tag must not replace the newest recipe of an automatic worker target.
+    let mut name = name(model, os).ok_or("Choose a device model and OS version.")?;
+    if let Some(tag) = image_tag {
+        name.push('-');
+        name.push_str(&slug(tag));
+    }
+    if version(destination)?.0 == name {
+        return Err("Choose a name for the saved device different from its automatic recipe.");
+    }
+    match choose_spec(root, &name, spec)? {
+        Choice::Made(one) if one.platform() == platform && one.hardware().is_empty() => Ok(*one),
+        Choice::Made(_) => {
+            Err("The existing recipe has different hardware. Select it explicitly with --from.")
+        }
+        Choice::New { id, spec } => Baseline::create(root, &id, platform, &spec),
+    }
 }
 
 /// Like [`choose`], and makes the version when it does not exist yet.
