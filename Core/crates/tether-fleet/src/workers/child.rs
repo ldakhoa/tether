@@ -264,6 +264,12 @@ pub fn spawn(
     if let Some(names) = saves(file, source) {
         command.env(SAVE_VARIABLE, names);
     }
+    if let Some(bytes) = file.limits.container_disk_bytes {
+        command.env(
+            tether_android_host::container::DISK_VARIABLE,
+            bytes.to_string(),
+        );
+    }
     for name in PASSED {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);

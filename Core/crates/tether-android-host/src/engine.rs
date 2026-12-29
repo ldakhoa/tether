@@ -39,6 +39,9 @@ pub struct About {
     #[serde(rename = "OSType")]
     pub os: String,
     pub kernel_version: String,
+    /// Where the local engine keeps its volumes.
+    #[serde(rename = "DockerRootDir")]
+    pub root: PathBuf,
     /// `name=apparmor`, `name=rootless`, …
     pub security_options: Vec<String>,
 }
@@ -67,11 +70,17 @@ pub struct Engine {
     program: PathBuf,
     /// Where `docker` finds its contexts.
     home: Option<PathBuf>,
+    /// Once verified, stay on this socket even if the user switches Docker contexts.
+    socket: Option<String>,
 }
 
 impl Engine {
     pub fn new(program: PathBuf, home: Option<PathBuf>) -> Self {
-        Self { program, home }
+        Self {
+            program,
+            home,
+            socket: None,
+        }
     }
 
     /// The `docker` of this machine: from `PATH`, else where its packages put it.
@@ -99,6 +108,9 @@ impl Engine {
             .env("LANG", "C");
         if let Some(home) = &self.home {
             command.env("HOME", home);
+        }
+        if let Some(socket) = &self.socket {
+            command.env("DOCKER_HOST", socket);
         }
         command
             .args(arguments)
@@ -160,13 +172,26 @@ impl Engine {
         })
     }
 
+    /// New work and recovery both resolve the context before touching a device.
+    pub(crate) async fn local(&self) -> Result<Self, HostError> {
+        if self.socket.is_some() {
+            return Ok(self.clone());
+        }
+        let socket = self.host().await?;
+        if !is_socket(&socket) {
+            return Err(HostError::Setup(NOT_THIS_MACHINE.into()));
+        }
+        Ok(Self {
+            socket: Some(socket),
+            ..self.clone()
+        })
+    }
+
     /// Asks the engine about itself, and refuses one that cannot run Android or is not this
     /// machine's.
     pub async fn about(&self) -> Result<About, HostError> {
-        if !is_socket(&self.host().await?) {
-            return Err(HostError::Setup(NOT_THIS_MACHINE.into()));
-        }
-        let text = self.run(&["info", "--format", "{{json .}}"], ASK).await?;
+        let local = self.local().await?;
+        let text = local.run(&["info", "--format", "{{json .}}"], ASK).await?;
         let about: About = serde_json::from_str(&text).map_err(|_| {
             HostError::Setup("The container engine's answer about itself is not readable.".into())
         })?;
@@ -320,6 +345,27 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_worker_keeps_the_socket_it_checked() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = engine(
+            folder.path(),
+            r#"case $1 in
+            context) cat "$HOME/context";;
+            *) echo "$DOCKER_HOST";;
+        esac"#,
+        );
+        let context = folder.path().join("context");
+        std::fs::write(&context, "unix:///run/docker.sock").unwrap();
+        let checked = program.local().await.unwrap();
+        std::fs::write(&context, "ssh://somewhere.invalid").unwrap();
+        assert!(program.local().await.is_err());
+        assert_eq!(
+            checked.run(&["info"], ASK).await.unwrap(),
+            "unix:///run/docker.sock"
+        );
     }
 
     #[tokio::test]

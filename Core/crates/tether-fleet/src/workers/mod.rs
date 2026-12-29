@@ -590,7 +590,10 @@ fn machine_checks(file: &WorkersFile) -> Vec<Check> {
     }
     if !images.is_empty() {
         let mut problems = if cfg!(target_os = "linux") {
-            tether_android_host::container::problems(&images)
+            tether_android_host::container::problems_with_reserve(
+                &images,
+                file.limits.container_disk_bytes,
+            )
         } else {
             vec!["Android in a container needs a Linux machine.".into()]
         };
