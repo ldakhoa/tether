@@ -19,6 +19,10 @@ pub trait Machine: Guests {
     fn shut_down_simulator(&self, set: &Path, udid: &str) -> Result<(), String>;
     /// The build of the baseline's runtime or system image, as installed now.
     fn build_of(&self, baseline: &Baseline) -> Option<String>;
+    /// Only a private preparation requires proof of the Android disk and its package revision.
+    fn prepared_android_build(&self, _: &Baseline) -> Option<String> {
+        None
+    }
 }
 
 impl Machine for recover::System {
@@ -70,6 +74,10 @@ impl Machine for recover::System {
     fn build_of(&self, baseline: &Baseline) -> Option<String> {
         Installed::read(report::android_sdk()).build_of(baseline)
     }
+
+    fn prepared_android_build(&self, baseline: &Baseline) -> Option<String> {
+        Installed::from_parts(None, report::android_sdk()).preparation_build(baseline)
+    }
 }
 
 /// Why a device was not sealed: the word for a program and the sentence for a person.
@@ -89,6 +97,8 @@ pub struct Stopped<'a> {
     /// The state folder it is in.
     pub state: &'a Path,
     pub storage: &'a Storage,
+    /// The installed build recorded at preparation, when known.
+    pub expected_build: Option<&'a str>,
     /// The process that ran it said that an emulator was shut down in order.
     pub whole: bool,
     /// What that process said about the guest becoming quiet.
@@ -159,6 +169,16 @@ pub fn seal(
             "The runtime or system image of this device is not installed any more.",
         )
     })?;
+    if stopped
+        .expected_build
+        .is_some_and(|expected| expected != build)
+        || like.image().is_some_and(|source| source.build != build)
+    {
+        return Err(refused(
+            reason::RUNTIME_GONE,
+            "The installed runtime or system image changed. Prepare a new device.",
+        ));
+    }
     let facts = Facts {
         source: device.clone(),
         build,

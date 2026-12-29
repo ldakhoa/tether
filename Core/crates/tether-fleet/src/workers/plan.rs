@@ -271,15 +271,17 @@ impl View<'_> {
         }
     }
 
-    /// The target this slot's device belongs to: same baseline and, when recorded, same recipe.
+    /// A legacy record names only a baseline. It cannot prove a matching pin or sandbox.
     fn target_of(&self, slot: &SlotRecord) -> Option<usize> {
-        self.file.targets.iter().position(|target| {
-            slot.baseline.as_deref() == Some(target.id())
-                && slot
-                    .recipe
-                    .as_deref()
-                    .is_none_or(|recipe| recipe == target.recipe())
-        })
+        self.file
+            .targets
+            .iter()
+            .enumerate()
+            .position(|(index, target)| {
+                slot.baseline.as_deref() == Some(target.id())
+                    && self.platforms[index].is_none_or(|platform| slot.platform == Some(platform))
+                    && slot.recipe.as_deref().unwrap_or(target.id()) == target.recipe()
+            })
     }
 
     fn mine(&self, index: usize) -> impl Iterator<Item = &SlotRecord> {
@@ -773,6 +775,7 @@ mod tests {
                         let id = self.file.targets[target].id().to_owned();
                         let rec = &mut self.slots[slot as usize - 1];
                         put(rec, &id, self.platforms[target], warm, self.now);
+                        rec.recipe = Some(self.file.targets[target].recipe().into_owned());
                         rec.seen.supervision = true;
                         rec.seen.reserved = !rec.creates;
                         let state = if rec.creates {
@@ -787,6 +790,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn warm_reuse_needs_the_requested_pin_and_platform_even_after_a_restart() {
+        let pin = format!("phone@1#{}", "1".repeat(64));
+        let mut world = World::new(
+            file(
+                json!({"total":2}),
+                json!([{"baseline":pin,"ready":1,"started":1}]),
+            ),
+            vec![Platform::Android],
+        );
+        assert_eq!(world.fill().0, [(1, 0, true)]);
+        assert_eq!(world.view().started_level(0), (1, 1));
+        assert!(world.fill().0.is_empty());
+        for (recipe, platform) in [
+            (Some(pin.clone()), Some(Platform::Ios)),
+            (Some(pin.clone()), None),
+            (None, Some(Platform::Android)),
+            (Some("phone@1".into()), Some(Platform::Android)),
+            (
+                Some(format!("phone@1#{}", "2".repeat(64))),
+                Some(Platform::Android),
+            ),
+        ] {
+            world.slots[0].recipe = recipe;
+            world.slots[0].platform = platform;
+            assert_eq!(world.view().started_level(0), (1, 0));
+            assert_eq!(
+                world.decide(),
+                Decision::Release {
+                    slot: 1,
+                    why: "surplus"
+                }
+            );
+            world.slots[0].set(State::Held, world.now, None);
+            assert!(!matches!(world.decide(), Decision::Release { slot: 1, .. }));
+            world.slots[0].set(State::Ready, world.now, None);
+        }
+        world.file = file(
+            json!({"total":2}),
+            json!([{"baseline":"phone@1","ready":1,"started":1}]),
+        );
+        world.slots[0].recipe = None;
+        assert_eq!(world.view().started_level(0), (1, 1));
+    }
+
+    #[test]
+    fn a_drained_host_or_pool_never_replenishes_a_learned_target() {
+        let mut world = World::new(
+            file(
+                json!({"total":2,"on_demand":1,"boots":2}),
+                json!([{"baseline":"phone@1","ready":2,"started":"learn","most":2}]),
+            ),
+            vec![Platform::Android],
+        );
+        for i in 0..3 {
+            world
+                .learned
+                .record_grant("phone@1", world.now - 1000 * i, 2);
+        }
+        assert_eq!(world.view().started_goal(0), 2);
+        for host in [true, false] {
+            let mut view = world.view();
+            view.draining = host;
+            view.pool_draining = !host;
+            assert!(matches!(view.decide(), Decision::Wait { .. }));
+        }
+        let (started, _) = world.fill();
+        assert_eq!(started.iter().filter(|entry| entry.2).count(), 1);
+        let warm = world.slots.iter().position(|slot| slot.warm).unwrap();
+        world.slots[warm] = SlotRecord::default();
+        assert_eq!(world.fill().0, [(warm as u8 + 1, 0, true)]);
     }
 
     #[test]
