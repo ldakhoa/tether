@@ -186,6 +186,12 @@ impl DeviceAgent for Lease {
         }
     }
 
+    async fn install(&self, _: &agent::build::Staged, _: CancellationToken) -> Reply {
+        Reply::Failed {
+            message: "The synthetic hosts do not install builds.".into(),
+        }
+    }
+
     async fn release(&self) {
         if !self.mine.swap(false, Ordering::SeqCst) {
             return;
