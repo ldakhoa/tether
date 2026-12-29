@@ -14,6 +14,8 @@ const revision = (word: string) => word.padEnd(43, 'x');
 const ID = /\d{10}-[a-f0-9-]{36}/g;
 
 interface HubOptions {
+  /** The test decides when an in-flight Page Down may finish. */
+  pageDown?: (finish: () => void) => void;
   /** Booking status the hub reports instead of reserved. */
   status?: string;
   /** Milliseconds each renewal takes. */
@@ -117,7 +119,7 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
           break;
         }
         case 'press_key':
-          if (request.arguments.key === 'pagedown') setTimeout(() => answer({ status: 'done', text: 'Done.' }), 200);
+          if (request.arguments.key === 'pagedown') options.pageDown?.(() => answer({ status: 'done', text: 'Done.' }));
           // Any other key never answers, like an action that hangs.
           break;
         // The first start on this Mac has to wait for another one.
@@ -147,14 +149,18 @@ async function until(done: () => boolean): Promise<void> {
 const timers = () => process.getActiveResourcesInfo().filter(kind => kind === 'Timeout').length;
 
 test('attach sends the token in a header, runs one call at a time and never repeats an unknown one', async t => {
-  const { origin, seen, requests } = await hub(t);
+  let finish: (() => void) | undefined;
+  const { origin, seen, requests } = await hub(t, { pageDown: done => { finish = done; } });
   const id = bookingId();
   const device = await attach(origin, token, id, pins[0]);
   assert.equal(seen[0], 'ATTACH /api/v1/bookings/ID/attach?sessionId=' + pins[0].sessionId + '&revision=' + pins[0].revision);
   assert.deepEqual(await device.call('tap', { x: 10, y: 20 }), { status: 'done', text: 'Done.' });
   assert.deepEqual(await device.call('screenshot', { format: 'png' }), { status: 'image', mime: 'image/png', data: 'iVBORw0KGgo=' });
   const slow = device.call('press_key', { key: 'pagedown' });
+  await until(() => !!finish);
+  assert(finish);
   await assert.rejects(device.call('tap', { x: 1, y: 1 }), /Another call is still running/);
+  finish();
   assert.equal((await slow).status, 'done');
   await assert.rejects(device.call('type_text', { text: 'hello' }), OutcomeUnknownError);
   assert(device.closed);
