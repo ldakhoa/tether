@@ -5,12 +5,55 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::Problem;
-use super::selector::{Element, Selector, Snapshot};
+use super::selector::{Control, Element, Selector, Snapshot};
 
 pub enum Condition {
     Selector { selector: Selector, visible: bool },
+    Checked(Checked),
     Changes(Changes),
     FieldValue(FieldValue),
+}
+
+/// A state check chooses a single control before looking at its state.
+pub struct Checked {
+    pub(super) selector: Selector,
+    pub(super) expected: bool,
+}
+
+impl Checked {
+    pub(super) fn read<'a>(
+        &self,
+        snapshot: &'a Snapshot,
+        first: &mut Option<Control>,
+    ) -> Result<Option<&'a Element>, Problem> {
+        match self.selector.matches(snapshot).as_slice() {
+            [] => Ok(None),
+            [item] if item.checked.is_some() => {
+                let target = self.selector.control(item);
+                if first.as_ref().is_some_and(|old| *old != target) {
+                    return Err(Problem::environment(
+                        "The control changed during the state check.",
+                    ));
+                }
+                *first = Some(target);
+                Ok(Some(*item))
+            }
+            [_] => Err(Problem::environment(
+                "The device did not report the checked state.",
+            )),
+            _ => Err(Problem::environment(
+                "More than one element matched the state check. Narrow the selector or give an index.",
+            )),
+        }
+    }
+
+    pub(super) fn test(&self, item: Option<&Element>) -> Result<(), Problem> {
+        match item {
+            None => Err(Problem::product("expected an element to appear")),
+            Some(item) if item.checked == Some(self.expected) => Ok(()),
+            Some(_) => Err(Problem::product("The checked state did not match.")),
+        }
+    }
 }
 
 pub struct FieldValue {
@@ -307,7 +350,18 @@ impl Condition {
         }))
     }
 
-    pub fn selector(name: &str, value: Value) -> Result<Self, String> {
+    pub fn selector(name: &str, mut value: Value) -> Result<Self, String> {
+        if name == "visible"
+            && let Some(checked) = value
+                .as_object_mut()
+                .and_then(|fields| fields.remove("checked"))
+        {
+            let expected = checked.as_bool().ok_or("checked must be true or false")?;
+            return Ok(Self::Checked(Checked {
+                selector: Selector::parse(value)?,
+                expected,
+            }));
+        }
         Ok(Self::Selector {
             selector: Selector::parse(value)?,
             visible: name == "visible",
@@ -329,13 +383,23 @@ impl Condition {
     pub fn timeout(&self, fallback: Duration) -> Duration {
         match self {
             Self::Selector { selector, .. } => selector.timeout(fallback),
+            Self::Checked(state) => state.selector.timeout(fallback),
             Self::Changes(_) => fallback,
             Self::FieldValue(field) => field.within.unwrap_or(fallback),
         }
     }
 
     pub fn check(&self, snapshot: &Snapshot) -> Result<(), Problem> {
+        self.check_control(snapshot, &mut None)
+    }
+
+    pub(super) fn check_control(
+        &self,
+        snapshot: &Snapshot,
+        first: &mut Option<Control>,
+    ) -> Result<(), Problem> {
         match self {
+            Self::Checked(state) => state.test(state.read(snapshot, first)?),
             Self::Changes(changes) => changes.check(snapshot),
             Self::FieldValue(field) => field.check(snapshot),
             Self::Selector { selector, visible } => {

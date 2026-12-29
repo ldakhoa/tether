@@ -24,12 +24,13 @@ use crate::problem::Problem;
 /// The length to ask for on a hub that does not say how long a booking may be.
 const USUAL_CEILING: u64 = 3600;
 
-/// Whether `arguments` ask for something only a booking has, or name a booking without its device.
+/// A preload needs the booking receipt even if the caller also names its device.
 pub(super) fn needed(arguments: &Map<String, Value>) -> bool {
     ["match", "device", "os", "serviceTier", "label", "retention"]
         .iter()
         .any(|field| arguments.contains_key(*field))
-        || arguments.contains_key("bookingId") && !arguments.contains_key("sessionId")
+        || arguments.contains_key("bookingId")
+            && (!arguments.contains_key("sessionId") || arguments.contains_key("preloadBuildId"))
 }
 
 /// Whether `arguments` read as a request for a device. One that does not is refused, and must not
@@ -75,7 +76,18 @@ fn plan(
             "installUrl",
             "installSha256",
         ];
-        if arguments.keys().any(|key| !known.contains(&key.as_str())) {
+        let pin = ["sessionId", "revision"];
+        let pinned = arguments.contains_key("preloadBuildId")
+            && pin.iter().all(|key| {
+                arguments
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(valid_session)
+            });
+        if arguments
+            .keys()
+            .any(|key| !(known.contains(&key.as_str()) || pinned && pin.contains(&key.as_str())))
+        {
             return Err("A bookingId fixes the device and how it is held. Leave out the rest.");
         }
         return Ok(Plan {
@@ -176,13 +188,7 @@ fn plan(
             selection["metadata"] = json!(pairs);
         }
     }
-    let kept = [
-        "typing",
-        "capture",
-        "preloadBuildId",
-        "installUrl",
-        "installSha256",
-    ];
+    let kept = ["typing", "capture", "installUrl", "installSha256"];
     if arguments.keys().any(|key| !kept.contains(&key.as_str())) {
         return Err("Use match, or sessionId with its revision and alternatives, not both.");
     }
@@ -367,6 +373,19 @@ pub(super) struct How {
     pub made_here: bool,
 }
 
+/// The owner's optional build check is a constraint, never an instruction to install.
+fn agrees(rest: &Map<String, Value>, receipt: &Value) -> bool {
+    ["sessionId", "revision", "preloadBuildId"]
+        .iter()
+        .all(|field| {
+            rest.get(*field).is_none_or(|asked| {
+                // A booking without a build check still accepts the explicit install it always did.
+                (*field == "preloadBuildId" && receipt.get(*field).is_none())
+                    || receipt[*field] == *asked
+            })
+        })
+}
+
 /// Attaches the device of a booking that has one.
 pub(super) async fn attach(
     client: &Arc<HttpClient>,
@@ -381,6 +400,12 @@ pub(super) async fn attach(
         install,
         made_here,
     } = how;
+    if !agrees(&rest, receipt) {
+        return Ok(coded(
+            "The session, revision or preloadBuildId differs from the booking. Check get_booking before attaching. Nothing was installed.",
+            &Code::Changed.into(),
+        ));
+    }
     if !receipt["sessionId"].as_str().is_some_and(valid_session) {
         return Ok(coded(
             "This hub does not say which device a booking has. Pass its sessionId and revision too.",
@@ -430,6 +455,21 @@ pub(super) async fn cancel_booking(client: Arc<HttpClient>, id: String) {
     .await;
 }
 
+/// Only the attached client knows whether it exposes the port tool.
+fn attached_metro(device: &mut Value, ports: bool) {
+    if device["metro"]["mechanism"] != "reverse" {
+        return;
+    }
+    let metro = &mut device["metro"];
+    metro["preparation"] = "check_client".into();
+    metro["next"] = if ports {
+        "Boot the device if needed, then check Metro with device_ports action metro on this hold."
+    } else {
+        "This client cannot prepare the route. Use Fleet MCP with --allow-ports for the next hold."
+    }
+    .into();
+}
+
 /// Adds what the booking says to the answer of the attach.
 fn described(
     mut result: CallToolResult,
@@ -451,6 +491,10 @@ fn described(
     }
     ready["bookingId"] = json!(booking);
     ready["device"] = receipt["device"].clone();
+    attached_metro(
+        &mut ready["device"],
+        devices.tools.iter().any(|tool| tool.name == "device_ports"),
+    );
     if tier {
         ready["serviceTier"] = receipt["serviceTier"].clone();
         ready["next"] = json!(
@@ -500,6 +544,50 @@ mod tests {
         ] {
             assert!(!needed(plain.as_object().unwrap()), "{plain}");
         }
+    }
+
+    #[test]
+    fn attached_metro_describes_only_tools_available_on_this_client() {
+        for ports in [false, true] {
+            let mut offer = json!({"metro": {"mechanism":"reverse","preparation":"unprepared"}});
+            attached_metro(&mut offer, ports);
+            let metro = &offer["metro"];
+            assert_eq!(metro["preparation"], "check_client");
+            let next = metro["next"].as_str().unwrap();
+            assert_eq!(next.contains("device_ports"), ports);
+            assert_eq!(next.contains("--allow-ports"), !ports);
+            for mut other in [Value::Null, json!({}), json!({"metro":{"mechanism":null}})] {
+                let original = other.clone();
+                attached_metro(&mut other, ports);
+                assert_eq!(original, other);
+            }
+        }
+    }
+
+    #[test]
+    fn an_explicit_preload_rechecks_the_pin_and_build_before_consuming_an_attachment() {
+        let (session, revision) = ("s".repeat(43), "r".repeat(43));
+        let mut request = json!({"sessionId":session,"revision":revision,
+            "bookingId":crate::library::booking_id(),"preloadBuildId":17});
+        let args = request.as_object().unwrap();
+        assert!(needed(args));
+        let plan = plan(args.clone(), false, None).unwrap();
+        assert!(plan.selection.is_none());
+        assert!(agrees(&plan.rest, &request));
+        for (field, changed) in [
+            ("preloadBuildId", json!(18)),
+            ("sessionId", json!("x".repeat(43))),
+            ("revision", json!("y".repeat(43))),
+        ] {
+            let mut different = request.clone();
+            different[field] = changed;
+            assert!(!agrees(&plan.rest, &different));
+        }
+        let mut without_install = plan.rest.clone();
+        without_install.remove("preloadBuildId");
+        assert!(agrees(&without_install, &request));
+        request.as_object_mut().unwrap().remove("preloadBuildId");
+        assert!(agrees(&plan.rest, &request));
     }
 
     #[test]

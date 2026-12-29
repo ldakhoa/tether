@@ -375,6 +375,9 @@ impl Route {
     }
 }
 
+#[path = "../library/archives.rs"]
+#[allow(dead_code)]
+mod archives;
 use super::fixtures::{apk, jpeg, mp4, png, webp};
 use Who::*;
 
@@ -876,6 +879,11 @@ fn devices() -> Vec<Route> {
         Route::new("GET /api/v1/catalog")
             .call(DeviceToken, "/api/v1/catalog", 200)
             .call(DeviceToken, &format!("/api/v1/catalog{everything}"), 200)
+            .call(
+                DeviceToken,
+                "/api/v1/catalog?require=device_location=eu",
+                200,
+            )
             .call(DeviceToken, "/api/v1/catalog?platform=windows", 400)
             .loose()
             .call(DeviceToken, "/api/v1/catalog", 401)
@@ -1114,7 +1122,7 @@ fn bookings() -> Vec<Route> {
         format!("/api/v1/bookings/{id}{action}")
     };
     let choose = |lease: u64| json!({"sessionId":"{sim}","revision":"{sim_rev}","label":"Nightly","meta":{"ticket":"QA-1"},"leaseSeconds":lease,"maxLeaseSeconds":1200,"waitSeconds":30});
-    let waiting = json!({"sessionId":"{sim}","revision":"{sim_rev}","leaseSeconds":60,"waitSeconds":300,"runId":run});
+    let waiting = json!({"sessionId":"{sim}","revision":"{sim_rev}","leaseSeconds":60,"waitSeconds":300,"runId":run,"preloadBuildId":"#{sim_build}"});
     let missing = json!({"sessionId":"{sim}","revision":ANY_REVISION,"leaseSeconds":60});
     let post = |route: Route, id: &str, action: &str, status, body: Value| {
         route
@@ -1132,6 +1140,12 @@ fn bookings() -> Vec<Route> {
     );
     let mut routes = Vec::new();
 
+    routes.push(
+        Route::new("POST /api/v1/builds")
+            .call(Admin, "/api/v1/builds", 201)
+            .form("Notes.app.zip", archives::simulator_bundle(), &[])
+            .save("sim_build", "/id"),
+    );
     let make = Route::new("POST /api/v1/bookings/:id");
     let route = post(make, &first, "", 200, choose(600))
         .header("tether-agent-label", "\"contract-agent 1a2b\"");
@@ -2512,6 +2526,10 @@ fn library() -> Vec<Route> {
         Route::new("GET /api/v1/builds/:id/preview")
             .call(Admin, "/api/v1/builds/999999/preview", 404)
             .calls(&[Viewer, ViewToken, Admin], "/api/v1/builds/{build}/preview", 200),
+        Route::new("GET /api/v1/builds/:id/deletion-preview")
+            .call(Admin, "/api/v1/builds/0/deletion-preview", 400)
+            .call(Admin, "/api/v1/builds/999999/deletion-preview", 404)
+            .calls(&[Admin, Developer, Qa], "/api/v1/builds/{build}/deletion-preview", 200),
         Route::new("PATCH /api/v1/builds/:id")
             .call(Admin, "/api/v1/builds/999999", 404)
             .json(json!({}))

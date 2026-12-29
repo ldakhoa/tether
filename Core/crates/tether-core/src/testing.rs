@@ -411,6 +411,7 @@ struct SessionState {
     tap_decision: crate::device::TapDecision,
     decisions: Vec<Vec<String>>,
     display_change_tokens: VecDeque<u64>,
+    person_inputs: u64,
     display_still_since: Option<tokio::time::Instant>,
     install_time: Duration,
     /// How the next installs fail, once their time passed.
@@ -663,6 +664,7 @@ impl FakeSession {
                 tap_decision: crate::device::TapDecision::Disabled,
                 decisions: Vec::new(),
                 display_change_tokens: VecDeque::new(),
+                person_inputs: 0,
                 display_still_since: None,
                 install_time: Duration::ZERO,
                 install_failure: None,
@@ -806,6 +808,12 @@ impl FakeSession {
     /// Each display token read advances the sequence until it reaches the last token.
     pub fn set_display_change_tokens(&self, tokens: &[u64]) {
         self.state().display_change_tokens = tokens.iter().copied().collect();
+    }
+
+    /// A person touches the device themselves, which leaves `tree` on its screen.
+    pub fn person_opens(&self, tree: UiElement) {
+        self.state().person_inputs += 1;
+        self.set_ui_tree(tree);
     }
 
     /// The display drew its last frame `ago`, and draws none until this is called again.
@@ -1258,6 +1266,10 @@ impl DeviceSession for FakeSession {
         } else {
             tokens.front().copied()
         }
+    }
+
+    fn person_input_count(&self) -> u64 {
+        self.state().person_inputs
     }
 
     fn display_still_for(&self) -> Option<Duration> {

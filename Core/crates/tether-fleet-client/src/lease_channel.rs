@@ -111,6 +111,7 @@ pub async fn request_grant(
 /// An open lease channel.
 pub struct LeaseChannel {
     line: Line,
+    metro_allowed: bool,
     driver: tokio::task::JoinHandle<()>,
     adb: adb::Slot,
     operation_limit: Duration,
@@ -175,7 +176,16 @@ impl LeaseChannel {
                     | DialError::Refused(sentence, _) => ChannelError::Refused(sentence),
                     _ => ChannelError::Refused("The hub did not open the channel.".into()),
                 })?;
-        Ok(Self::on(WsByteStream::new(socket), grant.allow.clone()))
+        Ok(Self::from_grant(WsByteStream::new(socket), grant))
+    }
+
+    fn from_grant<T>(socket: T, grant: &Grant) -> Self
+    where
+        T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let mut channel = Self::on(socket, grant.allow.clone());
+        channel.metro_allowed = grant.metro;
+        channel
     }
 
     /// As [`Self::open`], ended by `cancel` (`None`) or after `limit`. Either leaves the hold as
@@ -210,6 +220,7 @@ impl LeaseChannel {
         let closed = CancellationToken::new();
         let over = closed.clone().drop_guard();
         Self {
+            metro_allowed: false,
             line: Line {
                 opener,
                 allow: allow.into(),

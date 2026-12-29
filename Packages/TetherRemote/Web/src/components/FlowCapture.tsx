@@ -9,7 +9,7 @@ import type { Connection } from '../lib/connection.ts';
 import { FlowCapture, HISTORY_LIMIT, STEP_LIMIT, canClearApp, flowFile, inputNameError, isPress, matchTargets, viewport } from '../lib/flowCapture.ts';
 import type { Action, CaptureBuild, CaptureScreen, FlowInput } from '../lib/flowCapture.ts';
 import { withChecks } from '../lib/flowChecks.ts';
-import { changes, effectSample, observeChanges } from '../lib/flowEffects.ts';
+import { changes, effectSample, observeChanges, transition } from '../lib/flowEffects.ts';
 import { FlowKeyboard, readKeyboard, type KeyboardStatus } from '../lib/flowKeyboard.ts';
 import { canTakePicture, samePicture, takePicture } from '../lib/flowPictures.ts';
 import type { FrameSource, Picture } from '../lib/flowPictures.ts';
@@ -80,7 +80,7 @@ export function FlowCaptureLayer(props: CaptureProps) {
       </label>}
       {props.canMatch && <label className="flex items-start gap-2">
         <MacCheckbox className="mt-0.5" checked={suggest} onChange={(event) => setSuggest(event.target.checked)} />
-        <span><strong className="text-primary">Suggest expected changes</strong><br />Read the screen twice after a matched press. Match also checks for swipes that can scroll to an ID. Suggestions may include private labels. Choose checks individually or include observed changes after Verify.</span>
+        <span><strong className="text-primary">Suggest expected changes</strong><br />Read the screen twice after a matched press. Match can suggest setting a switch or scrolling to an ID. Suggestions may include private labels. Choose checks individually or include observed changes after Verify.</span>
       </label>}
       {props.canMatch && <label className="flex items-start gap-2">
         <MacCheckbox className="mt-0.5" checked={pictures} onChange={event => setPictures(event.target.checked)} />
@@ -100,7 +100,7 @@ export function FlowCaptureLayer(props: CaptureProps) {
       </label>}
       <label className="flex items-start gap-2 text-primary">
         <MacCheckbox className="mt-0.5" checked={coordinates} onChange={(event) => setCoordinates(event.target.checked)} />
-        Include positions for swipes and unmatched touches
+        Include positions for swipes, taps and holds
       </label>
       <p>Positions can reveal keyboard or PIN taps. Choose Group Keys before touching the on-screen keyboard, or pause. Computer keystrokes and pasted text become placeholders. The file never includes pictures or links.</p>
       <div className="flex justify-end gap-2">
@@ -316,7 +316,12 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       observing.current = current;
       setNotice('Checking changes…');
       setReading(true);
-      void observeChanges(sample, () => readTree(connection, deviceId), active, undefined, pictures ? preparePicture : undefined).then(rows => {
+      void observeChanges(sample, () => readTree(connection, deviceId), active, undefined, pictures ? preparePicture : undefined,
+        (after, later) => {
+          if ('tap' in press && 'id' in press.tap) {
+            capture.observedSwitch(press, transition(press.tap.id, sample, after, later, performance.now() - now), now);
+          }
+        }).then(rows => {
         if (!active()) return;
         capture.suggest(press, rows);
         setNotice(rows.length ? 'Suggestions ready in Review' : 'No stable changes found');
@@ -388,6 +393,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       return;
     }
     const current = ++request.current;
+    const requested = performance.now();
     setReading(true);
     setNotice('');
     try {
@@ -396,7 +402,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       const targets = matchTargets(tree, screen, matchLabels && capture.canObserve);
       preparePicture(tree);
       const available = targets.some(target => target.id || target.label);
-      before.current = suggest && available && capture.canObserve ? effectSample(tree) : null;
+      before.current = suggest && available && capture.canObserve && performance.now() - requested < 3000 ? effectSample(tree) : null;
       capture.matchNext(targets, performance.now());
       if (!available) setNotice(matchLabels && capture.canObserve ? 'No unique identifiers or safe labels on this screen.' : 'No unique identifiers on this screen.');
       else if (capture.canObserve && !steps.length && targets.some(target => target.focused)) setNotice('Type within 3 seconds to include a tap on the focused field.');
@@ -591,6 +597,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
             <p className="flex-1">Search for the next tap’s control for up to 10 seconds. Changing the target or removing the tap restores the recorded swipe.</p>
             <button type="button" className="push-button" onClick={() => capture.setListScroll(index)}>Restore Swipe</button>
           </div>}
+          {isPress(selected) && capture.reviewPress(selected) && <p>Check the target and result. This step keeps the original press.</p>}
           {pictures && !result && isPress(selected) && 'tap' in selected && tap?.kept !== false && <p>No picture after this tap. On screens without input fields, wait for the result before the next action or Review.</p>}
           <div className="flex flex-wrap gap-2">
             {steps.length > 1 && <button type="button" className="push-button" onClick={() => setPage('range')}>Choose Range…</button>}

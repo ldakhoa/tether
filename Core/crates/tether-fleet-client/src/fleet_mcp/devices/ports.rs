@@ -6,6 +6,7 @@ use std::time::Duration;
 use rmcp::model::CallToolResult;
 use serde_json::{Map, Value, json};
 use tether_hub_link::dial::Dialer;
+use tether_hub_link::protocol::METRO_PORT;
 use tether_hub_link::refusal::Code;
 use tokio_util::sync::CancellationToken;
 
@@ -38,7 +39,7 @@ impl From<&FleetDeviceAccess> for May {
 
 pub(super) fn schema(may: &May) -> Value {
     let mut schema = json!({
-        "action":{"type":"string","enum":["list","reverse","forward","close"]},
+        "action":{"type":"string","enum":["list","reverse","forward","close","metro"]},
         "devicePort":{"type":"integer","minimum":1024,"maximum":65535,"description":"The port on the device's localhost."},
         "localPort":{"type":"integer","minimum":0,"maximum":65535,"description":"The port on this machine's localhost. reverse: default is devicePort. forward: default is a free one, returned as localPort."},
         "direction":{"type":"string","enum":["reverse","forward"],"description":"close: which rule of devicePort."}
@@ -49,14 +50,14 @@ pub(super) fn schema(may: &May) -> Value {
     if may.egress {
         schema["action"] = json!({
             "type":"string",
-            "enum":["list","reverse","forward","close","egress_on","egress_off"],
+            "enum":["list","reverse","forward","close","metro","egress_on","egress_off"],
             "description":"egress_on: lead the HTTP and HTTPS traffic of an emulator with capability egress through this machine, by its system proxy, until egress_off or the end of the hold. Raw sockets, UDP and QUIC, and apps that ignore the proxy, do not take it. Neither takes other arguments."
         });
     }
     schema
 }
 
-pub(super) const DESCRIPTION: &str = "Connect localhost ports of the held simulator or emulator with this machine until the hold ends. reverse: apps on the device reach a server here (Metro, a local API). forward: this machine reaches a server on the device; every local program can use that port. list shows rules and why one ended; close ends one. Traffic does not keep an idle hold.";
+pub(super) const DESCRIPTION: &str = "Connect localhost ports of the held simulator or emulator with this machine until the hold ends. With explicit permission, metro checks local Metro on port 8081 and opens or verifies that private reverse rule. It takes no other options. Use reverse for a local API and forward to let programs here reach a device port. list shows rules and why one ended. close ends one. Traffic does not keep an idle hold.";
 
 /// Permissions are fixed when a server starts or a session connects, for both alike.
 const NO_HOSTS: &str = "Leading a port to a host other than this computer needs --allow-hosts HOST[:PORT] from the start. Nothing was opened.";
@@ -107,7 +108,7 @@ pub(super) async fn call(
     };
     // Checked before anything is sent.
     let complete = match action.as_str() {
-        "list" | "egress_on" | "egress_off" => {
+        "list" | "metro" | "egress_on" | "egress_off" => {
             device.is_none() && local.is_none() && direction.is_none()
         }
         "reverse" | "forward" => device.is_some() && direction.is_none(),
@@ -167,6 +168,14 @@ pub(super) async fn call(
     };
     let ruled = |rule: Rule| text(json!({ "rule": rule }));
     let operation = async {
+        if action == "metro" {
+            let rule = channel.metro(METRO_PORT).await?;
+            return Ok(text(json!({
+                "rule": rule,
+                "metro": {"mechanism":"reverse","devicePort":METRO_PORT,"preparation":"prepared",
+                    "next":"Only the route is prepared. If needed, boot the device and check Metro again before launching the app."}
+            })));
+        }
         let closed = |()| text(json!({"closed":true}));
         let Some(device) = device else {
             // Checked above: only these two name no port.
@@ -258,6 +267,10 @@ mod tests {
             json!({}),
             json!({"action":"open","devicePort":8081}),
             json!({"action":"list","devicePort":8081}),
+            json!({"action":"metro","devicePort":8081}),
+            json!({"action":"metro","localPort":3000}),
+            json!({"action":"metro","host":"example.org:8081"}),
+            json!({"action":"metro","direction":"reverse"}),
             json!({"action":"reverse"}),
             json!({"action":"reverse","devicePort":70000}),
             json!({"action":"reverse","devicePort":"8081"}),
@@ -278,6 +291,12 @@ mod tests {
         let result = call(json!({"action":"reverse","devicePort":8081})).await;
         let answer = serde_json::to_string(&result.unwrap()).unwrap();
         assert!(answer.contains("Connect to this device first."), "{answer}");
+        let asked = call(json!({"action":"metro"})).await.unwrap();
+        assert!(
+            json!(asked)
+                .to_string()
+                .contains("Connect to this device first.")
+        );
     }
 
     #[tokio::test]

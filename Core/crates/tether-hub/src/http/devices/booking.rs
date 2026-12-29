@@ -22,6 +22,7 @@ mod choosing;
 mod events;
 mod handover;
 mod installing;
+pub(super) mod metro;
 mod preparing;
 mod room;
 mod saving;
@@ -50,6 +51,9 @@ const DELETION_WATCH: Duration = Duration::from_secs(120);
 struct Selection {
     session_id: Option<String>,
     revision: Option<String>,
+    /// Check the exact library build for this pin. Installing it takes a separate request.
+    #[serde(default, deserialize_with = "build_id")]
+    preload_build_id: Option<i64>,
     candidates: Option<Vec<Candidate>>,
     #[serde(rename = "match")]
     criteria: Option<Match>,
@@ -433,6 +437,21 @@ fn forget_finished(entries: &mut HashMap<Key, Entry>, at: i64, kept: i64, most: 
     }
 }
 
+fn build_id<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(value).map(Some)
+}
+
+/// Use the install checks of `devices explain` before admission and again at grant.
+fn preload_fits(build: &LibraryFile, summary: &Value) -> Result<(), &'static str> {
+    if summary["state"] != "booted" {
+        return Err("Choose a booted device for preloadBuildId.");
+    }
+    match build.mismatch(Runs::of(summary).as_ref()) {
+        Some(code) => Err(code.meaning()),
+        None => Ok(()),
+    }
+}
+
 impl Selection {
     /// The length asked for; always set once [`resolve`] has run.
     fn lease(&self) -> u64 {
@@ -536,6 +555,14 @@ impl Selection {
             _ => {
                 return Err("Send sessionId with revision, candidates or match, one of the three.");
             }
+        }
+        if self
+            .preload_build_id
+            .is_some_and(|id| id <= 0 || self.named().is_none())
+        {
+            return Err(
+                "Use a positive preloadBuildId from the library with sessionId and revision.",
+            );
         }
         if let Some(tier) = &self.service_tier {
             ServiceTier::asked(tier)?;
@@ -690,6 +717,7 @@ impl Selection {
             ("retention", self.retention.as_ref().map(|it| json!(it))),
             ("untilMyTurn", self.until_my_turn.then_some(json!(true))),
             ("follows", self.follows.as_ref().map(|it| json!(it))),
+            ("preloadBuildId", self.preload_build_id.map(|id| json!(id))),
         ];
         for (name, value) in more {
             if let Some(value) = value {
@@ -1089,10 +1117,11 @@ struct Place {
 }
 
 /// What a client needs to know of the device it got, without its ids on the Mac.
-fn about(summary: &Value) -> Value {
+fn about(summary: &Value, lease: &crate::fleet::AgentLease<'_>) -> Value {
     json!({
         "name": summary["displayName"], "host": summary["host"], "platform": summary["platform"],
         "kind": summary["kind"], "osVersion": summary["osVersion"], "model": summary["model"],
+        "metro": metro::offer(summary, lease.reserved_metro()),
     })
 }
 
@@ -1231,6 +1260,12 @@ impl Entry {
             "expiresAt":self.lifetime.as_ref().map(|l| l.unix_start+l.seconds() as i64),
             "revision":revision,"attachBy":self.attach_by,"reason":self.reason.clone().flatten(),
             "release":self.released.map(|(state, at)| json!({"state":state,"at":at}))});
+        if self.about.is_some() {
+            metro::update(&mut receipt["device"]["metro"], self.status, self.finished);
+        }
+        if let Some(id) = self.selection.preload_build_id {
+            receipt["preloadBuildId"] = id.into();
+        }
         receipt["browserScreen"] = (self.browser
             && self.status == "reserved"
             && self.handover.is_none()
@@ -1269,11 +1304,17 @@ impl Entry {
 
     /// The receipt for whoever asks: somebody a booking was handed to does not get the owner's
     /// `meta` or the label of the owner's agent.
-    fn receipt_for(&self, shared: &Shared, guest: bool) -> Value {
+    fn receipt_for(&self, shared: &Shared, guest: Option<&Guest>) -> Value {
         let mut receipt = self.receipt(shared);
-        if guest && let Some(fields) = receipt.as_object_mut() {
+        if let Some(guest) = guest
+            && let Some(fields) = receipt.as_object_mut()
+        {
             fields.remove("meta");
             fields.remove("agentLabel");
+            fields.remove("preloadBuildId");
+            if self.about.is_some() && !guest.allow.contains(&Feature::Ports) {
+                receipt["device"]["metro"] = metro::unavailable();
+            }
         }
         receipt
     }
@@ -2010,7 +2051,7 @@ pub(super) async fn handle(
         }
         _ => return invalid(),
     }
-    let receipt = entry.receipt_for(&shared, guest.is_some());
+    let receipt = entry.receipt_for(&shared, guest.as_ref());
     json_response(&shared, StatusCode::OK, receipt)
 }
 
@@ -2449,6 +2490,18 @@ fn checked(
     if target.excluded() {
         rejected("mac-not-for-agents");
         return Err(Box::new(admitting::not_for_agents(shared)));
+    }
+    if let Some(id) = selection.preload_build_id {
+        let result = match &target {
+            Wanted::Here(target) => {
+                stored_file_in(&db, id).and_then(|build| preload_fits(&build, &target.summary))
+            }
+            _ => Err("Choose a connected device for preloadBuildId."),
+        };
+        if let Err(reason) = result {
+            rejected("requirements");
+            return refused(StatusCode::CONFLICT, Code::Requirements, reason);
+        }
     }
     if let Wanted::Any(choice) = &target
         && choice.over()
@@ -2930,16 +2983,42 @@ async fn fulfil(
     if let Some(code) = retagged::check(shared, &key.0, false, &target, unmet) {
         return ("unavailable", code);
     }
-    if selection.wait() > 0
-        && let Err(code) = still(shared, &key.0, &selection, &target)
+    let preload = if let Some(id) = selection.preload_build_id {
+        match stored_file(shared, id).await {
+            Ok(build) => Some(build),
+            Err(_) => return ("unavailable", Code::Requirements),
+        }
+    } else {
+        None
+    };
+    // While waiting, the device or the pool's port list can change without a new revision.
+    // Describe the actual grant, including the route the booking may use.
+    let current;
+    let granted =
+        if selection.wait() > 0 || preload.is_some() || target.rules != shared.pool_rules() {
+            current = match still(shared, &key.0, &selection, &target) {
+                Ok(row) => row,
+                Err(code) => return ("unavailable", code),
+            };
+            &current
+        } else {
+            &target
+        };
+    if let Some(build) = preload
+        && preload_fits(&build, &granted.summary).is_err()
     {
-        return ("unavailable", code);
+        return ("unavailable", Code::Requirements);
     }
-    hold(shared, key, selection, &target, lease, holding).await
+    hold(shared, key, selection, granted, lease, holding).await
 }
 
 /// Whether `target`, which was waited for, is still what the booking asks for.
-fn still(shared: &Shared, hash: &str, selection: &Selection, target: &Target) -> Result<(), Code> {
+fn still(
+    shared: &Shared,
+    hash: &str,
+    selection: &Selection,
+    target: &Target,
+) -> Result<Target, Code> {
     let row = visible(shared, hash, false)
         .unwrap_or_default()
         .into_iter()
@@ -2948,7 +3027,7 @@ fn still(shared: &Shared, hash: &str, selection: &Selection, target: &Target) ->
     if row.excluded {
         return Err(Code::MacNotForAgents);
     }
-    selection.unmet_by(&row.summary).map_or(Ok(()), Err)
+    selection.unmet_by(&row.summary).map_or(Ok(row), Err)
 }
 
 /// Waits until the same device is listed again. It has a new revision then, which the hub uses
@@ -3072,7 +3151,7 @@ pub(super) fn renew(
         crate::operations::bookings::renewed(shared, facts, seconds);
     }
     entry.note(shared);
-    let receipt = entry.receipt_for(shared, guest.is_some());
+    let receipt = entry.receipt_for(shared, guest);
     json_response(shared, StatusCode::OK, receipt)
 }
 
@@ -3194,6 +3273,7 @@ async fn hold(
     holding.granted(target.summary["name"].as_str());
     // The pools may have changed while the booking waited. From here on it keeps this one.
     let cap = selection.cap(shared.pool_limit(host));
+    let device = about(&target.summary, &lease);
     let (sender, receiver) = oneshot::channel();
     let deadline = Instant::now() + Duration::from_secs(15);
     {
@@ -3212,7 +3292,7 @@ async fn hold(
         entry.observer.take();
         entry.attach_by = Some(now() + 15);
         entry.attach = Some(sender);
-        entry.about = Some(about(&target.summary));
+        entry.about = Some(device);
         entry.browser &= browser::offered(shared, target);
         if entry.choosing {
             entry.choosing = false;
@@ -3380,6 +3460,60 @@ async fn hold(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_reserved_metro_route_stays_with_its_grant_across_pool_changes() {
+        use crate::fleet::lab_tests::{connect, lab_features, lab_hub, row};
+
+        let hub = lab_hub(Some(
+            &|mac, token| json!([{"mac":mac,"mode":"agents_only","tokens":[token],"limits":{"ports":[3000]}}]),
+        ));
+        let mut features = lab_features();
+        features.lease_ports = true;
+        features.lease_port_list = true;
+        features.lease_metro = true;
+        let mut mac = connect(&hub, features, vec![row("SIM", "simulator", None)]);
+        let path = hub._folder.path().join("device-pools.json");
+        let mut pool: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for (next_port, reserved) in [(8081, false), (3000, true)] {
+            let original = visible(&hub.shared, hub.hash.as_str(), false)
+                .unwrap()
+                .remove(0);
+            let pin = asked(json!({"sessionId":original.session(),"revision":original.revision}));
+            let lease = hub
+                .shared
+                .reserve_agent(&original.host, &original.device, &original.revision)
+                .unwrap();
+            let route = &original.summary["metro"];
+            assert_eq!(route["mechanism"] == "reverse", reserved);
+            assert_eq!(&about(&original.summary, &lease)["metro"], route);
+
+            // The pool changes after reserve, while a build is checked, before the receipt.
+            pool[0]["limits"]["ports"] = json!([next_port]);
+            let new = path.with_extension("new");
+            std::fs::write(&new, pool.to_string()).unwrap();
+            std::fs::rename(new, &path).unwrap();
+            hub.shared.follow_pools();
+            let current = still(&hub.shared, &hub.hash, &pin, &original).unwrap();
+            assert_ne!(current.summary["metro"]["mechanism"], route["mechanism"]);
+            assert_eq!(&about(&current.summary, &lease)["metro"], route);
+            assert!(lease.channel_target().is_none());
+
+            // Only dispatch makes a channel possible. It retains the same pool as the receipt.
+            let mut open = Box::pin(lease.open());
+            tokio::select! {
+                _ = &mut open => panic!("the synthetic Mac has not answered"),
+                message = mac.recv() => {
+                    assert!(matches!(message, Some(tether_hub_link::HubMessage::OpenAgentCircuit { .. })));
+                }
+            }
+            let target = lease.channel_target().unwrap();
+            let (allow, metro) = hub.shared.lease_permissions(&target, false);
+            assert!(allow.contains(&Feature::Ports));
+            assert_eq!(metro, reserved);
+            assert!(!lease.reserved_metro());
+        }
+    }
 
     #[test]
     fn warm_routing_ignores_sparse_history_and_uses_waits_only_to_break_ties() {

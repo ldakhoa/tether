@@ -658,13 +658,14 @@ impl<'a> StepRun<'a> {
     ) -> Result<Option<(UiElement, String)>, ToolFailure> {
         let began = tokio::time::Instant::now();
         let read = async {
-            let session = steps::live_session(&self.context.session.host, self.device).await?;
-            let tree = steps::read(session.as_ref()).await?;
+            let host = &self.context.session.host;
+            let session = steps::live_session(host, self.device).await?;
+            let used = host.person_input.count(session.as_ref());
+            let mut tree = steps::read(session.as_ref()).await?;
             if rest {
-                look::at_rest(session.as_ref(), tree).await
-            } else {
-                Ok(tree)
+                tree = look::at_rest(session.as_ref(), tree).await?;
             }
+            Ok((tree, used))
         }
         .await;
         if !matches!(read, Err(ToolFailure::Cancelled))
@@ -674,7 +675,8 @@ impl<'a> StepRun<'a> {
             self.stop_refused(None, sentence);
             return Ok(None);
         }
-        let tree = read?;
+        let (tree, used) = read?;
+        self.context.session.note_look(&self.device.id, used);
         let snapshot = ax_refs::lock(
             &self.context.session.host.ax_refs,
             self.context.session.ref_owner(),

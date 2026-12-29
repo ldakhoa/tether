@@ -166,6 +166,7 @@ public final class CameraFeedModel {
         guard let cameraSession, unsupportedReason == nil, !isLaunching else { return }
         launchStatus = .running
         do {
+            PersonInput.shared.note(session.device.id)
             try await cameraSession.launchAppWithCamera(bundleID: app.bundleID, options: AppLaunchOptions(terminateRunning: true))
             let time = now().formatted(date: .omitted, time: .shortened)
             launchStatus = .succeeded("Launched \(app.name) with the camera · \(time)")

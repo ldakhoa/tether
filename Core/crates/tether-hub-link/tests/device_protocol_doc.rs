@@ -221,7 +221,7 @@ fn sample(argument: &str) -> Value {
         "reach" => json!([{ "label": "Book" }]),
         "arguments" => json!({ "-demo": "1" }),
         "environment" => json!({ "APP_DEMO": "1" }),
-        "clear" | "stop_before_lift" | "terminate_running" => json!(true),
+        "clear" | "stop_before_lift" | "terminate_running" | "if_checked" => json!(true),
         "admission" => json!("immediate"),
         "serviceTier" => json!({ "name": "lean", "keep": [] }),
         other => panic!("give the test a sample value for `{other}`"),
@@ -242,6 +242,7 @@ fn request(tool: &str, argument: &str) -> Request {
         (_, "x") => add("y"),
         (_, "y") => add("x"),
         ("tap", "holdMs" | "at") => add("label"),
+        ("tap", "if_checked") => add("ref"),
         ("double_tap", "at") => add("ref"),
         ("pinch", "scale" | "duration_ms") => add("ref"),
         ("scroll", "distance" | "stop_before_lift") => add("direction"),
@@ -291,6 +292,22 @@ fn every_documented_tool_and_argument_is_accepted() {
             );
         }
     }
+}
+
+#[test]
+fn a_guarded_tap_keeps_the_guard_and_accepts_only_a_ref() {
+    let mut tap = request("tap", "if_checked");
+    for state in [false, true] {
+        tap.arguments.insert("if_checked".into(), json!(state));
+        assert_eq!(tap.operation(), Some(("tap", tap.arguments.clone())));
+    }
+    for extra in ["at", "holdMs", "x", "identifier", "label"] {
+        let mut mixed = request("tap", "if_checked");
+        mixed.arguments.insert(extra.into(), sample(extra));
+        assert!(!accepts(&mixed));
+    }
+    tap.arguments.insert("if_checked".into(), json!("true"));
+    assert!(!accepts(&tap));
 }
 
 #[test]

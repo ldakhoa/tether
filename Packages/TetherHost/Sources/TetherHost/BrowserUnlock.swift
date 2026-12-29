@@ -154,15 +154,18 @@ public struct BrowserUnlock: Sendable {
             case .status:
                 return try await reply(.ready, for: device, isAllowed: isAllowed(), fresh: true)
             case .open:
+                PersonInput.shared.note(device.id)
                 try await unlock.openKeypad(on: device.id, by: call.clientID)
                 return try await reply(.ready, for: device, isAllowed: isAllowed())
             case .press(let keys):
+                PersonInput.shared.note(device.id)
                 try await unlock.pressKeys(keys, on: device.id, by: call.clientID)
                 return try await reply(.sent, for: device, isAllowed: isAllowed())
             case .forget:
                 try await unlock.forgetPasscode(of: device.id)
                 return try await reply(.ready, for: device, isAllowed: isAllowed())
             case .enter(let code, let memory):
+                PersonInput.shared.note(device.id)
                 let outcome = await unlock.enterPasscode(code, on: device.id, remembering: memory)
                 if memory == .withoutTouchID, outcome == .unlocked { access.grant(call.clientID, on: device.id) }
                 return try await report(outcome, for: device, isAllowed: isAllowed())
@@ -170,6 +173,7 @@ public struct BrowserUnlock: Sendable {
                 if !isAllowed(), await unlock.unlockStatus(of: device.id, fresh: false).saved == .withoutTouchID {
                     throw RemoteToolRefusal(BrowserRequests.savedNotAllowed)
                 }
+                PersonInput.shared.note(device.id)
                 return try await report(await unlock.useSavedPasscode(
                     on: device.id, for: call.clientName, allowingWithoutTouchID: isAllowed
                 ), for: device, isAllowed: isAllowed())

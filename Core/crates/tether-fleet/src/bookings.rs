@@ -69,6 +69,11 @@ const OPTIONS: &[Opt] = &[
         "On create: simulator, emulator, or device for a lab's real phone or tablet.",
     ),
     Opt::value(
+        "preload-build",
+        "id",
+        "On create with --session and --revision, check this approved library build. Installation needs a separate explicit request.",
+    ),
+    Opt::value(
         "candidates",
         "session:revision,...",
         "On create: take the first of these 1 to 15 devices that is free, instead of one --session.",
@@ -114,6 +119,7 @@ fn asks_for_a_device(name: &str) -> bool {
             name,
             "session"
                 | "revision"
+                | "preload-build"
                 | "candidates"
                 | "service-tier"
                 | "keep"
@@ -281,7 +287,22 @@ pub fn run(
     {
         return Err(choosing::too_old("bookings handover"));
     }
-    print_json(&library::booking(&client, action, id, selection)?);
+    let pin = selection.get("preloadBuildId").map(|_| {
+        ["sessionId", "revision", "preloadBuildId"].map(|key| (key, selection[key].clone()))
+    });
+    let receipt = library::booking(&client, action, id, selection)?;
+    if let Some(expected) = pin
+        && receipt["status"] != "interrupted"
+        && expected
+            .into_iter()
+            .any(|(key, value)| receipt[key] != value)
+    {
+        return Err(Problem::new(
+            Code::Changed,
+            "The hub did not confirm the requested device, revision and build. Check the original booking before attaching.",
+        ));
+    }
+    print_json(&receipt);
     Ok(exit::OK)
 }
 
@@ -302,6 +323,10 @@ fn asked(parsed: &Parsed) -> Result<(Value, Option<&'static str>), Problem> {
         return Err("Say which device in one way: --session with --revision, --candidates, or what it must be, such as --platform ios.".into());
     }
     let mut new = None;
+    let preload = parsed.value("preload-build").map(|value| {
+        value.parse::<i64>().ok().filter(|id| *id > 0 && named)
+            .ok_or("--preload-build needs a positive library build ID with --session and --revision.")
+    }).transpose()?;
     let mut value = if named {
         json!({"sessionId":session.ok_or("Missing --session.")?,
             "revision":revision.ok_or("Missing --revision.")?})
@@ -313,6 +338,9 @@ fn asked(parsed: &Parsed) -> Result<(Value, Option<&'static str>), Problem> {
         let wanted = choosing::criteria(parsed, false)?;
         json!({"match":choosing::with_default_baseline(wanted)?})
     };
+    if let Some(id) = preload {
+        value["preloadBuildId"] = json!(id);
+    }
     // Beside a named device; what a device must be holds its own.
     if value.get("match").is_none()
         && let Some(require) = parsed.value("require")

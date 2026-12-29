@@ -542,6 +542,7 @@ actor HostClientSession {
                 )
                 guard work != nil else { throw RemoteToolRefusal("The device session changed. Start the installation again.") }
             }
+            PersonInput.shared.note(DeviceID(upload.deviceID))
             try await installer.installUploadedApp(
                 clientID: clientID, clientName: clientName ?? "Browser", deviceID: upload.deviceID, file: file)
             if let sessionID = upload.sessionID {
@@ -1350,16 +1351,20 @@ actor HostClientSession {
             else { return }
             await sendTouches(touches, to: session, deviceID: stream.deviceID, size: size.points)
         case .button(let deviceID, let button):
+            PersonInput.shared.note(DeviceID(deviceID))
             for stream in streams.values where stream.deviceID == deviceID {
                 await stream.didPressButton(button)
             }
             await attempt("button \(button)", on: deviceID) { try await self.inputSession(deviceID, grant: grant).pressButton(button.hardwareButton) }
         case .text(let deviceID, let text):
+            PersonInput.shared.note(DeviceID(deviceID))
             await attempt("text of \(text.count) characters", on: deviceID) { try await self.inputSession(deviceID, grant: grant).typeText(text) }
         case .key(let deviceID, let key):
             let stroke = Keystroke(key: HIDKey(key.usage), modifiers: KeyModifiers(rawValue: key.modifiers))
+            PersonInput.shared.note(DeviceID(deviceID))
             await attempt("key \(key.usage)", on: deviceID) { try await self.inputSession(deviceID, grant: grant).press(stroke) }
         case .setOrientation(let requestID, let deviceID, let orientation):
+            PersonInput.shared.note(DeviceID(deviceID))
             do {
                 try await inputSession(deviceID, grant: grant).setOrientation(orientation.deviceOrientation)
                 link.send(.reply(requestId: requestID, result: .done))
@@ -1432,6 +1437,7 @@ actor HostClientSession {
         }
         do {
             try checkInput(grant)
+            PersonInput.shared.note(DeviceID(deviceID))
             try await session.fold(request)
         } catch {
             // Stopped for a newer fold: the shell and the posture are that fold's to settle.
@@ -1464,6 +1470,7 @@ actor HostClientSession {
                 )
             }
         guard !points.isEmpty else { return }
+        PersonInput.shared.note(points, on: DeviceID(deviceID))
         // A person's touches go out at once, never paced like a scripted stroke.
         await attempt(Self.describe(points), on: deviceID, quietly: points.allSatisfy { $0.phase == .moved }) {
             try await session.sendLiveTouches(points)

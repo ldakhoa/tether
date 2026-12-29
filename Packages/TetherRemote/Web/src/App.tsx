@@ -1056,6 +1056,7 @@ function RemoteApp() {
       );
       // ⌘C and ⌘X: the host presses the key and sends back what the device copied.
       const copier = new DeviceCopier({
+        controlKey: id => pageSessions.controlKey(id),
         offered: () => (offeredToolsRef.current.length
           ? offeredToolsRef.current.some((tool) => tool.name === 'copy_selection') : null),
         copy: async (deviceId, cut) => {
