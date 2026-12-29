@@ -1392,6 +1392,21 @@ steps:
   A device that omits the state cannot verify this check. Tether reads the same control
   twice at least 200 ms apart so a brief default at launch does not pass on its own.
   Both reads must fit in the original wait. Keep the row in place during an indexed check.
+- Set a switch or checkbox with `turn_on: {id: sound}` or `turn_off: {id: sound}`.
+  The spellings `turnOn` and `turnOff` work too. Give one selector. Coordinate pairs
+  and `expect` are not accepted. Put any extra assertions in separate steps.
+  The runner waits for two matching reads. If the state is already correct, it sends
+  no input. Otherwise the host checks the current state and the touch target again
+  before pressing once. Two readings of the requested state must then agree within
+  the original `within` wait. Allow time for all four readings and the press.
+  Older runners reject these steps. The current runner also refuses a host whose
+  screen snapshot lacks the `checkedTap` capability. Update both before replaying.
+- The step report shows `state_change`. An `already_satisfied` step needed no press.
+  A `changed` step has both a target receipt and a confirmed result. A `refused`
+  step sent no input. An older host, a missing state, an ambiguous selector or
+  a covered or disabled control can block a press. A `failed` step saw the wrong
+  final state. An `uncertain` result means the press may have reached the device.
+  Check the screen before continuing. Never replace a refused step with a blind tap.
 - `--within` sets the default selector wait in seconds (10 by default, 0.001–600). A selector's
   `within` overrides it. `--timeout` remains the connection deadline for each tool call. The runner
   polls conditions, never retries a delivered action, and has no fixed-delay step.

@@ -592,6 +592,21 @@ impl Executor<'_> {
                             super::tap::known_button(self.host, self.refs, session, t).await?;
                         self.resolve(session, &device.id, t, proof).await?
                     }
+                    super::call::TapRequest::Checked {
+                        reference,
+                        expected,
+                    } => {
+                        let found = self
+                            .resolve_ref(session, &device.id, reference, None, Some(*expected))
+                            .await?;
+                        self.before_input(&device.id).await?;
+                        (
+                            found.point,
+                            format::point(found.point),
+                            found.note,
+                            Self::receipt(found.point, found.verified),
+                        )
+                    }
                     super::call::TapRequest::Intent(intent) => {
                         let (point, at, note, verified) =
                             super::routing::resolve(session, intent, self.virtual_lease.is_none())
@@ -1854,7 +1869,7 @@ impl Executor<'_> {
                     _ => None,
                 };
                 let found = self
-                    .resolve_ref(session, device_id, reference, place)
+                    .resolve_ref(session, device_id, reference, place, None)
                     .await?;
                 let at = format!(
                     "{reference} {} at {}",
@@ -1924,6 +1939,7 @@ impl Executor<'_> {
         device_id: &str,
         reference: &str,
         place: Option<[f64; 2]>,
+        if_checked: Option<bool>,
     ) -> Result<RefTouch, ToolFailure> {
         let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
         let id = ax_refs::lock(&self.host.ax_refs, self.refs)
@@ -1933,7 +1949,7 @@ impl Executor<'_> {
             .map_err(failure)?;
         // Whoever leases the device over the network gets a receipt for the point touched, which
         // always takes the second full look at the screen.
-        let known = if self.virtual_lease.is_some() || place.is_some() {
+        let known = if self.virtual_lease.is_some() || place.is_some() || if_checked.is_some() {
             None
         } else {
             super::tap::known_ref(self.host, self.refs, session, id).await?
@@ -1990,7 +2006,11 @@ impl Executor<'_> {
         if !element.is_enabled {
             return Err(ToolFailure::Failed(reach::DISABLED.into()));
         }
-        let rest = reach::Rest::confirmed(unmoved);
+        let rest = match if_checked {
+            Some(expected) if unmoved => reach::Rest::Checked(expected),
+            Some(_) => return Err(ToolFailure::Failed(reach::UNSTABLE.into())),
+            None => reach::Rest::confirmed(unmoved),
+        };
         let (point, verified) = match place {
             Some(place) => reach::touch_at(session, element, clip, place, rest).await?,
             None => reach::touch(session, element, clip, wanted, rest).await?,
@@ -2019,7 +2039,7 @@ impl Executor<'_> {
                     TapTarget::Ref(reference) => {
                         // A ref takes the checks a tap by ref takes; its point is the confirmed one.
                         let found = self
-                            .resolve_ref(session, device_id, reference, None)
+                            .resolve_ref(session, device_id, reference, None, None)
                             .await?;
                         let name =
                             format!("{reference} {}", ui::display_name_with_role(&found.element));

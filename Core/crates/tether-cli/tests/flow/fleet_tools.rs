@@ -11,7 +11,7 @@ use tether_hub_link::agent::{self, Reply, Request};
 use super::*;
 
 const HUB_TOKEN: &str = "fleet-test-tools";
-const TREE: &str = r#"{"screen":{"width":300,"height":500},"elements":[{"ref":"@e1","role":"button","label":"Example","enabled":true,"center":{"x":50,"y":80},"frame":{"x":20,"y":60,"width":60,"height":40}},
+const TREE: &str = r#"{"checkedTap":true,"screen":{"width":300,"height":500},"elements":[{"ref":"@e1","role":"button","label":"Example","enabled":true,"center":{"x":50,"y":80},"frame":{"x":20,"y":60,"width":60,"height":40}},
 {"ref":"@e2","role":"Switch","identifier":"sound","enabled":true,"checked":false,"center":{"x":50,"y":180}}]}"#;
 
 type Log = Arc<Mutex<Vec<(String, Value)>>>;
@@ -462,6 +462,15 @@ fn checks_run_during_a_capture_are_recorded_and_a_flow_that_types_is_not() {
         "{:?}",
         sent(&log)
     );
+    let settled = client.tool(
+        "run_flow",
+        json!({"sessionId":id,"yaml":"steps: [{turnOff: {id: sound}}]"}),
+    );
+    assert!(
+        !failed(&settled) && text(&settled).contains("already_satisfied"),
+        "{settled}"
+    );
+    assert!(!sent(&log).iter().any(|tool| tool == "tap"));
     let invalid = client.tool(
         "run_flow",
         json!({"sessionId":id,"yaml":"steps: [{assertVisible: {id: sound, checked: 'false'}}]"}),
@@ -479,6 +488,7 @@ fn checks_run_during_a_capture_are_recorded_and_a_flow_that_types_is_not() {
     assert_eq!(sent(&log).len(), before, "a refused flow reached the Mac");
     let listed = client.tool("list_captured_steps", json!({"sessionId":id}));
     let steps: Value = serde_json::from_str(&text(&listed)).unwrap();
-    assert_eq!(steps["count"], 3, "{steps}");
+    assert_eq!(steps["count"], 4, "{steps}");
+    assert_eq!(steps["steps"][3]["action"], "turn_off");
     mac.abort();
 }

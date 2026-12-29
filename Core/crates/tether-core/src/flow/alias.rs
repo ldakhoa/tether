@@ -10,6 +10,8 @@ use serde_json::{Map, Value, json};
 /// Step names written in camel case, and the step each one stands for.
 pub const STEP_ALIASES: &[(&str, &str)] = &[
     ("tapOn", "tap"),
+    ("turnOn", "turn_on"),
+    ("turnOff", "turn_off"),
     ("longPressOn", "long_press"),
     ("doubleTapOn", "double_tap"),
     ("assertVisible", "visible"),
@@ -33,6 +35,8 @@ pub const STEPS: &[&str] = &[
     "pinch",
     "swipe",
     "scroll",
+    "turn_on",
+    "turn_off",
     "visible",
     "absent",
     "field_value",
