@@ -824,6 +824,64 @@ then the Macs: a hub works with older Macs, and
 [different versions](fleet-macs.md#macs-and-hubs-of-different-versions) work together in the
 meantime.
 
+### Rehearse an update offline
+
+The `rollout` example in a source checkout runs the scheduler with a simulated
+clock, a fixed release catalog and fake services. It has no live service adapter.
+It cannot update a machine or sign a package. Unattended updates stay off.
+
+From the repository root, run these commands to rehearse a pilot, pause just
+after a switch and inspect the saved decision. Use a fresh temporary directory.
+
+```sh
+cargo build --locked --manifest-path Core/Cargo.toml -p tether-update --example rollout
+rehearse() {
+  cargo run --quiet --locked --manifest-path Core/Cargo.toml -p tether-update --example rollout -- --simulate "$@"
+}
+work=$(mktemp -d)
+rehearse pilot --steps 12
+rehearse success --steps 5 --pause --checkpoint > "$work/paused.json"
+rehearse status < "$work/paused.json"
+rehearse resume --json < "$work/paused.json" > "$work/result.json"
+```
+
+A pilot needs ten minutes of fresh health observations and a successful
+operation on a newly held target. Pausing resets the observation time.
+The `success` scenario then updates two workers together, followed by a
+machine that runs both the hub and workers. The latter drains its workers
+before the hub and brings the hub back first. A return to service requires
+the selected build, a fresh connection, a successful operation and release.
+
+Use `--steps` with an integer from 0 through 500 to stop at an intermediate
+decision. A checkpoint records outstanding operations, prior versions,
+approval and rollback state. `status` reads it without continuing the run.
+`resume` resolves an outstanding receipt before doing more work. If the
+report says recovery is pending, resuming can only finish recovery checks.
+Use only an unchanged checkpoint made by this example. Its checksum detects
+accidental damage. It provides no authorization.
+
+For the read-only dashboard, install the pinned web dependencies with
+`pnpm --dir Fleet/Web install --frozen-lockfile` and run
+`pnpm --dir Fleet/Web exec vite --host 127.0.0.1`. Open `/rollout.html` on
+the printed loopback address. Load `result.json` or paste the output of
+`rehearse rollback --json`. The viewer reads a report of up to 64 KiB,
+rejects checkpoints and makes no service requests. Reload the page to pick
+up source changes. This page is available only in the development server.
+
+| Try with `rehearse` | What to check |
+| --- | --- |
+| `disabled`, `no_service`, `checksum`, `unsigned` | No installation starts. A checksum alone never supplies approval. |
+| `artifact`, `incompatible`, `no_backup`, `busy` | Refuse an unverified package, incompatible state, missing backup or active work. |
+| `operator_stop`, `changed`, `disconnected`, `uncertain` | Respect an operator stop. Reconcile identity or a lost reply before considering another action. |
+| `migration`, `health`, `timeout`, `batch_failure` | Stop expansion. Check the original cause and which machines returned to their prior version. |
+| `rollback` | Keep the machine isolated after a failed return. Recover from a verified backup. |
+| `downgrade`, `approved_downgrade` | Compare a refusal with simulated operator approval for the exact target. |
+
+The updater integration tests also run the real worker update code with
+a temporary package manager, service manager and synthetic devices. Real
+installation, release verification, schema migration and recovery on a
+combined hub and worker still require a separate operator rehearsal.
+
 ### The hub
 
 On the hub's computer:

@@ -188,6 +188,38 @@ impl Schedule {
         self.selected.as_ref().map(|(_, target)| target)
     }
 
+    /// Reconcile a saved controller with the policy and receipts it was using.
+    pub fn policy(&self) -> Option<&Policy> {
+        self.selected.as_ref().map(|(policy, _)| policy)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// A failed outcome cannot be cleared by resuming the controller.
+    pub fn frozen_reason(&self) -> Option<Reason> {
+        self.frozen
+    }
+
+    pub fn last_tick(&self) -> Option<u64> {
+        self.last_tick
+    }
+
+    /// The pilot stays identifiable after its active batch is retired.
+    pub fn pilot(&self) -> Option<&str> {
+        if let Some(batch) = self.active().filter(|batch| batch.pilot) {
+            return batch.machines.first().map(|(id, _)| id.as_str());
+        }
+        self.checked
+            .iter()
+            .find_map(|(id, receipt)| receipt.pilot.then_some(id.as_str()))
+    }
+
+    pub fn verified(&self) -> impl Iterator<Item = &str> {
+        self.checked.keys().map(String::as_str)
+    }
+
     pub fn active(&self) -> Option<&Batch> {
         self.active.as_ref().map(|active| &active.batch)
     }
