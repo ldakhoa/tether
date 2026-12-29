@@ -220,6 +220,19 @@ impl Operations {
             });
     }
 
+    /// Completes the original booking's cleanup without counting another grant.
+    pub(crate) fn cleanup(
+        &self,
+        request: &bookings::Requested,
+        generation: uuid::Uuid,
+        result: bookings::Cleanup,
+    ) {
+        self.usage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cleanup(request.hash.clone(), generation, result);
+    }
+
     /// Queues the row of a device session that was no booking.
     pub(crate) fn session(
         &self,

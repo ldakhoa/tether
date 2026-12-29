@@ -1490,7 +1490,10 @@ cursor expires, check the service log for missing events.
 time and refusals. Use `--by pool` for the requested pool, `--by platform` for the device
 family or `--by outcome` to separate queue timeouts and cancellations from finished leases.
 Each timing needs five samples to report p50 and p90. Leave missing times unknown. The first
-delivered reply can be an error. Check the command result before reporting success.
+delivered reply can be an error. Use `request_success_ms` for the first confirmed successful
+command reply. An earlier unclassified reply leaves this timing unknown. Only an acknowledged
+cleanup on the original connection can contribute to `cleanup_ms`. Check the command result before reporting
+success.
 
 `tether hub alerts list` shows
 where the hub sends its alerts and `alerts check` checks `alerts.json`, both without sending

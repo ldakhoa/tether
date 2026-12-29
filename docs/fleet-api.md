@@ -4785,6 +4785,14 @@ restart. Percentiles appear from five samples.
 | readyMs | Percentiles? | With `since`: time until the Mac was ready. |
 | firstReplyMs | Percentiles? | From client attachment to the first forwarded command reply. |
 | requestReplyMs | Percentiles? | With `since`, from queue entry to the first forwarded command reply. |
+| requestSuccessMs | Percentiles? | From queue entry to the first verified successful command reply. |
+| failedFirstReplies | integer? | Bookings where the first forwarded command reply reported failure. |
+| unknownFirstReplies | integer? | First replies whose status was unknown, including older records. |
+| cleanupMs | Percentiles? | From the release request to acknowledged cleanup on the same connection. |
+| cleanupConfirmed | integer? | Bookings with cleanup acknowledged on the original connection. |
+| releaseObserved | integer? | Releases observed in inventory or through a deletion notice without a matching worker generation. |
+| cleanupPending | integer? | Bookings still awaiting confirmation at the last update. |
+| cleanupUnconfirmed | integer? | Bookings whose release or deletion the hub could not confirm. |
 | bootReplyMs | Percentiles? | With `since`: time to the first boot reply. |
 | firstFrameMs | Percentiles? | With `since`: time to the first picture. |
 
@@ -5104,6 +5112,14 @@ no sample. The requested pool can be absent even when the Mac belongs to a pool.
 | total.boot_reply_ms | Percentiles | From the boot request to its reply. |
 | total.first_reply_ms | Percentiles | From client attachment to the first forwarded command reply. |
 | total.request_reply_ms | Percentiles | From queue entry to the first forwarded command reply. |
+| total.request_success_ms | Percentiles | From queue entry to the first verified successful command reply. |
+| total.failed_first_replies | integer | Bookings where the first forwarded command reply reported failure. |
+| total.unknown_first_replies | integer | First replies whose status was unknown, including older records. |
+| total.cleanup_ms | Percentiles | From the release request to acknowledged cleanup on the same connection. |
+| total.cleanup_confirmed | integer | Bookings with cleanup acknowledged on the original connection. |
+| total.release_observed | integer | Releases observed in inventory or through a deletion notice without a matching worker generation. |
+| total.cleanup_pending | integer | Bookings still awaiting confirmation at the last update. |
+| total.cleanup_unconfirmed | integer | Bookings whose release or deletion the hub could not confirm. |
 | total.first_frame_ms | Percentiles | From client attachment to the first published frame. |
 | groups | [object] | One entry per group. |
 | groups[].key | string\|null | The group value or `null` when unknown. |
@@ -5121,6 +5137,14 @@ no sample. The requested pool can be absent even when the Mac belongs to a pool.
 | groups[].boot_reply_ms | Percentiles | From the boot request to its reply. |
 | groups[].first_reply_ms | Percentiles | From client attachment to the first forwarded command reply. |
 | groups[].request_reply_ms | Percentiles | From queue entry to the first forwarded command reply. |
+| groups[].request_success_ms | Percentiles | From queue entry to the first verified successful command reply. |
+| groups[].failed_first_replies | integer | Bookings where the first forwarded command reply reported failure. |
+| groups[].unknown_first_replies | integer | First replies whose status was unknown, including older records. |
+| groups[].cleanup_ms | Percentiles | From the release request to acknowledged cleanup on the same connection. |
+| groups[].cleanup_confirmed | integer | Bookings with cleanup acknowledged on the original connection. |
+| groups[].release_observed | integer | Releases observed in inventory or through a deletion notice without a matching worker generation. |
+| groups[].cleanup_pending | integer | Bookings still awaiting confirmation at the last update. |
+| groups[].cleanup_unconfirmed | integer | Bookings whose release or deletion the hub could not confirm. |
 | groups[].first_frame_ms | Percentiles | From client attachment to the first published frame. |
 | text | string? | With `format=text`: the figures as `tether-hub usage` prints them. |
 
