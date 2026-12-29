@@ -269,6 +269,11 @@ exit 1 for failed checks and 0 otherwise. No hub URL or credentials are needed.
 
 ### Check and repair the services
 
+To see how desktop login affects a Mac, run `tether-fleet service availability --example`.
+Add `--json` for structured output. These [offline examples](fleet-operations.md#what-can-run-before-login-on-a-mac)
+show when the hub, workers, Simulator, streams and approvals can be available. They do not
+check or change any service.
+
 `tether-fleet doctor service` checks the hub, Mac and workers services of this user, as
 [`tether service`](fleet-operations.md#start-at-login) installed them. Besides what
 `tether service status` says, it fails on:
