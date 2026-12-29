@@ -19,7 +19,7 @@
 //! network of its own, which leads to no other device and not to the machine's loopback.
 
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -61,6 +61,12 @@ pub const USUAL_MEMORY_MB: u32 = 3072;
 /// In the device's folder of a device that is a container. Written before the container is made,
 /// so that whoever finds the folder after a crash removes both.
 const RECORD: &str = "container";
+// A new record must have an ID file. If that file goes missing after a crash,
+// it must not silently fall back to the marker-only rules of older workers.
+const WITH_ID: &[u8] = b"2\n";
+/// The ID returned by the engine. The original record is also read by older supervisors.
+const CONTAINER_ID: &str = "container-id";
+const PENDING: &[u8] = b"pending\n";
 /// On everything the engine keeps for a worker.
 const LABEL: &str = "dev.tether.fleet.device=1";
 const DEVICE_LABEL: &str = "dev.tether.fleet.device";
@@ -283,12 +289,18 @@ fn abi(architecture: &str) -> Option<&'static str> {
 #[derive(Debug)]
 struct Device {
     name: String,
+    /// Docker's full immutable ID. The name identifies the guest to Fleet.
+    container: String,
     memory_mb: u32,
     /// The row of the device while it is shut down.
     descriptor: DeviceDescriptor,
 }
 
 impl Device {
+    fn identity(&self) -> Identity {
+        Identity::Created(self.container.clone())
+    }
+
     fn row(&self, state: DeviceState) -> DeviceDescriptor {
         DeviceDescriptor {
             state,
@@ -326,7 +338,16 @@ enum Stand {
     Running(Arc<Device>, Box<Running>),
     Stopping(Arc<Device>),
     /// The container of this name could not be deleted, or not be made as a whole.
-    Left(String),
+    Left(String, Identity),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Identity {
+    /// Older workers recorded only the marker and the generated guest name.
+    Legacy,
+    /// Creation did not return a usable ID. Only absent containers are safe here.
+    Pending,
+    Created(String),
 }
 
 struct Capacity {
@@ -564,16 +585,17 @@ impl Inner {
         (self.capacity.room)(request.memory_mb)?;
         let name = avd::new_name(self.options.test_names);
         // From here the device is the host's to delete.
-        self.set(Stand::Left(name.clone()));
+        self.set(Stand::Left(name.clone(), Identity::Pending));
         let made = match self.create(&name, &profile, request).await {
-            Ok(image) => self.admitted().map(|()| image),
+            Ok(made) => self.admitted().map(|()| made),
             Err(error) => Err(error),
         };
         match made {
-            Ok(image) => {
+            Ok((image, container)) => {
                 let descriptor = descriptor(&name, &profile, &image.version());
                 self.set(Stand::Off(Arc::new(Device {
                     name,
+                    container,
                     memory_mb: request.memory_mb,
                     descriptor: descriptor.clone(),
                 })));
@@ -584,7 +606,7 @@ impl Inner {
                 })
             }
             Err(error) => {
-                let _ = self.remove(&name).await;
+                let _ = self.remove().await;
                 Err(error)
             }
         }
@@ -597,9 +619,9 @@ impl Inner {
         name: &str,
         profile: &Profile,
         request: &LeaseRequest,
-    ) -> Result<SystemImage, HostError> {
+    ) -> Result<(SystemImage, String), HostError> {
         let folder = self.folder(name);
-        record(&folder)?;
+        let mut identity = record(&folder)?;
         if !request.block_network {
             let network = ["network", "create", "--label", LABEL, name];
             self.engine.run(&network, WORK).await?;
@@ -612,14 +634,22 @@ impl Inner {
         self.check_volume(name).await?;
         let arguments = arguments(name, &self.options.image, profile, request);
         let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-        self.engine.run(&arguments, WORK).await?;
+        let id = self.engine.run(&arguments, WORK).await?;
+        if !valid_id(&id) {
+            return Err(unverified());
+        }
+        self.set(Stand::Left(name.to_owned(), Identity::Created(id.clone())));
+        identity.rewind()?;
+        writeln!(identity, "{id}")?;
+        identity.sync_all()?;
+        self.verify(name, &id).await?;
 
-        self.change_init(name).await?;
+        self.change_init(&id).await?;
         // Android gives the folders their owners as it starts.
         let keys = self.keys().await?;
         let misc = self.world.tmp().join("misc");
         readable(&misc.join("adb"), &keys)?;
-        let to = format!("{name}:/data/");
+        let to = format!("{id}:/data/");
         let copied = self
             .engine
             .run(&["cp", &misc.to_string_lossy(), &to], WORK)
@@ -628,13 +658,27 @@ impl Inner {
         copied?;
 
         let properties = folder.join("build.prop");
-        let from = format!("{name}:/system/build.prop");
+        let from = format!("{id}:/system/build.prop");
         self.engine
             .run(&["cp", &from, &properties.to_string_lossy()], WORK)
             .await?;
-        system_image(folder, &fs::read_to_string(properties)?).ok_or_else(|| {
+        let image = system_image(folder, &fs::read_to_string(properties)?).ok_or_else(|| {
             HostError::Setup("The image does not say which Android it holds.".into())
-        })
+        })?;
+        Ok((image, id))
+    }
+
+    /// The worker's record and the engine must both agree with the ID we kept at creation.
+    async fn verify(&self, name: &str, id: &str) -> Result<(), HostError> {
+        let expected = Identity::Created(id.to_owned());
+        if recorded(&self.folder(name))?.as_ref() != Some(&expected)
+            || owned_container(&self.engine, name, &expected)
+                .await?
+                .is_none()
+        {
+            return Err(unverified());
+        }
+        Ok(())
     }
 
     /// Changes what Android's init does, in the container alone.
@@ -708,6 +752,8 @@ impl Inner {
         };
         (self.capacity.room)(device.memory_mb)?;
         self.check_volume(id).await?;
+        self.verify(id, &device.container).await?;
+        self.admitted()?;
         self.set(Stand::Starting(device.clone()));
         match self.boot(&device).await {
             Ok(running) => {
@@ -715,10 +761,10 @@ impl Inner {
                 Ok(())
             }
             Err(error) => {
-                let killed = self.kill(&device.name).await;
+                let killed = self.kill(&device).await;
                 self.set(match killed {
                     Ok(()) => Stand::Off(device),
-                    Err(_) => Stand::Left(device.name.clone()),
+                    Err(_) => Stand::Left(device.name.clone(), device.identity()),
                 });
                 Err(error)
             }
@@ -727,14 +773,14 @@ impl Inner {
 
     /// Starts the container, waits for Android, closes it and opens a session.
     async fn boot(&self, device: &Device) -> Result<Running, HostError> {
-        let name = &device.name;
-        self.engine.run(&["start", name], WORK).await?;
+        let id = &device.container;
+        self.engine.run(&["start", id], WORK).await?;
         let mut tasks = Tasks::default();
         let ended = Arc::new(AtomicBool::new(false));
         tasks.0.push(tokio::spawn({
-            let (engine, name, ended) = (self.engine.clone(), name.clone(), ended.clone());
+            let (engine, id, ended) = (self.engine.clone(), id.clone(), ended.clone());
             async move {
-                until_ended(&engine, &name).await;
+                until_ended(&engine, &id).await;
                 ended.store(true, Ordering::SeqCst);
             }
         }));
@@ -743,10 +789,10 @@ impl Inner {
         tasks.0.push(tokio::spawn(relay(
             listener,
             self.engine.clone(),
-            name.clone(),
+            id.clone(),
         )));
         self.until_booted(&serial, &ended).await?;
-        self.close(name, &serial).await?;
+        self.close(id, &serial).await?;
         let dex = self.options.agent_dex.clone().or_else(reader::locate_dex);
         let session = AndroidSession::open(SessionParts {
             descriptor: device.row(DeviceState::Booted),
@@ -849,20 +895,21 @@ impl Inner {
             self.forget(&running.serial).await;
             drop(running.tasks);
         }
-        let killed = self.kill(id).await;
+        let killed = self.kill(&device).await;
         self.set(match killed {
             Ok(()) => Stand::Off(device),
-            Err(_) => Stand::Left(id.to_owned()),
+            Err(_) => Stand::Left(id.to_owned(), device.identity()),
         });
         killed
     }
 
     /// Ends a container that may have ended. Android's init takes no request to end from the
     /// engine; what it wrote is with the kernel already.
-    async fn kill(&self, name: &str) -> Result<(), HostError> {
-        let _ = self.engine.call(&["kill", name], WORK).await?;
+    async fn kill(&self, device: &Device) -> Result<(), HostError> {
+        self.verify(&device.name, &device.container).await?;
+        let _ = self.engine.call(&["kill", &device.container], WORK).await?;
         let deadline = Instant::now() + Duration::from_secs(20);
-        while running(&self.engine, name).await? {
+        while running(&self.engine, &device.container).await? {
             if Instant::now() >= deadline {
                 return Err(HostError::TimedOut("the container to stop".into()));
             }
@@ -873,26 +920,28 @@ impl Inner {
 
     async fn delete(&self) -> Result<(), HostError> {
         let _work = self.work.lock().await;
-        let name = match &*self.stand() {
+        self.remove().await
+    }
+
+    /// The caller holds the work lock. A failed removal retains the original ID for retry.
+    async fn remove(&self) -> Result<(), HostError> {
+        let (name, identity) = match &*self.stand() {
             Stand::Empty => return Ok(()),
             Stand::Off(device)
             | Stand::Starting(device)
             | Stand::Running(device, _)
-            | Stand::Stopping(device) => device.name.clone(),
-            Stand::Left(name) => name.clone(),
+            | Stand::Stopping(device) => (device.name.clone(), device.identity()),
+            Stand::Left(name, identity) => (name.clone(), identity.clone()),
         };
-        if let Stand::Running(_, running) = self.set(Stand::Left(name.clone())) {
+        if let Stand::Running(_, running) = self.set(Stand::Left(name.clone(), identity.clone())) {
             end_session(&name, &running.session).await;
             self.forget(&running.serial).await;
         }
-        self.remove(&name).await
-    }
-
-    /// Deletes everything of the device `name`. The host is empty afterwards, or says what is
-    /// left.
-    async fn remove(&self, name: &str) -> Result<(), HostError> {
-        remove(&self.engine, name).await?;
-        self.world.delete_avd(name)?;
+        if recorded(&self.folder(&name))?.as_ref() != Some(&identity) {
+            return Err(unverified());
+        }
+        remove(&self.engine, &name, identity).await?;
+        self.world.delete_avd(&name)?;
         self.set(Stand::Empty);
         Ok(())
     }
@@ -900,20 +949,27 @@ impl Inner {
 
 /// Makes the folder of a device that is a container and says so in it, on disk before the engine
 /// is asked for anything.
-fn record(folder: &Path) -> Result<(), HostError> {
+fn record(folder: &Path) -> Result<fs::File, HostError> {
     DirBuilder::new().mode(0o700).create(folder)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(folder.join(RECORD))?;
-    file.write_all(b"1\n")?;
+    file.write_all(WITH_ID)?;
     file.sync_all()?;
+    let mut identity = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(folder.join(CONTAINER_ID))?;
+    identity.write_all(PENDING)?;
+    identity.sync_all()?;
     fs::File::open(folder)?.sync_all()?;
     if let Some(parent) = folder.parent() {
         fs::File::open(parent)?.sync_all()?;
     }
-    Ok(())
+    Ok(identity)
 }
 
 /// Puts the public keys into `folder` so that Android can read them, whatever this process's
@@ -1203,15 +1259,56 @@ async fn pass(stream: TcpStream, engine: &Engine, name: &str) {
     }
 }
 
-/// A name in the worker's private directory is necessary, but a resource on the engine may have
-/// been replaced. Check the worker label on each part, even on a retry after partial cleanup.
+fn valid_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn unverified() -> HostError {
+    HostError::Setup("Cannot verify that the container belongs to the worker. Inspect the local engine before recovery.".into())
+}
+
+/// Ask once for the ID and the worker label, so a name change between two calls cannot
+/// supply the ID of one container and the owner of another.
+async fn container_id(engine: &Engine, name: &str) -> Result<Option<String>, HostError> {
+    let format = format!(r#"{{{{.Id}}}}:{{{{index .Config.Labels "{DEVICE_LABEL}"}}}}"#);
+    match engine
+        .call(&["container", "inspect", "--format", &format, name], ASK)
+        .await?
+    {
+        Err(Refused::Missing) => Ok(None),
+        Ok(reply) => reply
+            .strip_suffix(":1")
+            .filter(|id| valid_id(id))
+            .map(|id| Some(id.to_owned()))
+            .ok_or_else(unverified),
+        Err(Refused::Said(_)) => Err(unverified()),
+    }
+}
+
+async fn owned_container(
+    engine: &Engine,
+    name: &str,
+    expected: &Identity,
+) -> Result<Option<String>, HostError> {
+    let found = container_id(engine, name).await?;
+    match (expected, &found) {
+        (Identity::Pending, Some(_)) => return Err(unverified()),
+        (Identity::Created(id), Some(actual)) if actual != id => return Err(unverified()),
+        // A renamed container still exists. Keep its record and other resources.
+        (Identity::Created(id), None) if container_id(engine, id).await?.is_some() => {
+            return Err(unverified());
+        }
+        _ => {}
+    }
+    Ok(found)
+}
+
+/// Check the worker label on each part, even on a retry after partial cleanup.
 async fn owned_part(engine: &Engine, kind: &str, name: &str) -> Result<bool, HostError> {
-    let labels = if kind == "container" {
-        ".Config.Labels"
-    } else {
-        ".Labels"
-    };
-    let format = format!(r#"{{{{index {labels} "{DEVICE_LABEL}"}}}}"#);
+    let format = format!(r#"{{{{index .Labels "{DEVICE_LABEL}"}}}}"#);
     match engine
         .call(&[kind, "inspect", "--format", &format, name], ASK)
         .await?
@@ -1225,7 +1322,7 @@ async fn owned_part(engine: &Engine, kind: &str, name: &str) -> Result<bool, Hos
 }
 
 /// Deletes the container, its network and its volume. What is gone already is no error.
-async fn remove(engine: &Engine, name: &str) -> Result<(), HostError> {
+async fn remove(engine: &Engine, name: &str, mut identity: Identity) -> Result<(), HostError> {
     if !is_worker_avd_name(name) {
         return Err(HostError::Setup(format!(
             "{name} is not a device a worker made."
@@ -1240,16 +1337,25 @@ async fn remove(engine: &Engine, name: &str) -> Result<(), HostError> {
             sleep(Duration::from_secs(1)).await;
         }
         // Refuse the whole cleanup before deleting anything if even one owner is unknown.
-        let container = owned_part(&engine, "container", name).await?;
+        let container = owned_container(&engine, name, &identity).await?;
+        // Pin even a legacy record for the rest of this cleanup, including retries.
+        if identity == Identity::Legacy {
+            identity = container
+                .clone()
+                .map_or(Identity::Pending, Identity::Created);
+        }
         let network = owned_part(&engine, "network", name).await?;
         let volume = owned_part(&engine, "volume", name).await?;
         problem = None;
-        for (present, part) in [
-            (container, &["rm", "--force", "--volumes", name][..]),
-            (network, &["network", "rm", name]),
-            (volume, &["volume", "rm", name]),
+        for (target, command) in [
+            (container.as_deref(), &["rm", "--force", "--volumes"][..]),
+            (network.then_some(name), &["network", "rm"]),
+            (volume.then_some(name), &["volume", "rm"]),
         ] {
-            if present && let Err(Refused::Said(words)) = engine.call(part, WORK).await? {
+            let Some(target) = target else { continue };
+            let mut arguments = command.to_vec();
+            arguments.push(target);
+            if let Err(Refused::Said(words)) = engine.call(&arguments, WORK).await? {
                 problem = Some(words);
                 break;
             }
@@ -1267,51 +1373,74 @@ async fn remove(engine: &Engine, name: &str) -> Result<(), HostError> {
 /// Deletes the container a crashed worker left, when the device in `folder` is one. For
 /// [`World`], which then deletes the folder; it stays when this fails. Not for an async thread.
 pub(crate) fn remove_left(folder: &Path, name: &str) -> Result<(), HostError> {
+    let Some(identity) = recorded(folder)? else {
+        return Ok(());
+    };
+    remove_with(Engine::find()?, name, identity)
+}
+
+fn recorded(folder: &Path) -> Result<Option<Identity>, HostError> {
+    let meta = match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_dir() => meta,
+        _ => return Err(unverified()),
+    };
+    let marker = read_record(&folder.join(RECORD))?;
+    let id = read_record(&folder.join(CONTAINER_ID))?;
+    match (marker.as_deref(), id.as_deref()) {
+        (None, None) => Ok(None),
+        _ if !private(&meta) => Err(unverified()),
+        (Some(b"1\n"), None) => Ok(Some(Identity::Legacy)),
+        (Some(WITH_ID), Some(PENDING)) => Ok(Some(Identity::Pending)),
+        (Some(WITH_ID), Some(bytes)) => {
+            let id = std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|text| text.strip_suffix('\n'))
+                .filter(|id| valid_id(id))
+                .ok_or_else(unverified)?;
+            Ok(Some(Identity::Created(id.to_owned())))
+        }
+        _ => Err(unverified()),
+    }
+}
+
+fn private(meta: &fs::Metadata) -> bool {
+    // SAFETY: geteuid only reads the effective user ID.
+    let user = unsafe { libc::geteuid() };
+    meta.uid() == user && meta.mode() & 0o077 == 0
+}
+
+fn read_record(path: &Path) -> Result<Option<Vec<u8>>, HostError> {
     use std::io::{ErrorKind, Read};
 
-    let invalid = || {
-        HostError::Setup(
-            "Cannot verify the worker's container record. Inspect the slot before recovery.".into(),
-        )
-    };
-    match fs::symlink_metadata(folder) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Ok(meta) if meta.is_dir() => {}
-        _ => return Err(invalid()),
-    }
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(folder.join(RECORD))
+        .open(path)
     {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let meta = file.metadata()?;
-    // SAFETY: geteuid only reads the effective user ID.
-    let user = unsafe { libc::geteuid() };
-    if !meta.is_file() || meta.nlink() != 1 || meta.uid() != user || meta.mode() & 0o077 != 0 {
-        return Err(invalid());
+    if !meta.is_file() || meta.nlink() != 1 || !private(&meta) {
+        return Err(unverified());
     }
     let mut bytes = Vec::new();
-    file.take(3).read_to_end(&mut bytes)?;
-    if bytes != b"1\n" {
-        return Err(invalid());
-    }
-    remove_with(Engine::find()?, name)
+    file.take(66).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
-fn remove_with(engine: Engine, name: &str) -> Result<(), HostError> {
+fn remove_with(engine: Engine, name: &str, identity: Identity) -> Result<(), HostError> {
     let name = name.to_owned();
-    blocking(async move { remove(&engine, &name).await })?
+    blocking(async move { remove(&engine, &name, identity).await })?
 }
 
 #[async_trait]
 impl DeviceBackend for ContainerHost {
     async fn devices(&self, _refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
         Ok(match &*self.inner.stand() {
-            Stand::Empty | Stand::Left(_) => Vec::new(),
+            Stand::Empty | Stand::Left(..) => Vec::new(),
             Stand::Off(device) => vec![device.row(DeviceState::Shutdown)],
             Stand::Starting(device) => vec![device.row(DeviceState::Booting)],
             Stand::Running(device, running) => {
@@ -1378,6 +1507,9 @@ mod tests {
         info) echo '{"OSType":"linux"}'; exit;;
     esac"#;
 
+    const CREATED: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
     fn with_volume(folder: &Path, script: &str) -> Engine {
         let volume = r#"case "$1 $2" in
             'volume create') for name in "$@"; do :; done; echo "$name" > "$HOME/guest"; exit;;
@@ -1389,9 +1521,25 @@ mod tests {
 END
                     exit
                 fi;;
+            'container inspect')
+                if [ "$4" = '{{.State.Running}}' ]; then echo false; exit; fi
+                if [ -f "$HOME/refused" ]; then echo refused >&2; exit 1; fi
+                if [ ! -f "$HOME/id" ]; then echo 'No such container' >&2; exit 1; fi
+                label=1
+                if [ -f "$HOME/unowned" ]; then label=0; fi
+                case "$4" in
+                    *'.Id'*) echo "$(cat "$HOME/id"):$label";;
+                    *) echo "$label";;
+                esac
+                exit;;
         esac
         if [ "$2" = inspect ]; then echo 1; exit; fi"#;
-        engine(folder, &format!("{LOCAL}\n{volume}\n{script}"))
+        engine(
+            folder,
+            &format!(
+                "{LOCAL}\n{volume}\n{script}\nif [ \"$1\" = create ]; then echo {CREATED} > \"$HOME/id\"; echo {CREATED}; fi"
+            ),
+        )
     }
 
     fn calls(folder: &Path) -> Vec<String> {
@@ -1558,6 +1706,10 @@ END
         let made = host.prepare(&small()).await.unwrap();
         let id = made.descriptor.id;
         assert!(fs::read_to_string(at.join("seen")).unwrap().contains(&id));
+        assert_eq!(
+            fs::read_to_string(host.inner.folder(&id).join(CONTAINER_ID)).unwrap(),
+            format!("{CREATED}\n")
+        );
         assert_eq!((made.image.api, made.image.version().as_str()), (35, "15"));
         assert_eq!(made.image.app_abis(), ["x86_64", "arm64-v8a"]);
         assert_eq!(made.descriptor.name, "Pixel 5 (Android 15, container)");
@@ -1568,10 +1720,20 @@ END
         assert!(host.is_empty());
         assert!(host.inner.world.worker_avds().is_empty());
         let calls = calls(at);
+        let copies: Vec<_> = calls
+            .iter()
+            .filter(|line| line.starts_with("cp "))
+            .collect();
+        assert_eq!(copies.len(), 4);
+        assert!(
+            copies
+                .iter()
+                .all(|line| line.contains(&format!("{CREATED}:/")))
+        );
         assert_eq!(
             calls[calls.len() - 3..],
             [
-                format!("rm --force --volumes {id}"),
+                format!("rm --force --volumes {CREATED}"),
                 format!("network rm {id}"),
                 format!("volume rm {id}"),
             ]
@@ -1643,6 +1805,174 @@ END
         assert!(host.is_empty());
     }
 
+    fn changes(folder: &Path) -> Vec<String> {
+        calls(folder)
+            .into_iter()
+            .filter(|call| {
+                matches!(
+                    call.split_whitespace().next(),
+                    Some("start" | "kill" | "rm")
+                ) || call.starts_with("volume rm ")
+                    || call.starts_with("network rm ")
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_prepared_container_must_still_belong_to_this_worker() {
+        for (file, value) in [
+            ("unowned", ""),
+            ("id", OTHER),
+            ("id", "short"),
+            ("refused", ""),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let at = folder.path();
+            let script = format!("if [ \"$1\" = start ]; then exit 1; fi\n{}", copies());
+            let host = host(at, with_volume(at, &script), Adb::new(at.join("none")));
+            let name = host.prepare(&small()).await.unwrap().descriptor.id;
+            // The original volume and its capacity claim have not changed.
+            fs::write(at.join(file), value).unwrap();
+            assert!(host.power_on(&name).await.is_err());
+            assert!(changes(at).is_empty(), "{:?}", changes(at));
+            assert!(host.shut_down().await.is_err());
+            assert!(changes(at).is_empty());
+            assert_eq!(host.inner.world.worker_avds(), [name]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_never_kills_a_replacement_and_can_retry_cleanup() {
+        for replaced in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let at = folder.path();
+            let after = if replaced { OTHER } else { CREATED };
+            let script = format!(
+                "if [ \"$1\" = start ]; then echo {after} > \"$HOME/id\"; exit 1; fi\n{}",
+                copies()
+            );
+            let host = host(at, with_volume(at, &script), Adb::new(at.join("none")));
+            let name = host.prepare(&small()).await.unwrap().descriptor.id;
+            assert!(host.power_on(&name).await.is_err());
+            let mut expected = vec![format!("start {CREATED}")];
+            if replaced {
+                assert!(host.shut_down().await.is_err());
+                assert!(!host.is_empty());
+                fs::write(at.join("id"), CREATED).unwrap();
+            } else {
+                expected.push(format!("kill {CREATED}"));
+                assert!(host.is_off(&name));
+            }
+            assert_eq!(changes(at), expected);
+            host.shut_down().await.unwrap();
+            expected.extend([
+                format!("rm --force --volumes {CREATED}"),
+                format!("network rm {name}"),
+                format!("volume rm {name}"),
+            ]);
+            assert_eq!(changes(at), expected);
+            assert!(host.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn damaged_container_identity_blocks_start_and_release() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let script = format!("if [ \"$1\" = start ]; then exit 1; fi\n{}", copies());
+        let host = host(at, with_volume(at, &script), Adb::new(at.join("none")));
+        let name = host.prepare(&small()).await.unwrap().descriptor.id;
+        let id = host.inner.folder(&name).join("container-id");
+        fs::write(&id, "broken\n").unwrap();
+        assert!(host.power_on(&name).await.is_err());
+        assert!(host.shut_down().await.is_err());
+        assert!(changes(at).is_empty());
+        assert!(id.is_file());
+    }
+
+    #[tokio::test]
+    async fn losing_the_private_identity_during_creation_publishes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let script =
+            r#"if [ "$1" = create ]; then chmod 0644 "$HOME"/world/avd/*/container-id; fi"#;
+        let host = host(at, with_volume(at, script), Adb::new(at.join("none")));
+        assert!(host.prepare(&small()).await.is_err());
+        assert!(host.shut_down().await.is_err());
+        assert!(changes(at).is_empty());
+        assert!(!calls(at).iter().any(|call| call.starts_with("cp ")));
+        assert_eq!(host.inner.world.worker_avds().len(), 1);
+    }
+
+    #[test]
+    fn recovery_needs_the_complete_private_container_id_or_a_legacy_record() {
+        let root = tempfile::tempdir().unwrap();
+        let at = root.path();
+        let name = avd::new_name(true);
+        let folder = at.join(format!("{name}.avd"));
+        record(&folder).unwrap();
+        let marker = folder.join(CONTAINER_ID);
+        let pending = recorded(&folder).unwrap().unwrap();
+        assert_eq!(pending, Identity::Pending);
+        let script = format!("{LOCAL}\ncase $1 in container) echo {CREATED}:1;; *) echo 1;; esac");
+        assert!(remove_with(engine(at, &script), &name, pending).is_err());
+        assert!(changes(at).is_empty());
+        for text in ["", "partial", CREATED, &format!("{CREATED}\nmore")] {
+            fs::write(&marker, text).unwrap();
+            assert!(recorded(&folder).is_err());
+        }
+        fs::write(&marker, format!("{CREATED}\n")).unwrap();
+        let other = at.join("other");
+        fs::hard_link(&marker, &other).unwrap();
+        assert!(recorded(&folder).is_err());
+        fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink(&other, &marker).unwrap();
+        assert!(recorded(&folder).is_err());
+        fs::remove_file(&marker).unwrap();
+        assert!(
+            recorded(&folder).is_err(),
+            "losing a new receipt cannot turn it into an older record"
+        );
+        fs::write(folder.join(RECORD), b"1\n").unwrap();
+        let legacy = recorded(&folder).unwrap().unwrap();
+        assert_eq!(legacy, Identity::Legacy);
+        remove_with(engine(at, &script), &name, legacy).unwrap();
+        assert_eq!(changes(at)[0], format!("rm --force --volumes {CREATED}"));
+        fs::rename(other, marker).unwrap();
+        assert!(
+            recorded(&folder).is_err(),
+            "unexpected ID with a legacy marker"
+        );
+        fs::remove_file(folder.join(RECORD)).unwrap();
+        assert!(recorded(&folder).is_err(), "orphaned container ID");
+    }
+
+    #[test]
+    fn a_renamed_container_is_not_gone_and_its_storage_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let name = avd::new_name(true);
+        let identity = Identity::Created(CREATED.into());
+        let script = format!(
+            r#"{LOCAL}
+            if [ "$1" = container ]; then
+                if [ "$5" = "{CREATED}" ]; then echo "{CREATED}:1"; exit; fi
+                echo 'No such container' >&2; exit 1
+            fi
+            echo 1"#
+        );
+        assert!(remove_with(engine(at, &script), &name, identity.clone()).is_err());
+        assert!(changes(at).is_empty());
+        let gone = format!(
+            "{LOCAL}\nif [ \"$1\" = container ]; then echo 'No such container' >&2; exit 1; fi\necho 1"
+        );
+        remove_with(engine(at, &gone), &name, identity).unwrap();
+        assert_eq!(
+            changes(at),
+            [format!("network rm {name}"), format!("volume rm {name}")]
+        );
+    }
+
     #[tokio::test]
     async fn racing_workers_count_both_claims_without_touching_a_running_guest() {
         let folder = tempfile::tempdir().unwrap();
@@ -1680,12 +2010,16 @@ END
         let name = avd::new_name(true);
         for script in [
             "echo ssh://elsewhere.invalid".to_owned(),
-            format!("{LOCAL}\ncase $1 in volume) echo 0;; *) echo 1;; esac"),
-            format!("{LOCAL}\ncase $1 in network) exit 1;; *) echo 1;; esac"),
+            format!(
+                "{LOCAL}\ncase $1 in container) echo {CREATED}:1;; volume) echo 0;; *) echo 1;; esac"
+            ),
+            format!(
+                "{LOCAL}\ncase $1 in container) echo {CREATED}:1;; network) exit 1;; *) echo 1;; esac"
+            ),
         ] {
             let folder = tempfile::tempdir().unwrap();
             let at = folder.path();
-            let error = remove_with(engine(at, &script), &name)
+            let error = remove_with(engine(at, &script), &name, Identity::Legacy)
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -1724,10 +2058,15 @@ END
         let at = folder.path();
         let name = avd::new_name(true);
         let gone = "echo \"Error response from daemon: No such container: x\" >&2; exit 1";
-        remove_with(engine(at, &format!("{LOCAL}\n{gone}")), &name).unwrap();
+        remove_with(
+            engine(at, &format!("{LOCAL}\n{gone}")),
+            &name,
+            Identity::Legacy,
+        )
+        .unwrap();
         let away = "echo 'Cannot connect to the Docker daemon at unix:///x' >&2; exit 1";
-        assert!(remove_with(engine(at, away), &name).is_err());
-        assert!(remove_with(engine(at, ""), "--all").is_err());
+        assert!(remove_with(engine(at, away), &name, Identity::Legacy).is_err());
+        assert!(remove_with(engine(at, ""), "--all", Identity::Legacy).is_err());
         // The folder of an emulator is none of the engine's business.
         remove_left(at, &name).unwrap();
     }
