@@ -182,6 +182,7 @@ pub(super) async fn show(
             _ => return failure("The worker could not start the emulator."),
         }
         let _ = m.boot_reply.set(start.elapsed().as_millis() as u64);
+        let _ = m.boot_done.set(());
         let options = Options { jpeg_fps: Some(15) };
         shared
             .open_lease_screen(&target, options, page.cancelled.child_token())
