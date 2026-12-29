@@ -27,6 +27,7 @@ function sameTarget(first: Tap, second: Tap) {
       && Math.hypot((left[0] - right[0]) * first.viewport[0], (left[1] - right[1]) * first.viewport[1]) <= 8;
   }
   if (Array.isArray(left) || Array.isArray(right)) return false;
+  if (left.at?.[0] !== right.at?.[0] || left.at?.[1] !== right.at?.[1]) return false;
   return 'id' in left ? 'id' in right && left.id === right.id : 'label' in right && left.label === right.label;
 }
 
@@ -64,7 +65,7 @@ export class TapHistory {
         this.#decisions.delete(position - 1);
       } else if (same && !this.#quick.has(position - 1) && !this.#decisions.has(position - 1)
         && previous.picture && picture && samePicture(previous.picture, picture)) {
-        this.#decisions.set(position - 1, { reason: 'repeat', kept: false });
+        this.#decisions.set(position - 1, { reason: 'repeat', kept: true });
       }
     }
   }

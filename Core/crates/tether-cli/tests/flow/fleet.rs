@@ -42,6 +42,7 @@ struct Hub {
     /// Those launches wait for another device's first `back`, which waits for their release.
     beside_another: bool,
     elements: Vec<Value>,
+    switch: Option<bool>,
     edit_on_release: Option<PathBuf>,
     /// The screen is empty in every hold after this many.
     elements_in_holds: usize,
@@ -71,6 +72,7 @@ impl Default for Hub {
             listed: false.into(),
             devices: vec![row("A")],
             elements: Vec::new(),
+            switch: None,
             edit_on_release: None,
             elements_in_holds: usize::MAX,
             build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
@@ -188,6 +190,7 @@ impl Hub {
             return;
         }
         let mut gate = self.gate.as_ref();
+        let mut switch = self.switch;
         while let Ok(request) = agent::receive::<Request>(&mut stream, agent::MAX_REQUEST).await {
             let tool = request.tool.as_str();
             self.log(&format!("{letter}:{tool}"), json!(request.arguments));
@@ -326,6 +329,16 @@ impl Hub {
                         mime: "image/png".into(),
                         data: STANDARD.encode(TINY_PNG),
                     },
+                    "query_ui_tree" if switch.is_some() => Reply::Done {
+                        text: json!({"checkedTap":true, "screen":{"width":320,"height":480},
+                            "elements":[{"ref":"@e1","identifier":"sound","role":"Switch", "enabled":true,
+                                "center":{"x":50,"y":40},"checked":switch}]}).to_string(),
+                    },
+                    "tap" if switch.is_some() => {
+                        assert_eq!(json!(request.arguments),json!({"ref":"@e1","if_checked":switch}));
+                        switch = switch.map(|value| !value);
+                        Reply::Done {text:json!({"reach":"verified","point":[50,40]}).to_string()}
+                    }
                     "query_ui_tree" => {
                         let elements: &[Value] = if self.holds() > self.elements_in_holds {
                             &[]
@@ -3490,6 +3503,47 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
         }
         if !matches!(scenario, "passed" | "missing" | "release" | "during") {
             assert!(trace.actions().is_empty(), "{scenario}");
+        }
+    }
+}
+
+#[test]
+fn switch_steps_do_not_retry_a_lost_press_or_turn_the_switch_back_on_a_second_run() {
+    let world = allow();
+    for (action, wanted) in [("turnOn", true), ("turnOff", false)] {
+        let step = format!("{{{action}: {{id: sound}}}}");
+        file(
+            &world,
+            "intent.yaml",
+            &format!("steps: [{step}, {step}, {{visible: {{id: sound, checked: {wanted}}}}}]"),
+        );
+        for close in ["", "tap"] {
+            let hub = Hub {
+                switch: Some(!wanted),
+                close,
+                ..Hub::default()
+            };
+            let (ran, trace) = hub.run(&world, &["intent.yaml", "--device", "Test A"], &[]);
+            assert_eq!(
+                ran.code == 0,
+                close.is_empty(),
+                "{} {}",
+                ran.stdout,
+                ran.stderr
+            );
+            let count = |name: &str| {
+                trace
+                    .actions()
+                    .iter()
+                    .filter(|path| path.ends_with(name))
+                    .count()
+            };
+            assert_eq!(count(":tap"), 1);
+            assert_eq!(count(":hold"), 1);
+            assert_eq!(
+                count(":query_ui_tree"),
+                if close.is_empty() { 8 } else { 2 }
+            );
         }
     }
 }

@@ -32,7 +32,7 @@ use crate::host::{
     ActivityOutcome, AgentClient, ApprovalDecision, ApprovalRequest, HandoffOutcome, HandoffReason,
     HandoffRequest,
 };
-use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform, UiElement};
+use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
 use crate::review::{ReviewHostOutcome, ReviewRequest, build_review_tool_output};
 use crate::settings::{DeviceSetting, SettingKey};
 use crate::terminal::{CallerNotice, CallerTerminal, NOBODY_HERE_PREFIX, Question, Reply};
@@ -137,6 +137,8 @@ pub struct ToolSession {
     /// Whose refs, diff baseline and tap hints this session's calls read and use: the local
     /// agents, a pinned session's lease or a person.
     refs: RefOwner,
+    /// What this agent connection last saw of each device's screen.
+    looks: super::person_input::Looks,
     /// Set by [`ToolSession::return_app_files`].
     returns_app_files: AtomicBool,
     /// Set by [`ToolSession::show_session_since`].
@@ -388,6 +390,7 @@ impl ToolSession {
             confirmed: Mutex::new(HashSet::new()),
             owner,
             refs: RefOwner::Agents,
+            looks: Default::default(),
             returns_app_files: AtomicBool::new(false),
             session_since: OnceLock::new(),
             remote_work: None,
@@ -477,6 +480,26 @@ impl ToolSession {
     /// Whose refs this session's calls read and use (see [`RefOwner`]).
     pub(crate) fn ref_owner(&self) -> &RefOwner {
         &self.refs
+    }
+
+    /// How much people had used the device when this connection last saw its screen, or when any
+    /// agent did if this one never has. Only for the local agents, who can share a device with a
+    /// person: a lease keeps others off its device, and a person sees the screen they tap.
+    fn last_look(&self, device_id: &str) -> Option<u64> {
+        if self.refs != RefOwner::Agents {
+            return None;
+        }
+        self.looks
+            .at(device_id)
+            .or_else(|| self.host.person_input.looks.at(device_id))
+    }
+
+    /// The caller is shown the screen as it was once people had used the device `count` times.
+    pub(super) fn note_look(&self, device_id: &str, count: u64) {
+        if self.refs == RefOwner::Agents {
+            self.looks.note(device_id, count);
+            self.host.person_input.looks.note(device_id, count);
+        }
     }
 
     /// The one check for a pinned session's device: a simulator or emulator, or a real phone
@@ -1817,6 +1840,11 @@ impl ToolSession {
             self.device_done.store(false, Ordering::Relaxed);
             self.reached_device.send_replace(true);
         }
+        if self.refs == RefOwner::Person
+            && let Some(device) = device
+        {
+            self.host.person_input.note_tool(tool, &device.id);
+        }
         let result = self
             .within_time_limit(
                 tool,
@@ -1828,6 +1856,17 @@ impl ToolSession {
             .await;
         if result.is_ok() {
             self.device_done.store(true, Ordering::Relaxed);
+            if let (Some(device), Some(count)) = (device, context.report.person_input.get())
+                && context.report.withheld.get().is_none()
+            {
+                if super::person_input::shows_places(parsed) {
+                    self.note_look(&device.id, *count);
+                } else if matches!(parsed.call, ToolCall::WatchFrame(_)) {
+                    // The person watching has seen the screen, and clicks on what they see. No
+                    // agent has, so the frame stands in for no other connection's look.
+                    self.looks.note(&device.id, *count);
+                }
+            }
         }
         if self.service_start.is_none() && matches!(&result, Ok(output) if !output.is_error) {
             context.report.sent_on_success(tool);
@@ -2021,6 +2060,7 @@ impl ToolSession {
                 .map(|(_, lease)| lease.as_ref()),
             owner: self.owner,
             refs: &self.refs,
+            last_look: device.and_then(|device| self.last_look(&device.id)),
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
             lease_file: self.lease_file.get(),
             session_since: self.session_since.get().copied(),
@@ -3067,7 +3107,7 @@ impl ToolSession {
                         true,
                     ));
                 }
-                StepOutcome::Stopped { message, tree } => {
+                StepOutcome::Stopped { message, screen } => {
                     recorder.finish(ActivityOutcome::Failed(message.clone()), None);
                     // How the repetition or the `when` wait ended is a read of the device too.
                     if (return_ui || late)
@@ -3082,11 +3122,9 @@ impl ToolSession {
                         ));
                     }
                     let screen = match device {
-                        Some(device) if return_ui => Some(steps::final_screen(
-                            &self.host,
-                            &self.refs,
-                            &device.id,
-                            tree,
+                        Some(device) if return_ui => Some(self.final_screen(
+                            device,
+                            screen,
                             steps[total - 1].ui,
                             &message,
                             false,
@@ -3137,7 +3175,7 @@ impl ToolSession {
                     }
                     output
                 }
-                StepOutcome::Skipped { reason, tree } => {
+                StepOutcome::Skipped { reason, screen } => {
                     let text = format!("Skipped: {reason}.");
                     recorder.finish(ActivityOutcome::Succeeded, Some(text.clone()));
                     skipped.push(number);
@@ -3146,12 +3184,12 @@ impl ToolSession {
                         // is the screen as it is now; the holder was asked after it.
                         let device = device.expect("a step with when has a device");
                         let action = format!("Step {number} ({name}) skipped: {reason}.");
-                        let mut screen = vec![Content::Text(steps::final_screen(
-                            &self.host, &self.refs, &device.id, tree, step.ui, &action, true,
-                        ))];
-                        screen.extend(content);
+                        let mut shown = vec![Content::Text(
+                            self.final_screen(device, screen, step.ui, &action, true),
+                        )];
+                        shown.extend(content);
                         return Ok(ToolOutput {
-                            content: screen,
+                            content: shown,
                             summary: None,
                             is_error: false,
                         });
@@ -3159,7 +3197,7 @@ impl ToolSession {
                     content.push(Content::Text(format!("Step {number} ({name}): {text}")));
                     continue;
                 }
-                StepOutcome::Repeated { output, tree } => {
+                StepOutcome::Repeated { output, screen } => {
                     let text = output.joined_text();
                     recorder.finish(ActivityOutcome::Succeeded, Some(text.clone()));
                     if return_ui && last {
@@ -3174,12 +3212,12 @@ impl ToolSession {
                             ));
                         }
                         let device = device.expect("a repeated step has a device");
-                        let mut screen = vec![Content::Text(steps::final_screen(
-                            &self.host, &self.refs, &device.id, tree, step.ui, &text, false,
-                        ))];
-                        screen.extend(content);
+                        let mut shown = vec![Content::Text(
+                            self.final_screen(device, screen, step.ui, &text, false),
+                        )];
+                        shown.extend(content);
                         return Ok(ToolOutput {
-                            content: screen,
+                            content: shown,
                             summary: output.summary,
                             is_error: false,
                         });
@@ -3344,6 +3382,28 @@ impl ToolSession {
         }
     }
 
+    /// The screen a batch hands back when its last step did not read one itself: see
+    /// [`steps::final_screen`]. The caller has seen the screen as `screen` was read.
+    fn final_screen(
+        &self,
+        device: &DeviceDescriptor,
+        screen: steps::Screen,
+        request: super::call::ScreenRequest,
+        action: &str,
+        skipped: bool,
+    ) -> String {
+        self.note_look(&device.id, screen.person_input);
+        steps::final_screen(
+            &self.host,
+            &self.refs,
+            &device.id,
+            screen.tree,
+            request,
+            action,
+            skipped,
+        )
+    }
+
     /// One run of a batch step's tool. A
     /// call the device's holder refused after its approval did not run: it stops the batch.
     async fn run_step_once(
@@ -3387,7 +3447,7 @@ impl ToolSession {
         let session = session.as_ref();
         let mut judged = None;
         if let Some(condition) = &step.when {
-            let (held, tree) = steps::judge(session, condition).await?;
+            let (held, screen) = steps::judge(&self.host, session, condition).await?;
             // The wait may have lasted minutes, and a person may have taken the device meanwhile:
             // ask its holder again before the step runs, or the screen it read is handed back.
             if let Err(sentence) = context.check(Some(device)).await? {
@@ -3400,9 +3460,9 @@ impl ToolSession {
                     String::new()
                 };
                 let reason = format!("{}{waited}", steps::describe_unmet(condition));
-                return Ok(StepOutcome::Skipped { reason, tree });
+                return Ok(StepOutcome::Skipped { reason, screen });
             }
-            judged = Some(tree);
+            judged = Some(screen);
         }
         let Some(repeat) = &step.repeat_until else {
             return self
@@ -3412,19 +3472,19 @@ impl ToolSession {
         let condition = &repeat.condition;
         let wanted = steps::describe(condition);
         let mut before = match judged {
-            Some(tree) => tree,
+            Some(screen) => screen,
             None => {
-                let tree = steps::read(session).await?;
+                let screen = steps::read_screen(&self.host, session).await?;
                 if let Err(sentence) = context.check(Some(device)).await? {
                     return Ok(StepOutcome::NoLongerHeld { sentence });
                 }
-                tree
+                screen
             }
         };
-        if steps::holds(condition, &before) {
+        if steps::holds(condition, &before.tree) {
             return Ok(StepOutcome::Repeated {
                 output: ToolOutput::text(format!("Ran 0 times: {wanted} already.")),
-                tree: before,
+                screen: before,
             });
         }
         let max = usize::from(repeat.max_times);
@@ -3466,19 +3526,20 @@ impl ToolSession {
             if output.is_error {
                 return Err(ToolFailure::Failed(format!("Run {run}: {last}")));
             }
-            let after = match steps::after_run(session, &before, condition, run).await {
-                Err(ToolFailure::Failed(message)) => {
-                    // The screen never came to rest: it is as it is now.
-                    return match steps::read(session).await {
-                        Ok(tree) => Ok(StepOutcome::Stopped { message, tree }),
-                        Err(ToolFailure::Cancelled) => Err(ToolFailure::Cancelled),
-                        Err(_) => Err(ToolFailure::Failed(message)),
-                    };
-                }
-                other => other?,
-            };
+            let after =
+                match steps::after_run(&self.host, session, &before.tree, condition, run).await {
+                    Err(ToolFailure::Failed(message)) => {
+                        // The screen never came to rest: it is as it is now.
+                        return match steps::read_screen(&self.host, session).await {
+                            Ok(screen) => Ok(StepOutcome::Stopped { message, screen }),
+                            Err(ToolFailure::Cancelled) => Err(ToolFailure::Cancelled),
+                            Err(_) => Err(ToolFailure::Failed(message)),
+                        };
+                    }
+                    other => other?,
+                };
             match after {
-                steps::AfterRun::Met(tree) => {
+                steps::AfterRun::Met(screen) => {
                     let ran = if run == 1 {
                         "Ran once".to_owned()
                     } else {
@@ -3489,25 +3550,25 @@ impl ToolSession {
                             "{ran}, until {wanted}. Last run: {last}"
                         ))
                         .with_summary(format!("{ran} until {wanted}")),
-                        tree,
+                        screen,
                     });
                 }
-                steps::AfterRun::Unchanged => {
+                steps::AfterRun::Unchanged(screen) => {
                     return Ok(StepOutcome::Stopped {
                         message: format!(
                             "Run {run} left the screen unchanged, so it was not sent again; {wanted} still does not hold. Last run: {last}"
                         ),
-                        tree: before,
+                        screen,
                     });
                 }
-                steps::AfterRun::Changed(tree) => before = tree,
+                steps::AfterRun::Changed(screen) => before = screen,
             }
         }
         Ok(StepOutcome::Stopped {
             message: format!(
                 "Ran {max} times (max_times) and {wanted} still does not hold. Last run: {last}"
             ),
-            tree: before,
+            screen: before,
         })
     }
 }
@@ -3624,21 +3685,21 @@ pub(super) fn withholds_call(parsed: &ParsedCall) -> (exec::Withheld, bool) {
 /// What one batch step did.
 enum StepOutcome {
     Ran(ToolOutput),
-    /// Its `when` did not hold on `tree`, the live read that judged it.
+    /// Its `when` did not hold on `screen`, the live read that judged it.
     Skipped {
         reason: String,
-        tree: UiElement,
+        screen: steps::Screen,
     },
-    /// It ran under `repeat_until`, and `tree` is the live read on which the condition held.
+    /// It ran under `repeat_until`, and `screen` is the live read on which the condition held.
     Repeated {
         output: ToolOutput,
-        tree: UiElement,
+        screen: steps::Screen,
     },
-    /// It ran under `repeat_until` and the condition did not come true; `tree` is the latest
+    /// It ran under `repeat_until` and the condition did not come true; `screen` is the latest
     /// read of the screen.
     Stopped {
         message: String,
-        tree: UiElement,
+        screen: steps::Screen,
     },
     /// The holder refused before this attempt reached the device.
     NoLongerHeld {
@@ -3762,7 +3823,7 @@ mod tests {
     use crate::ax_refs::{self, SnapshotFilter};
     use crate::device::DeviceRegistry;
     use crate::host::{FixedApprovals, NoObserver};
-    use crate::model::Rect;
+    use crate::model::{Rect, UiElement};
     use crate::testing::FakeBackend;
     use serde_json::json;
 

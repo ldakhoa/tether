@@ -48,18 +48,23 @@ function Evidence({ step, next, result, observed, proposed, fleet }: {
   step: ReplayStep; next?: ReplayStep; result: StepResult; observed?: Change[] | null; proposed?: Change[]; fleet: boolean;
 }) {
   const unmet = fleet ? result.unmetIndices : undefined;
-  const { reach, effect } = result.evidence;
+  const { reach, effect, state_change } = result.evidence;
   const required = isPress(step) ? changes(step.expect) : [];
   const followedByCheck = typeof next === 'object' && ('visible' in next || 'absent' in next);
-  const note = observed === null ? 'The screen could not be compared. No change was inferred.'
+  const note = result.checked !== undefined && observed ? `The control turned ${result.checked ? 'on' : 'off'} during capture and Match.`
+    : observed === null ? 'The screen could not be compared. No change was inferred.'
     : observed?.length === 0 ? 'No stable change detected in the readable controls.'
     : observed?.length && !required.length && !followedByCheck ? 'The screen changed, but this run didn’t check what changed.' : '';
   return <>
     {unmet ? <p className="text-error">{unmet.length === 1 ? 'One check was not met.' : `${unmet.length} checks were not met.`}</p>
       : result.message && <p className="text-error break-words">{result.message}</p>}
-    {reach && <p>{reachLabels[reach]}{effect ? ` · change ${effect}` : followedByCheck ? ' · separate check follows' : ' · no change checked'}</p>}
+    {state_change === 'already_satisfied' && <p>The switch was already set. No press was needed.</p>}
+    {state_change === 'uncertain' && <p>Check the switch before trying again.</p>}
+    {state_change === 'refused' && <p>The switch was not pressed.</p>}
+    {reach && state_change !== 'uncertain' && <p>{reachLabels[reach]}{effect ? ` · change ${effect}` : followedByCheck ? ' · separate check follows' : ' · no change checked'}</p>}
     {reach === 'unchecked' && <p>The host didn’t return a target receipt. The gesture may have landed on another control.</p>}
-    {reach === 'delivered' && isPress(step) && <p>A position has no control ID to confirm.</p>}
+    {reach === 'delivered' && isPress(step) && <p>{step.viewport
+      ? 'A position has no control ID to confirm.' : 'The host didn’t confirm which control received the gesture.'}</p>}
     {note && <p className="text-primary">{note}</p>}
     {required.length > 0 && <MacDisclosure title={`Required changes (${required.length})`} defaultOpen={result.status === 'failed'}>
       <ul className="pl-3 break-words">{required.map((row, index) => <li key={changeKey(row)}>
@@ -204,7 +209,11 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
     for (const [index, result] of results) {
       const position = positions[index - offset];
       if (position === undefined) continue;
-      if (result.id && accepted.has(index)) capture.editPress(position, { id: result.id, matched: true });
+      if (result.id && accepted.has(index)) capture.editPress(position, { id: result.id, matched: true, at: result.at });
+      const press = actions[index];
+      if (status === 'passed' && observe && result.checked !== undefined && accepted.has(index) && isPress(press)) {
+        capture.applySwitch(position, press, result.checked);
+      }
       if (result.listScroll && observe && scrolls.has(index) && (!result.id || accepted.has(index))) {
         capture.setListScroll(position - 1, result.listScroll);
       }
@@ -320,6 +329,14 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
                 onClick={() => onEdit(positions[index - offset], id)}><span className="truncate">{id}</span></button>)}
             </div>
           </div>}
+          {observe && status === 'passed' && result.checked !== undefined && <label className="flex items-start gap-2 text-primary">
+            <MacCheckbox className="mt-0.5" checked={accepted.has(index)} onChange={event => {
+              const next = new Set(accepted);
+              if (event.target.checked) next.add(index); else next.delete(index);
+              setAccepted(next);
+            }} />
+            <span>Turn {result.checked ? 'on' : 'off'} during replay. Skip the tap if the control is already {result.checked ? 'on' : 'off'}.</span>
+          </label>}
           {result.id && <label className="flex items-start gap-2 text-primary"><MacCheckbox disabled={running} className="mt-0.5" checked={accepted.has(index)}
             onChange={event => {
               const next = new Set(accepted);
@@ -330,7 +347,7 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
                 revised.delete(index);
                 setScrolls(revised);
               }
-            }} /><span className="break-all">Use ID: {result.id}</span></label>}
+            }} /><span className="break-all">Use ID {result.id}{result.at && ' at ' + result.at.map(n => Math.round(n * 100) + '%').join(', ')}</span></label>}
           {result.listScroll && observe && status === 'passed' && <label className="flex items-start gap-2 text-primary">
             <MacCheckbox className="mt-0.5" checked={scrolls.has(index)} onChange={event => {
               const revised = new Set(scrolls);

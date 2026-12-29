@@ -54,6 +54,7 @@ See `reference.md` beside this file for each tool's arguments.
 - If an element is covered or moving, refresh the tree and clear the obstruction first.
   `describe_ui` with `reach` checks targets without tapping. A reachable point is not proof of an effect.
 - Use coordinates only for content missing from the tree. Take them from a fresh `screenshot`.
+  A tap at coordinates fails with screen_changed when a person used the device after you last read its screen. Nothing was sent: look again before you tap.
 - Text: `fill` completes several fields at once (`fields` holds `label`, `identifier` or `ref`
   and `text` per field). A ref follows its field or button when the keyboard moves the form. `submit=true` presses Return after the last field. `type_text` edits the focused field. `clear=true` replaces its contents (Android 13+ on emulators).
   `press_key` sends a single key (return, tab, escape, a letter) with optional `modifiers`. Use `key=ime_action` only when safe to submit. On iPhone and iPad simulators, `typing: keys` uses the US keyboard.

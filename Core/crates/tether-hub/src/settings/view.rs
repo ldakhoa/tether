@@ -409,6 +409,8 @@ mod tests {
         for (key, editable, choices) in [
             ("queue-per-mac", json!(true), json!([])),
             ("devices-per-account", json!(true), json!(["off"])),
+            ("ios-devices-per-account", json!(true), json!(["off"])),
+            ("android-devices-per-account", json!(true), json!(["off"])),
             ("routing", json!(true), json!(["list", "warm"])),
             ("agents-only-macs", json!(true), json!(["on", "off"])),
             ("cli-logins", json!(true), json!(["off"])),

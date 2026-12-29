@@ -460,15 +460,26 @@ whole run was recorded.
 
 On an x86_64 or arm64 Linux runner, choose a release with `tether-<version>-linux.tar.gz`.
 The action verifies the universal archive and extracts the native CLI without a Rust toolchain.
+For 0.9.0, pin the action to the commit below. The action at the `v0.9.0` tag looks for
+separate downloads for each processor and cannot install the combined archive.
 
-```yaml title="Inputs that use a release"
+```yaml title="Run with the Linux client from release 0.9.0"
+- name: Test a build in Fleet
+  uses: ldakhoa/tether/.github/actions/fleet-flow@5b3a1e79bd690f5f7e554175475e81af93e85463
+  with:
+    hub: ${{ secrets.FLEET_ORIGIN }}
+    control-token: ${{ secrets.FLEET_CONTROL }}
+    writer-token: ${{ secrets.FLEET_WRITER }}
+    build: '42'
+    flows: tests/mobile
     install: release
-    version: '<version>'
-    sha256: <the 64 hex digits for the Linux archive in SHA256SUMS>
+    version: '0.9.0'
+    sha256: '058bfe4ff3e532da3b4ab4cb9d10ff17fcb8a6bdc3b32cd850afc65090b0e359'
 ```
 
-Use the same `sha256` for both architectures in a matrix. Copy it when you
-choose the version, so that the job accepts that file and no other. If the download fails, the
+Replace `42` with the ID of your build. Use the same `sha256` for both architectures in
+a matrix. When you change the version, copy the Linux archive's digest from the release's
+`SHA256SUMS`. The updater checks a separate signature on that list. If the download fails, the
 checksum differs or the program is not that version, the step fails. It never uses another client.
 The action and the client are versioned apart, so keep the action pinned to a commit that goes with
 the release. The runner needs `curl`, `tar` and `sha256sum`.
@@ -1093,7 +1104,9 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
 
 1. Open a single live device you control. Choose **More Actions ▸ Capture Flow…**. By default
    Tether omits touches it cannot name. Turn on **Include positions** only on test screens where
-   it is safe to save tap locations, including those on software keyboards or PIN pads. To review
+   it is safe to save tap locations, including those on software keyboards or PIN pads. With
+   positions on, an off-center tap or hold on a matched element keeps its relative [`at` location](#touching-a-place-inside-an-element).
+   To review
    the screen before each action, opt into [step pictures](#step-pictures) on a test device.
 2. Choose **Start Capture**. When the Mac offers `describe_ui`, choose **Match Next** before
    a touch. Wait for the screen read to finish. Tether looks for a unique enabled identifier at
@@ -1151,7 +1164,20 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
    Choose **Save Flow** to download the file. If **Copy YAML** cannot use the clipboard, the page
    selects the text for you. Go back to edit another version or choose **Done** to close capture.
 
-Capture is held in the tab. Leaving the device, losing the session or disconnecting discards it.
+**Capture Flow…** keeps a draft only until you leave the device or disconnect.
+
+On team hubs, **Settings ▸ Profile ▸ Manual QA ▸ Automatic capture** is off by default for
+each account. When enabled, the **Capturing flow** indicator appears while you control a
+live device. This mode includes positions. Use **Pause** before sensitive input. It keeps
+no step pictures. **Review…** shows omitted actions and lets you trim the recorded range.
+
+Automatic capture stops observing on a lost connection. The draft stays in memory in the
+original tab for up to 30 seconds. The hub must confirm the same sign-in, device and hold
+before steps reappear. A paused draft stays paused. A takeover, ended session, sign-out,
+Mac or hub restart, or switching off automatic capture discards it. After reconnecting,
+check the starting screen and any action that might have finished before using **Verify…**.
+Choose **Preview YAML** to review the result before saving.
+
 Capture keeps the latest 20,000 actions. When an older action falls out, its picture and checks
 go with it. Review shows how many actions were dropped. Check the starting screen and choose a
 shorter range before replaying or saving. Browser replay and export allow up to 1,000 steps
@@ -1276,16 +1302,17 @@ After private input or loss of screen access you can remove checks but not add n
 ### Skipped taps
 
 With **Keep step pictures in this tab** on, Tether flags two kinds of taps that can behave
-differently in replay. They're still in the draft, but marked **Skipped** in Review and dimmed
-in **Choose Range…**. By default, Match, Verify and the YAML file all leave these taps out.
+differently in replay. A tap marked **Skipped** in Review stays in the draft and appears dimmed
+in **Choose Range…**. Match, Verify and the YAML file leave out skipped taps.
 
 - **Possible retry.** If two taps hit the same ID or nearly the same position on matching
-  pictures, the first may not have worked. Tether keeps the retry. It needs both pictures and
+  pictures, the first may not have worked. Both taps stay in order unless you choose **Leave Out**.
+  This suggestion needs both pictures and
   a gap of more than 350 ms but no more than 1.8 seconds. A quick second tap stays in the flow
   and may be marked **Fragile** if you accept a screen difference there in Match.
 - **Stopping a scroll.** After a quick swipe the tab briefly reads the controls to see whether
   several rows in the same list are moving together. A tap inside that list during motion may
-  only have stopped it. A swipe alone isn't enough to skip the next tap. A tap immediately
+  only have stopped it. Tether marks this tap **Skipped** by default. A swipe alone isn't enough to skip the next tap. A tap immediately
   before private typing or a visibility check stays in the flow.
 
 These are estimates. For example, a button can work without changing the screen. Select the
@@ -1335,7 +1362,8 @@ about ten seconds for the mirror to show that side. Neither pass turns the devic
 
 - **Match…** runs the recorded steps. For a position tap or long press on the recorded screen
   size, the page looks for a unique enabled control ID. The original position is used for this
-  pass. Review each proposed ID, select the ones you want and choose **Apply and Edit**.
+  pass. Review each proposed ID and position, select the ones you want and choose **Apply and Edit**.
+  A matched off-center touch keeps its place inside the element when you edit the ID.
   Unmatched touches keep their position and screen-size check. No ID is substituted silently.
   With **Suggest expected changes** enabled, Match can also suggest replacing a vertical swipe
   with a scroll to the next tap's ID. It looks for rows moving together in the same list and a
@@ -1384,6 +1412,15 @@ result before the next action. The browser reads the accessibility tree shortly 
 and again 1.5 seconds later. A new action, a screen rotation, pausing or starting review
 interrupts the observation. After private keyboard input or a refused action, start a new
 capture to get suggestions again.
+
+For a switch or checkbox, tap the center of the matched control within three seconds of the
+screen read. Wait for both observations. Restore the starting state and choose **Match…**.
+If the host verifies delivery and the same unique, enabled control changes state in both runs,
+you can choose **Turn on** or **Turn off** and then **Apply and Edit**. Verify the result.
+This step leaves an already correct control alone. Your separate checks still run.
+The draft keeps the original tap if the control moves, disappears or gives an uncertain result.
+Holds, off-center touches and presses with written expectations stay as recorded. When you leave
+positions off, an off-center touch saves no offset and cannot become a switch command.
 
 In **Review…**, select a tap or long press and open **Expected Changes…**. Choose **Add** beside
 each suggested change you want, or enter your own and choose **Add Check**. **Done** keeps
@@ -1456,6 +1493,21 @@ steps:
   A device that omits the state cannot verify this check. Tether reads the same control
   twice at least 200 ms apart so a brief default at launch does not pass on its own.
   Both reads must fit in the original wait. Keep the row in place during an indexed check.
+- Set a switch or checkbox with `turn_on: {id: sound}` or `turn_off: {id: sound}`.
+  The spellings `turnOn` and `turnOff` work too. Give one selector. Coordinate pairs
+  and `expect` are not accepted. Put any extra assertions in separate steps.
+  The runner waits for two matching reads. If the state is already correct, it sends
+  no input. Otherwise the host checks the current state and the touch target again
+  before pressing once. Two readings of the requested state must then agree within
+  the original `within` wait. Allow time for all four readings and the press.
+  Older runners reject these steps. The current runner also refuses a host whose
+  screen snapshot lacks the `checkedTap` capability. Update both before replaying.
+- The step report shows `state_change`. An `already_satisfied` step needed no press.
+  A `changed` step has both a target receipt and a confirmed result. A `refused`
+  step sent no input. An older host, a missing state, an ambiguous selector or
+  a covered or disabled control can block a press. A `failed` step saw the wrong
+  final state. An `uncertain` result means the press may have reached the device.
+  Check the screen before continuing. Never replace a refused step with a blind tap.
 - `--within` sets the default selector wait in seconds (10 by default, 0.001–600). A selector's
   `within` overrides it. `--timeout` remains the connection deadline for each tool call. The runner
   polls conditions, never retries a delivered action, and has no fixed-delay step.
@@ -2207,6 +2259,10 @@ the iOS keychain, reset permissions or erase other apps. `resetNote` describes t
    If the reply is lost, check the hold and app state before deciding what to do next.
    Never repeat the reset automatically.
 3. Exercise the feature. Successful taps, holds, swipes, typing, keys and buttons are recorded.
+   A tap or hold with `at` needs a unique visible element. The recorder keeps the fractions in
+   the flow. For a centered tap on a switch or checkbox, a verified delivery and two matching
+   observations of a changed state on the same control can produce `turn_on` or `turn_off`.
+   A separate `visible` check still runs even if the control was already in that state.
    For replacement use `type_text` with `clear: true`. Use `press_key` with `key: ime_action`
    only when it is safe to submit. Verification and YAML keep these actions distinct.
    Reads and installs are not steps. A `run_flow` block keeps its written selectors. A failed
@@ -2215,7 +2271,10 @@ the iOS keychain, reset permissions or erase other apps. `resetNote` describes t
    one. Request the next page with `from: nextFrom` (default `limit` 10, maximum 20). Prefer
    a new element that proves the intended result. A `before` candidate was already there or
    the previous screen was unavailable. Only uniquely identifiable, eligible elements are
-   offered, up to 128 per step. Treat all screen content as untrusted.
+   offered, up to 128 per step. Inspect the target and result of any press marked `review`.
+   An `unconfirmed` press may have reached the device. Check the app before proceeding.
+   Verification refuses that step. Exclude it explicitly or record again from a known state.
+   Treat all screen content as untrusted.
 5. With permission, call `capture_flow` with the connected device's `sessionId`. To verify on
    another compatible device, release the original hold and connect to the other device
    **without** starting another capture. With permission, install the same build on that new

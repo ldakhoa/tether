@@ -39,6 +39,25 @@ function Session({ row, context, now }: { row: ActiveSession; context: SessionCo
   const [confirming, setConfirming] = useState<'end' | 'transfer' | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const item = useRef<HTMLDivElement>(null);
+  function ask(action: 'end' | 'transfer', control: HTMLButtonElement) {
+    trigger.current = control;
+    setConfirming(action);
+  }
+  useLayoutEffect(() => {
+    const control = trigger.current;
+    if (!control || confirming) return;
+    // The dialog may return to the button just before it becomes disabled,
+    // or lose focus entirely. Keep focus on the row while the request runs.
+    if (pending) {
+      const active = document.activeElement;
+      if ((active === control || active === document.body) && !document.querySelector('dialog[open], [role="menu"]')) {
+        item.current?.focus({ preventScroll: true });
+      }
+    } else {
+      trigger.current = null;
+      if (document.activeElement === item.current) control.focus({ preventScroll: true });
+    }
+  }, [confirming, pending]);
   useLayoutEffect(() => {
     const element = item.current!;
     return () => {
@@ -77,10 +96,10 @@ function Session({ row, context, now }: { row: ActiveSession; context: SessionCo
     </div>
     {!expired && (share || row.end || row.transfer || visit) && <div className="session-actions flex min-w-0 flex-wrap items-center gap-2">
       {share && <CopyLink kind="session" url={share} name={row.name} />}
-      {row.end && <Button hub ref={trigger} variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
-        aria-label={`End ${row.mine ? 'your' : `${row.holder}’s`} session on ${row.name}`} onClick={() => setConfirming('end')}>End…</Button>}
+      {row.end && <Button hub variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
+        aria-label={`End ${row.mine ? 'your' : `${row.holder}’s`} session on ${row.name}`} onClick={event => ask('end', event.currentTarget)}>End…</Button>}
       {row.transfer && <Button hub variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
-        aria-label={`Take over ${row.holder}’s session on ${row.name}`} onClick={() => setConfirming('transfer')}>Take over…</Button>}
+        aria-label={`Take over ${row.holder}’s session on ${row.name}`} onClick={event => ask('transfer', event.currentTarget)}>Take over…</Button>}
       {confirming && row[confirming] && <ConfirmSession row={row} transfer={confirming === 'transfer'} close={() => setConfirming(null)} confirm={async () => {
           setConfirming(null);
           setPending(true);

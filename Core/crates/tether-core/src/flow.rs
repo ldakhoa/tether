@@ -5,6 +5,7 @@ pub mod format;
 pub mod schema;
 mod search;
 pub mod selector;
+mod switch;
 
 use crate::orientation::DeviceOrientation;
 use crate::tools::{Tool, navigation::orientation_name, reach};
@@ -110,6 +111,8 @@ pub struct Evidence {
     pub expected: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reach: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_change: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effect: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,6 +243,7 @@ impl<Control: Driver> Runner<'_, Control> {
                 }
             }
             Action::Assert(condition) => self.wait(condition, None)?,
+            Action::SetChecked(state) => self.set_checked(state, evidence)?,
             Action::Network { offline } => {
                 if self.driver.cancelled() {
                     return Err(Problem::environment("Replay cancelled."));

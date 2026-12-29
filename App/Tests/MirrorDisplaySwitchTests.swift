@@ -74,6 +74,22 @@ struct MirrorDisplaySwitchTests {
         mirror.removeViewer()
     }
 
+    /// An agent on the same device must look again: see `PersonInput`.
+    @Test func typingFromTheSheetCountsAsThePersonsInput() async throws {
+        let device = DeviceDescriptor(
+            id: "TEST-SHEET-TYPING", name: "Test iPhone", kind: .simulator, platform: .iOS, osVersion: "27.0",
+            modelName: "iPhone", state: .booted, backendID: "fake")
+        let registry = DeviceRegistry(backends: [FakeBackend(devices: [device])])
+        _ = await registry.refresh()
+        let mirror = MirrorModel(device: device, registry: registry)
+        mirror.addViewer()
+        defer { mirror.removeViewer() }
+        try await waitUntil { mirror.phase == .live }
+        let counted = PersonInput.shared.count(for: device.id)
+        #expect(await mirror.typeText("test") == nil)
+        #expect(PersonInput.shared.count(for: device.id) == counted + 1)
+    }
+
     @Test func wakingAllowsTouchOnlyAfterAFreshLockScreenAndResumesOnUnlock() async throws {
         let device = DeviceDescriptor(
             id: "PHONE", name: "Test iPhone", kind: .physical, platform: .iOS, osVersion: "27.0",

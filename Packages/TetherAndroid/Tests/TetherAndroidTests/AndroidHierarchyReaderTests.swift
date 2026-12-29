@@ -232,11 +232,17 @@ struct AndroidHierarchyReaderTests {
         _ = try await reader.tree(over: adb, geometry: geometry)
         let closed = try await reader.withUiAutomation { adb.totals.close }
         #expect(closed == 1)
-        async let held: Void = reader.withUiAutomation { try await Task.sleep(for: .milliseconds(80)) }
-        try await Task.sleep(for: .milliseconds(20))
+        let (holds, hasIt) = AsyncStream.makeStream(of: Void.self)
+        let (end, letGo) = AsyncStream.makeStream(of: Void.self)
+        async let held: Void = reader.withUiAutomation {
+            hasIt.finish()
+            for await _ in end {}
+        }
+        for await _ in holds {}
         async let waiting = reader.tree(over: adb, geometry: geometry)
-        try await Task.sleep(for: .milliseconds(20))
+        try await Task.sleep(for: .milliseconds(20)) // real-time: only a reader that does not wait is caught by it
         #expect(adb.totals.open == 1)
+        letGo.finish()
         _ = try await (held, waiting)
         #expect(adb.totals.open == 2)
         await reader.close()

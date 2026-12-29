@@ -240,6 +240,61 @@ async fn a_control_can_receive_hits_on_its_caption_but_not_a_nested_button() {
 }
 
 #[tokio::test]
+async fn guarded_taps_require_the_exact_state_even_during_the_final_hit_test() {
+    let host = Harness::new(vec![]);
+    let phone = host.phone();
+    let switch = |state| {
+        UiElement::new("Switch", Rect::new(10., 100., 100., 50.))
+            .identifier("quiet")
+            .value(if state { "1" } else { "0" })
+    };
+    phone.set_ui_tree(screen(vec![switch(false)]));
+    let ui = snapshot(&host).await;
+    assert_eq!(ui["checkedTap"], true);
+    let reference = &ui["elements"][0]["ref"];
+    for args in [
+        json!({"ref":reference, "if_checked":null}),
+        json!({"ref":"@e0", "if_checked":false}),
+        json!({"ref":"@e01", "if_checked":false}),
+        json!({"ref":reference, "if_checked":"false"}),
+        json!({"ref":reference, "if_checked":false, "at":[0.5,0.5]}),
+        json!({"x":20, "y":105, "if_checked":false}),
+        json!({"identifier":"quiet", "if_checked":false}),
+    ] {
+        assert!(host.call("tap", args).await.is_err());
+    }
+    let tap = || host.call("tap", json!({"ref":reference, "if_checked":false}));
+    // An ordinary by-ref tap has a fallback on hosts without hit tests. A switch does not.
+    assert_eq!(tap().await.unwrap_err().to_string(), reach::STATE_CHANGED);
+    phone.set_hit_test(|_| Ok(Some(overlay())));
+    assert_eq!(tap().await.unwrap_err().to_string(), reach::COVERED);
+    phone.set_ui_tree(screen(vec![switch(true)]));
+    assert_eq!(tap().await.unwrap_err().to_string(), reach::STATE_CHANGED);
+    phone.set_ui_tree(screen(vec![switch(false)]));
+    let updating = phone.clone();
+    phone.set_hit_test(move |_| {
+        updating.set_ui_tree(screen(vec![switch(true)]));
+        Ok(Some(switch(false)))
+    });
+    assert_eq!(tap().await.unwrap_err().to_string(), reach::STATE_CHANGED);
+    // Both snapshots still say off, but the hit itself can already report on.
+    for changed_at in [0, 1] {
+        phone.set_ui_tree(screen(vec![switch(false)]));
+        let calls = AtomicUsize::new(0);
+        phone.set_hit_test(move |_| {
+            Ok(Some(switch(
+                calls.fetch_add(1, Ordering::SeqCst) == changed_at,
+            )))
+        });
+        assert_eq!(tap().await.unwrap_err().to_string(), reach::STATE_CHANGED);
+    }
+    assert!(phone.touches().is_empty());
+    phone.set_hit_test(move |_| Ok(Some(switch(false))));
+    tap().await.unwrap();
+    assert_eq!(phone.touches().len(), 2);
+}
+
+#[tokio::test]
 async fn refs_that_became_disabled_are_not_touched_even_without_hit_testing() {
     let host = Harness::new(vec![]);
     let phone = host.phone();

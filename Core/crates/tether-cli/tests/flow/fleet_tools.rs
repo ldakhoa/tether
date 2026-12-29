@@ -11,7 +11,7 @@ use tether_hub_link::agent::{self, Reply, Request};
 use super::*;
 
 const HUB_TOKEN: &str = "fleet-test-tools";
-const TREE: &str = r#"{"screen":{"width":300,"height":500},"elements":[{"ref":"@e1","role":"button","label":"Example","enabled":true,"center":{"x":50,"y":80},"frame":{"x":20,"y":60,"width":60,"height":40}},
+const TREE: &str = r#"{"checkedTap":true,"screen":{"width":300,"height":500},"elements":[{"ref":"@e1","role":"button","label":"Example","enabled":true,"center":{"x":50,"y":80},"frame":{"x":20,"y":60,"width":60,"height":40}},
 {"ref":"@e2","role":"Switch","identifier":"sound","enabled":true,"checked":false,"center":{"x":50,"y":180}}]}"#;
 
 type Log = Arc<Mutex<Vec<(String, Value)>>>;
@@ -378,6 +378,10 @@ fn the_flows_topic_teaches_checks_and_refuses_unknown_topics() {
             "gone",
             "ignore_numbers",
             "field_value",
+            "checked: false",
+            "turn_on",
+            "turn_off",
+            "Never retry with a plain tap",
             "ime_action",
             "run_flow",
             "absent",
@@ -462,6 +466,15 @@ fn checks_run_during_a_capture_are_recorded_and_a_flow_that_types_is_not() {
         "{:?}",
         sent(&log)
     );
+    let settled = client.tool(
+        "run_flow",
+        json!({"sessionId":id,"yaml":"steps: [{turnOff: {id: sound}}]"}),
+    );
+    assert!(
+        !failed(&settled) && text(&settled).contains("already_satisfied"),
+        "{settled}"
+    );
+    assert!(!sent(&log).iter().any(|tool| tool == "tap"));
     let invalid = client.tool(
         "run_flow",
         json!({"sessionId":id,"yaml":"steps: [{assertVisible: {id: sound, checked: 'false'}}]"}),
@@ -479,6 +492,64 @@ fn checks_run_during_a_capture_are_recorded_and_a_flow_that_types_is_not() {
     assert_eq!(sent(&log).len(), before, "a refused flow reached the Mac");
     let listed = client.tool("list_captured_steps", json!({"sessionId":id}));
     let steps: Value = serde_json::from_str(&text(&listed)).unwrap();
-    assert_eq!(steps["count"], 3, "{steps}");
+    assert_eq!(steps["count"], 4, "{steps}");
+    assert_eq!(steps["steps"][3]["action"], "turn_off");
+
+    let before = sent(&log).len();
+    for at in [json!([1.1, 0.5]), json!([0.25]), json!([false, 0.5])] {
+        let invalid = client.tool("tap", json!({"sessionId":id,"text":"Example","at":at}));
+        assert_eq!(invalid["error"]["code"], -32602, "{invalid}");
+    }
+    assert_eq!(sent(&log).len(), before);
+    let missing = client.tool("tap", json!({"sessionId":id,"ref":"@e2","at":[0.9,0.5]}));
+    assert!(
+        failed(&missing) && text(&missing).contains("No input sent"),
+        "{missing}"
+    );
+    assert_eq!(&sent(&log)[before..], ["query_ui_tree"]);
+
+    for hold in [None, None, Some(700)] {
+        let mut args = json!({"sessionId":id,"text":"Example","at":[0.9,0.25]});
+        if let Some(duration) = hold {
+            args["holdMs"] = json!(duration);
+        }
+        let reply = client.tool("tap", args);
+        assert!(!failed(&reply) && reply.get("error").is_none(), "{reply}");
+    }
+    let presses: Vec<_> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(tool, _)| tool == "tap")
+        .map(|(_, args)| args.clone())
+        .collect();
+    assert_eq!(
+        presses,
+        [
+            json!({"ref":"@e1","at":[0.9,0.25]}),
+            json!({"ref":"@e1","at":[0.9,0.25]}),
+            json!({"ref":"@e1","at":[0.9,0.25],"holdMs":700}),
+        ]
+    );
+    let listed = client.tool("list_captured_steps", json!({"sessionId":id}));
+    let steps: Value = serde_json::from_str(&text(&listed)).unwrap();
+    assert_eq!(steps["count"], 7, "{steps}");
+    for (pos, action) in [
+        "visible",
+        "absent",
+        "visible",
+        "turn_off",
+        "tap",
+        "tap",
+        "long_press",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(steps["steps"][pos]["action"], action, "{steps}");
+        if pos >= 4 {
+            assert_eq!(steps["steps"][pos]["at"], json!([0.9, 0.25]));
+        }
+    }
     mac.abort();
 }

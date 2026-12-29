@@ -113,6 +113,43 @@ test('only a confirmed filter response offers simulator network control', () => 
   assert.match(outcome('Phone', true, released, 'Denied'), /not confirm.*Denied/);
 });
 
+test('the simulator filter covers new connections and an app-only notice stays with that app', () => {
+  const whole = simulatorNetworkFrom('{"offline":true,"scope":"device","appTold":false}');
+  const notice = simulatorNetworkFrom('{"offline":true,"scope":"app","appTold":true}');
+  const uncertain = simulatorNetworkFrom('{"offline":true,"scope":"app","appTold":false}');
+  assert.match(outcome('Phone', true, whole, null), /new connection.*open connections/);
+  assert.doesNotMatch(outcome('Phone', true, whole, null), /new request|is offline/);
+  for (const state of [notice, uncertain]) {
+    const control = offlineControl(simulator, filterTools, state, false)!;
+    assert.equal(control.label, 'Bring Online');
+    assert.equal(control.take, false);
+    assert.match(control.tooltip, /app only/);
+    assert.doesNotMatch(outcome('Phone', true, state, null), /blocks new external connections|Phone” is offline/);
+  }
+  assert.match(outcome('Phone', true, notice, null), /app only/);
+  assert.match(outcome('Phone', true, uncertain, null), /cannot confirm/);
+  assert.throws(() => simulatorNetworkFrom('{"offline":true,"scope":"unknown"}'));
+});
+
+test('a filter that falls back to one app warns once and still permits release', async () => {
+  let state = simulatorNetworkFrom('{"offline":true,"scope":"device"}');
+  const { active, said, states } = monitor(async () => state);
+  await active.refresh();
+  state = simulatorNetworkFrom('{"offline":true,"scope":"app","appTold":true}');
+  await active.refresh();
+  await active.refresh();
+  assert.equal(said.length, 1);
+  assert.match(said[0], /app only.*Recheck/);
+  state = simulatorNetworkFrom('{"offline":true,"scope":"app","appTold":false}');
+  await active.refresh();
+  await active.refresh();
+  assert.equal(said.length, 2);
+  assert.match(said[1], /cannot confirm.*Recheck/);
+  await active.change(false, async () => { state = simulatorNetworkFrom('{"offline":false}'); });
+  assert.equal(states.at(-1)?.state.filtered, false);
+  assert.match(said.at(-1)!, /restriction.*released/);
+});
+
 test('replay waits for a read, blocks overlap, and publishes a confirmed change without a false warning', async () => {
   for (const kind of ['emulator', 'simulator'] as const) {
     const reading = Promise.withResolvers<NetworkState>();
@@ -213,7 +250,7 @@ test('a lost filter warns once and a retry cannot reapply it after a restart', a
   value = false;
   await active.refresh(true);
   assert.equal(states.at(-1)?.state.filtered, false);
-  assert.match(said.at(-1)!, /back online.*Recheck/);
+  assert.match(said.at(-1)!, /network restriction.*ended.*Recheck/);
 });
 
 test('the button says why it cannot act yet', () => {

@@ -28,6 +28,8 @@ pub(crate) mod capture;
 
 #[cfg(test)]
 mod evidence;
+#[cfg(test)]
+mod switch;
 
 pub(crate) const MAX_SOURCE: usize = 1024 * 1024;
 const INVALID_PATH: &str = "Choose a readable .yaml or .yml file below the working directory, without links or parent paths.";
@@ -357,7 +359,10 @@ pub(super) fn validate_fleet(flow: &super::Flow, secrets: &super::Bindings) -> R
             ));
         }
         let supported = match &step.action {
-            Action::Assert(_) | Action::Swipe(_) | Action::Network { .. } => true,
+            Action::Assert(_)
+            | Action::SetChecked(_)
+            | Action::Swipe(_)
+            | Action::Network { .. } => true,
             Action::Call {
                 tool,
                 args,
