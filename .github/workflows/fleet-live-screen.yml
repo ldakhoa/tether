@@ -15,6 +15,9 @@ on:
       - "Packages/TetherAndroid/Agent/**"
       - "Scripts/build-android-agent.sh"
       - "Scripts/fixtures/fleet-live-screen/**"
+      - "Fleet/Client/fleet.ts"
+      - ".github/actions/fleet-client-compat/**"
+      - "Scripts/fixtures/fleet-linux-worker/clients*.mjs"
       - ".github/workflows/fleet-live-screen.yml"
   workflow_dispatch:
     inputs:
@@ -104,6 +107,7 @@ jobs:
           trap 'docker rm "$page"' EXIT
           docker cp "$page:/src/Packages/TetherRemote/Sources/TetherRemoteHost/Web" "$RUNNER_TEMP/web"
           echo "CHECK_WEB=$RUNNER_TEMP/web" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/fleet-client-compat
       - name: Watch and touch an emulator
         timeout-minutes: 20
         env:

@@ -24,6 +24,7 @@ import { attach } from '../../../Fleet/Client/device.ts'
 import { bookingId, fleetClient } from '../../../Fleet/Client/fleet.ts'
 import { compare, jpegSize, pause, picture, Screen, units } from './screen.mjs'
 import { dashboard } from './browser.mjs'
+import { compareClients } from '../fleet-linux-worker/clients.mjs'
 
 const run = promisify(execFile)
 const measure = process.env.CHECK_SCROLL === '1'
@@ -255,6 +256,10 @@ try {
         while (booking.status === 'pending' || booking.status === 'preparing') booking = await client.waitForBooking(id, 5)
         assert.equal(booking.status, 'reserved')
         device = await attach(origin, token, id, booking)
+        if (process.env.CHECK_EARLIER_CLIENT === '1') {
+            const { sessionId, revision } = booking
+            say(await compareClients(origin, token, { sessionId, revision, host: booking.device.host, bookingId: id }))
+        }
         for (const [tool, args] of [['boot_device'], ['launch_app', { bundle_id: 'com.android.settings' }]]) {
             const done = await device.call(tool, args)
             assert.equal(done.status, 'done', `${tool}: ${JSON.stringify(done)}`)
