@@ -4,6 +4,7 @@ mod files;
 mod finish;
 mod promote;
 mod repair;
+mod scope;
 mod stage;
 pub(super) use finish::BOOKING;
 pub(super) use promote::Promotion;
@@ -95,20 +96,7 @@ fn import(parsed: &Parsed) -> std::result::Result<Vec<Outcome>, String> {
     };
     let env = Environment::cli(parsed.values("env"))?;
     let paths = files::discover(&parsed.positionals[1..], parsed.value("out"), format)?;
-    let mut outcomes = Vec::new();
-    let mut bytes = 0;
-    for paths in paths {
-        let outcome = if format == FORMAT {
-            Converter::default().convert(paths, &env)
-        } else {
-            code::review(paths, format)
-        };
-        bytes += outcome.report.to_string().len() + outcome.yaml.as_ref().map_or(0, String::len);
-        if bytes > 32 * 1024 * 1024 {
-            return Err("Import output exceeds 32 MiB. Import fewer files at once.".into());
-        }
-        outcomes.push(outcome);
-    }
+    let mut outcomes = convert(paths, format, &env)?;
     if !preview {
         let mode = match (finishing, resume, overwrite) {
             (true, ..) => files::Writing::Finish,
@@ -120,6 +108,36 @@ fn import(parsed: &Parsed) -> std::result::Result<Vec<Outcome>, String> {
         let limit = if finishing { outcomes.len() } else { limit };
         files::publish(&mut outcomes, mode, limit, repair.as_ref())?;
     }
+    Ok(outcomes)
+}
+
+/// Expansion is bounded across all sources, before writing or starting a helper.
+fn convert(
+    paths: Vec<Paths>,
+    format: &str,
+    env: &Environment,
+) -> std::result::Result<Vec<Outcome>, String> {
+    let mut outcomes = Vec::new();
+    let mut bytes = 0;
+    let mut add = |outcome: Outcome| {
+        if outcomes.len() == 500 {
+            return Err("Import at most 500 flows at once.".into());
+        }
+        bytes += outcome.report.to_string().len() + outcome.yaml.as_ref().map_or(0, String::len);
+        if bytes > 32 * 1024 * 1024 {
+            return Err("Import output exceeds 32 MiB. Import fewer files at once.".into());
+        }
+        outcomes.push(outcome);
+        Ok(())
+    };
+    for paths in paths {
+        if format == FORMAT {
+            add(Converter::default().convert(paths, env))?;
+        } else {
+            code::review(paths, format, &mut add)?;
+        }
+    }
+    files::check_outputs(&outcomes)?;
     Ok(outcomes)
 }
 
@@ -158,17 +176,28 @@ pub(super) fn run(parsed: &Parsed, as_json: bool, token: Option<&str>) -> i32 {
         let warning = outcome.retained.then_some(
             "The old flow file remains in place. flow run still replays that older version.",
         );
+        let source = &outcome.report["source"];
+        let test = source["test"].as_str();
         if as_json {
             let mut summary = json!({"source":paths.source,"flow":(complete && available).then_some(paths.flow),"report":available.then_some(paths.report),
                 "action":outcome.action,"assertions":outcome.report["assertions"],
                 "complete":complete,"gaps":gaps,"warning":warning});
+            if let Some(test) = test {
+                summary["test"] = json!(test);
+                summary["line"] = source["line"].clone();
+                summary["endLine"] = source["endLine"].clone();
+            }
             if draft {
                 summary["hasDraft"] = json!(true);
             }
             summaries.push(summary);
         } else {
+            let mut label = paths.source.display().to_string();
+            if let Some(test) = test {
+                label.push_str(&format!(":{} {test}", source["line"]));
+            }
             if outcome.action == Action::Deferred {
-                println!("{}: deferred by --limit", paths.source.display());
+                println!("{label}: deferred by --limit");
                 continue;
             }
             if outcome.action == Action::Preview {
@@ -180,8 +209,7 @@ pub(super) fn run(parsed: &Parsed, as_json: bool, token: Option<&str>) -> i32 {
                     format!("gaps: {}", gaps.join(", "))
                 };
                 println!(
-                    "{}: preview, {result} (source assertions {}, converted {})",
-                    paths.source.display(),
+                    "{label}: preview, {result} (source assertions {}, converted {})",
                     outcome.report["assertions"]["source"],
                     outcome.report["assertions"]["converted"]
                 );
@@ -195,8 +223,7 @@ pub(super) fn run(parsed: &Parsed, as_json: bool, token: Option<&str>) -> i32 {
                 format!("gaps: {}", gaps.join(", "))
             };
             println!(
-                "{}: {}{result} (report: {})",
-                paths.source.display(),
+                "{label}: {}{result} (report: {})",
                 if outcome.action == Action::Unchanged {
                     "unchanged, "
                 } else {
