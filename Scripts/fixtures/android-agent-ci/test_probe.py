@@ -8,12 +8,14 @@ import struct
 import subprocess
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
+import hosted
 from hosted import temporary_guest
 from probe import (
-    Emulator, agent_pid, check_pulse, color, decode, geometry, packet,
-    pulse_events, tap, target, transport, wait_for_pulse, window_state,
+    Emulator, agent_pid, check_pulse, color, decode, dex_hash, geometry, packet,
+    probe, pulse_events, tap, target, transport, verify_dex, wait_for_pulse, window_state,
 )
 
 
@@ -56,6 +58,86 @@ class TargetTests(unittest.TestCase):
         for invalid in ("", row * 2, row.replace("device", "offline"), "emulator-5600 device"):
             with self.assertRaises(RuntimeError):
                 transport(invalid, "emulator-5600")
+
+
+class IdentityTests(unittest.TestCase):
+    def test_refuse_wrong_or_modified_source(self):
+        for answers in (["other"], ["expected", " M Main.java"], ["expected", "?? Extra.java"]):
+            with patch("hosted.output", side_effect=answers), self.assertRaises(RuntimeError):
+                hosted.agent_source(Path("checkout"), "expected")
+
+    def test_candidate_builder_only_and_distinct_sources_and_dex(self):
+        with tempfile.TemporaryDirectory() as directory:
+            candidate = Path(directory)
+            earlier = candidate / "earlier-agent"
+            java = Path("src/dev/tether/agent/Main.java")
+            for root, label in ((candidate, "current"), (earlier, "earlier")):
+                (root / hosted.BUILDER.parent).mkdir(parents=True)
+                (root / hosted.BUILDER).write_text(label)
+                source = root / hosted.AGENT / java
+                source.parent.mkdir(parents=True)
+                source.write_text(label)
+
+            def build(args, **kwargs):
+                shell, script, option = args
+                self.assertEqual((shell, script.read_text(), option), ("bash", "current", "--force"))
+                module = script.parents[1] / hosted.AGENT
+                (module / "build").mkdir(exist_ok=True)
+                (module / "build/TetherAndroidAgent.dex").write_bytes((module / java).read_bytes())
+
+            def trial(choice, tree="older"):
+                env = dict(AGENT_UNDER_TEST=choice, GITHUB_SHA="new", EARLIER_AGENT_SHA="old")
+                answers = ["new", "", "newer", "old", "", tree]
+                with tempfile.TemporaryDirectory() as scratch, patch("hosted.Path.cwd", return_value=candidate), \
+                        patch("hosted.output", side_effect=answers), patch("hosted.subprocess.run", build), \
+                        redirect_stdout(io.StringIO()):
+                    path, built, refused = hosted.trial_agent(Path(scratch), env)
+                    self.assertEqual(dex_hash(path), built)
+                    return path.read_text(), refused
+
+            with self.assertRaisesRegex(RuntimeError, "unknown agent trial"):
+                trial("unknown")
+            self.assertEqual(trial("current"), ("current", None))
+            current = candidate / hosted.AGENT / "build/TetherAndroidAgent.dex"
+            self.assertEqual(trial("earlier"), ("earlier", dex_hash(current)))
+            with self.assertRaisesRegex(RuntimeError, "source trees are identical"):
+                trial("earlier", "newer")
+            (earlier / hosted.AGENT / java).write_text("current")
+            with self.assertRaisesRegex(RuntimeError, "DEX files are identical"):
+                trial("earlier")
+
+    def test_guest_digest_is_bound_to_one_path_and_refuses_the_control(self):
+        agent, control, path = "a" * 64, "b" * 64, "/guest/test.dex"
+        guest = Mock()
+        receipt = f"{agent}  {path}"
+        guest.run.return_value = receipt
+        with redirect_stdout(io.StringIO()):
+            verify_dex(guest, path, agent, control)
+        guest.run.assert_called_once_with("shell", "sha256sum", path, timeout=10)
+        with self.assertRaisesRegex(RuntimeError, "accepted the current"):
+            verify_dex(guest, path, agent, agent)
+        for invalid in ("", agent, receipt + ".other", receipt + "\n" + receipt, f"{control}  {path}"):
+            guest.run.return_value = invalid
+            with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
+                verify_dex(guest, path, agent, control)
+
+    def test_mismatched_push_stops_before_launch_or_input(self):
+        with tempfile.TemporaryDirectory() as folder, patch("probe.Emulator") as emulator:
+            apk = Path(folder) / "Pulse.apk"
+            dex = Path(folder) / "selected.dex"
+            apk.touch()
+            dex.write_bytes(b"selected")
+            guest = emulator.return_value
+            with self.assertRaisesRegex(RuntimeError, "changed after build"):
+                probe("trial", apk, dex, built_hash="0" * 64)
+            emulator.assert_not_called()
+            guest.run.side_effect = ["", "Success", "", "", "wrong receipt"]
+            with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
+                probe("trial", apk, dex)
+            calls = guest.run.call_args_list
+            self.assertEqual(len(calls), 5)
+            self.assertEqual(calls[2].args[:2], ("push", str(dex)))
+            self.assertEqual(calls[-1].args, ("shell", "sha256sum", calls[2].args[-1]))
 
 
 class AgentTests(unittest.TestCase):
