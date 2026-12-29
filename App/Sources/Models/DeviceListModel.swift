@@ -623,6 +623,7 @@ final class DeviceListModel {
     ) {
         guard !transitioning.contains(id) else { return }
         transitioning.insert(id)
+        PersonInput.shared.note(id)
         let registry = registry
         Task {
             do {

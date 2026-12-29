@@ -11,8 +11,10 @@ use serde_json::{Value, json};
 use tether_core::host::AgentClient;
 use tether_core::model::{Rect, TouchPhase, UiElement};
 use tether_core::testing::FakeSession;
+use tether_core::tools::remote::RemoteTools;
 use tether_core::tools::{ToolFailure, ToolOutput, ToolSession};
 use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
 
 const DEVICE: &str = "FAKE-IPHONE";
 
@@ -182,4 +184,93 @@ async fn an_element_is_found_again_after_a_persons_touch() {
         .await
         .unwrap();
     assert_eq!(taps(&phone), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_a_person_watches_counts_as_a_look_for_that_viewer_only() {
+    let (h, phone) = phone();
+    let viewer = ToolSession::new(h.host.clone(), AgentClient::new("tether watch"));
+    let device = json!({"device": DEVICE});
+    let tap = at_the_button(json!({}));
+    h.text("screenshot", device.clone()).await;
+    phone.person_opens(page("Pay"));
+    assert_refused(viewer.call("tap", tap.as_object().unwrap()).await);
+    viewer
+        .call("watch_frame", device.as_object().unwrap())
+        .await
+        .unwrap();
+    viewer.call("tap", tap.as_object().unwrap()).await.unwrap();
+    assert_eq!(taps(&phone), 1);
+
+    // No agent has seen the frames of someone's viewer.
+    let other = ToolSession::new(h.host.clone(), AgentClient::new("tether"));
+    assert_refused(other.call("tap", tap.as_object().unwrap()).await);
+    assert_refused(h.call("tap", tap).await);
+    assert_eq!(taps(&phone), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_screen_a_batch_returns_counts_as_a_look() {
+    let steps = [
+        // Skipped, as its `when` does not hold.
+        json!({"tool": "tap", "label": "Later", "when": {"label": "Later"}}),
+        // Repeated until its condition holds, which it does already.
+        json!({"tool": "tap", "label": "Pay", "repeat_until": {"label": "Pay", "max_times": 2}}),
+        // Stopped, as the tap changes nothing.
+        json!({"tool": "tap", "label": "Pay",
+            "repeat_until": {"label": "Later", "max_times": 2}}),
+    ];
+    for step in steps {
+        let (h, phone) = phone();
+        h.text("screenshot", json!({"device": DEVICE})).await;
+        phone.person_opens(page("Pay"));
+        assert_refused(h.call("tap", at_the_button(json!({}))).await);
+        let batch = h
+            .call(
+                "batch",
+                json!({"device": DEVICE, "return_ui": true, "steps": [step]}),
+            )
+            .await
+            .unwrap()
+            .joined_text();
+        assert!(batch.contains("Pay"), "{batch}");
+        let before = taps(&phone);
+        h.call("tap", at_the_button(json!({}))).await.unwrap();
+        assert_eq!(taps(&phone), before + 1, "{step}");
+
+        // Without the screen, the agent has seen nothing new.
+        phone.person_opens(page("Pay"));
+        let _ = h
+            .call("batch", json!({"device": DEVICE, "steps": [step]}))
+            .await;
+        assert_refused(h.call("tap", at_the_button(json!({}))).await);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tool_a_person_runs_from_a_paired_page_counts_as_their_use() {
+    // The keyboard tools work on what the made-up phone has; the rest go by the same list.
+    let calls = [
+        ("open_url", json!({"url": "example://pay"})),
+        ("hide_keyboard", json!({})),
+        ("toggle_keyboard", json!({})),
+    ];
+    for (tool, arguments) in calls {
+        let (h, phone) = phone();
+        let page = RemoteTools::new(h.host.clone());
+        phone.set_keyboard_up(true);
+        h.text("screenshot", json!({"device": DEVICE})).await;
+        page.call(
+            AgentClient::new("Browser"),
+            DEVICE,
+            tool,
+            &arguments.to_string(),
+            Duration::from_secs(10),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_refused(h.call("tap", at_the_button(json!({}))).await);
+        assert_eq!(taps(&phone), 0, "{tool}");
+    }
 }

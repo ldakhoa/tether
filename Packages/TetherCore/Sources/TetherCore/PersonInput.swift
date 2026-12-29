@@ -1,7 +1,8 @@
 import Synchronization
 
-/// Counts the input people send to each device themselves: on the mirror in the Mac app, or from a
-/// paired browser or companion app.
+/// Counts what people do to each device themselves that can change its screen: in the Mac app, on the
+/// mirror or with a menu or the inspector (launching an app, opening a link, changing a setting), or
+/// from a paired browser or companion app.
 ///
 /// An agent that taps at bare coordinates took them from a screen it read earlier. The core compares
 /// this count with the one from that read, and refuses the tap when a person used the device in

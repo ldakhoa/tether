@@ -206,6 +206,7 @@ final class AutomationSettings {
         // A paired page may be entering one, and shows this one as it is entered.
         guard handoffs.beginEntering(item.id) != nil else { return }
         failures[item.id] = nil
+        PersonInput.shared.note(device.id)
         let outcome = if case let passcode?? = typed {
             await automation.perform(action, with: passcode, on: device.id, savingAs: entry.remembers ? device.name : nil)
         } else if let keypad, !hasPasscode(for: device.id) {

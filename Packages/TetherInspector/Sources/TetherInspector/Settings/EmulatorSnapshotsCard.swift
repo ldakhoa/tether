@@ -65,6 +65,7 @@ public final class EmulatorSnapshotsModel {
 
     public func load(_ snapshot: EmulatorSnapshot) async {
         await perform(done: "Loaded “\(snapshot.name)”.") {
+            PersonInput.shared.note(self.session.device.id)
             try await self.session.loadSnapshot(named: snapshot.id)
         }
     }

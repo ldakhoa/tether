@@ -503,6 +503,7 @@ final class MirrorModel {
         guard let session else { return "\(device.name) is not connected." }
         guard screenState == .available else { return "Unlock the device before typing text." }
         do {
+            PersonInput.shared.note(session.device.id)
             try await session.typeText(text)
             return nil
         } catch {
@@ -547,6 +548,7 @@ final class MirrorModel {
         guard canTouchFingerprint, let session else { return }
         Task {
             do {
+                PersonInput.shared.note(session.device.id)
                 try await session.send(.fingerprintTouch(finger: finger))
             } catch {
                 show(Notice(title: "Couldn’t Touch the Sensor", message: error.localizedDescription, isError: true))

@@ -93,6 +93,27 @@ fn changes_screen(tool: Tool) -> bool {
             | Tool::LaunchApp
             | Tool::TerminateApp
             | Tool::OpenUrl
+            | Tool::RotateCrown
+            | Tool::PasteText
+            | Tool::SplitView
+            | Tool::FoldTimeline
+            | Tool::HideKeyboard
+            | Tool::ToggleKeyboard
+            | Tool::SimulateBiometric
+            | Tool::SendPushNotification
+            | Tool::IncomingCall
+            | Tool::IncomingSms
+            | Tool::SetDeviceSetting
+            | Tool::SetDeviceLanguage
+            | Tool::SetAppPermission
+            | Tool::ClearAppData
+            | Tool::UninstallApp
+            | Tool::BootDevice
+            | Tool::ShutdownDevice
+            | Tool::RestartDevice
+            | Tool::EraseDevice
+            | Tool::EraseSimulator
+            | Tool::WipeEmulatorData
     )
 }
 

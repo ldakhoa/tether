@@ -491,7 +491,9 @@ while an agent works on it. An agent's tap on a label or ref then finds its elem
 the touch. Its tap at bare coordinates is refused if you used the device, from the Mac app or a paired
 page, after the agent last read the screen: what was there may be something else now. A touch already
 sent cannot be called back, and Tether does not see touches in Simulator.app or on a real device's
-own screen.
+own screen. Clicks in `tether watch` go by the picture shown there, and are not refused for something
+you did elsewhere before it. They are not counted as your use, since `tether watch` connects as an
+agent does.
 
 - **Each device says who has it**, in words, under its name in the sidebar: Free, Yours, In use by
   a named person, An agent is driving it, or Waiting for a named person with the minutes left.

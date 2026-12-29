@@ -542,6 +542,7 @@ actor HostClientSession {
                 )
                 guard work != nil else { throw RemoteToolRefusal("The device session changed. Start the installation again.") }
             }
+            PersonInput.shared.note(DeviceID(upload.deviceID))
             try await installer.installUploadedApp(
                 clientID: clientID, clientName: clientName ?? "Browser", deviceID: upload.deviceID, file: file)
             if let sessionID = upload.sessionID {

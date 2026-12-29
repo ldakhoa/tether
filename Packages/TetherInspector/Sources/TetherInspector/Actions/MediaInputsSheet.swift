@@ -98,6 +98,7 @@ struct MediaInputsSheet: View {
     }
 
     private func apply(launching app: AppInfo? = nil) {
+        if app != nil { PersonInput.shared.note(session.device.id) }
         Task { await operation.run { try await files.apply(to: session, launching: app) } }
     }
 
