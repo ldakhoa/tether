@@ -74,7 +74,8 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
         if (privateSet && status === 'pasteboard') throw new Error('worker check: ios pasteboard ' + mode)
         let receipt = expected + '-cookie'
         if (privateSet) {
-            if (['network-inherited', 'network-http', 'network-cache', 'network-route'].includes(status)) {
+            if (['network-inherited', 'network-http', 'network-cache', 'network-route',
+                'network-cache-directory', 'network-cache-open', 'network-cache-content', 'network-cache-disk'].includes(status)) {
                 throw new Error('worker check: ios ' + status + ' ' + mode)
             }
             receipt += mode === 'seed' ? '-private-network-seeded' : '-private-network-retained'

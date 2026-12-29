@@ -22,7 +22,7 @@ import {
     verifyQuarantine,
     waitForNativeBoot,
 } from './fixtures/fleet-shutdown.mjs'
-import { assertShutdownComplete, readMcpReply, checkedMcpText } from './fixtures/fleet-diagnostics.mjs'
+import { assertShutdownComplete, readMcpReply, checkedMcpText, suiteExit } from './fixtures/fleet-diagnostics.mjs'
 import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -1623,7 +1623,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.equal(live.watchSessionIds.length, 1)
         await until('lease interruption', () => child.exitCode !== null, 350)
         assert.ok(performance.now() - started >= 10000)
-        assert.equal(child.exitCode, 2)
+        assert.equal(child.exitCode, suiteExit.HOLD_LOST)
         const pid = readFileSync(marker, 'utf8')
         assert.match(pid, /^[1-9][0-9]*\n$/)
         assert.throws(() => process.kill(Number(pid), 0), { code: 'ESRCH' })
@@ -1731,7 +1731,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('exclusive suite hold', async () => (await held())?.busy)
         const contender = start('tether-fleet', [...args, '--', '/usr/bin/touch', 'conflict'], env)
         await until('competing runner refusal', () => contender.exitCode !== null)
-        assert.equal(contender.exitCode, 2)
+        assert.equal(contender.exitCode, suiteExit.NO_DEVICE)
         assert.ok(!existsSync(join(directory, 'conflict')))
         const guest = android ? await import('./fixtures/fleet-host-loss.mjs') : undefined
         let pid = guest?.guestPID(daemon.pid, target.name)
@@ -1790,7 +1790,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             }
             await until('interrupted command exit', () => child.exitCode !== null, 300)
             await child.done
-            assert.equal(child.exitCode, 2)
+            assert.equal(child.exitCode, suiteExit.HOLD_LOST)
             assert.throws(() => process.kill(driverPID, 0), { code: 'ESRCH' })
             assert.ok(!existsSync(join(directory, 'suite.xml')))
             await assertWatchEnded(origin + '/watch#' + active.watchSessionIds[0])

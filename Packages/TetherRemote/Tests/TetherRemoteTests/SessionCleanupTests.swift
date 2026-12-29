@@ -203,6 +203,40 @@ struct SessionCleanupTests {
         await sessions.finishShutdowns()
     }
 
+    // These refusals happen at entry, before the in-flight scope races tested below.
+    @Test func cancelledRenewalCannotExtendTheCurrentLease() async throws {
+        try await checkRefusedRenewal(cancelled: true)
+    }
+
+    @Test func staleRenewalPreservesTheOriginalDeadline() async throws {
+        try await checkRefusedRenewal(cancelled: false)
+    }
+
+    private func checkRefusedRenewal(cancelled: Bool) async throws {
+        let clock = DelayedClock()
+        let sessions = DeviceSessions(grace: 10, clock: clock) { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        clock.advance(9)
+        try #require(await sessions.renewAgent("one", owner: "first") == nil)
+        clock.advance(9)
+        let linkStillCurrent = cancelled // In the other case it is the link that went stale.
+        let renewal = Task {
+            if cancelled { withUnsafeCurrentTask { $0?.cancel() } }
+            #expect(Task.isCancelled == cancelled)
+            return await sessions.renewAgent("one", owner: "first", current: { linkStillCurrent })
+        }
+        #expect(await renewal.value != nil)
+        #expect(await sessions.state(of: "one")?.holder == .agent(name: "first"))
+        clock.advance(1)
+        await sessions.tick()
+        #expect(await sessions.state(of: "one") == nil)
+        try #require(await sessions.claimAgent("one", owner: "next") == .granted)
+        #expect(await sessions.renewAgent("one", owner: "first") != nil)
+        #expect(await sessions.state(of: "one")?.holder == .agent(name: "next"))
+        await sessions.endAll()
+    }
+
     @Test(arguments: ["expired", "cancelled", "revoked"])
     func renewalRechecksAfterScopeLookup(change: String) async throws {
         let clock = DelayedClock()
@@ -380,6 +414,30 @@ struct SessionCleanupTests {
         #expect(await sessions.activeStarts.isEmpty)
         if !cancel { #expect(await sessions.state(of: "one") == nil) }
         if result == .granted { await sessions.endStart("one", owner: "first") }
+        await sessions.endAll()
+    }
+
+    @Test func expiredDuringResourceProbeCannotStart() async throws {
+        let clock = DelayedClock()
+        let slow = Shared(false)
+        let admission = SessionAdmission(readings: {
+            if slow.withLock({ $0 }) { clock.advance(10) }
+            return nil
+        })
+        let sessions = DeviceSessions(grace: 10, clock: clock, admission: admission) { _ in
+            Issue.record("Unexpected shutdown")
+        }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        slow.withLock { $0 = true }
+        #expect(await sessions.beginFlowStart("one", owner: "first") != .granted)
+        #expect(await sessions.state(of: "one") == nil)
+        #expect(await sessions.activeStarts.isEmpty)
+        slow.withLock { $0 = false }
+        try #require(await sessions.claimAgent("one", owner: "next") == .granted)
+        #expect(await sessions.beginFlowStart("one", owner: "first") != .granted)
+        #expect(await sessions.activeStarts.isEmpty)
+        #expect(await sessions.state(of: "one")?.holder == .agent(name: "next"))
         await sessions.endAll()
     }
 
@@ -589,6 +647,29 @@ struct SessionCleanupTests {
         #expect(await worker.fleetInventory().retiring)
         #expect(await !worker.workerClaimed)
         await worker.endAll()
+    }
+
+    @Test func workerThatExpiresDuringTheCapacityCheckCannotBeGranted() async {
+        let clock = DelayedClock()
+        let ends = Shared(0)
+        var admission = SessionAdmission()
+        admission.workerReady = {
+            clock.advance(10)
+            return true
+        }
+        let worker = DeviceSessions(
+            clock: clock, afterSingleUse: { ends.withLock { $0 += 1 } }, admission: admission
+        ) { _ in }
+        await worker.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        await worker.expireUnusedWorker(after: 10)
+        #expect(await worker.claimAgent("one", owner: "first") != .granted)
+        #expect(await worker.fleetInventory().retiring)
+        #expect(await !worker.workerClaimed)
+        #expect(ends.withLock { $0 } == 1)
+        #expect(await worker.claimAgent("one", owner: "late") != .granted)
+        await worker.tick()
+        await worker.endAll()
+        #expect(ends.withLock { $0 } == 1)
     }
 
     @Test(arguments: [false, true])

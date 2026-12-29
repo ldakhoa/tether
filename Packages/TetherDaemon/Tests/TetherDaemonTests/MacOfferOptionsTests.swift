@@ -159,12 +159,15 @@ import TetherSimulator
         #expect(try parse(["--warm-free-memory", "20", "--warm-free-memory", "off"]).protection.warmFreeMemory == nil)
     }
 
-    @Test(arguments: [
+    // Give the compiler concrete types before the test macro expands the cases.
+    private static let tooManyOffers = (0...64).map { String($0) }.joined(separator: ",")
+    private static let tooManyTags = (0...16).map { "t\($0)" }.joined(separator: ",")
+    private static let refusedOptions: [[String]] = [
         ["--platforms", "windows"], ["--platforms", ""], ["--virtual-devices", "some"], ["--watching", "yes"],
         ["--offer", ""], ["--offer", "a,,b"], ["--offer", "a,a"], ["--offer", "a,all"], ["--offer", "a\nb"],
-        ["--offer", String(repeating: "a", count: 129)], ["--offer", (0...64).map(String.init).joined(separator: ",")],
+        ["--offer", String(repeating: "a", count: 129)], ["--offer", tooManyOffers],
         ["--tags", "CI"], ["--tags", "a b"], ["--tags", "ci,none"], ["--tags", String(repeating: "a", count: 33)],
-        ["--ios-tags", (0...16).map { "t\($0)" }.joined(separator: ",")], ["--android-tags", "-a"],
+        ["--ios-tags", tooManyTags], ["--android-tags", "-a"],
         ["--service-tiers", "full"], ["--service-tiers", "stock,stock"], ["--service-tier", "all"],
         ["--android-service-tier", "all"], ["--android-service-tier"], ["--service-tiers", "stock", "--android-service-tier", "lean"],
         ["--slim-keep", "bluetooth"], ["--slim-disable", "SpringBoard"], ["--slim-disable", "com.apple.sharingd"],
@@ -187,7 +190,9 @@ import TetherSimulator
         ["--pressure", "warning"], ["--pressure", ""], ["--warm-pressure", "2"], ["--warm-pressure"],
         ["--warm-free-memory", "0"], ["--warm-free-memory", "91"], ["--warm-free-memory", "off%"], ["--warm-free-memory", "%"],
         ["--platforms", "ios", "--android-only"], ["--platforms", "ios", "--boot-avd", "pixel"], ["--tags"],
-    ])
+    ]
+
+    @Test(arguments: MacOfferOptionsTests.refusedOptions)
     func refusesWhatItCannotDo(arguments: [String]) {
         #expect(throws: DaemonOptionError.self, "\(arguments)") { try parse(arguments) }
     }
