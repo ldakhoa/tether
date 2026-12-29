@@ -874,8 +874,15 @@ what Android's `init` does, and does not offer a device where that did not work:
   kernel's tracing.
 
 Each lease gets a new container with a network and a data volume of its own, and all three are
-deleted with it. A killed worker leaves them, and `worker recover` removes them. What differs from an
-emulator:
+deleted with it. If a worker is killed, `worker recover` checks the engine's ownership labels
+before removal. New workers also keep the full container ID in the private device folder.
+A changed or missing ID, a renamed container or an incomplete creation with a container still
+present stops cleanup. Leave the slot parked and inspect the engine before attempting recovery.
+An older worker that recorded only a name and marker has no original ID to compare. Recovery
+checks the label and uses the ID it finds for the rest of that cleanup. An older worker cannot
+recover the new two-file record.
+
+A container differs from an emulator in several ways.
 
 - A start takes 10 to 40 seconds with four processor threads. A container is given 3 GB of memory
   unless the baseline says `--memory-mb`, and Android uses 1 to 1.5 GB of it.
