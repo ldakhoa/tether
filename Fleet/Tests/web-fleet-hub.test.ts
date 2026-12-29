@@ -3390,6 +3390,31 @@ test('the build picker respects platform, hiding, CPU admission, boot exceptions
   assert.deepEqual(Array.from(android.machines().hosts, host => host.id), ['Other']);
 });
 
+test('the build picker accepts exactly the platform and device kinds supported by Start QA', async () => {
+  const target = (id: string, platform: string, kind: string) =>
+    mac(id, { sessions: true, devices: [{ ...device('phone', 'booted'), platform, kind }] });
+  const hosts = [
+    target('Phone', 'iOS', 'simulator'), target('Tablet', 'iPadOS', 'simulator'),
+    target('First', 'android', 'emulator'), target('Second', 'Android', 'emulator'),
+    target('Physical', 'android', 'physical'), target('Unknown', 'android', 'unknown'),
+    target('Wrong', 'android', 'simulator'), target('Other', 'iOS', 'emulator'),
+  ];
+  const ios = await testPicker(hosts);
+  assert.deepEqual(Array.from(ios.machines().hosts, host => host.id), ['Phone', 'Tablet']);
+  const { machines, devices, render, page, opened } = await testPicker(hosts, 'android');
+  assert.deepEqual(Array.from(machines().hosts, host => host.id), ['First', 'Second']);
+  machines().select('Second');
+  const chosen = devices().groups[0].entries[0];
+  render([hosts[2], target('Second', 'Android', 'physical')]);
+  assert.equal(devices().groups.length, 0);
+  await chosen.open();
+  assert.deepEqual(page.posted, []);
+  assert.deepEqual(opened, []);
+  render(hosts);
+  await devices().groups[0].entries[0].open();
+  assert.deepEqual(opened, ['/h/Second/?device=phone&build=23#pair=123456']);
+});
+
 test('all Macs build selection scopes identical device IDs and follows live eligibility and search', async () => {
   const phone = { ...device('A', 'booted'), kind: 'simulator', name: 'Office Phone' };
   const first = mac('First', { sessions: true, devices: [phone, { ...phone, id: 'x', hidden: true }] });
