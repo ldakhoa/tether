@@ -23,6 +23,7 @@ buildLibrary = (() => {
   let snapshot = null;
   let testing = null;
   let transfer = null;
+  let deletionPreview = null;
   let takeDrop = null;
   let maxBuildBytes = 0;
   let maxUnpackedBytes = 0;
@@ -87,6 +88,7 @@ buildLibrary = (() => {
   }
 
   function present(heading, action, handler) {
+    clearDeletionPreview();
     transfer?.abort();
     resetControls();
     submit = handler;
@@ -201,6 +203,7 @@ buildLibrary = (() => {
   }
 
   function closeDialog() {
+    clearDeletionPreview();
     // Remove signed links synchronously, including when another account takes over.
     fields.replaceChildren();
     takeDrop = null;
@@ -210,6 +213,7 @@ buildLibrary = (() => {
   dialog.oncancel = event => {
     if (get('library-submit').disabled) event.preventDefault();
     else {
+      clearDeletionPreview();
       fields.replaceChildren();
       takeDrop = null;
     }
@@ -628,6 +632,54 @@ buildLibrary = (() => {
       : `No matching ${systems[build.platform]} device is available.`), list);
   }
 
+  function clearDeletionPreview() {
+    deletionPreview?.abort();
+    deletionPreview = null;
+  }
+
+  async function previewDeletion(build) {
+    if (!editable || current !== build || !snapshot?.review || get('builds').hidden) return;
+    present(`Deletion preview for build #${build.id}`, '', null);
+    cancel.textContent = 'Close';
+    cancel.focus();
+    feedback('Checking this build…', false, 'library-feedback');
+    deletionPreview = new AbortController();
+    const { signal } = deletionPreview;
+    try {
+      const result = await api(`builds/${build.id}/deletion-preview`, 'GET', undefined, signal);
+      if (signal.aborted || current !== build || !editable) return;
+      const fresh = result?.build;
+      const keys = ['id', 'app_id', 'name', 'platform', 'bundle_id', 'target', 'uploaded_at', 'bytes',
+        'version_name', 'build_number', 'version_label', 'status_label', 'delete_after'];
+      if (!fresh || keys.some(key => fresh[key] !== build[key])
+        || fresh.binary?.version_name !== build.binary.version_name || fresh.binary?.build_number !== build.binary.build_number) {
+        throw new Error('This build changed. Reopen it to check the latest version.');
+      }
+      const counts = ['siblings', 'comments', 'images', 'recordings', 'runs', 'running', 'screenshots', 'videos', 'deliveries'];
+      if (counts.some(key => !Number.isSafeInteger(result[key]) || result[key] < 0)
+        || result.images > result.comments || result.running > result.runs || result.liveUse !== 'unknown') {
+        throw new Error('Unable to read this deletion preview.');
+      }
+      const item = buildRow(build);
+      const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+      const { siblings, comments, images, recordings, runs, running, screenshots, videos, deliveries } = result;
+      fields.append(element('strong', '', `${build.name} · ${item.title}`),
+        element('div', 'detail', `${item.status} · ${bytes(build.bytes)} archive`));
+      if (item.original) fields.append(element('div', 'detail', item.original));
+      if (item.deletion) fields.append(element('div', 'detail countdown', item.deletion));
+      if (running) fields.append(element('p', 'failure', 'A running flow blocks immediate deletion.'));
+      if (build.status_label === 'In Progress') fields.append(element('p', '', 'Check with the reviewer before removing this build.'));
+      fields.append(element('p', '', 'Deleting this build would also remove its review history and flow results.'),
+        element('div', 'detail', [count(comments, 'comment'), count(images, 'image'), count(recordings, 'recording'),
+          `${count(runs, 'flow run')} (${running} running)`, count(screenshots, 'screenshot'), count(videos, 'video'),
+          count(deliveries, 'queued notification')].join(' · ')),
+        element('p', 'detail', siblings ? `The app and ${count(siblings, 'other build')} would stay.` : 'The app would stay.'));
+      feedback('Current use is unknown. Check for open reviews, preloads, installs and downloads.', false, 'library-feedback');
+    } catch (error) {
+      if (!signal.aborted) feedback(error.message, true, 'library-feedback');
+    }
+  }
+
   function deleteBuild(build) {
     if (!editable || current !== build) return;
     present(`Delete build #${build.id}?`, 'Delete', async () => {
@@ -667,6 +719,7 @@ buildLibrary = (() => {
       deviceOnly, unavailable,
       test: !unavailable && !deviceOnly && lastFleet.page !== false ? () => chooseDevice(build) : null,
       schedule: editable ? () => scheduleDeletion(build) : null,
+      previewDeletion: editable && current === build ? () => previewDeletion(build) : null,
       remove: editable && current === build ? () => deleteBuild(build) : null,
     };
   }
@@ -693,6 +746,7 @@ buildLibrary = (() => {
       const runs = element('a', '', 'Flow Runs');
       runs.href = `/?build=${build.id}#runs`;
       actions.append(runs);
+      if (item.previewDeletion) actions.append(button('Preview Deletion…', true, item.previewDeletion));
       if (item.unavailable) {
         actions.append(element('span', 'detail', item.unavailable));
       } else {
@@ -898,6 +952,7 @@ buildLibrary = (() => {
   }
 
   async function load({ switching = false, resultsOnly = false } = {}) {
+    if (deletionPreview) closeDialog();
     clearTimeout(debounce);
     testing = null;
     const serial = ++generation;
