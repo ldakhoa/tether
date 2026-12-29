@@ -171,6 +171,65 @@ test('the account menu keeps the signed-in name separate from the saved workspac
   assert.deepEqual(page.posted, []);
 });
 
+test('Team and the account menu keep the last accepted workspace logo through refusals and reloads', async () => {
+  let logo: string | null = null;
+  let uploads = 0;
+  function open() {
+    return accountPage({ hash: '#team', answer(method, body, url) {
+      if (method === 'GET') return { status: 200, body: { ...member('admin'), logo } };
+      if (url === '/api/account/logo') {
+        uploads++;
+        if (body.invalid) return { status: 400, body: { error: 'Choose a complete PNG or JPEG image.' } };
+        logo = '/api/account/logo/' + uploads;
+      } else {
+        assert.equal(body.action, 'remove_logo');
+        logo = null;
+      }
+      return { status: 200, body: { logo } };
+    } });
+  }
+  let page = open();
+  const check = (expected: string | null) => {
+    assert.equal(page.byId('logo-preview').src, expected ?? '/fleet-icon.png');
+    assert.equal(page.byId('remove-logo').hidden, !expected);
+    assert.equal(page.settings().logo, expected);
+    assert.equal(page.settings().workspace, 'Test Fleet');
+  };
+  const choose = async (type: string, size: number, invalid = false) => {
+    const input = page.byId('logo-file');
+    input.files = [{ type, size, invalid }];
+    input.value = 'sample';
+    await input.onchange();
+    assert.equal(input.value, '');
+  };
+  await page.settle();
+  check(null);
+  const limit = 2 * 1024 * 1024;
+  await choose('image/png', limit);
+  check('/api/account/logo/1');
+  for (const type of ['image/png', 'image/jpeg']) {
+    await choose(type, limit + 1);
+    assert.match(page.byId('message').textContent, /up to 2 MB/);
+    check('/api/account/logo/1');
+  }
+  await choose('image/svg+xml', 1);
+  await choose('image/jpeg', 0);
+  assert.equal(uploads, 1);
+  await choose('image/jpeg', 100, true);
+  assert.match(page.byId('message').textContent, /complete PNG or JPEG/);
+  check('/api/account/logo/1');
+  page = open();
+  await page.settle();
+  check('/api/account/logo/1');
+  await choose('image/jpeg', limit);
+  check('/api/account/logo/3');
+  page = open();
+  await page.settle();
+  check('/api/account/logo/3');
+  await page.byId('remove-logo').onclick();
+  check(null);
+});
+
 test('a link that is used up or expired says so before the form, and the check uses nothing up', async () => {
   const page = accountPage({
     path: '/accept', hash: '#secret',
