@@ -8,7 +8,11 @@ import { checkClient, earlierClient } from './clients.mjs'
 const hold = {
     host: 'slot-1', sessionId: 'd'.repeat(43), revision: 'r'.repeat(43), bookingId: current.bookingId(),
 }
-const row = { ...hold, platform: 'Android', name: 'Phone', busy: true, metro: { status: 'unavailable' } }
+const metro = {
+    mechanism: null, devicePort: 8081, preparation: 'unavailable', prerequisites: ['Private reverse port 8081'],
+    next: 'Choose a simulator or emulator whose hold allows reverse port 8081.',
+}
+const row = { ...hold, platform: 'Android', name: 'Phone', busy: true, metro }
 const refused = { code: 'no_such_booking', retryable: false, error: 'No such booking.' }
 
 async function fixture(t, options = {}) {
@@ -48,6 +52,14 @@ test('a client reads the held worker and recognizes only a structured refusal wi
         assert.match(missing[2], /^\/api\/v1\/bookings\//)
         assert.notEqual(missing[2], '/api/v1/bookings/' + hold.bookingId)
     }
+})
+
+test('an older inventory may omit Metro, but a partial offer cannot establish a hold', async t => {
+    const absent = await fixture(t, { rows: [{ ...row, metro: undefined }] })
+    await absent.run()
+    const partial = await fixture(t, { rows: [{ ...row, metro: { status: 'unavailable' } }] })
+    await assert.rejects(partial.run(), current.FleetError)
+    assert.deepEqual(partial.calls, [['GET', current.CLIENT, '/api/v1/devices']])
 })
 
 test('duplicates, a different host, a released worker or a different booking fail closed', async t => {
