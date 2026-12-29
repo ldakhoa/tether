@@ -1,6 +1,7 @@
 //! Interrupt an upload during the free-space check or after the Mac took some bytes.
 
 use futures_util::FutureExt;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::Notify;
 
 use super::*;
@@ -17,16 +18,16 @@ pub(super) async fn upload_without_reading_the_answer(opener: &mux::Opener) {
     let mut writer = DataWriter::new(&mut stream);
     writer.write(b"done").await.unwrap();
     writer.finish().await.unwrap();
+    // Lose the reply after the server starts sending it, before the client has an answer.
+    let mut reply = BufReader::with_capacity(1, stream);
+    let first = tokio::time::timeout(Duration::from_secs(5), reply.fill_buf())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    drop(reply);
     // Check the result through a separate stream. Never send the write again.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while get(opener, "lost.bin", 0, None).await == Err(Code::NotFound) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
     assert_eq!(get(opener, "lost.bin", 0, None).await.unwrap(), b"done");
-    drop(stream);
 }
 
 fn upload(replace: bool) -> Head {
