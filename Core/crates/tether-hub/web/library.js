@@ -519,7 +519,7 @@ buildLibrary = (() => {
   function compatible(build, device) {
     if (build.target === 'device') return false;
     return build.platform === 'ios' ? ['iOS', 'iPadOS'].includes(device.platform) && device.kind === 'simulator'
-      : build.platform === 'android' && device.platform === 'android' && device.kind !== 'physical';
+      : build.platform === 'android' && ['android', 'Android'].includes(device.platform) && device.kind === 'emulator';
   }
 
   function buildDevice(device, host, fleet) {
