@@ -15,7 +15,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, SimpleHTTPRequestHan
 from urllib.parse import parse_qs, urlsplit
 
 
-CLIENT = Path(sys.argv.pop(1)).resolve(strict=True)
 SCRIPT = Path(__file__).resolve().with_name('run.sh')
 RUN = '00000000-0000-4000-8000-00000000a001'
 WRITER = 'test-only-writer'
@@ -450,6 +449,29 @@ def prepare_step():
     return textwrap.dedent(step.split('      run: |\n', 1)[1])
 
 
+def install_package(folder, version, root):
+    """Run the action's real installer on the combined archive, then give that client to Action."""
+    name = f'tether-{version}-linux.tar.gz'
+    digest, member = (folder / f'{name}.sha256').read_text().split()
+    if member != name:
+        raise ValueError(f'Expected a checksum for {name}')
+    # The release URL ends in /v<version>/<name>. Use curl on a local file so that
+    # the check can never pick up an earlier download of the same version.
+    (root / f'v{version}').mkdir()
+    (root / f'v{version}' / name).symlink_to((folder / name).resolve(strict=True))
+    output = root / 'output'
+    env = dict(PATH=os.environ['PATH'], HOME=root, RUNNER_TEMP=root, GITHUB_OUTPUT=output,
+               GITHUB_ACTION_PATH=SCRIPT.parent, INSTALL_CLIENT='release', RELEASE_VERSION=version,
+               RELEASE_SHA256=digest, RELEASE_BASE=root.as_uri())
+    subprocess.run(['bash', '-c', prepare_step()], cwd=root, env=env, check=True, timeout=60)
+    client = Path(output.read_text().removeprefix('client=').strip()).resolve(strict=True)
+    arch = {'x86_64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}[os.uname().machine]
+    if not client.is_relative_to(root) or client.parts[-3:] != (arch, 'bin', 'tether-fleet'):
+        raise ValueError(f'Expected the {arch} client from {name}')
+    print(f'Checking {arch}/bin/tether-fleet from {name} ({digest})', flush=True)
+    return client
+
+
 class ReleaseClient(unittest.TestCase):
     """install: release, against a folder served like a release's downloads."""
 
@@ -512,12 +534,13 @@ class ReleaseClient(unittest.TestCase):
 
     def refused(self, words, **given):
         result, output = self.prepare(**given)
-        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(output, '')
         self.assertIn(words, result.stderr)
 
     def test_an_archive_that_is_not_the_one_named_is_never_unpacked(self):
-        self.refused('does not have the SHA-256', RELEASE_SHA256='0' * 64)
+        for machine in ('x86_64', 'aarch64'):
+            self.refused('does not have the SHA-256', MACHINE=machine, RELEASE_SHA256='0' * 64)
         path = next((self.root / 'releases' / 'v9.9.9').glob('*linux.tar.gz'))
         data = bytearray(path.read_bytes())
         data[len(data) // 2] ^= 1
@@ -527,8 +550,11 @@ class ReleaseClient(unittest.TestCase):
 
     def test_a_missing_release_or_a_wrong_archive_fails_without_another_client(self):
         self.refused('Could not download', RELEASE_VERSION='9.9.8')
-        self.refused('is not tether-fleet 9.9.9', RELEASE_SHA256=self.archive('echo tether-fleet 9.9.8'))
-        self.refused('holds no x64/bin/tether-fleet', RELEASE_SHA256=self.archive(':', member='tether-fleet'))
+        for machine, arch in [('x86_64', 'x64'), ('aarch64', 'arm64')]:
+            self.refused('is not tether-fleet 9.9.9', MACHINE=machine,
+                         RELEASE_SHA256=self.archive('echo tether-fleet 9.9.8'))
+            self.refused(f'holds no {arch}/bin/tether-fleet', MACHINE=machine,
+                         RELEASE_SHA256=self.archive(':', member='tether-fleet'))
 
     def test_inputs_and_runners_it_cannot_serve_are_refused(self):
         for version in ['', 'latest', '9.9', '9.9.9-rc1', '9.9.9/../..', '9.9.9\n', '$(touch injected)']:
@@ -549,4 +575,11 @@ class ReleaseClient(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    with tempfile.TemporaryDirectory() as temporary:
+        if sys.argv[1] == '--package':
+            _, folder, version = sys.argv[1:4]
+            del sys.argv[1:4]
+            CLIENT = install_package(Path(folder), version, Path(temporary).resolve())
+        else:
+            CLIENT = Path(sys.argv.pop(1)).resolve(strict=True)
+        unittest.main()

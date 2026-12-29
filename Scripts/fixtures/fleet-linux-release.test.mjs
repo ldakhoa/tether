@@ -349,6 +349,16 @@ test('an image that lacks a processor type is left alone', t => {
     assert.doesNotMatch(half.calls(), /^(push|load) |imagetools create/m)
 })
 
+test('changes to the flow action exercise the combined download on both Linux runners', () => {
+    const workflow = readFileSync(join(scripts, '../../.github/workflows/fleet-linux-programs.yml'), 'utf8')
+    const paths = workflow.split('  pull_request:\n')[1].split('  workflow_dispatch:\n')[0]
+    assert.ok(paths.includes('".github/actions/fleet-flow/**"'))
+    const proof = workflow.split('\n  package-proof:\n')[1].split('\n  release:\n')[0]
+    assert.match(proof, /runner: \[ubuntu-24\.04, ubuntu-24\.04-arm\]/)
+    const install = proof.indexOf('python3 .github/actions/fleet-flow/test.py --package build/fleet-release "$VERSION"')
+    assert.ok(proof.includes('name: program-tether') && install > proof.indexOf('name: program-tether'))
+})
+
 test('before checkout, manual and release runs require a release newer than v0.8.0', t => {
     const workflow = readFileSync(join(scripts, '../../.github/workflows/fleet-linux-programs.yml'), 'utf8')
     const beforeCheckout = workflow.split('      - uses: actions/checkout@')[0]
