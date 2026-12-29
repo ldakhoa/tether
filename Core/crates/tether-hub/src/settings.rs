@@ -81,6 +81,11 @@ fn non_empty(text: &str, label: &str) -> Result<(), String> {
     }
 }
 
+fn device_limit(text: &str, label: &str) -> Result<(), String> {
+    let (min, max) = DEVICES_PER_ACCOUNT;
+    count(text, label, min, max, true).map(|_| ())
+}
+
 /// The settings, in the order `config list` and the usage text show them. To add one: add an
 /// entry here, then read it where the hub uses it (see `Settings::hub_config` for the ones read
 /// at start and [`Limits`] for the ones that change while the hub runs).
@@ -282,14 +287,29 @@ pub static TABLE: &[Setting] = &[
         "off",
         Live,
         "Devices the tokens of one account hold at once over all Macs, 1 to 256, or off.",
-        |text, label| count(
-            text,
-            label,
-            DEVICES_PER_ACCOUNT.0,
-            DEVICES_PER_ACCOUNT.1,
-            true
-        )
-        .map(|_| ()),
+        device_limit,
+        number,
+        form(Form::Count(DEVICES_PER_ACCOUNT.0, DEVICES_PER_ACCOUNT.1)),
+        words(&["off"])
+    ),
+    setting!(
+        "ios-devices-per-account",
+        Some("TETHER_HUB_IOS_DEVICES_PER_ACCOUNT"),
+        "off",
+        Live,
+        "iOS and iPadOS devices one account holds at once over all Macs, 1 to 256, or off.",
+        device_limit,
+        number,
+        form(Form::Count(DEVICES_PER_ACCOUNT.0, DEVICES_PER_ACCOUNT.1)),
+        words(&["off"])
+    ),
+    setting!(
+        "android-devices-per-account",
+        Some("TETHER_HUB_ANDROID_DEVICES_PER_ACCOUNT"),
+        "off",
+        Live,
+        "Android devices one account holds at once over all Macs, 1 to 256, or off.",
+        device_limit,
         number,
         form(Form::Count(DEVICES_PER_ACCOUNT.0, DEVICES_PER_ACCOUNT.1)),
         words(&["off"])
@@ -807,6 +827,8 @@ pub struct Limits {
     pub queue_per_account: usize,
     /// Devices one account holds at once over all Macs; `None` is no limit.
     pub devices_per_account: Option<usize>,
+    pub ios_devices_per_account: Option<usize>,
+    pub android_devices_per_account: Option<usize>,
     /// How long an ended booking is remembered, in seconds.
     pub booking_records: u64,
     /// The ended bookings remembered at once, and the booking records of one hour beside which a
@@ -862,6 +884,8 @@ impl Default for Limits {
             queue_per_mac: 32,
             queue_per_account: 4,
             devices_per_account: None,
+            ios_devices_per_account: None,
+            android_devices_per_account: None,
             booking_records: 3600,
             booking_records_max: 16_384,
             inspection_release_wait: 10,
@@ -915,9 +939,13 @@ impl Limits {
         if let Some(Some(each)) = number("queue-per-account", QUEUE_PER_ACCOUNT, false)? {
             limits.queue_per_account = each as usize;
         }
-        limits.devices_per_account = number("devices-per-account", DEVICES_PER_ACCOUNT, true)?
-            .flatten()
-            .map(|each| each as usize);
+        let devices = |key| {
+            number(key, DEVICES_PER_ACCOUNT, true)
+                .map(|limit| limit.flatten().map(|each| each as usize))
+        };
+        limits.devices_per_account = devices("devices-per-account")?;
+        limits.ios_devices_per_account = devices("ios-devices-per-account")?;
+        limits.android_devices_per_account = devices("android-devices-per-account")?;
         if let Some(kept) = seconds("booking-records", BOOKING_RECORDS)? {
             limits.booking_records = kept;
         }
@@ -1048,12 +1076,18 @@ impl Limits {
             self.queue_per_account != default.queue_per_account,
             self.queue_per_account.to_string(),
         );
-        add(
-            "devices-per-account",
-            self.devices_per_account != default.devices_per_account,
-            self.devices_per_account
-                .map_or("off".into(), |each| each.to_string()),
-        );
+        for (key, limit) in [
+            ("devices-per-account", self.devices_per_account),
+            ("ios-devices-per-account", self.ios_devices_per_account),
+            (
+                "android-devices-per-account",
+                self.android_devices_per_account,
+            ),
+        ] {
+            if let Some(limit) = limit {
+                add(key, true, limit.to_string());
+            }
+        }
         add(
             "booking-records",
             self.booking_records != default.booking_records,
@@ -1489,6 +1523,8 @@ mod tests {
             ("queue-per-account", "off", "1 to 64"),
             ("devices-per-account", "0", "1 to 256, or off"),
             ("devices-per-account", "many", "1 to 256, or off"),
+            ("ios-devices-per-account", "0", "1 to 256, or off"),
+            ("android-devices-per-account", "257", "1 to 256, or off"),
             ("booking-records", "59m", "1h to 24h"),
             ("booking-records", "25h", "1h to 24h"),
             ("booking-records-max", "999", "1000 to 100000"),
@@ -1556,6 +1592,10 @@ mod tests {
             ("queue-per-account", "1"),
             ("devices-per-account", "off"),
             ("devices-per-account", "256"),
+            ("ios-devices-per-account", "off"),
+            ("ios-devices-per-account", "1"),
+            ("android-devices-per-account", "off"),
+            ("android-devices-per-account", "256"),
             ("booking-records", "24h"),
             ("booking-records-max", "1000"),
             ("booking-records-max", "100000"),
@@ -1829,6 +1869,16 @@ mod tests {
                 DEVICES_PER_ACCOUNT,
                 DEVICES_PER_ACCOUNT,
             ),
+            (
+                "ios-devices-per-account",
+                DEVICES_PER_ACCOUNT,
+                DEVICES_PER_ACCOUNT,
+            ),
+            (
+                "android-devices-per-account",
+                DEVICES_PER_ACCOUNT,
+                DEVICES_PER_ACCOUNT,
+            ),
             ("booking-records", BOOKING_RECORDS, BOOKING_RECORDS),
             (
                 "booking-records-max",
@@ -1856,6 +1906,8 @@ mod tests {
                 "queue-per-mac"
                     | "queue-per-account"
                     | "devices-per-account"
+                    | "ios-devices-per-account"
+                    | "android-devices-per-account"
                     | "booking-records-max"
                     | "recording-limit"
                     | "load-history"

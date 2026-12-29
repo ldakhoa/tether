@@ -40,6 +40,8 @@ address. `status`, `logs`, `events`, `usage`, `access`, `admin`, `host` and `inv
 | `--queue-per-mac <number>` | `TETHER_HUB_QUEUE_PER_MAC` | `32` | How many requests may wait for one Mac: 1 to 256. Applies without a restart when set in the settings file. |
 | `--queue-per-account <number>` | `TETHER_HUB_QUEUE_PER_ACCOUNT` | `4` | How many requests one account may have waiting for one Mac, across all its tokens: 1 to 64. Applies without a restart when set in the settings file. |
 | `--devices-per-account <number>` | `TETHER_HUB_DEVICES_PER_ACCOUNT` | `off` | How many devices one account may hold at once over all Macs and tokens: 1 to 256, or `off`. A request over the limit waits in the queue and blocks no other account. Applies without a restart when set in the settings file. |
+| `--ios-devices-per-account <number>` | `TETHER_HUB_IOS_DEVICES_PER_ACCOUNT` | `off` | One account may hold 1 to 256 iOS and iPadOS devices combined, or `off` for no platform limit. Applies across Macs and tokens without a restart when set in the settings file. |
+| `--android-devices-per-account <number>` | `TETHER_HUB_ANDROID_DEVICES_PER_ACCOUNT` | `off` | One account may hold 1 to 256 Android devices, or `off` for no platform limit. Applies across Macs and tokens without a restart when set in the settings file. |
 | `--admission-command <path>` | none | `off` | [Your own program that decides on each new claim](fleet-admission.md): an absolute path, or a JSON list of the path and its arguments. Never run through a shell. Only root and the hub's user may be able to change it. Applies without a restart when set in the settings file. |
 | `--admission-timeout <time>` | `TETHER_HUB_ADMISSION_TIMEOUT` | `5s` | How long that program may take: 1 second to 1 minute. Applies without a restart when set in the settings file. |
 | `--agents-only-macs <on\|off>` | `TETHER_HUB_AGENTS_ONLY_MACS` | `off` | `on` gives agents and CI [only devices on Macs that serve agents alone](fleet-admission.md#two-limits-without-a-program). Applies without a restart when set in the settings file. |
@@ -188,6 +190,8 @@ A file that sets everything a team usually changes, at its default value except 
     "queue-per-mac": 32,
     "queue-per-account": 4,
     "devices-per-account": "off",
+    "ios-devices-per-account": "off",
+    "android-devices-per-account": "off",
     "booking-records": "1h",
     "recording-limit": 512
   }
@@ -214,7 +218,8 @@ same, and take `--state-dir`:
 
 `set` and `unset` work while the hub runs, and two of them at once never lose a change. A running
 hub reads the file every second. The limits (`lease-default`, `lease-max`, `lease-idle`,
-`queue-per-mac`, `queue-per-account`, `devices-per-account`, `booking-records`,
+`queue-per-mac`, `queue-per-account`, `devices-per-account`, `ios-devices-per-account`,
+`android-devices-per-account`, `booking-records`,
 `booking-records-max`, `inspection-release-wait`, `removed-devices`, `recording-limit`,
 `host-reply-wait`, `queue-wait`, `queue-wait-max`, `routing`, `load-history`,
 `host-retention`, `build-unpacked-max`, `min-free-disk`), `admin-tokens`, `cli-logins`,

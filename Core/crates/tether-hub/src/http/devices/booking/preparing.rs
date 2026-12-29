@@ -145,6 +145,7 @@ pub(super) fn openings(
     wanted: &choice::Wanted,
     selection: &Selection,
     refused: &HashSet<String>,
+    capped: &HashSet<&str>,
 ) -> Vec<Opening> {
     let named = |entry: &creation::Entry| {
         (wanted.names.as_ref()).is_none_or(|names| names.fits(&entry.into()))
@@ -154,9 +155,12 @@ pub(super) fn openings(
         .filter(|maker| !refused.contains(&maker.id))
         .filter_map(|maker| {
             let report = &maker.catalog.report;
-            let of = |full: bool| {
+            let of = |full: bool, limited: bool| {
                 (report.entries.iter())
-                    .filter(move |entry| report.is_full(entry.kind()) == full)
+                    .filter(move |entry| {
+                        report.is_full(entry.kind()) == full
+                            && capped.contains(entry.kind()) == limited
+                    })
                     .filter(|entry| named(entry))
                     .find_map(|entry| {
                         let (mut summary, _) = maker.describe(shared, entry)?;
@@ -178,7 +182,10 @@ pub(super) fn openings(
                         })
                     })
             };
-            of(false).or_else(|| of(true))
+            // Keep a capped kind when it is the only match, so the receipt can say why it waits.
+            [false, true]
+                .into_iter()
+                .find_map(|limited| of(false, limited).or_else(|| of(true, limited)))
         })
         .collect();
     // An open slot first; the order of the Macs says nothing.
