@@ -21,6 +21,32 @@ const KEYBOARD = 'uptime; settings get secure default_input_method; ' +
 const MISSING = flow('Look for a button that is not there', `launch: ${APP}`,
     'visible: {label: Sign in, within: 60}', 'visible: {label: Not in this app, within: 3}')
 
+// Only for SIGN_IN, one case on one worker with no retries. Never include the
+// job's text, report values or a device name in this public diagnostic.
+function signInStage(results) {
+    const unknown = 'unknown stage'
+    if (results.length > 1 << 20) return unknown
+    let report
+    try { report = JSON.parse(results) } catch { return unknown }
+    if (report?.exit_code !== 2 || !Array.isArray(report.flows) || report.flows.length !== 1) return unknown
+    const item = report.flows[0]
+    const steps = item?.steps
+    const names = ['launch', 'visible', 'tap', 'type']
+    if (!Array.isArray(steps) || steps.length > names.length || item.attempts ||
+        !steps.every((step, i) => step?.name === names[i] && (step.status === 'passed' ||
+            (step.status === 'failed' && i === steps.length - 1)))) return unknown
+    const assigned = typeof item.device === 'string' && item.device.length > 0
+    if (!assigned && (Object.hasOwn(item, 'device') || steps.length)) return unknown
+    let stage = unknown
+    if (item.status === 'failed' && item.problem?.kind === 'environment') {
+        if (!steps.length) stage = assigned ? 'assigned, before launch' : 'before device assignment'
+        else if (steps.at(-1).status === 'failed') stage = names[steps.length - 1]
+    } else if (item.status === 'passed' && steps.length === names.length && steps.at(-1).status === 'passed') {
+        stage = 'steps passed'
+    }
+    return report.release_unconfirmed === true ? `${stage}, release unconfirmed` : stage
+}
+
 /// The flow action's own script, with what a job gives it. Returns its exit status, the JUnit
 /// report and the other outputs.
 async function action(fleet, name, inputs) {
@@ -42,8 +68,11 @@ async function action(fleet, name, inputs) {
     const outputs = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => line.split(/=(.*)/s, 2)))
     const junit = outputs.junit ? readFileSync(outputs.junit, 'utf8') : ''
     if (junit) writeFileSync(join(fleet.logs, `${name}.junit.xml`), fleet.scrubber.clean(junit))
-    if (outputs.results) writeFileSync(join(fleet.logs, `${name}.results.json`), fleet.scrubber.clean(readFileSync(outputs.results, 'utf8')))
-    return { status: done.status, text: done.text, outputs, junit }
+    const results = outputs.results ? readFileSync(outputs.results, 'utf8') : ''
+    if (outputs.results) writeFileSync(join(fleet.logs, `${name}.results.json`), fleet.scrubber.clean(results))
+    const text = name === 'ci-pass' && done.status === 2 && outputs['exit-code'] === '2'
+        ? `Fleet sign-in exited 2 (${signInStage(results)}).` : done.text
+    return { status: done.status, text, outputs, junit }
 }
 
 const attribute = (junit, name) => Number(new RegExp(`<testsuites?[^>]*\\b${name}="(\\d+)"`).exec(junit)?.[1])

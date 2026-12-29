@@ -39,6 +39,21 @@ export function jpegSize(data) {
     throw new Error('a JPEG file without a size')
 }
 
+// Android 35 screencap without -p on the little-endian emulator images.
+// The four words give width, height, pixel format and color space. Each row
+// contains exactly width pixels, even if the display buffer has a longer stride.
+export function rawAndroid(bytes) {
+    if (bytes.length < 16) throw new Error('incomplete Android screenshot header')
+    const width = bytes.readUInt32LE(0), height = bytes.readUInt32LE(4)
+    const format = bytes.readUInt32LE(8), color = bytes.readUInt32LE(12)
+    if ((format !== 1 && format !== 2) || color > 2) throw new Error('unsupported Android screenshot format')
+    if (!width || !height || width > 8192 || height > 8192 || bytes.length !== 16 + 4 * width * height) {
+        throw new Error('unexpected Android screenshot size')
+    }
+    const input = { size: `${width}x${height}`, format: format === 1 ? 'rgba' : 'rgb0' }
+    return { input, pixels: bytes.subarray(16) }
+}
+
 /// How far two grey pictures of one size are apart (0 to 255), and how much the first one varies.
 /// A picture of one colour, such as a black one, varies by nothing.
 export function compare(one, other) {
