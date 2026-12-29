@@ -1484,8 +1484,15 @@ page cursor from `--json` to `--after` and continue while the response has `"mor
 `--follow --json` prints one page per line. From another computer, `tether-fleet admin events
 --follow` does the same with an administrator token, and `tether-fleet admin logs` shows the hub's
 own log lines that name no address, file or person. If a page has `"truncated": true` or the
-cursor expires, check the service log for missing events. `tether hub usage --since 7d --by
-member` adds up bookings, device time, refusals and waits. `tether hub alerts list` shows
+cursor expires, check the service log for missing events.
+
+`tether hub usage --since 7d --by member` counts completed requests, reservations, device
+time and refusals. Use `--by pool` for the requested pool, `--by platform` for the device
+family or `--by outcome` to separate queue timeouts and cancellations from finished leases.
+Each timing needs five samples to report p50 and p90. Leave missing times unknown. The first
+delivered reply can be an error. Check the command result before reporting success.
+
+`tether hub alerts list` shows
 where the hub sends its alerts and `alerts check` checks `alerts.json`, both without sending
 anything; `alerts test <destination>` sends a real message, so run it only when asked. Avoid
 collecting the service log itself without reviewing it for private data.

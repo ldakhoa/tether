@@ -532,7 +532,8 @@ active certificate with the configured one and check how it is renewed.
 If the alert summary is missing, open **Alerts** to check the configuration.
 
 Open **Resources → Booking usage** to compare completed bookings, device time and
-wait times by Mac, member, token or model. Select **Token** to compare refusal counts.
+[timings](#usage) by Mac, member, token, model, requested pool, platform or outcome.
+Select **Requests** and group by **Outcome** to include refusals and cancellations before a device was reserved.
 Each bar includes its value. A blank timing estimate means there are too few samples.
 The CSV uses the same grouping and period.
 
@@ -590,17 +591,47 @@ tether hub usage --since 30d --by member
 tether hub usage --since 24h --by token --csv > usage.csv
 ```
 
-Each booking that got its device leaves a row when it ends: the Mac, the device model, the
-token, its owner, how long it waited and connected, and how long it held the device. Each refused
-booking is counted per hour, token and reason. `usage` adds them up since `--since` (`90m`,
-`24h`, `7d`; the default is 7 days, at most 400 days) and groups them `--by mac` (the default),
-`member`, `token` or `model`: bookings, device time, refusals, and the median (p50) and 90th
-percentile (p90) of the wait and of the time to connect. A percentile needs at least 5 samples;
-below that it is empty (`null` in JSON). It works whether or not the hub runs.
+A request counts once when it ends. **Bookings** counts only those that reserved a device.
+A retry using the same booking ID on the same token replaces a previous refusal if it later
+finishes in the queue or gets a reservation. `usage` includes requests that ended
+in the last 7 days by default. Set `--since` to a duration such as `90m` or `24h`, up to `400d`.
+Group by `--by mac` (the default), `member`, `token`, `model`, `pool`, `platform` or `outcome`.
+Platform groups follow the booking filter. Both iOS and iPadOS count as `ios`.
+The pool is the one the request named. Earlier bookings, bookings without a named pool and
+bookings with `retention: none` have no pool recorded. A Mac can belong to several pools.
 
-The hub keeps 90 days of usage (`--usage-days`, from 1 to 400) and at most 200,000 finished
-bookings and other device sessions. Removing a token or a member keeps the figures, under the ID instead of the name. The
-figures hold IDs, model names and numbers only.
+**Booking usage** on the dashboard, `tether hub usage` and its CSV export give each stage its
+own sample count, median (p50) and 90th percentile (p90). A percentile needs five observations.
+With fewer, the command shows a dash, CSV leaves the cell empty and JSON gives `null`.
+An observed zero counts. A missing time contributes no sample.
+
+| Timing | What the hub measures |
+| --- | --- |
+| Queue | Time waiting for a reservation, excluding device creation. |
+| Attach | From the client's socket upgrade to opening the connection to the Mac. |
+| Ready | From the same upgrade to the Mac's ready response. |
+| Connect | Ready time when known, otherwise attach time. |
+| Boot reply | From sending the boot command to its reply. This alone cannot distinguish a cold start from a warm one. |
+| First reply | From the socket upgrade to forwarding the first command reply from the Mac, including an error reply. |
+| Request to first reply | From joining the queue to that reply, including preparation and the wait for the client. Earlier rows leave it unknown. |
+| First frame | From the socket upgrade to the first frame the hub published. Some bookings never ask for a frame. |
+
+The stages can overlap. The hub cannot tell from a delivered reply whether the caller's work
+succeeded. Device time counts how long the lease was held, with an estimate from elapsed time
+less queue time when the exact duration is missing. It ends before any later cleanup.
+**Expired** counts queue waits, reservations and leases that timed out. Group requests by outcome
+to separate `queue-expired`, `declined`, `cancelled-before-grant` and `interrupted-before-grant`
+from the outcomes of reservations. Of these four, only the first two count as refusals.
+Requests without a reservation use the requested pool and platform when known. They contribute
+no lease time, missing frames or timing samples. Earlier and direct refusals without booking IDs
+are counted by hour, token and reason. They appear in total and token refusal counts and are
+excluded from the request count.
+
+The command also works while the hub is stopped. The hub keeps 90 days of usage
+(`--usage-days`, from 1 to 400) and at most 200,000 finished bookings and other device sessions.
+A separate limit of 200,000 requests without grants keeps refusals from evicting those sessions.
+It uses a hash of the token-scoped booking ID to recognise repeated endings. Removing a token
+or a member keeps the figures under the ID instead of the name.
 
 The same table keeps the device sessions that were no booking: an agent's hold taken without one,
 and a member's session in the browser, with the Mac, the device, the member, when it ran and why it

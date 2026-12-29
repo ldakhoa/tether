@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use rusqlite::Connection;
 
-use super::bookings::{Ending, Facts};
+use super::bookings::{Ending, Facts, Requested};
 use super::usage::{self, Grant, GroupBy};
 use super::{LogLevel, Settings, events};
 use crate::fleet::Shared;
@@ -274,6 +274,14 @@ fn csv_cells_cannot_become_formulas() {
     assert_eq!(csv_line(CSV_HEADER).split(',').count(), CSV_HEADER.len());
 }
 
+fn request(hash: &str, pool: &str, platform: &str) -> Requested {
+    Requested {
+        hash: hash.into(),
+        pool: Some(pool.into()),
+        platform: Some(platform.into()),
+    }
+}
+
 fn grant(ended: i64, host: &str, token: &str, queue: u64, ready: u64) -> Grant {
     Grant {
         started: ended - 60,
@@ -393,16 +401,342 @@ fn usage_groups_bookings_device_time_and_refusals() {
 }
 
 #[test]
+fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
+    use serde_json::json;
+    let database = database();
+    let since = 1_800_000_000 - usage::DEFAULT_SINCE;
+    // Five finished grants at the edge of the week. The first reply really did take 0 ms.
+    let mut bookings: Vec<_> = (0..5)
+        .map(|n| {
+            let mut g = grant(since + n, "mac-1", "token-1", 100 * n as u64, 30);
+            g.facts.request = Some(request(&format!("request-{n}"), "mobile", "ios"));
+            if n == 0 {
+                g.facts.platform = Some("iOS".into());
+                g.ending.ready_ms = Some(0);
+            } else if n == 1 {
+                g.facts.platform = Some("iPadOS".into());
+            }
+            g.ending.attach_ms = Some(if n == 0 { 0 } else { 20 });
+            g.ending.boot_reply_ms = (n > 0).then_some(40);
+            g.ending.first_reply_ms = Some(50 * n as u64);
+            g.ending.request_reply_ms = Some(500 * (n as u64 + 1));
+            g.ending.first_frame_ms = Some(100 * (n as u64 + 1));
+            g
+        })
+        .collect();
+    // Neither interruption reached a device reply. One timed out before attaching.
+    for outcome in ["expired", "cancelled"] {
+        let mut g = grant(since + 10, "mac-2", "token-1", 700, 0);
+        g.facts.request = Some(request(&format!("request-{outcome}"), "lab", "android"));
+        g.facts.platform = Some("Android".into());
+        g.outcome = outcome;
+        g.held_ms = if outcome == "expired" { 15_000 } else { 5_000 };
+        g.ending.ready_ms = None;
+        g.ending.attach_ms = (outcome == "cancelled").then_some(90);
+        bookings.push(g);
+    }
+    // A retry may turn an early refusal into a later grant, or time out in the queue.
+    let failed = |id: &str, outcome, reason| usage::Attempt {
+        request: request(id, "lab", "android"),
+        ended: since + 20,
+        token: Some("token-1".into()),
+        outcome,
+        reason,
+        queued: outcome != "declined",
+    };
+    let mut pending = usage::Pending::default();
+    for id in ["request-0", "decline", "wait", "cancel"] {
+        pending.ungranted(failed(id, "declined", "busy"));
+        pending.ungranted(failed(id, "declined", "changed"));
+    }
+    let batch = pending.take();
+    assert_eq!(batch.attempts.len(), 4);
+    batch.insert(&database).unwrap();
+    let mut retry = bookings[0].clone();
+    retry.ended += 20;
+    retry.outcome = "expired";
+    retry.ending.first_frame_ms = None;
+    bookings.push(retry.clone());
+    bookings.push(grant(since - 1, "mac-1", "token-1", 1, 1));
+    let mut direct = grant(since, "mac-1", "token-1", 2, 2);
+    direct.facts.kind = super::bookings::Kind::Agent;
+    bookings.push(direct);
+    usage::insert(
+        &database,
+        &bookings,
+        &[(
+            (since.div_euclid(3600), "token-1".into(), "holder-limit"),
+            1,
+        )],
+    )
+    .unwrap();
+    usage::insert(&database, &[retry], &[]).unwrap();
+    pending.ungranted(failed("request-0", "declined", "busy"));
+    pending.ungranted(failed("wait", "queue-expired", "queue-expired"));
+    pending.ungranted(failed("cancel", "cancelled-before-grant", "cancelled"));
+    let failed_write = pending.take();
+    pending.ungranted(failed("wait", "declined", "busy"));
+    pending.restore(failed_write);
+    let retries = pending.take();
+    retries.insert(&database).unwrap();
+    retries.insert(&database).unwrap();
+    let seq: i64 = database
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'usage_grants'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(seq, 9, "replays must not consume the row limit");
+    let history = usage::token_history(&database, "token-1", since).unwrap();
+    assert_eq!(history["grants"], 7);
+    assert_eq!(history["requests"], 10);
+    assert_eq!(history["unattributedRefusals"], 1);
+    assert_eq!(
+        history["noGrantOutcomes"],
+        json!({"declined":1,"queue-expired":1,"cancelled-before-grant":1})
+    );
+    assert_eq!(
+        history["refusals"],
+        json!({"busy":1,"queue-expired":1,"holder-limit":1})
+    );
+    let other = usage::token_history(&database, "another-token", since).unwrap();
+    assert_eq!(other["requests"], 0);
+    assert_eq!(
+        history["outcomes"],
+        json!({"ended":5,"expired":1,"cancelled":1})
+    );
+    let (times, _) = usage::connect_times(&database, "mac-1", "iPhone 17", since + 1).unwrap();
+    assert_eq!(times.len(), 4);
+    assert_eq!(usage::percentiles(times).p90, None);
+    for (by, key) in [
+        ("pool", "mobile"),
+        ("platform", "ios"),
+        ("outcome", "ended"),
+    ] {
+        let by = GroupBy::parse(by).unwrap();
+        let summary = usage::summary(&database, since, by).unwrap();
+        let total = &summary["total"];
+        assert_eq!(total["bookings"], 7);
+        assert_eq!(total["device_ms"], 320_000);
+        assert_eq!(total["requests"], 10);
+        assert_eq!(total["expired"], 2);
+        assert_eq!(total["missing_frames"], 2);
+        assert_eq!(total["refusals"], 3);
+        assert_eq!(summary["unattributedRefusals"], 1);
+        assert_eq!(summary["refusalReasons"], history["refusals"]);
+        let rows = summary["groups"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|g| g["requests"].as_u64().unwrap())
+                .sum::<u64>(),
+            10
+        );
+        if by == GroupBy::Outcome {
+            for name in ["declined", "queue-expired", "cancelled-before-grant"] {
+                let row = rows.iter().find(|row| row["key"] == name).unwrap();
+                assert_eq!(row["requests"], 1);
+                assert_eq!(row["bookings"], 0);
+                assert_eq!(row["queue_ms"]["samples"], 0);
+                assert_eq!(row["missing_frames"], 0);
+            }
+        }
+        assert_eq!(total["connect_ms"], json!({"samples":6,"p50":30,"p90":90}));
+        assert_eq!(total["ready_ms"], json!({"samples":5,"p50":30,"p90":30}));
+        assert_eq!(
+            total["boot_reply_ms"],
+            json!({"samples":4,"p50":null,"p90":null})
+        );
+        assert_eq!(total["first_reply_ms"], history["firstReplyMs"]);
+        assert_eq!(total["request_reply_ms"], history["requestReplyMs"]);
+        assert_eq!(total["first_frame_ms"], history["firstFrameMs"]);
+        let group = summary["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["key"] == key)
+            .unwrap();
+        assert_eq!(group["bookings"], 5);
+        assert_eq!(group["queue_ms"], json!({"samples":5,"p50":200,"p90":400}));
+        assert_eq!(
+            group["first_reply_ms"],
+            json!({"samples":5,"p50":100,"p90":200})
+        );
+        assert_eq!(
+            group["request_reply_ms"],
+            json!({"samples":5,"p50":1500,"p90":2500})
+        );
+        assert_eq!(
+            group["first_frame_ms"],
+            json!({"samples":5,"p50":300,"p90":500})
+        );
+        let csv = usage::csv(&summary, by);
+        let mut lines = csv.lines();
+        let headings = lines.next().unwrap().split(',');
+        let line = lines.find(|s| s.split(',').next() == Some(key)).unwrap();
+        let cells: std::collections::HashMap<_, _> = headings.zip(line.split(',')).collect();
+        assert_eq!(cells["requests"], "5");
+        assert_eq!(cells["request to reply samples"], "5");
+        assert_eq!(cells["request to reply p50 ms"], "1500");
+        assert_eq!(cells["request to reply p90 ms"], "2500");
+        assert_eq!(cells["boot reply p50 ms"], "");
+        let mut table = Vec::new();
+        usage::write_table(&summary, by, &mut table).unwrap();
+        let table = String::from_utf8(table).unwrap();
+        assert!(table.contains("1500") && table.contains("2500"));
+        for text in [&csv, &table, &summary.to_string()] {
+            assert!(!text.contains("request-") && !text.contains("token-1"));
+        }
+    }
+    usage::prune(&database, since + 21 + 86_400, 1).unwrap();
+    let after = usage::summary(&database, 0, GroupBy::Pool).unwrap();
+    assert_eq!(after["total"]["requests"], 0);
+}
+
+#[test]
+fn usage_reads_old_grants_before_and_after_the_pool_migration() {
+    let mut database = Connection::open_in_memory().unwrap();
+    let previous = MIGRATIONS
+        .iter()
+        .position(|step| step.contains("ADD COLUMN requested_pool"))
+        .unwrap();
+    for migration in &MIGRATIONS[..previous] {
+        database.execute_batch(migration).unwrap();
+    }
+    database
+        .pragma_update(None, "user_version", previous as i64)
+        .unwrap();
+    database
+        .execute_batch(
+            "INSERT INTO usage_grants (started, ended, host_id, outcome, first_reply_ms, platform)
+             VALUES (100, 150, 'mac-1', 'ended', 0, 'unknown label'),
+                    (100, 150, 'mac-1', 'ended', NULL, NULL)",
+        )
+        .unwrap();
+    let before = usage::summary(&database, 150, GroupBy::Pool).unwrap();
+    migrate(&mut database).unwrap();
+    assert_eq!(
+        before,
+        usage::summary(&database, 150, GroupBy::Pool).unwrap()
+    );
+    let platforms = usage::summary(&database, 150, GroupBy::Platform).unwrap();
+    assert_eq!(platforms["groups"], before["groups"]);
+    let group = &before["groups"][0];
+    assert!(group["key"].is_null());
+    assert_eq!(group["bookings"], 2);
+    assert_eq!(group["missing_frames"], 2);
+    assert_eq!(group["first_reply_ms"]["samples"], 1);
+    assert_eq!(group["request_reply_ms"]["samples"], 0);
+    assert!(group["request_reply_ms"]["p50"].is_null());
+}
+
+#[test]
+fn usage_waits_for_the_end_and_ignores_repeated_worker_reports() {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind};
+    let folder = tempfile::tempdir().unwrap();
+    let shared = shared(folder.path());
+    let usage = || {
+        super::write(&shared, None, false);
+        usage::summary(&shared.history.database(), 0, GroupBy::Outcome).unwrap()["total"].clone()
+    };
+    let mut g = grant(1_700_000_000, "mac-1", "token-1", 50, 80);
+    g.facts.request = Some(request("one-request", "mobile", "ios"));
+    g.ending.granted_ms = Some(12_000);
+    let report = HostEvent {
+        event: HostEventKind::Provisioned,
+        at: g.started,
+        device: Some(g.facts.device.clone()),
+        reason: None,
+        count: None,
+        more: None,
+    };
+    super::bookings::requested(&shared, &g.facts);
+    super::bookings::queued(&shared, &g.facts, Some(1), 0);
+    shared.operations.reports.receive(
+        &shared.notices.events,
+        &sender("mac-1", 1),
+        vec![report; 3],
+        0,
+        tokio::time::Instant::now(),
+    );
+    super::bookings::granted(&shared, &g.facts, 50);
+    assert_eq!(usage()["bookings"], 0);
+    for _ in 0..2 {
+        super::bookings::ended(&shared, &g.facts, g.ending);
+        let total = usage();
+        assert_eq!(total["bookings"], 1);
+        assert_eq!(total["device_ms"], 12_000);
+        assert_eq!(total["first_reply_ms"]["samples"], 0);
+    }
+}
+
+#[test]
+fn usage_keeps_each_queued_outcome_even_if_a_retry_is_rejected() {
+    use super::bookings::{ended, rejected};
+    use serde_json::json;
+    let folder = tempfile::tempdir().unwrap();
+    let shared = shared(folder.path());
+    for _ in 0..2 {
+        for outcome in ["busy", "cancelled", "expired"] {
+            let selection = request(outcome, "mobile", "ios");
+            rejected(&shared, "test", outcome, &selection, "admission-denied");
+            if outcome != "busy" {
+                let facts = Facts {
+                    request: Some(selection),
+                    booking: outcome.into(),
+                    ..Default::default()
+                };
+                ended(
+                    &shared,
+                    &facts,
+                    Ending {
+                        outcome,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        super::write(&shared, None, false);
+        let snapshot = usage::summary(&shared.history.database(), 0, GroupBy::Outcome).unwrap();
+        assert_eq!(snapshot["total"]["bookings"], 0);
+        assert_eq!(snapshot["total"]["requests"], 3);
+        assert_eq!(snapshot["total"]["refusals"], 2);
+        assert_eq!(snapshot["total"]["expired"], 1);
+        assert_eq!(
+            snapshot["refusalReasons"],
+            json!({"admission-denied":1,"queue-expired":1})
+        );
+        let groups = snapshot["groups"].as_array().unwrap();
+        for name in ["declined", "queue-expired", "cancelled-before-grant"] {
+            assert!(
+                groups
+                    .iter()
+                    .any(|g| g["key"] == name && g["requests"] == 1)
+            );
+        }
+    }
+}
+
+#[test]
 fn usage_queue_and_refusal_keys_are_bounded() {
     let mut pending = usage::Pending::default();
     for n in 0..1100 {
         pending.grant(grant(n, "mac-1", "token-1", 1, 1));
         pending.refusal(n, Some("token-1"), "busy");
+        pending.ungranted(usage::Attempt {
+            request: request(&n.to_string(), "lab", "android"),
+            ended: n,
+            token: None,
+            outcome: "declined",
+            reason: "busy",
+            queued: false,
+        });
     }
-    let (grants, refusals) = pending.take();
-    assert_eq!(grants.len(), 1024);
-    assert_eq!(refusals.len(), 1024);
-    assert_eq!(pending.dropped, 76 + 76);
+    let batch = pending.take();
+    assert_eq!(batch.grants.len(), 1024);
+    assert_eq!(batch.refusals.len(), 1024);
+    assert_eq!(batch.attempts.len(), 1024);
+    assert_eq!(pending.dropped, 3 * 76);
 }
 
 #[test]

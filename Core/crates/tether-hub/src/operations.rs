@@ -159,12 +159,39 @@ impl Operations {
         }
     }
 
-    /// Counts a refused booking request of token `token` (None without one) for `reason`.
+    /// Counts a direct refusal that carries no booking ID.
     pub(crate) fn refused(&self, token: Option<&str>, reason: &'static str) {
         self.usage
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .refusal(crate::fleet::now().div_euclid(3600), token, reason);
+    }
+
+    /// A request rejected before admission, or the terminal outcome of a wait with no grant.
+    fn ungranted(
+        &self,
+        request: &bookings::Requested,
+        token: Option<&str>,
+        waited: Option<&'static str>,
+        reason: &'static str,
+    ) {
+        let outcome = match waited {
+            Some("expired") => "queue-expired",
+            Some("cancelled") => "cancelled-before-grant",
+            Some("ended") => "interrupted-before-grant",
+            _ => "declined",
+        };
+        self.usage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ungranted(usage::Attempt {
+                request: request.clone(),
+                ended: crate::fleet::now(),
+                token: token.map(str::to_owned),
+                outcome,
+                reason,
+                queued: waited.is_some(),
+            });
     }
 
     /// Queues the usage row of a grant that finished now.
@@ -263,10 +290,9 @@ pub(crate) fn write(shared: &Shared, now: Option<i64>, prune: bool) {
     operations
         .reports
         .close(journal, now.map(|_| tokio::time::Instant::now()));
-    let (grants, refusals, dropped) = {
+    let (batch, dropped) = {
         let mut pending = operations.usage.lock().unwrap_or_else(|e| e.into_inner());
-        let (grants, refusals) = pending.take();
-        (grants, refusals, std::mem::take(&mut pending.dropped))
+        (pending.take(), std::mem::take(&mut pending.dropped))
     };
     if dropped > 0 {
         journal.record_detail(
@@ -282,13 +308,13 @@ pub(crate) fn write(shared: &Shared, now: Option<i64>, prune: bool) {
     let mut database = shared.history.database();
     // Events and usage are saved in one transaction: when it fails, nothing of it was saved, so
     // putting everything back writes nothing twice.
-    let saved = if records.is_empty() && grants.is_empty() && refusals.is_empty() {
+    let saved = if records.is_empty() && batch.is_empty() {
         Ok(())
     } else {
         (|| {
             let transaction = database.transaction()?;
             events::insert(&transaction, &records)?;
-            usage::insert(&transaction, &grants, &refusals)?;
+            batch.insert(&transaction)?;
             transaction.commit()
         })()
     };
@@ -299,7 +325,7 @@ pub(crate) fn write(shared: &Shared, now: Option<i64>, prune: bool) {
             .usage
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .restore(grants, refusals);
+            .restore(batch);
         failed(shared, &error);
         return;
     }

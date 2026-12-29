@@ -4773,6 +4773,9 @@ restart. Percentiles appear from five samples.
 | items[].firstFrameMs | Timing | Time to the first picture. |
 | since | integer? | With `since`: where the figures start, in seconds since 1970. |
 | grants | integer? | With `since`: finished grants. |
+| requests | integer? | Finished grants and requests that ended without a grant, counted once each. |
+| noGrantOutcomes | map? | With `since`, how many ended without a grant for each outcome. |
+| unattributedRefusals | integer? | Earlier or direct refusals without a booking ID, included in refusals only. |
 | outcomes | map? | With `since`: how many ended in each way. |
 | refusals | map? | With `since`: how many were refused, for each reason. |
 | totalGrantedMs | integer? | With `since`: time devices were held, in all. |
@@ -4780,7 +4783,8 @@ restart. Percentiles appear from five samples.
 | queueMs | Percentiles? | With `since`: time in the queue. |
 | attachMs | Percentiles? | With `since`: time to attach. |
 | readyMs | Percentiles? | With `since`: time until the Mac was ready. |
-| firstReplyMs | Percentiles? | With `since`: time to the first reply. |
+| firstReplyMs | Percentiles? | From client attachment to the first forwarded command reply. |
+| requestReplyMs | Percentiles? | With `since`, from queue entry to the first forwarded command reply. |
 | bootReplyMs | Percentiles? | With `since`: time to the first boot reply. |
 | firstFrameMs | Percentiles? | With `since`: time to the first picture. |
 
@@ -5053,8 +5057,11 @@ that pool target or for the individual worker that reported it. Both expire afte
 
 ### `GET /api/operations/usage`
 
-What finished bookings used, as `tether hub usage` counts it. Refusals are counted per token, so
-the groups hold them only with `by=token`.
+What finished requests used, as `tether hub usage` counts it. Requests without a grant use
+the pool and platform the caller named, if known. Earlier and direct refusals without a
+booking ID are counted only in totals and token groups. The [timings](fleet-operations.md#usage) are in
+milliseconds. Each stage counts only its own observations. A missing reply or frame contributes
+no sample. The requested pool can be absent even when the Mac belongs to a pool.
 
 **Callers:** admin, operations token, administrator token.
 
@@ -5070,7 +5077,7 @@ the groups hold them only with `by=token`.
 | Name | Type | Meaning |
 | --- | --- | --- |
 | since | string? | How far back, such as `90m`, `24h` or `7d` (default), up to `400d`. |
-| by | "mac"\|"member"\|"token"\|"model"? | What to group by; `mac` by default. |
+| by | "mac"\|"member"\|"token"\|"model"\|"pool"\|"platform"\|"outcome"? | What to group by; `mac` by default. |
 | format | "json"\|"csv"\|"text"? | `json` (default), comma-separated values, or JSON with `text`. |
 
 **Reply `200`**
@@ -5078,24 +5085,43 @@ the groups hold them only with `by=token`.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | since | integer | Where the figures start, in seconds since 1970. |
-| by | "mac"\|"member"\|"token"\|"model" | What the groups are. |
+| by | "mac"\|"member"\|"token"\|"model"\|"pool"\|"platform"\|"outcome" | What the groups are. |
 | minimumSamples | integer | Samples a percentile needs. |
-| refusalReasons | map | How many bookings were refused, for each reason. |
+| refusalReasons | map | How many requests were refused, for each reason. |
+| unattributedRefusals | integer | Earlier or direct refusals without a booking ID, excluded from the request count. |
 | total | object | Everything together. |
 | total.key | string\|null | `null`. |
-| total.bookings | integer | Finished bookings. |
+| total.requests | integer | Finished bookings and requests that ended without a grant, counted once each. |
+| total.bookings | integer | Finished bookings that reserved a device. |
 | total.device_ms | integer | Milliseconds devices were held. |
 | total.refusals | integer | Refused bookings. |
 | total.queue_ms | Percentiles | Time in the queue. |
-| total.connect_ms | Percentiles | Time until the device was ready. |
+| total.connect_ms | Percentiles | Time to ready, falling back to attach. |
+| total.expired | integer | Queue waits, reservations or leases that expired. |
+| total.missing_frames | integer | Finished bookings with no frame recorded. |
+| total.attach_ms | Percentiles | From client attachment to opening the Mac connection. |
+| total.ready_ms | Percentiles | From client attachment to ready. |
+| total.boot_reply_ms | Percentiles | From the boot request to its reply. |
+| total.first_reply_ms | Percentiles | From client attachment to the first forwarded command reply. |
+| total.request_reply_ms | Percentiles | From queue entry to the first forwarded command reply. |
+| total.first_frame_ms | Percentiles | From client attachment to the first published frame. |
 | groups | [object] | One entry per group. |
-| groups[].key | string\|null | The id or model; `null` when a booking had none. |
+| groups[].key | string\|null | The group value or `null` when unknown. |
 | groups[].name | string\|null | The name the hub has for that id. |
-| groups[].bookings | integer | Finished bookings. |
+| groups[].requests | integer | Finished bookings and requests that ended without a grant, counted once each. |
+| groups[].bookings | integer | Finished bookings that reserved a device. |
 | groups[].device_ms | integer | Milliseconds devices were held. |
 | groups[].refusals | integer | Refused bookings. |
 | groups[].queue_ms | Percentiles | Time in the queue. |
-| groups[].connect_ms | Percentiles | Time until the device was ready. |
+| groups[].connect_ms | Percentiles | Time to ready, falling back to attach. |
+| groups[].expired | integer | Queue waits, reservations or leases that expired. |
+| groups[].missing_frames | integer | Finished bookings with no frame recorded. |
+| groups[].attach_ms | Percentiles | From client attachment to opening the Mac connection. |
+| groups[].ready_ms | Percentiles | From client attachment to ready. |
+| groups[].boot_reply_ms | Percentiles | From the boot request to its reply. |
+| groups[].first_reply_ms | Percentiles | From client attachment to the first forwarded command reply. |
+| groups[].request_reply_ms | Percentiles | From queue entry to the first forwarded command reply. |
+| groups[].first_frame_ms | Percentiles | From client attachment to the first published frame. |
 | text | string? | With `format=text`: the figures as `tether-hub usage` prints them. |
 
 **Reply `200` (`text/csv`)**
