@@ -573,6 +573,10 @@ pub enum ToolCall {
     RunSteps {
         lines: Vec<super::step_text::Line>,
     },
+    /// `run_on_devices`: text commands for several devices, read and checked before any runs.
+    RunOnDevices {
+        runs: Vec<DeviceRun>,
+    },
     /// `run_goal`: a goal for a model to drive the device toward (`crate::goal`).
     RunGoal {
         goal: String,
@@ -725,6 +729,80 @@ pub fn exact_app_id(value: &str) -> bool {
         })
 }
 
+/// One device of a `run_on_devices` call, and the commands it gets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceRun {
+    /// The device's id or name, as the agent sent it.
+    pub device: String,
+    pub commands: String,
+    pub lines: Vec<super::step_text::Line>,
+}
+
+/// The commands of `text`, without the two that only end a goal.
+fn step_lines(tool: &str, text: &str) -> Result<Vec<super::step_text::Line>, ToolFailure> {
+    use super::step_text::Command;
+    let lines = super::step_text::parse(tool, text)?;
+    if let Some(line) = lines
+        .iter()
+        .find(|line| matches!(line.command, Command::Done(_) | Command::Handoff(_)))
+    {
+        return Err(ToolFailure::Invalid(format!(
+            "{tool}: line {} ({}) ends a goal, which only run_goal does: leave it out, and answer in your own reply. Nothing was done.",
+            line.number, line.command
+        )));
+    }
+    Ok(lines)
+}
+
+fn types_text(lines: &[super::step_text::Line]) -> bool {
+    use super::step_text::Command;
+    lines
+        .iter()
+        .any(|line| matches!(line.command, Command::Fill(..) | Command::Type(_)))
+}
+
+/// The runs of a `run_on_devices` call. Every device's commands are read here, so a mistake in
+/// one refuses the whole call before any device is touched.
+fn device_runs(args: &Args<'_>) -> Result<Vec<DeviceRun>, ToolFailure> {
+    const TOOL: &str = "run_on_devices";
+    let shared = args.string("commands")?;
+    let Some(items) = args.object_array("devices")? else {
+        return Err(args.required_error("devices"));
+    };
+    if !(2..=8).contains(&items.len()) {
+        return Err(args.invalid(
+            "devices",
+            "an array of 2 to 8 devices (for one, use run_steps)",
+        ));
+    }
+    let mut runs = Vec::new();
+    for item in items {
+        let item = Args::new(TOOL, item.as_object().expect("checked by object_array"));
+        let device = item.required_string("device")?;
+        let own = item.string("commands")?;
+        let Some(commands) = own.as_ref().or(shared.as_ref()) else {
+            return Err(ToolFailure::Invalid(format!(
+                "{TOOL}: \"{device}\" has no commands. Give it its own, or give commands for every device. Nothing was done."
+            )));
+        };
+        let lines = step_lines(&format!("{TOOL} (\"{device}\")"), commands)?;
+        if own.is_none()
+            && let Some(line) = lines.iter().find(|line| line.command.names_a_ref())
+        {
+            return Err(ToolFailure::Invalid(format!(
+                "{TOOL}: line {} ({}) of the shared commands uses a ref, which belongs to one device's screen. Use an identifier or label, or put it in that device's own commands. Nothing was done.",
+                line.number, line.command
+            )));
+        }
+        runs.push(DeviceRun {
+            device,
+            commands: commands.clone(),
+            lines,
+        });
+    }
+    Ok(runs)
+}
+
 /// What a step of a batch may hold.
 const STEP_KEYS: [&str; 6] = [
     "tool",
@@ -832,6 +910,8 @@ impl ParsedCall {
         match self.call {
             ToolCall::ListDevices { .. }
             | ToolCall::ListSchemes { .. }
+            // Each device's run is a call of its own, which names it.
+            | ToolCall::RunOnDevices { .. }
             | ToolCall::BuildHistory(_)
             | ToolCall::Tether(_)
             | ToolCall::Browser(_)
@@ -1875,6 +1955,7 @@ impl ToolCall {
                         step_tool,
                         Tool::Batch
                             | Tool::RunSteps
+                            | Tool::RunOnDevices
                             | Tool::RunGoal
                             | Tool::RequestUser
                             | Tool::UnlockDevice
@@ -2025,20 +2106,12 @@ impl ToolCall {
                 let Some(text) = args.string("commands")? else {
                     return Err(args.required_error("commands"));
                 };
-                let lines = super::step_text::parse("run_steps", &text)?;
-                if let Some(line) = lines.iter().find(|line| {
-                    matches!(
-                        line.command,
-                        super::step_text::Command::Done(_) | super::step_text::Command::Handoff(_)
-                    )
-                }) {
-                    return Err(invalid(format!(
-                        "run_steps: line {} ({}) ends a goal, which run_steps does not do: leave it out, and answer in your own reply. Nothing was done.",
-                        line.number, line.command
-                    )));
-                }
+                let lines = step_lines("run_steps", &text)?;
                 Self::RunSteps { lines }
             }
+            Tool::RunOnDevices => Self::RunOnDevices {
+                runs: device_runs(args)?,
+            },
             Tool::RunGoal => {
                 let Some(goal) = args.non_empty("goal")? else {
                     return Err(args.required_error("goal"));
@@ -2094,12 +2167,8 @@ impl ToolCall {
     pub fn carries_typed_text(&self) -> bool {
         match self {
             Self::TypeText { .. } | Self::Fill { .. } | Self::KeySequence { .. } => true,
-            Self::RunSteps { lines } => lines.iter().any(|line| {
-                matches!(
-                    line.command,
-                    super::step_text::Command::Fill(..) | super::step_text::Command::Type(_)
-                )
-            }),
+            Self::RunSteps { lines } => types_text(lines),
+            Self::RunOnDevices { runs } => runs.iter().any(|run| types_text(&run.lines)),
             // A goal names the accounts and values the model types.
             Self::RunGoal { .. } => true,
             Self::UserDefaults(call) => call.carries_secret(),
@@ -2297,6 +2366,7 @@ impl ToolCall {
                     format!("Run {} commands", lines.len())
                 }
             }
+            Self::RunOnDevices { runs } => format!("Run commands on {} devices", runs.len()),
             // Not the goal itself: it may hold a password.
             Self::RunGoal { app: Some(app), .. } => format!("Run a goal in {app}"),
             Self::RunGoal { app: None, .. } => "Run a goal".into(),

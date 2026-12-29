@@ -131,6 +131,8 @@ pub struct Options<'a> {
     pub secrets: &'a Bindings,
     pub artifacts: &'a Path,
     pub devices: &'a [String],
+    /// Every file runs on every local device, so each result names its own.
+    pub each_device: bool,
     /// Ends a run on local devices early. A fleet has its own.
     pub stop: Option<&'a CancellationToken>,
 }
@@ -163,8 +165,23 @@ pub fn execute(
         .into_iter()
         .map(|runner| (runner, Vec::new()))
         .collect();
+    let names: Vec<String> = queues
+        .iter()
+        .map(|(runner, _)| {
+            let device = &runner.driver.device;
+            let shared = |(other, _): &&(Runner<'_>, _)| other.driver.device.name == device.name;
+            if queues.iter().filter(shared).count() > 1 {
+                format!("{} ({})", device.name, device.id)
+            } else {
+                device.name.clone()
+            }
+        })
+        .collect();
     let mut slot = 0;
     for (index, (flow, case)) in flows.iter().zip(cases).enumerate() {
+        if options.each_device && !flow.skip {
+            case.device = Some(names[slot].clone());
+        }
         queues[slot].1.push((index, flow, case));
         if !flow.skip {
             slot = (slot + 1) % queues.len();
