@@ -681,7 +681,7 @@ fn selector_patches_address_only_the_target_and_leave_the_original_untouched() {
         assert_eq!(world.tether(&["flow", "check", &output]).code, 0);
         assert_eq!(world.tether(&args).code, 2);
         assert_eq!(
-            std::fs::read_to_string(world.folder().join(output)).unwrap(),
+            std::fs::read_to_string(world.folder().join(&output)).unwrap(),
             doc.to_string()
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
