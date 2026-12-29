@@ -900,6 +900,9 @@ layout to stop moving. Use a visibility check first; a still screen may be the w
 To read a switch without pressing it, use `visible: {id: sound, checked: false}`.
 Pick one control with the selector first. Both reads, 200 ms apart, must agree within the
 step's wait. If the device omits the state, report it as unknown.
+Set a switch with `turn_on: {id: sound}` or `turn_off: {id: sound}`. The host checks the
+state again at the press. An already satisfied step sends no input. An uncertain press
+requires inspection before continuing. Never substitute an unconditional tap.
 
 For a touch, use `expect: {appear: [{id: sound, checked: true}], gone: [{text: Enable}]}`
 to require a transition. All additions and removals must hold together in one snapshot within

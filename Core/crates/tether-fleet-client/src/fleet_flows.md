@@ -14,6 +14,9 @@ when a replay on a known starting state passes. A passing `flow check` only prov
    Read a switch without touching it with `visible: {id: sound, checked: false}`. Pick one
    row first. Two readings 200 ms apart must agree before the wait ends. If the device
    cannot report the state, stop and inspect it.
+   To set the switch, use `turn_on: {id: sound}` or `turn_off: {id: sound}`.
+   Use a separate `visible` step for any other assertion. If the outcome is uncertain,
+   read the control again before deciding how to proceed. Never retry with a plain tap.
 4. Add `ignore_numbers: true` only to an `expect` entry whose `text` has digits that change
    between runs, such as `Page 1/20`. Never use it when the number is what the test is about.
 5. Use `field_value` to check what a field shows after the app formatted it, for public test

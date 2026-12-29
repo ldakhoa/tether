@@ -10,6 +10,8 @@ use crate::device::{DeviceSession, current_cancellation};
 use crate::model::{DeviceError, Point, Rect, UiElement};
 use crate::ui::{ElementQuery, is_interactive, role_key};
 
+pub const STATE_CHANGED: &str =
+    "The switch state or touch target could not be confirmed. No touch was sent.";
 pub const COVERED: &str = "occluded: the target is covered. No touch was sent.";
 pub const UNSTABLE: &str = "unstable: could not confirm the target. No touch was sent. Read the screen again (describe_ui with refs=true) and target what it shows.";
 pub const DISABLED: &str = "disabled: the target is disabled. No touch was sent.";
@@ -21,7 +23,7 @@ const NO_FRONTMOST: &str =
     "The simulator did not report a frontmost application. Is it still starting up?";
 
 pub fn refusal(message: &str) -> Option<&'static str> {
-    [COVERED, UNSTABLE, DISABLED, OUTSIDE]
+    [COVERED, UNSTABLE, DISABLED, OUTSIDE, STATE_CHANGED]
         .into_iter()
         .find(|reason| message == *reason)
 }
@@ -273,6 +275,7 @@ async fn probe(
     element: &UiElement,
     clip: Rect,
     centre_only: bool,
+    expected: Option<bool>,
 ) -> Result<Option<Outcome>, ToolFailure> {
     let visible = intersection(clip, element.frame);
     if visible.width <= 0.0
@@ -297,6 +300,13 @@ async fn probe(
             Err(error) => return Err(error.into()),
             Ok(None) => incomplete = true,
             Ok(Some(hit)) if hits_target(element, &hit, point) => {
+                // A passive caption can locate a normal tap, but cannot confirm the
+                // live value of the switch. Try another point on the control.
+                if expected.is_some() && !same_element(element, &hit) {
+                    incomplete = true;
+                    continue;
+                }
+                confirm_state(&hit, expected)?;
                 if !element.is_enabled || !hit.is_enabled {
                     return Ok(Some(Outcome::unknown("The target is disabled.")));
                 }
@@ -324,11 +334,26 @@ async fn probe(
     }
 }
 
+pub(crate) fn switch_role(role: &str) -> bool {
+    matches!(role_key(role).as_str(), "switch" | "toggle" | "checkbox")
+}
+
+fn confirm_state(element: &UiElement, expected: Option<bool>) -> Result<(), ToolFailure> {
+    if let Some(expected) = expected
+        && (!switch_role(&element.role)
+            || crate::ui::checked_state(element, &role_key(&element.role)) != Some(expected))
+    {
+        return Err(ToolFailure::Failed(STATE_CHANGED.into()));
+    }
+    Ok(())
+}
+
 async fn confirm_point(
     session: &dyn DeviceSession,
     element: &UiElement,
     within: Rect,
     point: [f64; 2],
+    rest: Rest,
 ) -> Result<Point, ToolFailure> {
     crate::device::pause(Duration::from_millis(80)).await?;
     let tree = session.ui_tree().await?;
@@ -344,9 +369,18 @@ async fn confirm_point(
     if !current.is_enabled {
         return Err(ToolFailure::Failed(DISABLED.into()));
     }
+    confirm_state(current, rest.expected())?;
     // The same part of the element as the first look: it is where it was, and the caller may
     // have kept the touch clear of something over the rest of it.
-    match probe(session, current, intersection(clip, within), false).await? {
+    match probe(
+        session,
+        current,
+        intersection(clip, within),
+        false,
+        rest.expected(),
+    )
+    .await?
+    {
         Some(Outcome::Reachable { point: next, .. })
             if (next[0] - point[0]).abs() < 0.5 && (next[1] - point[1]).abs() < 0.5 =>
         {
@@ -451,11 +485,20 @@ pub(super) enum Rest {
     Moving,
     /// It is where an earlier read had it. A second look at the screen has to agree.
     Unmoved,
+    /// Both live looks must also agree on this state. No fallback without hit testing.
+    Checked(bool),
     /// Live checks a moment apart, just now, already found it in the same place.
     Proven,
 }
 
 impl Rest {
+    fn expected(self) -> Option<bool> {
+        match self {
+            Self::Checked(expected) => Some(expected),
+            _ => None,
+        }
+    }
+
     /// For an element whose rest the second look has to confirm.
     pub(super) fn confirmed(unmoved: bool) -> Self {
         if unmoved { Self::Unmoved } else { Self::Moving }
@@ -473,22 +516,26 @@ pub(super) async fn touch(
 ) -> Result<(Point, bool), ToolFailure> {
     let timed_out =
         |_| ToolFailure::Failed("Touch verification timed out. No touch was sent.".into());
+    confirm_state(element, rest.expected())?;
     let outcome = unless_cancelled(tokio::time::timeout(
         Duration::from_secs(4),
-        probe(session, element, clip, false),
+        probe(session, element, clip, false, rest.expected()),
     ))
     .await?
     .map_err(timed_out)??;
     match outcome {
+        None if matches!(rest, Rest::Checked(_)) => Err(ToolFailure::Failed(STATE_CHANGED.into())),
         None => Ok((fallback, false)),
         Some(_) if !element.is_enabled => Err(ToolFailure::Failed(DISABLED.into())),
         Some(Outcome::Reachable { point, .. }) if rest == Rest::Proven => {
             Ok((Point::new(point[0], point[1]), true))
         }
-        Some(Outcome::Reachable { point, .. }) if rest == Rest::Unmoved => {
+        Some(Outcome::Reachable { point, .. })
+            if matches!(rest, Rest::Unmoved | Rest::Checked(_)) =>
+        {
             let checked = unless_cancelled(tokio::time::timeout(
                 Duration::from_secs(6),
-                confirm_point(session, element, clip, point),
+                confirm_point(session, element, clip, point, rest),
             ))
             .await?
             .map_err(timed_out)??;
@@ -513,7 +560,7 @@ pub(super) async fn inspect(
         let outcome = match find(&elements, target) {
             Err(reason) => reason,
             Ok((element, _)) if !element.is_enabled => Outcome::unknown("The target is disabled."),
-            Ok((element, clip)) => probe(session, element, clip, target.centre_only)
+            Ok((element, clip)) => probe(session, element, clip, target.centre_only, None)
                 .await?
                 .unwrap_or_else(|| Outcome::unknown(UNSUPPORTED)),
         };

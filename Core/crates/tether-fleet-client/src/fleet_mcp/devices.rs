@@ -507,7 +507,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
         if access.clear_state {
             "Replay one reviewed flow on this held device. Turns off airplane mode on Android emulators. Explicit clear_state permanently clears app data after Mac approval each time. No secrets, device reset, installation or automatic recording."
         } else {
-            "Replay one reviewed flow on this held device. Turns off airplane mode on Android emulators. Use launch by bundle ID, open_url, terminate, tap, double_tap, long_press, pinch, swipe, scroll, rotate, fold, network (offline or online), back, settle, type, key, button, visible, absent, field_value and expect. To read a switch without touching it, use visible with a selector and a boolean checked. No secrets, app reset, installation or automatic recording."
+            "Replay one reviewed flow on this held device. Turns off airplane mode on Android emulators. Use launch by bundle ID, open_url, terminate, tap, double_tap, long_press, pinch, swipe, scroll, rotate, fold, network (offline or online), back, settle, type, key, button, visible, absent, field_value and expect. To read a switch without touching it, use visible with a selector and a boolean checked. Use turn_on or turn_off to set one switch. Do not repeat an uncertain press. No secrets, app reset, installation or automatic recording."
         },
         input,
         if access.flow_files { &[] } else { &["yaml"] },
