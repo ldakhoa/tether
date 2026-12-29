@@ -1,12 +1,14 @@
 use std::env;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
 
 use crate::network;
+
+const MAX_PROFILE: u64 = 1024 * 1024;
 
 fn profile() -> Option<PathBuf> {
     let home = PathBuf::from(env::var_os("HOME")?);
@@ -33,6 +35,12 @@ fn exports(root: &Path) -> Option<String> {
     ))
 }
 
+fn backup(profile: &Path) -> PathBuf {
+    let mut path = profile.as_os_str().to_owned();
+    path.push(".tether-backup");
+    path.into()
+}
+
 fn append(profile: &Path, lines: &str) -> io::Result<()> {
     let flags = OFlags::RDWR
         | OFlags::APPEND
@@ -41,25 +49,25 @@ fn append(profile: &Path, lines: &str) -> io::Result<()> {
         | OFlags::NOFOLLOW
         | OFlags::NONBLOCK;
     let file = File::from(open(profile, flags, Mode::RUSR | Mode::WUSR)?);
-    append_once(file, lines)
+    append_once(profile, file, lines)
 }
 
-fn append_once(mut file: File, lines: &str) -> io::Result<()> {
+fn append_once(profile: &Path, mut file: File, lines: &str) -> io::Result<()> {
     flock(&file, FlockOperation::NonBlockingLockExclusive)?;
-    let result = append_locked(&mut file, lines);
+    let result = append_locked(profile, &mut file, lines);
     // A child forked by another thread can still have this descriptor until exec.
     // Closing our copy alone would leave the profile locked in the meantime.
     flock(&file, FlockOperation::Unlock)?;
     result
 }
 
-fn append_locked(file: &mut File, lines: &str) -> io::Result<()> {
+fn read_profile(file: &mut File) -> io::Result<String> {
     let meta = file.metadata()?;
     if !meta.is_file()
         || meta.nlink() != 1
         || meta.uid() != rustix::process::geteuid().as_raw()
         || meta.mode() & 0o022 != 0
-        || meta.len() > 1024 * 1024
+        || meta.len() > MAX_PROFILE
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -70,6 +78,11 @@ fn append_locked(file: &mut File, lines: &str) -> io::Result<()> {
     if text.len() as u64 != meta.len() {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok(text)
+}
+
+fn append_locked(profile: &Path, file: &mut File, lines: &str) -> io::Result<()> {
+    let text = read_profile(file)?;
     if text.ends_with(lines) {
         return Ok(());
     }
@@ -79,8 +92,44 @@ fn append_locked(file: &mut File, lines: &str) -> io::Result<()> {
     {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    file.write_all(format!("\n{lines}").as_bytes())?;
-    file.sync_all()
+    let suffix = format!("\n{lines}");
+    if (text.len() + suffix.len()) as u64 > MAX_PROFILE {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if !text.is_empty() {
+        // The profile may include private settings. Publish a complete, owner-only
+        // copy before appending, without replacing an earlier backup or a link.
+        let folder = profile.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut saved = tempfile::NamedTempFile::new_in(folder)?;
+        saved.write_all(text.as_bytes())?;
+        saved.as_file().sync_all()?;
+        saved
+            .persist_noclobber(backup(profile))
+            .map_err(|e| e.error)?;
+    }
+    if let Err(error) = file
+        .write_all(suffix.as_bytes())
+        .and_then(|_| file.sync_all())
+    {
+        undo_append(file, &text, &suffix)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// A failed write may have appended just part of the exports. Leave another
+/// editor's changes alone, even if that editor did not take the file lock.
+fn undo_append(file: &mut File, before: &str, suffix: &str) -> io::Result<()> {
+    file.rewind()?;
+    let current = read_profile(file)?;
+    if let Some(added) = current.strip_prefix(before)
+        && !added.is_empty()
+        && suffix.starts_with(added)
+    {
+        file.set_len(before.len() as u64)?;
+        file.sync_all()?;
+    }
+    Ok(())
 }
 
 pub(super) fn offer(root: &Path) {
@@ -101,13 +150,27 @@ pub(super) fn offer(root: &Path) {
     let (Some(profile), Some(lines)) = (profile(), exports(root)) else {
         return;
     };
+    // The current shell need not have loaded the exports from a previous setup.
+    // Recheck the file under the write lock after approval.
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    if let Ok(file) = open(&profile, flags, Mode::empty())
+        && let Ok(text) = read_profile(&mut File::from(file))
+        && text.ends_with(&lines)
+    {
+        println!("The exports are already in {profile:?}. Open a new terminal to use them.");
+        return;
+    }
     println!("{profile:?}:\n{lines}");
+    println!(
+        "Setup first backs up any existing settings to {:?}. It never replaces a backup.",
+        backup(&profile)
+    );
     if super::confirm("Append these exports for new shells?") {
         if append(&profile, &lines).is_ok() {
             println!("Open a new terminal to use the SDK settings.");
         } else {
             println!(
-                "Check your shell settings manually. Setup won't replace existing Android exports."
+                "Check your shell settings manually. Setup cannot safely save a backup or append to this profile."
             );
         }
     }
@@ -152,7 +215,7 @@ mod tests {
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .unwrap();
         let lines = exports(Path::new("/Android")).unwrap();
-        append_once(file.try_clone().unwrap(), &lines).unwrap();
+        append_once(&profile, file.try_clone().unwrap(), &lines).unwrap();
         append(&profile, &lines).unwrap();
         // A fresh open starts at the beginning. A duplicate shares the old offset.
         let file = File::options()
@@ -161,7 +224,7 @@ mod tests {
             .open(&profile)
             .unwrap();
         let conflict = exports(Path::new("/Other")).unwrap();
-        let error = append_once(file.try_clone().unwrap(), &conflict).unwrap_err();
+        let error = append_once(&profile, file.try_clone().unwrap(), &conflict).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         append(&profile, &lines).unwrap();
 
@@ -169,6 +232,45 @@ mod tests {
         let error = append(&profile, &lines).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(fs::read_to_string(&profile).unwrap(), format!("\n{lines}"));
+    }
+
+    #[test]
+    fn a_failed_append_rolls_back_only_its_own_bytes() {
+        let mut saved = tempfile::NamedTempFile::new().unwrap();
+        let file = saved.as_file_mut();
+        let before = "export ORIGINAL=1";
+        let suffix = "\nexport ANDROID_HOME=/sdk\n";
+        file.write_all(before.as_bytes()).unwrap();
+        file.write_all(&suffix.as_bytes()[..6]).unwrap();
+        undo_append(file, before, suffix).unwrap();
+        file.rewind().unwrap();
+        assert_eq!(read_profile(file).unwrap(), before);
+        file.write_all(b"\nexport OTHER=1").unwrap();
+        undo_append(file, before, suffix).unwrap();
+        file.rewind().unwrap();
+        assert_eq!(
+            read_profile(file).unwrap(),
+            format!("{before}\nexport OTHER=1")
+        );
+    }
+
+    #[test]
+    fn a_backup_conflict_preserves_the_original_profile_and_the_other_file() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join(".bashrc");
+        let saved = home.path().join(".bashrc.tether-backup");
+        let unrelated = home.path().join("other");
+        let lines = exports(Path::new("/Android")).unwrap();
+        fs::write(&profile, "alias before=old").unwrap();
+        fs::write(&unrelated, "keep this").unwrap();
+        symlink(&unrelated, &saved).unwrap();
+        assert!(append(&profile, &lines).is_err());
+        assert_eq!(fs::read_to_string(&unrelated).unwrap(), "keep this");
+        fs::remove_file(&saved).unwrap();
+        fs::write(&saved, "first backup").unwrap();
+        assert!(append(&profile, &lines).is_err());
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "first backup");
+        assert_eq!(fs::read_to_string(&profile).unwrap(), "alias before=old");
     }
 
     #[test]
@@ -185,6 +287,7 @@ mod tests {
             io::ErrorKind::PermissionDenied
         );
         fs::set_permissions(&profile, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!backup(&profile).exists());
         symlink(&profile, &link).unwrap();
         assert!(append(&link, &lines).is_err());
         fs::remove_file(&link).unwrap();
@@ -193,6 +296,9 @@ mod tests {
         fs::remove_file(&link).unwrap();
         append(&profile, &lines).unwrap();
         append(&profile, &lines).unwrap();
+        let saved = backup(&profile);
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "export EXISTING=yes");
+        assert_eq!(fs::metadata(saved).unwrap().mode() & 0o077, 0);
         assert!(append(&profile, &exports(Path::new("/OtherSDK")).unwrap()).is_err());
         assert_eq!(
             fs::read_to_string(&profile).unwrap(),

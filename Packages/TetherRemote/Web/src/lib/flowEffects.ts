@@ -52,6 +52,25 @@ interface Sample {
   candidates: Map<string, Candidate | null>;
   counts: Map<string, string>;
   hasInput: boolean;
+  controls: Map<string, { identity: string; checked: boolean }>;
+  layout: string;
+}
+
+export interface Transition {
+  id: string;
+  identity: string;
+  checked: boolean;
+}
+
+export function transition(id: string, before: Sample, after: Sample, later: Sample, elapsed: number): Transition | undefined {
+  if (!(elapsed >= 0 && elapsed <= 3000) || before.layout !== after.layout || after.layout !== later.layout) return;
+  const first = before.controls.get(id);
+  if (!first) return;
+  for (const sample of [after, later]) {
+    const item = sample.controls.get(id);
+    if (!item || item.identity !== first.identity || item.checked === first.checked) return;
+  }
+  return { id, identity: first.identity, checked: !first.checked };
 }
 
 export function intersect(first: Rect, second: Rect): Rect {
@@ -66,9 +85,22 @@ export function effectSample(tree: ElementTree): Sample | null {
   if (tree.omitted || !(width > 0 && height > 0)) return null;
   const candidates = new Map<string, Candidate | null>();
   const counts = new Map<string, string>();
+  const controls: Sample['controls'] = new Map();
+  const rows: TreeElement[] = [];
+  const ids = new Set<string>();
+  const repeated = new Set<string>();
   let hasInput = false;
+  let blocked = false;
   function visit(element: TreeElement, clip: Rect) {
     const { frame, identifier, role, label, traits, checked } = element;
+    const kind = roleKey(role) ?? '';
+    if (identifier) {
+      if (ids.has(identifier)) repeated.add(identifier);
+      ids.add(identifier);
+    }
+    if (element !== tree.root) rows.push(element);
+    if (/^(alert|dialog|sheet|keyboard|tabbar|tabbaritem)$/.test(kind)) blocked = true;
+    if (/^(tabbar|tabbaritem)$/.test(kind)) return;
     if (inputControl(element)) {
       hasInput = true;
       return;
@@ -78,6 +110,13 @@ export function effectSample(tree: ElementTree): Sample | null {
       const vertical = frame.y + frame.height / 2;
       if (horizontal >= clip.x && horizontal < clip.x + clip.width && vertical >= clip.y && vertical < clip.y + clip.height) {
         const id = safeIdentifier(identifier) && !/\d{4}/.test(identifier) ? identifier : undefined;
+        if (id && /^(switch|toggle|checkbox)$/.test(kind) && typeof checked === 'boolean'
+          && element.enabled === true && element.path && (!label || stableLabel(label))
+          && frame.x >= clip.x && frame.y >= clip.y && frame.x + frame.width <= clip.x + clip.width
+          && frame.y + frame.height <= clip.y + clip.height) {
+          controls.set(id, { checked, identity: JSON.stringify([width, height, element.path, role, label,
+            frame.x, frame.y, frame.width, frame.height]) });
+        }
         const text = stableLabel(label) ? label : undefined;
         if (text && /\p{N}/u.test(text)) {
           const shape = text.replace(/\p{N}+/gu, '#');
@@ -103,7 +142,25 @@ export function effectSample(tree: ElementTree): Sample | null {
     for (const key of candidates.keys()) if (key.startsWith('text:')) candidates.delete(key);
     counts.clear();
   }
-  return { width, height, candidates, counts, hasInput };
+  if (hasInput || blocked || controls.size > 64) controls.clear();
+  for (const id of repeated) controls.delete(id);
+  // A flat snapshot cannot tell which of two overlapping controls is on top.
+  // Keep only geometry and the names of eligible controls between samples.
+  for (const item of rows) {
+    const id = item.identifier;
+    if (!id || !controls.has(id) || !item.frame) continue;
+    const frame = item.frame;
+    if (rows.some(other => {
+      if (other === item || /^(application|window|group|scrollarea|list)$/.test(roleKey(other.role) ?? '')) return false;
+      if (!other.frame) return true;
+      const overlap = intersect(frame, other.frame);
+      return overlap.width > 0 && overlap.height > 0;
+    })) controls.delete(id);
+  }
+  const layout = controls.size ? JSON.stringify(rows.map(({ path, role, frame, enabled, identifier, label }) =>
+    [path, role, enabled, safeIdentifier(identifier) && identifier, stableLabel(label) && label,
+      frame?.x, frame?.y, frame?.width, frame?.height])) : '';
+  return { width, height, candidates, counts, hasInput, controls, layout };
 }
 
 export function suggestChanges(before: Sample, after: Sample, later: Sample): Change[] {
@@ -142,7 +199,8 @@ export function suggestChanges(before: Sample, after: Sample, later: Sample): Ch
 }
 
 export async function readChanges(before: Sample, read: () => Promise<ElementTree>, active: () => boolean,
-  wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)), onFirst?: (tree: ElementTree) => void): Promise<Change[] | null> {
+  wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)), onFirst?: (tree: ElementTree) => void,
+  onSettled?: (after: Sample, later: Sample) => void): Promise<Change[] | null> {
   await wait(450);
   if (!active()) return null;
   const tree = await read();
@@ -154,6 +212,7 @@ export async function readChanges(before: Sample, read: () => Promise<ElementTre
   if (!active()) return null;
   const later = effectSample(await read());
   if (!active() || !later || [after, later].some(sample => sample.width !== before.width || sample.height !== before.height)) return null;
+  onSettled?.(after, later);
   return suggestChanges(before, after, later);
 }
 

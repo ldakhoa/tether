@@ -286,7 +286,7 @@ function CompareFlow(target: ReviewTarget) {
       const { reviewSelector, reviewExpectation } = await import('./selectorReview.ts');
       const bytes = await file.arrayBuffer();
       const actions = steps.map(step => step.name);
-      if ('patch' in target) setReviews({ primary: reviewSelector(bytes, target.patch, actions) });
+      if ('patch' in target) setReviews({ primary: await reviewSelector(bytes, target.patch, actions) });
       else setReviews({
         primary: reviewExpectation(bytes, target.check, 'remove', actions),
         relaxed: target.check.numeric ? reviewExpectation(bytes, target.check, 'ignore-numbers', actions) : undefined,
@@ -354,6 +354,7 @@ function Suggestion({ yaml, patch, position, steps }: SelectorSuggestion & { pos
     <Snippet text={yaml} action="Copy Selector" description={`Suggestion ${position + 1}`} />
     {patch?.[0] && <details className="mt-1" onToggle={event => setOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-xs text-accent-text">Review patch<span className="sr-only"> for suggestion {position + 1}</span> · <code>{patch[0].path}</code></summary>
+      {!Object.hasOwn(patch[0], 'sourceSha256') && <p className="text-warning">This patch has no file revision. Check the original flow and review the target before using the copy.</p>}
       {open && <CompareFlow key={JSON.stringify([patch, steps.map(step => step.name)])} patch={patch} steps={steps} />}
       <details className="mt-2 text-xs">
         <summary className="text-secondary">JSON patch and CLI command</summary>

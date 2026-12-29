@@ -117,6 +117,35 @@ impl DeviceCapabilities {
     }
 }
 
+/// Where a worker and its devices are, as declared by the pool operator. This says nothing
+/// about the location an app sees, where its traffic leaves, or where data is kept.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceLocation {
+    Eu,
+    Us,
+}
+
+impl std::str::FromStr for DeviceLocation {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "eu" => Ok(Self::Eu),
+            "us" => Ok(Self::Us),
+            _ => Err("A device location must be eu or us."),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DeviceLocation {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        String::deserialize(input)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// Exact, public inventory labels for a readiness check. Keep these
 /// separate from capability flags, permissions and automatic placement.
 pub fn profile_traits(
@@ -138,6 +167,8 @@ pub fn profile_traits(
                     })
             }
             "metro" | "adb" | "play_services" => matches!(value, "yes" | "no"),
+            "device_location" => value.parse::<DeviceLocation>().is_ok(),
+            "egress" => matches!(value, "system_proxy" | "all_traffic"),
             // No host gives a lease a virtual machine of its own, so `vm` is a valid question that
             // no device answers.
             "isolation" => matches!(value, "single_use" | "host" | "vm"),
@@ -163,6 +194,14 @@ pub struct Requirements {
 }
 
 impl Requirements {
+    /// Take the optional requirements from a catalog or readiness query.
+    pub fn take(fields: &mut Map<String, Value>) -> Result<Self, &'static str> {
+        match fields.remove("require") {
+            Some(value) => Self::parse(value.as_str().unwrap_or_default()),
+            None => Ok(Self::default()),
+        }
+    }
+
     pub fn parse(text: &str) -> Result<Self, &'static str> {
         const INVALID: &str = "Check the requested device traits.";
         if text.len() > 512 {
@@ -274,6 +313,12 @@ fn valid_image_tag(text: &str) -> bool {
 }
 
 impl DeviceFilter {
+    /// Filters and exact requirements on the devices a worker could make.
+    pub fn catalog(mut fields: Map<String, Value>) -> Result<(Self, Requirements), &'static str> {
+        let requirements = Requirements::take(&mut fields)?;
+        Ok((Self::parse(&fields)?, requirements))
+    }
+
     pub fn parse(fields: &Map<String, Value>) -> Result<Self, &'static str> {
         let mut filter = Self::default();
         for (key, value) in fields {
@@ -634,6 +679,9 @@ mod tests {
             "retention=kept",
             "retention=discarded,form=watch",
             "isolation=vm",
+            "device_location=eu",
+            "device_location=us,egress=system_proxy",
+            "egress=all_traffic",
         ] {
             assert!(profile_traits(good).is_ok(), "{good}");
         }
@@ -643,6 +691,10 @@ mod tests {
             "modelKey=google/Pixel-9",
             "model_key=google/pixel-9",
             "retention=forever",
+            "device_location=US",
+            "device_location=any",
+            "device_location=eu,device_location=us",
+            "egress=proxy",
             "form=a/b",
         ] {
             assert!(profile_traits(bad).is_err(), "{bad}");

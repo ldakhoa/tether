@@ -134,6 +134,7 @@ async fn stalled(frame: Stall, cancel: bool) {
             let report = HostMessage::Devices {
                 devices: vec![],
                 capacity: None,
+                worker: None,
             };
             client
                 .send(Message::text(serde_json::to_string(&report).unwrap()))

@@ -269,6 +269,11 @@ exit 1 for failed checks and 0 otherwise. No hub URL or credentials are needed.
 
 ### Check and repair the services
 
+To see how desktop login affects a Mac, run `tether-fleet service availability --example`.
+Add `--json` for structured output. These [offline examples](fleet-operations.md#what-can-run-before-login-on-a-mac)
+show when the hub, workers, Simulator, streams and approvals can be available. They do not
+check or change any service.
+
 `tether-fleet doctor service` checks the hub, Mac and workers services of this user, as
 [`tether service`](fleet-operations.md#start-at-login) installed them. Besides what
 `tether service status` says, it fails on:
@@ -696,11 +701,13 @@ ignore query parameters. The current CLI and MCP server recheck each result.
 
 ```sh
 tether-fleet devices catalog --platform ios --min-os 26
+tether-fleet devices catalog --platform android --require 'device_location=us,abi=arm64-v8a'
 ```
 
 `devices catalog` lists devices that do not exist yet: every model and installed system that a
 disposable worker you may use could make a device of, with how many workers could (`workers`) and
-how many of them have no device now (`open`). It takes the filters of `devices list`; the MCP tool
+how many of them have no device now (`open`). Distinct images and declared locations have their own
+counts. It takes the filters of `devices list` and the `--require` traits of `devices explain`. The MCP tool
 `list_devices` answers the same with `catalog: true`. A worker is in it only when its operator
 [lets the hub have devices made](fleet-disposable-workers.md#slots-that-make-a-device-on-demand). To
 get one, [book it with `--create`](#have-a-device-made). A system that is installed nowhere is not
@@ -751,6 +758,11 @@ keys are `form`, `abi`, `image`, `gpu`, `modelKey`, `retention` and `network`. A
 `metro`, `adb` and `play_services`. Use `tag=ci` for a [tag](fleet-macs.md#tags), once for each tag
 the device must carry. Matching is case-sensitive. The JSON
 report identifies the source and actual value for each requested trait.
+Use `device_location=eu` or `device_location=us` for the worker's
+[declared physical location](fleet-device-control.md#device-location). Repeat the requirement
+when booking. Tags, network labels and storage policy are separate. Use `egress=system_proxy`
+to check whether an Android emulator offers the proxy. You still need to turn it on.
+`egress=all_traffic` is unsupported.
 For example, use `--require 'image=android-35.google_apis.arm64-v8a'`
 to match the exact Android catalog ID. A single-use worker can report
 `workerImage` and the Android ABI directly, and a running one on a Linux machine
@@ -939,6 +951,18 @@ with `bookingId` set to the request ID; an older hub also needs its `sessionId` 
 A booking cannot be attached twice. If an attach or action reply goes missing,
 inspect status and the device before proceeding. Never replay an uncertain action.
 
+To check an approved library build before booking, add `--preload-build 42` to
+`tether-fleet bookings create "$request" --session "$session" --revision "$revision"`.
+Use a booted simulator or emulator. The hub checks build 42 against the exact device before
+booking and at grant. An absent or closed build, an incompatible platform, target or known
+ABI, or a device that stopped can prevent the grant. Keep the same request ID and build
+on retry. A receipt's `preloadBuildId` records your request. No installation has been requested
+by that check. Importing a URL into the library needs separate approval.
+
+For React Native, check `metro` in the device list and `device.metro` on the reserved or
+recovered booking. [Prepare the route](fleet-files-and-ports.md#reach-a-development-server-from-the-app)
+on the client that holds the device.
+
 To install an approved library build as you attach, start Fleet MCP with
 `--allow-devices --allow-installs` and leave live sharing off. Choose a booted
 device with a compatible build. Pass its numeric `preloadBuildId` alongside
@@ -947,7 +971,10 @@ this device first. The Mac checks install permission after it grants the
 booking. Success returns `preloadedBuildId`. Launch the app separately.
 A refusal closes the connection and consumes the attachment. A lost reply
 may mean the build was installed. Check before taking any further action.
-With live sharing enabled, share the Watch link before calling `install_app`.
+For Watch, start with `--share-live` as well. Connect without `preloadBuildId` or
+`installUrl`, give the user `watchUrl`, then explicitly call `install_app` with the
+approved `buildId`. Fleet MCP refuses sharing together with `preloadBuildId` before
+it books or attaches a device.
 
 Use `tether-fleet bookings list` to find unfinished requests owned by this
 device token. Add `--run "$run"` to inspect one CI run. Fleet MCP with

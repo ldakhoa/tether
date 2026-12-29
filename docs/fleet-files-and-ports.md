@@ -156,6 +156,7 @@ takes an `action`:
 | `reverse` | Leads the device's `localhost:devicePort` to `localhost:localPort` on the agent's machine, for the apps of the device. Without `localPort` it is the same number. With `host` instead, as `api.internal:443`, it leads to that host ([below](#reach-a-private-host-from-the-app)). |
 | `forward` | Leads `localhost:localPort` on the agent's machine to `localhost:devicePort` on the device. Without `localPort` a free port is chosen; the answer says which. |
 | `list` | The rules of this hold, whether each is open, and why one ended or why its last connection went nowhere. |
+| `metro` | With permission, check the local Metro listener on 8081 and open or verify the private reverse rule for that port. Takes only `sessionId` and `action`. |
 | `close` | Ends the rule of `devicePort` in the `direction` given (`reverse` or `forward`), with its connections. |
 | `egress_on`, `egress_off` | With `--allow-egress`, leads the web traffic of a disposable Android emulator through the agent's machine, and ends that ([below](#lead-an-emulators-web-traffic-through-your-machine)). |
 
@@ -172,6 +173,23 @@ What goes through a port does not keep the hold from going idle: a page that rel
 otherwise hold a device for good. Opening and closing a rule counts, as every other call does.
 
 ### Reach a development server from the app
+
+The device list and `devices explain` show `metro.mechanism`, `prerequisites`,
+`preparation` and `next`. On a reserved booking, check `device.metro` again, including
+after a lost reply. A route marked `reverse` and `unprepared` still needs a listener and
+a rule on the actual hold. An operator label such as `metro=yes` cannot establish either.
+If the route is `unavailable`, choose an offer whose host, pool and any simulator sandbox
+allow port 8081. An older host can offer ordinary rules without confirming that specific port.
+
+With Fleet MCP and `--allow-ports`, connect the device and start Metro on the runner.
+With permission, call `device_ports` with the held `sessionId` and `action` set to `metro`.
+It asks only loopback port 8081 for `/status` and checks for `packager-status:running`
+without following redirects. It reports `prepared` only after that check and confirmation
+of the matching reverse rule. A different rule on that port stays in place. The check
+does not prove the device is booted or the app can load a bundle. If needed, boot the
+device and check Metro again before launching the app. The hub reports `check_client` while attached
+because only that client can verify its listener. A restart or lost hold can end a rule.
+Check the current hold before relying on it again.
 
 A React Native app asks `localhost:8081` for its code. With Metro running on the agent's machine:
 

@@ -249,6 +249,59 @@ outside the home folders; the unit names `ANDROID_HOME` from your environment, o
 `/opt/android-sdk`. It is a starting point: check it on your distribution before you rely on it, and
 read [what a leased app can reach](fleet-configuration.md#what-a-leased-app-can-reach).
 
+### What can run before login on a Mac?
+
+The supported Mac services start in the service account's desktop session. Unlocking the disk
+and connecting over SSH do not create that session. A hub running elsewhere can stay online
+while this Mac has no workers.
+
+```sh
+tether-fleet service availability --example
+tether-fleet service availability --example --json
+```
+
+These commands print **offline examples** on any platform. They check no machine, take no
+workers file and change no services. Exit 0 means the examples printed successfully. The JSON
+includes `example: true` and `preLoginSupported: false`. Use `tether-fleet doctor service` and
+`tether service status` to check the actual login services.
+
+Each example gives a next check and a rollback step. The hub column assumes a separate
+LaunchAgent in the same account. The worker column means that the pool can serve a verified
+Simulator session. A process ID alone proves neither.
+
+| Example state | Hub | Worker and Simulator | Stream | Approvals |
+| --- | --- | --- | --- | --- |
+| Boot, locked disk or restart | Unavailable | Unavailable | Unavailable | Unavailable |
+| Unlocked without a desktop session, including after logout | Login required | Login required | Login required | Login required |
+| Login, all checks passed | Healthy | Exclusive grant, readable UI, permitted action and clean release verified | Live frame verified | Owner approved the action |
+| Login, runtime missing | Can be healthy | Unavailable | Unavailable | Checked separately |
+| Login, permission missing | Can be healthy | Unavailable | Unavailable | Wait for the owner |
+| Login, no verified frame | Can be healthy | Can pass their checks | Unavailable | Checked separately |
+
+**Disposable Mac experiment for the operator.** Use a dedicated test Mac, a recovery operator
+at the console, a separate test pool and an explicitly approved reboot window. Keep FileVault
+and login policy unchanged. Never register a LaunchDaemon on a shared Mac. The example command
+cannot create a pre-login service.
+
+1. On the working login service, record the owner, settings and whether it was running. Save the
+   known-good login registration. Verify hub health, the worker, one grant, UI read, approved
+   action, stream and clean release. Drain the pool and confirm all guests were returned.
+2. Only with a separately reviewed experimental service, isolate the original login registration
+   so it cannot start a second owner. Reboot and record where disk unlock is required. If
+   unlocking also logs the user in, record pre-login as unverified.
+3. With the disk unlocked and before desktop login, check the hub and worker separately.
+   From an independent client request one private grant on the designated simulator, read its
+   UI, perform one permitted action, check a live frame and release it. Verify cleanup. Stop on
+   missing runtime, permission, ownership evidence or cleanup. Keep pre-login unavailable.
+4. Repeat at login, logout and restart, draining before each transition. Require fresh evidence
+   each time and verify only one owner of the pool. Record which checks required desktop login.
+
+**Rollback.** Keep new work blocked. Drain the trial, confirm cleanup, stop it and wait for
+its job and process to disappear. Remove only its unchanged registration. If a registration
+is unknown or edited, have the operator identify it before touching either job. Restore the
+saved login settings and previous running or stopped state. Confirm one owner, then repeat
+the checks on the login service before reopening the pool.
+
 ### Your own LaunchAgent or unit
 
 `tether service print` writes the unit Tether would install. To manage it yourself, save that text
@@ -355,8 +408,10 @@ tether-fleet doctor hub --hub https://fleet.example.com
 
 ## Back up and restore
 
-The state folder is the whole hub. It holds password and token hashes, builds and recordings, so
-protect a copy as you protect the hub. Stop the hub and copy the folder:
+The state folder holds the hub's database, accounts, password and token hashes, builds and
+recordings. Protect a copy as you protect the hub. Keep the matching hub version, settings files
+and [certificate files](fleet-access.md#import-a-certificate) with their permissions separately.
+Stop the hub and copy the folder to a new destination for each backup.
 
 ```sh
 tether service stop hub
@@ -364,8 +419,16 @@ ditto ~/.local/state/tether-hub /Volumes/Backup/tether-hub-2026-01-31
 tether service start hub
 ```
 
-To look at a backup without touching the running hub, start a second one on a copy of it. Never
-point two hubs at the same folder.
+A scheduled copy captures one point in time. Fleet has no continuous replication to another
+machine. Choose the interval from the amount of work you can lose. A successful nightly copy
+can still lose nearly 24 hours of changes. Missing a night can double that. Monitor the age of
+the last **verified** copy and alert before it passes your limit. Keep the previous copy until the
+next one passes a restore rehearsal. A backup taken during an upgrade alone gives no fixed interval.
+
+Before starting a restored hub, compare file counts, sizes and checksums with the stopped source.
+A readable database alone can still be missing builds. If the copy is incomplete, keep it aside
+and use the previous verified snapshot. For a rehearsal, work on a fresh copy with outbound
+traffic blocked and a loopback listener. Never point two hubs at the same folder.
 
 ```sh
 ditto /Volumes/Backup/tether-hub-2026-01-31 ~/restore-test
@@ -392,23 +455,24 @@ isolated and complete these checks.
 ### Rehearse a restore
 
 Rehearse a restore on a disposable loopback hub from a macOS checkout after
-`make standalone` (the test starts only the hub it builds). Use Node 24 or
-newer with `sqlite3` and `zip` installed.
+`make standalone`. The test starts only the hub in the local build. Use Node 24
+or newer with its built-in SQLite support and `zip` installed.
 
 ```sh
 Scripts/heavy.sh node --test --test-name-pattern='offline snapshot' Scripts/test-flow-fleet.mjs
 ```
 
-The test copies stopped hub state, revokes a synthetic token, checks
-refusal of an incompatible SQLite schema on a separate copy and restores
-the original snapshot. It compares downloaded build bytes and scans this
-small test backup for literal test credentials. The restored token works
-again until revoked. Outstanding invitations and password resets can also
-reappear, even after someone used or revoked them on the original hub.
+The rehearsal compares the files of a stopped hub with the snapshot and rejects an incomplete
+copy. It also checks that a newer synthetic schema prevents startup. After restoring to an empty
+folder, it checks SQLite integrity, app and build counts, downloaded build bytes and two members'
+access. The earlier role, token, invitation and password reset return with the snapshot. The
+test reconciles them and checks them again after a restart. It scans the small fixture for literal
+test credentials.
 
-The rehearsal checks link and token revocation before and after a restart.
-It uses one binary and a synthetic schema version. Rehearse your actual
-version pair and backup medium separately.
+The output gives copy and recovery times for this fixture. Recovery includes rechecking access
+after the restart. Measure with your own data volume, storage and version pair before setting a
+recovery target. For a rollback after migration, restore the earlier binary and its matching
+pre-upgrade snapshot together. Keep the later state aside for reconciliation.
 
 ## Pause agent admission for maintenance
 
@@ -532,7 +596,8 @@ active certificate with the configured one and check how it is renewed.
 If the alert summary is missing, open **Alerts** to check the configuration.
 
 Open **Resources → Booking usage** to compare completed bookings, device time and
-wait times by Mac, member, token or model. Select **Token** to compare refusal counts.
+[timings](#usage) by Mac, member, token, model, requested pool, platform or outcome.
+Select **Requests** and group by **Outcome** to include refusals and cancellations before a device was reserved.
 Each bar includes its value. A blank timing estimate means there are too few samples.
 The CSV uses the same grouping and period.
 
@@ -590,17 +655,81 @@ tether hub usage --since 30d --by member
 tether hub usage --since 24h --by token --csv > usage.csv
 ```
 
-Each booking that got its device leaves a row when it ends: the Mac, the device model, the
-token, its owner, how long it waited and connected, and how long it held the device. Each refused
-booking is counted per hour, token and reason. `usage` adds them up since `--since` (`90m`,
-`24h`, `7d`; the default is 7 days, at most 400 days) and groups them `--by mac` (the default),
-`member`, `token` or `model`: bookings, device time, refusals, and the median (p50) and 90th
-percentile (p90) of the wait and of the time to connect. A percentile needs at least 5 samples;
-below that it is empty (`null` in JSON). It works whether or not the hub runs.
+A request counts once when it ends. **Bookings** counts only those that reserved a device.
+A retry using the same booking ID on the same token replaces a previous refusal if it later
+finishes in the queue or gets a reservation. `usage` includes requests that ended
+in the last 7 days by default. Set `--since` to a duration such as `90m` or `24h`, up to `400d`.
+Group by `--by mac` (the default), `member`, `token`, `model`, `pool`, `platform` or `outcome`.
+Platform groups follow the booking filter. Both iOS and iPadOS count as `ios`.
+The pool is the one the request named. Earlier bookings, bookings without a named pool and
+bookings with `retention: none` have no pool recorded. A Mac can belong to several pools.
 
-The hub keeps 90 days of usage (`--usage-days`, from 1 to 400) and at most 200,000 finished
-bookings and other device sessions. Removing a token or a member keeps the figures, under the ID instead of the name. The
-figures hold IDs, model names and numbers only.
+**Booking usage** on the dashboard, `tether hub usage` and its CSV export give each stage its
+own sample count, median (p50) and 90th percentile (p90). A percentile needs five observations.
+With fewer, the command shows a dash, CSV leaves the cell empty and JSON gives `null`.
+An observed zero counts. A missing time contributes no sample.
+
+| Timing | What the hub measures |
+| --- | --- |
+| Queue | Time waiting for a reservation, excluding device creation. |
+| Attach | From the client's socket upgrade to opening the connection to the Mac. |
+| Ready | From the same upgrade to the Mac's ready response. |
+| Connect | Ready time when known, otherwise attach time. |
+| Boot reply | From sending the boot command to its reply. This alone cannot distinguish a cold start from a warm one. |
+| First reply | From the socket upgrade to forwarding the first command reply from the Mac, including an error reply. |
+| Request to first reply | From joining the queue to that reply, including preparation and the wait for the client. Earlier rows leave it unknown. |
+| Request to first successful reply | From joining the queue to the first forwarded command reply that reported success. Earlier failures count towards the wait. |
+| First frame | From the socket upgrade to the first frame the hub published. Some bookings never ask for a frame. |
+| Time to confirm cleanup | From the release request to the host's acknowledgement. With `retention: none`, from release or hold end to verified deletion on the same connection. |
+
+The stages can overlap. The first command reply must reach the client connection. The hub
+excludes the initial handshake, its own preparation commands and the disconnect reply. It
+counts a failure separately from a reply whose status is unknown. The hub checks the complete
+reply when it fits the existing 64 KiB relay buffer or the hub already decoded it for launch
+settings. A larger streamed reply, an unrecognised reply or an older record leaves the status
+unknown. An unknown reply before the first known success leaves that timing unknown too.
+A successful command reply alone cannot show whether the caller's work succeeded.
+
+The hub counts confirmed cleanups separately from observed releases. When a booking
+requires deletion, the worker confirms it after release for the device it claimed, on the
+original connection and with the same worker generation. A change to the device list, a
+notice from a different connection or a notice without this evidence adds no timing sample.
+A pending count means the hub was still waiting at its last update, which can survive a restart. If the
+wait ends without confirmation, the hub counts an unconfirmed release. Older rows can have no
+cleanup information. Each update applies only to the original booking.
+
+**Worker starts** count bookings that received a ready reply from a disposable worker.
+The hub checks the preparation reported by that worker against the state of the device
+when the hub sent the request. A warm Android virtual device, Android container or iOS
+x86sim worker had already started the device. A cold grant took a device that was shut
+down. Confirmed cold starts count only the cold grants with a successful boot reply,
+once per booking. A missing or failed boot reply leaves the grant in the cold count.
+Older workers, other hosts, incomplete grants and conflicting preparation reports count
+under **Unknown worker starts**. The hub never infers preparation from tags or speed.
+
+**Unused warm workers** have no booking. The totals show the time from the worker
+finishing startup until it stopped accepting claims, for workers retired without ever
+accepting one. The hub counts one verified retirement per generation. A crash or a
+missing interval supplies no time. Unclassified notices stay visible and an absent
+total is unknown. These figures cover only retained retirement events in the period
+(30 days by default with `--event-days`). They can cover less time than booking usage.
+CSV shows these figures on the total row only.
+
+Device time counts how long the lease was held, with an estimate from elapsed time
+less queue time when the exact duration is missing. It ends before any later cleanup.
+**Expired** counts queue waits, reservations and leases that timed out. Group requests by outcome
+to separate `queue-expired`, `declined`, `cancelled-before-grant` and `interrupted-before-grant`
+from the outcomes of reservations. Of these four, only the first two count as refusals.
+Requests without a reservation use the requested pool and platform when known. They contribute
+no lease time, missing frames or timing samples. Earlier and direct refusals without booking IDs
+are counted by hour, token and reason. They appear in total and token refusal counts and are
+excluded from the request count.
+
+The command also works while the hub is stopped. The hub keeps 90 days of usage
+(`--usage-days`, from 1 to 400) and at most 200,000 finished bookings and other device sessions.
+A separate limit of 200,000 requests without grants keeps refusals from evicting those sessions.
+It uses a hash of the token-scoped booking ID to recognise repeated endings. Removing a token
+or a member keeps the figures under the ID instead of the name.
 
 The same table keeps the device sessions that were no booking: an agent's hold taken without one,
 and a member's session in the browser, with the Mac, the device, the member, when it ran and why it

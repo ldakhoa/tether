@@ -17,8 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 use tokio_rustls::{TlsConnector, client::TlsStream};
-use tokio_tungstenite::client_async;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+use tokio_tungstenite::{WebSocketStream, client_async};
 
 const HOST: &str = "team.example.test";
 const ORIGIN: &str = "https://team.example.test:7443";
@@ -304,19 +304,82 @@ async fn request(address: SocketAddr, trusted: &Files, headers: &str) -> String 
     response
 }
 
-async fn until_serving(state: &State, wanted: &Value, error: bool) {
+async fn until_status(state: &State, ready: impl Fn(&Value) -> bool, reason: &str) {
     timeout(WAIT, async {
         loop {
-            let response = status::ask(state.0.path()).await.unwrap();
-            let active = &response["hub"]["https"];
-            if active["sha256"] == wanted["sha256"] && active["reload_error"].is_string() == error {
+            if ready(&status::ask(state.0.path()).await.unwrap()) {
                 return;
             }
+            // real-time: the local status socket reports snapshots, without a change stream.
             sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .expect("HTTPS rotation did not reach local status");
+    .expect(reason);
+}
+
+async fn until_serving(state: &State, wanted: &Value, error: bool) {
+    until_status(
+        state,
+        |response| {
+            let active = &response["hub"]["https"];
+            active["sha256"] == wanted["sha256"] && active["reload_error"].is_string() == error
+        },
+        "HTTPS rotation did not reach local status",
+    )
+    .await;
+}
+
+async fn connect_peer(
+    address: SocketAddr,
+    authority: &str,
+    trusted: &Files,
+    token: &str,
+) -> WebSocketStream<TlsStream<TcpStream>> {
+    let mut upgrade = format!("wss://{authority}{CONTROL_PATH}")
+        .into_client_request()
+        .unwrap();
+    upgrade
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut control, _) = client_async(upgrade, secure(address, trusted).await.unwrap())
+        .await
+        .unwrap();
+    let hello = HostMessage::Hello {
+        protocol: PROTOCOL_VERSION,
+        tether_version: "0.0.0".into(),
+        features: Vec::new(),
+        machine: None,
+    };
+    control
+        .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+        .await
+        .unwrap();
+    let reply = timeout(WAIT, control.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        serde_json::from_str::<HubMessage>(reply.to_text().unwrap()).unwrap(),
+        HubMessage::Welcome { .. }
+    ));
+    control
+}
+
+async fn until_connected(state: &State, id: &str, connected: bool) {
+    until_status(
+        state,
+        |view| {
+            view["hosts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|host| host["id"] == id && host["connected"] == connected)
+        },
+        "WSS host connection did not reach local status",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -348,6 +411,7 @@ async fn live_https_and_wss_share_admission_and_survive_certificate_rotation() {
         assert!(command::start(&invalid, None).await.is_err());
     }
     let (host, token) = admin::add_host(&settings.open_state().unwrap(), "Peer").unwrap();
+    let (peer, other_token) = admin::add_host(&settings.open_state().unwrap(), "Second").unwrap();
     let hub = command::start(&settings, None).await.unwrap();
     until_serving(&state, &first, false).await;
     assert!(secure(address, &two).await.is_err());
@@ -369,40 +433,19 @@ async fn live_https_and_wss_share_admission_and_survive_certificate_rotation() {
             .await
             .starts_with("HTTP/1.1 403")
     );
-    let mut upgrade = format!("wss://{authority}{CONTROL_PATH}")
+    let upgrade = format!("wss://{authority}{CONTROL_PATH}")
         .into_client_request()
         .unwrap();
-    let refusal = client_async(upgrade.clone(), secure(address, &one).await.unwrap())
+    let refusal = client_async(upgrade, secure(address, &one).await.unwrap())
         .await
         .unwrap_err();
     assert!(
         matches!(refusal, tokio_tungstenite::tungstenite::Error::Http(response) if response.status()==401)
     );
-    upgrade
-        .headers_mut()
-        .insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let (mut control, _) = client_async(upgrade, secure(address, &one).await.unwrap())
-        .await
-        .unwrap();
-    let hello = HostMessage::Hello {
-        protocol: PROTOCOL_VERSION,
-        tether_version: "0.0.0".into(),
-        features: Vec::new(),
-        machine: None,
-    };
-    control
-        .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-        .await
-        .unwrap();
-    let reply = timeout(WAIT, control.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        serde_json::from_str::<HubMessage>(reply.to_text().unwrap()).unwrap(),
-        HubMessage::Welcome { .. }
-    ));
+    let mut control = connect_peer(address, &authority, &one, &token).await;
+    let mut reconnecting = connect_peer(address, &authority, &one, &other_token).await;
+    reconnecting.close(None).await.unwrap();
+    until_connected(&state, &peer.id, false).await;
     let second = state.invoke("replace", &origin, &[&two.cert, &two.key, &two.cert], true);
     until_serving(&state, &second, false).await;
     assert!(secure(address, &one).await.is_err());
@@ -411,6 +454,12 @@ async fn live_https_and_wss_share_admission_and_survive_certificate_rotation() {
             .await
             .starts_with("HTTP/1.1 200")
     );
+    // Another client can rejoin over WSS with the rotated identity while the first stays online.
+    let mut rejoined = connect_peer(address, &authority, &two, &other_token).await;
+    until_connected(&state, &peer.id, true).await;
+    until_connected(&state, &host.id, true).await;
+    rejoined.close(None).await.unwrap();
+
     // A damaged manifest can neither evict a valid in-memory identity nor
     // silently install an unchecked one.
     let valid = state.manifest();

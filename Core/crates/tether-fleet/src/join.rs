@@ -336,6 +336,33 @@ impl World<'_> {
         Ok(())
     }
 
+    /// An unattended rerun must not replace a saved package with the newest image
+    /// or spread the remaining image over the slots of a missing one.
+    fn check_saved_images(&self, choice: &Choice, adding: bool) -> Result<(), Failure> {
+        let missing = choice
+            .android
+            .iter()
+            .find(|package| !self.images.iter().any(|image| image.package() == **package));
+        let why = match missing {
+            Some(package) => format!("The saved Android image {package:?} is no longer installed."),
+            None if choice.android.is_empty() => "No Android image was saved.".to_owned(),
+            None => return Ok(()),
+        };
+        let service = if self.is_served() {
+            "The workers service is still running with its previous settings and permissions."
+        } else {
+            "No service was started. The previous settings and permissions are unchanged."
+        };
+        let link = if adding {
+            " The link was not used."
+        } else {
+            ""
+        };
+        Err(failed(format!(
+            "{why} {service}{link} Restore the saved images or select installed versions with --android. To stop lending, use tether-fleet join leave."
+        )))
+    }
+
     /// Refuses what could not work, before the link is used.
     fn check_machine(&self, devices: usize) -> Result<(), Failure> {
         let mut problems: Vec<String> = (self.checks)()
@@ -385,6 +412,12 @@ impl World<'_> {
             self.check_machine(devices)?;
         } else {
             self.check_images()?;
+        }
+        if request.yes
+            && request.android.is_none()
+            && let Some(saved) = &record
+        {
+            self.check_saved_images(&saved.choice, link.is_some())?;
         }
         let no_service = self.service.missing();
         let before = record.as_ref().map_or_else(
@@ -477,7 +510,7 @@ impl World<'_> {
                 .filter(|package| self.images.iter().any(|image| image.package() == *package))
                 .collect(),
         };
-        // The same image twice is one, and nothing left means the newest.
+        // The guided menu starts on the newest image if none of the previous ones remain.
         let mut seen = std::collections::BTreeSet::new();
         android.retain(|package| seen.insert(package.clone()));
         if android.is_empty() {

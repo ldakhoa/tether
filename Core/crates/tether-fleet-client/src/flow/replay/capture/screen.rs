@@ -17,8 +17,15 @@ pub(crate) fn read() -> Request {
 }
 
 pub(crate) fn parse(text: &str) -> Option<Snapshot> {
-    let tree: Snapshot = serde_json::from_str(text).ok()?;
-    (tree.screen.width > 0.0 && tree.screen.height > 0.0).then_some(tree)
+    #[derive(serde::Deserialize)]
+    struct Read {
+        #[serde(flatten)]
+        tree: Snapshot,
+        #[serde(default)]
+        omitted: usize,
+    }
+    let Read { tree, omitted } = serde_json::from_str(text).ok()?;
+    (omitted == 0 && tree.screen.width > 0.0 && tree.screen.height > 0.0).then_some(tree)
 }
 
 pub(super) fn viewport(tree: &Snapshot) -> [f64; 2] {
@@ -89,6 +96,7 @@ fn at_point(tree: &Snapshot, point: [f64; 2]) -> Option<&Element> {
     let mut hit: Option<&Element> = None;
     let mut area = f64::INFINITY;
     let mut wheel = false;
+    let mut actions = 0;
     for item in &tree.elements {
         let Some(frame) = item.visible_frame.or(item.frame) else {
             continue;
@@ -105,7 +113,14 @@ fn at_point(tree: &Snapshot, point: [f64; 2]) -> Option<&Element> {
         {
             continue;
         }
-        wheel |= role_key(&item.role) == "pickerwheel";
+        let role = role_key(&item.role);
+        wheel |= role == "pickerwheel";
+        if matches!(
+            role.as_str(),
+            "button" | "link" | "switch" | "toggle" | "checkbox"
+        ) {
+            actions += 1;
+        }
         let size = frame.width * frame.height;
         if size < area {
             area = size;
@@ -114,7 +129,13 @@ fn at_point(tree: &Snapshot, point: [f64; 2]) -> Option<&Element> {
             hit = None;
         }
     }
-    hit.filter(|item| !wheel || role_key(&item.role) == "pickerwheel")
+    hit.filter(|item| {
+        if wheel {
+            role_key(&item.role) == "pickerwheel"
+        } else {
+            actions <= 1
+        }
+    })
 }
 
 fn fraction(tree: &Snapshot, point: [f64; 2]) -> Option<Value> {
@@ -124,6 +145,37 @@ fn fraction(tree: &Snapshot, point: [f64; 2]) -> Option<Value> {
         .iter()
         .all(|part| (0.0..=1.0).contains(part))
         .then(|| json!(normalized))
+}
+
+fn relative(item: &Element, point: [f64; 2]) -> Option<[f64; 2]> {
+    let frame = item.frame?;
+    let place = [
+        (point[0] - frame.x) / frame.width,
+        (point[1] - frame.y) / frame.height,
+    ];
+    place
+        .iter()
+        .all(|part| (0.0..=1.0).contains(part))
+        .then(|| place.map(|part| (part * 10000.0).round() / 10000.0))
+}
+
+fn visible_place(tree: &Snapshot, item: &Element, place: [f64; 2]) -> bool {
+    let Some(frame) = item.frame else {
+        return false;
+    };
+    let clip = item.visible_frame.unwrap_or(frame);
+    let x = frame.x + frame.width * place[0];
+    let y = frame.y + frame.height * place[1];
+    item.enabled
+        && frame.width > 0.0
+        && frame.height > 0.0
+        && clip.width > 0.0
+        && clip.height > 0.0
+        && place.iter().all(|part| (0.0..=1.0).contains(part))
+        && (0.0..=tree.screen.width).contains(&x)
+        && (0.0..=tree.screen.height).contains(&y)
+        && (clip.x..=clip.x + clip.width).contains(&x)
+        && (clip.y..=clip.y + clip.height).contains(&y)
 }
 
 pub(super) fn gesture(
@@ -165,18 +217,38 @@ pub(super) fn gesture(
         at_point(tree, position)
     } else {
         let reference = args.get("ref")?.as_str()?;
-        tree.elements
+        let mut matches = tree
+            .elements
             .iter()
-            .find(|item| item.reference == reference)
+            .filter(|item| item.reference == reference);
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(first)
     };
     let withheld = named
         .as_ref()
         .is_some_and(|value| super::contains_private(value, private))
         || item.is_some_and(|element| hidden(element, private));
-    let selector = if withheld {
+    let derived = point.and_then(|point| relative(item?, point));
+    let selector = if withheld || (point.is_some() && derived.is_none()) {
         None
     } else {
         named.or_else(|| anchor(tree, item?))
+    };
+    // An explicit place belongs to this one named element. Never turn a
+    // rejected offset into a centre press or a point on a different widget.
+    let at = if let Some(value) = args.get("at") {
+        let place = serde_json::from_value::<[f64; 2]>(value.clone()).ok()?;
+        if selector.is_none() || point.is_some() || !visible_place(tree, item?, place) {
+            return None;
+        }
+        Some(value.clone())
+    } else if let (Some(place), Some(_)) = (derived, &selector) {
+        (place != [0.5, 0.5]).then(|| json!(place))
+    } else {
+        None
     };
     let target = selector.or_else(|| {
         let position = point.or_else(|| Some([item?.center.horizontal, item?.center.vertical]))?;
@@ -192,8 +264,12 @@ pub(super) fn gesture(
     };
     if fragile {
         value["viewport"] = json!(viewport(tree));
+    } else if let Some(place) = at {
+        value[name]["at"] = place;
     }
     let mut step = CapturedStep::new(name, value);
+    step.review =
+        fragile || item.is_none_or(|item| is_switch(item) || !item.enabled || item.frame.is_none());
     step.withheld = withheld;
     step.secure_tap = item
         .is_some_and(|item| item.secure == Some(true) || role_key(&item.role) == "securetextfield");
@@ -207,6 +283,7 @@ pub(super) fn reanchor(step: &Value, tree: &Snapshot, private: &Private) -> Opti
     } else {
         changed.get_mut("long_press")?.get_mut("target")?
     };
+    let at = selector.as_object_mut()?.remove("at");
     let item = unique(tree, selector.clone())?;
     if hidden(item, private) {
         return None;
@@ -216,7 +293,152 @@ pub(super) fn reanchor(step: &Value, tree: &Snapshot, private: &Private) -> Opti
         return None;
     }
     *selector = replacement;
+    if let Some(place) = at {
+        selector["at"] = place;
+    }
     Some(changed)
+}
+
+fn is_switch(item: &Element) -> bool {
+    matches!(
+        role_key(&item.role).as_str(),
+        "switch" | "toggle" | "checkbox"
+    )
+}
+
+fn control<'a>(step: &CapturedStep, tree: &'a Snapshot) -> Option<&'a Element> {
+    let target = step.value.get("tap")?;
+    let id = target.get("id")?.as_str()?;
+    if !tree.checked_tap
+        || target.get("at").is_some()
+        || step.block.is_some()
+        || step.value.get("expect").is_some()
+        || step.withheld
+        || !usable(id)
+    {
+        return None;
+    }
+    let item = unique(tree, target.clone())?;
+    let frame = item.frame?;
+    let reference = item.reference.strip_prefix("@e")?;
+    if !is_switch(item)
+        || item.checked.is_none()
+        || item.secure == Some(true)
+        || reference.starts_with('0')
+        || reference.parse::<u64>().is_err()
+        || !tether_core::ax_refs::is_element_ref(&item.reference)
+        || !visible_place(tree, item, [0.0, 0.0])
+        || !visible_place(tree, item, [1.0, 1.0])
+    {
+        return None;
+    }
+    for other in &tree.elements {
+        if std::ptr::eq(other, item) {
+            continue;
+        }
+        let role = role_key(&other.role);
+        if other.reference == item.reference
+            || other.identifier == item.identifier
+            || matches!(
+                role.as_str(),
+                "alert" | "dialog" | "sheet" | "keyboard" | "tabbar"
+            )
+        {
+            return None;
+        }
+        if matches!(
+            role.as_str(),
+            "window" | "application" | "group" | "scrollarea" | "list"
+        ) {
+            continue;
+        }
+        let other = other.visible_frame.or(other.frame)?;
+        if other.x < frame.x + frame.width
+            && frame.x < other.x + other.width
+            && other.y < frame.y + frame.height
+            && frame.y < other.y + other.height
+        {
+            return None;
+        }
+    }
+    Some(item)
+}
+
+pub(crate) fn watch_switch(step: &CapturedStep, before: &Snapshot, reply: &str) -> bool {
+    step.review
+        && control(step, before).is_some()
+        && tether_core::tools::reach::receipt(reply).is_some()
+}
+
+// The agent tree is flat. Exclude named buttons and captions contained in
+// system chrome as well as the keyboard and tab bar rows themselves.
+pub(super) fn transient(tree: &Snapshot) -> impl Fn(&Element) -> bool {
+    let frames: Vec<_> = tree
+        .elements
+        .iter()
+        .filter(|item| matches!(role_key(&item.role).as_str(), "keyboard" | "tabbar"))
+        .filter_map(|item| item.visible_frame.or(item.frame))
+        .take(17)
+        .collect();
+    move |item| {
+        matches!(
+            role_key(&item.role).as_str(),
+            "keyboard" | "key" | "keycap" | "tabbar" | "tabbaritem"
+        ) || frames.len() > 16
+            || frames.iter().any(|frame| {
+                (frame.x..frame.x + frame.width).contains(&item.center.horizontal)
+                    && (frame.y..frame.y + frame.height).contains(&item.center.vertical)
+            })
+    }
+}
+
+/// Both observations must independently describe the same unmoved control.
+/// A ref only identifies a row within one read and may be renumbered.
+pub(crate) fn confirm_switch(
+    step: &mut CapturedStep,
+    before: &Snapshot,
+    after: &Snapshot,
+    later: &Snapshot,
+    elapsed: std::time::Duration,
+) {
+    if elapsed > std::time::Duration::from_secs(3) {
+        return;
+    }
+    let Some(first) = control(step, before) else {
+        return;
+    };
+    for tree in [after, later] {
+        let Some(item) = control(step, tree) else {
+            return;
+        };
+        if !before.same_layout(tree)
+            || before
+                .elements
+                .iter()
+                .zip(&tree.elements)
+                .any(|(old, new)| {
+                    old.identifier != new.identifier
+                        || old.label != new.label
+                        || old.enabled != new.enabled
+                })
+            || first.role != item.role
+            || first.frame != item.frame
+            || first.visible_frame != item.visible_frame
+            || first.label != item.label
+            || first.identifier != item.identifier
+            || first.checked == item.checked
+        {
+            return;
+        }
+    }
+    let action = if first.checked == Some(false) {
+        "turn_on"
+    } else {
+        "turn_off"
+    };
+    step.action = action.into();
+    step.value = json!({(action):step.value["tap"]});
+    step.review = false;
 }
 
 pub(super) fn effects(
@@ -247,8 +469,9 @@ pub(super) fn effects(
     }
     let mut old = Vec::new();
     let mut appeared = Vec::new();
+    let transient = transient(after);
     for item in &after.elements {
-        if hidden(item, private) || item.secure == Some(true) || item.focused {
+        if hidden(item, private) || item.secure == Some(true) || item.focused || transient(item) {
             continue;
         }
         let (id, label) = names(item);

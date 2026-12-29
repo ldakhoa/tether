@@ -128,6 +128,13 @@ match. Fleet refuses such a pair and keeps the current certificate selected. Mov
 `acme/certificates` aside, so that the account stays, and run the command again. That
 orders a new certificate.
 
+If DNS services are unavailable, check `tether-hub access status --json` before retrying.
+A still-valid certificate can keep serving. For an offline replacement, use a versioned chain
+and matching key from your private authority for the same origin. Use [import](#import-a-certificate)
+for the first certificate or [replace](#rotate-and-restore) for an existing selection. Make sure
+clients can resolve that name privately and already trust the authority. Without a valid chain,
+keep external access closed and use the loopback listener for local checks.
+
 ## Serve HTTPS on a private network
 
 Use the address of one loopback, LAN, private IPv6 or private overlay interface
@@ -158,8 +165,9 @@ After a rotation, compare `tether-hub access status --json` with the running hub
 `tether-hub status --json`. The latter reports `hub.https.listen`, `sha256`,
 `expires` and `reload_error`. The hub checks the selection every two seconds.
 Already connected clients keep their sockets. New connections use the validated
-replacement. A failed reload keeps the last good certificate in memory until it
-expires. New TLS handshakes then fail until the operator selects a valid one.
+replacement. Check an existing WebSocket connection and reconnect a second authorized client
+with normal certificate verification. A failed reload keeps the last good certificate in memory
+until it expires. New TLS handshakes then fail until the operator selects a valid one.
 
 To return to a separate proxy, restart without `--https` or `TETHER_HUB_HTTPS`
 and leave the public origin unchanged. Check the proxy before retiring the old

@@ -285,6 +285,7 @@ async fn a_noisy_minute_keeps_the_place_of_an_update_and_what_did_not_fit_is_tol
         label: "one",
         connection,
         previous_end: None,
+        worker: None,
     };
     let at = tokio::time::Instant::now();
     (shared.operations.reports).receive(&shared.notices.events, &from, noise, 0, at);

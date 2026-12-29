@@ -24,6 +24,9 @@ use tether_hub_link::{
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 
+#[path = "real_hub/two_host.rs"]
+mod two_host;
+
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 // MARK: The stand-in Mac

@@ -199,7 +199,9 @@ public final class BuildModel {
         }
         let outcome: Result<BuildResult, any Error>
         do {
-            let result = try await service.buildAndRun(request, on: session) { event in
+            let result = try await service.buildAndRun(request, on: session) { [device = session.device.id] event in
+                // The build itself leaves the screen alone; the install and the launch do not.
+                if event == .step(.installing) || event == .step(.launching) { PersonInput.shared.note(device) }
                 continuation.yield(event)
             }
             outcome = .success(result)

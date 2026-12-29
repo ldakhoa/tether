@@ -341,8 +341,9 @@ the answer is a sentence of the hub for that kind of failure, not the Mac's own 
 `launch_app` also takes `arguments` (named strings, numbers or booleans, restarting the app, with the same rules as
 a flow's launch) and `wait_seconds` (1 to 120, default 30), how long to wait for the app to draw. It returns as soon
 as the app has drawn. `tap` takes `at: [x, y]` beside a selector or `ref` to touch another place than the center
-of the element, as fractions of its size from 0 to 1. While a flow is being captured, `tap` refuses `at`:
-a recorded step would replay at the center.
+of the element, as fractions of its size from 0 to 1. Capture keeps this location for both taps
+and holds. If the recorder cannot identify a unique element and confirm that the location is in
+its visible frame, it refuses the offset before sending input.
 
 `open_url` opens a link on the held device, `terminate_app` ends an app a person installed (never a system app)
 and `rotate` turns the device to an `orientation`. The Mac must support app control; an older Mac or hub is
@@ -601,6 +602,8 @@ running: it applies to the next request.
 | `queue-per-mac` | 1 to 256 | 32 | Requests waiting for one Mac. |
 | `queue-per-account` | 1 to 64 | 4 | Requests one account has waiting for one Mac. |
 | `devices-per-account` | 1 to 256, or `off` | `off` | Devices one account holds at once over all Macs and tokens. Held and attaching bookings count; attended sessions and one-shot inspections do not. A request over the limit stays queued until the account has room, blocks no other account, and ends with the usual queue timeout. Direct refusals say "Your account already holds as many devices as this hub allows at once. Let one go, or wait." |
+| `ios-devices-per-account` | 1 to 256, or `off` | `off` | iOS and iPadOS devices together. The account also needs room under any overall limit. |
+| `android-devices-per-account` | 1 to 256, or `off` | `off` | Android devices. The same account can still hold an iPhone if both the iOS limit and the overall limit allow it. |
 | `booking-records` | 1 hour to 24 hours | 1 hour | How long an ended booking and its ID are remembered, so that a repeated request gets the same answer. The hub's quotas on bookings and closed runs count the last hour whatever this says. |
 | `booking-records-max` | 1000 to 100000 | 16384 | The ended bookings the hub remembers at once; the oldest ones older than an hour go first. It also bounds the booking records of one hour beside which a run can still be closed. |
 | `inspection-release-wait` | 1 second to 1 minute | 10 seconds | How long the hub waits for a Mac to say it has let an inspected device go, [after an inspection](#read-a-virtual-device-over-http). |
@@ -778,7 +781,11 @@ keeps its original audience.
 
 The hub checks Watch credentials every second, even while a publisher is idle.
 Revoking a device token or the linked run's writer token ends its Watch for all
-viewers. Signing out closes only that browser session's view. A stalled connection
+viewers. Signing out closes only that browser session's view. Watch checks
+for sign-out on reconnect, at the end of a session and when returning to an ended
+tab. If signed out, it clears the picture, activity and exports in that tab.
+After 30 seconds of silence from the source, Watch and Live Grid show **Waiting
+for updates**. They can resume on the same connection. A stalled connection
 may close before the page receives the end notice. Ending a feed cannot recall
 data already delivered to a viewer.
 
@@ -924,6 +931,30 @@ A trait the Mac could not measure is left out, never guessed. An emulator that i
 and one that has just booted gets it a moment after its first listing. A Mac from before these
 traits reports none. `require` then answers `unreported` and a booking is refused, unless the operator
 declared the trait in a profile.
+
+### Device location
+
+The hub operator can add `"device_location": "eu"` or `"device_location": "us"` to a Mac's
+entry in `device-pools.json`. Use the physical location of the worker. This declaration applies
+to its devices and to devices it could make. Omit the field when the location is unknown.
+Repeated fields, other values and attempts to set it in a device profile are invalid.
+
+```sh
+tether-fleet devices explain --platform android --require 'device_location=eu,tag=ci' --json
+tether-fleet devices catalog --require 'device_location=us,abi=arm64-v8a' --json
+```
+
+Keep the same `require` when booking a particular device or use `match.require` when the hub
+chooses one. The hub checks the declaration again before granting the booking. A missing value
+is unknown and a different value is incompatible. Neither satisfies a location requirement.
+Tags, pool names, GPS settings and network labels never establish the location.
+
+Device location says nothing about where data is kept or where traffic leaves the network.
+Use `egress=system_proxy` to require that a disposable Android emulator offers
+[a system proxy](fleet-files-and-ports.md#lead-an-emulators-web-traffic-through-your-machine).
+This checks availability only. Allow ports and egress when connecting, then run
+`tether-fleet device egress on` before starting the app. Apps can ignore the proxy, and it
+cannot carry UDP or QUIC. The stronger requirement `egress=all_traffic` is unsupported.
 
 ### Device profiles
 

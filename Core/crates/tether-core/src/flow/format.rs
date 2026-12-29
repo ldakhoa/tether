@@ -85,6 +85,7 @@ pub enum Action {
         until: Option<Selector>,
     },
     Assert(Condition),
+    SetChecked(super::condition::Checked),
     /// Take the device off the network, or bring it back. It has no tool of its own: only a runner
     /// that checked the device first, reads each change back and undoes it at the end takes it.
     Network {
@@ -265,6 +266,10 @@ impl Step {
             ));
         }
         let action = match name.as_str() {
+            "turn_on" | "turn_off" => Action::SetChecked(super::condition::Checked {
+                selector: Selector::parse(args)?,
+                expected: name == "turn_on",
+            }),
             "field_value" => Action::Assert(Condition::field_value(args)?),
             "visible" | "absent" => Action::Assert(Condition::selector(&name, args)?),
             "network" => Action::Network {

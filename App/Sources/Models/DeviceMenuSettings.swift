@@ -57,7 +57,9 @@ final class DeviceMenuSettings {
         guard let id = deviceID, let registry, let previous = state else { return }
         state = previous.applying(setting)
         do {
-            try await registry.session(for: id).apply(setting)
+            let session = try await registry.session(for: id)
+            PersonInput.shared.note(id)
+            try await session.apply(setting)
         } catch {
             if deviceID == id { state = previous }
         }

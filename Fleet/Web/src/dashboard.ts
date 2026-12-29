@@ -228,6 +228,7 @@ export interface BuildRow {
   edit: (() => void) | null;
   test: (() => void) | null;
   schedule: (() => void) | null;
+  previewDeletion?: (() => void) | null;
   remove?: (() => void) | null;
 }
 
@@ -290,7 +291,7 @@ export interface RunSummary extends Outcome {
 
 export interface SelectorSuggestion {
   yaml: string;
-  patch?: [{ op: 'replace'; path: string; value: Record<string, string | boolean | number> }];
+  patch?: [{ op: 'replace'; path: string; sourceSha256?: string; value: Record<string, string | boolean | number> }];
 }
 
 export interface FailedExpectation {

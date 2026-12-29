@@ -18,6 +18,7 @@
 //! - The service manager is reached through a [`manager::System`], which tests replace with a
 //!   stand-in: no test loads a unit on the machine that runs it.
 
+pub mod availability;
 pub mod command;
 pub mod environment;
 pub mod files;

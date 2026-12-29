@@ -23,6 +23,7 @@ buildLibrary = (() => {
   let snapshot = null;
   let testing = null;
   let transfer = null;
+  let deletionDialog = null;
   let takeDrop = null;
   let maxBuildBytes = 0;
   let maxUnpackedBytes = 0;
@@ -41,7 +42,9 @@ buildLibrary = (() => {
   };
 
   async function api(path, method = 'GET', data, signal) {
-    const options = { method, cache: 'no-store', signal };
+    // Closing a dialog can stop a read. A confirmed schedule change may already
+    // have reached the hub, so discard only its late reply.
+    const options = { method, cache: 'no-store', signal: method === 'GET' ? signal : undefined };
     if (data instanceof FormData) options.body = data;
     else if (data) {
       options.headers = { 'Content-Type': 'application/json' };
@@ -49,7 +52,7 @@ buildLibrary = (() => {
     }
     const response = await fetch(`/api/v1/${path}`, options);
     if (response.status === 401) {
-      await signedOut(response);
+      if (!signal?.aborted) await signedOut(response);
       throw new Error('Sign in to open the library.');
     }
     if (!response.ok) {
@@ -87,6 +90,7 @@ buildLibrary = (() => {
   }
 
   function present(heading, action, handler) {
+    clearDeletionDialog();
     transfer?.abort();
     resetControls();
     submit = handler;
@@ -201,6 +205,7 @@ buildLibrary = (() => {
   }
 
   function closeDialog() {
+    clearDeletionDialog();
     // Remove signed links synchronously, including when another account takes over.
     fields.replaceChildren();
     takeDrop = null;
@@ -210,6 +215,7 @@ buildLibrary = (() => {
   dialog.oncancel = event => {
     if (get('library-submit').disabled) event.preventDefault();
     else {
+      clearDeletionDialog();
       fields.replaceChildren();
       takeDrop = null;
     }
@@ -519,7 +525,7 @@ buildLibrary = (() => {
   function compatible(build, device) {
     if (build.target === 'device') return false;
     return build.platform === 'ios' ? ['iOS', 'iPadOS'].includes(device.platform) && device.kind === 'simulator'
-      : build.platform === 'android' && device.platform === 'android' && device.kind !== 'physical';
+      : build.platform === 'android' && ['android', 'Android'].includes(device.platform) && device.kind === 'emulator';
   }
 
   function buildDevice(device, host, fleet) {
@@ -628,6 +634,61 @@ buildLibrary = (() => {
       : `No matching ${systems[build.platform]} device is available.`), list);
   }
 
+  function clearDeletionDialog() {
+    if (!deletionDialog) return;
+    deletionDialog.abort();
+    deletionDialog = null;
+    submit = null;
+  }
+
+  function reviewing(build) {
+    return editable && current === build && snapshot?.review?.id === build.id && !get('builds').hidden
+      && new URLSearchParams(location.search).get('build') === String(build.id);
+  }
+
+  async function previewDeletion(build) {
+    if (!reviewing(build)) return;
+    present(`Deletion preview for build #${build.id}`, '', null);
+    cancel.textContent = 'Close';
+    cancel.focus();
+    feedback('Checking this build…', false, 'library-feedback');
+    deletionDialog = new AbortController();
+    const { signal } = deletionDialog;
+    try {
+      const result = await api(`builds/${build.id}/deletion-preview`, 'GET', undefined, signal);
+      if (signal.aborted || !reviewing(build)) return;
+      const fresh = result?.build;
+      const keys = ['id', 'app_id', 'name', 'platform', 'bundle_id', 'target', 'uploaded_at', 'bytes',
+        'version_name', 'build_number', 'version_label', 'status_label', 'delete_after'];
+      if (!fresh || keys.some(key => fresh[key] !== build[key])
+        || fresh.binary?.version_name !== build.binary.version_name || fresh.binary?.build_number !== build.binary.build_number) {
+        throw new Error('This build changed. Reopen it to check the latest version.');
+      }
+      const counts = ['siblings', 'comments', 'images', 'recordings', 'runs', 'running', 'screenshots', 'videos', 'deliveries'];
+      if (counts.some(key => !Number.isSafeInteger(result[key]) || result[key] < 0)
+        || result.images > result.comments || result.running > result.runs || result.liveUse !== 'unknown') {
+        throw new Error('Unable to read this deletion preview.');
+      }
+      const item = buildRow(build);
+      const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+      const { siblings, comments, images, recordings, runs, running, screenshots, videos, deliveries } = result;
+      fields.append(element('strong', '', `${build.name} · ${item.title}`),
+        element('div', 'detail', `${item.status} · ${bytes(build.bytes)} archive`));
+      if (item.original) fields.append(element('div', 'detail', item.original));
+      if (item.deletion) fields.append(element('div', 'detail countdown', item.deletion));
+      if (running) fields.append(element('p', 'failure', 'A running flow blocks immediate deletion.'));
+      if (build.status_label === 'In Progress') fields.append(element('p', '', 'Check with the reviewer before removing this build.'));
+      fields.append(element('p', '', 'Deleting this build would also remove its review history and flow results.'),
+        element('div', 'detail', [count(comments, 'comment'), count(images, 'image'), count(recordings, 'recording'),
+          `${count(runs, 'flow run')} (${running} running)`, count(screenshots, 'screenshot'), count(videos, 'video'),
+          count(deliveries, 'queued notification')].join(' · ')),
+        element('p', 'detail', siblings ? `The app and ${count(siblings, 'other build')} would stay.` : 'The app would stay.'));
+      feedback('Current use is unknown. Check for open reviews, preloads, installs and downloads.', false, 'library-feedback');
+    } catch (error) {
+      if (!signal.aborted) feedback(error.message, true, 'library-feedback');
+    }
+  }
+
   function deleteBuild(build) {
     if (!editable || current !== build) return;
     present(`Delete build #${build.id}?`, 'Delete', async () => {
@@ -641,11 +702,15 @@ buildLibrary = (() => {
   }
 
   function scheduleDeletion(build) {
+    if (!reviewing(build)) return;
     const cancel = !!build.delete_after;
+    const confirmation = new AbortController();
     present(cancel ? 'Cancel Scheduled Deletion?' : 'Schedule Deletion?', cancel ? 'Keep Build' : 'Schedule', async () => {
-      await api(`builds/${build.id}/schedule-deletion`, cancel ? 'DELETE' : 'POST');
+      if (!reviewing(build)) throw new Error('Open this build again to change its schedule.');
+      await api(`builds/${build.id}/schedule-deletion`, cancel ? 'DELETE' : 'POST', undefined, confirmation.signal);
       return { review: true };
     });
+    deletionDialog = confirmation;
     fields.append(element('p', 'detail', cancel ? 'The build and its reviews will stay in the library.' : 'You can cancel before the scheduled date. Deleting a build removes its comments and recordings.'));
   }
 
@@ -667,6 +732,7 @@ buildLibrary = (() => {
       deviceOnly, unavailable,
       test: !unavailable && !deviceOnly && lastFleet.page !== false ? () => chooseDevice(build) : null,
       schedule: editable ? () => scheduleDeletion(build) : null,
+      previewDeletion: editable && current === build ? () => previewDeletion(build) : null,
       remove: editable && current === build ? () => deleteBuild(build) : null,
     };
   }
@@ -693,6 +759,7 @@ buildLibrary = (() => {
       const runs = element('a', '', 'Flow Runs');
       runs.href = `/?build=${build.id}#runs`;
       actions.append(runs);
+      if (item.previewDeletion) actions.append(button('Preview Deletion…', true, item.previewDeletion));
       if (item.unavailable) {
         actions.append(element('span', 'detail', item.unavailable));
       } else {
@@ -898,6 +965,7 @@ buildLibrary = (() => {
   }
 
   async function load({ switching = false, resultsOnly = false } = {}) {
+    if (deletionDialog) closeDialog();
     clearTimeout(debounce);
     testing = null;
     const serial = ++generation;

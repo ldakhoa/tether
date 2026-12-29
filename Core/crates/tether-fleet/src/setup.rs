@@ -179,7 +179,10 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         code = exit::FAILED;
     }
     if !ios && !android {
-        println!("No target detected. Use setup android to prepare the SDK.");
+        println!(
+            "No target detected. Use tether-fleet setup android to prepare the SDK. For a hub alone, use tether-fleet doctor hub."
+        );
+        code = exit::FAILED;
     }
     if code == exit::OK {
         println!("SETUP COMPLETE");

@@ -218,7 +218,7 @@ public final class AppsModel {
     @discardableResult
     public func downloadAppData(_ app: AppInfo, to directory: URL) async -> URL? {
         var result: URL?
-        await perform(on: app) { session in
+        await perform(on: app, isUse: false) { session in
             result = try await session.downloadAppData(bundleID: app.bundleID, to: directory)
         }
         if let result { lastDownloads[app.bundleID] = result }
@@ -268,6 +268,7 @@ public final class AppsModel {
             do {
                 let accessing = url.startAccessingSecurityScopedResource()
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                PersonInput.shared.note(session.device.id)
                 try await session.installApp(at: url)
             } catch {
                 if index > 0 { await refresh() }
@@ -337,10 +338,13 @@ public final class AppsModel {
 
     // MARK: Private
 
-    private func perform(on app: AppInfo, _ action: (any DeviceSession) async throws -> Void) async {
+    /// What it does can change the screen, so it counts as the person using the device unless
+    /// `isUse` is false.
+    private func perform(on app: AppInfo, isUse: Bool = true, _ action: (any DeviceSession) async throws -> Void) async {
         busyBundleIDs.insert(app.bundleID)
         defer { busyBundleIDs.remove(app.bundleID) }
         do {
+            if isUse { PersonInput.shared.note(session.device.id) }
             try await action(session)
         } catch {
             errorMessage = describe(error)
