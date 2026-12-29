@@ -206,6 +206,16 @@ pub(crate) fn rejected(
         .ungranted(request, token.as_deref(), None, code);
 }
 
+/// Inventory can establish that a hold ended without proving cleanup. Only the
+/// host's acknowledgment on the original connection earns a timing sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cleanup {
+    Pending(uuid::Uuid),
+    Confirmed(Option<u64>),
+    Observed,
+    Unconfirmed,
+}
+
 /// How a booking ended, as the booking task saw it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Ending {
@@ -217,8 +227,11 @@ pub(crate) struct Ending {
     pub attach_ms: Option<u64>,
     pub ready_ms: Option<u64>,
     pub first_reply_ms: Option<u64>,
+    pub first_reply_failed: Option<bool>,
     /// From joining the queue, including device creation and waiting for attachment.
     pub request_reply_ms: Option<u64>,
+    pub request_success_ms: Option<u64>,
+    pub cleanup: Option<Cleanup>,
     pub boot_reply_ms: Option<u64>,
     pub first_frame_ms: Option<u64>,
     pub granted_ms: Option<u64>,

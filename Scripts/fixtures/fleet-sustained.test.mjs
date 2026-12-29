@@ -116,10 +116,12 @@ test('ten requests agree with booking usage by pool, platform and outcome', () =
         { ...mobile, request: 0, stage: 'pending' },
         ...Array.from({ length: 5 }, (_, n) => ({ ...mobile, platform: n === 1 ? 'iPadOS' : 'iOS',
             request: n, outcome: 'ended', granted: true,
+            first_reply_failed: n === 0, request_success_ms: (n + 1) * 500 + (n === 0 ? 25 : 0),
+            cleanup: 'confirmed', cleanup_ms: (n + 1) * 25,
             device_ms: 60_000, grant_ms: n * 100, request_reply_ms: (n + 1) * 500, first_frame_ms: (n + 1) * 100 })),
         { ...mobile, request: 0, outcome: 'expired', granted: true, device_ms: 100 },
-        { ...lab, platform: 'Android', request: 5, outcome: 'expired', granted: true, device_ms: 15_000 },
-        { ...lab, request: 6, outcome: 'cancelled', granted: true, device_ms: 5_000 },
+        { ...lab, platform: 'Android', request: 5, outcome: 'expired', granted: true, device_ms: 15_000, cleanup: 'observed' },
+        { ...lab, request: 6, outcome: 'cancelled', granted: true, device_ms: 5_000, cleanup: 'unconfirmed' },
         { ...lab, request: 7, outcome: 'declined' },
         { ...lab, request: 7, outcome: 'declined' },
         { ...lab, request: 8, outcome: 'declined' },
@@ -130,16 +132,23 @@ test('ten requests agree with booking usage by pool, platform and outcome', () =
         const { total, groups } = requestUsage(rows, by)
         assert.deepEqual([total.requests, total.bookings, total.refusals, total.expired, total.missing_frames, total.device_ms],
             [10, 7, 2, 2, 2, 320_000])
+        assert.deepEqual([total.failed_first_replies, total.unknown_first_replies, total.cleanup_confirmed,
+            total.release_observed, total.cleanup_pending, total.cleanup_unconfirmed], [1, 0, 5, 1, 0, 1])
         const group = groups.find(group => group.key === name)
         assert.equal(group.requests, 5)
         assert.equal(group.grant_ms.samples, 5) // The zero observation counts.
         assert.deepEqual([group.request_reply_ms.samples, group.request_reply_ms.p50, group.request_reply_ms.p90], [5, 1500, 2500])
+        assert.deepEqual([group.request_success_ms.samples, group.request_success_ms.p50, group.request_success_ms.p90], [5, 1500, 2500])
+        assert.deepEqual([group.cleanup_ms.samples, group.cleanup_ms.p50, group.cleanup_ms.p90], [5, 75, 125])
         assert.deepEqual([group.first_frame_ms.samples, group.first_frame_ms.p50, group.first_frame_ms.p90], [5, 300, 500])
         assert.equal(groups.reduce((sum, group) => sum + group.requests, 0), 10)
         if (by === 'platform') assert.equal(groups.find(row => row.key === 'android').requests, 5)
     }
     const sparse = requestUsage(rows.filter(row => row.request !== 4)).total.request_reply_ms
     assert.deepEqual([sparse.samples, sparse.p50, sparse.p90], [4, null, null])
+    const unknown = requestUsage([{ ...mobile, request: 11, granted: true, outcome: 'ended',
+        device_ms: 10, request_reply_ms: 0, cleanup: 'observed', cleanup_ms: 1 }]).total
+    assert.deepEqual([unknown.unknown_first_replies, unknown.request_success_ms.samples, unknown.cleanup_ms.samples], [1, 0, 0])
 })
 
 test('a failed watch retains its grant and a client timeout has no zero-time sample', async context => {

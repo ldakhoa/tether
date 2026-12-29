@@ -3,6 +3,7 @@
 use super::*;
 use crate::fleet::away::{AwayDevice, ListedHold, RETRY_SECONDS, Return, Unknown};
 use crate::fleet::{Release, now};
+use crate::operations::bookings::Cleanup;
 use http::Method;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -882,13 +883,51 @@ async fn expired(mut expires: watch::Receiver<Instant>) {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Replies {
+    first: OnceLock<(u64, outbound::ReplyResult)>,
+    // An unclassified reply might already be a success. Seeing a later success
+    // cannot tell us which was first.
+    success: OnceLock<Option<u64>>,
+}
+
+impl Replies {
+    pub(super) fn need_result(&self) -> bool {
+        self.success.get().is_none()
+    }
+
+    pub(super) fn record(&self, result: outbound::ReplyResult, elapsed: u64) {
+        use outbound::ReplyResult::{Failed, Success, Unknown};
+        let _ = self.first.set((elapsed, result));
+        let _ = self.success.set(match result {
+            Failed => return,
+            Success => Some(elapsed),
+            Unknown => None,
+        });
+    }
+
+    fn first_ms(&self) -> Option<u64> {
+        self.first.get().map(|&(ms, _)| ms)
+    }
+
+    fn first_failed(&self) -> Option<bool> {
+        match self.first.get()?.1 {
+            outbound::ReplyResult::Success => Some(false),
+            outbound::ReplyResult::Failed => Some(true),
+            outbound::ReplyResult::Unknown => None,
+        }
+    }
+}
+
 // The relay records only completed writes. The original entry and circuit
 // share these cells so a late reply can never land on a new booking.
 pub(super) struct Measurements {
     pub(super) start: Instant,
     pub(super) stop: CancellationToken,
     pub(super) grant: OnceLock<(&'static str, u64)>,
-    pub(super) first_reply: OnceLock<u64>,
+    pub(super) replies: Replies,
+    pub(super) release_started: OnceLock<Instant>,
+    pub(super) cleanup_ms: OnceLock<u64>,
     pub(super) boot_reply: OnceLock<u64>,
     pub(super) first_frame: OnceLock<u64>,
     /// The services of the last start in this booking that the Mac carried out as asked.
@@ -1098,18 +1137,25 @@ impl Entry {
     fn ending(&self, outcome: &'static str) -> crate::operations::bookings::Ending {
         let sample = self.measurements.as_deref();
         let grant = sample.and_then(|m| m.grant.get());
+        // The queue can exclude preparation. Use the two monotonic starts instead.
+        let from_request = |elapsed| {
+            let before_attach = sample?.start.duration_since(self.started).as_millis() as u64;
+            before_attach.checked_add(elapsed)
+        };
+        let first_reply_ms = sample.and_then(|m| m.replies.first_ms());
         crate::operations::bookings::Ending {
             outcome,
             created: self.created,
             queue_ms: self.queue_ms,
             attach_ms: self.attach_ms,
             ready_ms: grant.filter(|g| g.0 == "ready").map(|g| g.1),
-            first_reply_ms: sample.and_then(|m| m.first_reply.get().copied()),
-            request_reply_ms: sample.and_then(|m| {
-                // The queue can exclude preparation. Use the two monotonic starts instead.
-                let before_attach = m.start.duration_since(self.started).as_millis() as u64;
-                before_attach.checked_add(*m.first_reply.get()?)
-            }),
+            first_reply_ms,
+            first_reply_failed: sample.and_then(|m| m.replies.first_failed()),
+            request_reply_ms: first_reply_ms.and_then(from_request),
+            request_success_ms: sample
+                .and_then(|m| *m.replies.success.get()?)
+                .and_then(from_request),
+            cleanup: None,
             boot_reply_ms: sample.and_then(|m| m.boot_reply.get().copied()),
             first_frame_ms: sample.and_then(|m| m.first_frame.get().copied()),
             granted_ms: self.granted_ms,
@@ -1178,7 +1224,7 @@ impl Entry {
             "readyMs":grant.filter(|g|g.0=="ready").map(|g|g.1),
             "grantedMs":self.granted_ms,
             "firstFrameMs":sample.and_then(|m|m.first_frame.get()),
-            "firstReplyMs":sample.and_then(|m|m.first_reply.get()),
+            "firstReplyMs":sample.and_then(|m|m.replies.first_ms()),
             "bootReplyMs":sample.and_then(|m|m.boot_reply.get()), "sessionId":session,
             "queuePosition":position,"priority":self.priority,"queueMs":self.queue_ms, "attachMs":self.attach_ms, "maxLeaseSeconds":self.cap,
             "leaseSeconds":self.lifetime.as_ref().map(Lifetime::seconds),
@@ -1285,7 +1331,7 @@ impl Summary {
                 }
             }
             self.frames.push(e.started, m.first_frame.get().copied());
-            self.first.push(e.started, m.first_reply.get().copied());
+            self.first.push(e.started, m.replies.first_ms());
             self.boot.push(e.started, m.boot_reply.get().copied());
         }
     }
@@ -2612,6 +2658,7 @@ fn checked(
         // ledger lock. Cancellation and transport loss still consumed time.
         let ended = Instant::now();
         let mut opened = None;
+        let mut cleanup = None;
         let mut deletion = None;
         let mut used = false;
         let mut facts = facts;
@@ -2633,7 +2680,14 @@ fn checked(
                         .confirmed
                         .load(std::sync::atomic::Ordering::Acquire);
                 entry.released = Some((if done { "done" } else { "pending" }, now()));
-                opened = (!done).then(|| (connection, entry.release.hold.get().cloned()));
+                let sample = entry.measurements.as_deref();
+                cleanup = Some(if done {
+                    Cleanup::Confirmed(sample.and_then(|m| m.cleanup_ms.get().copied()))
+                } else {
+                    let generation = uuid::Uuid::new_v4();
+                    opened = Some((connection, entry.release.clone(), generation));
+                    Cleanup::Pending(generation)
+                });
             }
             if let Some(sample) = entry.measurements.as_deref()
                 && let Some(&("ready", ready)) = sample.grant.get()
@@ -2661,7 +2715,9 @@ fn checked(
                 facts = known.clone();
             }
             // Under the lock, so that a finished booking has always been recorded.
-            crate::operations::bookings::ended(&hub, &facts, entry.ending(end));
+            let mut ending = entry.ending(end);
+            ending.cleanup = cleanup;
+            crate::operations::bookings::ended(&hub, &facts, ending);
             entry.note(&hub);
         }
         // One that waits when the hub stops keeps its turn for the next start.
@@ -2675,8 +2731,9 @@ fn checked(
             })
             .await;
         }
-        if let Some((connection, hold)) = opened {
+        if let Some((connection, release, generation)) = opened {
             let gone = deletion.is_some();
+            let hold = release.hold.get().cloned();
             let ended = async {
                 match deletion {
                     Some(deletion) => deleted(deletion).await,
@@ -2687,8 +2744,22 @@ fn checked(
                 state = ended => state,
                 _ = hub.shutdown.cancelled() => "unconfirmed",
             };
+            // The original grant may already have been written. Complete only that
+            // row, even if a new booking now has the same device or request key.
+            if let Some(request) = &facts.request {
+                // Inventory and deletion notices name the device. If a worker reused
+                // that name, neither would identify this particular generation.
+                let result = if state == "done" {
+                    Cleanup::Observed
+                } else {
+                    Cleanup::Unconfirmed
+                };
+                hub.operations.cleanup(request, generation, result);
+            }
             let mut entries = hub.bookings.live.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = entries.get_mut(&key) {
+            if let Some(entry) = entries.get_mut(&key)
+                && Arc::ptr_eq(&entry.release, &release)
+            {
                 entry.released = Some((state, now()));
                 if gone {
                     entry.deleted = Some(if state == "done" {
@@ -3265,7 +3336,9 @@ async fn hold(
                 start: attach_start,
                 stop: entry.stop.clone(),
                 grant: OnceLock::new(),
-                first_reply: OnceLock::new(),
+                replies: Replies::default(),
+                release_started: OnceLock::new(),
+                cleanup_ms: OnceLock::new(),
                 boot_reply: OnceLock::new(),
                 first_frame: OnceLock::new(),
                 tier: Mutex::default(),
@@ -3667,7 +3740,9 @@ mod tests {
             start: entry.started + Duration::from_millis(420),
             stop: entry.stop.clone(),
             grant: OnceLock::new(),
-            first_reply: OnceLock::new(),
+            replies: Replies::default(),
+            release_started: OnceLock::new(),
+            cleanup_ms: OnceLock::new(),
             boot_reply: OnceLock::new(),
             first_frame: OnceLock::new(),
             tier: Mutex::default(),
@@ -3677,12 +3752,23 @@ mod tests {
         });
         entry.measurements = Some(sample.clone());
         assert_eq!(entry.ending("cancelled").request_reply_ms, None);
-        sample.first_reply.set(80).unwrap();
-        assert!(sample.first_reply.set(95).is_err());
+        use outbound::ReplyResult::{Failed, Success, Unknown};
+        sample.replies.record(Failed, 80);
+        assert_eq!(entry.ending("ended").request_success_ms, None);
+        sample.replies.record(Success, 95);
+        sample.replies.record(Success, 110);
         let end = entry.ending("ended");
         assert_eq!(end.first_reply_ms, Some(80));
         assert_eq!(end.request_reply_ms, Some(500));
+        assert_eq!(end.first_reply_failed, Some(true));
+        assert_eq!(end.request_success_ms, Some(515));
         assert_eq!(end.first_frame_ms, None);
+        let other = Replies::default();
+        other.record(Unknown, 20);
+        other.record(Success, 21);
+        assert_eq!(other.first_ms(), Some(20));
+        assert_eq!(other.first_failed(), None);
+        assert_eq!(other.success.get(), Some(&None));
     }
 
     #[test]

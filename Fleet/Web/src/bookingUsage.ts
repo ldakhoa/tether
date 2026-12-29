@@ -8,13 +8,17 @@ export const timings = {
   queue_ms: 'Queue time', connect_ms: 'Time to connect', attach_ms: 'Time to attach',
   ready_ms: 'Time to ready', boot_reply_ms: 'Boot reply', first_reply_ms: 'First reply after attach',
   request_reply_ms: 'Request to first reply', first_frame_ms: 'First frame after attach',
+  request_success_ms: 'Request to first successful reply', cleanup_ms: 'Time to confirm cleanup',
 };
 export const metrics = {
   requests: 'Requests', bookings: 'Bookings', device_ms: 'Device time', refusals: 'Refusals',
-  expired: 'Expired', missing_frames: 'No recorded frame', ...timings,
+  expired: 'Expired', missing_frames: 'No recorded frame',
+  failed_first_replies: 'Failed first replies', unknown_first_replies: 'Unclassified first replies',
+  cleanup_confirmed: 'Confirmed cleanups', release_observed: 'Observed releases',
+  cleanup_pending: 'Pending cleanups', cleanup_unconfirmed: 'Unconfirmed cleanups', ...timings,
 };
 export type Metric = keyof typeof metrics;
-const reply = 'The first reply can be an error. Check command results to identify the first success.';
+const reply = 'The first reply can be an error. Use Request to first successful reply to exclude errors.';
 const frame = 'Some bookings never request a frame. Only recorded frames contribute to the timing.';
 export const metricNotes: Partial<Record<Metric, string>> = {
   device_ms: 'Measured until the booking ends. Later cleanup is excluded.',
@@ -22,6 +26,14 @@ export const metricNotes: Partial<Record<Metric, string>> = {
   boot_reply_ms: 'Time from the boot command to its reply, including errors. This cannot distinguish warm and cold starts.',
   first_reply_ms: 'Measured from client attachment. ' + reply,
   request_reply_ms: 'Measured from queue entry, including preparation and the wait for attachment. ' + reply,
+  request_success_ms: 'From queue entry to the first successful command reply. An earlier unclassified reply leaves the timing unknown.',
+  failed_first_replies: 'The first command reply reported failure. A later command may still have succeeded.',
+  unknown_first_replies: 'The hub could not classify the first reply. This includes large streamed replies and older records.',
+  cleanup_ms: 'From the release request to acknowledged cleanup on this connection.',
+  cleanup_confirmed: 'The host acknowledged cleanup on the original connection.',
+  release_observed: 'The hold disappeared or a deletion notice arrived without a matching worker generation. This does not confirm cleanup.',
+  cleanup_pending: 'The hub was waiting for a release or deletion when it last recorded this booking.',
+  cleanup_unconfirmed: 'The hub could not confirm the release or deletion.',
   first_frame_ms: frame,
   missing_frames: frame,
 };
@@ -36,6 +48,12 @@ export interface Totals extends Record<keyof typeof timings, Timing> {
   refusals: number;
   expired: number;
   missing_frames: number;
+  failed_first_replies: number;
+  unknown_first_replies: number;
+  cleanup_confirmed: number;
+  release_observed: number;
+  cleanup_pending: number;
+  cleanup_unconfirmed: number;
 }
 export interface Usage {
   by: Group;
