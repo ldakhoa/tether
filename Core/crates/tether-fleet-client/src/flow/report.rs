@@ -61,6 +61,8 @@ pub struct Case {
     pub problem: Option<Problem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) selector_path: Option<String>,
+    #[serde(skip)]
+    pub(super) source_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     artifacts: Option<PathBuf>,
 }
@@ -69,6 +71,7 @@ impl Case {
     pub fn new(flow: &Flow) -> Self {
         Self {
             name: flow.name.clone(),
+            source_sha256: flow.source_sha256.clone(),
             status: if flow.skip { "skipped" } else { "checked" },
             ..Self::skipped(&flow.file)
         }
@@ -89,6 +92,7 @@ impl Case {
             steps: Vec::new(),
             problem: None,
             selector_path: None,
+            source_sha256: String::new(),
             artifacts: None,
         }
     }
@@ -189,7 +193,7 @@ impl Case {
         self.artifacts = Some(folder.clone());
         if let (Some(path), Some(problem)) = (&self.selector_path, &self.problem) {
             for (number, selector) in problem.suggestions.iter().enumerate() {
-                let patch = json!([{"op":"replace","path":path,"value":selector}]);
+                let patch = json!([{"op":"replace","path":path,"value":selector,"sourceSha256":self.source_sha256}]);
                 let file = folder.join(format!("selector-{}.patch.json", number + 1));
                 if let Err(error) = fs::write(file, serde_json::to_vec_pretty(&patch).unwrap()) {
                     diagnostic!("could not save selector patch: {error}");
