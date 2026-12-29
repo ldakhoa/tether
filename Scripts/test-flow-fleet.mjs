@@ -2386,6 +2386,43 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
         }
     }
 
+    test('phone tabs center their icons, keep their names and show labels again in the sidebar', async context => {
+        const { browser } = await import('./fixtures/fleet-browser.mjs')
+        const { origin, account } = await fleet(context)
+        const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
+        const qa = browser()
+        try {
+            qa.login(origin, { action: 'accept', secret: invitation.link.split('#')[1], name: 'QA', password: randomBytes(24).toString('hex') })
+            qa.run(['set', 'viewport', '390', '844'])
+            const builds = '.fleet-tabbar [href$="#builds"]'
+            await until('phone tabs', () => qa.evaluate(`!!document.querySelector('${builds}')?.offsetWidth`))
+            const tabs = qa.run(['snapshot', '-i', '-s', '.fleet-tabbar'])
+            for (const name of ['Devices', 'Sessions', 'Builds', 'Runs', 'Resources']) {
+                assert.ok(tabs.includes(`link "${name}"`), `missing accessible tab name: ${name}`)
+            }
+            qa.run(['click', builds])
+            await until('selected Builds tab', () => qa.evaluate(`
+                document.querySelector('${builds}')?.ariaCurrent === 'page' &&
+                document.getElementById('library-title')?.offsetWidth
+            `))
+            const iconsOnly = qa.evaluate(`[...document.querySelectorAll('.fleet-tabbar .fleet-link')].every(link => {
+                const target = link.getBoundingClientRect()
+                const icon = link.querySelector('svg').getBoundingClientRect()
+                return target.width >= 44 && target.height >= 48 && icon.width > 0 &&
+                    link.querySelector('span').offsetWidth <= 1 &&
+                    Math.abs(icon.x + icon.width / 2 - target.x - target.width / 2) < 1 &&
+                    Math.abs(icon.y + icon.height / 2 - target.y - target.height / 2) < 1
+            })`)
+            assert.ok(iconsOnly, 'each phone tab has one centered icon and no visible label')
+            qa.run(['set', 'viewport', '768', '1024'])
+            await until('Builds label in the sidebar', () => qa.evaluate(`
+                document.querySelector('.fleet-nav:not(.fleet-tabbar) [href$="#builds"] span')?.offsetWidth > 1
+            `))
+        } finally {
+            qa.run(['close'])
+        }
+    })
+
     test('stale Team proxy errors preserve the mutation result after a failed refresh', async context => {
         const { checkTeamProxyErrors } = await import('./fixtures/fleet-team.mjs')
         const { origin, account } = await fleet(context)

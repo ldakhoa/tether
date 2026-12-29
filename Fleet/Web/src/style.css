@@ -658,7 +658,6 @@ main #entry button { width: 100%; margin-top: 4px; }
 }
 
 @media (max-width: 560px) {
-  .fleet-link span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   [role="search"]:not(.fleet-filters) > div:has(input[type="search"]) { flex-basis: 100%; }
   #resource-controls [role="group"] { width: 100%; }
   #resource-controls .fleet-tab { flex: 1; padding-inline: 4px; }
@@ -723,14 +722,9 @@ main #entry button { width: 100%; margin-top: 4px; }
   .fleet-tabbar:not(:has([aria-current]))::before { display: none; }
   .fleet-tabbar .fleet-link {
     position: relative;
-    flex-direction: column;
     justify-content: center;
-    gap: 4px;
     padding: 4px 0;
     min-height: 48px;
-    @apply text-caption;
-    font-weight: 500;
-    letter-spacing: -.01em;
     border-radius: 26px;
     color: var(--secondary);
     /* Only the sliding pill paints a background, including during a tap. */
@@ -740,10 +734,8 @@ main #entry button { width: 100%; margin-top: 4px; }
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
   }
-  .fleet-tabbar .fleet-link svg { width: 20px; height: 20px; color: inherit; }
-  /* Six Settings tabs leave 48px per label on a 320px phone. Let Webhooks
-     use two pixels on each side without moving the icon or touch target. */
-  .fleet-tabbar .fleet-link[href="#hooks"] span { max-width: calc(100% + 4px); }
+  .fleet-tabbar .fleet-link svg { width: 24px; height: 24px; color: inherit; }
+  .fleet-tabbar .fleet-link span { @apply sr-only; }
   .fleet-tabbar .fleet-link[aria-current] { color: var(--accent); }
   .fleet-tabbar .fleet-link:focus-visible { outline-offset: -2px; }
   @media (prefers-reduced-motion: no-preference) {

@@ -92,7 +92,8 @@ shortcuts are enabled. Under **Settings → Profile → Theme**, choose **System
 and Watch in this browser, including other tabs on the same origin. The device browser
 page keeps its own appearance. If storage is blocked, the change lasts for this page only.
 
-Choose **Devices** in the sidebar or in the tab bar at the bottom of a narrow screen.
+Choose **Devices** in the sidebar. On narrow screens, tap the monitor and phone
+icon at the left of the bottom tab bar. Screen readers announce it as **Devices**.
 Select a group heading to collapse or expand its device list. Use the button at the top or ⌘B
 (Ctrl+B) to switch between icons and full labels. Drag the sidebar’s right edge to resize
 it. Drag farther left to show only icons, then pull the edge right to restore the saved

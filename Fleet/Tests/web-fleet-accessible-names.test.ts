@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { failureLinkLabel, navigationNames } from '../Web/src/dashboard.ts';
 
-test('a navigation link shows its own text, so only the collapsed sidebar gives it a name and a tooltip', () => {
+test('only the collapsed sidebar needs an explicit link name and a tooltip', () => {
   assert.deepEqual(navigationNames('Devices', false), {});
   assert.deepEqual(navigationNames('Devices', true), { 'aria-label': 'Devices', title: 'Devices' });
 });
