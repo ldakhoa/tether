@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
+use tether_components::Platform;
 use tether_hub_link::admission;
 use tether_hub_link::capacity::{MacCapacity, StartLimit};
 use tether_hub_link::protocol::{
@@ -353,25 +354,70 @@ enum AgentPurpose {
     Inspection,
 }
 
+/// Keep the platform at grant. A worker can withdraw its inventory during cleanup.
+struct SlotOwner {
+    principal: String,
+    platform: Option<Platform>,
+}
+
+#[derive(Default)]
+struct DeviceCounts {
+    total: usize,
+    ios: usize,
+    android: usize,
+}
+
+/// One view of both limits and holds for a decision under the hosts lock.
+struct AccountUsage {
+    limits: crate::settings::Limits,
+    held: HashMap<String, DeviceCounts>,
+}
+
+impl AccountUsage {
+    fn full(&self, principal: &str, platform: Option<Platform>) -> bool {
+        let Some(counts) = self.held.get(principal) else {
+            return false;
+        };
+        self.limits
+            .devices_per_account
+            .is_some_and(|n| counts.total >= n)
+            || match platform {
+                Some(Platform::Ios) => self
+                    .limits
+                    .ios_devices_per_account
+                    .is_some_and(|n| counts.ios >= n),
+                Some(Platform::Android) => self
+                    .limits
+                    .android_devices_per_account
+                    .is_some_and(|n| counts.android >= n),
+                None => false,
+            }
+    }
+}
+
 enum AgentSlot {
     Active {
         revision: String,
         purpose: AgentPurpose,
         phase: AgentPhase,
         cancelled: CancellationToken,
-        /// Whose booking or queue ticket holds the device, for `devices-per-account`.
-        owner: Option<String>,
+        /// Whose booking or queue ticket holds the device.
+        owner: Option<SlotOwner>,
         /// The device pools it was granted under, which say what it may do until it ends.
         rules: Arc<pools::Pools>,
     },
     /// Being let go: the Mac has not yet released the device, so it still counts for its account.
-    Releasing { owner: Option<String> },
+    Releasing { owner: Option<SlotOwner> },
     /// A device that is being made for a booking and has no id yet (see [`creation`]).
-    Making { owner: Option<String> },
+    Making { owner: Option<SlotOwner> },
 }
 
 impl AgentSlot {
     fn owner(&self) -> Option<&String> {
+        self.claim().map(|owner| &owner.principal)
+    }
+
+    fn claim(&self) -> Option<&SlotOwner> {
         match self {
             Self::Active { owner, .. } | Self::Releasing { owner } | Self::Making { owner } => {
                 owner.as_ref()
@@ -708,6 +754,15 @@ impl LiveHost {
         admission::overload(&report, limit?).any().then_some(
             load.received + tether_hub_link::load::LOAD_FRESH_FOR + Duration::from_nanos(1),
         )
+    }
+
+    fn device_platform(&self, device: &str) -> Option<Platform> {
+        let row = self.devices.iter().find(|row| row.id == device)?;
+        match row.platform.as_str() {
+            "iOS" | "iPadOS" => Some(Platform::Ios),
+            "android" | "Android" => Some(Platform::Android),
+            _ => None,
+        }
     }
 
     /// A queue may span another owner's boot or shutdown. Read the
@@ -3291,19 +3346,18 @@ impl Shared {
         owner: Option<&str>,
     ) -> Result<AgentLease<'a>, CircuitError> {
         let mut hosts = lock(&self.hosts);
-        let counts = self.apply_account_limit(&mut hosts);
-        let full = owner.is_some_and(|owner| self.at_account_limit(&counts, owner));
+        let counts = self.apply_account_limit(&hosts);
         let host = hosts
             .get_mut(id)
             .filter(|host| self.routes_agents(host))
             .ok_or(CircuitError::NotConnected)?;
         host.check_reservation(device, revision, AgentPurpose::Automation, self.load_limit)?;
-        if full {
+        if owner.is_some_and(|owner| counts.full(owner, host.device_platform(device))) {
             return Err(CircuitError::AccountFull);
         }
         let lease = self.grant_locked(host, id, device, revision, AgentPurpose::Automation, owner);
         if owner.is_some() {
-            self.apply_account_limit(&mut hosts);
+            self.apply_account_limit(&hosts);
         }
         Ok(lease)
     }
@@ -3315,7 +3369,7 @@ impl Shared {
         revision: &str,
     ) -> Result<AgentLease<'a>, CircuitError> {
         let mut hosts = lock(&self.hosts);
-        self.apply_account_limit(&mut hosts);
+        self.apply_account_limit(&hosts);
         let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
         self.reserve_locked(host, id, device, revision, AgentPurpose::Inspection)
     }
@@ -3333,8 +3387,8 @@ impl Shared {
         owner: Option<&str>,
         ticket: Option<&Arc<tokio::sync::Notify>>,
     ) -> Vec<Code> {
-        let mut hosts = lock(&self.hosts);
-        let counts = self.apply_account_limit(&mut hosts);
+        let hosts = lock(&self.hosts);
+        let counts = self.apply_account_limit(&hosts);
         let Some(host) = hosts.get(id) else {
             return vec![Code::HostOffline];
         };
@@ -3372,7 +3426,7 @@ impl Shared {
             add(true, limit.code());
         }
         add(
-            owner.is_some_and(|owner| self.at_account_limit(&counts, owner)),
+            owner.is_some_and(|owner| counts.full(owner, host.device_platform(device))),
             Code::AccountFull,
         );
         // A full queue stands in the way only of a request that would have to wait.
@@ -3414,43 +3468,39 @@ impl Shared {
         Ok(self.grant_locked(host, id, device, revision, purpose, None))
     }
 
-    /// Counts the devices each account holds over all Macs and marks the waiting requests of
-    /// accounts at `devices-per-account`, which the queue skips. Call it under the hosts lock,
-    /// before a grant or a look at the queue, so the check and the grant are one step.
-    pub(crate) fn apply_account_limit(
-        &self,
-        hosts: &mut HashMap<String, LiveHost>,
-    ) -> HashMap<String, usize> {
-        let limit = self.limits().devices_per_account;
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        if limit.is_some() {
+    /// Count the devices each account holds over all Macs under the hosts lock.
+    fn account_usage(&self, hosts: &HashMap<String, LiveHost>) -> AccountUsage {
+        let limits = self.limits();
+        let mut held: HashMap<String, DeviceCounts> = HashMap::new();
+        if limits.devices_per_account.is_some()
+            || limits.ios_devices_per_account.is_some()
+            || limits.android_devices_per_account.is_some()
+        {
             for host in hosts.values() {
-                for slot in host.agent_leases.values() {
-                    let counted = match slot {
-                        AgentSlot::Active { purpose, owner, .. } => {
-                            (*purpose == AgentPurpose::Automation).then_some(owner)
-                        }
-                        // A device being cleaned up is not free yet.
-                        AgentSlot::Releasing { owner } | AgentSlot::Making { owner } => Some(owner),
-                    };
-                    if let Some(Some(owner)) = counted {
-                        *counts.entry(owner.clone()).or_default() += 1;
+                // Only automation has a principal. Making and releasing a device both count.
+                for owner in host.agent_leases.values().filter_map(AgentSlot::claim) {
+                    let counts = held.entry(owner.principal.clone()).or_default();
+                    counts.total += 1;
+                    match owner.platform {
+                        Some(Platform::Ios) => counts.ios += 1,
+                        Some(Platform::Android) => counts.android += 1,
+                        None => {}
                     }
                 }
             }
         }
-        for host in hosts.values_mut() {
-            host.queue.mark_at_limit(|owner| {
-                limit.is_some_and(|limit| counts.get(owner).copied().unwrap_or(0) >= limit)
-            });
-        }
-        counts
+        AccountUsage { limits, held }
     }
 
-    fn at_account_limit(&self, counts: &HashMap<String, usize>, owner: &str) -> bool {
-        self.limits()
-            .devices_per_account
-            .is_some_and(|limit| counts.get(owner).copied().unwrap_or(0) >= limit)
+    /// Mark only the waiting requests that a limit blocks, which the queue skips. Do this
+    /// before a grant or a look at the queue, so the check and the grant are one step.
+    fn apply_account_limit(&self, hosts: &HashMap<String, LiveHost>) -> AccountUsage {
+        let usage = self.account_usage(hosts);
+        for host in hosts.values() {
+            host.queue
+                .mark_at_limit(|owner, platform| usage.full(owner, platform));
+        }
+        usage
     }
 
     fn grant_locked<'a>(
@@ -3471,7 +3521,10 @@ impl Shared {
                 purpose,
                 phase: AgentPhase::Reserved,
                 cancelled: disconnected.clone(),
-                owner: owner.map(str::to_owned),
+                owner: owner.map(|principal| SlotOwner {
+                    principal: principal.to_owned(),
+                    platform: host.device_platform(device),
+                }),
                 rules: self.pools(),
             },
         );
