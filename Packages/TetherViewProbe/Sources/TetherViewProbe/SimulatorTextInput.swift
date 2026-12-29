@@ -3,6 +3,8 @@ import Foundation
 public enum SimulatorTextInput {
     public enum Outcome: String, Decodable, Sendable {
         case changed, identical, unchanged, refused, unsupported, unavailable, unknown
+        /// The Mac could not establish a connection to the selected app before sending the edit.
+        case helperUnavailable
     }
 
     private struct Reply: Decodable {
@@ -33,7 +35,7 @@ public enum SimulatorTextInput {
         let path = folder.socketPath(for: .simulator(simulator), processID: processID)
         guard let connection = try? await ProbeConnection.open(
             path: path, timeout: .seconds(1), maximumFrameLength: 16384, expectedPID: processID
-        ) else { return .unavailable }
+        ) else { return .helperUnavailable }
         defer { connection.close() }
         guard let handshake = try? await connection.request(
             "hello", params: ["protocol": .object(["min": .int(1), "max": .int(1)])],
@@ -41,12 +43,12 @@ public enum SimulatorTextInput {
             let hello = try? handshake.result(WireHello.self),
             hello.typingOnly == true, hello.protocol == 1, hello.processID == processID,
             hello.simulatorUDID?.caseInsensitiveCompare(simulator) == .orderedSame,
-            hello.bundleIdentifier == bundleID, !Task.isCancelled else { return .unavailable }
+            hello.bundleIdentifier == bundleID, !Task.isCancelled else { return .helperUnavailable }
         // An older probe must refuse replacement, never treat it as an ordinary insertion.
         let method = replace ? "replaceText" : "insertText"
         guard let response = try? await connection.request(
             method, params: ["text": .string(text), "web": .bool(web)], timeout: .seconds(3), operation: "typing"),
-            let reply = try? response.result(Reply.self) else { return .unknown }
+            let reply = try? response.result(Reply.self), reply.status != .helperUnavailable else { return .unknown }
         return reply.status
     }
 }

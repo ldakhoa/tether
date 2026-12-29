@@ -728,7 +728,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
                 let outcome = await SimulatorTextInput.insert(text, simulator: device.id.rawValue, bundleID: app.bundleID,
                                                               processID: pid, web: web)
                 try Task.checkCancellation()
-                return try DirectTyping.confirm(web && outcome == .unsupported ? .unavailable : outcome)
+                return try DirectTyping.confirm(web && outcome == .unsupported ? .unavailable : outcome,
+                                                sandboxed: capabilities.contains(.sandboxed))
             }
             if keys == nil {
                 throw DeviceError.operationFailed("Focus a field in an app enabled for direct typing on this Mac.")
@@ -785,7 +786,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             let outcome = await SimulatorTextInput.insert(text, simulator: device.id.rawValue, bundleID: app.bundleID,
                                                           processID: pid, web: web, replace: route == .directReplace)
             try Task.checkCancellation()
-            try DirectTyping.confirm(web && outcome == .unsupported ? .unavailable : outcome)
+            try DirectTyping.confirm(web && outcome == .unsupported ? .unavailable : outcome,
+                                     sandboxed: capabilities.contains(.sandboxed))
         }
     }
 

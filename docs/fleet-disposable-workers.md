@@ -303,7 +303,8 @@ operation. Check the capabilities of the running device before using a tool.
 | Media import | Photos denies imports in the simulator sandbox. Tether refuses the request before copying a file. |
 | App installation and app defaults | Tether stages a temporary copy that the simulator can read and removes it after use. |
 | Launch | If the home screen does not recognize an installed app, Tether restarts the home screen on this simulator and tries once more. The simulator stays booted. |
-| Screen, live view, recording, elements, touch and text entry | Use the held simulator's screen and input services. |
+| Screen, live view, recording, elements, touch and keyboard input | Use the held simulator's screen and input services. |
+| [Direct typing](flows.md#field-actions) | The simulator sandbox does not support `--typing direct`, even for an app the Mac operator enabled. Use `--typing keys` for US keyboard input. With `clear: true`, `auto` or `fill` may already have cleared the field when typing fails. |
 | App files, permissions, settings and language | Use the device's own data. Tether refuses paths through symbolic links. |
 | Crash reports | macOS writes them to the crash reports folder of the worker's user. Tether shows those of this device. |
 | Location, notifications and status bar | Use the simulator services available in the selected runtime and service tier. |

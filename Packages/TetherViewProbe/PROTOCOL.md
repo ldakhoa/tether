@@ -16,6 +16,10 @@ and `replaceText` for the entire field. Both take a `text` string of up to 256 K
 UTF-8. Only `replaceText` accepts an empty string. The inspector rejects both methods.
 An older typing host rejects the unknown method. The client never retries with an insertion.
 
+The host reports a connection or handshake failure before sending an edit as
+`helperUnavailable`. Only the host can make this determination. A reply with this status after
+dispatch counts as `unknown`. A helper that cannot find an editable field can return `unavailable`.
+
 An optional boolean `web` defaults to false. When true and the first responder belongs
 to a WKWebView, a fixed script in an isolated content world receives text as an argument.
 It checks the top document URL, focus and editability, dispatches a cancelable

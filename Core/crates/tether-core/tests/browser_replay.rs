@@ -364,6 +364,14 @@ async fn private_typing_reports_only_known_field_warnings() {
             "typing-unavailable",
         ),
         (
+            "Tether could not connect to the app's typing helper. Launch the app through Tether. If you used clear with auto or fill, the field may already be empty.",
+            "typing-helper-unavailable",
+        ),
+        (
+            "Direct typing is unavailable in the simulator sandbox. Use keys for US keyboard input. If you used clear with auto or fill, the field may already be empty.",
+            "typing-sandbox",
+        ),
+        (
             "Direct typing was not confirmed. Check the field before trying again.",
             "typing-unknown",
         ),

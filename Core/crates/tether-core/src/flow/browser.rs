@@ -276,6 +276,8 @@ pub async fn replay(
                         super::DIRECT_FOCUS => report["reason"] = json!("typing-focus"),
                         super::DIRECT_UNSUPPORTED => report["reason"] = json!("typing-unsupported"),
                         super::DIRECT_UNAVAILABLE => report["reason"] = json!("typing-unavailable"),
+                        super::DIRECT_HELPER_UNAVAILABLE => report["reason"] = json!("typing-helper-unavailable"),
+                        super::DIRECT_SANDBOX => report["reason"] = json!("typing-sandbox"),
                         super::DIRECT_UNKNOWN => report["reason"] = json!("typing-unknown"),
                         _ => {}
                     }
