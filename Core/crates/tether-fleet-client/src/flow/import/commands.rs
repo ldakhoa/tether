@@ -20,6 +20,10 @@ const SELECTOR: Failure = Failure(
     "selector",
     "Use a literal label or identifier, without position, state, index or pattern matching.",
 );
+const CHECKED: Failure = Failure(
+    "selector",
+    "Use a boolean value for checked, either true or false.",
+);
 const VARIABLE: Failure = Failure(
     "unresolved-variable",
     "A subflow path cannot contain variables.",
@@ -84,6 +88,17 @@ fn selector(value: Value, millis: u64, notices: &mut Vec<&'static str>) -> Resul
         return Err(SELECTOR);
     }
     Ok(target)
+}
+
+fn visible(mut value: Value, millis: u64, notices: &mut Vec<&'static str>) -> Result<Value> {
+    let checked = value
+        .as_object_mut()
+        .and_then(|fields| fields.remove("checked"));
+    let mut target = selector(value, millis, notices)?;
+    if let Some(state) = checked {
+        target["checked"] = json!(state.as_bool().ok_or(CHECKED)?);
+    }
+    Ok(json!({"visible":target}))
 }
 
 fn percent(value: &Value) -> Result<[f64; 2]> {
@@ -414,11 +429,12 @@ impl Converter {
                 } else {
                     value
                 };
-                let target = selector(target, within, &mut notices)?;
                 match name {
-                    "tapOn" => json!({"tap":target}),
-                    "longPressOn" => json!({"long_press":{"target":target,"duration_ms":3000}}),
-                    _ => json!({"visible":target}),
+                    "assertVisible" => visible(target, within, &mut notices)?,
+                    "tapOn" => json!({"tap":selector(target, within, &mut notices)?}),
+                    _ => {
+                        json!({"long_press":{"target":selector(target, within, &mut notices)?,"duration_ms":3000}})
+                    }
                 }
             }
             "extendedWaitUntil" => {
@@ -426,12 +442,11 @@ impl Converter {
                     return Err(UNSUPPORTED);
                 }
                 let within = timeout(&mut fields, 17_000)?;
-                let target = selector(
+                visible(
                     fields.remove("visible").ok_or(SELECTOR)?,
                     within,
                     &mut notices,
-                )?;
-                json!({"visible":target})
+                )?
             }
             "scrollUntilVisible" => {
                 let within = timeout(&mut fields, 20_000)?;

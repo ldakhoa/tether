@@ -124,6 +124,67 @@ fn source_reports_suggest_native_steps_but_never_claim_replay() {
 }
 
 #[test]
+fn a_positive_check_never_hides_an_unsupported_negative_in_any_format() {
+    for (format, file, source) in [
+        (
+            "maestro",
+            "main.yml",
+            "- assertVisible: {id: home, checked: false}\n- assertNotVisible: {id: error}",
+        ),
+        (
+            "appium",
+            "main.py",
+            "assert driver.find_element(AppiumBy.ID, 'home').is_displayed()\nassert not driver.find_element(AppiumBy.ID, 'error').is_displayed()",
+        ),
+        (
+            "espresso",
+            "main.kt",
+            "onView(withId(R.id.home)).check(matches(isDisplayed()))\nonView(withId(R.id.error)).check(doesNotExist())",
+        ),
+        (
+            "xcuitest",
+            "main.swift",
+            "XCTAssertTrue(app.buttons[\"home\"].exists)\nXCTAssertFalse(app.buttons[\"error\"].exists)",
+        ),
+    ] {
+        let suite = Suite::new();
+        suite.write(file, source);
+        let summary = suite.review(format, &[file, "--json"], 1).json();
+        assert_eq!(summary["complete"], false);
+        let report = suite.report();
+        let counts = &report["assertions"];
+        assert_eq!(counts["source"], 2, "{report}");
+        let maestro = format == "maestro";
+        assert_eq!(counts["converted"], usize::from(maestro));
+        if !maestro {
+            assert_eq!(counts["candidates"], 1);
+        }
+        let items = report["items"].as_array().unwrap();
+        let expected = items
+            .iter()
+            .find(|item| item["step"]["visible"]["id"] == "home")
+            .unwrap();
+        assert_eq!(expected["origin"], json!({"file":file,"line":1}));
+        if maestro {
+            assert_eq!(expected["step"]["visible"]["checked"], false);
+        }
+        assert!(
+            items.iter().any(|item| item["kind"] == "gap"
+                && item["origin"]["line"] == 2
+                && item["command"]
+                    == if maestro {
+                        "assertNotVisible"
+                    } else {
+                        "assertion"
+                    }),
+            "{report}"
+        );
+        assert!(!suite.0.join(OUTPUT).exists());
+        assert!(report.get("draft").is_none());
+    }
+}
+
+#[test]
 fn a_swift_case_has_a_draft_only_with_a_single_launch_and_a_complete_check() {
     let case = r#"// A plain UI test
 import XCTest

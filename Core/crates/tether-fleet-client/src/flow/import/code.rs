@@ -290,7 +290,7 @@ pub(super) fn review(
     add(scan(paths, format, source.as_deref(), revision.as_deref()))
 }
 
-fn swift_gap(statement: &str) -> Option<(&'static str, Failure)> {
+fn code_gap(statement: &str) -> Option<(&'static str, Failure)> {
     match statement
         .split(|c: char| c.is_whitespace() || c == '(')
         .next()?
@@ -423,9 +423,8 @@ fn scan(paths: Paths, format: &str, source: Option<&str>, revision: Option<&str>
                     converter.assertions += 1;
                     converter.gap("assertion", line, CHECK, "");
                 }
-                if format == "xcuitest"
-                    && let Some((command, failure)) = swift_gap(statement)
-                    && (command != "call" || (!input && !assertion))
+                if let Some((command, failure)) = code_gap(statement)
+                    && (command != "call" || (format == "xcuitest" && !input && !assertion))
                 {
                     converter.gap(command, line, failure, "");
                 } else if !input && !assertion {
