@@ -553,6 +553,55 @@ async fn the_end_of_the_hold_closes_every_listener_here() {
 }
 
 #[tokio::test]
+async fn ending_one_hold_leaves_the_other_apps_private_reload_route_working() {
+    // Two emulators both call localhost:8081, each to its own test Metro listener.
+    let first = mac(vec![Feature::Ports]);
+    let second = mac(vec![Feature::Ports]);
+    let denied = mac(vec![Feature::Files]);
+    let connect = async |held: &Mac| {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        let refused = denied.channel.reverse(8081, port).await.unwrap_err();
+        assert_eq!(code(refused), Code::NotAllowed);
+        assert!(denied.device.reversed.lock().unwrap().is_empty());
+        held.channel.reverse(8081, port).await.unwrap();
+        let app = held.device.app(8081).await;
+        let (server, _) = server.accept().await.unwrap();
+        (app, server)
+    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (mut gone, mut old_server) = connect(&first).await;
+        let (mut app, mut server) = connect(&second).await;
+        first.cancel.cancel();
+        assert!(closed(&mut gone).await);
+        assert!(closed(&mut old_server).await);
+        eventually("first route closes", || !first.channel.rules()[0].open).await;
+
+        let request = b"POST /reload HTTP/1.1\r\nHost: localhost:8081\r\nContent-Length: 0\r\n\r\n";
+        app.write_all(request).await.unwrap();
+        let mut body = vec![0; request.len()];
+        server.read_exact(&mut body).await.unwrap();
+        assert_eq!(body, request);
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        server.write_all(reply).await.unwrap();
+        body.resize(reply.len(), 0);
+        app.read_exact(&mut body).await.unwrap();
+        assert_eq!(body, reply);
+        second
+            .channel
+            .end_rule(Direction::Reverse, 8081)
+            .await
+            .unwrap();
+        assert!(closed(&mut app).await);
+        assert!(closed(&mut server).await);
+        assert!(second.device.reversed.lock().unwrap().is_empty());
+        assert!(second.channel.rules().is_empty());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn listeners_that_wait_leave_every_place_to_connections() {
     let mac = mac(vec![Feature::Ports]);
     let mut local = 0;
