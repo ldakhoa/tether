@@ -23,7 +23,7 @@ buildLibrary = (() => {
   let snapshot = null;
   let testing = null;
   let transfer = null;
-  let deletionPreview = null;
+  let deletionDialog = null;
   let takeDrop = null;
   let maxBuildBytes = 0;
   let maxUnpackedBytes = 0;
@@ -42,7 +42,9 @@ buildLibrary = (() => {
   };
 
   async function api(path, method = 'GET', data, signal) {
-    const options = { method, cache: 'no-store', signal };
+    // Closing a dialog can stop a read. A confirmed schedule change may already
+    // have reached the hub, so discard only its late reply.
+    const options = { method, cache: 'no-store', signal: method === 'GET' ? signal : undefined };
     if (data instanceof FormData) options.body = data;
     else if (data) {
       options.headers = { 'Content-Type': 'application/json' };
@@ -50,7 +52,7 @@ buildLibrary = (() => {
     }
     const response = await fetch(`/api/v1/${path}`, options);
     if (response.status === 401) {
-      await signedOut(response);
+      if (!signal?.aborted) await signedOut(response);
       throw new Error('Sign in to open the library.');
     }
     if (!response.ok) {
@@ -88,7 +90,7 @@ buildLibrary = (() => {
   }
 
   function present(heading, action, handler) {
-    clearDeletionPreview();
+    clearDeletionDialog();
     transfer?.abort();
     resetControls();
     submit = handler;
@@ -203,7 +205,7 @@ buildLibrary = (() => {
   }
 
   function closeDialog() {
-    clearDeletionPreview();
+    clearDeletionDialog();
     // Remove signed links synchronously, including when another account takes over.
     fields.replaceChildren();
     takeDrop = null;
@@ -213,7 +215,7 @@ buildLibrary = (() => {
   dialog.oncancel = event => {
     if (get('library-submit').disabled) event.preventDefault();
     else {
-      clearDeletionPreview();
+      clearDeletionDialog();
       fields.replaceChildren();
       takeDrop = null;
     }
@@ -632,22 +634,29 @@ buildLibrary = (() => {
       : `No matching ${systems[build.platform]} device is available.`), list);
   }
 
-  function clearDeletionPreview() {
-    deletionPreview?.abort();
-    deletionPreview = null;
+  function clearDeletionDialog() {
+    if (!deletionDialog) return;
+    deletionDialog.abort();
+    deletionDialog = null;
+    submit = null;
+  }
+
+  function reviewing(build) {
+    return editable && current === build && snapshot?.review?.id === build.id && !get('builds').hidden
+      && new URLSearchParams(location.search).get('build') === String(build.id);
   }
 
   async function previewDeletion(build) {
-    if (!editable || current !== build || !snapshot?.review || get('builds').hidden) return;
+    if (!reviewing(build)) return;
     present(`Deletion preview for build #${build.id}`, '', null);
     cancel.textContent = 'Close';
     cancel.focus();
     feedback('Checking this build…', false, 'library-feedback');
-    deletionPreview = new AbortController();
-    const { signal } = deletionPreview;
+    deletionDialog = new AbortController();
+    const { signal } = deletionDialog;
     try {
       const result = await api(`builds/${build.id}/deletion-preview`, 'GET', undefined, signal);
-      if (signal.aborted || current !== build || !editable) return;
+      if (signal.aborted || !reviewing(build)) return;
       const fresh = result?.build;
       const keys = ['id', 'app_id', 'name', 'platform', 'bundle_id', 'target', 'uploaded_at', 'bytes',
         'version_name', 'build_number', 'version_label', 'status_label', 'delete_after'];
@@ -693,11 +702,15 @@ buildLibrary = (() => {
   }
 
   function scheduleDeletion(build) {
+    if (!reviewing(build)) return;
     const cancel = !!build.delete_after;
+    const confirmation = new AbortController();
     present(cancel ? 'Cancel Scheduled Deletion?' : 'Schedule Deletion?', cancel ? 'Keep Build' : 'Schedule', async () => {
-      await api(`builds/${build.id}/schedule-deletion`, cancel ? 'DELETE' : 'POST');
+      if (!reviewing(build)) throw new Error('Open this build again to change its schedule.');
+      await api(`builds/${build.id}/schedule-deletion`, cancel ? 'DELETE' : 'POST', undefined, confirmation.signal);
       return { review: true };
     });
+    deletionDialog = confirmation;
     fields.append(element('p', 'detail', cancel ? 'The build and its reviews will stay in the library.' : 'You can cancel before the scheduled date. Deleting a build removes its comments and recordings.'));
   }
 
@@ -952,7 +965,7 @@ buildLibrary = (() => {
   }
 
   async function load({ switching = false, resultsOnly = false } = {}) {
-    if (deletionPreview) closeDialog();
+    if (deletionDialog) closeDialog();
     clearTimeout(debounce);
     testing = null;
     const serial = ++generation;
