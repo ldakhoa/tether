@@ -154,9 +154,13 @@ export class BookedScreen {
     if (!this.#info) throw Error('Missing screen hello.');
     if (report.type === 'format') {
       this.#info = format(report, this.#info.capabilities);
+      // A queued JPEG belongs to the old screen. A late listener can ask for a fresh one.
+      this.#waiting = undefined;
       target.notice('streamFormat', { info: this.#info });
     } else if (report.type === 'orientation') {
-      this.#info = { ...this.#info, orientation: orientation(report.orientation) };
+      const turn = orientation(report.orientation);
+      if (turn !== this.#info.orientation) this.#waiting = undefined;
+      this.#info = { ...this.#info, orientation: turn };
       target.notice('orientationChanged', { streamId: 1, orientation: this.#info.orientation });
     } else if (report.type === 'refused') {
       target.notice('inputRefused', { deviceId: EMULATOR, message: report.message || 'Input refused.' });
