@@ -1,0 +1,22 @@
+{
+  "format": "tether-rollout-simulation-v1",
+  "target": "1.2.0",
+  "state": "running",
+  "recoveryPending": false,
+  "pilot": 1,
+  "machines": [
+    {
+      "slot": 1,
+      "role": "worker",
+      "prior": "1.1.0",
+      "observed": "1.2.0",
+      "phase": "observing",
+      "healthSeconds": 300,
+      "downgradeApproved": false,
+      "operatorStopped": false,
+      "migration": "applied",
+      "rollback": "eligible",
+      "incident": null
+    }
+  ]
+}

@@ -22,6 +22,11 @@ use tether_update::state::{Folder, LinkNote, Lock, State, now};
 use tether_update::worker::{Ask, Limits, Machine};
 use tether_update::{Noted, Outcome, Reason, Request, Stage, Version, command, launch};
 
+#[path = "updates/rollout.rs"]
+mod rollout;
+#[path = "../examples/rollout/runner.rs"]
+mod rollout_runner;
+
 const OLD: &str = "0.7.0";
 const NEW: &str = "0.8.0";
 const LAUNCHD: Platform = Platform::Launchd;
@@ -44,6 +49,9 @@ install)
   bin="$prefix/lib/node_modules/@tether-cli/tether/bin"
   for name in tether tether-fleet; do
     printf '#!/bin/sh\necho tether %s\n' "$version" > "$bin/$name.new"
+    if [ "$name" = tether-fleet ] && [ -f "$prefix/fixture-worker" ]; then
+      cp "$prefix/fixture-worker" "$bin/$name.new" || exit 1
+    fi
     chmod 755 "$bin/$name.new"
     mv "$bin/$name.new" "$bin/$name"
   done ;;
