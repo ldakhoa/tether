@@ -460,7 +460,7 @@ fn run(
             _ => None,
         };
         let text = topic
-            .and_then(fleet_mcp::guide)
+            .and_then(fleet_mcp::guide_for_cli)
             .ok_or_else(|| format!("name one topic: {}", fleet_mcp::TOPICS.join(", ")))?;
         if json {
             println!("{}", serde_json::json!({"topic": topic, "text": text}));
