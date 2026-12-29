@@ -54,7 +54,9 @@ rows in Resources use 8px above and below the label on desktop and tablet.
 On tablets, adjacent icons in the sidebar and Devices controls share the 4px
 gap so each tap target is 32px wide. When the Devices filters stack, each row
 uses half the 8px gap for a 36px tall target. Check that tapping either side of
-a gap activates the intended control.
+a gap activates the intended control. Keep these gaps when screen cutouts
+narrow the workspace. Check that the sidebar clears the status bar and home
+indicator even after scrolling.
 
 Check the Devices page with device creation, tags and selection enabled. Compare
 it with Builds, which uses the hub's HTML buttons. Test the smallest phone
@@ -71,7 +73,7 @@ It includes the lazy YAML comparison module, license notices and compressed asse
 The hub supplies the page shell, so the dashboard distribution alone has no index page.
 Run `make test-web` to check both browser clients and the middleware together.
 
-### Check browser ownership on a demo Mac
+### Check browser ownership and tablet layout on a demo Mac
 
 With `agent-browser` on PATH and its browser installed, build both CLIs and the
 web distribution. Set `AGENT_BROWSER_EXECUTABLE_PATH` to use a local Chrome
@@ -80,8 +82,12 @@ executable. Run from the repository root.
 ```sh
 make standalone-cli fleet-cli standalone-web DEBUG=1 JOBS=4
 TETHER_TEST_FLEET_BROWSER=1 Scripts/heavy.sh node --test \
-  --test-name-pattern='^two browser accounts|^an offline Mac' Scripts/test-flow-fleet.mjs
+  --test-name-pattern='^two browser accounts|^an offline Mac|^tablet workspace' Scripts/test-flow-fleet.mjs
 ```
+
+The tablet test supplies nonzero safe area insets to the dashboard stylesheet
+in a desktop browser and checks the sidebar and content bounds before and after
+scrolling. Also check a full-screen tablet browser with the status bar visible.
 
 The ownership test starts a disposable loopback hub and demo daemon. QA opens and
 resumes a Fake iPhone. A separate admin browser tries the same URL before

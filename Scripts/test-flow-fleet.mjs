@@ -2336,6 +2336,38 @@ test('offline snapshot restores build bytes and requires replaying post-backup r
     { timeout: 45000 }, context => fleet(context, { recovery: true }))
 
 if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
+    test('tablet workspace clears the status bar and home indicator even when scrolling', async context => {
+        const { browser } = await import('./fixtures/fleet-browser.mjs')
+        const { origin, account } = await fleet(context)
+        const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
+        const qa = browser()
+        try {
+            qa.login(origin, { action: 'accept', secret: invitation.link.split('#')[1], name: 'QA', password: randomBytes(24).toString('hex') })
+            qa.run(['set', 'viewport', '820', '1180'])
+            await until('tablet dashboard', () => qa.evaluate('!!document.querySelector("#fleet-shell .fleet-title")?.offsetWidth'))
+            const bounds = qa.evaluate(String.raw`(async () => {
+                // Desktop browsers report zero insets. Exercise the shipped CSS with all four edges.
+                const css = await (await fetch('/dashboard/ui.css')).text()
+                const insets = { top: 32, right: 24, bottom: 20, left: 16 }
+                const sheet = new CSSStyleSheet()
+                sheet.replaceSync(css.replace(/env\(safe-area-inset-(\w+)[^)]*\)/g, (_, edge) => insets[edge] + 'px'))
+                document.adoptedStyleSheets = [sheet]
+                const shell = document.getElementById('fleet-shell')
+                const main = document.querySelector('body > main')
+                const rect = shell.getBoundingClientRect()
+                const content = main.getBoundingClientRect()
+                main.style.minHeight = '200vh'
+                scrollTo(0, 200)
+                return { top: content.top, right: innerWidth - content.right, left: rect.left,
+                    start: rect.top, bottom: innerHeight - rect.bottom,
+                    scrolled: scrollY, sticky: shell.getBoundingClientRect().top }
+            })()`)
+            assert.deepEqual(bounds, { top: 40, right: 24, left: 16, start: 32, bottom: 20, scrolled: 200, sticky: 32 })
+        } finally {
+            qa.run(['close'])
+        }
+    })
+
     for (const [width, height] of [[1440, 900], [390, 844]]) {
         test(`review after contributor removal at ${width}px`, async context => {
             const { checkContributorRemoval } = await import('./fixtures/fleet-team.mjs')
