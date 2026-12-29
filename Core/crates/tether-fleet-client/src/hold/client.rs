@@ -986,6 +986,22 @@ pub(super) fn wait_until_free(store: &Store, name: &str, limit: Duration) -> boo
     true
 }
 
+/// Whether another holder has the name. One whose record says it ended is about to exit, so it gets
+/// up to `limit` to free the name: `device status` may already have shown the hold as ended.
+fn name_taken(store: &Store, name: &str, limit: Duration) -> bool {
+    let start = std::time::Instant::now();
+    while store.alive(name) {
+        let ending = store
+            .read(name)
+            .is_some_and(|record| record.state == "ended");
+        if !ending || start.elapsed() >= limit {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
 /// Sends one call to a holder. A failure before the call reached the holder is an error; a holder
 /// that went away after it may have is an answer with the outcome unknown.
 pub(super) fn call(
@@ -1858,7 +1874,7 @@ fn connect(
     store.socket(&name).map_err(usage)?;
     // A machine that connects a name per job keeps only a day of ended sessions.
     store.prune(PRUNE_AFTER);
-    if store.alive(&name) {
+    if name_taken(store, &name, Duration::from_secs(5)) {
         return Err(usage(format!(
             "{name} is already held or connecting on this machine. Run tether-fleet device disconnect {name} first, or choose another NAME."
         )));
@@ -2513,6 +2529,31 @@ mod tests {
             .map(|word| (*word).to_owned())
             .collect::<Vec<_>>();
         spec::parse(&args, &OPTIONS.iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn a_name_is_free_once_its_ended_holder_exits_but_never_while_one_is_held() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::at(root.path().join("devices")).unwrap();
+        let write = |state: &str| {
+            let record = Record {
+                name: "phone".into(),
+                state: state.into(),
+                ..Record::default()
+            };
+            store.write(&record).unwrap();
+        };
+        let lock = store.lock("phone").unwrap();
+        write("held");
+        assert!(name_taken(&store, "phone", Duration::from_secs(60)));
+        write("ended");
+        assert!(name_taken(&store, "phone", Duration::ZERO));
+        let exit = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(lock);
+        });
+        assert!(!name_taken(&store, "phone", Duration::from_secs(60)));
+        exit.join().unwrap();
     }
 
     #[test]
