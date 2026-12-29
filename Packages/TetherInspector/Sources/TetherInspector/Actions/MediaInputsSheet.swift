@@ -32,6 +32,7 @@ struct MediaInputs {
 
 struct MediaInputsSheet: View {
     let session: any MediaSimulation
+    let device: DeviceID
     let deviceName: String
     let app: AppInfo?
     @Environment(\.dismiss) private var dismiss
@@ -98,7 +99,7 @@ struct MediaInputsSheet: View {
     }
 
     private func apply(launching app: AppInfo? = nil) {
-        if app != nil { PersonInput.shared.note(session.device.id) }
+        if app != nil { PersonInput.shared.note(device) }
         Task { await operation.run { try await files.apply(to: session, launching: app) } }
     }
 
