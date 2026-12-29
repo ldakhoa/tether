@@ -350,7 +350,9 @@ impl HostActions for Host {
     /// The one device while an agent can have it or has it, then none.
     async fn devices(&self) -> Vec<DeviceSummary> {
         let state = self.state().await;
-        // Read after the device, so a hold that ended meanwhile is not shown on an old state.
+        // Checking the session can itself discover an exit and end the hold. Check
+        // standing last so this very report cannot offer the device again.
+        let session = self.holds.session();
         if self.holds.standing().borrow().over {
             return Vec::new();
         }
@@ -361,7 +363,7 @@ impl HostActions for Host {
         vec![DeviceSummary {
             state: state.as_str().into(),
             unavailable_reason,
-            session: self.holds.session(),
+            session,
             ..self.device.clone()
         }]
     }
@@ -588,6 +590,77 @@ mod tests {
         assert_eq!(held[0].capabilities, rows[0].capabilities);
         host.holds.end();
         assert!(host.devices().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_inventory_that_detects_a_held_exit_never_offers_the_device_again() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use tether_device_agent::AgentHost;
+
+        struct Guest(AtomicBool);
+        impl hold::Guest for Guest {
+            fn runs(&self, _: &str) -> bool {
+                false
+            }
+            fn is_off(&self, _: &str) -> bool {
+                !self.0.load(SeqCst)
+            }
+            fn crashed(&self, _: &str) -> bool {
+                self.0.load(SeqCst)
+            }
+        }
+
+        for release_first in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let guest = Arc::new(Guest(AtomicBool::new(false)));
+            let mut parts = hold::tests::parts();
+            parts.guest = guest.clone();
+            let host = host_with(
+                vec![descriptor(DeviceState::Shutdown)],
+                folder.path(),
+                parts,
+            );
+            let ask = |request| host.holds.ask("a", request);
+            assert_eq!(ask(HoldRequest::Claim), HoldAnswer::Granted);
+            assert_eq!(ask(HoldRequest::BeginFlowStart), HoldAnswer::Granted);
+            assert!(host.devices().await[0].session.is_some());
+            assert_eq!(host.capacity().await.unwrap().android.starting, 1);
+            if release_first {
+                host.holds.release("d".into(), "a".into()).await;
+            }
+            // No tick, renewal or capacity read has seen the exit yet.
+            guest.0.store(true, SeqCst);
+            assert!(host.devices().await.is_empty());
+            let standing = *host.holds.standing().borrow();
+            assert!(standing.claimed && standing.over);
+            assert_eq!(standing.crashed, !release_first);
+            let capacity = host.capacity().await.unwrap().android;
+            assert_eq!(
+                (capacity.starting, capacity.agents, capacity.limit),
+                (0, 0, Some(1))
+            );
+            guest.0.store(false, SeqCst);
+            assert!(matches!(
+                ask(HoldRequest::Renew),
+                HoldAnswer::Refused { .. }
+            ));
+            assert!(matches!(
+                ask(HoldRequest::Claim),
+                HoldAnswer::Refused { .. }
+            ));
+            assert!(host.devices().await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_inventory_keeps_the_live_hold() {
+        let folder = tempfile::tempdir().unwrap();
+        let host = host(Vec::new(), folder.path());
+        assert_eq!(host.holds.ask("a", HoldRequest::Claim), HoldAnswer::Granted);
+        let rows = host.devices().await;
+        assert_eq!(rows[0].state, "unavailable");
+        assert!(rows[0].session.is_some());
+        assert_eq!(host.holds.ask("a", HoldRequest::Renew), HoldAnswer::Granted);
     }
 
     #[tokio::test]
