@@ -359,6 +359,31 @@ function control(protocolVersion = 14) {
   return { page, link, requests, detach, emit, report, ask };
 }
 
+test('an end notice stops input before the new roster, but leaves a newer grant alone', t => {
+  const { page, emit, report, detach } = control(15);
+  t.after(detach);
+  emit('devices', { devices: [{ id: A, name: 'Phone' }, { id: B, name: 'Phone' }] });
+  const first = { deviceId: A, holder: { kind: 'you' as const }, sinceMs: NOW };
+  const other = { ...first, deviceId: B };
+  report(first, other);
+  const key = page.controlKey(A);
+  const sibling = page.controlKey(B);
+  assert.ok(key && sibling);
+  report({ ...other }, { ...first });
+  assert.equal(page.controlKey(A), key);
+  const ended = { deviceId: A, deviceName: 'Phone', reason: { kind: 'revoked' }, atMs: NOW };
+  emit('sessionEnded', { ...ended, atMs: NOW - 1 });
+  assert.equal(page.controlKey(A), key);
+  emit('sessionEnded', ended);
+  assert.equal(page.maySendInput(A, false), false);
+  assert.equal(page.maySendInput(A, true), false);
+  assert.equal(page.controlKey(A), null);
+  assert.equal(page.controlKey(B), sibling);
+  report(first, other);
+  assert.ok(page.controlKey(A));
+  assert.notEqual(page.controlKey(A), key);
+});
+
 test('Take Control requests a fresh picture only after the host confirms the new holder', async () => {
   const { page, report, ask } = control();
   const starts: string[] = [];
