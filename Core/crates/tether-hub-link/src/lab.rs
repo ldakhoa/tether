@@ -40,7 +40,7 @@ pub struct LabSummary {
     /// it does not know yet.
     pub state: String,
     /// Why the phone is absent: `unplugged`, `locked`, `untrusted`, `different_phone`,
-    /// `developer_mode_off` or `state_unknown`.
+    /// `unsupported_os`, `developer_mode_off` or `state_unknown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// `phone` or `tablet`.
@@ -71,12 +71,28 @@ pub fn valid_alias(id: &str) -> bool {
 }
 
 /// Whether a lab row is well formed: its ID is an alias, its kind is `physical` and its
-/// platform is one a lab holds. Tags are bounded here as the Mac bounds them.
+/// platform is one a lab holds. A ready row must report a supported system, including on a Mac
+/// that only checked the version at enrollment. Keep absent and cleanup reports visible.
 pub fn valid_row(row: &crate::protocol::DeviceSummary, lab: &LabSummary) -> bool {
+    // The hub builds without tether-core. The FFI tests check both sides of this boundary.
+    let minimum = match row.platform.as_str() {
+        "iOS" | "iPadOS" => 17,
+        "android" => 10,
+        _ => return false,
+    };
+    if lab.state == LAB_READY {
+        let major = row
+            .os_version
+            .as_deref()
+            .and_then(|version| version.split('.').next())
+            .and_then(|major| major.trim().parse::<u32>().ok());
+        if major.is_none_or(|major| major < minimum) {
+            return false;
+        }
+    }
     valid_alias(&row.id)
         && row.name == row.id
         && row.kind == "physical"
-        && matches!(row.platform.as_str(), "iOS" | "iPadOS" | "android")
         && lab.tags.len() <= 16
         && lab.tags.iter().all(|tag| valid_tag(tag))
 }
