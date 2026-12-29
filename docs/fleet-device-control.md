@@ -930,6 +930,30 @@ and one that has just booted gets it a moment after its first listing. A Mac fro
 traits reports none. `require` then answers `unreported` and a booking is refused, unless the operator
 declared the trait in a profile.
 
+### Device location
+
+The hub operator can add `"device_location": "eu"` or `"device_location": "us"` to a Mac's
+entry in `device-pools.json`. Use the physical location of the worker. This declaration applies
+to its devices and to devices it could make. Omit the field when the location is unknown.
+Repeated fields, other values and attempts to set it in a device profile are invalid.
+
+```sh
+tether-fleet devices explain --platform android --require 'device_location=eu,tag=ci' --json
+tether-fleet devices catalog --require 'device_location=us,abi=arm64-v8a' --json
+```
+
+Keep the same `require` when booking a particular device or use `match.require` when the hub
+chooses one. The hub checks the declaration again before granting the booking. A missing value
+is unknown and a different value is incompatible. Neither satisfies a location requirement.
+Tags, pool names, GPS settings and network labels never establish the location.
+
+Device location says nothing about where data is kept or where traffic leaves the network.
+Use `egress=system_proxy` to require that a disposable Android emulator offers
+[a system proxy](fleet-files-and-ports.md#lead-an-emulators-web-traffic-through-your-machine).
+This checks availability only. Allow ports and egress when connecting, then run
+`tether-fleet device egress on` before starting the app. Apps can ignore the proxy, and it
+cannot carry UDP or QUIC. The stronger requirement `egress=all_traffic` is unsupported.
+
 ### Device profiles
 
 An updated single-use worker reports its public catalog ID in `workerImage`

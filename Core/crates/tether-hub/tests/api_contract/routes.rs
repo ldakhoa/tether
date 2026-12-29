@@ -876,6 +876,11 @@ fn devices() -> Vec<Route> {
         Route::new("GET /api/v1/catalog")
             .call(DeviceToken, "/api/v1/catalog", 200)
             .call(DeviceToken, &format!("/api/v1/catalog{everything}"), 200)
+            .call(
+                DeviceToken,
+                "/api/v1/catalog?require=device_location=eu",
+                200,
+            )
             .call(DeviceToken, "/api/v1/catalog?platform=windows", 400)
             .loose()
             .call(DeviceToken, "/api/v1/catalog", 401)

@@ -118,6 +118,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
     let mut listing = filters.clone();
     if !access.physical {
         listing["catalog"] = json!({"type":"boolean","description":"True lists what does not exist yet and a Mac could make for a booking, with how many are open now, instead of devices."});
+        listing["require"] = json!({"type":"string","description":"Only with catalog=true. Exact requirements as in explain_devices, for example device_location=eu,abi=arm64."});
     }
     let mut catalog = vec![super::tool(
         "list_devices",
@@ -147,7 +148,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
         filters[key] = json!({"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"});
     }
     filters["buildId"] = json!({"type":"integer","minimum":1,"description":"Also say whether this build from list_builds runs on each device: wrong_target, wrong_abi or os_too_old."});
-    filters["require"] = json!({"type":"string","description":"Comma-separated key=value requirements. Use form, abi, image, gpu, modelKey, retention, network, adb, metro, play_services, isolation or tag (tag=ci,tag=gpu needs both). Check evidence before claiming. An operator declaration does not establish isolation."});
+    filters["require"] = json!({"type":"string","description":"Comma-separated key=value requirements. Use form, abi, image, gpu, modelKey, retention, network, adb, metro, play_services, isolation or tag (tag=ci,tag=gpu needs both). device_location=eu or device_location=us asks where the operator says the device is. It implies no data policy. egress=system_proxy checks Android proxy support only. Routing all traffic is unsupported. Check evidence before claiming. An operator declaration does not establish isolation."});
     catalog.push(super::tool(
         "explain_devices",
         "Check readiness without claiming: every blocker of a device with its code, devices you hold, away Macs, and what is available when nothing matches. Use revision only with sessionId. Recheck on connect.",

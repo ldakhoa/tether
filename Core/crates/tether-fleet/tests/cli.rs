@@ -2515,32 +2515,59 @@ fn booking_renewal_names_the_total_budget() {
 }
 
 #[test]
-fn readiness_carries_profile_criteria_only_to_explain() {
+fn readiness_carries_profile_criteria_to_explain_and_catalog() {
     let home = tempdir().unwrap();
     let (origin, server) = hub(
         "200 OK",
-        r#"{"items":[{"unknown":["abi"],"missing":[],"requirements":{"form":{"actual":"phone","source":"operator"}}}],"status":"unknown","advice":"Check declarations."}"#,
+        r#"{"items":[{"unknown":["abi"],"missing":[],"requirements":{"form":{"actual":"phone","source":"operator"},"abi":{"actual":null,"source":"unknown"},"device_location":{"actual":"eu","source":"operator","stale":true}}}],"status":"unknown","advice":"Check declarations."}"#,
     );
     let result = invoke(
         cli(home.path()).env("TETHER_HUB_URL", &origin).args([
             "devices",
             "explain",
             "--require",
-            "abi=arm64,form=phone",
+            "abi=arm64,form=phone,device_location=eu",
         ]),
         0,
+    );
+    assert!(server.join().unwrap().headers.starts_with(
+        "GET /api/v1/devices/explain?require=abi%3Darm64%2Cform%3Dphone%2Cdevice_location%3Deu "
+    ));
+    assert!(result.contains("\tabi\t"), "{result}");
+    assert!(result.contains("form=phone (operator)"), "{result}");
+    assert!(
+        result.contains("device_location=eu (operator, stale)"),
+        "{result}"
+    );
+    assert!(result.contains("abi=unknown"), "{result}");
+    let (origin, server) = hub(
+        "200 OK",
+        r#"{"items":[{"deviceLocation":"eu","image":"android-36.google_apis.arm64-v8a"}]}"#,
+    );
+    let shown = invoke(
+        cli(home.path()).env("TETHER_HUB_URL", &origin).args([
+            "devices",
+            "catalog",
+            "--require",
+            "abi=arm64-v8a,device_location=eu",
+        ]),
+        0,
+    );
+    assert!(
+        shown.contains("android-36.google_apis.arm64-v8a\teu"),
+        "{shown}"
     );
     assert!(
         server
             .join()
             .unwrap()
             .headers
-            .starts_with("GET /api/v1/devices/explain?require=abi%3Darm64%2Cform%3Dphone ")
+            .starts_with("GET /api/v1/catalog?require=abi%3Darm64-v8a%2Cdevice_location%3Deu ")
     );
-    assert!(result.contains("\tabi\t"), "{result}");
-    assert!(result.contains("form=phone (operator)"), "{result}");
     for (action, query) in [
         ("list", "abi=arm64"),
+        ("catalog", "device_location=eu,device_location=us"),
+        ("explain", "device_location=wrong"),
         ("explain", "abi=x,abi=y"),
         ("explain", "access=admin"),
     ] {
@@ -2937,7 +2964,7 @@ fn baselines_of_the_workers_are_listed_and_an_older_hub_is_explained() {
 }
 
 #[test]
-fn what_macs_could_make_is_listed_and_an_older_hub_is_explained() {
+fn the_catalog_lists_what_macs_could_make_and_an_older_hub_is_explained() {
     let home = tempdir().unwrap();
     let at = |origin: String, args: &[&str], exit| {
         let mut command = cli(home.path());
@@ -2983,7 +3010,6 @@ fn what_macs_could_make_is_listed_and_an_older_hub_is_explained() {
     for wrong in [
         &["--physical"][..],
         &["--session", "abc"],
-        &["--require", "tag=ci"],
         &["--baseline", "shop"],
         &["--allow-download"],
     ] {

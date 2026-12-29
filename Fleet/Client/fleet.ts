@@ -34,7 +34,7 @@ export interface Match {
   capabilities?: string;
   /** The form factor, such as `phone` or `tablet`. */
   form?: string;
-  /** Traits and tags: `tag=ci,gpu=metal`. */
+  /** Traits and tags, such as `tag=ci,device_location=eu`. */
   require?: string;
   /** The public name of a disposable device's image. */
   image?: string;
@@ -79,6 +79,8 @@ export interface Device extends Pin {
   workerImage?: string;
   /** What the Mac measured of the device. A trait it did not measure is left out. */
   traits?: Traits;
+  /** The operator's inventory, including the worker's physical location when known. */
+  declared?: Record<string, string> & { device_location?: 'eu' | 'us' };
   /** Traits the operator declared otherwise than the Mac measured them; no value of them matches. */
   conflicts?: string[];
   /** What a booking that names no wait queues for, on a hub with a `queue-wait`. */
@@ -99,7 +101,10 @@ export interface Assessment extends Device {
   reason: string;
   missing: string[];
   unknown: string[];
-  requirements: Record<string, { actual: string | null; source: 'connector' | 'operator' | 'unknown'; declared?: string; conflict?: boolean }>;
+  requirements: Record<string, {
+    actual: string | string[] | null; source: 'connector' | 'operator' | 'unknown';
+    declared?: string; conflict?: boolean; stale?: boolean; lastKnown?: string | string[]; supported?: boolean;
+  }>;
   /** Every reason a claim would not work now; the first one is `reason`. Older hubs leave it out. */
   blockers?: Blocker[];
 }
@@ -139,7 +144,10 @@ export interface Explanation {
   /** Whether no Mac has the system version asked for; null when nobody can say. */
   missingRuntime?: boolean | null;
   /** What a Mac could make for a booking with `create`, when nothing matched. */
-  creatable?: { platform: string; kind: string; model: string; osVersion: string; open: boolean }[];
+  creatable?: {
+    platform: string; kind: string; model: string; osVersion: string; open: boolean;
+    modelKey?: string; image?: string; abi?: string; deviceLocation?: 'eu' | 'us';
+  }[];
   /** The system a Mac would have to install first, when that alone is missing. */
   downloadable?: {
     platform: 'ios' | 'android';
@@ -181,6 +189,8 @@ export type Selection = Terms & (
 
 export interface Terms {
   runId?: string;
+  /** Traits to recheck at grant, including for a pin or a list of candidates. */
+  require?: string;
   /** Left out, the hub's own default length applies; a hub without one refuses the booking. */
   leaseSeconds?: number;
   maxLeaseSeconds?: number;
@@ -686,6 +696,9 @@ function device(value: unknown): value is Device {
     && (value.agentHeld === undefined || typeof value.agentHeld === 'boolean')
     && (value.workerImage === undefined || typeof value.workerImage === 'string')
     && (value.traits === undefined || object(value.traits))
+    && (value.declared === undefined || (object(value.declared)
+      && Object.values(value.declared).every(item => typeof item === 'string')
+      && (value.declared.device_location === undefined || value.declared.device_location === 'eu' || value.declared.device_location === 'us')))
     && (value.conflicts === undefined || names(value.conflicts));
 }
 
@@ -705,7 +718,11 @@ function assessment(value: unknown): value is Assessment {
   return object(value) && device(value) && readiness(value.status) && typeof value.reason === 'string'
     && (value.blockers === undefined || (Array.isArray(value.blockers) && value.blockers.every(blocker)))
     && names(value.missing) && names(value.unknown) && object(value.requirements)
-    && Object.values(value.requirements).every(e => object(e) && (e.actual === null || typeof e.actual === 'string')
+    && Object.entries(value.requirements).every(([key, e]) => object(e)
+      && (e.actual === null || typeof e.actual === 'string' || (key === 'tag' && names(e.actual)))
+      && (e.stale === undefined || typeof e.stale === 'boolean')
+      && (e.supported === undefined || typeof e.supported === 'boolean')
+      && (e.lastKnown === undefined || typeof e.lastKnown === 'string' || names(e.lastKnown))
       && (e.source === 'operator' || e.source === 'connector' || e.source === 'unknown'));
 }
 
@@ -1096,8 +1113,9 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       return report as unknown as FleetStatus;
     },
     async create(id: string, selection: Selection, signal?: AbortSignal) {
-      const { sessionId, revision, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn, follows, runId, metadata, serviceTier, label, meta } = selection;
+      const { sessionId, revision, require, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn, follows, runId, metadata, serviceTier, label, meta } = selection;
       if (runId !== undefined) checkId(runId);
+      check(require === undefined || (typeof require === 'string' && require.length > 0 && require.length <= 512));
       const which = chosen(selection);
       check(serviceTier === undefined || tier(serviceTier));
       check(label === undefined || (typeof label === 'string' && label.trim() === label
@@ -1113,7 +1131,7 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       }
       check(metadata === undefined || pairs(metadata));
       check(meta === undefined || shortPairs(meta));
-      const result = await booking(id, '', { ...which, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn: untilMyTurn || undefined, follows, runId, metadata, serviceTier, label, meta }, signal);
+      const result = await booking(id, '', { ...which, require, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn: untilMyTurn || undefined, follows, runId, metadata, serviceTier, label, meta }, signal);
       if (sessionId !== undefined && result.status !== 'interrupted' && (result.sessionId !== sessionId || result.revision !== revision)) throw new FleetError();
       return result;
     },
