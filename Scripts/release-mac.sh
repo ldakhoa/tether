@@ -28,7 +28,10 @@
 #   - notarytool credentials saved in the keychain under the profile "tether-notary"
 #     (another name: TETHER_NOTARY_PROFILE). Save them with
 #         xcrun notarytool store-credentials tether-notary --apple-id <Apple ID> --team-id <team>
-#     which asks for an app-specific password from account.apple.com.
+#     which asks for an app-specific password from account.apple.com. macOS refuses to read them
+#     there while the screen is locked. To notarize then too, add
+#     `--keychain ~/Library/Keychains/login.keychain-db` and name that file in
+#     TETHER_NOTARY_KEYCHAIN.
 #
 # App updates (Sparkle 2). The app reads its feed from TETHER_UPDATE_FEED_URL in Project.swift
 # (built from `repositoryURL` there). Stable uses the latest release and Nightly uses the
@@ -68,6 +71,8 @@ PRODUCT=Tether
 FEED_SUFFIX="/releases/latest/download/appcast.xml"
 ENTITLEMENTS="$ROOT/App/Tether.entitlements"
 PROFILE="${TETHER_NOTARY_PROFILE:-tether-notary}"
+credentials=(--keychain-profile "$PROFILE")
+[[ -z "${TETHER_NOTARY_KEYCHAIN:-}" ]] || credentials+=(--keychain "$TETHER_NOTARY_KEYCHAIN")
 NOTARIZE=1
 SIGN_ONLY=""
 SPARKLE_TOOLS=0
@@ -177,8 +182,10 @@ if [[ -n "$SIGN_ONLY" ]]; then
     exit 0
 fi
 
-if [[ "$NOTARIZE" -eq 1 ]] && ! xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1; then
-    fail "notarytool cannot use the keychain profile \"$PROFILE\". Save it once with:
+if [[ "$NOTARIZE" -eq 1 ]] && ! answer="$(xcrun notarytool history "${credentials[@]}" 2>&1)"; then
+    echo "$answer" >&2
+    fail "notarytool cannot use the keychain profile \"$PROFILE\". If the screen is locked, see
+TETHER_NOTARY_KEYCHAIN at the top of this script. If the profile was never saved, save it with:
     xcrun notarytool store-credentials $PROFILE --apple-id <Apple ID> --team-id <team>
 or run with --skip-notarize to build and sign only."
 fi
@@ -240,12 +247,12 @@ sign_app "$APP"
 notarize() {
     local file="$1" result="$OUT/notary.json" id status
     echo "==> notarytool submit $(basename "$file")"
-    xcrun notarytool submit "$file" --keychain-profile "$PROFILE" --wait --output-format json >"$result" \
+    xcrun notarytool submit "$file" "${credentials[@]}" --wait --output-format json >"$result" \
         || { cat "$result" >&2; fail "notarytool could not submit $(basename "$file")."; }
     id="$(plutil -extract id raw -o - "$result")"
     status="$(plutil -extract status raw -o - "$result")"
     if [[ "$status" != "Accepted" ]]; then
-        xcrun notarytool log "$id" --keychain-profile "$PROFILE" >&2 || true
+        xcrun notarytool log "$id" "${credentials[@]}" >&2 || true
         fail "Apple answered \"$status\" for $(basename "$file") (submission $id)."
     fi
 }

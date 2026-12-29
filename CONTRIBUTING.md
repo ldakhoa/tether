@@ -132,7 +132,9 @@ Each check cleans up only the simulator or emulator it creates.
 
 [`Scripts/nightly-mac.sh`](Scripts/nightly-mac.sh) cuts Tether Nightly from `main` on the Mac that
 holds the signing keys. `TETHER_SIGN_IDENTITY=<SHA-1> Scripts/nightly-mac.sh install` schedules it
-for 22:00 local time each day. It builds, signs, notarizes and publishes from a clone of its own,
+for 22:00 local time each day. Set `TETHER_NOTARY_KEYCHAIN` as well, as the
+[release script](Scripts/release-mac.sh) explains, so that it can notarize while the screen is
+locked. It builds, signs, notarizes and publishes from a clone of its own,
 and does nothing when `main` has no commit since the last Nightly. Commits that land during the
 build wait for the next run. The Mac has to be on and logged in. If it is asleep at 22:00, the run
 starts when it wakes. `run --no-publish` checks the build and the signing without publishing.

@@ -15,8 +15,9 @@
 #
 # Needs what Scripts/release-mac.sh needs, and `gh` signed in with write access to the
 # repository. With several Developer ID certificates, set TETHER_SIGN_IDENTITY when installing;
-# it and TETHER_NOTARY_PROFILE are kept in the launchd job. Installing copies this script, so
-# install again after changing it. The Mac has to be on, logged in and able to stay awake. When it
+# it, TETHER_NOTARY_PROFILE and TETHER_NOTARY_KEYCHAIN are kept in the launchd job. The last one
+# lets a run notarize while the screen is locked (see Scripts/release-mac.sh). Installing copies
+# this script, so install again after changing it. The Mac has to be on, logged in and able to stay awake. When it
 # is asleep at 22:00, launchd starts the run once it wakes.
 set -euo pipefail
 
@@ -107,6 +108,7 @@ install() {
     plutil -insert EnvironmentVariables -json '{}' "$PLIST"
     add_variable TETHER_SIGN_IDENTITY
     add_variable TETHER_NOTARY_PROFILE
+    add_variable TETHER_NOTARY_KEYCHAIN
 
     launchctl bootout "gui/$UID/$LABEL" 2>/dev/null || true
     launchctl bootstrap "gui/$UID" "$PLIST"
