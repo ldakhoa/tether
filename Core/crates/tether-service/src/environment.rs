@@ -231,6 +231,10 @@ pub const ELSEWHERE: &[(&str, &str)] = &[
         "tells one person's scripts which booking holds their device",
     ),
     (
+        "TETHER_FLEET_CONTAINER_DISK_BYTES",
+        "the worker supervisor sets the disk limit from the workers file",
+    ),
+    (
         "TETHER_FLEET_DEVICE",
         "names one person's device session for the commands they run",
     ),
@@ -404,6 +408,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_workers_unit_does_not_inherit_the_container_disk_limit() {
+        let (names, variable) = lookup(&[("TETHER_FLEET_CONTAINER_DISK_BYTES", "1")]);
+        let environment = for_unit(Kind::Workers, &names, variable, Path::new("/")).unwrap();
+        assert!(environment.kept.is_empty());
+        assert_eq!(environment.left_out, ["TETHER_FLEET_CONTAINER_DISK_BYTES"]);
     }
 
     #[test]
