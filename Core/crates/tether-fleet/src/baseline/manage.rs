@@ -443,31 +443,63 @@ pub(crate) fn remove_unused(
     kind: Option<Kind>,
     apply: bool,
 ) -> Result<Kind, Stays> {
+    remove_with(pool, id, kind, apply, worker::remove)
+}
+
+pub(super) fn remove_with(
+    pool: &Path,
+    id: &str,
+    kind: Option<Kind>,
+    apply: bool,
+    remove: impl FnOnce(&Path, &str, Option<Kind>, bool) -> Result<Kind, &'static str>,
+) -> Result<Kind, Stays> {
     worker::version(id).map_err(|error| Stays::Other(error.into()))?;
-    // A recipe and a saved device with one name stop every worker of that name. Taking one of
-    // them away repairs the workers file that names it.
-    let repairs = kind.is_some()
-        && Baseline::list(pool)
-            .is_ok_and(|all| all.iter().filter(|one| one.id() == id).count() == 2);
-    if !repairs {
-        let made_from = |from: &str| from.split_once('#').map_or(from, |(id, _)| id) == id;
-        if let Some((record, _)) = prepare::list(pool)
-            .map_err(Stays::Other)?
+    // Keep the scan valid through removal. A preparation cannot publish its first
+    // record meanwhile, and two repairs cannot each count the other kind as retained.
+    // Taking this lock can create the recipe store, so a preview must skip it.
+    let _change = if apply {
+        Some(worker::changing(pool).map_err(|error| Stays::Other(error.into()))?)
+    } else {
+        None
+    };
+    // Repairing a collision can unblock a workers file. A preparation, even a stopped one,
+    // still needs its exact source. Only its pin can prove it uses the version we keep.
+    let preparations = prepare::list(pool).map_err(Stays::Other)?;
+    let retained = kind.and_then(|remove| {
+        let all = Baseline::list(pool).ok()?;
+        let removed = all
             .iter()
-            .find(|(record, _)| made_from(&record.from))
-        {
-            return Err(Stays::InUse(format!(
-                "The preparation of {} is made from this baseline. Save or discard it first.",
-                record.id
-            )));
+            .find(|one| one.id() == id && one.kind() == remove)?;
+        let kept = all
+            .iter()
+            .find(|one| one.id() == id && one.kind() != remove)?;
+        let pin = kept.pin();
+        (pin != removed.pin()).then_some(pin)
+    });
+    for (record, _) in preparations {
+        let from = record
+            .from
+            .split_once('#')
+            .map_or(record.from.as_str(), |(id, _)| id);
+        if from != id || retained.as_deref() == Some(record.from.as_str()) {
+            continue;
         }
-        if named::names(pool, id).map_err(Stays::Other)? {
-            return Err(Stays::InUse(
-                "A workers file of this pool names this baseline. Change that target first.".into(),
-            ));
-        }
+        let remedy = if retained.is_some() {
+            "Remove only the other kind if its pin permits it, or discard the preparation first."
+        } else {
+            "Save or discard it first."
+        };
+        return Err(Stays::InUse(format!(
+            "The preparation of {} is made from this baseline. {remedy}",
+            record.id
+        )));
     }
-    worker::remove(pool, id, kind, apply).map_err(|error| match error {
+    if retained.is_none() && named::names(pool, id).map_err(Stays::Other)? {
+        return Err(Stays::InUse(
+            "A workers file of this pool names this baseline. Change that target first.".into(),
+        ));
+    }
+    remove(pool, id, kind, apply).map_err(|error| match error {
         worker::MISSING => Stays::Missing,
         worker::IN_USE => Stays::InUse(error.into()),
         _ => Stays::Other(error.into()),

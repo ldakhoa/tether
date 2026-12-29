@@ -3,8 +3,10 @@ use std::cell::{Cell, RefCell};
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::baseline::manage::{Stays, remove_unused, remove_with};
 use crate::workers::recover::{Guests, SIMULATORS};
-use tether_fleet_client::worker::Kind;
+use crate::workers::{config::WorkersFile, named};
+use tether_fleet_client::worker::{self, Kind};
 
 const SIMULATOR: &str =
     "com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-27-0";
@@ -73,7 +75,7 @@ struct Fake {
     deleted: RefCell<Vec<String>>,
     runs: Cell<bool>,
     stubborn: bool,
-    changed: bool,
+    changed: Cell<bool>,
     installed: Installed,
 }
 
@@ -99,7 +101,14 @@ impl Machine for Fake {
         if baseline.platform() == Platform::Android {
             return self.installed.build_of(baseline);
         }
-        Some(if self.changed { "24A435" } else { "24A434" }.into())
+        Some(
+            if self.changed.get() {
+                "24A435"
+            } else {
+                "24A434"
+            }
+            .into(),
+        )
     }
     fn prepared_android_build(&self, baseline: &Baseline) -> Option<String> {
         self.installed.preparation_build(baseline)
@@ -578,13 +587,336 @@ fn a_new_runtime_build_does_not_inherit_a_preparations_old_guest() {
     prep.wait_until_ready().unwrap();
     assert!(prep.record.from.starts_with("auto-iphone-17-27@1#"));
     let machine = Fake {
-        changed: true,
+        changed: Cell::new(true),
         ..Fake::default()
     };
     let error = prep.save(&machine, &mut fine).unwrap_err();
     assert!(error.contains("changed"), "{error}");
     assert!(Baseline::load(&world.pool, "shop@1").is_err());
     prep.remove(&machine).unwrap();
+}
+
+#[test]
+fn even_an_explicit_recipe_needs_a_confirmed_simulator_runtime_build() {
+    let mut world = World::new("");
+    let (_, runtime) = SIMULATOR.split_once('@').unwrap();
+    let catalog = |available, build: &str| {
+        let json = serde_json::json!({"runtimes":[{
+            "identifier":runtime,"version":"27.0","isAvailable":available,"buildversion":build
+        }]});
+        Installed::from_parts(Some(&json.to_string()), None)
+    };
+    let pin = Baseline::load(&world.pool, "phone@1").unwrap().pin();
+    let installed = world.installed.clone();
+    for absent in [
+        Installed::default(),
+        catalog(false, "24A434"),
+        catalog(true, ""),
+        catalog(true, "   "),
+    ] {
+        world.installed = absent;
+        assert!(
+            world
+                .start("shop@1", &pin)
+                .is_err_and(|error| error.contains("runtime"))
+        );
+        assert!(!folder(&world.pool, "shop@1").exists());
+        assert!(list(&world.pool).unwrap().is_empty());
+        assert_eq!(world.versions(), ["phone@1", "pixel@1"]);
+    }
+    world.installed = installed;
+    let prep = world.ready("shop@1", &pin);
+    assert_eq!(prep.record.build.as_deref(), Some("24A434"));
+    prep.remove(&Fake::default()).unwrap();
+}
+
+#[test]
+fn a_simulator_runtime_change_during_copy_keeps_the_preparation_for_retry() {
+    for legacy in [false, true] {
+        let world = World::new("");
+        let machine = Fake::default();
+        let mut prep = world.ready("shop@1", "phone@1");
+        if legacy {
+            // A preparation from before the installed build was recorded.
+            prep.record.build = None;
+            prep.write().unwrap();
+        }
+        drop(prep);
+        let mut prep = Preparation::open(&world.pool, "shop@1").unwrap();
+        assert_eq!(prep.record.build.is_none(), legacy);
+        let failed = prep.save(&machine, &mut |step| {
+            if step == Step::Written {
+                machine.changed.set(true);
+            }
+            Ok(())
+        });
+        assert!(failed.is_err_and(|error| error.contains("changed")));
+        assert!(machine.changed.get());
+        assert!(!prep.running());
+        assert!(prep.state().join(SIMULATORS).join(UDID).is_dir());
+        assert_eq!(world.leftovers(), 0);
+        assert_eq!(world.versions(), ["phone@1", "pixel@1"]);
+        drop(prep);
+        machine.changed.set(false);
+        let mut retry = Preparation::open(&world.pool, "shop@1").unwrap();
+        let saved = retry.save(&machine, &mut fine).unwrap();
+        assert_eq!(saved.image().unwrap().build, "24A434");
+        retry.remove(&machine).unwrap();
+        assert!(list(&world.pool).unwrap().is_empty());
+    }
+}
+
+fn refuses_incomplete_scan(world: &World) {
+    assert!(list(&world.pool).is_err());
+    for apply in [false, true] {
+        assert!(matches!(
+            remove_unused(&world.pool, "phone@1", None, apply),
+            Err(Stays::Other(_))
+        ));
+        assert!(Baseline::load(&world.pool, "phone@1").is_ok());
+    }
+}
+
+#[test]
+fn removal_needs_a_private_preparations_folder_and_private_named_children() {
+    use std::os::unix::fs::symlink;
+
+    let world = World::new("");
+    let root = world.pool.join(STORE);
+    let missing = world.root.path().join("missing");
+    assert!(list(&world.pool).unwrap().is_empty());
+    symlink(&missing, &root).unwrap();
+    refuses_incomplete_scan(&world);
+    std::fs::remove_file(&root).unwrap();
+    std::fs::write(&root, []).unwrap();
+    refuses_incomplete_scan(&world);
+    std::fs::remove_file(&root).unwrap();
+    store::ensure_dir(&root).unwrap();
+
+    let child = folder(&world.pool, "shop@1");
+    for target in [&missing, &world.pool.join("1")] {
+        symlink(target, &child).unwrap();
+        refuses_incomplete_scan(&world);
+        std::fs::remove_file(&child).unwrap();
+    }
+    std::fs::write(&child, []).unwrap();
+    refuses_incomplete_scan(&world);
+    std::fs::remove_file(&child).unwrap();
+    store::ensure_dir(&child).unwrap();
+    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755)).unwrap();
+    refuses_incomplete_scan(&world);
+    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Interrupted before writing prep.json. No guest has been made yet.
+    assert!(list(&world.pool).unwrap().is_empty());
+    discard(&world.pool, "shop@1", &Fake::default()).unwrap();
+    assert!(remove_unused(&world.pool, "phone@1", None, false).is_ok());
+}
+
+#[test]
+fn removal_never_uses_a_truncated_list_of_preparations() {
+    let world = World::new("");
+    store::ensure_dir(&world.pool.join(STORE)).unwrap();
+    for number in 1..=256 {
+        store::ensure_dir(&folder(&world.pool, &format!("shop@{number}"))).unwrap();
+    }
+    assert!(list(&world.pool).unwrap().is_empty());
+    assert_eq!(
+        remove_unused(&world.pool, "phone@1", None, false),
+        Ok(Kind::Recipe)
+    );
+    store::ensure_dir(&folder(&world.pool, "shop@257")).unwrap();
+    refuses_incomplete_scan(&world);
+    // Discarding one preparation by name must still be possible.
+    discard(&world.pool, "shop@257", &Fake::default()).unwrap();
+    assert_eq!(
+        remove_unused(&world.pool, "phone@1", None, true),
+        Ok(Kind::Recipe)
+    );
+    assert_eq!(world.versions(), ["pixel@1"]);
+}
+
+fn name_target(world: &World, id: &str) {
+    let workers = world.root.path().join("workers.json");
+    let config = serde_json::json!({"version":1,"hub":"https://hub.example.com","pool":world.pool,
+        "state":world.root.path().join("state"),"tokens":world.root.path().join("tokens"),
+        "targets":[{"baseline":id,"ready":1}]});
+    store::write_private(&workers, config.to_string().as_bytes()).unwrap();
+    named::note(&workers, &WorkersFile::load(&workers).unwrap()).unwrap();
+}
+
+fn name_collision(world: &World) {
+    name_target(world, "shop@1");
+    // An older client added a recipe with the same name as the saved device.
+    let old = World::new("");
+    Baseline::create(&old.pool, "shop@1", Platform::Ios, SIMULATOR).unwrap();
+    let recipe = ".tether-baselines/shop@1.json";
+    std::fs::copy(old.pool.join(recipe), world.pool.join(recipe)).unwrap();
+    assert!(Baseline::load(&world.pool, "shop@1").is_err());
+}
+
+#[test]
+fn a_removal_preview_does_not_create_the_recipe_store() {
+    let world = World::new("");
+    let empty = world.root.path().join("empty");
+    store::ensure_dir(&empty).unwrap();
+    store::ensure_dir(&empty.join("1")).unwrap();
+    assert_eq!(
+        remove_unused(&empty, "phone@1", None, false),
+        Err(Stays::Missing)
+    );
+    assert!(!empty.join(".tether-baselines").exists());
+}
+
+#[test]
+fn removal_cannot_miss_a_new_stopped_preparation_after_the_scan() {
+    let world = World::new("");
+    let pool = &world.pool;
+    let locked = || DirLock::held_by_writer(&pool.join(".tether-baselines")).unwrap();
+    remove_with(pool, "phone@1", None, false, |root, id, kind, apply| {
+        assert!(!locked());
+        worker::remove(root, id, kind, apply)
+    })
+    .unwrap();
+    // Run the competing action in the gap if it can publish, without scheduling two threads.
+    remove_with(pool, "phone@1", None, true, |root, id, kind, apply| {
+        if !locked() {
+            let prep = world.ready("shop@1", id);
+            prep.stop(Signal::USR1, STOP_WAIT).unwrap();
+        }
+        worker::remove(root, id, kind, apply)
+    })
+    .unwrap();
+    assert!(
+        list(pool).unwrap().is_empty(),
+        "a stopped preparation lost its source"
+    );
+    assert!(world.start("shop@1", "phone@1").is_err());
+    assert!(!folder(pool, "shop@1").exists());
+}
+
+#[test]
+fn a_held_source_refuses_removal_and_can_be_prepared() {
+    let world = World::new("");
+    let held = hold(&world.pool, "phone@1").unwrap();
+    assert!(matches!(
+        remove_unused(&world.pool, "phone@1", None, true),
+        Err(Stays::InUse(_))
+    ));
+    let prep = world.ready("shop@1", &held.baseline.pin());
+    drop(held);
+    prep.stop(Signal::USR1, STOP_WAIT).unwrap();
+    assert!(matches!(
+        remove_unused(&world.pool, "phone@1", None, true),
+        Err(Stays::InUse(_))
+    ));
+    prep.remove(&Fake::default()).unwrap();
+    assert_eq!(
+        remove_unused(&world.pool, "phone@1", None, true),
+        Ok(Kind::Recipe)
+    );
+}
+
+#[test]
+fn the_first_record_needs_its_exact_source_pin() {
+    let world = World::new("");
+    let mut prep = world.ready("shop@1", "phone@1");
+    prep.stop(Signal::USR1, STOP_WAIT).unwrap();
+    let saved = prep.record.from.clone();
+    prep.record.from = format!("phone@1#{}", "0".repeat(64));
+    assert!(prep.publish_record().is_err());
+    assert_eq!(read(&prep.dir, "shop@1").unwrap().unwrap().from, saved);
+    prep.record.from = saved;
+    prep.publish_record().unwrap();
+    prep.remove(&Fake::default()).unwrap();
+}
+
+#[test]
+fn opposite_repairs_cannot_both_remove_a_named_version() {
+    for (first, second) in [(Kind::Recipe, Kind::Image), (Kind::Image, Kind::Recipe)] {
+        let world = World::new("");
+        let machine = Fake::default();
+        let mut prep = world.ready("shop@1", "phone@1");
+        prep.save(&machine, &mut fine).unwrap();
+        prep.remove(&machine).unwrap();
+        name_collision(&world);
+        let pool = &world.pool;
+        let id = "shop@1";
+        assert_eq!(remove_unused(pool, id, Some(second), false), Ok(second));
+        remove_with(pool, id, Some(first), true, |root, id, kind, apply| {
+            // Both checks passed while the collision was visible. If the pool is free
+            // the other removal can still take its own independent version lock.
+            if !DirLock::held_by_writer(&pool.join(".tether-baselines")).unwrap() {
+                worker::remove(root, id, Some(second), true).unwrap();
+            }
+            worker::remove(root, id, kind, apply)
+        })
+        .unwrap();
+        assert_eq!(Baseline::load(pool, id).unwrap().kind(), second);
+        for apply in [false, true] {
+            assert!(matches!(
+                remove_unused(pool, id, Some(second), apply),
+                Err(Stays::InUse(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_named_version_stays_when_the_pool_has_another_spelling() {
+    let world = World::new("");
+    name_target(&world, "phone@1");
+    let alias = world.pool.join("1/..");
+    for apply in [false, true] {
+        assert!(matches!(
+            remove_unused(&alias, "phone@1", None, apply),
+            Err(Stays::InUse(_))
+        ));
+    }
+    assert!(Baseline::load(&world.pool, "phone@1").is_ok());
+    assert_eq!(
+        remove_unused(&alias, "pixel@1", None, true),
+        Ok(Kind::Recipe)
+    );
+}
+
+#[test]
+fn collision_repair_must_keep_the_pin_of_every_stopped_preparation() {
+    let world = World::new("");
+    let machine = Fake::default();
+    let mut prep = world.ready("shop@1", "phone@1");
+    let saved = prep.save(&machine, &mut fine).unwrap();
+    prep.remove(&machine).unwrap();
+    for id in ["next@1", "next@2"] {
+        let one = world.ready(id, &saved.pin());
+        one.stop(Signal::USR1, STOP_WAIT).unwrap();
+    }
+    name_collision(&world);
+    let remove = |kind, apply| remove_unused(&world.pool, "shop@1", Some(kind), apply);
+    for apply in [false, true] {
+        assert!(matches!(remove(Kind::Image, apply), Err(Stays::InUse(_))));
+    }
+    // One exact pin cannot justify deleting a source another preparation might need.
+    let mut uncertain = Preparation::open(&world.pool, "next@2").unwrap();
+    for source in ["shop@1".to_owned(), format!("shop@1#{}", "0".repeat(64))] {
+        uncertain.record.from = source;
+        uncertain.write().unwrap();
+        for apply in [false, true] {
+            assert!(matches!(remove(Kind::Recipe, apply), Err(Stays::InUse(_))));
+        }
+    }
+    drop(uncertain);
+    discard(&world.pool, "next@2", &machine).unwrap();
+    for apply in [false, true] {
+        assert_eq!(remove(Kind::Recipe, apply), Ok(Kind::Recipe));
+    }
+    assert_eq!(
+        Baseline::load(&world.pool, "shop@1").unwrap().pin(),
+        saved.pin()
+    );
+    let mut next = Preparation::open(&world.pool, "next@1").unwrap();
+    next.save(&machine, &mut fine).unwrap();
+    next.remove(&machine).unwrap();
+    assert!(matches!(remove(Kind::Image, true), Err(Stays::InUse(_))));
 }
 
 #[test]
