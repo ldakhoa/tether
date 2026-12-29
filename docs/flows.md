@@ -460,15 +460,26 @@ whole run was recorded.
 
 On an x86_64 or arm64 Linux runner, choose a release with `tether-<version>-linux.tar.gz`.
 The action verifies the universal archive and extracts the native CLI without a Rust toolchain.
+For 0.9.0, pin the action to the commit below. The action at the `v0.9.0` tag looks for
+separate downloads for each processor and cannot install the combined archive.
 
-```yaml title="Inputs that use a release"
+```yaml title="Run with the Linux client from release 0.9.0"
+- name: Test a build in Fleet
+  uses: ldakhoa/tether/.github/actions/fleet-flow@5b3a1e79bd690f5f7e554175475e81af93e85463
+  with:
+    hub: ${{ secrets.FLEET_ORIGIN }}
+    control-token: ${{ secrets.FLEET_CONTROL }}
+    writer-token: ${{ secrets.FLEET_WRITER }}
+    build: '42'
+    flows: tests/mobile
     install: release
-    version: '<version>'
-    sha256: <the 64 hex digits for the Linux archive in SHA256SUMS>
+    version: '0.9.0'
+    sha256: '058bfe4ff3e532da3b4ab4cb9d10ff17fcb8a6bdc3b32cd850afc65090b0e359'
 ```
 
-Use the same `sha256` for both architectures in a matrix. Copy it when you
-choose the version, so that the job accepts that file and no other. If the download fails, the
+Replace `42` with the ID of your build. Use the same `sha256` for both architectures in
+a matrix. When you change the version, copy the Linux archive's digest from the release's
+`SHA256SUMS`. The updater checks a separate signature on that list. If the download fails, the
 checksum differs or the program is not that version, the step fails. It never uses another client.
 The action and the client are versioned apart, so keep the action pinned to a commit that goes with
 the release. The runner needs `curl`, `tar` and `sha256sum`.
@@ -596,7 +607,7 @@ The [path and overwrite rules](#import-a-mobile-yaml-suite) also apply here. Omi
 
 **Expect exit 1 and a report, not a runnable flow.** Fleet MCP can walk you through the review with
 `get_testing_guide` and `{"topic":"migration"}`. Open
-`.tether/import/LoginTests.report.json`. `testLines` suggests where tests start. Look up
+the path in each `report` field. `testLines` suggests where tests start. Look up
 `origin.line` in the original file (lines start at 1). A `candidate` contains a proposed
 native `step`, for example `app.buttons["login"].tap()` suggests `{"tap":{"id":"login"}}`.
 The report includes paths and literal selector IDs, so keep it local. It omits typed values
@@ -616,10 +627,24 @@ concatenate candidates across tests or replace value checks with visibility chec
    the original test before saving. If a check cannot be expressed, keep the original test
    and record the gap. Run `flow check` and replay any edited YAML before relying on it.
 
-### Convert a single Swift UI test
+### Check assertion coverage
 
-For a file like `HomeTests.swift`, Fleet can propose a whole flow offline. It reads the Swift
-source without building the test target or starting a helper.
+In each row below, the first example has a literal check Tether can identify. The second
+leaves a gap. Code examples produce candidates for review. Only a complete YAML import
+writes a runnable flow offline.
+
+| Source | Identified check | Requires review |
+| --- | --- | --- |
+| Maestro | `assertVisible: {id: sound, checked: false}` | `assertNotVisible: {id: sound}` |
+| Appium | `assert driver.find_element(AppiumBy.ID, 'home').is_displayed()` | `assert not driver.find_element(AppiumBy.ID, 'error').is_displayed()` |
+| Espresso | `onView(withId(R.id.home)).check(matches(isDisplayed()))` | `onView(withId(R.id.error)).check(doesNotExist())` |
+| XCUITest | `XCTAssertTrue(app.buttons["home"].exists)` | `XCTAssertFalse(app.buttons["error"].exists)` |
+
+### Convert Swift UI tests
+
+Fleet can propose a separate flow for each test method in a Swift file. It reads the source
+without building the test target or starting a helper. For example, save this test as
+`HomeTests.swift`.
 
 ```swift
 import XCTest
@@ -658,14 +683,44 @@ tether-fleet flow run .tether/import/HomeTests.report.json \
 A passing replay with confirmed release saves `.tether/verified/HomeTests.yaml`. Editing the
 source or the report invalidates the review.
 
-Use one `XCTestCase` with one test and one statement per line. Declare `let app` in the
-class or the test. An explicit `XCUIApplication(bundleIdentifier: "com.example.Notes")`
-requires that exact bundle on replay. A simple `setUp()` or `setUpWithError()` may set
-`continueAfterFailure = false` and launch a class property. Launch once. The body can tap
-or double-tap elements by literal identifier and must have at least one `XCTAssertTrue`
-checking `exists` or `waitForExistence(timeout:)` with a literal timeout. If a draft is
-missing, review the gaps manually. Tests with custom setup, helpers, branching or typed
-input still need review.
+Now add a second method inside the class.
+
+```swift
+func testEdit() {
+    let app = XCUIApplication()
+    app.launch()
+    app.cells["note"].press(forDuration: 1.25)
+    XCTAssertTrue(app.buttons["edit"].exists)
+}
+```
+
+Preview the file again with `--preview --json`. For several methods Fleet lists one result
+per test in source order. The `test` field includes the class name, so another class can also
+have a `testEdit`. Run the import without `--preview` to write separate reports such as
+`.tether/import/HomeTests.HomeTests.testEdit.report.json`. Use that report and its own
+reviewed checksum in the replay command above. The verified copy keeps the same stem.
+Never reuse an earlier single-test report. Every report identifies the entire source
+revision, including shared setup. After an edit, review the new reports before replay.
+
+Use `--resume --limit 1` to write one new report at a time. The batch limit of 500 applies
+to the expanded tests. Conflicting output names, including names differing only by case,
+stop the batch before writing. The [overwrite rules](#preview-and-resume-an-import)
+apply to each report.
+
+Use `import XCTest`, plain `XCTestCase` classes and one declaration or statement per line.
+Declare `let app` in the class or the test. An explicit
+`XCUIApplication(bundleIdentifier: "com.example.Notes")` requires that exact bundle on replay.
+Launch once per test, either in the method or in a shared `setUp()` or `setUpWithError()`
+using the class property. Setup may set `continueAfterFailure = false` before launch.
+After launch, use literal identifiers for taps, double taps and presses lasting 1 to 60,000
+whole milliseconds. Each test body must check `exists` or `waitForExistence(timeout:)`
+with `XCTAssertTrue` and a literal timeout where needed.
+
+A helper call, branch, loop, typed input or unsupported assertion leaves a gap at the
+original line. Review that method manually. Other methods can still have drafts.
+Unsupported shared setup affects the entire class. If Fleet cannot identify the test
+boundaries safely, it keeps a single file report for manual review. A draft never means
+the test passed.
 
 ## Import a mobile YAML suite
 
@@ -806,14 +861,18 @@ whole file is. For every test:
 
 1. The agent writes steps, and Tether runs each at once. A step for another app, or a link whose
    host the source does not name, is refused.
-2. Every assertion line of the source has to be covered by a step that checks something, or be
-   dropped by the agent.
+2. To cover an assertion line, the agent must run the exact checking step from the import,
+   including its selector, state and deadline. Each assertion needs its own step. The agent
+   must stop for review or report a dropped line if it cannot preserve a check.
 3. The finished flow is replayed, byte for byte, on a second device with `single_use`. Only
    after it passed, the device's release was confirmed and the source is still the same, the
    flow is saved in `.tether/flows/`.
 
-A covered line means that a checking step ran in its place, not that the two checks are equal.
-Compare them before you delete the original.
+Compare each covered step with the original before adopting the flow. An existence check can
+differ from visibility, and a literal ID can refer to a different control in another build.
+An unresolved ID, script or unsupported negative assertion needs human review. Review
+branches, loops and multiple checks on one line separately, then split the source as needed.
+An older checkpoint that lacks a required checking step needs a fresh import in another folder.
 
 | State | Meaning | What the same command does next |
 | --- | --- | --- |
@@ -841,6 +900,17 @@ status of its own](fleet-cli.md#exit-statuses), such as no free device, ends wit
 prints one object with `units`, each with its `source`, `state`, `flow`, `steps`, `covered` and
 `dropped` lines, `turns`, `minutes` and the `next` command.
 
+Each unit's `assertionLines` counts distinct source lines. The four counts below add up to
+`source`. The offline report counts assertion occurrences, which can include the same line on
+each repeat.
+
+| Count | Meaning |
+| --- | --- |
+| `covered` | The corresponding checking step passed during capture. Check the unit state for the independent replay result. |
+| `manual` | The source needs a person to identify the check or separate paths through it. |
+| `dropped` | The agent reported a missing check. Only a person can accept it in a later command. |
+| `pending` | A known check still needs to run successfully during capture. |
+
 **A program of your own** is given by its absolute path. It is started once for each test, in an
 empty folder with a minimal environment. That is not a sandbox: it runs with your permissions,
 including files and network. Tether writes one JSON line for each turn:
@@ -867,7 +937,7 @@ tether-fleet flow import --from appium tests/ --out review \
 Use `--repair-agent` to distinguish the executable from Tether's `--agent`
 identity. Confirm execution with `--yes`. The default batch limit with a helper
 is one new report. A gap-free conversion consumes a place in the batch but
-never starts the helper. Each incomplete file gets one request with a time
+never starts the helper. Each incomplete report gets one request with a time
 limit of 1 to 600 seconds, default 60. Standard error is discarded. A failed
 program, timeout or invalid response stops the import with exit 2. Earlier
 reports remain available for `--resume`. Resume keeps saved decisions even
@@ -929,8 +999,8 @@ and the test's setup. The proposal starts with a fresh worker and a launch.
 Check every ID and assertion. In particular, a Swift existence query
 becomes a visibility check, and a label can look like an identifier.
 If these assumptions change the test, keep the original and capture the
-missing behavior. Multiple tests, private input, unknown helpers, branches
-and unsupported checks need manual review. Extract a single test body or
+missing behavior. Multiple tests in one report, private input, unknown
+helpers, branches and unsupported checks need manual review. Extract a single test body or
 use a simple one-line Python, Swift, Kotlin or Java test declaration.
 
 Only after reviewing the report, supply its exact `checksum` as
@@ -961,6 +1031,11 @@ report, then repeat the reviewed run. The runner never starts the helper.
   Android package prefix. Check the notices in the report. Each selector has its own 17-second
   wait unless given a timeout in milliseconds. `scrollUntilVisible` defaults to 20 seconds;
   it may stop with the element partially clipped when its center is reachable.
+- `assertVisible` and `extendedWaitUntil.visible` preserve boolean `checked` values. For example,
+  `assertVisible: {id: sound, checked: false, timeout: 1200}` becomes
+  `visible: {id: sound, checked: false, within: 1.2}`. Plain visibility stays unchanged.
+  Quoted booleans, missing selectors and negative state assertions leave gaps. A state check
+  needs two matching readings before its deadline. Import never extends a short timeout.
 - Other conversions include `scroll`, portrait orientation, `back`, `openLink`, directional
   or percentage swipes, Enter, Backspace, Tab and `eraseText` (50 backspaces by default).
   `repeat` expands a fixed count of 1 to 100. CLI files allow up to 10,000 steps and 1 MiB.
@@ -1029,7 +1104,9 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
 
 1. Open a single live device you control. Choose **More Actions ▸ Capture Flow…**. By default
    Tether omits touches it cannot name. Turn on **Include positions** only on test screens where
-   it is safe to save tap locations, including those on software keyboards or PIN pads. To review
+   it is safe to save tap locations, including those on software keyboards or PIN pads. With
+   positions on, an off-center tap or hold on a matched element keeps its relative [`at` location](#touching-a-place-inside-an-element).
+   To review
    the screen before each action, opt into [step pictures](#step-pictures) on a test device.
 2. Choose **Start Capture**. When the Mac offers `describe_ui`, choose **Match Next** before
    a touch. Wait for the screen read to finish. Tether looks for a unique enabled identifier at
@@ -1087,7 +1164,20 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
    Choose **Save Flow** to download the file. If **Copy YAML** cannot use the clipboard, the page
    selects the text for you. Go back to edit another version or choose **Done** to close capture.
 
-Capture is held in the tab. Leaving the device, losing the session or disconnecting discards it.
+**Capture Flow…** keeps a draft only until you leave the device or disconnect.
+
+On team hubs, **Settings ▸ Profile ▸ Manual QA ▸ Automatic capture** is off by default for
+each account. When enabled, the **Capturing flow** indicator appears while you control a
+live device. This mode includes positions. Use **Pause** before sensitive input. It keeps
+no step pictures. **Review…** shows omitted actions and lets you trim the recorded range.
+
+Automatic capture stops observing on a lost connection. The draft stays in memory in the
+original tab for up to 30 seconds. The hub must confirm the same sign-in, device and hold
+before steps reappear. A paused draft stays paused. A takeover, ended session, sign-out,
+Mac or hub restart, or switching off automatic capture discards it. After reconnecting,
+check the starting screen and any action that might have finished before using **Verify…**.
+Choose **Preview YAML** to review the result before saving.
+
 Capture keeps the latest 20,000 actions. When an older action falls out, its picture and checks
 go with it. Review shows how many actions were dropped. Check the starting screen and choose a
 shorter range before replaying or saving. Browser replay and export allow up to 1,000 steps
@@ -1212,16 +1302,17 @@ After private input or loss of screen access you can remove checks but not add n
 ### Skipped taps
 
 With **Keep step pictures in this tab** on, Tether flags two kinds of taps that can behave
-differently in replay. They're still in the draft, but marked **Skipped** in Review and dimmed
-in **Choose Range…**. By default, Match, Verify and the YAML file all leave these taps out.
+differently in replay. A tap marked **Skipped** in Review stays in the draft and appears dimmed
+in **Choose Range…**. Match, Verify and the YAML file leave out skipped taps.
 
 - **Possible retry.** If two taps hit the same ID or nearly the same position on matching
-  pictures, the first may not have worked. Tether keeps the retry. It needs both pictures and
+  pictures, the first may not have worked. Both taps stay in order unless you choose **Leave Out**.
+  This suggestion needs both pictures and
   a gap of more than 350 ms but no more than 1.8 seconds. A quick second tap stays in the flow
   and may be marked **Fragile** if you accept a screen difference there in Match.
 - **Stopping a scroll.** After a quick swipe the tab briefly reads the controls to see whether
   several rows in the same list are moving together. A tap inside that list during motion may
-  only have stopped it. A swipe alone isn't enough to skip the next tap. A tap immediately
+  only have stopped it. Tether marks this tap **Skipped** by default. A swipe alone isn't enough to skip the next tap. A tap immediately
   before private typing or a visibility check stays in the flow.
 
 These are estimates. For example, a button can work without changing the screen. Select the
@@ -1271,7 +1362,8 @@ about ten seconds for the mirror to show that side. Neither pass turns the devic
 
 - **Match…** runs the recorded steps. For a position tap or long press on the recorded screen
   size, the page looks for a unique enabled control ID. The original position is used for this
-  pass. Review each proposed ID, select the ones you want and choose **Apply and Edit**.
+  pass. Review each proposed ID and position, select the ones you want and choose **Apply and Edit**.
+  A matched off-center touch keeps its place inside the element when you edit the ID.
   Unmatched touches keep their position and screen-size check. No ID is substituted silently.
   With **Suggest expected changes** enabled, Match can also suggest replacing a vertical swipe
   with a scroll to the next tap's ID. It looks for rows moving together in the same list and a
@@ -1320,6 +1412,15 @@ result before the next action. The browser reads the accessibility tree shortly 
 and again 1.5 seconds later. A new action, a screen rotation, pausing or starting review
 interrupts the observation. After private keyboard input or a refused action, start a new
 capture to get suggestions again.
+
+For a switch or checkbox, tap the center of the matched control within three seconds of the
+screen read. Wait for both observations. Restore the starting state and choose **Match…**.
+If the host verifies delivery and the same unique, enabled control changes state in both runs,
+you can choose **Turn on** or **Turn off** and then **Apply and Edit**. Verify the result.
+This step leaves an already correct control alone. Your separate checks still run.
+The draft keeps the original tap if the control moves, disappears or gives an uncertain result.
+Holds, off-center touches and presses with written expectations stay as recorded. When you leave
+positions off, an off-center touch saves no offset and cannot become a switch command.
 
 In **Review…**, select a tap or long press and open **Expected Changes…**. Choose **Add** beside
 each suggested change you want, or enter your own and choose **Add Check**. **Done** keeps
@@ -1372,6 +1473,7 @@ value of `tap`, `double_tap`, `long_press`, `visible` or `absent`:
 steps:
   - tap: Save
   - visible: {id: confirmation}
+  - visible: {id: sound, checked: false}
   - visible: {label: Saved, exact: true}
   - tap: {role: button, label: Close, index: 1, within: 3}
 ```
@@ -1383,6 +1485,29 @@ steps:
 - Mapping fields narrow the match together. `role` uses Tether's role names; `index` starts at zero
   in snapshot order. Touching multiple matches is an error. `visible` needs at least one match;
   `absent` waits for none. These checks use the on-screen accessibility snapshot, not image matching.
+- Use `visible: {id: sound, checked: false}` to read a switch without pressing it.
+  `assertVisible` accepts the same check. Write `true` or `false` without quotes.
+  The selector must identify one control before its state is checked. If several
+  switches share a name, choose a row with `index`, for example
+  `visible: {role: switch, index: 1, checked: true}` for the second switch.
+  A device that omits the state cannot verify this check. Tether reads the same control
+  twice at least 200 ms apart so a brief default at launch does not pass on its own.
+  Both reads must fit in the original wait. Keep the row in place during an indexed check.
+- Set a switch or checkbox with `turn_on: {id: sound}` or `turn_off: {id: sound}`.
+  The spellings `turnOn` and `turnOff` work too. Give one selector. Coordinate pairs
+  and `expect` are not accepted. Put any extra assertions in separate steps.
+  The runner waits for two matching reads. If the state is already correct, it sends
+  no input. Otherwise the host checks the current state and the touch target again
+  before pressing once. Two readings of the requested state must then agree within
+  the original `within` wait. Allow time for all four readings and the press.
+  Older runners reject these steps. The current runner also refuses a host whose
+  screen snapshot lacks the `checkedTap` capability. Update both before replaying.
+- The step report shows `state_change`. An `already_satisfied` step needed no press.
+  A `changed` step has both a target receipt and a confirmed result. A `refused`
+  step sent no input. An older host, a missing state, an ambiguous selector or
+  a covered or disabled control can block a press. A `failed` step saw the wrong
+  final state. An `uncertain` result means the press may have reached the device.
+  Check the screen before continuing. Never replace a refused step with a blind tap.
 - `--within` sets the default selector wait in seconds (10 by default, 0.001–600). A selector's
   `within` overrides it. `--timeout` remains the connection deadline for each tool call. The runner
   polls conditions, never retries a delivered action, and has no fixed-delay step.
@@ -1420,17 +1545,20 @@ replacing the selector; uniqueness does not prove it is the intended control.
 
 Each suggestion also gets a separate `selector-1.patch.json`, `selector-2.patch.json`
 or `selector-3.patch.json` beside `failure.json`. Each file is a one-operation JSON
-Patch (RFC 6902) for the parsed YAML document. For example, applying this patch to
-step two changes only the target, keeping the press duration and any `expect` checks:
+Patch (RFC 6902) for the parsed YAML document. This example omits the file digest
+for clarity. Applying it to step two changes only the target, keeping the press
+duration and any `expect` checks.
 
 ```json
 [{"op":"replace","path":"/steps/1/long_press/target","value":{"id":"submit","within":3}}]
 ```
 
-Paths count from zero. Check `selector_path` against the original revision before
-applying **one** alternative. A patch does not check the previous selector. A
-selector expressed as a variable becomes a literal; the variable definition stays
-unchanged.
+Paths count from zero. Check `selector_path` before applying **one** alternative.
+A selector expressed as a variable becomes a literal. Its definition stays unchanged.
+
+New patches include `sourceSha256`, a SHA-256 digest of the exact UTF-8 file
+before variable expansion. Use Fleet or either Tether CLI to check it. Generic
+JSON Patch tools can ignore this extra field. Only use patches from a trusted run.
 
 ### Compare a selector in Runs
 
@@ -1438,7 +1566,9 @@ Open the failed step in **Runs**, expand **Review patch**, then choose **Compare
 local flow**. Select the original YAML revision. Fleet reads the file in this tab without
 uploading it. The comparison shows the selector, its replacement and the source line.
 It checks the action sequence through the failed step, the target path and the wait time.
-Two revisions can still have the same sequence, so confirm the control before proceeding.
+When a patch includes a digest, even a changed line ending or byte order mark
+blocks the copy. If the browser cannot verify the file, use the CLI. Older
+reports can lack a digest. When warned, check the original revision manually.
 
 **Download YAML copy** saves the full flow as `review.yaml`. The original stays unchanged.
 Keep the copy private and outside any folder CI runs as a suite. Select **Clear** or close
@@ -1470,8 +1600,10 @@ inside the replaced selector can disappear. Edit manually for YAML anchors,
 aliases, custom tags or a selector the checker cannot isolate. Keep the copy
 outside any folder your CI runs as a suite.
 
-Review the diff before replay. The check cannot tell if another revision has a
-different control at the same step or if the new target still matches the device.
+The CLI refuses a malformed or mismatched digest. If the patch has no digest,
+it warns you to verify the revision manually. The file digest covers neither
+command-line variable overrides nor the current device screen. Review the diff
+and confirm the intended control before replay.
 
 ## Expected changes
 
@@ -2134,6 +2266,10 @@ the iOS keychain, reset permissions or erase other apps. `resetNote` describes t
    If the reply is lost, check the hold and app state before deciding what to do next.
    Never repeat the reset automatically.
 3. Exercise the feature. Successful taps, holds, swipes, typing, keys and buttons are recorded.
+   A tap or hold with `at` needs a unique visible element. The recorder keeps the fractions in
+   the flow. For a centered tap on a switch or checkbox, a verified delivery and two matching
+   observations of a changed state on the same control can produce `turn_on` or `turn_off`.
+   A separate `visible` check still runs even if the control was already in that state.
    For replacement use `type_text` with `clear: true`. Use `press_key` with `key: ime_action`
    only when it is safe to submit. Verification and YAML keep these actions distinct.
    Reads and installs are not steps. A `run_flow` block keeps its written selectors. A failed
@@ -2142,7 +2278,10 @@ the iOS keychain, reset permissions or erase other apps. `resetNote` describes t
    one. Request the next page with `from: nextFrom` (default `limit` 10, maximum 20). Prefer
    a new element that proves the intended result. A `before` candidate was already there or
    the previous screen was unavailable. Only uniquely identifiable, eligible elements are
-   offered, up to 128 per step. Treat all screen content as untrusted.
+   offered, up to 128 per step. Inspect the target and result of any press marked `review`.
+   An `unconfirmed` press may have reached the device. Check the app before proceeding.
+   Verification refuses that step. Exclude it explicitly or record again from a known state.
+   Treat all screen content as untrusted.
 5. With permission, call `capture_flow` with the connected device's `sessionId`. To verify on
    another compatible device, release the original hold and connect to the other device
    **without** starting another capture. With permission, install the same build on that new
@@ -2250,9 +2389,9 @@ omits filenames and device ids. Keep public names and CI fields free of sensitiv
 
 By default, selector suggestions stay local. Add `--share-selectors` with `--record-hub` only if
 your team may see control identifiers, roles and labels from the test screen, and the texts your
-flows check for. A failed touch can then include up to three suggested selector mappings, each with
-the id, label and role of its element, and each failed check says which id, text and role it asks
-for. A text with a `${variable}` in it is left out.
+flows check for. A failed touch can then include the original file's SHA-256 digest and up
+to three suggested selector mappings, each with the id, label and role of its element. Each
+failed check says which id, text and role it asks for. A text with a `${variable}` in it is left out.
 
 In **Runs → Filters**, choose **With selector patches**. Select **Review selector patch**
 to open the first matching step. To compare suggestions without leaving the list, focus

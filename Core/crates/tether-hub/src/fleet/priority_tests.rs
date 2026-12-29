@@ -178,6 +178,55 @@ async fn a_change_of_order_while_the_requests_wake_up_loses_nobody() {
     assert!(timeout(Duration::from_secs(1), high.waiting).await.is_ok());
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_old_request_wins_after_repeated_releases_under_a_platform_limit() {
+    let (_folder, shared) = agent_hub();
+    let (_link, one) = agent_host(&shared, "one");
+    shared.set_limits(Limits {
+        ios_devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    let capped = shared
+        .reserve_agent_for("one", "b", &one["b"], Some("alice"))
+        .unwrap();
+    let mut held = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    let mut blocked = ask(&shared, &one["a"], "alice", 1000).await;
+    let mut old = ask(&shared, &one["a"], "bob", -100).await;
+    for newcomer in ["carol", "dave"] {
+        advance(Duration::from_secs(60)).await;
+        let high = ask(&shared, &one["a"], newcomer, 150).await;
+        assert_eq!(shared.queue_position("one", "a", &high.ticket), Some(1));
+        assert_eq!(shared.queue_position("one", "a", &old.ticket), Some(2));
+        drop(held);
+        parked(&mut blocked.waiting).await;
+        parked(&mut old.waiting).await;
+        held = timeout(Duration::from_secs(1), high.waiting)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    advance(Duration::from_secs(60)).await;
+    let later = ask(&shared, &one["a"], "erin", 150).await;
+    let cancelled = ask(&shared, &one["a"], "frank", 500).await;
+    assert_eq!(
+        shared.queue_position("one", "a", &cancelled.ticket),
+        Some(1)
+    );
+    drop(cancelled);
+    assert_eq!(shared.account_slots("frank"), (0, 0));
+    assert_eq!(served(&shared, held, vec![old, later]).await, [0, 1]);
+    parked(&mut blocked.waiting).await;
+    assert_eq!(shared.account_slots("alice"), (1, 1));
+    drop(capped);
+    let next = timeout(Duration::from_secs(1), blocked.waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(shared.account_slots("alice"), (1, 0));
+    drop(next);
+    assert_eq!(shared.account_slots("alice"), (0, 0));
+}
+
 #[tokio::test]
 async fn a_priority_never_passes_the_limit_of_an_account() {
     let (_folder, shared) = agent_hub();

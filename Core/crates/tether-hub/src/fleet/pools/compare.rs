@@ -116,6 +116,7 @@ fn settings_changed(old: Option<&Grant>, new: Option<&Grant>) -> Vec<&'static st
         };
     }
     let mut changed: Vec<&'static str> = differs!(
+        device_location,
         max_lease_seconds,
         profiles,
         allow,

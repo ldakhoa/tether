@@ -67,7 +67,7 @@ Usage:
   {program} logs [--lines <n>] [--follow] [--since <unix-seconds|2h> | --after <cursor>]
              [--event <name>] [--host <mac>] [--json | --csv]
                                     Operational events, kept across restarts (alias: events)
-  {program} usage [--since <7d|24h>] [--by mac|member|token|model] [--json | --csv]
+  {program} usage [--since <7d|24h>] [--by mac|member|token|model|pool|platform|outcome] [--json | --csv]
                                     Bookings, device time, refusals and waits
   {program} holds [--json]          Who holds a device or waits for one
   {program} release <hold>… | --token <id> | --run <run> | --host <mac> | --all
@@ -1415,6 +1415,8 @@ mod tests {
             ("queue-per-mac", "10", "11", "12"),
             ("queue-per-account", "2", "3", "5"),
             ("devices-per-account", "2", "3", "5"),
+            ("ios-devices-per-account", "1", "2", "3"),
+            ("android-devices-per-account", "2", "3", "4"),
             ("booking-records", "2h", "3h", "4h"),
             ("booking-records-max", "1000", "2000", "3000"),
             ("inspection-release-wait", "11s", "12s", "13s"),
@@ -1522,6 +1524,8 @@ mod tests {
             ("lease-max", "soon"),
             ("queue-per-account", "65"),
             ("devices-per-account", "0"),
+            ("ios-devices-per-account", "257"),
+            ("android-devices-per-account", "0"),
             ("booking-records", "59m"),
             ("booking-records-max", "999"),
             ("inspection-release-wait", "2m"),

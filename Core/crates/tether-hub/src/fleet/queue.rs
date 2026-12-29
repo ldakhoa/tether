@@ -2,6 +2,7 @@ use super::{AgentLease, AgentPurpose, CircuitError, LiveHost, Shared, lock};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use tether_components::Platform;
 use tether_hub_link::refusal::Code;
 use tokio::sync::Notify;
 use tokio::time::{Duration, Instant, timeout_at};
@@ -15,9 +16,10 @@ struct Entry {
     revision: String,
     deadline: Instant,
     principal: String,
+    platform: Option<Platform>,
     ready: Arc<Notify>,
     rank: Rank,
-    /// Whether the principal holds as many devices as `devices-per-account` allows. Such a
+    /// Whether a hold on this device would exceed a limit on the principal. Such a
     /// request stays queued but does not stand ahead of the others. Set by
     /// [`Shared::apply_account_limit`] under the hosts lock.
     at_limit: std::cell::Cell<bool>,
@@ -155,10 +157,10 @@ impl Queue {
 
     /// Marks each waiting request whose principal `at_limit` says is at its limit.
     /// Wakes the queue when a request moves behind or ahead of the others for this reason.
-    pub(super) fn mark_at_limit(&self, at_limit: impl Fn(&str) -> bool) {
+    pub(super) fn mark_at_limit(&self, at_limit: impl Fn(&str, Option<Platform>) -> bool) {
         let mut changed = false;
         for entry in &self.0 {
-            let now = at_limit(&entry.principal);
+            let now = at_limit(&entry.principal, entry.platform);
             changed |= entry.at_limit.replace(now) != now;
         }
         if changed {
@@ -651,12 +653,13 @@ impl Shared {
     ) -> Result<AgentLease<'a>, CircuitError> {
         let (ticket, disconnected) = {
             let mut hosts = lock(&self.hosts);
-            let counts = self.apply_account_limit(&mut hosts);
-            let full = self.at_account_limit(&counts, principal);
+            let counts = self.apply_account_limit(&hosts);
             let host = hosts
                 .get_mut(id)
                 .filter(|host| self.routes_agents(host))
                 .ok_or(CircuitError::NotConnected)?;
+            let platform = host.device_platform(device);
+            let full = counts.full(principal, platform);
             if Instant::now() >= deadline {
                 return Err(CircuitError::QueueExpired);
             }
@@ -686,7 +689,7 @@ impl Shared {
                         AgentPurpose::Automation,
                         Some(principal),
                     );
-                    self.apply_account_limit(&mut hosts);
+                    self.apply_account_limit(&hosts);
                     return Ok(lease);
                 }
             }
@@ -702,6 +705,7 @@ impl Shared {
                 revision: revision.into(),
                 deadline,
                 principal: principal.into(),
+                platform,
                 ready: ready.clone(),
                 rank,
                 at_limit: std::cell::Cell::new(full),
@@ -721,8 +725,7 @@ impl Shared {
             loop {
                 let blocked_until = {
                     let mut hosts = lock(&self.hosts);
-                    let counts = self.apply_account_limit(&mut hosts);
-                    let full = self.at_account_limit(&counts, principal);
+                    let counts = self.apply_account_limit(&hosts);
                     let host = hosts
                         .get_mut(id)
                         .filter(|h| {
@@ -736,7 +739,7 @@ impl Shared {
                     if Instant::now() >= deadline {
                         return Err(CircuitError::QueueExpired);
                     }
-                    if full {
+                    if counts.full(principal, host.device_platform(device)) {
                         // Stays queued, and does not stand ahead of other accounts, until one
                         // of this account's devices is let go or the limit is raised.
                         None
@@ -770,7 +773,7 @@ impl Shared {
                                 AgentPurpose::Automation,
                                 Some(principal),
                             );
-                            self.apply_account_limit(&mut hosts);
+                            self.apply_account_limit(&hosts);
                             return Ok(lease);
                         }
                     }

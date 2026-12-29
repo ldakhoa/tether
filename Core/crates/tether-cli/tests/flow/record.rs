@@ -696,8 +696,13 @@ fn only_opted_in_reports_include_checked_selectors_on_the_failed_step() {
         );
         let steps = &posts[2].1["steps"];
         assert!(steps[0].get("suggestions").is_none());
+        assert!(steps[0].get("sourceSha256").is_none());
         if share && !private {
             assert_eq!(steps[1]["selectorPath"], "/steps/1/tap");
+            assert_eq!(
+                steps[1]["sourceSha256"],
+                "7655163cbe9eafeb22308c136cbce8b8b276062da30540321db766c2efe9eb8e"
+            );
             assert_eq!(
                 steps[1]["suggestions"],
                 json!([{
@@ -707,6 +712,7 @@ fn only_opted_in_reports_include_checked_selectors_on_the_failed_step() {
             );
         } else {
             assert!(steps[1].get("selectorPath").is_none());
+            assert!(steps[1].get("sourceSha256").is_none());
             assert!(steps[1].get("suggestions").is_none());
         }
         assert_eq!(posts[2].1.to_string().contains("Save"), share && !private);

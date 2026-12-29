@@ -1,0 +1,142 @@
+[
+  {
+    "name": "SwiftUI switch turns on",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "expected": {"turn_on":{"id":"sound"}}
+  },
+  {
+    "name": "SwiftUI switch turns off",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "expected": {"turn_off":{"id":"sound"}}
+  },
+  {
+    "name": "Compose checkbox turns on",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"CheckBox","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"CheckBox","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "expected": {"turn_on":{"id":"sound"}}
+  },
+  {
+    "name": "Unchanged switch",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "expected": {"tap":{"id":"sound"}}
+  },
+  {
+    "name": "Compose duplicate switch IDs with an exact label",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}},{"role":"Switch","identifier":"sound","label":"Vibration","enabled":true,"checked":false,"frame":{"x":40,"y":160,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}},{"role":"Switch","identifier":"sound","label":"Vibration","enabled":true,"checked":false,"frame":{"x":40,"y":160,"width":80,"height":40}}],
+    "expected": {"tap":{"label":"Sound","exact":true}}
+  },
+  {
+    "name": "Nested button near the right edge",
+    "screen": {"width":400,"height":800},
+    "point": [110,90],
+    "before": [{"role":"Cell","identifier":"article","label":"Preview","enabled":true,"frame":{"x":10,"y":40,"width":360,"height":160}},{"role":"Button","identifier":"bookmark","label":"Bookmark","enabled":true,"frame":{"x":40,"y":80,"width":80,"height":40},"parent":0}],
+    "after": [{"role":"Cell","identifier":"article","label":"Preview","enabled":true,"frame":{"x":10,"y":40,"width":360,"height":160}},{"role":"Button","identifier":"bookmark","label":"Bookmark","enabled":true,"frame":{"x":40,"y":80,"width":80,"height":40},"parent":0}],
+    "expected": {"tap":{"id":"bookmark","at":[0.875,0.25]}}
+  },
+  {
+    "name": "Nested long press near the right edge",
+    "screen": {"width":400,"height":800},
+    "point": [110,90],
+    "holdMs": 800,
+    "before": [{"role":"Cell","identifier":"article","label":"Preview","enabled":true,"frame":{"x":10,"y":40,"width":360,"height":160}},{"role":"Button","identifier":"bookmark","label":"Bookmark","enabled":true,"frame":{"x":40,"y":80,"width":80,"height":40},"parent":0}],
+    "after": [{"role":"Cell","identifier":"article","label":"Preview","enabled":true,"frame":{"x":10,"y":40,"width":360,"height":160}},{"role":"Button","identifier":"bookmark","label":"Bookmark","enabled":true,"frame":{"x":40,"y":80,"width":80,"height":40},"parent":0}],
+    "expected": {"long_press":{"target":{"id":"bookmark"},"at":[0.875,0.25],"duration_ms":800}}
+  },
+  {
+    "name": "Off-centre switch retains the place",
+    "screen": {"width":400,"height":800},
+    "point": [100,90],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "expected": {"tap":{"id":"sound","at":[0.75,0.25]}}
+  },
+  {
+    "name": "Held switch retains the duration",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "holdMs": 700,
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "expected": {"long_press":{"target":{"id":"sound"},"duration_ms":700}}
+  },
+  {
+    "name": "Delayed disappearance",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "later": [],
+    "expected": {"tap":{"id":"sound"}}
+  },
+  {
+    "name": "Transient transition",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "later": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "expected": {"tap":{"id":"sound"}}
+  },
+  {
+    "name": "Replaced row with the same ID",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Other","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "expected": {"tap":{"id":"sound"}}
+  },
+  {
+    "name": "Landscape scroll moves the row",
+    "screen": {"width":800,"height":400},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":40,"width":80,"height":40}}],
+    "expected": {"tap":{"id":"sound"}}
+  },
+  {
+    "name": "Overlapping controls keep the point",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}},{"role":"Button","identifier":"popup","label":"Dismiss","enabled":true,"frame":{"x":50,"y":80,"width":40,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}},{"role":"Button","identifier":"popup","label":"Dismiss","enabled":true,"frame":{"x":50,"y":80,"width":40,"height":40}}],
+    "expected": {"tap":[0.2,0.125],"viewport":[400.0,800.0]}
+  },
+  {
+    "name": "Alert arrives after the press",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}},{"role":"Alert","identifier":"confirmation","label":"Confirm","enabled":true,"frame":{"x":10,"y":220,"width":360,"height":120}}],
+    "expected": {"tap":{"id":"sound"}}
+  },
+  {
+    "name": "Missing checked state",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"frame":{"x":40,"y":80,"width":80,"height":40}}],
+    "expected": {"tap":{"id":"sound"}}
+  },
+  {
+    "name": "Recycled row retains the same ID and frame",
+    "screen": {"width":400,"height":800},
+    "point": [80,100],
+    "before": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":false,"frame":{"x":40,"y":80,"width":80,"height":40}},{"role":"StaticText","label":"First device","enabled":true,"frame":{"x":140,"y":80,"width":120,"height":40}}],
+    "after": [{"role":"Switch","identifier":"sound","label":"Sound","enabled":true,"checked":true,"frame":{"x":40,"y":80,"width":80,"height":40}},{"role":"StaticText","label":"Other device","enabled":true,"frame":{"x":140,"y":80,"width":120,"height":40}}],
+    "expected": {"tap":{"id":"sound"}}
+  }
+]

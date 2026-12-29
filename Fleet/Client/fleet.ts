@@ -34,7 +34,7 @@ export interface Match {
   capabilities?: string;
   /** The form factor, such as `phone` or `tablet`. */
   form?: string;
-  /** Traits and tags: `tag=ci,gpu=metal`. */
+  /** Traits and tags, such as `tag=ci,device_location=eu`. */
   require?: string;
   /** The public name of a disposable device's image. */
   image?: string;
@@ -69,6 +69,15 @@ export interface Pin {
   revision: string;
 }
 
+/** A hub can describe the private route. Only the attached client can test its local Metro. */
+export interface Metro {
+  mechanism: 'reverse' | null;
+  devicePort: 8081;
+  preparation: 'unavailable' | 'unprepared' | 'check_client' | 'ended';
+  prerequisites: string[];
+  next: string;
+}
+
 export interface Device extends Pin {
   host: string;
   name: string;
@@ -77,8 +86,11 @@ export interface Device extends Pin {
   agentDraining?: boolean;
   agentHeld?: boolean;
   workerImage?: string;
+  metro?: Metro;
   /** What the Mac measured of the device. A trait it did not measure is left out. */
   traits?: Traits;
+  /** The operator's inventory, including the worker's physical location when known. */
+  declared?: Record<string, string> & { device_location?: 'eu' | 'us' };
   /** Traits the operator declared otherwise than the Mac measured them; no value of them matches. */
   conflicts?: string[];
   /** What a booking that names no wait queues for, on a hub with a `queue-wait`. */
@@ -99,7 +111,10 @@ export interface Assessment extends Device {
   reason: string;
   missing: string[];
   unknown: string[];
-  requirements: Record<string, { actual: string | null; source: 'connector' | 'operator' | 'unknown'; declared?: string; conflict?: boolean }>;
+  requirements: Record<string, {
+    actual: string | string[] | null; source: 'connector' | 'operator' | 'unknown';
+    declared?: string; conflict?: boolean; stale?: boolean; lastKnown?: string | string[]; supported?: boolean;
+  }>;
   /** Every reason a claim would not work now; the first one is `reason`. Older hubs leave it out. */
   blockers?: Blocker[];
 }
@@ -139,7 +154,10 @@ export interface Explanation {
   /** Whether no Mac has the system version asked for; null when nobody can say. */
   missingRuntime?: boolean | null;
   /** What a Mac could make for a booking with `create`, when nothing matched. */
-  creatable?: { platform: string; kind: string; model: string; osVersion: string; open: boolean }[];
+  creatable?: {
+    platform: string; kind: string; model: string; osVersion: string; open: boolean;
+    modelKey?: string; image?: string; abi?: string; deviceLocation?: 'eu' | 'us';
+  }[];
   /** The system a Mac would have to install first, when that alone is missing. */
   downloadable?: {
     platform: 'ios' | 'android';
@@ -161,7 +179,11 @@ export interface TokenStatus {
   expiresAt: number | null;
   /** null when the hub does not divide its Macs into pools. */
   pools: { host: string; mode: string; maxLeaseSeconds: number | null }[] | null;
-  limits: Record<string, number | null>;
+  limits: Record<string, number | null> & {
+    /** One account across its device tokens. Older hubs omit these fields and null means off. */
+    iosDevicesPerAccount?: number | null;
+    androidDevicesPerAccount?: number | null;
+  };
   hub: { version: string; features: string[] };
 }
 
@@ -181,6 +203,10 @@ export type Selection = Terms & (
 
 export interface Terms {
   runId?: string;
+  /** With sessionId and revision, check this approved library build. Installing it is separate. */
+  preloadBuildId?: number;
+  /** Traits to recheck at grant, including for a pin or a list of candidates. */
+  require?: string;
   /** Left out, the hub's own default length applies; a hub without one refuses the booking. */
   leaseSeconds?: number;
   maxLeaseSeconds?: number;
@@ -225,7 +251,9 @@ export interface Receipt {
   /** What the operator's admission program gave the booking; 0 without one. */
   priority?: number;
   /** The device this booking has; null while the hub chooses. An older hub leaves it out. */
-  device?: { host: string; name: string; platform: string; kind: string | null; osVersion: string | null; model: string | null } | null;
+  device?: { host: string; name: string; platform: string; kind: string | null; osVersion: string | null; model: string | null; metro?: Metro } | null;
+  /** The build requested for this pin. This says nothing about whether it was installed. */
+  preloadBuildId?: number;
   /** The tier asked for, what the Mac says the device runs in, and what a start confirmed. */
   serviceTier?: { asked: ServiceTier | null; reported: unknown; confirmed: unknown };
   label?: string | null;
@@ -620,6 +648,22 @@ function pinned(value: Record<string, unknown>): boolean {
   return validId(value.sessionId) && validId(value.revision);
 }
 
+/** Only an exact version or catalog image can request a download. The hub checks its catalog and policy. */
+function namesSystem(match: Record<string, string | boolean>): boolean {
+  const ios = match.platform !== 'android' && match.kind !== 'emulator';
+  const android = match.platform !== 'ios' && match.kind !== 'simulator';
+  if (!ios && !android) return false;
+  const version = match.os ?? match.osVersion;
+  if (version !== undefined) {
+    if (typeof version !== 'string') return false;
+    const exact = /^(?:0|[1-9]\d?)(?:\.(?:0|[1-9]\d?)){0,2}$/.test(version);
+    if (!exact && !(android && /^api[1-9]\d{0,2}$/i.test(version))) return false;
+  }
+  if (typeof match.image !== 'string') return version !== undefined;
+  return (ios && /^com\.apple\.CoreSimulator\.SimRuntime\.iOS-(?:0|[1-9]\d?)(?:-(?:0|[1-9]\d?)){1,2}$/.test(match.image))
+    || (android && /^android-[1-9]\d{0,2}\.[a-z_]+\.[\w-]+$/.test(match.image));
+}
+
 /** The fields of a request that say which device, checked and copied. */
 function chosen(selection: Selection): object {
   const { sessionId, revision, candidates, match } = selection;
@@ -635,9 +679,9 @@ function chosen(selection: Selection): object {
     const wanted: Record<string, string | boolean> = {};
     for (const [key, value] of Object.entries(match)) {
       if (value === undefined) continue;
-      if (key === 'create') {
+      if (key === 'create' || key === 'allowDownload') {
         check(typeof value === 'boolean');
-        if (value) wanted.create = true;
+        if (value) wanted[key] = true;
         continue;
       }
       check(MATCH.includes(key) && typeof value === 'string' && value.length > 0 && value.length <= 512);
@@ -647,6 +691,7 @@ function chosen(selection: Selection): object {
     check(wanted.device === undefined || wanted.model === undefined);
     check(wanted.os === undefined || [wanted.osVersion, wanted.minOs, wanted.maxOs].every(one => one === undefined));
     check(!wanted.create || (wanted.baseline === undefined && wanted.kind !== 'device'));
+    check(!wanted.allowDownload || (wanted.create === true && namesSystem(wanted)));
     return { match: wanted };
   }
   check(validId(sessionId) && validId(revision));
@@ -662,13 +707,24 @@ function tier(value: unknown): boolean {
     || (names(list) && new Set(list).size === list.length && (value.name !== 'stock' || list.length === 0)));
 }
 
+function metro(value: unknown): value is Metro {
+  return object(value) && value.devicePort === 8081 && names(value.prerequisites) && typeof value.next === 'string'
+    && (value.mechanism === null ? value.preparation === 'unavailable'
+      : value.mechanism === 'reverse' && (value.preparation === 'unprepared'
+        || value.preparation === 'check_client' || value.preparation === 'ended'));
+}
+
 function device(value: unknown): value is Device {
   return object(value) && pinned(value) && typeof value.host === 'string' && typeof value.name === 'string'
     && typeof value.platform === 'string' && typeof value.busy === 'boolean'
     && (value.agentDraining === undefined || typeof value.agentDraining === 'boolean')
     && (value.agentHeld === undefined || typeof value.agentHeld === 'boolean')
     && (value.workerImage === undefined || typeof value.workerImage === 'string')
+    && (value.metro === undefined || metro(value.metro))
     && (value.traits === undefined || object(value.traits))
+    && (value.declared === undefined || (object(value.declared)
+      && Object.values(value.declared).every(item => typeof item === 'string')
+      && (value.declared.device_location === undefined || value.declared.device_location === 'eu' || value.declared.device_location === 'us')))
     && (value.conflicts === undefined || names(value.conflicts));
 }
 
@@ -688,7 +744,11 @@ function assessment(value: unknown): value is Assessment {
   return object(value) && device(value) && readiness(value.status) && typeof value.reason === 'string'
     && (value.blockers === undefined || (Array.isArray(value.blockers) && value.blockers.every(blocker)))
     && names(value.missing) && names(value.unknown) && object(value.requirements)
-    && Object.values(value.requirements).every(e => object(e) && (e.actual === null || typeof e.actual === 'string')
+    && Object.entries(value.requirements).every(([key, e]) => object(e)
+      && (e.actual === null || typeof e.actual === 'string' || (key === 'tag' && names(e.actual)))
+      && (e.stale === undefined || typeof e.stale === 'boolean')
+      && (e.supported === undefined || typeof e.supported === 'boolean')
+      && (e.lastKnown === undefined || typeof e.lastKnown === 'string' || names(e.lastKnown))
       && (e.source === 'operator' || e.source === 'connector' || e.source === 'unknown'));
 }
 
@@ -1016,6 +1076,8 @@ export function fleetClient(origin: string, token: string, options: ClientOption
     // Only a hub that chooses devices leaves the device out, and then it says what it answers with.
     const choosing = data.kind === 'booking' && data.sessionId == null && data.revision == null;
     if (!states.some(s => s === data.status) || !(pinned(data) || choosing)) throw new FleetError();
+    if (data.preloadBuildId !== undefined && (!count(data.preloadBuildId) || data.preloadBuildId === 0)) throw new FleetError();
+    if (object(data.device) && data.device.metro !== undefined && !metro(data.device.metro)) throw new FleetError();
     if (data.grant != null && data.grant !== 'ready' && data.grant !== 'waiting' && data.grant !== 'refused') throw new FleetError();
     for (const key of ['leaseSeconds', 'maxLeaseSeconds', 'attachBy', 'expiresAt', 'queuePosition', 'waitSeconds', 'queueMs', 'attachMs', 'readyMs', 'firstReplyMs', 'bootReplyMs', 'firstFrameMs', 'grantedMs']) {
       const value = data[key];
@@ -1079,9 +1141,11 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       return report as unknown as FleetStatus;
     },
     async create(id: string, selection: Selection, signal?: AbortSignal) {
-      const { sessionId, revision, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn, follows, runId, metadata, serviceTier, label, meta } = selection;
+      const { sessionId, revision, require, preloadBuildId, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn, follows, runId, metadata, serviceTier, label, meta } = selection;
       if (runId !== undefined) checkId(runId);
+      check(require === undefined || (typeof require === 'string' && require.length > 0 && require.length <= 512));
       const which = chosen(selection);
+      check(preloadBuildId === undefined || (sessionId !== undefined && count(preloadBuildId) && preloadBuildId > 0));
       check(serviceTier === undefined || tier(serviceTier));
       check(label === undefined || (typeof label === 'string' && label.trim() === label
         && !/\p{Cc}/u.test(label) && label.length > 0 && Array.from(label).length <= 80));
@@ -1096,7 +1160,8 @@ export function fleetClient(origin: string, token: string, options: ClientOption
       }
       check(metadata === undefined || pairs(metadata));
       check(meta === undefined || shortPairs(meta));
-      const result = await booking(id, '', { ...which, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn: untilMyTurn || undefined, follows, runId, metadata, serviceTier, label, meta }, signal);
+      const result = await booking(id, '', { ...which, require, preloadBuildId, leaseSeconds, maxLeaseSeconds, waitSeconds, untilMyTurn: untilMyTurn || undefined, follows, runId, metadata, serviceTier, label, meta }, signal);
+      if (result.status !== 'interrupted' && result.preloadBuildId !== preloadBuildId) throw new FleetError();
       if (sessionId !== undefined && result.status !== 'interrupted' && (result.sessionId !== sessionId || result.revision !== revision)) throw new FleetError();
       return result;
     },

@@ -1,0 +1,49 @@
+# Exercise the exact installer and release from the user guide independently
+# of the candidate action and archive tested by Fleet Linux programs.
+name: Fleet flow consumer
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/fleet-flow-consumer.yml"
+      - ".github/actions/fleet-flow/**"
+      - "docs/flows.md"
+
+permissions:
+  contents: read
+
+jobs:
+  example:
+    name: Install the documented Linux client on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ldakhoa/tether
+          ref: 5b3a1e79bd690f5f7e554175475e81af93e85463
+          sparse-checkout: .github/actions/fleet-flow
+          persist-credentials: false
+      - name: Install the published archive and run the pinned action's loopback tests
+        env:
+          RELEASE_BASE: https://github.com/ldakhoa/tether/releases/download
+          RELEASE_VERSION: '0.9.0'
+          RELEASE_SHA256: '058bfe4ff3e532da3b4ab4cb9d10ff17fcb8a6bdc3b32cd850afc65090b0e359'
+        run: |
+          set -euo pipefail
+          action=.github/actions/fleet-flow
+          client=$(bash "$action/release.sh")
+          case "$(uname -m)" in
+            x86_64) arch=x64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) exit 1 ;;
+          esac
+          [[ $client == "$RUNNER_TEMP/"*"/$arch/bin/tether-fleet" ]]
+          "$client" --version
+          printf 'steps: [back]\n' > "$RUNNER_TEMP/example.yaml"
+          "$client" flow check "$RUNNER_TEMP/example.yaml"
+          python3 "$action/test.py" "$client"

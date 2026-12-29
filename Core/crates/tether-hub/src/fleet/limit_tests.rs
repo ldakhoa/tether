@@ -18,6 +18,140 @@ fn deadline() -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_secs(30)
 }
 
+/// The Mac lists an iPad and an emulator alongside the other Macs' iPhones.
+fn mixed(shared: &Shared, id: &str, android: &str) -> HashMap<String, String> {
+    let (connection, mut devices) = {
+        let hosts = lock(&shared.hosts);
+        (hosts[id].connection, hosts[id].devices.clone())
+    };
+    for row in &mut devices {
+        match row.id.as_str() {
+            "a" => row.platform = "iPadOS".into(),
+            "b" => {
+                row.kind = "emulator".into();
+                row.platform = android.into();
+            }
+            _ => {}
+        }
+    }
+    shared.set_devices(id, connection, devices);
+    lock(&shared.hosts)[id].agent_revisions.clone()
+}
+
+#[tokio::test(start_paused = true)]
+async fn platform_limits_follow_the_hold_until_cleanup_even_without_a_listing() {
+    let (_folder, shared) = agent_hub();
+    let (_left, _) = agent_host(&shared, "left");
+    let (_right, _) = agent_host(&shared, "right");
+    let left = mixed(&shared, "left", "android");
+    let right = mixed(&shared, "right", "Android");
+    shared.set_limits(Limits {
+        ios_devices_per_account: Some(1),
+        android_devices_per_account: Some(1),
+        ..Limits::default()
+    });
+    let ipad = shared
+        .reserve_agent_for("left", "a", &left["a"], Some("alice"))
+        .unwrap();
+    let android = shared
+        .reserve_agent_for("left", "b", &left["b"], Some("alice"))
+        .unwrap();
+    let blocked = |device: &'static str| {
+        assert!(matches!(
+            shared.reserve_agent_for("right", device, &right[device], Some("alice")),
+            Err(CircuitError::AccountFull)
+        ));
+        assert!(
+            shared
+                .blockers("right", device, &right[device], Some("alice"), None)
+                .contains(&Code::AccountFull)
+        );
+        assert!(
+            shared
+                .reserve_agent_for("right", device, &right[device], Some("bob"))
+                .is_ok()
+        );
+    };
+    blocked("a");
+    blocked("b");
+    assert!(ipad.begin_release() && android.begin_release());
+    shared.set_devices("left", ipad.connection, vec![]);
+    blocked("a");
+    blocked("b");
+    assert_eq!(shared.account_slots("alice"), (2, 0));
+    drop(ipad);
+    blocked("b");
+    // The aggregate limit still applies even when this platform has room.
+    let limits = shared.limits();
+    shared.set_limits(Limits {
+        devices_per_account: Some(1),
+        ..limits
+    });
+    blocked("a");
+    shared.set_limits(limits);
+    assert!(
+        shared
+            .reserve_agent_for("right", "a", &right["a"], Some("alice"))
+            .is_ok()
+    );
+    drop(android);
+    assert_eq!(shared.account_slots("alice"), (0, 0));
+    assert!(
+        shared
+            .reserve_agent_for("right", "b", &right["b"], Some("alice"))
+            .is_ok()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_listed_alternative_can_pass_a_platform_limit() {
+    let (_folder, shared) = agent_hub();
+    let (_first, first) = agent_host(&shared, "one");
+    let (_second, second) = agent_host(&shared, "two");
+    let (_third, _) = agent_host(&shared, "three");
+    let third = mixed(&shared, "three", "android");
+    shared.set_limits(Limits {
+        ios_devices_per_account: Some(1),
+        queue_per_account: 1,
+        ..Limits::default()
+    });
+    let held = shared
+        .reserve_agent_for("one", "a", &first["a"], Some("alice"))
+        .unwrap();
+    let choices = [
+        ("one", "b", first["b"].as_str()),
+        ("two", "a", second["a"].as_str()),
+        ("two", "b", second["b"].as_str()),
+        ("three", "a", third["a"].as_str()),
+        ("three", "b", third["b"].as_str()),
+    ];
+    // A pin waits on its own platform even with an idle emulator. Cancelling the request
+    // frees its one place, leaving the held device untouched.
+    let mut pin = shared.wait_any(choices[..1].iter().copied(), "alice", deadline());
+    parked(&mut pin).await;
+    assert_eq!(shared.account_slots("alice"), (1, 1));
+    drop(pin);
+    assert_eq!(shared.account_slots("alice"), (1, 0));
+    let (index, lease) = shared
+        .wait_any(choices.into_iter(), "alice", deadline())
+        .await
+        .unwrap();
+    assert_eq!((index, lease.host, lease.device), (4, "three", "b"));
+    assert_eq!(shared.account_slots("alice"), (2, 0));
+    assert!(matches!(
+        shared.reserve_agent_for("three", "a", &third["a"], Some("alice")),
+        Err(CircuitError::AccountFull)
+    ));
+    drop(held);
+    assert!(
+        shared
+            .reserve_agent_for("three", "a", &third["a"], Some("alice"))
+            .is_ok()
+    );
+    drop(lease);
+    assert_eq!(shared.account_slots("alice"), (0, 0));
+}
+
 #[tokio::test]
 async fn the_waiting_lists_follow_the_limits_as_they_change() {
     let (_folder, shared) = agent_hub();
@@ -342,11 +476,12 @@ fn the_last_free_place_goes_to_one_of_two_requests_made_at_once() {
     let (_folder, shared) = agent_hub();
     let (_one_link, one) = agent_host(&shared, "one");
     let (_two_link, two) = agent_host(&shared, "two");
-    shared.set_limits(Limits {
-        devices_per_account: Some(1),
-        ..Limits::default()
-    });
-    for _ in 0..100 {
+    for round in 0..100 {
+        shared.set_limits(Limits {
+            devices_per_account: (round % 2 == 0).then_some(1),
+            ios_devices_per_account: (round % 2 == 1).then_some(1),
+            ..Limits::default()
+        });
         let barrier = std::sync::Barrier::new(2);
         let granted = std::thread::scope(|scope| {
             let left = scope.spawn(|| {
@@ -368,6 +503,8 @@ fn the_last_free_place_goes_to_one_of_two_requests_made_at_once() {
             1,
             "exactly one of two simultaneous requests gets the last place"
         );
+        drop(granted);
+        assert_eq!(shared.account_slots("alice"), (0, 0));
     }
 }
 
