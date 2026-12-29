@@ -825,6 +825,12 @@ fn sandbox_ports(text: Option<&str>) -> Result<Option<PortList>, String> {
     }
 }
 
+/// Whether a simulator could reach the host's private reverse listener. The connector
+/// checks the host's lease port list separately.
+fn allows_metro(reserved: bool, sandbox: Option<&PortList>) -> bool {
+    !reserved && sandbox.is_none_or(|list| list.contains(tether_hub_link::protocol::METRO_PORT))
+}
+
 struct Actions(
     Arc<dyn FfiHubLinkHost>,
     Option<Arc<tether_core::tools::ToolHost>>,
@@ -955,6 +961,15 @@ impl HostActions for Actions {
 
     fn lease(&self) -> Option<LeaseConfig> {
         self.2.clone()
+    }
+
+    fn offers_metro(&self) -> bool {
+        self.5.as_ref().is_some_and(|ports| {
+            allows_metro(
+                ports.reserves_port(tether_hub_link::protocol::METRO_PORT),
+                ports.sandbox_ports().as_ref(),
+            )
+        })
     }
 
     fn restarts_with_build(&self) -> bool {
@@ -1834,6 +1849,14 @@ mod tests {
         assert_eq!(none.to_string(), "none");
         let named = sandbox_ports(Some("8081,3000-3010")).unwrap().unwrap();
         assert!(named.contains(3005) && !named.contains(3011));
+        assert!(allows_metro(false, None));
+        assert!(!allows_metro(false, Some(&none)));
+        assert!(allows_metro(false, Some(&named)));
+        assert!(!allows_metro(true, Some(&named)));
+        assert!(!allows_metro(
+            false,
+            Some(&PortList::parse("3000-3010").unwrap())
+        ));
         assert!(sandbox_ports(Some("80")).is_err());
     }
 

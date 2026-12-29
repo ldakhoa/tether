@@ -8,6 +8,7 @@
 // Prints one line per check and exits non-zero on a failure.
 
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import * as benchModule from '../../Web/src/lib/bench.ts';
 import {
   UsageError, describeSwitching, findSimulator, hostArguments, parseLiveCounts, parseOptions, parseStatisticsLine,
@@ -763,6 +764,43 @@ async function withLink(
   }
 }
 
+check('the shaped link starts on its first connection and keeps that clock after a drop', async () => {
+  let now = 0;
+  const clock = mock.method(performance, 'now', () => now);
+  try {
+    await withEcho((port) => withLink(port, { stallMs: 150, stallEveryMs: 151, seed: 1 }, async (link, open) => {
+      // Count 100 ms for setup and waiting for a client. None belongs to the link.
+      now = 100;
+      const ping = async (socket: Socket) => {
+        const echoed = new Promise<string>((done) => socket.once('data', (chunk) => done(chunk.toString())));
+        socket.write('ping');
+        assert.equal(await echoed, 'ping');
+      };
+      const first = await open();
+      await ping(first);
+      // At t=0 the first window has not started yet.
+      assert.equal(link.holds, 0);
+      assert.equal(link.heldMs, 0);
+      const closed = new Promise<void>((done) => first.once('close', () => done()));
+      link.drop();
+      await closed;
+      await ping(await open());
+      // At t=200 the replacement connection is inside the second window.
+      const windows = holdWindows(150, 151, 302, seeded(1));
+      assert.equal(link.holds, 1);
+      near(link.heldMs, windows[1][1] - 200);
+    }), (socket, chunk) => {
+      // Read this echo at its arrival time, then drain past the end of any stall.
+      const arrival = now;
+      clock.mock.mockImplementationOnce(() => arrival);
+      now += 200;
+      socket.write(chunk);
+    });
+  } finally {
+    clock.mock.restore();
+  }
+});
+
 check('the shaped link passes bytes both ways, late by its delay and held back during a stall', () => withEcho(async (port) => {
   const roundTrip = async (shape: LinkShape) => {
     let ms = 0;
@@ -783,8 +821,8 @@ check('the shaped link passes bytes both ways, late by its delay and held back d
   assert.ok(plain < 40, `straight through: ${plain} ms`);
   const delayed = await roundTrip({ delayMs: 60 });
   assert.ok(delayed.ms >= 55, `delayed: ${delayed.ms} ms`);
-  // A stall that covers the whole first stretch: the reply waits for its end.
-  const stalled = await roundTrip({ stallMs: 150, stallEveryMs: 151, seed: 1 });
+  // This stall starts 0.63 ms in. Even an immediate reply reaches it with 1 ms of delay.
+  const stalled = await roundTrip({ stallMs: 150, stallEveryMs: 151, seed: 1, delayMs: 1 });
   assert.ok(stalled.ms >= 100, `stalled: ${stalled.ms} ms`);
   assert.equal(stalled.holds, 1);
 }));

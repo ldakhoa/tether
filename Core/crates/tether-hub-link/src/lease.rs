@@ -618,6 +618,9 @@ pub struct Grant {
     /// out rather than refusing the grant.
     #[serde(deserialize_with = "known_features")]
     pub allow: Vec<Feature>,
+    /// The host and pool permit the private Metro port. Never infer it from ports alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub metro: bool,
 }
 
 impl std::fmt::Debug for Grant {

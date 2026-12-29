@@ -328,6 +328,141 @@ async fn a_pool_hides_other_macs_and_a_revoked_token_learns_nothing() {
 }
 
 #[tokio::test]
+async fn a_platform_limit_follows_the_account_across_tokens_and_shows_the_wait() {
+    let mut fleet = Fleet::start("platform-slots").await;
+    let admin = admin(&fleet).await;
+    let key = token(&fleet, &admin, true).await;
+    let fields =
+        json!({"action":"token","name":"Nightly","host":false,"write":false,"devices":true});
+    let second = ok(send(&fleet, &admin, "POST", "/api/account", fields).await);
+    let client = Client {
+        fleet: &fleet,
+        bearer: format!("Bearer {key}"),
+    };
+    let sibling = Client {
+        fleet: &fleet,
+        bearer: format!("Bearer {}", second["token"].as_str().unwrap()),
+    };
+    let page = PageServer::start("mac").await;
+    let first = fleet
+        .connect_actions(
+            &fleet.add_mac("First"),
+            &page,
+            Arc::new(TestMac::default()),
+            true,
+        )
+        .await;
+    let other = fleet
+        .connect_actions(
+            &fleet.add_mac("Other"),
+            &page,
+            Arc::new(TestMac::default()),
+            true,
+        )
+        .await;
+    let before = ok(client.get(TOKEN).await);
+    for key in ["iosDevicesPerAccount", "androidDevicesPerAccount"] {
+        assert_eq!(before["limits"].get(key), Some(&Value::Null));
+    }
+    limits(
+        &fleet,
+        &client,
+        200,
+        json!({
+            "ios-devices-per-account": "1", "android-devices-per-account": "2"
+        }),
+    )
+    .await;
+    let after = ok(sibling.get(TOKEN).await);
+    assert_eq!(after["limits"]["iosDevicesPerAccount"], 1);
+    assert_eq!(after["limits"]["androidDevicesPerAccount"], 2);
+    assert_eq!(after["limits"]["devicesPerAccount"], Value::Null);
+    let row = client.row("simulator").await;
+    let mut rows = Value::Null;
+    eventually("both workers are ready", async || {
+        rows = ok(sibling.get("/api/v1/devices").await);
+        rows["items"].as_array().unwrap().len() == 4
+    })
+    .await;
+    let target = |kind: &str| {
+        rows["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["host"] != row["host"] && item["kind"] == kind)
+            .unwrap()
+    };
+    let mut body = select(target("simulator"), 300);
+    body["label"] = "Another account".into();
+    let waiting = id(0, 1);
+    let path = booking(&waiting);
+    let nobody = Client {
+        fleet: &fleet,
+        bearer: format!("Bearer thub_api_{}", "A".repeat(43)),
+    };
+    refused(
+        &nobody.post(&path, body.clone()).await,
+        403,
+        Code::TokenRevoked,
+        "Device control is not allowed.",
+    );
+    refused(
+        &fleet
+            .send(
+                "POST",
+                &path,
+                &[("content-type", "application/json")],
+                body.to_string(),
+            )
+            .await,
+        401,
+        Code::NotSignedIn,
+        "Use a device control token.",
+    );
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let direct = format!("/api/v1/devices/{}", row["sessionId"].as_str().unwrap());
+    let mut hold = WsByteStream::new(dial.open(&direct, &key).await.unwrap());
+    assert!(matches!(
+        agent::receive(&mut hold, MAX_REPLY).await.unwrap(),
+        Reply::Ready
+    ));
+    ok(sibling.post(&path, body).await);
+    eventually("the other token sees its limit and place", async || {
+        let receipt = ok(sibling.get(&path).await);
+        receipt["status"] == "pending"
+            && receipt["code"] == "account_full"
+            && receipt["queuePosition"] == 1
+    })
+    .await;
+    assert_eq!(
+        ok(sibling.get(&pinned(target("simulator"))).await)["items"][0]["reason"],
+        "account_full"
+    );
+    let android = id(0, 2);
+    ok(sibling
+        .post(&booking(&android), select(target("emulator"), 60))
+        .await);
+    sibling.until(&android, "reserved").await;
+    assert_eq!(ok(sibling.get(&path).await)["status"], "pending");
+    ok(sibling
+        .post(&format!("{}/cancel", booking(&android)), json!({}))
+        .await);
+    sibling.until(&android, "cancelled").await;
+    drop(hold);
+    let receipt = sibling.until(&waiting, "reserved").await;
+    assert_eq!(receipt["sessionId"], target("simulator")["sessionId"]);
+    ok(sibling.post(&format!("{path}/cancel"), json!({})).await);
+    eventually("both account places are free", async || {
+        let slots = &ok(client.get(STATUS).await)["slots"]["account"];
+        slots["held"] == 0 && slots["waiting"] == 0
+    })
+    .await;
+    first.stop().await;
+    other.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
 async fn slots_count_what_a_token_holds_and_waits_for() {
     let mut fleet = Fleet::start("away-slots").await;
     let admin = admin(&fleet).await;

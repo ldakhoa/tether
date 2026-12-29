@@ -1166,6 +1166,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reopened_worker_uses_a_new_identity_and_an_isolated_first_cold_boot() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = || host(folder.path(), Duration::from_secs(2));
+        let request = LeaseRequest {
+            block_network: true,
+            ..request()
+        };
+        let first = open();
+        let home = first.inner.world.avd_home();
+        let neighbor = home.join("Personal.avd");
+        fs::create_dir(&neighbor).unwrap();
+        let old = first.prepare(&request, None).await.unwrap().descriptor.id;
+        let old_disk = home.join(format!("{old}.avd/userdata.img"));
+        fs::write(&old_disk, "old holder").unwrap();
+        drop(first);
+
+        let next = open();
+        assert_eq!(
+            next.recovery().deleted.as_slice(),
+            std::slice::from_ref(&old)
+        );
+        assert!(!old_disk.exists() && neighbor.is_dir());
+        let restore: Fill = Box::new(|device| {
+            fs::write(device.join("userdata.img"), "saved baseline").map_err(|e| e.to_string())
+        });
+        let device = next
+            .prepare(&request, Some(restore))
+            .await
+            .unwrap()
+            .descriptor
+            .id;
+        assert_ne!(device, old);
+        assert!(next.cold_boot(&old).await.is_err());
+        let running = next.inner.world.tmp().join("avd/running");
+        let advertised = eventually("the fake emulator's command", || {
+            fs::read_dir(&running).ok()?.flatten().find_map(|entry| {
+                let ini = fs::read_to_string(entry.path()).ok()?;
+                let args = ini.lines().find_map(|line| line.strip_prefix("cmdline="))?;
+                args.contains(&device).then(|| args.to_owned())
+            })
+        });
+        let (started, command) = tokio::join!(next.cold_boot(&device), advertised);
+        assert!(command.contains("-no-snapshot"));
+        assert!(command.ends_with(
+            "-feature -WiFiPacketStream -wifi-user-mode-options restrict=on \
+            -network-user-mode-options restrict=on -qemu -no-reboot"
+        ));
+        // The fake announces itself but never proves its ports, so a session is forbidden.
+        assert!(
+            started
+                .unwrap_err()
+                .to_string()
+                .contains("did not prove its ports")
+        );
+        assert!(next.open_session(&device).await.is_err());
+        assert_eq!(
+            fs::read_to_string(home.join(format!("{device}.avd/userdata.img"))).unwrap(),
+            "saved baseline"
+        );
+        next.shut_down().await.unwrap();
+        assert!(next.inner.world.worker_avds().is_empty());
+        assert!(neighbor.is_dir());
+    }
+
+    #[tokio::test]
     async fn a_caller_that_gives_up_leaves_nothing_behind() {
         let folder = tempfile::tempdir().unwrap();
         let host = host(folder.path(), Duration::from_millis(600));

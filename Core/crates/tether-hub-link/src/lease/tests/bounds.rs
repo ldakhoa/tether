@@ -236,8 +236,22 @@ fn a_grants_key_stays_out_of_its_debug_text() {
     let grant = Grant {
         key: "private-key".into(),
         allow: files(),
+        metro: false,
     };
     let text = format!("{grant:?}");
     assert!(!text.contains("private-key"), "{text}");
     assert!(text.contains("Files"), "{text}");
+}
+
+#[test]
+fn an_older_grant_allows_manual_ports_without_a_metro_check() {
+    let older = serde_json::json!({"key":"test","allow":["ports"]});
+    let grant: Grant = serde_json::from_value(older.clone()).unwrap();
+    assert_eq!(grant.allow, [Feature::Ports]);
+    assert!(!grant.metro);
+    assert_eq!(serde_json::to_value(grant).unwrap(), older);
+    let newer = serde_json::json!({"key":"test","allow":["ports"],"metro":true});
+    let grant: Grant = serde_json::from_value(newer.clone()).unwrap();
+    assert!(grant.metro);
+    assert_eq!(serde_json::to_value(grant).unwrap(), newer);
 }

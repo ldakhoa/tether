@@ -53,6 +53,11 @@ pub trait HostActions: Send + Sync + 'static {
         false
     }
 
+    /// Private startup evidence for the one device of a disposable worker.
+    fn worker_preparation(&self) -> Option<crate::protocol::WorkerPreparation> {
+        None
+    }
+
     /// Whether this Mac's device agents restart a held device with the build its hold installed
     /// ([`crate::agent::RESTART_WITH_BUILD`]). Listed to the hub only with agents allowed.
     fn restarts_with_build(&self) -> bool {
@@ -87,6 +92,12 @@ pub trait HostActions: Send + Sync + 'static {
     /// nothing and offers nothing. Read once, when the connector starts.
     fn lease(&self) -> Option<crate::lease::scope::LeaseConfig> {
         None
+    }
+
+    /// Whether this provider permits reverse port 8081, including any simulator sandbox.
+    /// The connector also checks the owner's lease configuration. No rule is opened here.
+    fn offers_metro(&self) -> bool {
+        false
     }
 
     /// Opens a pairing for one browser and returns its code (the six digits the page takes in
@@ -484,14 +495,20 @@ impl Connector {
             );
         let (status_tx, status) = watch::channel(LinkStatus::Connecting);
         let devices_changed = Arc::new(Notify::new());
-        let lease = match actions.lease() {
+        let (lease, metro) = match actions.lease() {
             Some(config) if actions.allows_agents() => {
                 let registry = crate::lease::scope::Registry::open(&config)
                     .map_err(|_| ConfigError::LeaseFolder)?;
                 registry.notify_on_change(&devices_changed);
-                Some(registry)
+                let metro = config.features.contains(&crate::lease::Feature::Ports)
+                    && config
+                        .ports
+                        .as_ref()
+                        .is_none_or(|list| list.contains(crate::protocol::METRO_PORT))
+                    && actions.offers_metro();
+                (Some(registry), metro)
             }
-            _ => None,
+            _ => (None, false),
         };
         let cancel = CancellationToken::new();
         let events = Arc::new(crate::outbox::EventOutbox::default());
@@ -530,6 +547,7 @@ impl Connector {
             circuits: Arc::new(Semaphore::new(MAX_CIRCUITS)),
             cancel: cancel.clone(),
             lease,
+            metro,
         };
         let task = tokio::spawn(link.run());
         Ok(Self {
@@ -636,6 +654,7 @@ struct Link {
     cancel: CancellationToken,
     /// The lease channels' registry, when the Mac's owner turned one on.
     lease: Option<Arc<crate::lease::scope::Registry>>,
+    metro: bool,
 }
 
 /// How one session on the control channel ended.
@@ -813,6 +832,9 @@ impl Link {
                     );
                     if lease.features().contains(&crate::lease::Feature::Ports) {
                         capabilities.push(crate::protocol::FEATURE_LEASE_PORT_LIST.to_owned());
+                        if self.metro {
+                            capabilities.push(crate::protocol::FEATURE_LEASE_METRO.to_owned());
+                        }
                     }
                 }
                 if self.actions.restarts_with_build() {
@@ -1764,12 +1786,23 @@ async fn report_devices(
             } else {
                 None
             };
-            let report = (devices, capacity);
+            let worker = if actions.single_use() && devices.len() == 1 {
+                actions
+                    .worker_preparation()
+                    .filter(|w| w.device == devices[0].id)
+            } else {
+                None
+            };
+            let report = (devices, capacity, worker);
             if last.as_ref() != Some(&report) {
                 last = Some(report.clone());
-                let (devices, capacity) = report;
+                let (devices, capacity, worker) = report;
                 if outgoing
-                    .send(HostMessage::Devices { devices, capacity })
+                    .send(HostMessage::Devices {
+                        devices,
+                        capacity,
+                        worker,
+                    })
                     .await
                     .is_err()
                 {
@@ -2026,6 +2059,7 @@ mod tests {
         let message = control_text(&HostMessage::Devices {
             devices: Vec::new(),
             capacity: None,
+            worker: None,
         });
         let mut body = message.into_text().unwrap().to_string();
         body.extend(std::iter::repeat_n(' ', MAX_MESSAGE_BYTES - body.len()));

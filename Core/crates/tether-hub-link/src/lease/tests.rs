@@ -19,6 +19,7 @@ mod adb_services;
 mod bounds;
 mod builds;
 mod command_runs;
+mod interruption;
 mod ports_rules;
 mod restart;
 
@@ -266,13 +267,23 @@ async fn data_that_does_not_match_its_checksum_is_dropped() {
         get(&fixture.opener, "a.bin", 0, None).await,
         Err(Code::NotFound)
     );
-    assert_staging_empty(&fixture.store).await;
+    assert_staging_empty(&fixture).await;
 }
 
-async fn assert_staging_empty(store: &Store) {
-    let _ = store;
+async fn assert_staging_empty(fixture: &Fixture) {
+    let staging = fixture
+        ._folder
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("lease/.staging");
     // The reservation removes its staging copy on a blocking task.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        until(Duration::from_secs(5), || {
+            std::fs::read_dir(&staging).unwrap().next().is_none()
+        })
+        .await
+    );
 }
 
 #[tokio::test]
@@ -1265,6 +1276,8 @@ async fn files_are_deleted_before_the_device_is_released() {
             .code,
         Code::Ok
     );
+    // The release must also collect an entry that committed before its answer was lost.
+    interruption::upload_without_reading_the_answer(&opener).await;
     // A transfer in progress when the hold ends.
     let (mut stream, answer) = ask(
         &opener,

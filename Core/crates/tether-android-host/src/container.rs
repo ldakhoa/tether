@@ -1193,7 +1193,11 @@ async fn running(engine: &Engine, name: &str) -> Result<bool, HostError> {
         name,
     ];
     match engine.call(&question, ASK).await? {
-        Ok(answer) => Ok(answer == "true"),
+        Ok(answer) if answer == "true" => Ok(true),
+        Ok(answer) if answer == "false" => Ok(false),
+        Ok(_) => Err(HostError::Setup(
+            "The container engine did not say whether the container runs.".into(),
+        )),
         Err(Refused::Missing) => Ok(false),
         Err(Refused::Said(words)) => Err(HostError::Setup(format!(
             "The container engine refused: {words}"
@@ -1206,10 +1210,15 @@ async fn running(engine: &Engine, name: &str) -> Result<bool, HostError> {
 async fn until_ended(engine: &Engine, name: &str) {
     let mut silent = 0;
     loop {
-        let mut wait = engine.command(&["wait", name]);
-        wait.stdout(Stdio::null()).stderr(Stdio::null());
-        if let Ok(mut child) = wait.spawn() {
-            let _ = child.wait().await;
+        // A successful wait reports the exit code of this run. A later inspection by
+        // name could already see another run. The wait lasts until exit or until
+        // dropping this run's tasks cancels it for an intentional stop.
+        if let Ok(Ok(code)) = engine.call(&["wait", name], Duration::MAX).await
+            && code
+                .parse::<u8>()
+                .is_ok_and(|exit| exit.to_string() == code)
+        {
+            return;
         }
         match running(engine, name).await {
             Ok(true) => silent = 0,
@@ -2089,6 +2098,92 @@ END
             let closed = host.inner.close("Fleet-CI-1", "127.0.0.1:1").await;
             assert_eq!(closed.is_ok(), offered, "{who} {closing}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_container_exit_is_final_even_if_the_name_is_running_again() {
+        for code in [0, 137] {
+            let folder = tempfile::tempdir().unwrap();
+            let at = folder.path();
+            let script = format!(
+                r#"
+                case "$1" in
+                    wait) echo "engine notice" >&2; echo {code};;
+                    container)
+                        if [ -f "$HOME/seen" ]; then echo false
+                        else touch "$HOME/seen"; echo true; fi;;
+                    *) exit 1;;
+                esac"#
+            );
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                until_ended(&engine(at, &script), "guest"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(calls(at), ["wait guest"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_engine_answers_do_not_prove_that_a_container_stopped() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let script = r#"
+            n=$(wc -l < "$HOME/calls")
+            case $((n + 0)) in
+                1) printf 'notice\n137\n';;
+                2) echo fal;;
+                3) echo 137; exit 1;;
+                4) echo true;;
+                5) exit 1;;
+                *) echo false;;
+            esac"#;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            until_ended(&engine(at, script), "guest"),
+        )
+        .await
+        .unwrap();
+        let inspect = "container inspect --format {{.State.Running}} guest";
+        assert_eq!(
+            calls(at),
+            [
+                "wait guest",
+                inspect,
+                "wait guest",
+                inspect,
+                "wait guest",
+                inspect
+            ]
+        );
+
+        // Shutdown also checks this answer before considering the container stopped.
+        assert!(running(&engine(at, "echo unknown"), "guest").await.is_err());
+        let gone = "echo 'Error response from daemon: No such container: guest' >&2; exit 1";
+        assert!(!running(&engine(at, gone), "guest").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_intentional_stop_drops_the_monitor_before_the_engine_stops_the_guest() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path();
+        let engine = engine(at, "exec sleep 30");
+        let (ended, outcome) = tokio::sync::oneshot::channel();
+        let tasks = Tasks(vec![tokio::spawn(async move {
+            until_ended(&engine, "guest").await;
+            let _ = ended.send(());
+        })]);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while calls(at).is_empty() {
+                tokio::task::yield_now().await;
+            }
+            drop(tasks);
+            assert!(outcome.await.is_err(), "reported a crash during shutdown");
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls(at), ["wait guest"]);
     }
 
     #[tokio::test]

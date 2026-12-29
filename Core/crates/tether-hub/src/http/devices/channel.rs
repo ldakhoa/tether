@@ -180,7 +180,7 @@ pub(super) fn grant(
     // What the Mac offers, narrowed by its pool: never the device row's capabilities, which the
     // Mac wrote.
     let android = is_android(summary);
-    let mut allow = scope.shared.lease_allowed(&target, android);
+    let (mut allow, metro_port) = scope.shared.lease_permissions(&target, android);
     allow.retain(|feature| feature.is_in_channel());
     if let Some(guest) = guest
         && !allow.is_empty()
@@ -226,7 +226,9 @@ pub(super) fn grant(
             },
         );
     }
-    let grant = lease::Grant { key, allow };
+    let metro =
+        metro_port && allow.contains(&Feature::Ports) && super::booking::metro::supported(summary);
+    let grant = lease::Grant { key, allow, metro };
     Reply::Done {
         text: serde_json::to_string(&grant).expect("a grant serializes"),
     }

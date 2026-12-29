@@ -3,6 +3,32 @@
 Limit how many disposable workers run on a Mac, and run a worker that is used once and then
 removed. The workers are part of [device control for agents and CI](fleet-device-control.md).
 
+## Choose a device host
+
+Start with the [host requirements](fleet.md#requirements). Match the app to the offered
+platform, target and CPU. A simulator build, an iPhone build and an Android APK serve
+different devices. For Android, check `traits.abi` before relying on translated code.
+
+| Host and runtime | Display and control | What the operator provides and keeps |
+| --- | --- | --- |
+| Apple silicon Mac, macOS 26 or later, iOS or iPadOS simulator | Mac browser sessions and agent control, subject to the host's permissions | Install Xcode and the selected runtime. For a single-use worker, keep the baseline and delete the job's simulator. |
+| Apple silicon Mac, Android emulator | Mac browser sessions and agent control | Install the SDK, tools, JDK and an `arm64-v8a` image. Retire the job's virtual device. |
+| [Intel Mac](standalone.md#intel-macs), experimental macOS 26 source build | Test the demo and each installed runtime before offering it | Build the standalone host and use `x86_64` simulator slices or Android images. Check disposal on the same machine. |
+| [Linux with KVM](#workers-on-a-linux-machine), Intel or AMD x86-64 | Headless Android emulator with software graphics. The holder's live screen and adb each need a separate opt-in. | Give the service account access to KVM and a local SDK with a matching image. Retire each virtual device. |
+| [Local Docker on Linux](#android-in-a-container-without-kvm), Android 11 or later | Software display, one-finger input, no leased adb or emulator console | Use a trusted dedicated host, a rootful Linux engine, binder and a local image for the CPU pinned by digest. Remove each container, data volume and network. The kernel is shared. |
+| [Windows 11 x86-64](#a-windows-pc) through WSL 2 | The Linux emulator and its controls run inside the distribution | Enable virtualization, systemd and nested KVM. Keep worker data on the Linux file system. WSL 1 and Windows 10 cannot supply this worker. |
+| [Experimental iPhone worker](#experimental-single-use-iphone-worker), x86-64 Linux | Portrait screenshots, elements and basic agent input. No paired browser or live screen. | Supply an authorized runtime and schema 1 launcher. Check the created device and its directory are gone before slot reuse. |
+| [Dedicated USB lab](fleet-lab-phones.md), agents-only Mac | iOS and iPadOS 17 or later need separate control setup. Android 10 or later needs USB debugging. | Enroll each test phone and grant its pool. Cleanup keeps pre-existing apps, their data and device settings. |
+
+Native Windows hosts and alternative container engines are unsupported. A new host
+adapter would need to report installed images, CPU and acceleration, create one
+private device per lease, route only the controls it offers and recover interrupted
+cleanup. A Windows adapter would also need native service and process supervision.
+A container adapter would need local engine, image, network and volume checks.
+Before enabling either, test a compatible job and a refused build on a disposable
+machine, interrupt one of two workers and prove that its replacement starts clean
+while the other job continues. Keep the slot closed when deletion cannot be confirmed.
+
 ## One supervisor for a Mac's workers
 
 `tether-fleet worker` keeps a Mac's disposable devices ready. You describe what to keep ready in
@@ -345,8 +371,11 @@ It makes one decision at a time, about once a second:
   one for that baseline then starts unbooted, until a lease uses one again.
 - When a target has more unused devices than it wants, after an edit to the file lowered `ready`
   or replaced its baseline, the supervisor gives one back at a time (`surplus`).
-- When a started device stops on its own while unused, its worker retires it (`worker_crashed`)
-  and the supervisor starts a replacement after 10 seconds, doubling up to 10 minutes. After three
+- A worker retires a started device that stops on its own (`worker_crashed`). A confirmed
+  emulator or container exit also ends an active hold. A missing inventory reading alone
+  cannot confirm that exit. A replacement has a new identity and cannot renew the old hold.
+  Check the outcome of the last action before starting a new booking.
+  The supervisor starts a replacement after 10 seconds, doubling up to 10 minutes. After three
   failures in a row, it stops that target (`target_stopped`); `status` says so. Saving the file
   again resumes it. A device that was ready and then retired normally clears the count.
 - It reads the file again when it changes. A file that is not valid or private, or that names a
@@ -722,18 +751,49 @@ Keep the original baseline for screenshot comparisons, pixel coordinates or
 density tests. The smaller display is a Linux emulator profile. Container
 workers and the Mac's Android device templates have no such profile.
 
-Run the **Fleet live screen** workflow by hand once for each profile. Both
-can run at the same time, though hosted machines vary in speed. For a direct
-comparison, run the check locally on the same machine for both profiles.
-It scrolls Settings six times per sample. The first H.264 sample is
-on a freshly started device. After the control checks, the same device runs
-three samples each of JPEG at up to 15 fps and H.264. `changedFps` counts visible changes
-per second. `fps` also counts repeated frames.
-For a local run set `CHECK_SCROLL=1` and `CHECK_PROFILE=phone-live` or
-`CHECK_PROFILE=phone` as described in
-[the check](../Scripts/fixtures/fleet-live-screen/check.mjs). Use the same
-Android 35 image for both runs. Set `CHECK_AOSP=1` for the stock `default`
-image or leave it unset for `google_apis`.
+To compare the profiles, run **Fleet live screen** by hand and select
+`paired`. One Linux KVM runner alternates `phone` and `phone-live` twice,
+starting a fresh emulator each time. The check requires `-gpu lavapipe`.
+Each run has its own folder in the artifact, including `steps.txt` and the
+pictures used to check image quality and touch positions.
+
+Read the `scroll` lines in `steps.txt`. Each sample covers six swipes in
+Settings. Compare the **first** entry of `nextChangeMs` in the `cold` H.264
+sample separately from the next five. After the control checks, the same
+device runs three warm samples each of JPEG at up to 15 fps and H.264.
+Keep codecs separate. Compare the range across runs as well as the median.
+
+- Times start at touch down. `beginAcceptedMs` and `firstMoveAcceptedMs`
+  measure the replies. `nextPictureMs` measures receipt of any picture.
+  `nextChangeMs` measures receipt of the first one whose decoded pixels
+  visibly differ from the preceding picture. A repeat key picture can
+  arrive first. `null` means no change was seen in that swipe's window.
+  An animation from the previous swipe can continue into the next.
+- `appFrames`, `appP50Ms` and `appP90Ms` come from Android's rendering
+  statistics for Settings. `workerPictureToChangeMs` measures the gap between
+  those first and changed pictures on the worker's clock. JPEG is stamped
+  before the worker encodes it and H.264 after the worker receives it from
+  Android. These times alone cannot isolate the cost of encoding.
+- `changedFps` counts visible changes per second. `fps` includes repeats.
+  `emulatorCpu` counts processors used. The check decodes the whole batch
+  afterwards with ffmpeg (`offlineDecodeMs`). A delay in that step cannot
+  affect the recorded arrival times. Browser decoding and painting need a
+  separate measurement.
+
+For a local pair, set `CHECK_HUB`, `CHECK_FLEET`, `CHECK_DEX` and
+`ANDROID_HOME` as described in [the check](../Scripts/fixtures/fleet-live-screen/check.mjs).
+Use the same machine, Android 35 image, build options and check script for
+each revision. Set `CHECK_AOSP=1` for the stock `default` image or leave it
+unset for `google_apis`. Choose a fresh output folder each time.
+
+```sh
+CHECK_OUT=build/scroll-before bash Scripts/fixtures/fleet-live-screen/paired.sh
+# Point the three program paths at the new build, then repeat.
+CHECK_OUT=build/scroll-after bash Scripts/fixtures/fleet-live-screen/paired.sh
+```
+
+To time just one profile, set `CHECK_SCROLL=1` and `CHECK_PROFILE=phone-live`
+or `CHECK_PROFILE=phone` when running `check.mjs`.
 
 ### Join with one command
 
@@ -778,6 +838,10 @@ What else is allowed?
 - A script names the answers: `--android 36,35`, `--allow installs,screen,adb` or `--allow none`, and
   `--yes`. Without `--allow` a new machine allows `installs`. With `--json`, `joined` says that the
   machine has its place in the fleet, and `ready` how many devices can be borrowed now.
+- When you rerun `join --yes` without `--android`, every saved system image must still be installed.
+  If one is missing, the service keeps its previous settings and permissions and no new link is used.
+  Restore the missing image or select the replacement versions with `--android`. To stop lending
+  instead, use `tether-fleet join leave`.
 - To allow [updates from the hub](fleet-operations.md#linux-worker-updates), keep the service in
   the background and select **Let hub administrators update Tether** or include `updates` in
   `--allow`. This is off by default and requires the Linux program in `~/.local/bin`.

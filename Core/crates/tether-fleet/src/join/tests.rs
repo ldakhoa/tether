@@ -452,3 +452,96 @@ fn the_service_switch_goes_with_updates_and_a_bad_install_spends_no_link() {
     assert_eq!(bench.run(&[]).unwrap(), 42);
     assert_eq!(bench.file()["hub_updates"], false);
 }
+
+#[test]
+fn unattended_reruns_keep_each_saved_image_until_a_replacement_is_chosen() {
+    for partial in [false, true] {
+        let mut bench = Bench::new();
+        bench
+            .run(&[LINK, "--yes", "--android", "35", "--allow", "adb"])
+            .unwrap();
+        if partial {
+            bench.run(&[SECOND, "--yes", "--android", "35,36"]).unwrap();
+        }
+        let saved = bench.record();
+        let workers = bench.file();
+        let devices = saved.devices.len();
+        bench.images.retain(|image| image.api != 35);
+        let tokens = || {
+            (1..=devices)
+                .map(|slot| std::fs::read(bench.folder().token(slot)).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let before = tokens();
+        assert!(
+            bench
+                .refused(&["--yes", "--android", "35"])
+                .contains("Installed: 36.")
+        );
+        for args in [
+            &["--yes"][..],
+            &["--yes", "--allow", "none", "--json"],
+            &["--yes", "https://fleet.example.com/join-mac#another-secret"],
+        ] {
+            let refused = bench.refused(args);
+            assert!(
+                refused.contains("android-35") && refused.contains("--android"),
+                "{refused}"
+            );
+            assert!(
+                refused.contains("still running") && refused.contains("join leave"),
+                "{refused}"
+            );
+            assert_eq!(refused.contains("link was not used"), args.len() == 2);
+            assert!(!refused.contains("another-secret"));
+            assert_eq!(bench.file(), workers);
+            assert_eq!(bench.record(), saved);
+            assert_eq!(bench.installs.get(), devices);
+            assert_eq!(bench.exchanged.borrow().len(), devices);
+            assert_eq!(tokens(), before);
+            assert!(!bench.folder().token(devices + 1).exists());
+        }
+        bench
+            .run(&["--yes", "--android", "36", "--allow", "none"])
+            .unwrap();
+        assert_eq!(bench.record().choice.android, [bench.images[0].package()]);
+        assert!(bench.record().choice.allowed.is_empty());
+        assert_eq!(bench.installs.get(), devices + 1);
+        assert_eq!(bench.exchanged.borrow().len(), devices);
+    }
+}
+
+#[test]
+fn a_saved_image_can_be_changed_interactively_or_withdrawn_by_leaving() {
+    let mut bench = Bench::new();
+    bench.run(&[LINK, "--yes", "--android", "35"]).unwrap();
+    bench.images.retain(|image| image.api != 35);
+    bench.keys = Some(b"\r\r");
+    bench.run(&[]).unwrap();
+    assert_eq!(bench.record().choice.android, [bench.images[0].package()]);
+    assert_eq!(bench.exchanged.borrow().len(), 1);
+    bench.images.clear();
+    assert!(bench.refused(&["--yes"]).contains("sdkmanager"));
+    assert_eq!(bench.run(&["leave", "--yes"]).unwrap(), exit::OK);
+    assert!(bench.installed.borrow().is_none() && !bench.folder().0.exists());
+}
+
+#[test]
+fn an_interrupted_join_waits_for_its_saved_package_and_reuses_the_link_result() {
+    let mut bench = Bench::new();
+    bench.broken.set(true);
+    let first = bench.refused(&[LINK, "--yes", "--android", "35"]);
+    assert!(first.contains("without the link"), "{first}");
+    bench.broken.set(false);
+    let missing = bench.images.pop().unwrap();
+    let saved = bench.record();
+    let refused = bench.refused(&["--yes"]);
+    assert!(refused.contains("No service was started"), "{refused}");
+    assert_eq!(bench.record(), saved);
+    assert!(bench.installed.borrow().is_none());
+    bench.images.push(missing);
+    assert_eq!(bench.run(&["--yes"]).unwrap(), exit::OK);
+    assert_eq!(bench.record(), saved);
+    assert_eq!(bench.installs.get(), 1);
+    assert_eq!(bench.exchanged.borrow().len(), 1);
+}

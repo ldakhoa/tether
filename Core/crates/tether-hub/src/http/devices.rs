@@ -234,6 +234,12 @@ fn describe(
         "serviceTier": entry["service_tier"], "model": entry["model"], "capabilities": capabilities,
         "hidden": entry["hidden"] == true, "favorite": entry["favorite"] == true,
     });
+    summary["metro"] = booking::metro::offer(
+        &summary,
+        host["agents_excluded"] != true
+            && host["metro_port"] == true
+            && capabilities.contains(&Feature::Ports.name()),
+    );
     // What the Mac says of its devices, left out when it says nothing.
     if let Some(tags) = entry.get("tags") {
         summary["tags"] = tags.clone();
@@ -310,6 +316,9 @@ fn describe(
     }
     if let Some(declared) = entry.get("declared") {
         summary["declared"] = declared.clone();
+    }
+    if let Some(location) = host.get("device_location") {
+        summary["declared"]["device_location"] = location.clone();
     }
     // What the Mac measured, left out when it measures nothing.
     if let Some(traits) = measured_traits(&entry["traits"]) {
@@ -1391,6 +1400,9 @@ async fn relay(
             if !lease.begin_release() {
                 return Ok(());
             }
+            if let Some(m) = measurements {
+                let _ = m.release_started.set(tokio::time::Instant::now());
+            }
         }
         let reply = tokio::select! {
             biased;
@@ -1399,19 +1411,34 @@ async fn relay(
         };
         let host_reply = matches!(reply, Answer::Host(_) | Answer::Noted(_));
         defaults_sent |= launch && matches!(reply, Answer::Noted(_));
-        agent::with_deadline(Duration::from_secs(15), async {
+        let observe = !disconnect
+            && measurements.is_some_and(|m| {
+                m.replies.need_result() || (boot.is_some() && m.boot_done.get().is_none())
+            });
+        let result = agent::with_deadline(Duration::from_secs(15), async {
             let mut writer = outbound::Writer::new(&mut client, permitted);
             match reply {
-                Answer::Local(reason) => send(&mut writer, &reason, MAX_REQUEST).await,
-                Answer::Noted(reply) => send(&mut writer, &reply, agent::MAX_REPLY).await,
+                Answer::Local(reason) => send(&mut writer, &reason, MAX_REQUEST)
+                    .await
+                    .map(|()| outbound::ReplyResult::Unknown),
+                Answer::Noted(reply) => send(&mut writer, &reply, agent::MAX_REPLY)
+                    .await
+                    .map(|()| outbound::ReplyResult::of(&reply)),
                 // The answer to a disconnect is short, and says whether the Mac cleaned up.
                 Answer::Host(size) if disconnect && size as usize <= MAX_REQUEST => {
                     let mut answer = vec![0; size as usize];
                     host.read_exact(&mut answer).await?;
                     if matches!(serde_json::from_slice(&answer), Ok(Reply::Released)) {
                         lease.confirm_release();
+                        if let Some(m) = measurements
+                            && let Some(start) = m.release_started.get()
+                        {
+                            let _ = m.cleanup_ms.set(start.elapsed().as_millis() as u64);
+                        }
                     }
-                    writer.forward_reply(&mut answer.as_slice(), size).await
+                    writer
+                        .forward_reply(&mut answer.as_slice(), size, false)
+                        .await
                 }
                 // So is the answer to a start with chosen services: the receipt says that it
                 // succeeded.
@@ -1424,9 +1451,11 @@ async fn relay(
                         *m.tier.lock().unwrap_or_else(|e| e.into_inner()) =
                             tier.clone().filter(|_| done);
                     }
-                    writer.forward_reply(&mut answer.as_slice(), size).await
+                    writer
+                        .forward_reply(&mut answer.as_slice(), size, observe)
+                        .await
                 }
-                Answer::Host(size) => writer.forward_reply(&mut host, size).await,
+                Answer::Host(size) => writer.forward_reply(&mut host, size, observe).await,
             }
         })
         .await??;
@@ -1435,9 +1464,12 @@ async fn relay(
             && host_reply
             && !disconnect
         {
-            let _ = m.first_reply.set(m.elapsed());
+            m.replies.record(result, m.elapsed());
             if let Some(start) = boot {
                 let _ = m.boot_reply.set(start.elapsed().as_millis() as u64);
+                if result == outbound::ReplyResult::Done {
+                    let _ = m.boot_done.set(());
+                }
             }
         }
         if disconnect {
@@ -1729,38 +1761,40 @@ pub(super) async fn library_file(
 /// The build `id`, whatever device it is for.
 async fn stored_file(shared: &Arc<Shared>, id: i64) -> Result<LibraryFile, &'static str> {
     let shared = shared.clone();
-    tokio::task::spawn_blocking(move || {
-        let database = shared.history.database();
-        let download = library::download(&database, "builds", id, crate::fleet::now())
-            .map_err(|_| "Choose an existing build whose review is not Done.")?;
-        let info = library::build(&database, id, &library::Contributors::new())
-            .map_err(|_| "No such build.")?;
-        let platform = match info["platform"].as_str() {
-            Some("ios") => Platform::Ios,
-            Some("android") => Platform::Android,
-            _ => return Err("No such build."),
-        };
-        let size = info["bytes"]
-            .as_u64()
-            .filter(|size| (1..=build::LIMIT).contains(size))
-            .ok_or("Choose a build no larger than 500 MiB.")?;
-        Ok(LibraryFile {
-            name: download.file,
-            digest: library::archive_digest(&database, id)
-                .map_err(|_| "Cannot check the build digest.")?,
-            bytes: size,
-            bundle: info["bundle_id"].as_str().map(str::to_owned),
-            abis: info["abis"].as_array().map(|list| {
-                let names: Vec<_> = list.iter().filter_map(Value::as_str).collect();
-                names.join(",")
-            }),
-            platform,
-            for_devices: info["target"] == "device",
-            minimum_os: info["minimum_os"].as_str().map(str::to_owned),
-        })
+    tokio::task::spawn_blocking(move || stored_file_in(&shared.history.database(), id))
+        .await
+        .map_err(|_| "The build library is unavailable.")?
+}
+
+/// Bookings already hold the database when they check a new pin.
+fn stored_file_in(database: &rusqlite::Connection, id: i64) -> Result<LibraryFile, &'static str> {
+    let download = library::download(database, "builds", id, crate::fleet::now())
+        .map_err(|_| "Choose an existing build whose review is not Done.")?;
+    let info = library::build(database, id, &library::Contributors::new())
+        .map_err(|_| "No such build.")?;
+    let platform = match info["platform"].as_str() {
+        Some("ios") => Platform::Ios,
+        Some("android") => Platform::Android,
+        _ => return Err("No such build."),
+    };
+    let size = info["bytes"]
+        .as_u64()
+        .filter(|size| (1..=build::LIMIT).contains(size))
+        .ok_or("Choose a build no larger than 500 MiB.")?;
+    Ok(LibraryFile {
+        name: download.file,
+        digest: library::archive_digest(database, id)
+            .map_err(|_| "Cannot check the build digest.")?,
+        bytes: size,
+        bundle: info["bundle_id"].as_str().map(str::to_owned),
+        abis: info["abis"].as_array().map(|list| {
+            let names: Vec<_> = list.iter().filter_map(Value::as_str).collect();
+            names.join(",")
+        }),
+        platform,
+        for_devices: info["target"] == "device",
+        minimum_os: info["minimum_os"].as_str().map(str::to_owned),
     })
-    .await
-    .map_err(|_| "The build library is unavailable.")?
 }
 
 /// Sends a stored build to the Mac for `install_app`, in one of `owner`'s turns to read builds.

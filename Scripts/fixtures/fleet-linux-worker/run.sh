@@ -29,6 +29,9 @@
 #   CHECK_SLOTS        emulators at once, 1 or 2 (default 2; 1 on a Mac)
 #   CHECK_AOSP         1 for the stock Android 35 image instead of Google APIs
 #   CHECK_MINUTES      no step starts after this time (default 25)
+#   CHECK_EARLIER_CLIENT
+#                      1 to include the read-only Node compatibility check. The hosted jobs check
+#                      out the pinned client under build/earlier-client and verify its digest.
 #   CHECK_FOLDER       where the private folder of the run goes (default: your home folder)
 #   CHECK_BUILT        a folder made with "build", in place of the next ones
 #   CHECK_HUB, CHECK_FLEET, CHECK_LIVE_TEST, CHECK_APK, CHECK_FOREIGN_APK, CHECK_DEX

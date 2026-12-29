@@ -18,6 +18,8 @@
 #   CHECK_OUT      folder for the logs, without tokens (default: build/fleet-android-containers)
 #   CHECK_SLOTS    devices at once, 1 or 2 (default 2)
 #   CHECK_MINUTES  no step starts after this time (default 15)
+#   CHECK_EARLIER_CLIENT
+#                  1 to compare the current client with the pinned source in build/earlier-client
 #   CHECK_HUB, CHECK_FLEET, CHECK_APK, CHECK_DEX
 #                  a program or app built before, instead of building it here
 set -euo pipefail

@@ -14,8 +14,28 @@ test('a member can explain a request without naming a token or creating a bookin
   data.append('model', 'duplicate');
   assert.equal(availabilityPath('devices', data),
     '/api/account/devices/explain?model=Test+%26+One&pool=phones&require=abi%3Darm64%2Cform%3Dphone&sessionId=id%3F%23');
-  assert.equal(availabilityPath('catalog', data), '/api/account/catalog?model=Test+%26+One&pool=phones');
+  assert.equal(availabilityPath('catalog', data), '/api/account/catalog?model=Test+%26+One&pool=phones&require=abi%3Darm64%2Cform%3Dphone');
   assert.equal(availabilityPath('saved', data), '/api/account/baselines');
+});
+
+test('the location requirement stays with the other traits on both read-only paths', () => {
+  const data = new FormData();
+  data.set('deviceLocation', 'eu');
+  data.set('require', 'tag=ci');
+  for (const view of ['devices', 'catalog'] as const) {
+    const query = () => new URLSearchParams(availabilityPath(view, data).split('?')[1]);
+    assert.equal(query().get('require'), 'tag=ci,device_location=eu');
+    data.set('require', 'device_location=us');
+    assert.equal(query().get('require'), 'device_location=us,device_location=eu');
+    data.set('require', 'tag=ci');
+  }
+  assert.ok(deviceEvidence({ declared: { device_location: 'us' } }).includes('Device location · US (operator)'));
+  const evidence = deviceEvidence({ requirements: {
+    device_location: { actual: 'eu', source: 'operator', stale: true },
+    egress: { actual: 'system_proxy', source: 'connector', supported: false },
+  } });
+  assert.ok(evidence.includes('device_location · eu (operator) · Stale'));
+  assert.ok(evidence.includes('egress · system_proxy (connector) · Unsupported request'));
 });
 
 test('only a selected device token ID narrows the availability report and has its own limits', () => {

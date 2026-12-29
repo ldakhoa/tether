@@ -56,7 +56,7 @@ pub(super) struct Task<'a> {
     pub opening: &'a [Value],
     /// The steps that open the app afresh on the held device.
     pub clean: &'a [Value],
-    pub assertions: &'a BTreeSet<usize>,
+    pub assertions: &'a super::units::Assertions,
     pub source: &'a str,
     pub first: String,
     /// The values Tether may type, by name.
@@ -413,7 +413,7 @@ impl<S: Stage> Talk<'_, S> {
                 }
             }
             Asked::Drop(line) => {
-                if !self.task.assertions.contains(&line) {
+                if !self.task.assertions.contains_key(&line) {
                     return Next::Halt(format!("Line {line} is not one of the assertion lines."));
                 }
                 self.dropped.insert(line);
@@ -432,7 +432,7 @@ impl<S: Stage> Talk<'_, S> {
         let open: Vec<_> = self
             .task
             .assertions
-            .iter()
+            .keys()
             .copied()
             .filter(|line| !covered.contains(line) && !self.dropped.contains(line))
             .collect();
@@ -451,7 +451,8 @@ impl<S: Stage> Talk<'_, S> {
         }
     }
 
-    fn step(&mut self, value: Value, covers: Vec<usize>) -> Next {
+    fn step(&mut self, mut value: Value, covers: Vec<usize>) -> Next {
+        super::units::normalize_timeout(&mut value);
         if let Some(name) = self.missing.take() {
             // Whatever comes next depends on text that was never typed.
             return Next::End(End::StoppedForSecret(name));
@@ -480,12 +481,30 @@ impl<S: Stage> Talk<'_, S> {
         let checks = asserts(&step);
         let covers: BTreeSet<_> = covers
             .into_iter()
-            .filter(|line| task.assertions.contains(line))
+            .filter(|line| task.assertions.contains_key(line))
             .collect();
         if !checks && !covers.is_empty() {
             return refused(
                 "This step checks nothing, so it cannot cover an assertion line. Use visible, absent, field_value or a touch with expect.",
             );
+        }
+        if covers.len() > 1 {
+            return refused("Each source assertion needs its own checking step.");
+        }
+        if let Some(line) = covers.first() {
+            match &task.assertions[line] {
+                None => {
+                    return refused(
+                        "This source assertion has no known equivalent. Stop for review or report the dropped line.",
+                    );
+                }
+                Some(expected) if *expected != value => {
+                    return refused(
+                        "Keep the exact checking step for this line, including the selector, state and deadline.",
+                    );
+                }
+                Some(_) => {}
+            }
         }
         let missing = step
             .secret()

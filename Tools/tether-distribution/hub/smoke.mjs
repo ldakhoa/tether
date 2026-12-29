@@ -33,6 +33,14 @@ test('the packaged hub serves Web Remote and authenticates a watch subscription'
     assert.ok((await (await request('/h/packaged/' + asset)).arrayBuffer()).byteLength)
   }
 
+  if (process.env.CHECK_EARLIER_CLIENT === '1') {
+    const { compareClients } = await import('../../../Scripts/fixtures/fleet-linux-worker/clients.mjs')
+    const device = await (await request('/api/account', {
+      action: 'token', name: 'Reader', host: false, write: false, devices: true,
+    })).json()
+    t.diagnostic(await compareClients(origin, device.token, null))
+  }
+
   const writer = await (await request('/api/account', {
     action: 'token', name: 'Publisher', host: false, write: true,
   })).json()

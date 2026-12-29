@@ -104,6 +104,72 @@ jsEngine: ignored
 }
 
 #[test]
+fn visible_checks_preserve_boolean_state_selectors_and_deadlines() {
+    let result = convert(
+        r#"- assertVisible: {id: sound, checked: false, timeout: 1225}
+- extendedWaitUntil: {visible: {id: alerts, text: Alerts, checked: true}, timeout: 500}
+- assertVisible: {text: Sound, checked: true}
+- extendedWaitUntil: {visible: {id: sound, checked: false}}
+- assertVisible: {id: sound}
+"#,
+    );
+    assert!(result.yaml.is_some(), "{}", result.report);
+    assert_eq!(
+        result.report["assertions"],
+        json!({"source":5,"converted":5})
+    );
+    let steps: Vec<_> = result.report["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["step"]["visible"])
+        .collect();
+    assert_eq!(
+        json!(steps),
+        json!([
+            {"id":"sound","checked":false,"within":1.225},
+            {"id":"alerts","label":"Alerts","exact":true,"checked":true,"within":0.5},
+            {"label":"Sound","exact":true,"checked":true,"within":17.0},
+            {"id":"sound","checked":false,"within":17.0},
+            {"id":"sound","within":17.0}
+        ])
+    );
+}
+
+#[test]
+fn unsupported_checked_assertions_remain_gaps() {
+    for command in [
+        "assertVisible: {checked: false}",
+        "assertVisible: {id: x, checked: 'false'}",
+        "assertVisible: {text: x, checked: null}",
+        "assertVisible: {text: x, checked: 0}",
+        "assertVisible: {id: 'x.*', checked: true}",
+        "assertVisible: {id: x, checked: true, selected: true}",
+        "assertVisible: {id: x, checked: false, timeout: 0}",
+        "assertNotVisible: {id: x, checked: false}",
+        "extendedWaitUntil: {visible: {id: x, checked: 'true'}}",
+        "extendedWaitUntil: {visible: {id: x, checked: false}, timeout: 600001}",
+        "extendedWaitUntil: {visible: {id: x}, checked: true}",
+        "extendedWaitUntil: {notVisible: {id: x, checked: false}}",
+    ] {
+        let result = convert(&format!("- {command}"));
+        assert!(result.yaml.is_none(), "{command}");
+        assert_eq!(
+            result.report["assertions"],
+            json!({"source":1,"converted":0})
+        );
+        assert_eq!(result.report["items"][0]["kind"], "gap");
+    }
+    for command in ["tapOn", "longPressOn"] {
+        assert!(
+            convert(&format!("- {command}: {{id: x, checked: false}}"))
+                .yaml
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn selector_semantics_are_never_relaxed() {
     for option in [
         "below",
