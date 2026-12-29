@@ -17,6 +17,7 @@ const execFileAsync = promisify(execFile)
 export const PS_TIMEOUT_MS = 30000
 
 async function readTable(pids) {
+    assert.equal(process.platform, 'darwin', 'Darwin ps is required to read the process table')
     const { stdout } = await execFileAsync('/bin/ps', ['-p', pids, '-o', 'pid=,ppid=,time=,rss='], {
         encoding: 'utf8', timeout: PS_TIMEOUT_MS, env: { LC_ALL: 'C' },
     })
@@ -46,7 +47,6 @@ export function readProcesses(table, processes) {
 }
 
 export async function sampleWindow(processes, check = () => {}, { read = readTable, interval = 1000 } = {}) {
-    assert.equal(process.platform, 'darwin')
     const pids = Object.values(processes).map(child => child.pid).join(',')
     const samples = []
     for (let index = 0; index <= 10; index++) {
