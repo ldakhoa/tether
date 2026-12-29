@@ -371,8 +371,11 @@ It makes one decision at a time, about once a second:
   one for that baseline then starts unbooted, until a lease uses one again.
 - When a target has more unused devices than it wants, after an edit to the file lowered `ready`
   or replaced its baseline, the supervisor gives one back at a time (`surplus`).
-- When a started device stops on its own while unused, its worker retires it (`worker_crashed`)
-  and the supervisor starts a replacement after 10 seconds, doubling up to 10 minutes. After three
+- A worker retires a started device that stops on its own (`worker_crashed`). A confirmed
+  emulator or container exit also ends an active hold. A missing inventory reading alone
+  cannot confirm that exit. A replacement has a new identity and cannot renew the old hold.
+  Check the outcome of the last action before starting a new booking.
+  The supervisor starts a replacement after 10 seconds, doubling up to 10 minutes. After three
   failures in a row, it stops that target (`target_stopped`); `status` says so. Saving the file
   again resumes it. A device that was ready and then retired normally clears the count.
 - It reads the file again when it changes. A file that is not valid or private, or that names a

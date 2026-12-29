@@ -47,6 +47,8 @@ struct FakeMachine {
     retired: AtomicUsize,
     /// The device was asked for without a network.
     offline: AtomicBool,
+    /// The one private copy made when the baseline carries saved data.
+    copy: Mutex<Option<tempfile::TempDir>>,
     /// A start waits here until a test lets it go on.
     gate: Option<Notify>,
     cannot_make: bool,
@@ -82,6 +84,7 @@ impl Default for FakeMachine {
             starts: AtomicUsize::default(),
             retired: AtomicUsize::default(),
             offline: AtomicBool::default(),
+            copy: Mutex::new(None),
             gate: None,
             cannot_make: false,
             cannot_retire: false,
@@ -97,7 +100,11 @@ impl hold::Guest for FakeMachine {
     }
 
     fn is_off(&self, _: &str) -> bool {
-        !self.runs.load(SeqCst)
+        !self.runs.load(SeqCst) && !self.crashed.load(SeqCst)
+    }
+
+    fn crashed(&self, _: &str) -> bool {
+        self.crashed.load(SeqCst)
     }
 }
 
@@ -107,10 +114,21 @@ impl Machine for FakeMachine {
         Ok(())
     }
 
-    async fn make(&self, request: &LeaseRequest, _: Option<Fill>) -> Result<Made, String> {
+    async fn make(&self, request: &LeaseRequest, fill: Option<Fill>) -> Result<Made, String> {
         self.offline.store(request.block_network, SeqCst);
         if self.cannot_make {
             return Err("The image is damaged.".into());
+        }
+        if let Some(fill) = fill {
+            let copy = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(copy.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            // The host restores into a new AVD under its private home. The system
+            // temporary directory itself can be shared with other accounts.
+            let avd = copy.path().join("fresh.avd");
+            store::ensure_dir(&avd).unwrap();
+            std::fs::write(avd.join("config.ini"), "fresh").unwrap();
+            fill(&avd)?;
+            *self.copy.lock().unwrap() = Some(copy);
         }
         Ok(Made {
             descriptor: device(),
@@ -140,15 +158,12 @@ impl Machine for FakeMachine {
         })
     }
 
-    fn crashed(&self, _: &str) -> bool {
-        self.crashed.load(SeqCst)
-    }
-
     async fn retire(&self) -> Result<(), String> {
         self.retired.fetch_add(1, SeqCst);
         if self.cannot_retire {
             return Err("The emulator did not stop.".into());
         }
+        drop(self.copy.lock().unwrap().take());
         Ok(())
     }
 
@@ -231,7 +246,15 @@ impl Bench {
         marks: &[&str],
         more: &[&str],
     ) -> (Self, tokio::task::JoinHandle<Result<(), String>>) {
-        let folder = folder(marks);
+        Self::start_from(machine, folder(marks), "pixel@1", more)
+    }
+
+    fn start_from(
+        machine: FakeMachine,
+        folder: tempfile::TempDir,
+        baseline: &str,
+        more: &[&str],
+    ) -> (Self, tokio::task::JoinHandle<Result<(), String>>) {
         let at = |name: &str| folder.path().join(name).to_string_lossy().into_owned();
         let (state, pool) = (at("state"), at("pool"));
         let mut args = vec![
@@ -242,7 +265,7 @@ impl Bench {
             "--fleet-worker-pool",
             &pool,
             "--fleet-baseline",
-            "pixel@1",
+            baseline,
             // The machine that runs this test may be busy.
             "--load-limit",
             "off",
@@ -574,6 +597,146 @@ async fn an_unused_started_device_that_ends_by_itself_is_retired() {
     ended(life).await.unwrap();
     assert!(bench.events().contains(&"worker_crashed".to_owned()));
     assert!(!bench.occupied());
+}
+
+#[tokio::test]
+async fn restarting_from_a_saved_android_disk_keeps_neither_running_state_nor_last_holders_edits() {
+    use std::fs;
+    use tether_fleet_client::worker::image;
+
+    let mut root = folder(&[]);
+    let pool = root.path().join("pool");
+    let source = root.path().join("saved.avd");
+    fs::create_dir_all(source.join("snapshots/default")).unwrap();
+    fs::write(source.join("config.ini"), "old configuration").unwrap();
+    fs::write(source.join("snapshots/default/ram.bin"), "old session").unwrap();
+    fs::write(source.join("userdata-qemu.img"), "prepared disk").unwrap();
+    let saved = image::seal(
+        &pool,
+        "pixel@2",
+        &Baseline::load(&pool, "pixel@1").unwrap(),
+        &source,
+        image::Facts {
+            source: "Fleet-CI-00000000-0000-4000-8000-00000000A00E".into(),
+            build: "7".into(),
+            tier: None,
+            quiet: true,
+            tether: "0.0.0".into(),
+        },
+    )
+    .unwrap();
+    let mut previous = None;
+    for _ in 0..2 {
+        let (mut bench, life) = Bench::start_from(
+            FakeMachine::default(),
+            root,
+            &saved.pin(),
+            &[
+                "--fleet-worker-warm",
+                "--fleet-worker-idle",
+                "1h",
+                "--fleet-agent-adb",
+            ],
+        );
+        let host = bench.host().await;
+        let generation = bench.lines.lock().unwrap()[0]["worker_generation"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(previous.as_deref(), Some(generation.as_str()));
+        previous = Some(generation);
+        assert!(
+            bench
+                .events()
+                .iter()
+                .any(|event| event == "baseline_copied")
+        );
+        assert_eq!(bench.machine.starts.load(SeqCst), 1);
+        assert_eq!(
+            Isolation::of(bench.machine.offline.load(SeqCst)),
+            Isolation::Machine
+        );
+        let copy = bench
+            .machine
+            .copy
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("fresh.avd");
+        assert_eq!(
+            fs::read_to_string(copy.join("config.ini")).unwrap(),
+            "fresh"
+        );
+        assert!(!copy.join("snapshots").exists());
+        let disk = copy.join("userdata-qemu.img");
+        assert_eq!(fs::read_to_string(&disk).unwrap(), "prepared disk");
+        assert_eq!(
+            host.holds
+                .access(DEVICE.into(), "a".into(), HoldRequest::Claim)
+                .await,
+            HoldAnswer::Granted
+        );
+        fs::write(&disk, "holder's edits").unwrap();
+        host.holds.release(DEVICE.into(), "a".into()).await;
+        ended(life).await.unwrap();
+        assert!(!copy.exists() && !bench.occupied());
+        root = bench.folder;
+    }
+}
+
+#[tokio::test]
+async fn a_held_android_process_that_exits_cannot_rejoin_its_generation() {
+    let warm = ["--fleet-worker-warm", "--fleet-worker-idle", "1h"];
+    for warmup in [warm.as_slice(), &[]] {
+        let (mut bench, life) = Bench::start(FakeMachine::default(), &[], warmup);
+        let host = bench.host().await;
+        let ask = |request| host.holds.access(DEVICE.into(), "a".into(), request);
+        assert_eq!(ask(HoldRequest::Claim).await, HoldAnswer::Granted);
+        bench.until("claimed").await;
+        if warmup.is_empty() {
+            assert_eq!(ask(HoldRequest::VerifyShutdown).await, HoldAnswer::Granted);
+            bench.machine.start(DEVICE).await.unwrap();
+        }
+
+        // A missing observation alone refuses a step but leaves a healthy owner in control.
+        bench.machine.runs.store(false, SeqCst);
+        assert!(is_refused(ask(HoldRequest::VerifyBooted).await));
+        assert_eq!(ask(HoldRequest::Renew).await, HoldAnswer::Granted);
+        bench.machine.runs.store(true, SeqCst);
+        assert_eq!(ask(HoldRequest::VerifyBooted).await, HoldAnswer::Granted);
+
+        // Unlike an inventory gap, the owned process has now exited. The next call or the
+        // worker clock must end this hold even if a matching guest later appears.
+        bench.machine.runs.store(false, SeqCst);
+        bench.machine.crashed.store(true, SeqCst);
+        if warmup.is_empty() {
+            host.holds.tick(std::time::Instant::now());
+        }
+        assert!(
+            is_refused(ask(HoldRequest::Renew).await),
+            "renewed after process exit"
+        );
+        assert!(is_refused(ask(HoldRequest::VerifyShutdown).await));
+        assert!(is_refused(ask(HoldRequest::BeginFlowStart).await));
+        bench.machine.crashed.store(false, SeqCst);
+        bench.machine.runs.store(true, SeqCst);
+        assert!(is_refused(ask(HoldRequest::VerifyBooted).await));
+        assert!(is_refused(ask(HoldRequest::Claim).await));
+        ended(life).await.unwrap();
+        assert_eq!(bench.machine.starts.load(SeqCst), 1);
+        assert_eq!(bench.machine.retired.load(SeqCst), 1);
+        assert_eq!(
+            bench
+                .events()
+                .iter()
+                .filter(|event| *event == "worker_crashed")
+                .count(),
+            1
+        );
+        assert!(!bench.occupied());
+    }
 }
 
 #[tokio::test]

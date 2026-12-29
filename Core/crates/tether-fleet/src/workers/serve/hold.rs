@@ -39,6 +39,10 @@ pub trait Guest: Send + Sync {
     fn runs(&self, id: &str) -> bool;
     /// It is shut down and can start.
     fn is_off(&self, id: &str) -> bool;
+    /// A process this worker started actually exited. Missing inventory alone is not evidence.
+    fn crashed(&self, _id: &str) -> bool {
+        false
+    }
     /// Revoke pending input synchronously when the hold expires.
     fn end_access(&self) {}
     fn restart_refusal(&self) -> &'static str {
@@ -52,7 +56,11 @@ impl Guest for AndroidHost {
     }
 
     fn is_off(&self, id: &str) -> bool {
-        self.crashed(id) || matches!(self.state(), HostState::Prepared { id: off } if off == id)
+        matches!(self.state(), HostState::Prepared { id: off } if off == id)
+    }
+
+    fn crashed(&self, id: &str) -> bool {
+        AndroidHost::crashed(self, id)
     }
 }
 
@@ -62,7 +70,11 @@ impl Guest for ContainerHost {
     }
 
     fn is_off(&self, id: &str) -> bool {
-        ContainerHost::is_off(self, id)
+        ContainerHost::is_off(self, id) && !ContainerHost::crashed(self, id)
+    }
+
+    fn crashed(&self, id: &str) -> bool {
+        ContainerHost::crashed(self, id)
     }
 }
 
@@ -86,6 +98,8 @@ pub struct Standing {
     pub claimed: bool,
     /// Nobody gets the device any more.
     pub over: bool,
+    /// The held device's process ended unexpectedly.
+    pub crashed: bool,
 }
 
 struct Hold {
@@ -184,14 +198,14 @@ impl Holds {
         if !matches!(state.stage, Stage::Free { .. }) {
             return false;
         }
-        self.finish(&mut state);
+        self.finish(&mut state, false);
         true
     }
 
     /// Ends whatever hold there is: this worker stops.
     pub fn end(&self) {
         let mut state = self.lock(Instant::now());
-        self.finish(&mut state);
+        self.finish(&mut state, false);
     }
 
     /// The hold as the hub lists it.
@@ -235,18 +249,26 @@ impl Holds {
             }
             Stage::Over => false,
         };
-        if ended {
-            self.finish(&mut state);
+        // Keep the same decision for renewal, start, verification and the worker's clock.
+        // A replacement that comes into view later cannot inherit this hold.
+        let crashed = matches!(state.stage, Stage::Held(_)) && self.guest.crashed(&self.device);
+        if ended || crashed {
+            self.finish(&mut state, crashed);
         }
         state
     }
 
-    fn finish(&self, state: &mut State) {
+    fn finish(&self, state: &mut State, crashed: bool) {
+        if matches!(state.stage, Stage::Over) {
+            return;
+        }
         self.guest.end_access();
         state.stage = Stage::Over;
         state.start = None;
-        self.standing
-            .send_if_modified(|standing| !std::mem::replace(&mut standing.over, true));
+        self.standing.send_modify(|standing| {
+            standing.over = true;
+            standing.crashed = crashed;
+        });
     }
 
     fn refused(&self, sentence: &str) -> HoldAnswer {
@@ -304,7 +326,7 @@ impl Holds {
             Stage::Held(_) => return self.refused(HELD),
             Stage::Over => return self.refused(NOT_HELD),
         }
-        if !ready {
+        if !ready || self.guest.crashed(&self.device) {
             return self.refused(NOT_READY);
         }
         let now = Instant::now();
@@ -443,7 +465,7 @@ impl AgentHost for Holds {
         // Also called for an agent whose claim was refused: that one ends nobody's hold.
         if device == self.device && matches!(&state.stage, Stage::Held(hold) if hold.owner == owner)
         {
-            self.finish(&mut state);
+            self.finish(&mut state, false);
         }
     }
 
@@ -597,7 +619,8 @@ pub mod tests {
             *holds.standing().borrow(),
             Standing {
                 claimed: false,
-                over: true
+                over: true,
+                crashed: false
             }
         );
 

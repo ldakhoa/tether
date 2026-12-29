@@ -1,7 +1,70 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { checkDisplay, describeChanges, intervals, motion, scrollReport } from './timing.mjs'
-import { compare, jpegSize, picture, Screen, units } from './screen.mjs'
+import { compare, jpegSize, picture, rawAndroid, readAndroid, Screen, units } from './screen.mjs'
+
+test('a raw Android capture has its own size and one complete array of pixels', () => {
+    const pixels = Buffer.from(Array.from({ length: 24 }, (_, i) => i))
+    for (const [kind, format] of [[1, 'rgba'], [2, 'rgb0']]) {
+        const header = Buffer.alloc(16)
+        const bytes = () => Buffer.concat([header, pixels])
+        for (const [w, h, size] of [[2, 3, '2x3'], [3, 2, '3x2']]) {
+            for (const color of [0, 1, 2]) {
+                const words = [w, h, kind, color]
+                words.forEach((n, i) => header.writeUInt32LE(n, i * 4))
+                assert.deepEqual(rawAndroid(bytes()), { input: { size, format }, pixels })
+            }
+        }
+        assert.throws(() => rawAndroid(header.subarray(0, 15)), /header/)
+        assert.throws(() => rawAndroid(bytes().subarray(0, -1)), /size/)
+        assert.throws(() => rawAndroid(Buffer.concat([bytes(), bytes()])), /size/)
+        for (const [index, value] of [[0, 0], [1, 0], [0, 0xffffffff], [2, 3], [3, 7]]) {
+            const invalid = bytes()
+            invalid.writeUInt32LE(value, index * 4)
+            assert.throws(() => rawAndroid(invalid), /Android screenshot/)
+        }
+    }
+})
+
+test('Android readback keeps binary output separate and requires one complete successful command', async () => {
+    const frame = Buffer.alloc(20)
+    for (const offset of [0, 4, 8]) frame.writeUInt32LE(1, offset)
+    frame.set([0, 13, 10, 255], 16)
+    let calls = 0
+    function read(bytes, code, remaining = () => 5000) {
+        return readAndroid((...args) => {
+            calls++
+            assert.deepEqual(args, ['shell', '-T', '-n', 'screencap'])
+            return [process.execPath, '-e',
+                'process.stderr.write("sample diagnostic"); process.stdout.write(Buffer.from(process.env.FRAME, "hex"));' +
+                'process.exitCode = Number(process.env.STATUS)']
+        }, { FRAME: bytes.toString('hex'), STATUS: String(code) }, remaining)
+    }
+    assert.deepEqual((await read(frame, 0)).pixels, Buffer.from([0, 13, 10, 255]))
+    await assert.rejects(read(frame.subarray(0, -1), 0), /received 19 bytes, expected 20/)
+    await assert.rejects(read(Buffer.concat([frame, Buffer.of(0)]), 0), /received 21 bytes, expected 20/)
+    for (const status of [7, 255]) {
+        await assert.rejects(read(frame, status), error => {
+            assert.ok(error.message.includes('exit ' + status + ' (20 bytes of output, 17 bytes of diagnostics)'))
+            assert.doesNotMatch(error.stack, /sample diagnostic|process\.env|FRAME/)
+            assert.equal(error.cause, undefined)
+            return true
+        })
+    }
+    const expired = new Error('expired before capture')
+    await assert.rejects(read(frame, 0, () => { throw expired }), error => error === expired)
+    assert.equal(calls, 6)
+})
+
+test('stopped Android capture discards partial stdout and preserves the deadline signal', async () => {
+    const command = () => [process.execPath, '-e', 'process.stdout.write("partial sample"); setInterval(() => {}, 1000)']
+    await assert.rejects(readAndroid(command, {}, () => 200), error => {
+        assert.equal(error.killed, true)
+        assert.match(error.message, /Android capture stopped/)
+        assert.doesNotMatch(error.stack, /partial sample|setInterval/)
+        return true
+    })
+})
 
 test('reads the header of a picture', () => {
     const bytes = new Uint8Array(20)
