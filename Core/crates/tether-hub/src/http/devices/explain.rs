@@ -361,6 +361,7 @@ pub(super) async fn report(
         let mut blockers = Vec::new();
         if revision.as_ref().is_some_and(|rev| row["revision"] != *rev) {
             blockers.push(Code::StaleRevision);
+            row["metro"] = super::booking::metro::unavailable();
             for evidence in found.evidence.values_mut() {
                 evidence["stale"] = true.into();
             }

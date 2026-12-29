@@ -2363,6 +2363,80 @@ fn booking_id_is_known_before_sending_the_creation_request() {
 }
 
 #[test]
+fn booking_checks_the_exact_library_build_without_installing_or_accepting_a_substitute() {
+    let home = tempdir().unwrap();
+    let (session, revision) = ("s".repeat(43), "v".repeat(43));
+    let ask = |origin: &str, value: &str, exit| {
+        bookings(
+            home.path(),
+            origin,
+            &[
+                "create",
+                BOOKING_ID,
+                "--session",
+                &session,
+                "--revision",
+                &revision,
+                "--preload-build",
+                value,
+            ],
+            exit,
+        )
+    };
+    let receipt =
+        json!({"status":"pending","sessionId":session,"revision":revision,"preloadBuildId":17});
+    let (origin, server) = hub("200 OK", &receipt.to_string());
+    let result = ask(&origin, "17", 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap()["preloadBuildId"],
+        17
+    );
+    let request = server.join().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap(),
+        json!({
+            "sessionId": session, "revision": revision, "preloadBuildId": 17,
+        })
+    );
+    for value in ["0", "example.invalid/build.apk", "1.2"] {
+        assert!(ask("http://127.0.0.1:9", value, 2).contains("--preload-build"));
+    }
+    bookings(
+        home.path(),
+        "http://127.0.0.1:9",
+        &[
+            "create",
+            BOOKING_ID,
+            "--platform",
+            "ios",
+            "--preload-build",
+            "17",
+        ],
+        2,
+    );
+    for (field, changed) in [
+        ("sessionId", json!("d".repeat(43))),
+        ("revision", json!("r".repeat(43))),
+        ("preloadBuildId", json!(18)),
+        ("revision", Value::Null),
+    ] {
+        let mut wrong = receipt.clone();
+        wrong["status"] = "reserved".into();
+        wrong[field] = changed;
+        let (origin, server) = hub("200 OK", &wrong.to_string());
+        assert!(ask(&origin, "17", 10).contains("did not confirm"));
+        server.join().unwrap();
+    }
+    let (origin, server) = hub("200 OK", r#"{"status":"interrupted"}"#);
+    let interrupted = ask(&origin, "17", 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&interrupted).unwrap()["status"],
+        "interrupted"
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn a_booking_without_a_length_is_sent_without_one_and_the_hub_chooses() {
     let home = tempdir().unwrap();
     let id = invoke(cli(home.path()).args(["bookings", "new-id"]), 0);

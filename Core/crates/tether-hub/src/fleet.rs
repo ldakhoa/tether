@@ -147,6 +147,8 @@ pub struct HostFeatures {
     pub lease_ports: bool,
     /// Its port rules keep to the ports a channel names for the pool.
     pub lease_port_list: bool,
+    /// Its private reverse rules may name Metro's port.
+    pub lease_metro: bool,
     pub lease_adb: bool,
     pub lease_commands: bool,
     /// It serves the live picture and touches of a held device on a circuit of their own.
@@ -340,6 +342,7 @@ pub struct LiveHost {
     pub lease_features: Vec<tether_hub_link::lease::Feature>,
     /// Whether it checks the ports a pool names ([`HostFeatures::lease_port_list`]).
     pub lease_port_list: bool,
+    lease_metro: bool,
 }
 
 enum AgentPhase {
@@ -2118,6 +2121,7 @@ impl Shared {
                 Vec::new()
             },
             lease_port_list: features.lease_port_list,
+            lease_metro: features.lease_metro,
         };
         let single_use = live.single_use;
         let mut hosts = lock(&self.hosts);
@@ -2967,6 +2971,8 @@ impl Shared {
                         row["agent_idle_seconds"] = idle.into();
                     }
                     row["lease_allow"] = serde_json::json!(Self::lease_allow(&rules, mac, host));
+                    // A restricted port list can allow other ports but leave out Metro's.
+                    row["metro_port"] = Self::metro_port(&rules, mac, host).into();
                     row["agent_draining"] = host.drain_agents.into();
                     if host.updating {
                         row["agent_updating"] = true.into();

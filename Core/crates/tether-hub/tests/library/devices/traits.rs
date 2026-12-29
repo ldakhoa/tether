@@ -213,6 +213,9 @@ async fn an_operators_word_never_replaces_a_measurement() {
     let found = &rest["items"][0]["requirements"];
     assert_eq!(found["form"]["source"], "connector");
     assert_eq!(found["metro"]["source"], "operator");
+    // A declared label cannot substitute for a granted private port.
+    assert_eq!(rest["items"][0]["metro"]["preparation"], "unavailable");
+    assert_eq!(rest["items"][0]["metro"]["mechanism"], Value::Null);
     assert_eq!(found["device_location"]["source"], "operator");
     for requirement in ["play_services=yes", "network=other", "egress=system_proxy"] {
         let report = lab.explain(&session, requirement).await;

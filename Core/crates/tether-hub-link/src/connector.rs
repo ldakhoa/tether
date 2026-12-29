@@ -89,6 +89,12 @@ pub trait HostActions: Send + Sync + 'static {
         None
     }
 
+    /// Whether this provider permits reverse port 8081, including any simulator sandbox.
+    /// The connector also checks the owner's lease configuration. No rule is opened here.
+    fn offers_metro(&self) -> bool {
+        false
+    }
+
     /// Opens a pairing for one browser and returns its code (the six digits the page takes in
     /// `#pair=`), or a sentence saying why not. `requester` names the member and their browser,
     /// as the hub reports them, for the Mac to show or log. `member` says who the member is, for
@@ -484,14 +490,20 @@ impl Connector {
             );
         let (status_tx, status) = watch::channel(LinkStatus::Connecting);
         let devices_changed = Arc::new(Notify::new());
-        let lease = match actions.lease() {
+        let (lease, metro) = match actions.lease() {
             Some(config) if actions.allows_agents() => {
                 let registry = crate::lease::scope::Registry::open(&config)
                     .map_err(|_| ConfigError::LeaseFolder)?;
                 registry.notify_on_change(&devices_changed);
-                Some(registry)
+                let metro = config.features.contains(&crate::lease::Feature::Ports)
+                    && config
+                        .ports
+                        .as_ref()
+                        .is_none_or(|list| list.contains(crate::protocol::METRO_PORT))
+                    && actions.offers_metro();
+                (Some(registry), metro)
             }
-            _ => None,
+            _ => (None, false),
         };
         let cancel = CancellationToken::new();
         let events = Arc::new(crate::outbox::EventOutbox::default());
@@ -530,6 +542,7 @@ impl Connector {
             circuits: Arc::new(Semaphore::new(MAX_CIRCUITS)),
             cancel: cancel.clone(),
             lease,
+            metro,
         };
         let task = tokio::spawn(link.run());
         Ok(Self {
@@ -636,6 +649,7 @@ struct Link {
     cancel: CancellationToken,
     /// The lease channels' registry, when the Mac's owner turned one on.
     lease: Option<Arc<crate::lease::scope::Registry>>,
+    metro: bool,
 }
 
 /// How one session on the control channel ended.
@@ -813,6 +827,9 @@ impl Link {
                     );
                     if lease.features().contains(&crate::lease::Feature::Ports) {
                         capabilities.push(crate::protocol::FEATURE_LEASE_PORT_LIST.to_owned());
+                        if self.metro {
+                            capabilities.push(crate::protocol::FEATURE_LEASE_METRO.to_owned());
+                        }
                     }
                 }
                 if self.actions.restarts_with_build() {
