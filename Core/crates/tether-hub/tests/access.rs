@@ -304,19 +304,30 @@ async fn request(address: SocketAddr, trusted: &Files, headers: &str) -> String 
     response
 }
 
-async fn until_serving(state: &State, wanted: &Value, error: bool) {
+async fn until_status(state: &State, ready: impl Fn(&Value) -> bool, reason: &str) {
     timeout(WAIT, async {
         loop {
-            let response = status::ask(state.0.path()).await.unwrap();
-            let active = &response["hub"]["https"];
-            if active["sha256"] == wanted["sha256"] && active["reload_error"].is_string() == error {
+            if ready(&status::ask(state.0.path()).await.unwrap()) {
                 return;
             }
+            // real-time: the local status socket reports snapshots, without a change stream.
             sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .expect("HTTPS rotation did not reach local status");
+    .expect(reason);
+}
+
+async fn until_serving(state: &State, wanted: &Value, error: bool) {
+    until_status(
+        state,
+        |response| {
+            let active = &response["hub"]["https"];
+            active["sha256"] == wanted["sha256"] && active["reload_error"].is_string() == error
+        },
+        "HTTPS rotation did not reach local status",
+    )
+    .await;
 }
 
 async fn connect_peer(
@@ -357,22 +368,18 @@ async fn connect_peer(
 }
 
 async fn until_connected(state: &State, id: &str, connected: bool) {
-    timeout(WAIT, async {
-        loop {
-            let view = status::ask(state.0.path()).await.unwrap();
-            if view["hosts"]
+    until_status(
+        state,
+        |view| {
+            view["hosts"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|host| host["id"] == id && host["connected"] == connected)
-            {
-                return;
-            }
-            sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("WSS host connection did not reach local status");
+        },
+        "WSS host connection did not reach local status",
+    )
+    .await;
 }
 
 #[tokio::test]
