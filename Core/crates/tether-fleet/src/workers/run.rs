@@ -1269,7 +1269,11 @@ impl Supervisor {
             }
         }
         self.slots[index].offset = self.readers[index].offset;
-        let marker_left = marker::left_for_state(&self.file.pool, &self.file.daemon_state(slot));
+        let marker_left = marker::left_for_state(
+            &self.file.pool,
+            &self.file.daemon_state(slot),
+            self.slots[index].pool_slot.as_deref(),
+        );
         if self.begin_save(index, marker_left, now) {
             return;
         }
@@ -1492,12 +1496,15 @@ impl Supervisor {
             {
                 continue;
             }
-            let marker_left =
-                marker::left_for_state(&self.file.pool, &self.file.daemon_state(slot));
+            let marker_left = marker::left_for_state(
+                &self.file.pool,
+                &self.file.daemon_state(slot),
+                self.slots[index].pool_slot.as_deref(),
+            );
             if self.begin_save(index, marker_left, now) {
                 continue;
             }
-            if recover::left_nothing(&self.file, slot, &recover::System) {
+            if !marker_left && recover::left_nothing(&self.file, slot, &recover::System) {
                 let record = &mut self.slots[index];
                 record.pid = None;
                 record.set(State::Free, now, Some("nothing_left"));

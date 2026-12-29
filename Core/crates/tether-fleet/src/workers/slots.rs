@@ -379,6 +379,9 @@ impl SlotRecord {
         match event {
             "supervision" => self.seen.supervision = true,
             "pool_reserved" => {
+                // A worker can give up a place and reserve another. A device it made at
+                // the previous place never proves ownership at the new one.
+                self.device = None;
                 self.seen.reserved = true;
                 self.generation = token(fields.get("worker_generation"), 64, |b| {
                     b.is_ascii_hexdigit() || b == b'-'
@@ -400,8 +403,23 @@ impl SlotRecord {
                 self.seen.provisioned = true;
                 // It checks its folders and the place for its device before it makes one.
                 self.refused = None;
+                // Older events may omit these fields. An explicit mismatch must not
+                // authorize removal, whether read live or while recovering from a log.
+                let matches = |key: &str, expected: Option<&str>| {
+                    fields.get(key).is_none_or(|value| {
+                        value
+                            .as_str()
+                            .zip(expected)
+                            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                    })
+                };
                 self.device = token(fields.get("device"), 128, |b| {
                     b.is_ascii_alphanumeric() || b == b'-'
+                })
+                .filter(|_| {
+                    !self.seen.reserved
+                        || (matches("worker_generation", self.generation.as_deref())
+                            && matches("pool_slot", self.pool_slot.as_deref()))
                 });
                 self.provisioned_at = Some(now);
                 let began = self.making_since();
