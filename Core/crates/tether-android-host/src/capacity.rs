@@ -189,7 +189,10 @@ mod tests {
         use std::os::unix::fs::DirBuilderExt;
         let parent = tempfile::tempdir().unwrap();
         let root = parent.path().join("engine");
-        std::fs::DirBuilder::new().mode(0o000).create(&root).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o000)
+            .create(&root)
+            .unwrap();
         assert!(root.is_dir());
         assert!(free_disk_at(&root).is_some());
         std::fs::remove_dir(&root).unwrap();
