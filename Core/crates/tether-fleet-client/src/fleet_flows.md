@@ -11,6 +11,9 @@ when a replay on a known starting state passes. A passing `flow check` only prov
    after the touch, and a touch is never sent twice to find out. If every check already holds
    before the touch, the step proves nothing and the run stops before sending it. Use
    `absent` alone to wait until something has gone, and `visible` to wait for something to show.
+   Read a switch without touching it with `visible: {id: sound, checked: false}`. Pick one
+   row first. Two readings 200 ms apart must agree before the wait ends. If the device
+   cannot report the state, stop and inspect it.
 4. Add `ignore_numbers: true` only to an `expect` entry whose `text` has digits that change
    between runs, such as `Page 1/20`. Never use it when the number is what the test is about.
 5. Use `field_value` to check what a field shows after the app formatted it, for public test

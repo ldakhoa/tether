@@ -65,6 +65,7 @@ async fn preflight_accepts_capture_actions_without_reading_or_acting() {
         json!({"rotate":"portrait"}),
         json!({"fold":"half_open"}),
         json!({"visible":{"id":"go"}}),
+        json!({"visible":{"role":"switch","index":0,"checked":false}}),
         json!({"absent":{"label":"Old", "exact":true}}),
         json!({"tap":[0,1],"viewport":[402,874]}),
         json!({"long_press":{"target":{"id":"go"},"duration_ms":500},"expect":{"gone":[{"id":"go"}]}}),
@@ -125,6 +126,7 @@ async fn malformed_and_non_capture_steps_never_reach_a_tool_or_approval() {
         json!({"tap":{"device":"other"}}),
         json!({"swipe":{"from":[0,0],"to":[1,1]}}),
         json!({"tap":"go","visible":"ok"}),
+        json!({"visible":{"id":"go","checked":"false"}}),
         json!({"long_press":{"target":"go","duration_ms":30001}}),
         json!({"settle":{"timeout_ms":500}}),
     ] {
@@ -189,6 +191,31 @@ async fn match_and_verify_use_reach_receipts_and_do_not_return_ui_content() {
         assert!(!result.to_string().contains("Private label"));
     }
     assert_eq!(harness.phone().touches().len(), 4);
+}
+
+#[tokio::test]
+async fn a_browser_reads_the_checked_state_without_touching_the_control() {
+    let harness = setup();
+    let switch = |value: &str| {
+        UiElement::new("Switch", Rect::new(10., 100., 100., 50.))
+            .identifier("sound")
+            .label("Private label")
+            .value(value)
+    };
+    for (value, checked) in [("0", false), ("1", true)] {
+        harness.phone().set_ui_tree(
+            UiElement::new("Application", Rect::new(0., 0., 402., 874.))
+                .children(vec![switch(value)]),
+        );
+        let result = report(
+            &harness,
+            json!({"mode":"verify","step":{"visible":{"id":"sound","checked":checked}}}),
+        )
+        .await;
+        assert_eq!(result["status"], "passed", "{result}");
+        assert!(!result.to_string().contains("Private label"));
+    }
+    assert!(harness.phone().events().is_empty());
 }
 
 #[tokio::test]

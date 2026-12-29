@@ -1466,6 +1466,142 @@ steps:
     }
 
     #[test]
+    fn visible_checked_reads_one_control_twice_without_sending_input() {
+        let replay = |step: &str, screens: &[Value]| {
+            let mut reads = 0;
+            let result = connected_online(
+                Source::Inline(format!("steps: [{{{step}}}]")),
+                &CancellationToken::new(),
+                None,
+                FleetPolicy::default(),
+                |request| {
+                    assert_eq!(request.tool, "query_ui_tree");
+                    let elements = &screens[reads.min(screens.len() - 1)];
+                    reads += 1;
+                    Ok(
+                        json!({"screen":{"width":320,"height":580},"elements":elements})
+                            .to_string(),
+                    )
+                },
+            )
+            .unwrap();
+            let report = json!(result).to_string();
+            assert!(!report.contains("Private name"));
+            (result.is_error == Some(true), reads, report)
+        };
+        let mut off = json!({"ref":"@e1","identifier":"sound","label":"Private name","role":"Switch",
+            "enabled":true,"center":{"x":50,"y":40},"checked":false});
+        let mut on = off.clone();
+        on["checked"] = json!(true);
+        let mut old = off.clone();
+        old.as_object_mut().unwrap().remove("checked");
+        old["value"] = json!("0");
+        let check = "visible: {id: sound, checked: false}";
+        // A default at launch, followed by two readings of the restored state.
+        let (failed, reads, report) = replay(
+            "assertVisible: {id: sound, checked: true}",
+            &[json!([off]), json!([on]), json!([on])],
+        );
+        assert!(!failed, "{report}");
+        assert_eq!(reads, 3);
+        let (failed, reads, _) = replay(check, &[json!([off])]);
+        assert!(!failed);
+        assert_eq!(reads, 2);
+        // A single matching observation inside a short deadline is insufficient.
+        let (failed, reads, report) = replay(
+            "visible: {id: sound, checked: false, within: 0.05}",
+            &[json!([off])],
+        );
+        assert!(failed && report.contains("settle"), "{report}");
+        assert_eq!(reads, 1);
+        let (failed, _, report) = replay(
+            "visible: {id: sound, checked: false, within: 0.5}",
+            &[json!([off]), json!([on])],
+        );
+        assert!(failed && report.contains("product"), "{report}");
+        for rows in [json!([old]), json!([off, on])] {
+            for step in [
+                check,
+                "tap: {id: other}, expect: {visible: {id: sound, checked: false}}",
+            ] {
+                let mut rows = rows.clone();
+                rows.as_array_mut()
+                    .unwrap()
+                    .push(json!({"ref":"@e3","identifier":"other",
+                    "role":"Button","enabled":true,"center":{"x":50,"y":200}}));
+                let (failed, reads, report) = replay(step, &[rows, json!([off])]);
+                assert!(failed && report.contains("environment"), "{report}");
+                assert_eq!(reads, 1);
+            }
+        }
+        let (failed, reads, _) = replay("visible: {id: sound}", &[json!([off, on])]);
+        assert!(!failed);
+        assert_eq!(reads, 1);
+        off["ref"] = json!("@e2");
+        off["center"]["y"] = json!(120);
+        let (failed, reads, _) = replay(
+            "visible: {id: sound, index: 1, checked: false}",
+            &[json!([on, off])],
+        );
+        assert!(!failed);
+        assert_eq!(reads, 2);
+        for item in [&mut off, &mut on] {
+            item.as_object_mut().unwrap().remove("identifier");
+            item.as_object_mut().unwrap().remove("label");
+        }
+        let indexed = "visible: {role: switch, index: 1, checked: false}";
+        let (failed, _, _) = replay(indexed, &[json!([on, off])]);
+        assert!(!failed);
+        let (failed, reads, report) = replay(indexed, &[json!([off, on]), json!([on, off])]);
+        assert!(failed && report.contains("control changed"), "{report}");
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
+    fn a_checked_expectation_keeps_the_row_chosen_before_the_touch() {
+        let yaml = "steps: [{tap: {id: sync}, expect: {assertVisible: {role: switch, index: 0, checked: true}}}]";
+        for (already, replaced, expected) in [
+            (false, false, (3, 1)),
+            (true, false, (1, 0)),
+            (false, true, (2, 1)),
+        ] {
+            let mut reads = 0;
+            let mut presses = 0;
+            let result = connected_online(
+                Source::Inline(yaml.into()), &CancellationToken::new(), None,
+                FleetPolicy::default(), |request| {
+                    if request.tool == "tap" {
+                        presses += 1;
+                        return Ok(String::new());
+                    }
+                    assert_eq!(request.tool, "query_ui_tree");
+                    reads += 1;
+                    let name = if replaced && presses > 0 { "other" } else { "sound" };
+                    Ok(json!({"screen":{"width":320,"height":580},"elements":[
+                        {"ref":"@e1","identifier":"sync","enabled":true,"center":{"x":50,"y":40},"role":"Button"},
+                        {"ref":"@e2","identifier":name,"enabled":true,"center":{"x":50,"y":90},"role":"Switch","checked":already || presses > 0}
+                    ]}).to_string())
+                },
+            ).unwrap();
+            let report = json!(result).to_string();
+            assert_eq!((reads, presses), expected, "{report}");
+            assert_eq!(
+                result.is_error == Some(true),
+                already || replaced,
+                "{report}"
+            );
+            let message = if already {
+                "already true"
+            } else if replaced {
+                "control changed"
+            } else {
+                "confirmed"
+            };
+            assert!(report.contains(message), "{report}");
+        }
+    }
+
+    #[test]
     fn expected_effects_must_coexist_on_one_screen_after_a_single_touch() {
         let yaml = r#"
 steps:

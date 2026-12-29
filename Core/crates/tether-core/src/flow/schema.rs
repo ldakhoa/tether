@@ -94,6 +94,15 @@ fn selector() -> Value {
     })
 }
 
+fn visible() -> Value {
+    let mut object = selector_object();
+    object["properties"]["checked"] = json!({
+        "type": "boolean",
+        "description": "Require one visible control with this checked state on two consecutive reads."
+    });
+    json!({"oneOf": [{"type": "string"}, object]})
+}
+
 fn place() -> Value {
     json!({
         "type": "array", "minItems": 2, "maxItems": 2,
@@ -321,7 +330,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         name: "visible",
         form: Form::Mapping,
-        value: selector,
+        value: visible,
         example: r#"{"visible": "Saved"}"#,
     },
     Entry {
@@ -576,9 +585,14 @@ pub fn definitions() -> Map<String, Value> {
     let mut expect: Vec<Value> = ["visible", "absent", "assertVisible", "assertNotVisible"]
         .iter()
         .map(|name| {
+            let value = if matches!(*name, "visible" | "assertVisible") {
+                visible()
+            } else {
+                selector()
+            };
             json!({
                 "type": "object", "required": [name], "additionalProperties": false,
-                "properties": {(*name): selector()}
+                "properties": {(*name): value}
             })
         })
         .collect();
@@ -880,6 +894,13 @@ mod tests {
             json!({"scroll": {"directon": "down"}}),
             json!({"type": {"txt": "x"}}),
             json!({"visible": {"labl": "x"}}),
+            json!({"visible": {"id": "sound", "checked": "false"}}),
+            json!({"assertVisible": {"id": "sound", "checked": null}}),
+            json!({"visible": {"checked": true}}),
+            json!({"absent": {"id": "sound", "checked": false}}),
+            json!({"tap": {"id": "sound", "checked": true}}),
+            json!({"scroll": {"until": {"id": "sound", "checked": true}}}),
+            json!({"tap": "Save", "expect": {"visible": {"id": "sound", "checked": 1}}}),
             json!({"tap": "x", "expect": {"vissible": "x"}}),
             json!({"teleport": "home"}),
         ] {
@@ -896,6 +917,9 @@ mod tests {
         for step in [
             json!({"tap": "Save", "expect": {"visible": "Saved"}}),
             json!({"visible": {"role": "button", "within": 600}}),
+            json!({"visible": {"id": "sound", "checked": false}}),
+            json!({"assertVisible": {"role": "switch", "index": 1, "checked": true}}),
+            json!({"tap": "Save", "expect": {"assertVisible": {"id": "sound", "checked": true}}}),
             json!({"type": {"secret": "PASSWORD", "replace": true}}),
             json!({"tap": "Save", "expect": {"absent": {"label": "Spinner"}}}),
             json!({"tap": "Save", "expect": {"assertVisible": "Saved"}}),

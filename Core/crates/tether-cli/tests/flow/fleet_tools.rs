@@ -11,7 +11,8 @@ use tether_hub_link::agent::{self, Reply, Request};
 use super::*;
 
 const HUB_TOKEN: &str = "fleet-test-tools";
-const TREE: &str = r#"{"screen":{"width":300,"height":500},"elements":[{"ref":"@e1","role":"button","label":"Example","enabled":true,"center":{"x":50,"y":80},"frame":{"x":20,"y":60,"width":60,"height":40}}]}"#;
+const TREE: &str = r#"{"screen":{"width":300,"height":500},"elements":[{"ref":"@e1","role":"button","label":"Example","enabled":true,"center":{"x":50,"y":80},"frame":{"x":20,"y":60,"width":60,"height":40}},
+{"ref":"@e2","role":"Switch","identifier":"sound","enabled":true,"checked":false,"center":{"x":50,"y":180}}]}"#;
 
 type Log = Arc<Mutex<Vec<(String, Value)>>>;
 
@@ -443,17 +444,29 @@ fn checks_run_during_a_capture_are_recorded_and_a_flow_that_types_is_not() {
 
     // A capture cannot record that something is gone or that a slow thing showed. The agent runs
     // those checks itself, and they become steps of the capture.
-    let checks =
-        "steps: [{visible: {label: Example, within: 2}}, {absent: {label: Spinner, within: 2}}]";
+    let checks = "steps: [{visible: {label: Example, within: 2}}, {absent: {label: Spinner, within: 2}}, {visible: {id: sound, checked: false}}]";
     let ran = client.tool("run_flow", json!({"sessionId":id,"yaml":checks}));
     assert!(!failed(&ran), "{ran}");
     let listed = client.tool("list_captured_steps", json!({"sessionId":id}));
     let steps: Value = serde_json::from_str(&text(&listed)).unwrap();
-    assert_eq!(steps["count"], 2, "{steps}");
-    for (index, action) in ["visible", "absent"].into_iter().enumerate() {
+    assert_eq!(steps["count"], 3, "{steps}");
+    for (index, action) in ["visible", "absent", "visible"].into_iter().enumerate() {
         assert_eq!(steps["steps"][index]["action"], action, "{steps}");
         assert_eq!(steps["steps"][index]["source"], "run_flow", "{steps}");
     }
+
+    assert!(
+        sent(&log)
+            .iter()
+            .all(|tool| matches!(tool.as_str(), "query_ui_tree" | agent::PREPARE_NETWORK)),
+        "{:?}",
+        sent(&log)
+    );
+    let invalid = client.tool(
+        "run_flow",
+        json!({"sessionId":id,"yaml":"steps: [{assertVisible: {id: sound, checked: 'false'}}]"}),
+    );
+    assert!(failed(&invalid), "{invalid}");
 
     // Typing cannot be recorded from a written flow, so none of it runs or is added.
     let before = sent(&log).len();
@@ -466,6 +479,6 @@ fn checks_run_during_a_capture_are_recorded_and_a_flow_that_types_is_not() {
     assert_eq!(sent(&log).len(), before, "a refused flow reached the Mac");
     let listed = client.tool("list_captured_steps", json!({"sessionId":id}));
     let steps: Value = serde_json::from_str(&text(&listed)).unwrap();
-    assert_eq!(steps["count"], 2, "{steps}");
+    assert_eq!(steps["count"], 3, "{steps}");
     mac.abort();
 }
