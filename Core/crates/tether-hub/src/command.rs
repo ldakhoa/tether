@@ -67,7 +67,7 @@ Usage:
   {program} logs [--lines <n>] [--follow] [--since <unix-seconds|2h> | --after <cursor>]
              [--event <name>] [--host <mac>] [--json | --csv]
                                     Operational events, kept across restarts (alias: events)
-  {program} usage [--since <7d|24h>] [--by mac|member|token|model] [--json | --csv]
+  {program} usage [--since <7d|24h>] [--by mac|member|token|model|pool|platform|outcome] [--json | --csv]
                                     Bookings, device time, refusals and waits
   {program} holds [--json]          Who holds a device or waits for one
   {program} release <hold>… | --token <id> | --run <run> | --host <mac> | --all

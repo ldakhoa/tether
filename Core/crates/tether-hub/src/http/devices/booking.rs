@@ -478,6 +478,22 @@ impl Selection {
             .is_some_and(|criteria| criteria.kind.as_deref() == Some(choice::REAL_DEVICE))
     }
 
+    fn requested(&self, shared: &Shared, key: &Key) -> crate::operations::bookings::Requested {
+        let terms = self.criteria.as_ref().filter(|_| !self.keeps_nothing());
+        crate::operations::bookings::Requested {
+            hash: request_hash(key),
+            // A refusal may name a pool that never existed. Keep only operator-defined names.
+            pool: terms
+                .and_then(|m| m.pool.as_ref())
+                .filter(|pool| !shared.macs_of_pool(pool).is_empty())
+                .cloned(),
+            platform: terms
+                .and_then(|m| m.platform.as_deref())
+                .filter(|platform| matches!(*platform, "ios" | "android"))
+                .map(str::to_owned),
+        }
+    }
+
     fn facts(
         &self,
         shared: &Shared,
@@ -1118,6 +1134,11 @@ impl Entry {
             attach_ms: self.attach_ms,
             ready_ms: grant.filter(|g| g.0 == "ready").map(|g| g.1),
             first_reply_ms: sample.and_then(|m| m.first_reply.get().copied()),
+            request_reply_ms: sample.and_then(|m| {
+                // The queue can exclude preparation. Use the two monotonic starts instead.
+                let before_attach = m.start.duration_since(self.started).as_millis() as u64;
+                before_attach.checked_add(*m.first_reply.get()?)
+            }),
             boot_reply_ms: sample.and_then(|m| m.boot_reply.get().copied()),
             first_frame_ms: sample.and_then(|m| m.first_frame.get().copied()),
             granted_ms: self.granted_ms,
@@ -2092,7 +2113,13 @@ async fn book(
         Ok(priority) => decided.priority = Some(priority),
         Err(stop) => {
             if let admitting::Stop::Denied(sentence) = &stop {
-                crate::operations::bookings::rejected(&shared, &key.0, &key.1, "admission-denied");
+                crate::operations::bookings::rejected(
+                    &shared,
+                    &key.0,
+                    &key.1,
+                    &selection.requested(&shared, &key),
+                    "admission-denied",
+                );
                 shared
                     .bookings
                     .deny(key.clone(), selection.clone(), sentence.clone());
@@ -2275,7 +2302,9 @@ fn checked(
     // registry. This function takes the database, then the live bookings, then the registry;
     // that order is safe only while nothing takes the database or the live bookings while it
     // holds the registry. Keep it that way.
-    let rejected = |code| crate::operations::bookings::rejected(shared, hash, &key.1, code);
+    let request = selection.requested(shared, key);
+    let rejected =
+        |code| crate::operations::bookings::rejected(shared, hash, &key.1, &request, code);
     let Some(principal) = shared.device_principal(hash) else {
         rejected("not-allowed");
         return Err(Box::new(not_allowed(shared, hash)));
@@ -2316,7 +2345,9 @@ fn checked(
             }
             Wanted::Any(_) => ("", "", &Value::Null),
         };
-        selection.facts(shared, key, device)
+        let mut facts = selection.facts(shared, key, device);
+        facts.request = Some(request.clone());
+        facts
     });
     // Reads the registry, which must not wait for the locks below.
     let missing = match &target {
@@ -3167,7 +3198,7 @@ async fn hold(
 ) -> End {
     let host = target.host.as_str();
     let hash = &key.0;
-    let facts = selection.facts(shared, key, (host, &target.device, &target.summary));
+    let mut facts = selection.facts(shared, key, (host, &target.device, &target.summary));
     holding.granted(target.summary["name"].as_str());
     // The pools may have changed while the booking waited. From here on it keeps this one.
     let cap = selection.cap(shared.pool_limit(host));
@@ -3201,6 +3232,8 @@ async fn hold(
             entry.host = target.host.clone();
             entry.device = target.device.clone();
             entry.revision = target.revision.clone();
+            // Keep the requested pool as it was at admission, even if its Macs changed.
+            facts.request = entry.facts.as_mut().and_then(|f| f.request.take());
             entry.facts = Some(facts);
         }
         entry.cap = cap;
@@ -3716,6 +3749,74 @@ mod tests {
         );
         entry.finished = finished;
         entry
+    }
+
+    #[test]
+    fn usage_distinguishes_tokens_and_keeps_only_known_request_dimensions() {
+        let folder = tempfile::tempdir().unwrap();
+        let mac = "0123456789012345678901";
+        let pools = json!({
+            "pools": [{"mac": mac, "mode": "shared", "tokens": []}],
+            "names": {"mobile": [mac]}
+        });
+        std::fs::write(folder.path().join("device-pools.json"), pools.to_string()).unwrap();
+        let shared = Shared::new(
+            crate::store::StateDir::open(folder.path()).unwrap(),
+            crate::history::History::open(folder.path(), now()).unwrap(),
+            crate::origin::OriginPolicy::new(None),
+            Default::default(),
+            None,
+            crate::fleet::FleetRules::default(),
+        )
+        .unwrap();
+        let key = ("first".to_owned(), "same-id".to_owned());
+        let terms = json!({"pool":"mobile","platform":"ios"});
+        let selection = asked(json!({"match": terms}));
+        let request = selection.requested(&shared, &key);
+        assert_eq!(request.pool.as_deref(), Some("mobile"));
+        assert_eq!(request.platform.as_deref(), Some("ios"));
+        assert_eq!(request.hash, request_hash(&key));
+        assert_ne!(
+            request.hash,
+            selection
+                .requested(&shared, &("second".into(), key.1.clone()))
+                .hash
+        );
+        for selection in [
+            asked(json!({"match": terms, "retention":"none"})),
+            asked(json!({"match": {"pool":"not-configured"}})),
+        ] {
+            let limited = selection.requested(&shared, &key);
+            assert_eq!(limited.hash, request.hash);
+            assert_eq!((limited.pool, limited.platform), (None, None));
+        }
+    }
+
+    #[test]
+    fn usage_times_only_the_first_delivered_reply_from_the_start_of_the_request() {
+        let mut entry = entry(false, 1_800_000_000, "agent");
+        entry.queue_ms = Some(25);
+        assert_eq!(entry.ending("expired").request_reply_ms, None);
+        let sample = Arc::new(Measurements {
+            start: entry.started + Duration::from_millis(420),
+            stop: entry.stop.clone(),
+            grant: OnceLock::new(),
+            first_reply: OnceLock::new(),
+            boot_reply: OnceLock::new(),
+            first_frame: OnceLock::new(),
+            tier: Mutex::default(),
+            guest: None,
+            screen: Default::default(),
+            key: ("agent".into(), "booking".into()),
+        });
+        entry.measurements = Some(sample.clone());
+        assert_eq!(entry.ending("cancelled").request_reply_ms, None);
+        sample.first_reply.set(80).unwrap();
+        assert!(sample.first_reply.set(95).is_err());
+        let end = entry.ending("ended");
+        assert_eq!(end.first_reply_ms, Some(80));
+        assert_eq!(end.request_reply_ms, Some(500));
+        assert_eq!(end.first_frame_ms, None);
     }
 
     #[test]

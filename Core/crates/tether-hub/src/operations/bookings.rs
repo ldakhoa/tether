@@ -28,11 +28,21 @@ impl Kind {
     }
 }
 
+/// Only what can be counted before a device is selected. A Mac can be in several pools.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Requested {
+    /// The token-scoped request, for recognising a retry. Never returned to a caller.
+    pub hash: String,
+    pub pool: Option<String>,
+    pub platform: Option<String>,
+}
+
 /// What a booking or another hold is about, gathered when it is made and kept until it ends.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Facts {
     pub kind: Kind,
     pub booking: String,
+    pub request: Option<Requested>,
     pub host: String,
     pub label: Option<String>,
     pub device: String,
@@ -69,6 +79,7 @@ impl Facts {
         Self {
             kind: Kind::Booking,
             booking: booking.to_owned(),
+            request: None,
             host: host.to_owned(),
             label: shared.host_label(host),
             device: device.to_owned(),
@@ -174,7 +185,13 @@ pub(crate) fn handed_over(shared: &Shared, facts: &Facts, how: &str) {
 
 /// A booking request the hub refused before it reached the queue. `code` says why; the token is
 /// named by id when the request came with a device token.
-pub(crate) fn rejected(shared: &Shared, hash: &str, booking: &str, code: &'static str) {
+pub(crate) fn rejected(
+    shared: &Shared,
+    hash: &str,
+    booking: &str,
+    request: &Requested,
+    code: &'static str,
+) {
     let token = shared.device_token(hash);
     shared.notices.events.record_detail(
         Event::BookingRejected,
@@ -184,7 +201,9 @@ pub(crate) fn rejected(shared: &Shared, hash: &str, booking: &str, code: &'stati
             .actor(token.as_deref())
             .reason(code),
     );
-    shared.operations.refused(token.as_deref(), code);
+    shared
+        .operations
+        .ungranted(request, token.as_deref(), None, code);
 }
 
 /// How a booking ended, as the booking task saw it.
@@ -198,6 +217,8 @@ pub(crate) struct Ending {
     pub attach_ms: Option<u64>,
     pub ready_ms: Option<u64>,
     pub first_reply_ms: Option<u64>,
+    /// From joining the queue, including device creation and waiting for attachment.
+    pub request_reply_ms: Option<u64>,
     pub boot_reply_ms: Option<u64>,
     pub first_frame_ms: Option<u64>,
     pub granted_ms: Option<u64>,
@@ -219,7 +240,7 @@ pub(crate) fn end_event(outcome: &'static str, granted: bool) -> (Event, &'stati
 }
 
 /// The booking ended. Records its event and, when it got its device, its usage row; a booking
-/// that never did counts as a refusal.
+/// that never did keeps its own outcome, including a cancellation before the grant.
 pub(crate) fn ended(shared: &Shared, facts: &Facts, ending: Ending) {
     let granted = ending.queue_ms.is_some();
     let (event, code) = match end_event(ending.outcome, granted) {
@@ -241,8 +262,10 @@ pub(crate) fn ended(shared: &Shared, facts: &Facts, ending: Ending) {
             crate::fleet::now(),
         );
         shared.operations.finished(facts, ending, code);
-    } else if ending.outcome != "cancelled" && ending.outcome != "ended" {
-        shared.operations.refused(facts.token.as_deref(), code);
+    } else if let Some(request) = &facts.request {
+        shared
+            .operations
+            .ungranted(request, facts.token.as_deref(), Some(ending.outcome), code);
     }
 }
 
