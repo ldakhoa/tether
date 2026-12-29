@@ -47,6 +47,7 @@ function watch(id: string, device: string, platform: string, canvas: HTMLCanvasE
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const socket = new WebSocket(url);
   let closed = false, live = false, decoding = false;
+  let pictureVersion = 0;
   let current: ImageBitmap | undefined;
   let pending: Blob | undefined;
   let marker: Step | undefined;
@@ -79,9 +80,11 @@ function watch(id: string, device: string, platform: string, canvas: HTMLCanvasE
     try {
       while (pending && !closed) {
         const next = pending;
+        const version = pictureVersion;
         pending = undefined;
-        const bitmap = await createImageBitmap(next);
-        if (closed) { bitmap.close(); return; }
+        const bitmap = await createImageBitmap(next).catch(() => null);
+        if (closed || version !== pictureVersion) { bitmap?.close(); continue; }
+        if (!bitmap) return stop('Frame unavailable');
         current?.close();
         current = bitmap;
         paint();
@@ -109,6 +112,14 @@ function watch(id: string, device: string, platform: string, canvas: HTMLCanvasE
       return;
     }
     if (!live) return;
+    if (event?.state === 'stalled') {
+      // Only a subsequent live notice and fresh picture can clear the pause.
+      live = false;
+      pending = undefined;
+      pictureVersion++;
+      status('Waiting for updates');
+      return;
+    }
     if (event?.state === 'lagged') {
       steps.clear();
       store.set({ ...empty, note: 'Some steps were missed.' });
@@ -152,13 +163,13 @@ export function GridPreview({ id, device, platform, inspect, latest, age }: {
       stop();
     };
   }, [id, device, platform, retry, store]);
-  const connected = state === 'Live' || state === 'Waiting for a frame';
+  const connected = state === 'Live' || state === 'Waiting for a frame' || state === 'Waiting for updates';
   const step = connected ? event?.step ?? latest : null;
   const seconds = event ? Math.max(0, Math.floor((Date.now() - event.at) / 1000)) : age;
   return <>
     <div className={'relative flex items-center justify-center bg-muted/60 ' + (inspect ? 'h-[min(60dvh,620px)]' : 'h-64')}>
       <canvas ref={canvas} width={1} height={1} className="h-full w-full object-contain" aria-label="Read-only device screen" />
-      {state !== 'Live' && <span className="absolute text-xs text-secondary">{state}</span>}
+      {state !== 'Live' && <span className="absolute rounded bg-popover px-2 py-1 text-xs text-secondary">{state}</span>}
     </div>
     <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs tabular-nums">
       {step ? <span className={step.status === 'failed' ? 'text-destructive' : ''}>{step.label} · {step.status}</span>
