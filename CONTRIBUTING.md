@@ -130,10 +130,11 @@ Each check cleans up only the simulator or emulator it creates.
 
 ## Nightly publishing
 
-At 18:47 UTC each day, Tether Nightly compares the head of `main` with the `nightly` tag.
+At 15:07 UTC (22:07 at UTC+7) each day, Tether Nightly compares the head of `main` with the
+`nightly` tag. GitHub can start scheduled runs hours late.
 The first run publishes the current head. Later runs start a Mac only when `main` is ahead.
-Actions → Tether Nightly → Run workflow on `main` runs the same check. A stale run skips
-publication if another commit landed during the build.
+Actions → Tether Nightly → Run workflow on `main` runs the same check. The run publishes
+the commit it started from. Commits that land during the build wait for the next run.
 
 1. Use a dedicated Apple silicon runner with the `tether-nightly` label. Restrict its runner
    group to `ldakhoa/tether/.github/workflows/nightly.yml@refs/heads/main` and the

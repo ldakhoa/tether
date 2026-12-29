@@ -2,7 +2,8 @@ name: Tether Nightly
 
 on:
   schedule:
-    - cron: '47 18 * * *'
+    # 22:07 at UTC+7. GitHub may start a scheduled run hours late.
+    - cron: '7 15 * * *'
   workflow_dispatch:
 
 permissions:
