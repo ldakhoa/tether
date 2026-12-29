@@ -2,7 +2,7 @@ import { roleKey } from '../../../../TetherWebShared/flowChecks.ts';
 import { LiveStore } from './liveStore.ts';
 import { expectation, inputControl, privateControl, safeIdentifier, stableLabel } from './flowEffects.ts';
 import { FieldInputs, protectedField, validFieldTree } from './flowFields.ts';
-import type { Change, Expectation } from './flowEffects.ts';
+import type { Change, Expectation, Transition } from './flowEffects.ts';
 import { ReplayChecks, withChecks } from './flowChecks.ts';
 import type { ObservedChecks } from './flowChecks.ts';
 import { PICTURE_BUDGET, PICTURE_WINDOW, PictureChecks } from './flowPictures.ts';
@@ -18,7 +18,7 @@ export type Target = Position | Selector;
 type Selector = { id: string } | { label: string; exact: true };
 export type ListScroll = { scroll: { direction: 'up' | 'down'; until: { id: string; within: 10 } } };
 type Touch = { finger: number; phase: 'began' | 'moved' | 'ended' | 'cancelled'; x: number; y: number };
-export type Press = ({ tap: Target } | { long_press: { target: Target; duration_ms: number } })
+export type Press = ({ tap: Position | (Selector & { at?: Position }) } | { long_press: { target: Target; duration_ms: number; at?: Position } })
   & { viewport?: Position; expect?: Expectation };
 export type Action = 'back' | 'settle' | 'ime_action' | { button: string } | { rotate: string } | { fold: string }
   | { turn_on: Selector } | { turn_off: Selector }
@@ -125,6 +125,29 @@ interface Candidate {
   positionOnly?: true;
 }
 
+const owners = new WeakMap<Candidate, Candidate>();
+const switches = new WeakSet<Candidate>();
+
+/** Only ancestry explains why two controls contain the same point. */
+export function pressHit(candidates: Candidate[], point: Position): Candidate | undefined {
+  const hits = candidates.filter(({ frame }) => point[0] >= frame.x && point[0] < frame.x + frame.width
+    && point[1] >= frame.y && point[1] < frame.y + frame.height);
+  const hit = hits.shift();
+  if (!hit) return;
+  const ancestors = new Set<Candidate>();
+  for (let parent = owners.get(hit); parent; parent = owners.get(parent)) ancestors.add(parent);
+  if (hits.every(other => ancestors.has(other))) return hit;
+}
+
+export function relativePlace(frame: Rect, point: Position): Position | undefined {
+  const at: Position = [round((point[0] - frame.x) / frame.width), round((point[1] - frame.y) / frame.height)];
+  if (at[0] !== 0.5 || at[1] !== 0.5) return at;
+}
+
+export function pressPlace(press: Press): Position | undefined {
+  return 'tap' in press ? Array.isArray(press.tap) ? undefined : press.tap.at : press.long_press.at;
+}
+
 export function matchTargets(tree: ElementTree, screen: CaptureScreen, allowLabels = false): Candidate[] {
   if (!validFieldTree(tree)) return [];
   const [width, height] = viewport(screen);
@@ -155,7 +178,7 @@ export function matchTargets(tree: ElementTree, screen: CaptureScreen, allowLabe
       const enabled = !blocked && element.enabled !== false;
       const id = enabled && safeIdentifier(identifier) && counts.get(identifier) === 1 ? identifier : null;
       const action = [element.role, ...traits].some(kind =>
-        /^(button|link|switch|checkbox|radiobutton|togglebutton|clickable)$/.test(roleKey(kind) ?? ''));
+        /^(button|link|switch|toggle|checkbox|radiobutton|togglebutton|clickable)$/.test(roleKey(kind) ?? ''));
       // A caption is part of the identified control. A button inside it is a separate action.
       const caption = (owner?.id || owner?.positionOnly) && !action
         && /^(text|label)$/.test(roleKey(element.role) ?? '');
@@ -170,6 +193,8 @@ export function matchTargets(tree: ElementTree, screen: CaptureScreen, allowLabe
           x: uprightFrame.x / width, y: uprightFrame.y / height,
           width: uprightFrame.width / width, height: uprightFrame.height / height,
         } };
+        if (owner) owners.set(candidate, owner);
+        if (/^(switch|toggle|checkbox)$/.test(roleKey(element.role) ?? '')) switches.add(candidate);
         if (field && id && element.enabled === true && frame.x >= 0 && frame.y >= 0
           && frame.x + frame.width <= tree.screen.width && frame.y + frame.height <= tree.screen.height) focused = candidate;
       }
@@ -229,6 +254,10 @@ export class FlowCapture extends LiveStore<CaptureState> {
   #inputs = 0;
   readonly fields = new FieldInputs();
   #suggestions = new WeakMap<Press, Change[]>();
+  #review = new WeakSet<Press>();
+  #centeredSwitches = new WeakSet<Press>();
+  #transitions = new WeakMap<Press, Transition>();
+  #matchedSwitches = new WeakMap<Press, boolean>();
   #observations = new ReplayChecks();
   #privateInput = false;
   #orientations: (Orientation | undefined)[] = [];
@@ -357,7 +386,8 @@ export class FlowCapture extends LiveStore<CaptureState> {
     const { paused, steps } = this.getSnapshot();
     const result = this.#after.get(index);
     const step = steps[index];
-    if (!paused || !result || !isPress(step) || !('tap' in step) || this.tapDecision(index)?.kept === false) return false;
+    if (!paused || !result || typeof step !== 'object' || !('tap' in step || 'turn_on' in step || 'turn_off' in step)
+      || this.tapDecision(index)?.kept === false) return false;
     const checks = labelChecks(result, selected, !!result.picture && this.canObserve);
     if (!checks) return false;
     const added = checks.length - result.checks.length;
@@ -427,6 +457,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
 
   startMatch(): void {
     this.#observations.resetMatch();
+    this.#matchedSwitches = new WeakMap();
   }
 
   suggest(press: Press, rows: Change[]): void {
@@ -478,21 +509,59 @@ export class FlowCapture extends LiveStore<CaptureState> {
     this.#update(next);
   }
 
-  editPress(index: number, edit: { id: string; matched?: boolean } | { changes: Change[] }): void {
+  reviewPress(press: Press) {
+    return this.#review.has(press);
+  }
+
+  // A browser touch is observed locally before the host can acknowledge it.
+  // Require the same transition on a verified Match before offering an edit.
+  observedSwitch(press: Press, change: Transition | undefined, time: number) {
+    const { paused, steps } = this.getSnapshot();
+    if (!change || paused || !this.canObserve || steps.at(-1) !== press || !this.#centeredSwitches.has(press)
+      || this.#matchedAt === undefined || !(time >= this.#matchedAt && time - this.#matchedAt < 3000)
+      || !('tap' in press) || !('id' in press.tap) || press.tap.id !== change.id || press.tap.at || press.expect) return;
+    this.#transitions.set(press, change);
+  }
+
+  matchedSwitch(press: Press, change: Transition | undefined, reach?: string) {
+    this.#matchedSwitches.delete(press);
+    const original = this.#transitions.get(press);
+    if (!change || !original || reach !== 'verified' || !this.canObserve || !this.getSnapshot().paused
+      || original.identity !== change.identity || original.id !== change.id || original.checked !== change.checked) return;
+    this.#matchedSwitches.set(press, change.checked);
+    return change.checked;
+  }
+
+  applySwitch(index: number, press: Press, checked: boolean) {
+    const { paused, steps } = this.getSnapshot();
+    if (!paused || !this.canObserve || steps[index] !== press || !('tap' in press) || !('id' in press.tap)
+      || press.tap.at || press.expect || this.#matchedSwitches.get(press) !== checked) return;
+    const target = { id: press.tap.id };
+    const updated = [...steps];
+    updated[index] = checked ? { turn_on: target } : { turn_off: target };
+    this.#taps.confirmed(index);
+    // Keep the separate label checks and their pictures at this position.
+    this.#update(updated);
+  }
+
+  editPress(index: number, edit: { id: string; matched?: boolean; at?: Position } | { changes: Change[] }): void {
     const previous = this.getSnapshot().steps[index];
     if (!isPress(previous)) return;
     const press = { ...previous };
     if ('id' in edit) {
+      const at = edit.at ?? pressPlace(previous);
+      if (at && (at.length !== 2 || !at.every(n => Number.isFinite(n) && n >= 0 && n <= 1))) return;
       delete press.viewport;
       const target = { id: edit.id };
-      if ('tap' in press) press.tap = target;
-      else press.long_press = { ...press.long_press, target };
+      if ('tap' in press) press.tap = at ? { ...target, at } : target;
+      else press.long_press = { ...press.long_press, target, ...(at && { at }) };
     } else {
       const expect = expectation(edit.changes);
       if (expect) press.expect = expect;
       else delete press.expect;
     }
     if ('changes' in edit || edit.matched) this.#observations.transfer(previous, press);
+    if (this.reviewPress(previous)) this.#review.add(press);
     this.#suggestions.set(press, this.suggestions(previous));
     this.replace(index, press);
   }
@@ -725,7 +794,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
     if (points.length === 1 && gesture.moved) {
       return this.#finish(allowPoints && moved ? { swipe: { from, to, duration_ms: duration }, viewport: size } : null, screen.orientation, gesture.picture, from, to, now);
     }
-    const hit = this.#targets.find(({ frame }) => inside(from, frame));
+    const hit = pressHit(this.#targets, from);
     const target: Target | null = hit?.id ? { id: hit.id }
       : hit?.label && this.canObserve ? { label: hit.label, exact: true } : allowPoints ? from : null;
     if (!target) return this.#finish(null);
@@ -734,7 +803,15 @@ export class FlowCapture extends LiveStore<CaptureState> {
       const scale = round(distance(points[0], points[1]) / distance(gesture.points[0], gesture.points[1]));
       return this.#finish(scale >= 0.1 && scale <= 10 && scale !== 1 ? { pinch: { target, scale }, ...guard } : null, screen.orientation, gesture.picture, from);
     }
-    this.#finish(duration >= 500 ? { long_press: { target, duration_ms: duration }, ...guard } : { tap: target, ...guard }, screen.orientation, gesture.picture, from, undefined, now);
+    const place = hit && !Array.isArray(target) ? relativePlace(hit.frame, from) : undefined;
+    const at = allowPoints ? place : undefined;
+    const press: Press = duration >= 500
+      ? { long_press: { target, duration_ms: duration, ...(at && { at }) }, ...guard }
+      : { tap: at && !Array.isArray(target) ? { ...target, at } : target, ...guard };
+    if (Array.isArray(target) || (hit && switches.has(hit))) this.#review.add(press);
+    // Omitted coordinates do not prove the user touched the center.
+    if (hit && switches.has(hit) && !place && 'tap' in press && 'id' in press.tap) this.#centeredSwitches.add(press);
+    this.#finish(press, screen.orientation, gesture.picture, from, undefined, now);
   }
 }
 

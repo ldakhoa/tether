@@ -494,5 +494,62 @@ fn checks_run_during_a_capture_are_recorded_and_a_flow_that_types_is_not() {
     let steps: Value = serde_json::from_str(&text(&listed)).unwrap();
     assert_eq!(steps["count"], 4, "{steps}");
     assert_eq!(steps["steps"][3]["action"], "turn_off");
+
+    let before = sent(&log).len();
+    for at in [json!([1.1, 0.5]), json!([0.25]), json!([false, 0.5])] {
+        let invalid = client.tool("tap", json!({"sessionId":id,"text":"Example","at":at}));
+        assert_eq!(invalid["error"]["code"], -32602, "{invalid}");
+    }
+    assert_eq!(sent(&log).len(), before);
+    let missing = client.tool("tap", json!({"sessionId":id,"ref":"@e2","at":[0.9,0.5]}));
+    assert!(
+        failed(&missing) && text(&missing).contains("No input sent"),
+        "{missing}"
+    );
+    assert_eq!(&sent(&log)[before..], ["query_ui_tree"]);
+
+    for hold in [None, None, Some(700)] {
+        let mut args = json!({"sessionId":id,"text":"Example","at":[0.9,0.25]});
+        if let Some(duration) = hold {
+            args["holdMs"] = json!(duration);
+        }
+        let reply = client.tool("tap", args);
+        assert!(!failed(&reply) && reply.get("error").is_none(), "{reply}");
+    }
+    let presses: Vec<_> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(tool, _)| tool == "tap")
+        .map(|(_, args)| args.clone())
+        .collect();
+    assert_eq!(
+        presses,
+        [
+            json!({"ref":"@e1","at":[0.9,0.25]}),
+            json!({"ref":"@e1","at":[0.9,0.25]}),
+            json!({"ref":"@e1","at":[0.9,0.25],"holdMs":700}),
+        ]
+    );
+    let listed = client.tool("list_captured_steps", json!({"sessionId":id}));
+    let steps: Value = serde_json::from_str(&text(&listed)).unwrap();
+    assert_eq!(steps["count"], 7, "{steps}");
+    for (pos, action) in [
+        "visible",
+        "absent",
+        "visible",
+        "turn_off",
+        "tap",
+        "tap",
+        "long_press",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(steps["steps"][pos]["action"], action, "{steps}");
+        if pos >= 4 {
+            assert_eq!(steps["steps"][pos]["at"], json!([0.9, 0.25]));
+        }
+    }
     mac.abort();
 }
