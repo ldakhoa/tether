@@ -11,6 +11,7 @@ import * as customer from '../fleet-linux-worker/customer.mjs'
 import { APP, Fleet } from '../fleet-linux-worker/fleet.mjs'
 import { collect, needFile, publish } from '../fleet-linux-worker/machine.mjs'
 import { Scrubber, Steps, until } from '../fleet-linux-worker/steps.mjs'
+import { checkNoScreen, markLease, released, checkReplacement } from './leases.mjs'
 
 const LABEL = 'label=dev.tether.fleet.device=1'
 const EMAIL = 'admin@example.com'
@@ -58,7 +59,7 @@ class Containers extends Fleet {
             version: 1, hub, pool: this.pool, state: this.state, tokens: this.tokens,
             limits: {
                 total: slots, ios: 0, android: slots, boots: 1, reserve_gb: 4, android_gb: 4,
-                free_disk_gb: 5, drain_grace: '1m', approve: ['install_app'],
+                free_disk_gb: 5, drain_grace: '1m', approve: ['install_app'], offer: ['screen'],
             },
             targets: [{ baseline: 'box@1', ready: slots, started: slots }],
         }, null, 2))
@@ -153,6 +154,7 @@ async function check(fleet, steps, { apk, port }) {
         const { stdout } = await fleet.docker(['stats', '--no-stream', '--format', '{{.MemUsage}}, {{.CPUPerc}} of a processor', ...containers])
         return `starts took ${fleet.starts?.join(', ')} s\n${stdout.trim()}`
     })
+    let listed
     await run('listed', 'the list says what the device is, and nothing that belongs to the machine', { needs: ['ready'] }, async () => {
         const { stdout } = await fleet.client(['devices', 'list', '--platform', 'android', '--capabilities', 'single_use', '--json'],
             { env: { TETHER_HUB_URL: fleet.origin } })
@@ -160,13 +162,17 @@ async function check(fleet, steps, { apk, port }) {
         for (const word of [fleet.folder, process.env.HOME, hostname(), userInfo().username, image, image.split('@')[1]]) {
             assert.ok(!stdout.includes(word), 'the list names a path, an account, the image or this machine')
         }
-        const [item] = JSON.parse(stdout).items
+        listed = JSON.parse(stdout).items
+        assert.equal(listed.length, slots)
+        const [item] = listed
         assert.equal(item.traits.gpu, 'software')
         assert.match(stdout, /container\)/)
         const abis = await fleet.abis()
         assert.ok(abis.startsWith(abi), abis)
         return `runs ${abis}`
     })
+    await run('no-screen', 'the hub reports both live screen features missing even when enabled', { needs: ['listed'] }, () =>
+        checkNoScreen(fleet, listed))
 
     await customer.flows(fleet, steps, { apk })
     await customer.lease(fleet, steps, {})
@@ -312,17 +318,17 @@ async function check(fleet, steps, { apk, port }) {
     })
     await run('container-killed', 'a container ends in a lease: the client is told and the next lease gets another', { needs: ['recovered'] }, async () => {
         await fleet.ready(1)
-        await fleet.connect('ended')
-        const { device } = await fleet.slotOf('ended')
+        const lost = await markLease(fleet)
         await fleet.device('ended', ['elements'])
-        await fleet.docker(['kill', device])
+        await fleet.docker(['kill', lost.device])
         const ended = await until('the client to be told', 60, async () => {
             const tried = await fleet.device('ended', ['elements'], { status: null })
-            return tried.status !== 0 && tried
+            return tried.status === 8 && tried
         })
         await fleet.client(['device', 'disconnect', 'ended'], { status: null })
-        await until('the container to be deleted', 120, async () => !(await fleet.kept()).containers.includes(device))
+        await until('the container, network and volume to be deleted', 120, async () => released(await fleet.kept(), lost.device))
         await fleet.ready(slots)
+        await checkReplacement(fleet, lost)
         return ended.text
     })
     await run('removed', 'the workers stop and the engine keeps nothing of them', { needs: ['setup'] }, async () => {

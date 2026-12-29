@@ -12,6 +12,8 @@ on:
       - "Core/crates/tether-fleet/src/workers/**"
       - "Scripts/fixtures/fleet-android-containers/**"
       - "Scripts/fixtures/fleet-linux-worker/*.mjs"
+      - "Fleet/Client/fleet.ts"
+      - ".github/actions/fleet-client-compat/**"
       - ".github/workflows/fleet-android-containers.yml"
   workflow_dispatch:
 
@@ -105,6 +107,9 @@ jobs:
         with:
           name: fleet-android-containers-apps
           path: ${{ runner.temp }}/apps
+      - name: Check the container lease fixtures
+        run: node --test Scripts/fixtures/fleet-android-containers/*.test.mjs
+      - uses: ./.github/actions/fleet-client-compat
       - name: Check the workers
         env:
           CHECK_APK: ${{ runner.temp }}/apps/LakesideDemo.apk
