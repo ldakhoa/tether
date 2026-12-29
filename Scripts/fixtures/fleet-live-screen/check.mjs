@@ -11,7 +11,8 @@
 // Use the default variant for CHECK_AOSP=1. The usual package is
 // system-images;android-35;google_apis;<x86_64 or arm64-v8a>. CHECK_OUT names a folder for the logs
 // and pictures (default: build/fleet-live-screen); tokens are never written there.
-// CHECK_SCROLL=1 also samples a warm device. CHECK_PROFILE selects the AVD profile.
+// CHECK_SCROLL=1 times the first six gestures and repeats them on a warm device.
+// CHECK_PROFILE selects the AVD profile. Run paired.sh to alternate two profiles.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -19,7 +20,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, r
 import { cpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { intervals, motion } from './timing.mjs'
+import { checkDisplay, decodeMotion, describeChanges, scrollReport } from './timing.mjs'
 import { attach } from '../../../Fleet/Client/device.ts'
 import { bookingId, fleetClient } from '../../../Fleet/Client/fleet.ts'
 import { compare, jpegSize, pause, picture, readAndroid, Screen, units } from './screen.mjs'
@@ -35,6 +36,7 @@ const file = name => {
 const [hub, fleet, dex] = ['CHECK_HUB', 'CHECK_FLEET', 'CHECK_DEX'].map(file)
 const sdk = process.env.ANDROID_HOME
 if (process.platform !== 'linux' || !sdk) throw new Error('This check needs Linux and ANDROID_HOME.')
+if (measure && !existsSync('/dev/kvm')) throw new Error('Timed scrolls need KVM.')
 const out = resolve(process.env.CHECK_OUT || 'build/fleet-live-screen')
 mkdirSync(out, { recursive: true })
 // Not in /tmp, which may keep no extended attributes. Short, because adb's socket is in it.
@@ -188,17 +190,6 @@ const still = async screen => {
 const MOVED = 1
 const middle = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
 
-// Decode after timing, without inventing frames to match a fixed playback rate.
-function changed(pictures, from, swipes) {
-    const index = pictures.slice(0, from).findLastIndex(one => one.key || one.codec === 'jpeg')
-    assert.ok(index >= 0, 'no preceding key picture for the scroll')
-    const data = pictures.slice(index)
-    const grey = execFileSync('ffmpeg', ['-v', 'error', '-f', data[0].codec === 'jpeg' ? 'mjpeg' : 'h264',
-        '-i', '-', '-vf', `scale=${WIDE}:${HIGH},format=gray`, '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'],
-        { input: Buffer.concat(data.map(one => one.data)), maxBuffer: 1 << 27 })
-    return motion(grey, WIDE * HIGH, data, from - index, swipes)
-}
-
 let device
 let screen
 let failure
@@ -286,13 +277,12 @@ try {
         return `${width} × ${height}`
     })
 
-    if (profile === 'phone-live') {
+    if (measure || profile === 'phone-live') {
         const display = await command(...adb('exec-out', 'wm size; wm density'))
-        assert.match(display, /Physical size: 648x1404\b/)
-        assert.match(display, /Physical density: 264\b/)
+        checkDisplay(profile, display, emulator().gpu)
     }
-    const scroll = async () => {
-        const { pid } = emulator()
+    const scroll = async sample => {
+        const { pid, gpu } = emulator()
         if (measure) await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings reset'))
         const [began, used, from] = [performance.now(), processor(pid), screen.pictures.length]
         const answers = []
@@ -300,37 +290,38 @@ try {
         const swipes = []
         for (let round = 0; round < 6; round++) {
             const [low, high] = round % 2 ? [0.35, 0.75] : [0.75, 0.35]
-            const touched = performance.now()
             const seen = screen.pictures.length
-            answers.push(...await screen.drag([0.5, low], [0.5, high]))
+            const replies = await screen.drag([0.5, low], [0.5, high])
+            const started = replies[0].sentAt
+            answers.push(...replies.map(reply => reply.ms))
             await screen.until('a picture of the scroll', 10, () => screen.pictures.length > seen)
-            delays.push(screen.pictures[seen].at - touched)
+            delays.push(screen.pictures[seen].at - started)
             await pause(400)
-            swipes.push({ started: touched, ended: performance.now() })
+            swipes.push({ started, ended: performance.now(), begin: replies[0].at, move: replies[1].at })
         }
         const seconds = (performance.now() - began) / 1000
         const during = screen.pictures.slice(from)
         const emulatorCpu = (processor(pid) - used) / seconds
+        let changes = ''
         if (measure) {
             const stats = await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings'))
-            const appFrames = stats.match(/Total frames rendered:\s*(\d+)/)?.[1]
-            const visible = changed(screen.pictures.slice(0, from + during.length), from, swipes)
-            say('      scroll ' + JSON.stringify({
-                codec: screen.hello.codec, profile, gpu: emulator().gpu, seconds: +seconds.toFixed(2),
-                appFrames: appFrames === undefined ? null : Number(appFrames), pictures: during.length,
-                ...intervals(during, seconds), ...visible,
-                changedFps: +(visible.changed / seconds).toFixed(1), emulatorCpu: +emulatorCpu.toFixed(2),
-            }))
+            const visible = decodeMotion(screen.pictures.slice(0, from + during.length), from, swipes, WIDE, HIGH)
+            const report = scrollReport({
+                sample, codec: screen.hello.codec, profile, gpu, seconds, emulatorCpu, stats,
+                pictures: during, swipes, visible,
+            })
+            say('      scroll ' + JSON.stringify(report))
+            changes = describeChanges(report) + ', '
         }
         const numbers = `${(during.length / seconds).toFixed(1)} pictures a second, ` +
             `${Math.round(during.reduce((sum, one) => sum + one.data.length, 0) / 1024 / seconds)} KiB/s, ` +
             `a touch is answered in ${middle(answers).toFixed(0)} ms (slowest ${Math.max(...answers).toFixed(0)}), ` +
-            `a picture after ${middle(delays).toFixed(0)} ms, ` +
+            changes + `median time to any picture ${middle(delays).toFixed(0)} ms, ` +
             `the emulator uses ${emulatorCpu.toFixed(1)} of ${cpus().length} processors`
         return numbers
     }
     await step('one finger scrolls, and the pictures follow', async () => {
-        const numbers = await scroll()
+        const numbers = await scroll('cold')
         await screen.drag([0.5, 0.8], [0.5, 0.2])
         await still(screen)
         const scrolled = shown(screen, 'scrolled')
@@ -451,8 +442,8 @@ try {
         for (const query of ['?codec=jpeg&fps=15', '']) {
             await reopen(query)
             await still(screen)
-            for (let i = 0; i < 3; i++) {
-                await step('repeat the scroll with ' + screen.hello.codec, scroll)
+            for (let i = 1; i <= 3; i++) {
+                await step('repeat the scroll with ' + screen.hello.codec, () => scroll(`warm-${i}`))
             }
         }
     }

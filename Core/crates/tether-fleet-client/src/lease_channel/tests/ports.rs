@@ -99,6 +99,14 @@ pub(super) struct Mac {
 }
 
 pub(super) fn mac(allow: Vec<Feature>) -> Mac {
+    mac_with_grant(Grant {
+        key: "test".into(),
+        allow,
+        metro: false,
+    })
+}
+
+fn mac_with_grant(grant: Grant) -> Mac {
     let folder = tempfile::tempdir().unwrap();
     let lease = folder.path().join("lease");
     let device = Arc::new(Ported::default());
@@ -107,7 +115,7 @@ pub(super) fn mac(allow: Vec<Feature>) -> Mac {
     let served = Arc::new(Channel {
         store: Store::new(lease.clone(), Arc::new(|_: &Path| Ok(u64::MAX / 4))),
         device: None,
-        allow: allow.clone(),
+        allow: grant.allow.clone(),
         pool_ports: None,
         cancel: cancel.clone(),
         stall: Duration::from_secs(5),
@@ -128,7 +136,7 @@ pub(super) fn mac(allow: Vec<Feature>) -> Mac {
         while tasks.join_next().await.is_some() {}
     });
     Mac {
-        channel: LeaseChannel::on(client, allow),
+        channel: LeaseChannel::from_grant(client, &grant),
         device,
         cancel,
         _folder: folder,
@@ -169,6 +177,150 @@ fn code(error: ChannelError) -> Code {
         ChannelError::Answered { code, .. } => code,
         other => panic!("expected a code, got {other:?}"),
     }
+}
+
+/// A synthetic Metro. No other listener or request path is involved.
+async fn metro_request(server: &TcpListener) -> TcpStream {
+    let (mut connection, peer) = server.accept().await.unwrap();
+    assert!(peer.ip().is_loopback());
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        request.push(connection.read_u8().await.unwrap());
+        assert!(request.len() < 1024);
+    }
+    assert!(request.starts_with(b"GET /status HTTP/1.1\r\n"));
+    connection
+}
+
+async fn metro_status(server: &TcpListener, status: &str, answer: &str) {
+    let mut connection = metro_request(server).await;
+    let reply = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{answer}",
+        answer.len()
+    );
+    connection.write_all(reply.as_bytes()).await.unwrap();
+}
+
+fn metro_mac() -> Mac {
+    mac_with_grant(Grant {
+        key: "test".into(),
+        allow: vec![Feature::Ports],
+        metro: true,
+    })
+}
+
+#[tokio::test]
+async fn generic_or_restricted_ports_never_contact_the_local_listener() {
+    use std::sync::atomic::AtomicUsize;
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let contacts = Arc::new(AtomicUsize::new(0));
+    let count = contacts.clone();
+    let listener = tokio::spawn(async move {
+        loop {
+            let mut connection = metro_request(&server).await;
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = connection
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 23\r\n\r\npackager-status:running")
+                .await;
+        }
+    });
+    for reply in [
+        serde_json::json!({"key":"test","allow":["ports"]}),
+        serde_json::json!({"key":"test","allow":["ports"],"metro":false}),
+        serde_json::json!({"key":"test","allow":["files"],"metro":true}),
+    ] {
+        let denied = mac_with_grant(serde_json::from_value(reply).unwrap());
+        assert!(denied.channel.metro(port).await.is_err());
+        assert!(denied.channel.rules().is_empty());
+        assert_eq!(contacts.load(Ordering::SeqCst), 0);
+    }
+    let allowed = metro_mac();
+    let rule = allowed.channel.metro(port).await.unwrap();
+    assert_eq!((rule.device_port, rule.local_port), (8081, port));
+    assert_eq!(contacts.load(Ordering::SeqCst), 1);
+    listener.abort();
+}
+
+#[tokio::test]
+async fn metro_needs_a_private_grant_a_running_listener_and_the_exact_reverse_rule() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let denied = mac(vec![Feature::Files]);
+    let error = denied.channel.metro(port).await.unwrap_err();
+    assert_eq!(code(error), Code::NotAllowed);
+    assert!(denied.channel.rules().is_empty());
+
+    let mac = metro_mac();
+    const RUNNING: &str = "packager-status:running";
+    let check = async |status: &str, body: &str| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (_, result) =
+                tokio::join!(metro_status(&server, status, body), mac.channel.metro(port));
+            result
+        })
+        .await
+        .unwrap()
+    };
+    for (status, body) in [
+        ("302 Found", RUNNING),
+        ("200 OK", "wrong server"),
+        ("200 OK", &"X".repeat(129)),
+    ] {
+        let error = check(status, body).await.unwrap_err();
+        assert!(error.to_string().contains("Start Metro"));
+        assert!(mac.channel.rules().is_empty());
+        assert!(mac.device.reversed.lock().unwrap().is_empty());
+    }
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let existing = mac
+        .channel
+        .reverse(8081, other.local_addr().unwrap().port())
+        .await
+        .unwrap();
+    assert_eq!(
+        code(check("200 OK", RUNNING).await.unwrap_err()),
+        Code::RuleExists
+    );
+    assert_eq!(mac.channel.rules(), [existing]);
+    mac.channel
+        .end_rule(Direction::Reverse, 8081)
+        .await
+        .unwrap();
+
+    let rule = check("200 OK", RUNNING).await.unwrap();
+    assert_eq!(
+        (rule.direction, rule.device_port, rule.local_port),
+        (Direction::Reverse, 8081, port)
+    );
+    assert_eq!(check("200 OK", RUNNING).await.unwrap(), rule);
+    assert!(check("503 Unavailable", RUNNING).await.is_err());
+    assert_eq!(mac.channel.rules(), [rule]);
+    let mut app = mac.device.app(8081).await;
+    let (mut connection, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    app.write_all(b"bundle").await.unwrap();
+    let mut received = [0; 6];
+    connection.read_exact(&mut received).await.unwrap();
+    assert_eq!(&received, b"bundle");
+    mac.cancel.cancel();
+    assert!(closed(&mut connection).await);
+    assert!(closed(&mut app).await);
+}
+
+#[tokio::test]
+async fn cancelling_the_metro_check_before_the_answer_opens_no_rule() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mac = metro_mac();
+    let mut connection = tokio::select! {
+        result = mac.channel.metro(server.local_addr().unwrap().port()) => panic!("{result:?}"),
+        connection = metro_request(&server) => connection,
+    };
+    assert!(closed(&mut connection).await);
+    assert!(mac.channel.rules().is_empty());
+    assert!(mac.device.reversed.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -550,6 +702,55 @@ async fn the_end_of_the_hold_closes_every_listener_here() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(refused, "nothing listens for a hold that ended");
+}
+
+#[tokio::test]
+async fn ending_one_hold_leaves_the_other_apps_private_reload_route_working() {
+    // Two emulators both call localhost:8081, each to its own test Metro listener.
+    let first = mac(vec![Feature::Ports]);
+    let second = mac(vec![Feature::Ports]);
+    let denied = mac(vec![Feature::Files]);
+    let connect = async |held: &Mac| {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        let refused = denied.channel.reverse(8081, port).await.unwrap_err();
+        assert_eq!(code(refused), Code::NotAllowed);
+        assert!(denied.device.reversed.lock().unwrap().is_empty());
+        held.channel.reverse(8081, port).await.unwrap();
+        let app = held.device.app(8081).await;
+        let (server, _) = server.accept().await.unwrap();
+        (app, server)
+    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (mut gone, mut old_server) = connect(&first).await;
+        let (mut app, mut server) = connect(&second).await;
+        first.cancel.cancel();
+        assert!(closed(&mut gone).await);
+        assert!(closed(&mut old_server).await);
+        eventually("first route closes", || !first.channel.rules()[0].open).await;
+
+        let request = b"POST /reload HTTP/1.1\r\nHost: localhost:8081\r\nContent-Length: 0\r\n\r\n";
+        app.write_all(request).await.unwrap();
+        let mut body = vec![0; request.len()];
+        server.read_exact(&mut body).await.unwrap();
+        assert_eq!(body, request);
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        server.write_all(reply).await.unwrap();
+        body.resize(reply.len(), 0);
+        app.read_exact(&mut body).await.unwrap();
+        assert_eq!(body, reply);
+        second
+            .channel
+            .end_rule(Direction::Reverse, 8081)
+            .await
+            .unwrap();
+        assert!(closed(&mut app).await);
+        assert!(closed(&mut server).await);
+        assert!(second.device.reversed.lock().unwrap().is_empty());
+        assert!(second.channel.rules().is_empty());
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

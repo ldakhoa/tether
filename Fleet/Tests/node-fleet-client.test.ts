@@ -433,6 +433,47 @@ test('a device made for a booking is asked for by name and waited for', async t 
   }
 });
 
+test('a system download must be explicitly allowed for a new device with a named system', async t => {
+  const bodies: unknown[] = [];
+  const client = await listen(t, async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk.toString();
+    const body = JSON.parse(data);
+    bodies.push(body);
+    if (body.match.os === '26.0' && body.match.allowDownload) {
+      res.writeHead(409);
+      res.end(JSON.stringify({ code: 'installs_off', error: 'The Mac does not allow installation.', retryable: false }));
+    } else {
+      res.end(JSON.stringify({ kind: 'booking', status: 'pending', ...(body.match.allowDownload && { code: 'component_installing' }) }));
+    }
+  });
+  const exact = { platform: 'ios', create: true, os: '26.0' } as const;
+  await client.create(bookingId(), { match: { ...exact, allowDownload: false } });
+  assert.deepEqual(bodies, [{ match: exact }]);
+  await assert.rejects(client.create(bookingId(), { match: { ...exact, allowDownload: true } }), (error: unknown) =>
+    error instanceof FleetError && error.code === 'installs_off' && error.status === 409 && !error.retryable);
+  assert.deepEqual(bodies[1], { match: { ...exact, allowDownload: true } });
+  const runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-26-1';
+  for (const system of [
+    { os: 'api35' }, { osVersion: '26.1' }, { image: 'android-35.google_apis.arm64-v8a' }, { image: runtime },
+  ]) {
+    const match = { ...system, create: true, allowDownload: true };
+    assert.equal((await client.create(bookingId(), { match })).code, 'component_installing');
+    assert.deepEqual(bodies.at(-1), { match });
+  }
+  const sent = bodies.length;
+  for (const invalid of [
+    { create: false }, { create: undefined }, { allowDownload: 'true' }, { allowDownload: 1 },
+    { kind: 'device' }, { baseline: 'saved' }, { os: undefined }, { os: 'newest' }, { os: '26+' },
+    { os: '26.01' }, { os: 'newest', image: runtime }, { kind: 'emulator' },
+    { os: '25-26' }, { os: 'api35' }, { image: 'android-35.google_apis.arm64-v8a' }, { image: 'unknown' },
+  ]) {
+    const match = { ...exact, allowDownload: true, ...invalid };
+    await assert.rejects(client.create(bookingId(), { match } as never), TypeError, JSON.stringify(match));
+  }
+  assert.equal(bodies.length, sent);
+});
+
 test('following a booking goes on after the last event and ends with the booking', async t => {
   const id = bookingId();
   const asked: (string | undefined)[] = [];

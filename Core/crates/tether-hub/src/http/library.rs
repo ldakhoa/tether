@@ -628,6 +628,13 @@ impl Operation {
             ("GET", ["builds", _, "preview"]) => {
                 library::preview(database, item()?, *now, &team.contributors(), &pictures)?
             }
+            ("GET", ["builds", _, "deletion-preview"]) => {
+                // Match the signed-in roles allowed to manage a build, even on a read.
+                if actor.token_id.is_some() || actor.role == Role::Viewer {
+                    return Err(denied());
+                }
+                library::deletion_preview(database, item()?, &team.contributors())?
+            }
             ("POST", ["builds"]) => {
                 status = StatusCode::CREATED;
                 library::add_build(database, actor, fields, file()?, *now, &team.contributors())?

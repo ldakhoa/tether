@@ -371,6 +371,72 @@ fn replay_accepts_one_reviewed_flow_but_no_secret_overrides_or_links() {
 }
 
 #[test]
+fn replay_reports_each_unmet_expectation_and_distinguishes_an_approval_refusal() {
+    let world = World::start(ApprovalDecision::Deny);
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    phone.set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 30.0))
+                .label("Private action")
+                .identifier("submit"),
+        ]),
+    );
+    let (_child, mut agent) = replay(&world.socket, "FAKE-IPHONE");
+    let read = |response: Value, failed: bool| -> Value {
+        assert_eq!(response["result"]["isError"] == true, failed, "{response}");
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("Private") && !text.contains("submit"));
+        serde_json::from_str(text).unwrap_or_else(|_| panic!("{text}"))
+    };
+    let pass = read(
+        agent.tool(
+            "run_flow",
+            json!({"yaml":"steps: [{visible: {id: submit}}]"}),
+        ),
+        false,
+    );
+    assert_eq!(pass["status"], "passed");
+    assert_eq!(pass["steps"][0]["name"], "visible");
+    let denied = read(
+        agent.tool(
+            "run_flow",
+            json!({"yaml":"steps: [{open_url: 'https://example.com'}]"}),
+        ),
+        true,
+    );
+    assert_eq!(denied["problem"]["kind"], "environment");
+    assert_eq!(denied["steps"][0]["name"], "open_url");
+    let yaml = r#"
+steps:
+  - visible: {id: submit}
+  - tap: {id: submit}
+    expect:
+      appear: [{text: Private result}, {id: missing}]
+      gone: [{id: absent}, {text: Private action}]
+"#;
+    // Replay uses the full default wait for changes, longer than the usual test RPC deadline.
+    writeln!(
+        agent.input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":23,"method":"tools/call",
+        "params":{"name":"run_flow","arguments":{"yaml":yaml}}})
+    )
+    .unwrap();
+    let line = agent.lines.recv_timeout(Duration::from_secs(20)).unwrap();
+    let failed = read(serde_json::from_str(&line).unwrap(), true);
+    assert_eq!(failed["problem"]["kind"], "product");
+    assert_eq!(
+        failed["problem"]["message"],
+        "step 2 (tap): unmet expectations: appear #1, appear #2, gone #2"
+    );
+    assert_eq!(failed["steps"][0]["name"], "visible");
+    assert_eq!(failed["steps"][1]["name"], "tap");
+    assert_eq!(failed["steps"][1]["effect"], "failed");
+    assert_eq!(phone.touches().len(), 2);
+    assert!(!world.folder().join(".tether").exists());
+}
+
+#[test]
 fn replay_needs_a_pinned_virtual_device_and_obeys_holds_and_approvals() {
     let holds = Arc::new(tether_core::device_holds::fake::FakeDeviceHolds::default());
     let world = World::start_with(ApprovalDecision::Deny, |host| {

@@ -49,6 +49,8 @@ mod overview;
 mod page_administration;
 #[path = "devices/phones.rs"]
 mod phones;
+#[path = "devices/preparation.rs"]
+mod preparation;
 #[path = "devices/previews.rs"]
 mod previews;
 #[path = "devices/refusals.rs"]
@@ -74,6 +76,7 @@ mod waiting;
 struct TestMac {
     dedicated: bool,
     disposable_android: bool,
+    preparation: Option<tether_hub_link::protocol::WorkerPreparation>,
     /// What the host says the emulator of a disposable worker can do.
     android_capabilities: Vec<String>,
     twins: bool,
@@ -108,6 +111,10 @@ struct TestMac {
     rebuilds: Option<Arc<restart::Rebuilds>>,
     /// Set when this Mac keeps files for its holds, in this folder.
     lease_folder: Option<std::path::PathBuf>,
+    /// Opt in to the ports handshake for a synthetic hold.
+    lease_ports: bool,
+    metro: bool,
+    port_list: Option<tether_hub_link::lease::port_list::PortList>,
     /// Set when this Mac was started with `--screen-previews`.
     stills: Option<Arc<previews::Stills>>,
     /// Set when this Mac lists the hold of an agent on its simulator, and its cleanup after one
@@ -295,6 +302,10 @@ impl HostActions for TestMac {
         self.disposable_android
     }
 
+    fn worker_preparation(&self) -> Option<tether_hub_link::protocol::WorkerPreparation> {
+        self.preparation.clone()
+    }
+
     fn reports_baselines(&self) -> bool {
         self.disposable_android
     }
@@ -357,10 +368,18 @@ impl HostActions for TestMac {
     fn lease(&self) -> Option<LeaseConfig> {
         Some(LeaseConfig {
             folder: self.lease_folder.clone()?,
-            features: vec![Feature::Files],
-            ports: None,
+            features: if self.lease_ports {
+                vec![Feature::Files, Feature::Ports]
+            } else {
+                vec![Feature::Files]
+            },
+            ports: self.port_list.clone(),
             keep_free: tether_hub_link::lease::MIN_FREE_BYTES,
         })
+    }
+
+    fn offers_metro(&self) -> bool {
+        self.metro
     }
 
     fn agent(

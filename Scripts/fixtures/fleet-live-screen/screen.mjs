@@ -274,12 +274,16 @@ export class Screen {
     /// Sends one input and gives back its answer and how long that took.
     async send(input) {
         const seq = ++this.#seq
-        const began = performance.now()
+        const sentAt = performance.now()
         let answer
-        this.#waiting.set(seq, message => { answer = message })
+        this.#waiting.set(seq, message => {
+            // Time the response when it arrives, before the next poll of until().
+            const at = performance.now()
+            answer = { ...message, sentAt, at, ms: at - sentAt }
+        })
         this.socket.send(JSON.stringify({ ...input, seq }))
         await this.until(`the answer to ${input.type}`, 30, () => answer)
-        return { ...answer, ms: performance.now() - began }
+        return answer
     }
 
     async accepted(input) {
@@ -292,16 +296,16 @@ export class Screen {
         return this.accepted({ type: 'touch', touches: points.map(([x, y], finger) => ({ finger, phase, x, y })) })
     }
 
-    /// One finger from one point to another, in as many steps, and how long each answer took.
+    /// One finger from one point to another, in as many steps, and the timed answers.
     async drag([fromX, fromY], [toX, toY], steps = 12) {
-        const took = [(await this.touch('begin', [fromX, fromY])).ms]
+        const replies = [await this.touch('begin', [fromX, fromY])]
         for (let step = 1; step <= steps; step++) {
             await pause(16)
             const part = step / steps
-            took.push((await this.touch('move', [fromX + (toX - fromX) * part, fromY + (toY - fromY) * part])).ms)
+            replies.push(await this.touch('move', [fromX + (toX - fromX) * part, fromY + (toY - fromY) * part]))
         }
-        took.push((await this.touch('end', [toX, toY])).ms)
-        return took
+        replies.push(await this.touch('end', [toX, toY]))
+        return replies
     }
 
     close() {

@@ -27,6 +27,13 @@ function tap(capture: FlowCapture, display = screen) {
 const label = (text: string): TreeElement => ({ role: 'StaticText', label: text, frame, path: '0.1', children: [] });
 const sample = (...elements: TreeElement[]) => effectSample(tree(...elements))!;
 
+test('tab and keyboard buttons never supply automatic evidence', () => {
+  for (const role of ['TabBar', 'Keyboard']) {
+    const controls = sample({ ...button, role, children: [{ ...button, path: '0.1', identifier: 'quick-action' }] });
+    assert.deepEqual(suggestChanges(sample(), controls, controls), []);
+  }
+});
+
 test('one observed transition yields separate suggestions for changed text and known switch or selection state', () => {
   const setting = { ...button, identifier: 'sound', role: 'Switch', checked: true, traits: ['selected'] };
   const before = sample({ ...setting, checked: false, traits: [] }, { ...button, label: 'Save' });
@@ -369,7 +376,7 @@ test('coordinates are opt-in, normalized upright and locked to each gesture’s 
   assert.deepEqual(capture.getSnapshot().steps, [
     { tap: [0.2, 0.1], viewport: [402, 874] }, { tap: [0.1, 0.8], viewport: [874, 402] },
     { tap: [0.9, 0.2], viewport: [874, 402] }, { tap: [0.8, 0.9], viewport: [402, 874] },
-    { tap: { id: 'save' } },
+    { tap: { id: 'save', at: [0.3333, 0.6667] } },
   ]);
   assert.equal(capture.getSnapshot().omitted, 1);
 });
@@ -564,8 +571,9 @@ test('opted-in Match Next prefers a unique ID, then an exact label, then an allo
     tap(capture);
     return capture.selection().steps;
   }
-  const named = [{ tap: { label: 'Book', exact: true } }];
-  assert.deepEqual(press([{ ...book, identifier: 'book' }]), [{ tap: { id: 'book' } }]);
+  const named = [{ tap: { label: 'Book', exact: true, at: [0.3333, 0.3333] } }];
+  assert.deepEqual(press([{ ...book, identifier: 'book' }]), [{ tap: { id: 'book', at: [0.3333, 0.3333] } }]);
+  assert.deepEqual(press([book], true, false), [{ tap: { label: 'Book', exact: true } }]);
   assert.deepEqual(press([book]), named);
   assert.deepEqual(press([{ ...book, identifier: 'row' }, { ...other, identifier: 'row', label: 'Share' }]), named);
   const point = [{ tap: [0.2, 0.1], viewport: [402, 874] }];

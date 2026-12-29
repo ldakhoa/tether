@@ -168,6 +168,82 @@ pub(crate) struct Sender<'a> {
     pub connection: u64,
     /// When the hub last saw this Mac before this connection: no event is older.
     pub previous_end: Option<i64>,
+    pub worker: Option<protocol::WorkerPreparation>,
+}
+
+/// A device can disappear without a confirmation from the worker that held it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReleaseEvidence {
+    Observed,
+    Unconfirmed,
+    Deleted {
+        connection: u64,
+        generation: uuid::Uuid,
+        received: Instant,
+    },
+}
+
+/// The identity available before a booking opens its circuit. An inconsistent
+/// report cannot turn a known worker back into a legacy one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DeletionScope {
+    Legacy,
+    Worker(u64, uuid::Uuid),
+    Uncertain,
+}
+
+#[derive(Clone, Copy)]
+enum Retirement {
+    Claimed(uuid::Uuid),
+    UnusedCold,
+    UnusedWarm(u32),
+}
+
+/// The existing slot generation is one random UUID per worker lifetime.
+pub(crate) fn worker_generation(raw: &str) -> Option<uuid::Uuid> {
+    let id = uuid::Uuid::parse_str(raw).ok()?;
+    (id.get_version_num() == 4
+        && id.get_variant() == uuid::Variant::RFC4122
+        && id.to_string() == raw)
+        .then_some(id)
+}
+
+/// A colon cannot come from a Mac's event id. Only current hubs strip
+/// unverified worker counts, so never interpret those keys on an older row.
+pub(crate) const WORKER_ORIGIN: &str = "worker:";
+
+impl Sender<'_> {
+    fn generation(&self, event: &HostEvent) -> Option<uuid::Uuid> {
+        let worker = self.worker.as_ref()?;
+        if event.device.as_ref() != Some(&worker.device)
+            || event.more.as_ref()?.id.as_ref() != Some(&worker.generation)
+        {
+            return None;
+        }
+        worker_generation(&worker.generation)
+    }
+
+    fn retirement(&self, event: &HostEvent) -> Option<Retirement> {
+        if event.event != HostEventKind::Retired {
+            return None;
+        }
+        let generation = self.generation(event)?;
+        let worker = self.worker.as_ref()?;
+        let more = event.more.as_ref()?;
+        match (
+            more.counts.get("worker_claimed"),
+            more.counts.get("unused_warm_ms"),
+        ) {
+            (Some(1), None) => Some(Retirement::Claimed(generation)),
+            (Some(0), None) if !worker.prestarted => Some(Retirement::UnusedCold),
+            (Some(0), Some(&ms))
+                if worker.prestarted && event.reason.as_deref() != Some("crashed") =>
+            {
+                Some(Retirement::UnusedWarm(ms))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What each Mac has sent this minute. It is kept by Mac, not by connection, so that connecting
@@ -176,14 +252,14 @@ pub(crate) struct Sender<'a> {
 pub(crate) struct Reports {
     minutes: Mutex<HashMap<String, Minute>>,
     devices: Devices,
-    /// Who waits for a Mac's word that a device was deleted, by Mac and device. A leaf lock.
+    /// Who waits for a Mac's word that a device was deleted, by Mac, device and worker. A leaf lock.
     deletions: Mutex<Deletions>,
     /// Who asked for the removal of a baseline and when, by the word the Mac got for it: the Mac
     /// repeats the word in its event and never learns who it was. A leaf lock.
     removals: Mutex<HashMap<String, (String, i64)>>,
 }
 
-type Deletions = HashMap<(String, String), watch::Sender<Option<bool>>>;
+type Deletions = HashMap<(String, String, DeletionScope), watch::Sender<Option<ReleaseEvidence>>>;
 /// The most removals whose asker is remembered, each for as long as a Mac's event may be late.
 const REMOVALS: usize = 256;
 
@@ -248,33 +324,67 @@ impl Minute {
 }
 
 impl Reports {
-    /// Waits for Mac `mac` to say that it deleted `device` (`true`) or could not confirm it
-    /// (`false`). The place goes with the receiver, so there are only as many as live bookings
+    /// Waits for Mac `mac` to say that it deleted `device` or could not confirm it.
+    /// The place goes with the receiver, so there are only as many as live bookings
     /// that ask.
-    pub(crate) fn deletion(&self, mac: &str, device: &str) -> watch::Receiver<Option<bool>> {
+    pub(crate) fn deletion(
+        &self,
+        mac: &str,
+        device: &str,
+        scope: DeletionScope,
+    ) -> watch::Receiver<Option<ReleaseEvidence>> {
+        if scope == DeletionScope::Uncertain {
+            return watch::channel(Some(ReleaseEvidence::Unconfirmed)).1;
+        }
         let mut deletions = self.deletions.lock().unwrap_or_else(|e| e.into_inner());
         deletions.retain(|_, sender| sender.receiver_count() > 0);
         deletions
-            .entry((mac.to_owned(), device.to_owned()))
+            .entry((mac.to_owned(), device.to_owned(), scope))
             .or_insert_with(|| watch::channel(None).0)
             .subscribe()
     }
 
     /// Passes on what `event` says about a deletion, however many events the Mac sent this
     /// minute. A confirmed deletion stands.
-    fn deleted(&self, mac: &str, event: &HostEvent) {
-        let gone = match event.event {
-            HostEventKind::Retired => true,
-            HostEventKind::CleanupUnconfirmed => false,
+    fn deleted(
+        &self,
+        from: &Sender<'_>,
+        event: &HostEvent,
+        retirement: Option<Retirement>,
+        received: Instant,
+    ) {
+        // A worker can replay earlier events from a spool. Filter before
+        // waking a waiter: a stale notice must leave the next one listening.
+        let (scope, gone) = match (event.event, retirement) {
+            (HostEventKind::Retired, Some(Retirement::Claimed(generation))) => (
+                DeletionScope::Worker(from.connection, generation),
+                ReleaseEvidence::Deleted {
+                    connection: from.connection,
+                    generation,
+                    received,
+                },
+            ),
+            (HostEventKind::Retired, _) if from.worker.is_none() => {
+                (DeletionScope::Legacy, ReleaseEvidence::Observed)
+            }
+            (HostEventKind::CleanupUnconfirmed, _) => {
+                let scope = match from.generation(event) {
+                    Some(generation) => DeletionScope::Worker(from.connection, generation),
+                    None if from.worker.is_none() => DeletionScope::Legacy,
+                    None => return,
+                };
+                (scope, ReleaseEvidence::Unconfirmed)
+            }
             _ => return,
         };
         let Some(device) = event.device.as_deref() else {
             return;
         };
         let deletions = self.deletions.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(sender) = deletions.get(&(mac.to_owned(), device.to_owned())) {
+        if let Some(sender) = deletions.get(&(from.mac.to_owned(), device.to_owned(), scope)) {
             sender.send_if_modified(|known| {
-                let news = *known != Some(true) && *known != Some(gone);
+                let news = known.is_none_or(|current| current == ReleaseEvidence::Unconfirmed)
+                    && *known != Some(gone);
                 if news {
                     *known = Some(gone);
                 }
@@ -331,7 +441,8 @@ impl Reports {
             minute.dropped = minute.dropped.saturating_add(dropped);
         }
         for reported in events {
-            self.deleted(from.mac, &reported);
+            let retirement = from.retirement(&reported);
+            self.deleted(from, &reported, retirement, now);
             let Some(event) = event(reported.event) else {
                 continue;
             };
@@ -343,6 +454,13 @@ impl Reports {
             let now_at = crate::fleet::now();
             let told = reported.more.as_deref();
             let origin = told.and_then(|more| more.id.as_deref().filter(|id| event_word(id)));
+            // Use the same durable key even when a replay arrives over a new
+            // connection and can no longer prove the original claim.
+            let retirement_id = origin
+                .filter(|_| reported.event == HostEventKind::Retired)
+                .and_then(worker_generation)
+                .map(|generation| format!("{WORKER_ORIGIN}{generation}"));
+            let origin = retirement_id.as_deref().or(origin);
             // An event with an id waited in a file, whoever was connected meanwhile.
             let at = match origin {
                 Some(_) => reported.at.clamp(now_at - OLDEST_KEPT, now_at),
@@ -371,6 +489,24 @@ impl Reports {
                 detail = detail.number(i64::from(count));
             }
             detail.more = (told.map(|told| more(reported.event, told))).unwrap_or_default();
+            if reported.event == HostEventKind::Retired {
+                // These two numbers are meaningful only from the same live worker.
+                // Never count an arbitrary map entry as an idle interval.
+                let counts = &mut detail.more.counts;
+                counts.remove("worker_claimed");
+                counts.remove("unused_warm_ms");
+                if let Some(usage) = retirement
+                    && counts.len() <= COUNTS_LIMIT - 2
+                {
+                    counts.insert(
+                        "worker_claimed".into(),
+                        u32::from(matches!(usage, Retirement::Claimed(_))),
+                    );
+                    if let Retirement::UnusedWarm(ms) = usage {
+                        counts.insert("unused_warm_ms".into(), ms);
+                    }
+                }
+            }
             if let Some(actor) = self.asker(reported.event, told) {
                 detail = detail.actor(Some(&actor));
             }

@@ -16,11 +16,12 @@ use std::time::{Duration, Instant};
 
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
+use tether_components::Platform;
 use tether_hub_link::admission;
 use tether_hub_link::capacity::{MacCapacity, StartLimit};
 use tether_hub_link::protocol::{
     CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HOLDER_AGENT, HOLDER_MEMBER, HubMessage, LOAD_INTERVAL,
-    LoadReport, MemberRef,
+    LoadReport, MemberRef, WorkerBackend, WorkerPreparation,
 };
 use tether_hub_link::refusal::Code;
 use tokio::sync::{mpsc, oneshot};
@@ -30,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::ConnectionPermit;
 use crate::history::{History, Reading};
 use crate::journal::Event;
+use crate::operations::host_events::DeletionScope;
 use crate::origin::OriginPolicy;
 use crate::secrets;
 use crate::store::{Fingerprint, Fleet, HostRecord, SessionRecord, StateDir};
@@ -146,6 +148,8 @@ pub struct HostFeatures {
     pub lease_ports: bool,
     /// Its port rules keep to the ports a channel names for the pool.
     pub lease_port_list: bool,
+    /// Its private reverse rules may name Metro's port.
+    pub lease_metro: bool,
     pub lease_adb: bool,
     pub lease_commands: bool,
     /// It serves the live picture and touches of a held device on a circuit of their own.
@@ -326,6 +330,9 @@ pub struct LiveHost {
     reports_traits: bool,
     /// The device a disposable worker said it keeps started.
     warmed: Option<String>,
+    /// Private evidence from one disposable worker on this connection.
+    worker: Option<WorkerPreparation>,
+    worker_changed: bool,
     /// Whether the Mac takes stills for the fleet page.
     screen_previews: bool,
     previews: ControlReplies<Option<Vec<u8>>>,
@@ -339,6 +346,7 @@ pub struct LiveHost {
     pub lease_features: Vec<tether_hub_link::lease::Feature>,
     /// Whether it checks the ports a pool names ([`HostFeatures::lease_port_list`]).
     pub lease_port_list: bool,
+    lease_metro: bool,
 }
 
 enum AgentPhase {
@@ -353,25 +361,70 @@ enum AgentPurpose {
     Inspection,
 }
 
+/// Keep the platform at grant. A worker can withdraw its inventory during cleanup.
+struct SlotOwner {
+    principal: String,
+    platform: Option<Platform>,
+}
+
+#[derive(Default)]
+struct DeviceCounts {
+    total: usize,
+    ios: usize,
+    android: usize,
+}
+
+/// One view of both limits and holds for a decision under the hosts lock.
+struct AccountUsage {
+    limits: crate::settings::Limits,
+    held: HashMap<String, DeviceCounts>,
+}
+
+impl AccountUsage {
+    fn full(&self, principal: &str, platform: Option<Platform>) -> bool {
+        let Some(counts) = self.held.get(principal) else {
+            return false;
+        };
+        self.limits
+            .devices_per_account
+            .is_some_and(|n| counts.total >= n)
+            || match platform {
+                Some(Platform::Ios) => self
+                    .limits
+                    .ios_devices_per_account
+                    .is_some_and(|n| counts.ios >= n),
+                Some(Platform::Android) => self
+                    .limits
+                    .android_devices_per_account
+                    .is_some_and(|n| counts.android >= n),
+                None => false,
+            }
+    }
+}
+
 enum AgentSlot {
     Active {
         revision: String,
         purpose: AgentPurpose,
         phase: AgentPhase,
         cancelled: CancellationToken,
-        /// Whose booking or queue ticket holds the device, for `devices-per-account`.
-        owner: Option<String>,
+        /// Whose booking or queue ticket holds the device.
+        owner: Option<SlotOwner>,
         /// The device pools it was granted under, which say what it may do until it ends.
         rules: Arc<pools::Pools>,
     },
     /// Being let go: the Mac has not yet released the device, so it still counts for its account.
-    Releasing { owner: Option<String> },
+    Releasing { owner: Option<SlotOwner> },
     /// A device that is being made for a booking and has no id yet (see [`creation`]).
-    Making { owner: Option<String> },
+    Making { owner: Option<SlotOwner> },
 }
 
 impl AgentSlot {
     fn owner(&self) -> Option<&String> {
+        self.claim().map(|owner| &owner.principal)
+    }
+
+    fn claim(&self) -> Option<&SlotOwner> {
         match self {
             Self::Active { owner, .. } | Self::Releasing { owner } | Self::Making { owner } => {
                 owner.as_ref()
@@ -642,6 +695,27 @@ impl<'a> AgentLease<'a> {
 }
 
 impl AgentLease<'_> {
+    /// Bind the deletion notice to this reservation before the Mac can receive the open.
+    pub(crate) fn deletion_scope(&self) -> DeletionScope {
+        let hosts = lock(&self.shared.hosts);
+        let Some(host) = hosts.get(self.host) else {
+            return DeletionScope::Uncertain;
+        };
+        if host.connection != self.connection
+            || !host.matches_agent(self.device, &self.revision)
+            || host.worker_changed
+        {
+            return DeletionScope::Uncertain;
+        }
+        let Some(worker) = &host.worker else {
+            return DeletionScope::Legacy;
+        };
+        match crate::operations::host_events::worker_generation(&worker.generation) {
+            Some(id) if worker.device == self.device => DeletionScope::Worker(self.connection, id),
+            _ => DeletionScope::Uncertain,
+        }
+    }
+
     /// Notes which hold the Mac reported for this lease, before its slot forgets it.
     fn note_hold(&self, slot: Option<&AgentSlot>) {
         if let Some(release) = &self.release
@@ -678,6 +752,8 @@ pub(crate) struct Release {
     /// The hold as the Mac reported it; unset when it never did.
     pub(crate) hold: std::sync::OnceLock<Option<String>>,
     pub(crate) confirmed: AtomicBool,
+    /// A snapshot taken under the dispatch lock, before another inventory can arrive.
+    pub(crate) worker: std::sync::OnceLock<WorkerPreparation>,
 }
 
 impl Drop for AgentLease<'_> {
@@ -708,6 +784,53 @@ impl LiveHost {
         admission::overload(&report, limit?).any().then_some(
             load.received + tether_hub_link::load::LOAD_FRESH_FOR + Duration::from_nanos(1),
         )
+    }
+
+    fn device_platform(&self, device: &str) -> Option<Platform> {
+        let row = self.devices.iter().find(|row| row.id == device)?;
+        match row.platform.as_str() {
+            "iOS" | "iPadOS" => Some(Platform::Ios),
+            "android" | "Android" => Some(Platform::Android),
+            _ => None,
+        }
+    }
+
+    fn note_worker(&mut self, devices: &[DeviceSummary], report: Option<WorkerPreparation>) {
+        // The last empty inventory normally precedes the retirement report.
+        if devices.is_empty() || self.worker_changed {
+            return;
+        }
+        let checked = report.filter(|worker| {
+            let [row] = devices else { return false };
+            self.single_use
+                && self.reports_events
+                && self.device_agent
+                && row.id == worker.device
+                && tether_hub_link::protocol::agent_device_id(&row.id)
+                && crate::operations::host_events::worker_generation(&worker.generation).is_some()
+                && match worker.backend {
+                    WorkerBackend::Avd | WorkerBackend::AndroidContainer => {
+                        row.kind == "emulator" && row.platform.eq_ignore_ascii_case("android")
+                    }
+                    WorkerBackend::X86sim => {
+                        worker.prestarted && row.kind == "simulator" && row.platform == "iOS"
+                    }
+                }
+        });
+        // A disposable worker can only have one lifetime on a connection.
+        // Conflicting reports make the evidence unusable, never the device.
+        if self.worker.is_some() && self.worker != checked {
+            self.worker_changed = true;
+            self.worker = None;
+        } else {
+            self.worker = checked;
+        }
+    }
+
+    fn worker_at_dispatch(&self, device: &str, cold: bool) -> Option<&WorkerPreparation> {
+        self.worker
+            .as_ref()
+            .filter(|worker| worker.device == device && worker.prestarted != cold)
     }
 
     /// A queue may span another owner's boot or shutdown. Read the
@@ -2050,6 +2173,8 @@ impl Shared {
             reports_events: features.events,
             reports_traits: features.traits,
             warmed: None,
+            worker: None,
+            worker_changed: false,
             screen_previews: !browser_disabled && features.sessions && features.screen_previews,
             previews: HashMap::new(),
             removals: HashMap::new(),
@@ -2063,6 +2188,7 @@ impl Shared {
                 Vec::new()
             },
             lease_port_list: features.lease_port_list,
+            lease_metro: features.lease_metro,
         };
         let single_use = live.single_use;
         let mut hosts = lock(&self.hosts);
@@ -2235,6 +2361,7 @@ impl Shared {
                 label: &host.label,
                 connection,
                 previous_end: None,
+                worker: None,
             };
             let (reports, now) = (&self.operations.reports, tokio::time::Instant::now());
             if !reports.update(&self.notices.events, &from, news, now) {
@@ -2355,7 +2482,25 @@ impl Shared {
 
     /// Keeps a Mac's devices. Who holds them is kept only from a Mac that said it keeps
     /// sessions.
+    #[cfg(test)]
     pub fn set_devices(&self, id: &str, connection: u64, devices: Vec<DeviceSummary>) {
+        self.set_worker_devices(id, connection, devices, None);
+    }
+
+    pub(crate) fn worker_of(&self, id: &str, connection: u64) -> Option<WorkerPreparation> {
+        lock(&self.hosts)
+            .get(id)
+            .filter(|host| host.connection == connection && !host.cancel.is_cancelled())
+            .and_then(|host| host.worker.clone())
+    }
+
+    pub(crate) fn set_worker_devices(
+        &self,
+        id: &str,
+        connection: u64,
+        devices: Vec<DeviceSummary>,
+        worker: Option<WorkerPreparation>,
+    ) {
         // Check the full report outside the reservation lock, then install
         // it only if the reporting connection is still current.
         let Some((single_use, tags_compared)) = lock(&self.hosts)
@@ -2394,6 +2539,7 @@ impl Shared {
                     .as_ref()
                     .is_none_or(|lab| lab_host && tether_hub_link::lab::valid_row(device, lab))
             });
+            host.note_worker(&devices, worker);
             for device in &mut devices {
                 // A browser-only host or a shared USB device cannot advertise
                 // virtual automation features.
@@ -2891,6 +3037,9 @@ impl Shared {
                     if !names.is_empty() {
                         row["pools"] = serde_json::json!(names);
                     }
+                    if let Some(location) = rules.device_location(mac) {
+                        row["device_location"] = serde_json::json!(location);
+                    }
                     if host.service_except {
                         row["service_except"] = true.into();
                     }
@@ -2909,6 +3058,8 @@ impl Shared {
                         row["agent_idle_seconds"] = idle.into();
                     }
                     row["lease_allow"] = serde_json::json!(Self::lease_allow(&rules, mac, host));
+                    // A restricted port list can allow other ports but leave out Metro's.
+                    row["metro_port"] = Self::metro_port(&rules, mac, host).into();
                     row["agent_draining"] = host.drain_agents.into();
                     if host.updating {
                         row["agent_updating"] = true.into();
@@ -3291,19 +3442,18 @@ impl Shared {
         owner: Option<&str>,
     ) -> Result<AgentLease<'a>, CircuitError> {
         let mut hosts = lock(&self.hosts);
-        let counts = self.apply_account_limit(&mut hosts);
-        let full = owner.is_some_and(|owner| self.at_account_limit(&counts, owner));
+        let counts = self.apply_account_limit(&hosts);
         let host = hosts
             .get_mut(id)
             .filter(|host| self.routes_agents(host))
             .ok_or(CircuitError::NotConnected)?;
         host.check_reservation(device, revision, AgentPurpose::Automation, self.load_limit)?;
-        if full {
+        if owner.is_some_and(|owner| counts.full(owner, host.device_platform(device))) {
             return Err(CircuitError::AccountFull);
         }
         let lease = self.grant_locked(host, id, device, revision, AgentPurpose::Automation, owner);
         if owner.is_some() {
-            self.apply_account_limit(&mut hosts);
+            self.apply_account_limit(&hosts);
         }
         Ok(lease)
     }
@@ -3315,7 +3465,7 @@ impl Shared {
         revision: &str,
     ) -> Result<AgentLease<'a>, CircuitError> {
         let mut hosts = lock(&self.hosts);
-        self.apply_account_limit(&mut hosts);
+        self.apply_account_limit(&hosts);
         let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
         self.reserve_locked(host, id, device, revision, AgentPurpose::Inspection)
     }
@@ -3333,8 +3483,8 @@ impl Shared {
         owner: Option<&str>,
         ticket: Option<&Arc<tokio::sync::Notify>>,
     ) -> Vec<Code> {
-        let mut hosts = lock(&self.hosts);
-        let counts = self.apply_account_limit(&mut hosts);
+        let hosts = lock(&self.hosts);
+        let counts = self.apply_account_limit(&hosts);
         let Some(host) = hosts.get(id) else {
             return vec![Code::HostOffline];
         };
@@ -3372,7 +3522,7 @@ impl Shared {
             add(true, limit.code());
         }
         add(
-            owner.is_some_and(|owner| self.at_account_limit(&counts, owner)),
+            owner.is_some_and(|owner| counts.full(owner, host.device_platform(device))),
             Code::AccountFull,
         );
         // A full queue stands in the way only of a request that would have to wait.
@@ -3414,43 +3564,39 @@ impl Shared {
         Ok(self.grant_locked(host, id, device, revision, purpose, None))
     }
 
-    /// Counts the devices each account holds over all Macs and marks the waiting requests of
-    /// accounts at `devices-per-account`, which the queue skips. Call it under the hosts lock,
-    /// before a grant or a look at the queue, so the check and the grant are one step.
-    pub(crate) fn apply_account_limit(
-        &self,
-        hosts: &mut HashMap<String, LiveHost>,
-    ) -> HashMap<String, usize> {
-        let limit = self.limits().devices_per_account;
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        if limit.is_some() {
+    /// Count the devices each account holds over all Macs under the hosts lock.
+    fn account_usage(&self, hosts: &HashMap<String, LiveHost>) -> AccountUsage {
+        let limits = self.limits();
+        let mut held: HashMap<String, DeviceCounts> = HashMap::new();
+        if limits.devices_per_account.is_some()
+            || limits.ios_devices_per_account.is_some()
+            || limits.android_devices_per_account.is_some()
+        {
             for host in hosts.values() {
-                for slot in host.agent_leases.values() {
-                    let counted = match slot {
-                        AgentSlot::Active { purpose, owner, .. } => {
-                            (*purpose == AgentPurpose::Automation).then_some(owner)
-                        }
-                        // A device being cleaned up is not free yet.
-                        AgentSlot::Releasing { owner } | AgentSlot::Making { owner } => Some(owner),
-                    };
-                    if let Some(Some(owner)) = counted {
-                        *counts.entry(owner.clone()).or_default() += 1;
+                // Only automation has a principal. Making and releasing a device both count.
+                for owner in host.agent_leases.values().filter_map(AgentSlot::claim) {
+                    let counts = held.entry(owner.principal.clone()).or_default();
+                    counts.total += 1;
+                    match owner.platform {
+                        Some(Platform::Ios) => counts.ios += 1,
+                        Some(Platform::Android) => counts.android += 1,
+                        None => {}
                     }
                 }
             }
         }
-        for host in hosts.values_mut() {
-            host.queue.mark_at_limit(|owner| {
-                limit.is_some_and(|limit| counts.get(owner).copied().unwrap_or(0) >= limit)
-            });
-        }
-        counts
+        AccountUsage { limits, held }
     }
 
-    fn at_account_limit(&self, counts: &HashMap<String, usize>, owner: &str) -> bool {
-        self.limits()
-            .devices_per_account
-            .is_some_and(|limit| counts.get(owner).copied().unwrap_or(0) >= limit)
+    /// Mark only the waiting requests that a limit blocks, which the queue skips. Do this
+    /// before a grant or a look at the queue, so the check and the grant are one step.
+    fn apply_account_limit(&self, hosts: &HashMap<String, LiveHost>) -> AccountUsage {
+        let usage = self.account_usage(hosts);
+        for host in hosts.values() {
+            host.queue
+                .mark_at_limit(|owner, platform| usage.full(owner, platform));
+        }
+        usage
     }
 
     fn grant_locked<'a>(
@@ -3471,7 +3617,10 @@ impl Shared {
                 purpose,
                 phase: AgentPhase::Reserved,
                 cancelled: disconnected.clone(),
-                owner: owner.map(str::to_owned),
+                owner: owner.map(|principal| SlotOwner {
+                    principal: principal.to_owned(),
+                    platform: host.device_platform(device),
+                }),
                 rules: self.pools(),
             },
         );
@@ -3593,6 +3742,11 @@ impl Shared {
                 *phase = AgentPhase::Dispatched;
                 let mut detail = crate::journal::Detail::mac(id, Some(&host.label));
                 if let Some(lease) = agent {
+                    if let Some(release) = &lease.release
+                        && let Some(worker) = host.worker_at_dispatch(lease.device, cold)
+                    {
+                        let _ = release.worker.set(worker.clone());
+                    }
                     detail = detail.device(lease.device);
                 }
                 self.notices

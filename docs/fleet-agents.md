@@ -149,6 +149,46 @@ free, and while every Mac is full the request waits in line. One call waits 45 s
 with only that `bookingId` goes on waiting. The request leaves the line five minutes after the last
 call, or when the agent asks for another device.
 
+### What each Fleet client can do
+
+Start `tether-fleet mcp` or `tether mcp fleet` with the least access the job needs. The default
+server reads reports. `--allow-devices` adds device control. The other switches below grant
+independent operations on that hold. The hub and the Mac still decide whether to allow each request.
+Permission to control a device never implies permission to install, reset or share its screen.
+
+The command names below follow `tether-fleet`. The [Node client](../Fleet/Client/README.md)
+books and attaches to a device separately. Its `call` sends one device request at a time.
+A successful reply confirms the request completed. Read the next screen to check the outcome.
+
+| Task | MCP call and result | CLI and Node behavior |
+| --- | --- | --- |
+| Review a build | `get_testing_guide`, `list_builds`, `list_runs`, `get_run` read the guide, build ID and run status | `instructions testing` prints the guide. `builds list` and `runs list` read the same records as `builds()`, `runs()` and `run(id)` |
+| Choose a device | `list_devices`, then `connect_device` with the selected `sessionId` and `revision` | `device connect notes --session "$session" --revision "$revision"`. Pass a unique booking ID, label and pin to `create`. Call `attach` with that ID and pin |
+| Start or end the app | `boot_device`, `launch_app`, `terminate_app` send one request each | `device boot`, `device launch`, `device terminate`. Node calls the same device operations |
+| Read and interact | `query_ui_tree`, then `tap` with `text` set to `Save` resolves one enabled element. No match or multiple matches send no tap | `device elements`, `device tap Save`, `device swipe` and `device type`. In Node, read the tree and pass a reviewed `ref` or label to `tap`, then use `swipe` or `type_text` |
+| Record and verify | `connect_device` with `capture: true` starts a draft. `list_captured_steps` shows candidates. `capture_flow` requires `--allow-clear-state` and returns YAML only after verification | Launch a library build installed on that hold. Check a new result after the action. A series of Node calls alone creates no verified draft |
+| Migrate and replay | `get_testing_guide` with topic `migration` gives review instructions. `run_flow` returns the result of one reviewed YAML flow | Preview with `flow import --from maestro source.yaml --preview --json`. Run with `device flow reviewed.yaml`. Node callers can use the CLI for these operations |
+| Install or clear | `install_app` needs `--allow-installs` and a build ID. A flow with `clear_state` needs `--allow-clear-state`. `restart_with_build` needs both | Enable the relevant switches at `device connect`. Use `device install 7` for build 7 and obtain approval for every reset. Node can send `install_app` with the build ID |
+| Inspect images or logs | `screenshot` returns an image with `--allow-screenshots`. `device_logs` with `action: read` needs `--allow-logs` | `device screenshot screen.png` saves a file. `device logs --last 60` reads recent messages. Treat image bytes and logs as private in any client |
+| Stop a pending action | Supply a progress token to receive updates. Cancel the request by ID. A lost reply leaves the action's effect unknown | A Node abort after dispatch ends the attachment with `OutcomeUnknownError`. Inspect state on a new hold before deciding what to do |
+| Release | `disconnect_device` ends the hold. A second call reports that the device is no longer connected | `device disconnect notes` and Node `close()` can be repeated. Each sends at most one release. Cancel an outstanding booking by its original ID |
+
+Use only approved public `APP_` or `QA_` test variables on an iOS simulator. They restart
+the app. End capture before passing them. Never send private values in command arguments or
+agent prompts. Fleet MCP does not expose `run_goal`. On a separately authorized local Tether
+session, `tether goal "Find Save" --max-steps 2` limits an enabled model to two replies.
+A step limit is an unfinished goal.
+
+To repeat the [loopback exercises](../Scripts/fixtures/fleet-client-exercises.mjs) from the
+repository root, use Node 22.18 or newer. They create private temporary homes and use a synthetic
+device. They check command dispatch and permission handling. They cannot establish how an actual
+app renders, or whether a person will approve a request.
+
+```sh
+Scripts/heavy.sh node --test --test-concurrency=4 Fleet/Tests/node-fleet-exercises.test.ts
+TETHER_TEST_NODE="$(command -v node)" Scripts/heavy.sh cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-fleet --test client_exercises
+```
+
 ## 4. Run flows from CI
 
 On GitHub, use the [fleet-flow action](flows.md#reusable-github-action). Anywhere else, build the
@@ -298,14 +338,55 @@ put the job on pull requests from forks:
           path: exploratory
 ```
 
+## Keep the selected device and check what happened
+
+For one specific device, carry both `sessionId` and `revision` from the listing into the claim.
+Use `tether-fleet device connect phone --session ID --revision REV`, MCP `connect_device` with
+both fields, or Node `fleet.create(id, { sessionId, revision })`. Keep the booking ID. A device
+name, filters or alternatives let the hub choose. Never fall back to them for a pinned request.
+
+Read the [hub's code](fleet-api.md#codes) alongside the HTTP status. With `--json`, a failed
+fleet request prints `message`, `code`, `retryable` and `exitStatus` on standard error. A coded
+MCP error sets `isError` and gives `error`, `code` and `retryable` in `structuredContent`.
+[Node](../Fleet/Client/README.md) (22.18+) exposes HTTP failures as `FleetError` with
+`status`. A proxy or an older hub may omit the code. Check the receipt's `status` even on HTTP
+200. The dashboard uses the signed-in account at `POST /api/account/bookings/:id` and shows
+the reason or status in Bookings.
+
+| Operation | Request or tool | What to do |
+| --- | --- | --- |
+| Discovery | `GET /api/v1/devices`, `devices list`, `list_devices`, `fleet.devices()` | For `not_signed_in` check the device token. For `hub_unreachable` check the origin and tunnel with `tether-fleet doctor hub --hub URL`. |
+| Claim | `POST /api/v1/bookings/:id`, `bookings create`, `connect_device`, `fleet.create()` | For `device_busy` wait for the selected device. For `host_offline` it is unavailable. After reconnection or `stale_revision`, list again and confirm the same device before using its new revision. For `admission_unavailable` the operator's check failed. Respect `retryAfterSeconds` when given. |
+| Attach | WebSocket `/api/v1/bookings/:id/attach`, `device connect phone --booking ID`, `connect_device` with `bookingId`, Node `attach()` | Attach once with the reserved session and revision by `attachBy` (15 seconds). For `attach_expired` the hub let the device go. Confirm release before requesting a fresh booking. |
+| Setup | `devices explain`, `explain_devices`, `fleet.explain()` | For `system_not_installed` check the requested runtime. For `installs_off` ask the operator about download policy. Keep downloads off without explicit permission. |
+| Launch | `device launch`, `launch_app`, Node `device.call()` | A launch with environment variables may need Mac approval. Stop on `declined`. Node can return a `failed` reply with just a message. |
+| Read | `device elements`, `query_ui_tree` | For `no_session` check `device status` on the machine holding the device and verify the booking ID. |
+| Action | `device tap`, `tap`, `rotate` | For `session_busy` wait for the current action. For `action_failed` inspect the device. If rotation is unsupported, ask someone to turn the same real device by hand. For `outcome_unknown` or Node `OutcomeUnknownError` stop and check the effect. Never replay a dispatched action. |
+| File transfer | `device files put`, `device_files` | Use only the approved `--allow-files` directory on a virtual device hold. If installing the file returns `nobody_here`, arrange approval with the Mac owner. |
+| Watch | MCP `--share-live` and `watchUrl` | Share the read-only link only with approval. For `watching_off` leave sharing off. |
+| Update | `x-tether-client` | HTTP 426 with `client_too_old` gives `requiredVersion`. For `hub_too_old` leave the feature off and ask the operator about upgrading. |
+| End | `device disconnect`, `disconnect_device`, Node `device.close()` | For `interrupted`, `hold_ended` or `connection_lost`, check the original receipt with `GET /api/v1/bookings/:id` or `fleet.status(id)`. After a lost tunnel confirm release and any pending action's outcome before proceeding. |
+
+A disconnected Mac may still be running. Have its owner check `tether service status` and
+`tether-fleet doctor service` locally for a stopped service. Local device setup takes no
+`--hub`. It refuses SSH and only reports missing steps in CI. `setup agent` configures the
+client separately.
+
+For a **new** virtual device, `--allow-download` requires `--create` and an exact system.
+The hub must offer `booking-download` and the pool and Mac must allow it. On the hub machine
+`tether-hub config get component-installs` reads the policy. `match.allowDownload` belongs to a
+booking. Use `tether-hub config get state-dir` to see the active settings folder. Only
+`--state-dir` or `TETHER_HUB_STATE_DIR` can select a different folder. `config set state-dir`
+refuses to write it to the [settings file](fleet-configuration.md#the-settings-file).
+
 ## When it doesn't work
 
 | What you see | What to check |
 | --- | --- |
 | A sentence of your own team, such as "Nightly jobs run between 18:00 and 09:00." | The hub's operator refuses this claim by [a rule of their own](fleet-admission.md). Trying again gives the same answer until the rule allows it. |
 | "This hub could not decide on the request. Try again, or ask its operator." | The operator's rule failed. The operator finds the reason with `tether-hub logs --event admission.failed`. |
-| "This token may hold and wait for … at once" | The token is at its `max_held`. The answer lists what it holds: release one or use it. |
-| "This hub gives agents only devices on Macs that serve agents alone" | The operator turned on `agents-only-macs`. Choose a device that is not listed under `excluded`. |
+| "This token may hold and wait for … at once" | The token is at its `max_held`. Check the listed holds. Release only a finished hold belonging to this job. |
+| "This hub gives agents only devices on Macs that serve agents alone" | The operator turned on `agents-only-macs`. Check whether the selected device is under `excluded` and ask the operator about its eligibility. |
 | "the hub did not accept the token (HTTP 401)" | The token was revoked or has expired, or it is a Mac's token. Create a new one in **Settings ▸ Tokens**. |
 | "the token is not allowed to do this (HTTP 403)" | A read-only or build-write token was used to control devices, or a device control token to upload builds or record runs. A device request with a device control token that was revoked or has expired gets this answer too: create a new one. |
 | No devices listed | The Mac doesn't allow fleet agents, or a [device pool](fleet-device-control.md#restrict-device-control-by-pool) leaves this token out. |
