@@ -1084,6 +1084,50 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_stalled_reader_does_not_queue_old_pictures_or_hold_up_the_next_viewer() {
+        use futures_util::FutureExt;
+        use tether_hub_link::watch::FRAME_LIMIT;
+
+        let watches = Watches::default();
+        let (id, ended) = watches
+            .register(None, 0, Source::Publisher("source".into()), "owner")
+            .unwrap();
+        let mut slow = watches.subscribe(id, "first").unwrap();
+        let mut fast = watches.subscribe(id, "second").unwrap();
+        let session = CancellationToken::new();
+        let config = socket_config();
+        assert_eq!(config.max_write_buffer_size, FRAME_LIMIT + 1024);
+        let (writer, _reader) = tokio::io::duplex(1);
+        let mut socket = WebSocketStream::from_raw_socket(writer, Role::Server, Some(config)).await;
+        let start = tokio::time::Instant::now();
+        let write = send_live(
+            &mut socket,
+            Message::binary(vec![0; FRAME_LIMIT]),
+            Recipient::Viewer,
+            &ended,
+            &session,
+        );
+        tokio::pin!(write);
+        assert!(write.as_mut().now_or_never().is_none());
+
+        for number in 1..=8 {
+            let image = Bytes::from(vec![number; FRAME_LIMIT]);
+            let previous = watches.feeds()[&id].frame.send_replace(Some(image.clone()));
+            // No viewer keeps a copy of the previous update while a write is blocked.
+            assert!(previous.is_none_or(|bytes| bytes.is_unique()));
+            fast.frames.changed().await.unwrap();
+            assert_eq!(fast.frames.borrow_and_update().as_ref(), Some(&image));
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(!write.await);
+        assert_eq!(start.elapsed(), Duration::from_secs(4));
+        slow.frames.changed().await.unwrap();
+        assert_eq!(slow.frames.borrow_and_update().as_ref().unwrap()[0], 8);
+        assert!(!slow.frames.has_changed().unwrap());
+        assert!(!ended.is_cancelled());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn retiring_a_feed_or_viewer_interrupts_blocked_writes_without_draining_backlog() {
         use futures_util::FutureExt;
         for retire_feed in [false, true] {
