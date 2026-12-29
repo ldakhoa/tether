@@ -2674,6 +2674,129 @@ test('a closed deletion preview and a change to Viewer both discard late respons
   assert.deepEqual(pending.map(signal => signal.aborted), [true, true]);
 });
 
+for (const [changed, status] of [[true, 200], [true, 401], [false, 401]] as const) {
+  test(`a deletion preview returning ${status} belongs to the requesting member (changed: ${changed})`, async () => {
+    const { page, view, dialog, open, result } = await deletionPreviewPage();
+    const fetch = page.context.fetch;
+    let signal: AbortSignal | undefined;
+    page.context.fetch = async (url: string, options: RequestInit) => {
+      if (!url.endsWith('/deletion-preview')) return fetch(url, options);
+      assert.equal(options.method, 'GET');
+      signal = options.signal!;
+      return Response.json(status === 200 ? result : { error: 'Sign in again.' }, { status });
+    };
+    open();
+    // A response may be queued before the account changes, but handled afterwards.
+    if (changed) page.render(mixedFleet({ accounts: true, member_id: 'm_next', role: 'qa' }));
+    await settle();
+    assert.equal(dialog.open, false);
+    assert.deepEqual(texts(page.element('library-fields')), []);
+    assert.equal(signal?.aborted, true);
+    assert.equal(page.member().hidden, !changed);
+    if (changed) assert.equal(view.workspace().memberId, 'm_next');
+  });
+}
+
+for (const action of ['previewDeletion', 'schedule'] as const) {
+  test(`switching to a sibling build closes the old ${action} dialog`, async () => {
+    const { page, view, dialog, result } = await deletionPreviewPage();
+    const library = view.workspace().library;
+    assert.ok(library && 'review' in library && library.review.deletion && library.review[action]);
+    const requests: string[] = [];
+    page.context.fetch = async (url: string, options: RequestInit) => {
+      requests.push(options.method + ' ' + url);
+      if (url.endsWith('/deletion-preview')) return Response.json(result);
+      return Response.json({ ...result.build, id: 24, build_number: '12' });
+    };
+    library.review[action]!();
+    await settle();
+    assert.equal(dialog.open, true);
+    if (action === 'schedule') assert.equal(page.element('library-submit').textContent, 'Keep Build');
+    page.location.search = '?build=24';
+    page.showView();
+    await settle();
+    const next = view.workspace().library;
+    assert.ok(next && 'review' in next && next.review.id === 24);
+    assert.equal(dialog.open, false);
+    library.review[action]!();
+    assert.equal(dialog.open, false);
+    await page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+    assert.ok(requests.every(call => call.startsWith('GET ')));
+  });
+}
+
+test('Keep Build and Schedule each need a fresh confirmation on the same review', async () => {
+  const { page, view, dialog, result } = await deletionPreviewPage();
+  const calls: string[] = [];
+  page.context.fetch = async (url: string, options: RequestInit) => {
+    if (options.method === 'GET') {
+      return Response.json({ ...result.build, delete_after: calls.length === 1 ? null : result.build.delete_after });
+    }
+    calls.push(options.method + ' ' + url);
+    return Response.json({ ok: true });
+  };
+  const confirm = () => page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+  for (const label of ['Keep Build', 'Schedule']) {
+    const library = view.workspace().library;
+    assert.ok(library && 'review' in library && library.review.schedule);
+    library.review.schedule();
+    assert.equal(page.element('library-submit').textContent, label);
+    // A fresh list of hosts for this same member is not a new review.
+    page.render(mixedFleet({ accounts: true, role: 'qa', hosts: [] }));
+    assert.equal(dialog.open, true);
+    await Promise.all([confirm(), confirm()]);
+    assert.equal(dialog.open, false);
+    await confirm();
+  }
+  assert.deepEqual(calls, ['DELETE /api/v1/builds/23/schedule-deletion', 'POST /api/v1/builds/23/schedule-deletion']);
+});
+
+test('a late schedule response cannot sign out the next member or cancel the confirmed request', async () => {
+  const { page, view } = await deletionPreviewPage();
+  const library = view.workspace().library;
+  assert.ok(library && 'review' in library && library.review.schedule);
+  const fetch = page.context.fetch;
+  const requests: RequestInit[] = [];
+  page.context.fetch = async (url: string, options: RequestInit) => {
+    if (options.method === 'GET') return fetch(url, options);
+    requests.push(options);
+    return Response.json({ error: 'Sign in again.' }, { status: 401 });
+  };
+  library.review.schedule();
+  const pending = page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+  page.render(mixedFleet({ accounts: true, member_id: 'm_next', role: 'qa' }));
+  await pending;
+  assert.equal(requests.length, 1);
+  assert.ok(!requests[0].signal?.aborted);
+  assert.equal(view.workspace().memberId, 'm_next');
+});
+
+for (const change of ['refresh', 'member', 'role', 'cancel']) {
+  test(`a schedule confirmation is discarded on ${change}`, async () => {
+    const { page, view, dialog } = await deletionPreviewPage();
+    const library = view.workspace().library;
+    assert.ok(library && 'review' in library && library.review.schedule);
+    const fetch = page.context.fetch;
+    const calls: string[] = [];
+    page.context.fetch = async (url: string, options: RequestInit) => {
+      if (options.method === 'GET') return fetch(url, options);
+      calls.push(url);
+      return Response.json({ ok: true });
+    };
+    library.review.schedule();
+    assert.equal(dialog.open, true);
+    if (change === 'refresh') page.context.document.getElementById('reload-library').onclick();
+    if (change === 'member') page.render(mixedFleet({ accounts: true, member_id: 'm_next', role: 'qa' }));
+    if (change === 'role') page.render(mixedFleet({ accounts: true, role: 'viewer' }));
+    if (change === 'cancel') page.context.document.getElementById('library-cancel').onclick();
+    if (change !== 'cancel') library.review.schedule();
+    await page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+    await settle();
+    assert.equal(dialog.open, false);
+    assert.deepEqual(calls, []);
+  });
+}
+
 test('deleting a build needs confirmation, handles a running flow and returns to its app', async () => {
   const page = fleetPage(address => {
     if (address === '/api/v1/builds/23') return { status: 200, body: sampleBuild };
