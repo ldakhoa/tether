@@ -311,6 +311,9 @@ fn describe(
     if let Some(declared) = entry.get("declared") {
         summary["declared"] = declared.clone();
     }
+    if let Some(location) = host.get("device_location") {
+        summary["declared"]["device_location"] = location.clone();
+    }
     // What the Mac measured, left out when it measures nothing.
     if let Some(traits) = measured_traits(&entry["traits"]) {
         summary["traits"] = traits;

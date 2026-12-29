@@ -17,7 +17,9 @@ function Explanation({ path, refresh }: { path: string; refresh: number }) {
       <p className="text-xs text-secondary">Account · {slotSummary(data.slots.account)}</p>
       {scoped && data.slots.token && <p className="text-xs text-secondary">Selected token · {slotSummary(data.slots.token)}</p>}
       {data.downloadable && <p>{systemAdvice(data.downloadable)}</p>}
-      {data.creatable?.map((item, index) => <p key={index}>{item.model} · {item.platform} {item.osVersion} · {item.open
+      {data.creatable?.map((item, index) => <p key={index}>{item.model} · {item.platform} {item.osVersion}
+        {item.image && ' · ' + item.image}{item.abi && ' · ' + item.abi}
+        {item.deviceLocation && ' · ' + item.deviceLocation.toUpperCase() + ' (operator)'} · {item.open
         ? 'Can be created now' : 'Waiting for a free slot'}</p>)}
       {!data.items.length && <p>No existing devices match.</p>}
       <ul className="divide-y divide-separator">{data.items.map(row => <li className="py-2" key={row.sessionId}>
@@ -50,7 +52,8 @@ function Models({ path, refresh }: { path: string; refresh: number }) {
     {!data.items.length && <p>No workers can make these models with their installed systems.</p>}
     <ul className="divide-y divide-separator">{data.items.map((row, index) => <li key={index} className="py-2">
       <strong>{row.name}</strong> · {row.platform} {row.osVersion} · {row.open} of {row.workers} workers free
-      <p className="text-xs text-secondary">{[row.modelKey, row.kind, row.form, row.abi, row.image, row.imageTag].filter(Boolean).join(' · ')}</p>
+      <p className="text-xs text-secondary">{[row.modelKey, row.kind, row.form, row.abi, row.image, row.imageTag,
+        row.deviceLocation && row.deviceLocation.toUpperCase() + ' (operator)'].filter(Boolean).join(' · ')}</p>
     </li>)}</ul>
   </>}</HubPanel>;
 }
@@ -96,9 +99,13 @@ function FindDevices({ view, refresh, tokens = [] }: { view: Exclude<View, 'save
       </div>
       <details><summary className="cursor-pointer text-secondary">More filters</summary>
         <div className="mt-2 grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2">
+          <label>Device location<NativeSelect name="deviceLocation">
+            <option value="">Any location</option><option value="eu">European Union</option><option value="us">United States</option>
+          </NativeSelect></label>
           {Object.entries({ ...filters, ...(view === 'devices' ? requirements : {}) }).filter(([key]) => key !== 'model').map(([key, label]) =>
             <label key={key} className="min-w-0">{label}<Input name={key} autoComplete="off" maxLength={512} /></label>)}
         </div>
+        <p className="text-xs text-secondary">The operator declares where a device is. Traffic routing and data storage are separate.</p>
       </details>
     </form>
     {unavailable ? <p role="alert">This token is no longer available. Choose another token or your account.</p>

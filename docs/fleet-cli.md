@@ -696,11 +696,13 @@ ignore query parameters. The current CLI and MCP server recheck each result.
 
 ```sh
 tether-fleet devices catalog --platform ios --min-os 26
+tether-fleet devices catalog --platform android --require 'device_location=us,abi=arm64-v8a'
 ```
 
 `devices catalog` lists devices that do not exist yet: every model and installed system that a
 disposable worker you may use could make a device of, with how many workers could (`workers`) and
-how many of them have no device now (`open`). It takes the filters of `devices list`; the MCP tool
+how many of them have no device now (`open`). Distinct images and declared locations have their own
+counts. It takes the filters of `devices list` and the `--require` traits of `devices explain`. The MCP tool
 `list_devices` answers the same with `catalog: true`. A worker is in it only when its operator
 [lets the hub have devices made](fleet-disposable-workers.md#slots-that-make-a-device-on-demand). To
 get one, [book it with `--create`](#have-a-device-made). A system that is installed nowhere is not
@@ -751,6 +753,11 @@ keys are `form`, `abi`, `image`, `gpu`, `modelKey`, `retention` and `network`. A
 `metro`, `adb` and `play_services`. Use `tag=ci` for a [tag](fleet-macs.md#tags), once for each tag
 the device must carry. Matching is case-sensitive. The JSON
 report identifies the source and actual value for each requested trait.
+Use `device_location=eu` or `device_location=us` for the worker's
+[declared physical location](fleet-device-control.md#device-location). Repeat the requirement
+when booking. Tags, network labels and storage policy are separate. Use `egress=system_proxy`
+to check whether an Android emulator offers the proxy. You still need to turn it on.
+`egress=all_traffic` is unsupported.
 For example, use `--require 'image=android-35.google_apis.arm64-v8a'`
 to match the exact Android catalog ID. A single-use worker can report
 `workerImage` and the Android ABI directly, and a running one on a Linux machine

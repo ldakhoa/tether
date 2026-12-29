@@ -10,9 +10,10 @@ export const filters = {
   model: 'Exact model or key', minOs: 'Minimum OS', maxOs: 'Maximum OS', pool: 'Pool',
   kind: 'Kind (simulator or emulator)', form: 'Form', capabilities: 'Capabilities, comma-separated',
   serviceTier: 'Service tier', imageTag: 'Android image tag', tag: 'Tags, comma-separated', baseline: 'Saved name or name@version',
+  require: 'Traits (e.g. abi=arm64,form=phone)',
 };
 export const requirements = {
-  require: 'Traits (e.g. abi=arm64,form=phone)', buildId: 'Build ID', sessionId: 'Session ID', revision: 'Revision',
+  buildId: 'Build ID', sessionId: 'Session ID', revision: 'Revision',
 };
 
 export function availabilityPath(view: View, form: FormData, tokenID = '') {
@@ -23,12 +24,18 @@ export function availabilityPath(view: View, form: FormData, tokenID = '') {
     const field = form.get(key);
     if (typeof field === 'string' && field.trim()) query.set(key, field.trim());
   }
+  const location = form.get('deviceLocation');
+  if (typeof location === 'string' && location) {
+    // Leave a second, conflicting requirement for the hub to refuse.
+    query.set('require', [query.get('require'), 'device_location=' + location].filter(Boolean).join(','));
+  }
   const path = view === 'devices' ? '/api/account/devices/explain' : '/api/account/catalog';
   return query.size ? path + '?' + query : path;
 }
 
 interface Model {
   platform: string; kind: string; model: string; osVersion: string;
+  deviceLocation?: 'eu' | 'us'; image?: string; abi?: string | null;
 }
 export interface ModelList {
   items: (Omit<Model, 'model'> & {
@@ -44,7 +51,10 @@ export interface DeviceMatch {
   status: string; reason: string; blockers?: { message: string; retryable: boolean }[];
   missing?: string[]; unknown?: string[]; tags?: string[]; tagSources?: Record<string, string[]>;
   traits?: { abi?: string[]; gpu?: string; form?: string; modelKey?: string; retention?: string };
-  conflicts?: string[]; requirements?: Record<string, { actual: string | string[] | null; source: string; declared?: string }>;
+  declared?: { device_location?: 'eu' | 'us' };
+  conflicts?: string[]; requirements?: Record<string, {
+    actual: string | string[] | null; source: string; declared?: string; stale?: boolean; supported?: boolean;
+  }>;
   saveBaseline?: boolean; madeForBooking?: boolean;
 }
 interface Slots {
@@ -64,15 +74,19 @@ export function slotSummary(slots: Slots) {
     + (slots.left == null ? '' : ' · ' + slots.left + ' more allowed');
 }
 
-export function deviceEvidence(row: Pick<DeviceMatch, 'traits' | 'conflicts' | 'requirements' | 'tags' | 'tagSources'>) {
+export function deviceEvidence(row: Pick<DeviceMatch, 'traits' | 'declared' | 'conflicts' | 'requirements' | 'tags' | 'tagSources'>) {
   const traits = row.traits;
   return [
     'Form · ' + (traits?.form ?? 'Not measured'), 'Processor · ' + (traits?.abi?.join(', ') || 'Not measured'),
     'Graphics · ' + (traits?.gpu ?? 'Not measured'),
+    ...(!row.requirements?.device_location && row.declared?.device_location
+      ? ['Device location · ' + row.declared.device_location.toUpperCase() + ' (operator)'] : []),
     ...[traits?.modelKey, traits?.retention].filter(Boolean),
     ...(row.tags ?? []).map(tag => tag + ' · ' + (row.tagSources?.[tag] ?? ['mac']).join(' + ')),
     ...Object.entries(row.requirements ?? {}).map(([key, value]) =>
-      key + ' · ' + (value.actual ?? 'Unknown') + ' (' + value.source + ')' + (value.declared ? ' · Declared ' + value.declared : '')),
+      key + ' · ' + (value.actual ?? 'Unknown') + ' (' + value.source + ')'
+      + (value.declared ? ' · Declared ' + value.declared : '') + (value.stale ? ' · Stale' : '')
+      + (value.supported === false ? ' · Unsupported request' : '')),
     ...(row.conflicts ?? []).map(key => 'Conflicting values for ' + key),
   ];
 }

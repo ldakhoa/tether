@@ -455,6 +455,98 @@ async fn what_workers_could_make_is_one_list_that_names_no_mac() {
 }
 
 #[tokio::test]
+async fn catalog_and_creation_keep_location_and_runtime_together() {
+    let mut setup = Setup::new("catalog-locations", vec![]).await;
+    let page = PageServer::start("mac").await;
+    let eu = host_token(&setup, "First").await;
+    let us = host_token(&setup, "Second").await;
+    let account = ok(setup.fleet.get("/api/account", &setup.cookie).await);
+    let id = |name: &str| {
+        account["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap()["id"]
+            .clone()
+    };
+    let policy = json!([
+        {"mac":id("First"),"mode":"single_use","tokens":[id("Device")],"device_location":"eu"},
+        {"mac":id("Second"),"mode":"single_use","tokens":[id("Device")],"device_location":"us"},
+    ]);
+    std::fs::write(
+        setup.fleet.state_dir.join("device-pools.json"),
+        policy.to_string(),
+    )
+    .unwrap();
+    setup.fleet.restart().await;
+    let mut other = pixel();
+    other.image = "android-36.default.arm64-v8a".into();
+    let first = Arc::new(Worker::new(vec![pixel(), other.clone()]));
+    let second = Arc::new(Worker::new(vec![pixel()]));
+    let a = connect(&setup.fleet, &eu, &page, first.clone(), Some(PIXELS)).await;
+    let b = connect(&setup.fleet, &us, &page, second.clone(), Some(PIXELS)).await;
+    eventually("three distinct offers", async || {
+        names(&catalog(&setup, "").await).len() == 3
+    })
+    .await;
+    let query = "?platform=android&require=device_location=eu,abi=arm64-v8a";
+    let models = catalog(&setup, query).await;
+    let dashboard = format!("/api/account/catalog{query}");
+    assert_eq!(ok(setup.fleet.get(&dashboard, &setup.cookie).await), models);
+    let offers = models["items"].as_array().unwrap();
+    assert_eq!(offers.len(), 2);
+    assert!(
+        offers
+            .iter()
+            .all(|one| one["deviceLocation"] == "eu" && one["workers"] == 1)
+    );
+    let report = ok(setup
+        .call(
+            "GET",
+            &format!("/api/v1/devices/explain{query}"),
+            Value::Null,
+        )
+        .await);
+    let available = report["creatable"].as_array().unwrap();
+    assert_eq!(available.len(), 2);
+    for image in [pixel().image, other.image] {
+        assert!(
+            available
+                .iter()
+                .any(|one| one["image"] == image && one["deviceLocation"] == "eu")
+        );
+    }
+    for missing in [
+        "gpu=hardware",
+        "isolation=vm",
+        "play_services=yes",
+        "network=private",
+        "egress=system_proxy",
+        "egress=all_traffic",
+        "retention=kept",
+    ] {
+        assert!(names(&catalog(&setup, &format!("{query},{missing}")).await).is_empty());
+    }
+    let impossible = format!("/api/v1/devices/explain{query},egress=all_traffic");
+    let refused = ok(setup.call("GET", &impossible, Value::Null).await);
+    assert!(refused.get("creatable").is_none());
+    assert!(refused["advice"].as_str().unwrap().contains("unsupported"));
+    assert_eq!((first.asked(), second.asked()), (0, 0));
+    let job = booking();
+    let wanted = json!({"match":{"platform":"android","require":"device_location=us","create":true},"waitSeconds":60});
+    ok(setup.ask(&job, wanted).await);
+    let made = setup.reserved(&job).await;
+    assert_eq!(made["device"]["host"], "Second");
+    assert_eq!((first.asked(), second.asked()), (0, 1));
+    setup.cancel(&job).await;
+    second.takes_it_away().await;
+    a.stop().await;
+    b.stop().await;
+    setup.stop().await;
+}
+
+#[tokio::test]
 async fn a_catalog_over_the_limit_says_that_it_was_cut() {
     let setup = Setup::new("catalog-cut", vec![]).await;
     let page = PageServer::start("mac").await;
@@ -490,7 +582,7 @@ async fn a_token_of_another_pool_learns_of_no_catalog() {
     };
     std::fs::write(
         setup.fleet.state_dir.join("device-pools.json"),
-        json!([{"mac": id("Studio"), "mode": "single_use", "tokens": [id("Device")]}]).to_string(),
+        json!([{"mac": id("Studio"), "mode": "single_use", "tokens": [id("Device")],"device_location":"eu"}]).to_string(),
     )
     .unwrap();
     setup.fleet.restart().await;
@@ -502,11 +594,20 @@ async fn a_token_of_another_pool_learns_of_no_catalog() {
     .await;
     let bearer = format!("Bearer {other}");
     let headers = [("authorization", bearer.as_str())];
-    let answer = setup
-        .fleet
-        .send("GET", "/api/v1/catalog", &headers, "")
-        .await;
-    assert_eq!(ok(answer), json!({"items": []}));
+    for query in [
+        "",
+        "?require=device_location=eu",
+        "?require=device_location=us",
+    ] {
+        let path = format!("/api/v1/catalog{query}");
+        let answer = setup.fleet.send("GET", &path, &headers, "").await;
+        assert_eq!(ok(answer), json!({"items": []}));
+    }
+    let explain = async |location: &str| {
+        let path = format!("/api/v1/devices/explain?require=device_location={location}");
+        ok(setup.fleet.send("GET", &path, &headers, "").await)
+    };
+    assert_eq!(explain("eu").await, explain("us").await);
     mac.stop().await;
     setup.stop().await;
 }
@@ -610,7 +711,8 @@ async fn a_booking_gets_the_device_made_for_it_and_nobody_else_does() {
     let asked = "/api/v1/devices/explain?platform=ios&minOs=26.4&maxOs=26.4";
     let report = ok(setup.call("GET", asked, Value::Null).await);
     let could = json!([{"platform": "iOS", "kind": "simulator", "model": "Test iphone-17-pro",
-        "osVersion": "26.4", "open": true}]);
+        "osVersion": "26.4", "open": true, "modelKey": "apple/iphone-17-pro",
+        "image": "com.apple.CoreSimulator.SimRuntime.iOS-26-4", "abi": "arm64"}]);
     assert_eq!(report["creatable"], could, "{report}");
 
     // One that does not allow it is refused, as for any device nobody has.
