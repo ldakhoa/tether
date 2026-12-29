@@ -15,7 +15,11 @@ such as reading logs or running a command in an emulator, is in
   emulator, as if it ran there. Only an emulator that is made for one hold and deleted after it has
   adb ([why](#why-only-a-disposable-emulator)).
 
-All of it belongs to the hold. When it ends for any reason, the Mac stops every transfer, connection
+All of it belongs to the hold. Use the `sessionId` returned for the current connection. A file
+request for another session is refused before it can change this hold's files, adb server or port
+rules.
+
+When the hold ends for any reason, the Mac stops every transfer, connection
 and adb command, closes the ports, deletes the files and only then lets the next person or agent who
 comes through the hub have the device. Files and ports are for simulators and Android emulators; a
 physical device is refused.
@@ -99,11 +103,14 @@ While the device works on `push_app`, `pull_app`, `add_media` or `install`, the 
 device under the capture; an install through files also ends the connection's record of the
 installed build, so a flow checks it again.
 
-The tool never repeats a call. When a call ends without an answer, for example because the hold
-ended, the connection was lost or the agent cancelled the call, the outcome is unknown: call `list`
-and check the device before trying again. A `list` or `get` changes nothing, says so, and can be
-asked again. A cancelled call keeps the hold, except while Fleet MCP was still asking the hub for a
-channel, which ends it.
+The Mac discards an incomplete upload. A replacement takes the old entry's place only after all
+its bytes arrive and the checksum matches. A completed change can still lose its reply. The tool
+never repeats a call. If the outcome is unknown and the hold is still open, call `list` and check
+the device before trying again. A later hold starts with its own empty file list. Copies you
+downloaded to your computer stay there.
+
+A `list` or `get` changes nothing on the Mac and can be asked again. A cancelled call keeps the
+hold, except while Fleet MCP was still asking the hub for a channel, which ends it.
 
 ## A file or a build from a web address
 
