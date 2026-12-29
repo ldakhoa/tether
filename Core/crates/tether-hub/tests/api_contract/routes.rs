@@ -2523,6 +2523,10 @@ fn library() -> Vec<Route> {
         Route::new("GET /api/v1/builds/:id/preview")
             .call(Admin, "/api/v1/builds/999999/preview", 404)
             .calls(&[Viewer, ViewToken, Admin], "/api/v1/builds/{build}/preview", 200),
+        Route::new("GET /api/v1/builds/:id/deletion-preview")
+            .call(Admin, "/api/v1/builds/0/deletion-preview", 400)
+            .call(Admin, "/api/v1/builds/999999/deletion-preview", 404)
+            .calls(&[Admin, Developer, Qa], "/api/v1/builds/{build}/deletion-preview", 200),
         Route::new("PATCH /api/v1/builds/:id")
             .call(Admin, "/api/v1/builds/999999", 404)
             .json(json!({}))

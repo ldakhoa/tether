@@ -11,6 +11,8 @@ use super::format::duration;
 pub struct Snapshot {
     #[serde(default, rename = "pinchRef")]
     pub pinch_ref: bool,
+    #[serde(default, rename = "checkedTap")]
+    pub checked_tap: bool,
     #[serde(default, rename = "scrollSearch")]
     pub scroll_search: bool,
     pub screen: Screen,
@@ -81,6 +83,15 @@ pub struct Center {
     pub horizontal: f64,
     #[serde(rename = "y")]
     pub vertical: f64,
+}
+
+/// A stable name for a state check, without a temporary ref or the value
+/// being checked. Remember the row as well for a positional selector.
+#[derive(PartialEq)]
+pub(super) struct Control {
+    role: String,
+    id: Option<String>,
+    row: Option<(Option<String>, f64, f64)>,
 }
 
 impl Element {
@@ -186,6 +197,20 @@ impl Selector {
                 .as_deref()
                 .is_some_and(|value| fold(value) == wanted))
         .then_some(3)
+    }
+
+    pub(super) fn control(&self, item: &Element) -> Control {
+        Control {
+            role: role_key(&item.role),
+            id: item.identifier.clone(),
+            row: (self.index.is_some() || item.identifier.is_none()).then(|| {
+                (
+                    item.label.clone(),
+                    item.center.horizontal,
+                    item.center.vertical,
+                )
+            }),
+        }
     }
 
     pub(super) fn matched_label(&self, element: &Element) -> bool {
@@ -428,6 +453,7 @@ mod tests {
             .collect();
         Snapshot {
             pinch_ref: false,
+            checked_tap: false,
             scroll_search: false,
             elements,
             screen: Screen {

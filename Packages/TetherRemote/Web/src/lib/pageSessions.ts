@@ -130,6 +130,12 @@ export class PageSessions {
         if (pending && !this.#listed.has(pending.deviceId)) this.question.set(null);
       }),
       connection.on('sessionEnded', (ended: SessionEndedMessage) => {
+        // A notice can precede the new roster. At reconnect, a queued notice
+        // from an older hold can also follow the current one.
+        const current = this.book.session(ended.deviceId);
+        if (current?.holder.kind === 'you' && ended.atMs >= current.sinceMs) {
+          this.#controls.delete(ended.deviceId);
+        }
         this.#opening.delete(ended.deviceId);
         this.#invalidateTakeOver(ended.deviceId);
         if (this.question.getSnapshot()?.deviceId === ended.deviceId) this.question.set(null);

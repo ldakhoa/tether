@@ -40,6 +40,8 @@ pub(super) fn describe(shared: &Shared, hash: &str) -> Response<Body> {
         "leaseMax": limits.lease_max,
         "leaseIdle": limits.lease_idle,
         "devicesPerAccount": limits.devices_per_account,
+        "iosDevicesPerAccount": limits.ios_devices_per_account,
+        "androidDevicesPerAccount": limits.android_devices_per_account,
         "queuePerAccount": limits.queue_per_account,
         "queuePerMac": limits.queue_per_mac,
     });

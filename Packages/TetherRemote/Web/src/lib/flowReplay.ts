@@ -1,8 +1,8 @@
 import type { Connection } from './connection.ts';
-import { STEP_LIMIT, isPress, matchTargets, rotations, viewport } from './flowCapture.ts';
+import { STEP_LIMIT, isPress, matchTargets, pressHit, relativePlace, rotations, viewport } from './flowCapture.ts';
 import type { CaptureScreen, FlowCapture, ListScroll, Press, ReplayStep } from './flowCapture.ts';
 import type { ObservedChecks } from './flowChecks.ts';
-import { changes, effectSample, readChanges } from './flowEffects.ts';
+import { changes, effectSample, readChanges, transition } from './flowEffects.ts';
 import type { Change } from './flowEffects.ts';
 import { canTakePicture, skipPicture, takePicture } from './flowPictures.ts';
 import type { FrameSource, Mismatch } from './flowPictures.ts';
@@ -32,10 +32,15 @@ type Transport = Pick<Connection, 'request'>;
 export interface StepResult {
   status: 'passed' | 'failed';
   elapsed_ms: number;
-  evidence: { reach?: 'delivered' | 'verified' | 'unchecked'; effect?: 'confirmed' | 'failed' };
+  evidence: {
+    reach?: 'delivered' | 'verified' | 'unchecked'; effect?: 'confirmed' | 'failed';
+    state_change?: 'already_satisfied' | 'changed' | 'refused' | 'uncertain' | 'failed';
+  };
   message?: string;
   unmetIndices?: number[];
   id?: string;
+  at?: [number, number];
+  checked?: boolean;
   listScroll?: ListScroll;
   repairs?: string[];
   observed?: Change[] | null;
@@ -120,21 +125,35 @@ async function timedTree(connection: Transport, deviceId: string, signal: AbortS
 }
 
 export function matchPress(press: Press, tree: ElementTree, screen: CaptureScreen): string | undefined {
+  return matchedTarget(press, tree, screen)?.id;
+}
+
+function matchedTarget(press: Press, tree: ElementTree, screen: CaptureScreen) {
   const point = 'tap' in press ? press.tap : press.long_press.target;
   if (!Array.isArray(point) || !press.viewport) return;
   const [width, height] = viewport(screen);
   if (width !== press.viewport[0] || height !== press.viewport[1]
     || tree.screen.width !== width || tree.screen.height !== height || tree.omitted) return;
-  const hits = matchTargets(tree, screen).filter(({ frame }) => point[0] >= frame.x && point[0] < frame.x + frame.width
-    && point[1] >= frame.y && point[1] < frame.y + frame.height);
-  if (hits.length !== 1 || !hits[0].id || hits[0].frame.width * hits[0].frame.height > 0.5) return;
-  return hits[0].id;
+  const hit = pressHit(matchTargets(tree, screen), point);
+  if (!hit?.id || hit.frame.width * hit.frame.height > 0.5) return;
+  const at = relativePlace(hit.frame, point);
+  return { id: hit.id, ...(at && { at }) };
 }
 
 function resultOf(value: StepResult, step: ReplayStep): StepResult {
   if (!value || !['passed', 'failed'].includes(value.status) || !Number.isSafeInteger(value.elapsed_ms) || value.elapsed_ms < 0
     || !value.evidence || typeof value.evidence !== 'object' || Array.isArray(value.evidence)) throw new Error('Invalid step result');
-  const { reach, effect } = value.evidence;
+  const { reach, effect, state_change } = value.evidence;
+  const intent = typeof step === 'object' && ('turn_on' in step || 'turn_off' in step || 'turnOn' in step || 'turnOff' in step);
+  if (intent) {
+    const valid = value.status === 'passed'
+      ? (state_change === 'already_satisfied' && reach === undefined && effect === undefined)
+        || (state_change === 'changed' && reach === 'verified' && effect === 'confirmed')
+      : (state_change === 'refused' && reach === undefined && effect === undefined)
+        || (state_change === 'failed' && reach === 'verified' && effect === 'failed')
+        || (state_change === 'uncertain' && (reach === undefined || reach === 'verified') && effect === undefined);
+    if (!valid) throw new Error('Could not verify the switch result');
+  } else if (state_change !== undefined) throw new Error('Unexpected switch result');
   if (value.status === 'passed' && typeof step === 'object') {
     if ((isPress(step) || 'pinch' in step || 'swipe' in step) && !reach) throw new Error('Missing touch receipt');
     if (isPress(step) && step.expect && effect !== 'confirmed') throw new Error('Missing change result');
@@ -143,7 +162,7 @@ function resultOf(value: StepResult, step: ReplayStep): StepResult {
     || (effect !== undefined && !['confirmed', 'failed'].includes(effect)) || (effect === 'failed' && value.status === 'passed')) {
     throw new Error('Invalid step evidence');
   }
-  return { status: value.status, elapsed_ms: value.elapsed_ms, evidence: { reach, effect },
+  return { status: value.status, elapsed_ms: value.elapsed_ms, evidence: { reach, effect, ...(state_change && { state_change }) },
     message: value.status === 'failed' && typeof value.message === 'string' ? value.message.slice(0, 250) : undefined };
 }
 
@@ -262,15 +281,16 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
       const press = isPress(step) ? step : null;
       const find = mode === 'match' && press?.viewport && !privateFlow;
       const sample = observe && press && !privateFlow;
-      let id: string | undefined;
+      let match: ReturnType<typeof matchedTarget>;
+      const observingSince = performance.now();
       let listScroll: ListScroll | undefined;
       let before: ReturnType<typeof effectSample> = null;
       if (press && (find || sample)) {
         const tree = await readTree(connection, deviceId);
         if (!active()) return 'stopped';
-        if (find) id = matchPress(press, tree, screen());
+        if (find) match = matchedTarget(press, tree, screen());
         if (previousSwipe && 'tap' in press) {
-          const target = Array.isArray(press.tap) ? id : 'id' in press.tap ? press.tap.id : undefined;
+          const target = Array.isArray(press.tap) ? match?.id : 'id' in press.tap ? press.tap.id : undefined;
           if (target && matchTargets(tree, screen()).some(candidate => candidate.id === target)) {
             listScroll = previousSwipe(tree, target);
           }
@@ -305,12 +325,20 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
         }
       }
       if (result.status === 'passed') {
-        if (id) result.id = id;
+        if (match) Object.assign(result, match);
         if (listScroll) result.listScroll = listScroll;
         if (sample && !before) result.observed = null;
         if (before) {
           progress({ index, phase: 'observing' });
-          result.observed = await readChanges(before, () => readTree(connection, deviceId), active, wait).catch(() => null);
+          const initial = before;
+          result.observed = await readChanges(initial, () => readTree(connection, deviceId), active, wait, undefined,
+            (after, later) => {
+              if (mode === 'match' && source && press && 'tap' in press && 'id' in press.tap) {
+                const change = transition(press.tap.id, initial, after, later, performance.now() - observingSince);
+                const checked = source.matchedSwitch(press, change, result.evidence.reach);
+                if (checked !== undefined) result.checked = checked;
+              }
+            }).catch(() => null);
         }
       } else if (privateFlow) {
         result.message = 'The step failed. Check the device and the private input.';

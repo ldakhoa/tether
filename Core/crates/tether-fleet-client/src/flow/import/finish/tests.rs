@@ -133,7 +133,7 @@ fn tell(answers: &[&str], results: Vec<Ran>, secrets: &Bindings, limit: Duration
         head: "app_id: com.example.Notes\nsteps:\n",
         opening: &[json!("launch")],
         clean: &[json!("clear_state"), json!("launch")],
-        assertions: &BTreeSet::from([2]),
+        assertions: &BTreeMap::from([(2, Some(json!({"visible":{"id":"home"}})))]),
         source: SOURCE,
         first: format!("{SOURCE}\nthe value hunter2\n"),
         secrets,

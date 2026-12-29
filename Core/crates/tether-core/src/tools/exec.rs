@@ -102,6 +102,8 @@ pub(super) struct CallReport {
     /// read: a fact of the call, never read off its message, which can repeat text the agent chose
     /// (what a fill typed, say).
     refused: OnceLock<String>,
+    /// How much people had used the device when the call opened it, before it read the screen.
+    pub(super) person_input: OnceLock<u64>,
     /// When the call went to the device, right after the holder's last ask before it.
     pub(super) dispatched: OnceLock<tokio::time::Instant>,
 }
@@ -212,6 +214,9 @@ pub struct Executor<'a> {
     pub owner: crate::temporary::Owner,
     /// Whose refs the call reads and uses (see [`ax_refs::RefOwner`]).
     pub(super) refs: &'a ax_refs::RefOwner,
+    /// How much people had used the device when the caller last saw its screen; `None` when it
+    /// never did, or when nobody else can use the device meanwhile.
+    pub(super) last_look: Option<u64>,
     /// Whether `read_app_file` hands the file back instead of saving it on this Mac.
     pub returns_app_files: bool,
     /// The hold's file of a lease operation ([`super::lease_operation`]), if this is one.
@@ -386,6 +391,11 @@ impl Executor<'_> {
             ToolCall::Web(call) => {
                 let device = require(device)?;
                 self.before_input(&device.id).await?;
+                if let super::webview::WebCall::Element { .. } = call
+                    && let Ok(session) = self.host.registry.session(&device.id).await
+                {
+                    self.note_person_input(session.as_ref());
+                }
                 return super::webview::run(self.host, device, call).await;
             }
             ToolCall::Buffer(call) => {
@@ -455,6 +465,7 @@ impl Executor<'_> {
             self.before_input(&device.id).await?;
         }
         let session = session.as_ref();
+        self.note_person_input(session);
         if call.lands_a_touch() {
             session.prepare_for_input();
         }
@@ -591,6 +602,21 @@ impl Executor<'_> {
                         let proof =
                             super::tap::known_button(self.host, self.refs, session, t).await?;
                         self.resolve(session, &device.id, t, proof).await?
+                    }
+                    super::call::TapRequest::Checked {
+                        reference,
+                        expected,
+                    } => {
+                        let found = self
+                            .resolve_ref(session, &device.id, reference, None, Some(*expected))
+                            .await?;
+                        self.before_input(&device.id).await?;
+                        (
+                            found.point,
+                            format::point(found.point),
+                            found.note,
+                            Self::receipt(found.point, found.verified),
+                        )
                     }
                     super::call::TapRequest::Intent(intent) => {
                         let (point, at, note, verified) =
@@ -1833,6 +1859,26 @@ impl Executor<'_> {
         Ok(ToolOutput::text(text).with_summary(summary))
     }
 
+    /// Keeps the count from before the call reads the screen, so that a touch during the read
+    /// counts as one the caller has not seen.
+    fn note_person_input(&self, session: &dyn DeviceSession) {
+        let _ = self
+            .report
+            .person_input
+            .set(self.host.person_input.count(session));
+    }
+
+    /// Refuses a touch at bare coordinates once a person used the device after the caller's last
+    /// look at it: see [`super::person_input`].
+    fn unused_since_last_look(&self, session: &dyn DeviceSession) -> Result<(), ToolFailure> {
+        match self.last_look {
+            Some(seen) if seen != self.host.person_input.count(session) => {
+                Err(ToolFailure::Failed(super::person_input::USED_SINCE.into()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The point to touch, how to name it ("\"Sign In\" at (201, 295)"), and a note to append.
     async fn resolve(
         &self,
@@ -1846,6 +1892,7 @@ impl Executor<'_> {
         let leased = self.virtual_lease.is_some();
         let (point, at, note, verified) = match target {
             TapTarget::Point(point) => {
+                self.unused_since_last_look(session)?;
                 return Ok((*point, format::point(*point), String::new(), String::new()));
             }
             TapTarget::Ref(reference) | TapTarget::RefAt(reference, _) => {
@@ -1854,7 +1901,7 @@ impl Executor<'_> {
                     _ => None,
                 };
                 let found = self
-                    .resolve_ref(session, device_id, reference, place)
+                    .resolve_ref(session, device_id, reference, place, None)
                     .await?;
                 let at = format!(
                     "{reference} {} at {}",
@@ -1924,6 +1971,7 @@ impl Executor<'_> {
         device_id: &str,
         reference: &str,
         place: Option<[f64; 2]>,
+        if_checked: Option<bool>,
     ) -> Result<RefTouch, ToolFailure> {
         let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
         let id = ax_refs::lock(&self.host.ax_refs, self.refs)
@@ -1933,7 +1981,7 @@ impl Executor<'_> {
             .map_err(failure)?;
         // Whoever leases the device over the network gets a receipt for the point touched, which
         // always takes the second full look at the screen.
-        let known = if self.virtual_lease.is_some() || place.is_some() {
+        let known = if self.virtual_lease.is_some() || place.is_some() || if_checked.is_some() {
             None
         } else {
             super::tap::known_ref(self.host, self.refs, session, id).await?
@@ -1990,7 +2038,11 @@ impl Executor<'_> {
         if !element.is_enabled {
             return Err(ToolFailure::Failed(reach::DISABLED.into()));
         }
-        let rest = reach::Rest::confirmed(unmoved);
+        let rest = match if_checked {
+            Some(expected) if unmoved => reach::Rest::Checked(expected),
+            Some(_) => return Err(ToolFailure::Failed(reach::UNSTABLE.into())),
+            None => reach::Rest::confirmed(unmoved),
+        };
         let (point, verified) = match place {
             Some(place) => reach::touch_at(session, element, clip, place, rest).await?,
             None => reach::touch(session, element, clip, wanted, rest).await?,
@@ -2019,7 +2071,7 @@ impl Executor<'_> {
                     TapTarget::Ref(reference) => {
                         // A ref takes the checks a tap by ref takes; its point is the confirmed one.
                         let found = self
-                            .resolve_ref(session, device_id, reference, None)
+                            .resolve_ref(session, device_id, reference, None, None)
                             .await?;
                         let name =
                             format!("{reference} {}", ui::display_name_with_role(&found.element));

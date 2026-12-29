@@ -321,7 +321,9 @@ final class MirrorModel {
             }
         }
         followActiveDisplay(of: session)
+        let device = session.device.id
         input = InputPipeline { [weak self] event in
+            if !event.onlyMoves { PersonInput.shared.note(device) }
             do {
                 switch event {
                 // A person's touches: delivered at once, and on a real device a lift does not
@@ -501,6 +503,7 @@ final class MirrorModel {
         guard let session else { return "\(device.name) is not connected." }
         guard screenState == .available else { return "Unlock the device before typing text." }
         do {
+            PersonInput.shared.note(session.device.id)
             try await session.typeText(text)
             return nil
         } catch {
@@ -545,6 +548,7 @@ final class MirrorModel {
         guard canTouchFingerprint, let session else { return }
         Task {
             do {
+                PersonInput.shared.note(session.device.id)
                 try await session.send(.fingerprintTouch(finger: finger))
             } catch {
                 show(Notice(title: "Couldn’t Touch the Sensor", message: error.localizedDescription, isError: true))
@@ -587,6 +591,7 @@ final class MirrorModel {
     /// Turns the device to `orientation` (the Rotate menu).
     func rotate(to orientation: DeviceOrientation) {
         guard let session, canRotate else { return }
+        PersonInput.shared.note(deviceID)
         Task {
             do {
                 try await session.setOrientation(orientation)
@@ -637,6 +642,7 @@ final class MirrorModel {
                     }
                     try Task.checkCancellation()
                     self?.pendingFold = frame.request
+                    PersonInput.shared.note(session.device.id)
                     try await session.fold(frame.request)
                     let state = try? await session.postureState()
                     guard let self, !Task.isCancelled else { return }

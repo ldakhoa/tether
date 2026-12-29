@@ -112,6 +112,7 @@ struct BiometricsCard: View {
     }
 
     private func send(_ sensor: SimulatorBiometric, _ value: String) {
+        PersonInput.shared.note(session.device.id)
         Task { await operation.run { try await session.utility(sensor.rawValue, value: value) } }
     }
 }
@@ -222,6 +223,7 @@ struct SplitViewCard: View {
     }
 
     private func perform(_ action: String) {
+        PersonInput.shared.note(session.device.id)
         Task { await operation.run { try await session.controlSplitView(action: action) } }
     }
 }

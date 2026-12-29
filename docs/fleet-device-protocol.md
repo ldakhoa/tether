@@ -114,7 +114,7 @@ Requests and replies refuse unknown fields. The tools a client can send, and the
 | `shutdown_device` | none |
 | `query_ui_tree` | none (the screen's elements with refs such as "@e3"), or only `reach`: an array of targets to check |
 | `screenshot` | `format`: "png" or "jpeg" |
-| `tap` | one target: `x` and `y`, `label`, `identifier` or `ref`; optional `holdMs` (1 to 60000) for a long press, and `at`: [0.9,0.5] for a place inside the element, as fractions of its width and height (not with `x` and `y`) |
+| `tap` | Use `x` and `y`, `label`, `identifier` or `ref`. Optional `holdMs` (1 to 60000) gives a long press. With an element, `at` [0.9,0.5] sets the position as fractions of its width and height. For a guarded press send only `ref` and `if_checked` (true or false). |
 | `double_tap` | `x` and `y`, or `ref`, with an optional `at` as for a tap |
 | `swipe` | `from_x`, `from_y`, `to_x`, `to_y`, optional `duration_ms` |
 | `pinch` | `x` and `y`, or `ref`; `scale`, optional `duration_ms` |
@@ -162,6 +162,12 @@ Requests and replies refuse unknown fields. The tools a client can send, and the
 | `read_crash_report` | `id` from the list, or `latest` (true) with optional `app` and `wait_seconds`; optional `raw` (true or false) |
 | `save_baseline` | `name`: a new version such as "shop@1" that keeps this disposable device ([Save the device you hold](fleet-disposable-workers.md#save-the-device-you-hold)), as told below |
 | `disconnect_device` | none: release the device and end the booking |
+
+Use `if_checked` with the **current** state of a switch or checkbox from `query_ui_tree`.
+The Mac checks the ref, state and hit target before pressing. Read the control again to
+verify the result. If the request fails or the connection drops, inspect the device
+before deciding what to do. Never fall back to an unguarded press. Fleet MCP clients
+can set the desired state through a [flow](flows.md) with `turn_on` or `turn_off`.
 
 The hub can add tools and arguments; an older hub answers an unknown one with `failed`. A Mac that is
 older than `open_url`, `terminate_app`, `restart_with_build` or `save_baseline`, or than builds for lab phones, is

@@ -616,8 +616,10 @@ struct BrowserAccessTests {
         for host in ["evil.example:\(loop.httpPort)", "192.0.2.4:\(loop.httpPort)", "localhost.:\(loop.httpPort)", "", "user@localhost", "localhost:0"] {
             #expect(try await loop.get("/", host: host).status == 403, "\(host)")
         }
-        // The loopback names under any port: an SSH forward may use another one.
-        for host in ["localhost", "localhost:\(loop.httpPort &+ 1)", "[::1]:\(loop.httpPort)", "127.0.0.1:8080"] {
+        // An SSH forward may use another port. Adding one to a listener on 65535
+        // would wrap to the invalid port zero checked above.
+        let forwardedPort = loop.httpPort == 8080 ? 8081 : 8080
+        for host in ["localhost", "localhost:\(forwardedPort)", "localhost:65535", "[::1]:\(loop.httpPort)", "127.0.0.1:8080"] {
             #expect(try await loop.get("/", host: host).status == 200, "\(host)")
         }
         #expect(try await loop.get("/", host: "LOCALHOST:\(loop.httpPort)").status == 200)
