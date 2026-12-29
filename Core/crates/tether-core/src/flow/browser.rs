@@ -270,6 +270,7 @@ pub async fn replay(
                 report["kind"] = json!(problem.kind);
                 if step.name == "type" {
                     match problem.message.as_str() {
+                        super::AUTO_REPLACEMENT_REFUSED => report["reason"] = json!("typing-replacement-refused"),
                         super::PASTE_UNCHANGED => report["reason"] = json!("paste-unchanged"),
                         super::TYPING_UNCHANGED => report["reason"] = json!("typing-unchanged"),
                         super::TYPING_UNFOCUSED => report["reason"] = json!("typing-unfocused"),

@@ -240,6 +240,10 @@ final class SessionAdapter: FfiSessionHost {
         await observe(.key, action: "Key press", at: start)
     }
 
+    func checkAutoReplacement(text: String) async throws {
+        try await bridging { try await session.checkAutoReplacement(text) }
+    }
+
     func typeText(text: String) async throws {
         try await prepareScreen()
         let start = Date()

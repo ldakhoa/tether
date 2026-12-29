@@ -365,6 +365,12 @@ pub trait DeviceSession: Send + Sync {
         Ok(())
     }
 
+    /// Refuse a known unsupported automatic replacement before the caller clears the field.
+    /// This check sends no input. The edit itself may still fail.
+    async fn check_auto_replacement(&self, _text: &str) -> DeviceResult<()> {
+        Ok(())
+    }
+
     /// Types into whatever has keyboard focus.
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
         let Some(strokes) = keystrokes_for(text) else {

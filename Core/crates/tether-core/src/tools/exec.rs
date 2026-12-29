@@ -927,7 +927,9 @@ impl Executor<'_> {
                 typing,
             } => {
                 let before = session.ui_tree().await.ok();
-                self.before_input(&device.id).await?;
+                let automatic = *clear && *typing == TypingRoute::Auto && hardware.is_none();
+                self.before_typing(session, &device.id, automatic.then_some(text))
+                    .await?;
                 type_text(
                     session,
                     before,
@@ -2055,8 +2057,10 @@ impl Executor<'_> {
                     Duration::from_millis(250)
                 };
                 pause(focus).await?;
-                self.before_input(device_id).await?;
-                if field.clear && needs_clear {
+                let replace = field.clear && needs_clear;
+                self.before_typing(session, device_id, replace.then_some(&field.text))
+                    .await?;
+                if replace {
                     clear_with_layout(session, KeyboardLayout::Us, self, device_id).await?;
                 }
                 session.type_text(&field.text).await?;
@@ -2148,6 +2152,22 @@ impl Executor<'_> {
         }
         let _ = self.report.withheld.set(sentence.clone());
         Ok(self.withheld_call(parsed, &sentence))
+    }
+
+    /// Some automatic routes can fail before a single key is sent. Ask before Select All,
+    /// then check the holder again after any lookup of the foreground app.
+    async fn before_typing(
+        &self,
+        session: &dyn DeviceSession,
+        device_id: &str,
+        replacement: Option<&str>,
+    ) -> Result<(), ToolFailure> {
+        let ready = match replacement {
+            Some(text) => session.check_auto_replacement(text).await,
+            None => Ok(()),
+        };
+        self.before_input(device_id).await?;
+        ready.map_err(ToolFailure::from)
     }
 
     /// Ask after targeting and before each separate input. A refusal at this point

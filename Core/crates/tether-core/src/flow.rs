@@ -15,6 +15,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+const AUTO_REPLACEMENT_REFUSED: &str = "The simulator sandbox blocks automatic typing for this text. The field was not cleared. Use keys for US keyboard input.";
 const PASTE_UNCHANGED: &str =
     "The focused field did not change after Paste. Check the field before trying again.";
 const TYPING_UNCHANGED: &str =
@@ -39,6 +40,7 @@ pub(crate) const KEYS_US_ONLY_SANDBOX: &str = "Typing with keys enters US keyboa
 
 pub fn paste_warning(tool: &str, message: &str) -> Option<&'static str> {
     match (tool, message) {
+        ("type_text", AUTO_REPLACEMENT_REFUSED) => Some(AUTO_REPLACEMENT_REFUSED),
         ("type_text", PASTE_UNCHANGED) => Some(PASTE_UNCHANGED),
         ("type_text", TYPING_UNCHANGED) => Some(TYPING_UNCHANGED),
         ("type_text", TYPING_UNFOCUSED) => Some(TYPING_UNFOCUSED),
