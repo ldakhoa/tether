@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { runFlow, verifyTyped } from './customer.mjs'
+import { flows, runFlow, verifyTyped } from './customer.mjs'
 import { Fleet } from './fleet.mjs'
 import { commandsInUnit, emulatorHelper, final, firewallTable, Scrubber, shownWords, Steps, until } from './steps.mjs'
 
@@ -9,6 +11,53 @@ const quiet = options => {
     const lines = []
     return { lines, steps: new Steps({ say: line => lines.push(line), ...options }) }
 }
+
+test('a CI sign-in error shows only a fixed stage, without repeating the action', async t => {
+    const marker = 'private marker\n::error::hidden'
+    const prefix = ['launch', 'visible', 'tap', 'type'].map(name => ({ name, status: 'passed', note: marker }))
+    const failed = { status: 'failed', problem: { kind: 'environment', message: marker }, steps: [] }
+    const report = (flow, fields) => JSON.stringify({ exit_code: 2, flows: [flow], ...fields })
+    const cases = [
+        [report(failed), 'before device assignment'],
+        [report({ ...failed, device: marker }), 'assigned, before launch'],
+        ...prefix.map(({ name }, i) => [report({ ...failed, device: marker,
+            steps: [...prefix.slice(0, i), { name, status: 'failed' }] }), name]),
+        [report({ ...failed, device: marker, steps: [{ name: 'launch', status: 'failed' }] },
+            { release_unconfirmed: true }), 'launch, release unconfirmed'],
+        [report({ status: 'passed', device: marker, steps: prefix }, { release_unconfirmed: true }), 'steps passed, release unconfirmed'],
+        [report({ ...failed, attempts: [{}] }), 'unknown stage'],
+        [report({ ...failed, device: null }), 'unknown stage'],
+        [report({ ...failed, steps: [{ name: 'launch', status: 'failed' }] }), 'unknown stage'],
+        [report(failed, { diagnostic: 'a'.repeat(1 << 20) }), 'unknown stage'],
+        [report({ ...failed, steps: [{ name: 'type', status: 'failed' }] }), 'unknown stage'],
+        [report({ ...failed, steps: [{ name: 'launch', status: marker }] }), 'unknown stage'],
+        [report({ ...failed, steps: [{ name: marker, status: 'failed' }] }), 'unknown stage'],
+        [report(failed, { exit_code: 1 }), 'unknown stage'],
+        [report(failed, { flows: [failed, failed] }), 'unknown stage'],
+        [marker, 'unknown stage'],
+        ['', 'unknown stage'],
+    ]
+    for (const [result, stage] of cases) {
+        const folder = mkdtempSync(join(tmpdir(), 'ci-sign-in-'))
+        t.after(() => rmSync(folder, { recursive: true, force: true }))
+        mkdirSync(join(folder, 'client'))
+        let calls = 0
+        const fleet = { folder, logs: folder, programs: {}, scrubber: new Scrubber(), run(_, { env }) {
+            calls++
+            const path = join(folder, 'results')
+            writeFileSync(path, result)
+            writeFileSync(env.GITHUB_OUTPUT, 'exit-code=2\n' + (result ? `results=${path}\n` : ''))
+            return { status: 2, text: marker }
+        } }
+        const onlySignIn = { run: (id, _, options, work) => id === 'ci-pass' && work() }
+        await assert.rejects(flows(fleet, onlySignIn, {}), error => {
+            assert.equal(error.message.split('\n')[0], `Fleet sign-in exited 2 (${stage}).`)
+            assert.doesNotMatch(error.message, /private marker|::error::/)
+            return true
+        })
+        assert.equal(calls, 1)
+    }
+})
 
 test('the worker uses the requested emulator profile and defaults to phone', async t => {
     const old = process.env.CHECK_PROFILE
