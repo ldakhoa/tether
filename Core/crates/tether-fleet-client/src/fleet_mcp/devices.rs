@@ -2405,6 +2405,48 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_cli_and_mcp_keep_the_same_refusal_and_recovery_fields() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../Scripts/fixtures/fleet-client-contracts.json"
+        );
+        let cases: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for case in cases {
+            let code = Code::parse(case["code"].as_str().unwrap()).unwrap();
+            assert_eq!(case["retryable"], code.retryable(), "{case}");
+            let status = case["httpStatus"]
+                .as_u64()
+                .map(|n| u16::try_from(n).unwrap());
+            let refusal = Refusal::read(status.unwrap_or_default(), case.to_string().as_bytes());
+            let message = code.meaning();
+            let reply = coded(message, &refusal);
+            assert_eq!(reply.is_error, Some(true));
+            let mcp = reply.structured_content.unwrap();
+            let cli = match status {
+                Some(status) => {
+                    assert!(code.statuses().contains(&status), "{case}");
+                    crate::problem::Problem::answered(status, refusal, message)
+                }
+                None => crate::problem::Problem::of_call(Some(refusal), message),
+            }
+            .json();
+            assert_eq!(cli["exitStatus"], case["exitStatus"], "{case}");
+            assert_eq!(cli["message"], message);
+            assert_eq!(mcp["error"], message);
+            for key in [
+                "code",
+                "retryable",
+                "outcome",
+                "requiredVersion",
+                "retryAfterSeconds",
+            ] {
+                assert_eq!(cli[key], case[key], "{key} in {case}");
+                assert_eq!(mcp[key], case[key], "{key} in {case}");
+            }
+        }
+    }
+
     fn keyboard_access() -> FleetDeviceAccess {
         FleetDeviceAccess {
             files: None,
