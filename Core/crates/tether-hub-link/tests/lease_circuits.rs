@@ -64,7 +64,7 @@ impl HostActions for Mac {
             }
             .into(),
             platform: "iOS".into(),
-            os_version: None,
+            os_version: lab.as_ref().map(|_| "17.0".into()),
             service_tier: None,
             worker_image: None,
             capabilities: Default::default(),
