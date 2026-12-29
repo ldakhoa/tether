@@ -507,8 +507,11 @@ parked.
 A worker that stopped between creating its device and logging it leaves a device without a logged
 ID, which the supervisor does not remove. The slot is parked, and after a restart the log says
 `restart_recovery_failed` with `Slot 2's simulator is not the one its worker created. Inspect it by
-hand.` (or `Android device`). `tether-fleet worker recover <file> 2` shows the device and says that
-no ID was logged; `--apply` removes it once you have looked.
+hand.` (or `Android device`). `tether-fleet worker recover <file> 2` shows the device. Even after
+inspection, `--apply` refuses to remove a guest without a matching worker record or log. Keep the
+slot parked until its owner can establish what happened. After the owner removes the guest
+independently, [inspect the slot again](fleet-operations.md#a-parked-worker-slot) and use the
+new preview to finish cleanup.
 
 ### What the hub learns from the supervisor
 

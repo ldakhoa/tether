@@ -54,7 +54,8 @@ const HELP: &str = "Usage: tether-fleet worker <command> <workers-file> [options
                                    SIGTERM drains
   status <file>                    Show each slot, the limits and what fills next
   forget <file> [<baseline>]       Forget learned usage and learned kinds, for one baseline or all
-  recover <file> <slot> [--apply]  Inspect a parked slot; --apply removes its one guest and frees it
+  recover <file> <slot> [--apply [--expect <preview>]]
+                                   Inspect a parked slot, then apply the checked cleanup
   empty <file> [--platform ios|android] [--apply]
                                    Stop this pool's workers, end their leases and recover the slots
   serve --hub <origin> --state-dir <path> --fleet-worker-pool <path> [options]
@@ -129,11 +130,26 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let json = args.iter().any(|arg| arg == "--json");
     let apply = args.iter().any(|arg| arg == "--apply");
     let mut platform = None;
+    let mut expected = None;
     let mut words = Vec::new();
     let mut iter = args.iter().map(String::as_str);
     while let Some(word) = iter.next() {
         match word {
             "--json" | "--apply" => {}
+            "--expect" => {
+                let value = iter.next().unwrap_or_default();
+                if expected.is_some()
+                    || value.len() != 16
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                {
+                    return Err(
+                        "Give --expect once with the 16 lowercase hex digits from the recovery preview.".into(),
+                    );
+                }
+                expected = Some(value);
+            }
             "--platform" => {
                 platform = Some(match iter.next() {
                     Some("ios") => Platform::Ios,
@@ -155,6 +171,9 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         return Err(HELP.into());
     };
     let usage = |ok: bool| if ok { Ok(()) } else { Err(HELP.to_string()) };
+    if expected.is_some() && (*command != "recover" || !apply) {
+        return Err("Use --expect only with worker recover --apply.".into());
+    }
     let path = Path::new(file);
     match *command {
         "check" => {
@@ -183,8 +202,12 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                 .parse::<u8>()
                 .map_err(|_| "Give the slot as a number.".to_string())?;
             let file = WorkersFile::load(path)?;
-            let lines = recover::recover(&file, slot, apply, &recover::System)?;
-            report(&lines, json, true, apply);
+            let result = recover::review(&file, slot, apply, expected, &recover::System)?;
+            if json {
+                print_json(&json!(result));
+            } else {
+                println!("{}", result.lines.join("\n"));
+            }
             Ok(exit::OK)
         }
         "empty" => {
@@ -965,6 +988,33 @@ mod tests {
                 .unwrap_err()
                 .starts_with("Usage: tether-fleet worker")
         );
+    }
+
+    #[test]
+    fn only_an_apply_to_one_parked_slot_takes_a_single_preview_id() {
+        let id = "a0123456789bcdef";
+        let invalid = |args: &[&str]| {
+            let args = args.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+            let error = run(&args).unwrap_err();
+            assert!(error.contains("--expect"), "{error}");
+        };
+        for value in [
+            "",
+            "short",
+            "0123456789abcdef0",
+            "a123456789abcdef-",
+            "0123456789abcdeZ",
+        ] {
+            invalid(&[
+                "worker", "recover", "file", "1", "--apply", "--expect", value,
+            ]);
+        }
+        invalid(&["worker", "recover", "file", "1", "--apply", "--expect"]);
+        invalid(&[
+            "worker", "recover", "file", "1", "--apply", "--expect", id, "--expect", id,
+        ]);
+        invalid(&["worker", "recover", "file", "1", "--expect", id]);
+        invalid(&["worker", "empty", "file", "--apply", "--expect", id]);
     }
 
     #[test]
