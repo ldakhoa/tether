@@ -32,7 +32,10 @@ type Transport = Pick<Connection, 'request'>;
 export interface StepResult {
   status: 'passed' | 'failed';
   elapsed_ms: number;
-  evidence: { reach?: 'delivered' | 'verified' | 'unchecked'; effect?: 'confirmed' | 'failed' };
+  evidence: {
+    reach?: 'delivered' | 'verified' | 'unchecked'; effect?: 'confirmed' | 'failed';
+    state_change?: 'already_satisfied' | 'changed' | 'refused' | 'uncertain' | 'failed';
+  };
   message?: string;
   unmetIndices?: number[];
   id?: string;
@@ -134,7 +137,17 @@ export function matchPress(press: Press, tree: ElementTree, screen: CaptureScree
 function resultOf(value: StepResult, step: ReplayStep): StepResult {
   if (!value || !['passed', 'failed'].includes(value.status) || !Number.isSafeInteger(value.elapsed_ms) || value.elapsed_ms < 0
     || !value.evidence || typeof value.evidence !== 'object' || Array.isArray(value.evidence)) throw new Error('Invalid step result');
-  const { reach, effect } = value.evidence;
+  const { reach, effect, state_change } = value.evidence;
+  const intent = typeof step === 'object' && ('turn_on' in step || 'turn_off' in step || 'turnOn' in step || 'turnOff' in step);
+  if (intent) {
+    const valid = value.status === 'passed'
+      ? (state_change === 'already_satisfied' && reach === undefined && effect === undefined)
+        || (state_change === 'changed' && reach === 'verified' && effect === 'confirmed')
+      : (state_change === 'refused' && reach === undefined && effect === undefined)
+        || (state_change === 'failed' && reach === 'verified' && effect === 'failed')
+        || (state_change === 'uncertain' && (reach === undefined || reach === 'verified') && effect === undefined);
+    if (!valid) throw new Error('Could not verify the switch result');
+  } else if (state_change !== undefined) throw new Error('Unexpected switch result');
   if (value.status === 'passed' && typeof step === 'object') {
     if ((isPress(step) || 'pinch' in step || 'swipe' in step) && !reach) throw new Error('Missing touch receipt');
     if (isPress(step) && step.expect && effect !== 'confirmed') throw new Error('Missing change result');
@@ -143,7 +156,7 @@ function resultOf(value: StepResult, step: ReplayStep): StepResult {
     || (effect !== undefined && !['confirmed', 'failed'].includes(effect)) || (effect === 'failed' && value.status === 'passed')) {
     throw new Error('Invalid step evidence');
   }
-  return { status: value.status, elapsed_ms: value.elapsed_ms, evidence: { reach, effect },
+  return { status: value.status, elapsed_ms: value.elapsed_ms, evidence: { reach, effect, ...(state_change && { state_change }) },
     message: value.status === 'failed' && typeof value.message === 'string' ? value.message.slice(0, 250) : undefined };
 }
 

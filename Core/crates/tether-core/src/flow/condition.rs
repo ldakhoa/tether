@@ -17,7 +17,7 @@ pub enum Condition {
 /// A state check chooses a single control before looking at its state.
 pub struct Checked {
     pub(super) selector: Selector,
-    expected: bool,
+    pub(super) expected: bool,
 }
 
 impl Checked {

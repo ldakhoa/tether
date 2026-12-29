@@ -1691,6 +1691,7 @@ impl Tool {
                 &[],
             ),
             Self::Tap => {
+                target.insert("if_checked".into(), boolean("With a switch or checkbox ref only. Require this state and a successful live hit test before pressing."));
                 target.insert("at".into(), at_place());
                 target.insert("intent".into(),string("One control to tap, instead of a selector. Exact labels and identifiers stay local. If configured, the host can send the intent and visible button labels to its decision service. Uncertain results stop before input."));
                 object(with_device(target), &[])
