@@ -122,8 +122,12 @@ impl Machine for FakeMachine {
         if let Some(fill) = fill {
             let copy = tempfile::tempdir().unwrap();
             std::fs::set_permissions(copy.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-            std::fs::write(copy.path().join("config.ini"), "fresh").unwrap();
-            fill(copy.path())?;
+            // The host restores into a new AVD under its private home. The system
+            // temporary directory itself can be shared with other accounts.
+            let avd = copy.path().join("fresh.avd");
+            store::ensure_dir(&avd).unwrap();
+            std::fs::write(avd.join("config.ini"), "fresh").unwrap();
+            fill(&avd)?;
             *self.copy.lock().unwrap() = Some(copy);
         }
         Ok(Made {
@@ -660,7 +664,7 @@ async fn restarting_from_a_saved_android_disk_keeps_neither_running_state_nor_la
             .as_ref()
             .unwrap()
             .path()
-            .to_owned();
+            .join("fresh.avd");
         assert_eq!(
             fs::read_to_string(copy.join("config.ini")).unwrap(),
             "fresh"
