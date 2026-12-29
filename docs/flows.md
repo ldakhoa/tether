@@ -616,6 +616,19 @@ concatenate candidates across tests or replace value checks with visibility chec
    the original test before saving. If a check cannot be expressed, keep the original test
    and record the gap. Run `flow check` and replay any edited YAML before relying on it.
 
+### Check assertion coverage
+
+In each row below, the first example has a literal check Tether can identify. The second
+leaves a gap. Code examples produce candidates for review. Only a complete YAML import
+writes a runnable flow offline.
+
+| Source | Identified check | Requires review |
+| --- | --- | --- |
+| Maestro | `assertVisible: {id: sound, checked: false}` | `assertNotVisible: {id: sound}` |
+| Appium | `assert driver.find_element(AppiumBy.ID, 'home').is_displayed()` | `assert not driver.find_element(AppiumBy.ID, 'error').is_displayed()` |
+| Espresso | `onView(withId(R.id.home)).check(matches(isDisplayed()))` | `onView(withId(R.id.error)).check(doesNotExist())` |
+| XCUITest | `XCTAssertTrue(app.buttons["home"].exists)` | `XCTAssertFalse(app.buttons["error"].exists)` |
+
 ### Convert Swift UI tests
 
 Fleet can propose a separate flow for each test method in a Swift file. It reads the source
@@ -837,14 +850,18 @@ whole file is. For every test:
 
 1. The agent writes steps, and Tether runs each at once. A step for another app, or a link whose
    host the source does not name, is refused.
-2. Every assertion line of the source has to be covered by a step that checks something, or be
-   dropped by the agent.
+2. To cover an assertion line, the agent must run the exact checking step from the import,
+   including its selector, state and deadline. Each assertion needs its own step. The agent
+   must stop for review or report a dropped line if it cannot preserve a check.
 3. The finished flow is replayed, byte for byte, on a second device with `single_use`. Only
    after it passed, the device's release was confirmed and the source is still the same, the
    flow is saved in `.tether/flows/`.
 
-A covered line means that a checking step ran in its place, not that the two checks are equal.
-Compare them before you delete the original.
+Compare each covered step with the original before adopting the flow. An existence check can
+differ from visibility, and a literal ID can refer to a different control in another build.
+An unresolved ID, script or unsupported negative assertion needs human review. Review
+branches, loops and multiple checks on one line separately, then split the source as needed.
+An older checkpoint that lacks a required checking step needs a fresh import in another folder.
 
 | State | Meaning | What the same command does next |
 | --- | --- | --- |
@@ -871,6 +888,17 @@ options and 130 after Ctrl-C, which releases the device and stops the agent. A c
 status of its own](fleet-cli.md#exit-statuses), such as no free device, ends with that. `--json`
 prints one object with `units`, each with its `source`, `state`, `flow`, `steps`, `covered` and
 `dropped` lines, `turns`, `minutes` and the `next` command.
+
+Each unit's `assertionLines` counts distinct source lines. The four counts below add up to
+`source`. The offline report counts assertion occurrences, which can include the same line on
+each repeat.
+
+| Count | Meaning |
+| --- | --- |
+| `covered` | The corresponding checking step passed during capture. Check the unit state for the independent replay result. |
+| `manual` | The source needs a person to identify the check or separate paths through it. |
+| `dropped` | The agent reported a missing check. Only a person can accept it in a later command. |
+| `pending` | A known check still needs to run successfully during capture. |
 
 **A program of your own** is given by its absolute path. It is started once for each test, in an
 empty folder with a minimal environment. That is not a sandbox: it runs with your permissions,
@@ -992,6 +1020,11 @@ report, then repeat the reviewed run. The runner never starts the helper.
   Android package prefix. Check the notices in the report. Each selector has its own 17-second
   wait unless given a timeout in milliseconds. `scrollUntilVisible` defaults to 20 seconds;
   it may stop with the element partially clipped when its center is reachable.
+- `assertVisible` and `extendedWaitUntil.visible` preserve boolean `checked` values. For example,
+  `assertVisible: {id: sound, checked: false, timeout: 1200}` becomes
+  `visible: {id: sound, checked: false, within: 1.2}`. Plain visibility stays unchanged.
+  Quoted booleans, missing selectors and negative state assertions leave gaps. A state check
+  needs two matching readings before its deadline. Import never extends a short timeout.
 - Other conversions include `scroll`, portrait orientation, `back`, `openLink`, directional
   or percentage swipes, Enter, Backspace, Tab and `eraseText` (50 backspaces by default).
   `repeat` expands a fixed count of 1 to 100. CLI files allow up to 10,000 steps and 1 MiB.
