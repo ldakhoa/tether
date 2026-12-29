@@ -2,7 +2,9 @@
 //! environment variables name as a real one.
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
+use std::io::{BufRead, BufReader};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::Value;
@@ -164,4 +166,67 @@ fn a_signal_stops_the_installer_first() {
             .iter()
             .all(|row| row["state"] != "installed")
     );
+}
+
+#[test]
+fn two_requests_for_one_image_share_one_approved_installation() {
+    let mac = Mac::new();
+    let (code, empty, _) = mac.run("list --platform android --json");
+    assert_eq!(code, 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&empty).unwrap()["components"],
+        serde_json::json!([])
+    );
+    assert_eq!(mac.run("list --platform ios --json").0, 10);
+    mac.tools.mode("slow");
+    mac.tools.ask_licence("android-sdk-license");
+    let first = mac
+        .command("install android 35 --accept-android-licenses --json")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    mac.tools.wait_for_call("sdkmanager");
+    let mut second = mac
+        .command("install android 35")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // Wait for the second process to join. A later call after installation
+    // would also succeed without proving that concurrent requests share work.
+    let progress = second.stderr.take().unwrap();
+    let (sent, seen) = std::sync::mpsc::channel();
+    let read = std::thread::spawn(move || {
+        for line in BufReader::new(progress).lines() {
+            if line.unwrap().contains("Already being installed") {
+                let _ = sent.send(());
+            }
+        }
+    });
+    let joined = seen.recv_timeout(Duration::from_secs(15));
+    mac.tools.go();
+    let first = first.wait_with_output().unwrap();
+    let second = second.wait_with_output().unwrap();
+    read.join().unwrap();
+    joined.expect("the second request did not report joining");
+    assert!(first.status.success() && second.status.success());
+    let done: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(done["outcome"], "installed");
+    assert!(String::from_utf8_lossy(&second.stdout).contains("by another request"));
+    assert_eq!(mac.tools.changes().len(), 1);
+    let (code, result, _) = mac.run("install android 35 --json");
+    assert_eq!(code, 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap()["outcome"],
+        "already_installed"
+    );
+    assert_eq!(mac.tools.changes().len(), 1);
+    let (code, inventory, _) = mac.run("list --json");
+    assert_eq!(code, 0);
+    let list: Value = serde_json::from_str(&inventory).unwrap();
+    assert_eq!(list["components"][0]["version"], "35");
+    assert_eq!(list["unavailable"][0]["platform"], "ios");
+    assert_eq!(mac.run("remove android 35 --yes").0, 0);
 }

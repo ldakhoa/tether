@@ -5,6 +5,33 @@ one is.
 
 ## Adding Macs
 
+### Check the machine before joining
+
+Choose the checks for the work the machine will do. Each accepts `--json` and leaves devices stopped
+if they were stopped before the check.
+
+| Role | Check | What it establishes |
+| --- | --- | --- |
+| Hub only | `tether-fleet doctor hub` | The local port is available or a healthy hub already answers. A hub needs no Android SDK. |
+| Worker | `tether-fleet doctor hub --hub https://fleet.example.com` | The hub answers from this machine. Authentication and device access still need a separate check. |
+| Android worker | `tether-fleet doctor android --serve` | The worker has the tools, compatible image, acceleration and space needed to serve an emulator. |
+| Hub and device tools | `tether-fleet doctor` | The local hub port and the device tools for this operating system are checked together. Review each failed check separately. |
+
+At a local terminal use `tether-fleet setup ios` on a Mac or `tether-fleet setup android` to review
+each proposed change. With redirected input, redirected output or CI, setup only reports the steps.
+An unselected target on Linux leaves setup incomplete. Choose Android explicitly if needed.
+For unattended lending, first prepare the tools, then choose the devices and permissions at
+[join](#join-with-one-command). A link is for one enrollment. Check status before repeating it.
+For Linux and WSL, an unattended rerun keeps the saved Android images. If one is missing, the
+previous configuration stays in place. Restore the image or explicitly select installed versions
+with `--android`. Use `tether-fleet join leave` to stop lending from that machine.
+
+Android setup shows the compatible package or the required processor architecture. If you approve
+appending SDK exports to an existing nonempty `.zshrc` or `.bashrc`, setup first saves a private
+copy beside it with the suffix `.tether-backup`. An existing backup is preserved. Open a new shell
+to use the settings. Repeating setup skips exports already present. To undo the edit, compare the
+files and restore the earlier settings while keeping any later changes.
+
 ### Join with one command
 
 In **Settings → Hub → Macs & links**, an administrator types a name for the Mac twice and gets a
@@ -378,9 +405,13 @@ tether-fleet component remove ios 26.0 --dry-run
 ```
 
 `list` shows the version, build, size, how many devices use each one, and which ones Tether
-installed. `install` downloads through Xcode or the Android SDK Manager, whichever the Mac has;
-`tether-fleet setup` installs those. It checks first that enough disk is free: 8 GB for iOS or 2 GB
-for Android, on top of what the Mac keeps free (4 GB, or more where
+installed. If one platform's tools are missing, check the other independently with
+`tether-fleet component list --platform android` or `tether-fleet component list --platform ios`.
+A partial JSON inventory names the missing tools in `unavailable`. An empty Android inventory
+can still accept a compatible image with the required permission.
+
+`install` downloads through Xcode or the Android SDK Manager. It checks for 8 GB of free space
+for iOS or 2 GB for Android, on top of what the Mac keeps free (4 GB, or more where
 [the workers file](fleet-configuration.md#the-workers-file) or, on a Mac that lets a hub install
 components, [`free-disk`](fleet-sessions.md#when-the-disk-fills) says so). It waits up to 20 minutes,
 or as long as `--timeout` says, and exits 0 when the component is there, also when it already was.
