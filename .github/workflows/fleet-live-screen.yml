@@ -19,9 +19,9 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: Display profile for the timed scrolls
+        description: Display profile for the timed scrolls, or two pairs on one machine
         type: choice
-        options: [phone, phone-live]
+        options: [phone, phone-live, paired]
         default: phone
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
   screen:
     name: Live screen of a Linux emulator
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: ${{ inputs.profile == 'paired' && 100 || 40 }}
     env:
       CHECK_PROFILE: ${{ inputs.profile || 'phone' }}
       CHECK_SCROLL: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
@@ -105,7 +105,7 @@ jobs:
           docker cp "$page:/src/Packages/TetherRemote/Sources/TetherRemoteHost/Web" "$RUNNER_TEMP/web"
           echo "CHECK_WEB=$RUNNER_TEMP/web" >> "$GITHUB_ENV"
       - name: Watch and touch an emulator
-        timeout-minutes: 20
+        timeout-minutes: ${{ inputs.profile == 'paired' && 80 || 20 }}
         env:
           CHECK_HUB: Core/target/debug/tether-hub
           CHECK_FLEET: Core/target/debug/tether-fleet
@@ -117,7 +117,11 @@ jobs:
             driver=$!
             trap 'kill "$driver" || true' EXIT
           fi
-          node Scripts/fixtures/fleet-live-screen/check.mjs
+          if [[ $CHECK_PROFILE == paired ]]; then
+            bash Scripts/fixtures/fleet-live-screen/paired.sh
+          else
+            node Scripts/fixtures/fleet-live-screen/check.mjs
+          fi
       - name: Keep the logs and pictures, without tokens
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
