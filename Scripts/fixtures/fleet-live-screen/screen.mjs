@@ -1,7 +1,10 @@
 // The screen socket of a booked device as a program of its own sees it: docs/fleet-api.md, "The
 // messages of a screen socket".
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { CLIENT } from '../../../Fleet/Client/fleet.ts'
 
+const run = promisify(execFile)
 const HEADER = 16
 
 /// One picture of the socket: a header of 16 bytes and the data.
@@ -47,11 +50,35 @@ export function rawAndroid(bytes) {
     const width = bytes.readUInt32LE(0), height = bytes.readUInt32LE(4)
     const format = bytes.readUInt32LE(8), color = bytes.readUInt32LE(12)
     if ((format !== 1 && format !== 2) || color > 2) throw new Error('unsupported Android screenshot format')
-    if (!width || !height || width > 8192 || height > 8192 || bytes.length !== 16 + 4 * width * height) {
-        throw new Error('unexpected Android screenshot size')
+    if (!width || !height || width > 8192 || height > 8192) {
+        throw new Error('unexpected Android screenshot dimensions')
+    }
+    const expected = 16 + 4 * width * height
+    if (bytes.length !== expected) {
+        throw new Error('unexpected Android screenshot size for ' + width + 'x' + height +
+            ': received ' + bytes.length + ' bytes, expected ' + expected)
     }
     const input = { size: `${width}x${height}`, format: format === 1 ? 'rgba' : 'rgb0' }
     return { input, pixels: bytes.subarray(16) }
+}
+
+// The binary shell uses separate stdout, stderr and exit status packets.
+// exec-out merges diagnostics into the pixels and loses the remote exit status.
+export async function readAndroid(adb, env, remaining) {
+    const [program, ...args] = adb('shell', '-T', '-n', 'screencap')
+    const timeout = remaining()
+    let output
+    try {
+        output = await run(program, args, { env, encoding: 'buffer', maxBuffer: 1 << 26, timeout })
+    } catch (failure) {
+        // An execFile error includes the command and its output. Keep only counts.
+        const status = failure.killed ? 'stopped' : Number.isInteger(failure.code) ? 'exit ' + failure.code : 'failed'
+        const error = new Error('Android capture ' + status + ' (' + (failure.stdout?.length ?? 0) +
+            ' bytes of output, ' + (failure.stderr?.length ?? 0) + ' bytes of diagnostics)')
+        error.killed = failure.killed
+        throw error
+    }
+    return rawAndroid(output.stdout)
 }
 
 /// How far two grey pictures of one size are apart (0 to 255), and how much the first one varies.

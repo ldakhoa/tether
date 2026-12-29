@@ -23,7 +23,7 @@ import { promisify } from 'node:util'
 import { checkDisplay, decodeMotion, describeChanges, scrollReport } from './timing.mjs'
 import { attach } from '../../../Fleet/Client/device.ts'
 import { bookingId, fleetClient } from '../../../Fleet/Client/fleet.ts'
-import { compare, jpegSize, pause, picture, rawAndroid, Screen, units } from './screen.mjs'
+import { compare, jpegSize, pause, picture, readAndroid, Screen, units } from './screen.mjs'
 import { dashboard } from './browser.mjs'
 import { compareClients } from '../fleet-linux-worker/clients.mjs'
 
@@ -176,9 +176,7 @@ async function decode(data, codec, remaining, turn = '') {
 }
 async function captureAndroid(remaining, turn = '') {
     // Keep PNG compression on a busy emulator out of the 15 s comparison.
-    const [program, ...args] = adb('exec-out', 'screencap')
-    const { stdout } = await run(program, args, { env, encoding: 'buffer', maxBuffer: 1 << 26, timeout: remaining() })
-    const { input, pixels } = rawAndroid(stdout)
+    const { input, pixels } = await readAndroid(adb, env, remaining)
     return decode(pixels, input, remaining, turn)
 }
 /// Until the screen stands still.

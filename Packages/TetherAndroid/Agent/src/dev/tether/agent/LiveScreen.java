@@ -78,7 +78,8 @@ public final class LiveScreen {
                 LONGEST_SIDE);
         MediaCodec codec;
         try {
-            codec = Main.createEncoder(size[0], size[1], BITRATE);
+            // A still Fleet screen stays quiet. A key request can restart the encoder below.
+            codec = Main.createEncoder(size[0], size[1], BITRATE, false);
         } catch (IOException none) {
             out.writeByte('N');
             out.flush();
