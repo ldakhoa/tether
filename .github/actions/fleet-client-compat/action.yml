@@ -1,0 +1,22 @@
+name: Check an earlier Fleet Node client
+description: Verify the pinned standalone client source before reading a disposable hub.
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        repository: ldakhoa/tether
+        ref: 0c68811dbd631da811ca988ae67503fed6b54547 # v0.8.0
+        path: build/earlier-client
+        sparse-checkout: Fleet/Client
+        persist-credentials: false
+    - name: Check source identity, held devices and refusals before using the real hub
+      shell: bash
+      run: |
+        set -euo pipefail
+        source_revision=$(git -C build/earlier-client rev-parse HEAD)
+        test "$source_revision" = 0c68811dbd631da811ca988ae67503fed6b54547
+        echo "Checking the Node client from $source_revision"
+        export CHECK_EARLIER_CLIENT=1
+        node --test Scripts/fixtures/fleet-linux-worker/clients.test.mjs
+        echo 'CHECK_EARLIER_CLIENT=1' >> "$GITHUB_ENV"

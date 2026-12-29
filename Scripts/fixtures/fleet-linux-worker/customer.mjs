@@ -222,6 +222,14 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         assert.notEqual(status, 0, 'the app of an earlier job is still there')
         return held.device
     })
+    if (process.env.CHECK_EARLIER_CLIENT === '1') {
+        const { compareClients } = await import('./clients.mjs')
+        await steps.run('clients', 'both Node clients see the same occupied worker', { needs: ['clean'] }, async () => {
+            const held = await fleet.json(fleet.client(['device', 'status', name, '--json']))
+            assert.equal(held.state, 'held')
+            return compareClients(fleet.origin, fleet.control, held)
+        })
+    }
     await steps.run('typed', 'install from the library, a flow, its text on the screen and a picture', { needs: ['clean'] }, async () => {
         assert.ok(fleet.build, 'no build in the library')
         const file = join(fleet.folder, 'sign-in.yaml')
