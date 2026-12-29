@@ -1087,7 +1087,20 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
    Choose **Save Flow** to download the file. If **Copy YAML** cannot use the clipboard, the page
    selects the text for you. Go back to edit another version or choose **Done** to close capture.
 
-Capture is held in the tab. Leaving the device, losing the session or disconnecting discards it.
+**Capture Flow…** keeps a draft only until you leave the device or disconnect.
+
+On team hubs, **Settings ▸ Profile ▸ Manual QA ▸ Automatic capture** is off by default for
+each account. When enabled, the **Capturing flow** indicator appears while you control a
+live device. This mode includes positions. Use **Pause** before sensitive input. It keeps
+no step pictures. **Review…** shows omitted actions and lets you trim the recorded range.
+
+Automatic capture stops observing on a lost connection. The draft stays in memory in the
+original tab for up to 30 seconds. The hub must confirm the same sign-in, device and hold
+before steps reappear. A paused draft stays paused. A takeover, ended session, sign-out,
+Mac or hub restart, or switching off automatic capture discards it. After reconnecting,
+check the starting screen and any action that might have finished before using **Verify…**.
+Choose **Preview YAML** to review the result before saving.
+
 Capture keeps the latest 20,000 actions. When an older action falls out, its picture and checks
 go with it. Review shows how many actions were dropped. Check the starting screen and choose a
 shorter range before replaying or saving. Browser replay and export allow up to 1,000 steps
