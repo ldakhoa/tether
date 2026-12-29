@@ -164,6 +164,53 @@ test('missing or repeated text and a persistent system dialog still fail the wor
     }
 })
 
+const email = { identifier: 'com.example.lakeside:id/email', role: 'TextField', focused: true, enabled: true }
+
+test('the failure summary finds the field after a large photo without logging screen contents', async () => {
+    const { lines, steps } = quiet()
+    const fleet = screenCheck([[
+        { identifier: 'MARKER_ID', label: 'MARKER_PHOTO'.repeat(200) },
+        { identifier: 'com.example.lakeside:id/sign_in_title' },
+        { identifier: 'com.example.lakeside:id/sign_in' },
+        { ...email, value: 'MARKER_INPUT', label: 'MARKER_LABEL' },
+        { role: 'SecureTextField', value: 'MARKER_PASSWORD' },
+    ]])
+    assert.equal(await steps.run('typed', 'typing', {}, () => verifyTyped(fleet, 'one', [])), false)
+    assert.deepEqual(fleet.actions, ['elements'])
+    const note = steps.results[0].note
+    assert.doesNotMatch(lines.join(''), /MARKER|com\.example|android:id/)
+    assert.ok(note.length < 300 && steps.summary('Check').includes(note))
+    assert.match(note, /alert=false wait=false waits=0 title=true button=true fields=1 email=1/)
+    assert.match(note, /focused=true enabled=true offscreen=false value=other/)
+})
+
+test('only a unique ordinary email field contributes a value category, never its contents', async () => {
+    for (const [fields, expected] of [
+        [[], 'email=0'], [[email, email], 'email=2'], [[email], 'value=missing'],
+        [[{ ...email, value: '' }], 'value=empty'], [[{ ...email, value: 'Email' }], 'value=hint'],
+        [[{ ...email, value: 'someone@' }], 'value=prefix'], [[{ ...email, value: 'example.com' }], 'value=suffix'],
+        [[{ ...email, value: form[1].value.repeat(2) }], 'value=repeated'],
+        [[{ ...email, role: 'MARKER_ROLE', value: 'MARKER_INPUT' }], 'value=wrong-role'],
+        [[{ ...email, secure: true, value: 'someone@' }], 'value=secure'],
+        [[{ ...email, identifier: 'MARKER_ID', value: 'MARKER_INPUT' }], 'email=0'],
+    ]) {
+        const fleet = screenCheck([fields])
+        await assert.rejects(verifyTyped(fleet, 'one', []), error => {
+            assert.doesNotMatch(error.message, /MARKER|someone|example\.com|com\.example/)
+            assert.ok(error.message.includes(expected), error.message)
+            return true
+        })
+        assert.deepEqual(fleet.actions, ['elements'])
+    }
+})
+
+test('a covered exact value still fails, reporting only the existing Wait attempts', async () => {
+    const covered = [...dialog, { ...email, value: form[1].value }]
+    const fleet = screenCheck(Array(6).fill(covered))
+    await assert.rejects(verifyTyped(fleet, 'one', []), /alert=true wait=true waits=5 .*value=exact/)
+    assert.deepEqual(fleet.actions, ['elements', ...Array(5).fill(['tap --id android:id/aerr_wait', 'elements']).flat()])
+})
+
 test('a label that looks like a Wait button cannot prompt a tap', async () => {
     const fleet = screenCheck([[dialog[0], { label: 'android:id/aerr_wait', enabled: true }]])
     await assert.rejects(verifyTyped(fleet, 'one', []), /text is not on the screen/)

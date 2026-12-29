@@ -34,6 +34,54 @@ test('a lost connection or a device still moving after 15 seconds fails the drag
     await assert.rejects(screen.afterDrag(Buffer.of(0), () => Buffer.of(0), () => { screen.closed = true }), /socket ended/)
 })
 
+test('an incoming frame during Android capture starts a new quiet interval', async t => {
+    const screen = new Screen()
+    let now = 0
+    const budgets = []
+    t.mock.method(performance, 'now', () => now)
+    const position = await screen.afterDrag(Buffer.of(2), async remaining => {
+        budgets.push(remaining())
+        now += 200
+        if (budgets.length === 1) screen.pictures.push({})
+        return Buffer.of(2)
+    }, ms => {
+        assert.equal(ms, 1500)
+        now += ms
+    })
+    assert.deepEqual(position, Buffer.of(2))
+    assert.deepEqual(budgets, [13_500, 11_800])
+})
+
+test('a socket that ends during the independent drag capture never settles', async () => {
+    for (const flag of ['closed', 'ended']) {
+        const screen = new Screen()
+        await assert.rejects(screen.afterDrag(Buffer.of(2), async () => {
+            screen[flag] = true
+            return Buffer.of(2)
+        }, () => {}), /socket ended/)
+    }
+})
+
+test('a late or incomplete drag capture cannot pass or extend the comparison', async t => {
+    let now = 0
+    t.mock.method(performance, 'now', () => now)
+    for (const mode of ['late', 'expired', 'killed']) {
+        now = 0
+        const screen = new Screen()
+        let calls = 0
+        await assert.rejects(screen.afterDrag(Buffer.of(1), async remaining => {
+            calls++
+            now = 15_001
+            if (mode === 'expired') remaining()
+            if (mode === 'killed') throw Object.assign(new Error('timeout'), { killed: true })
+            return Buffer.of(1)
+        }, ms => { now += ms }), /did not settle after a drag within 15 s .*0 complete/)
+        assert.equal(calls, 1)
+    }
+    const failure = new Error('capture failed')
+    await assert.rejects(new Screen().afterDrag(Buffer.of(1), async () => { throw failure }, () => {}), failure)
+})
+
 test('only counts idle frames when Android itself stayed still for the sample', async () => {
     const screen = new Screen()
     const device = [1, 2, 2, 2]
