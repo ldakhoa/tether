@@ -24,6 +24,22 @@ pub(super) struct Paths {
     pub report: PathBuf,
 }
 
+impl Paths {
+    /// Only class and method identifiers checked by the Swift scanner reach here.
+    pub(super) fn method(&self, test: &str) -> Result<Self, String> {
+        let stem = self.flow.file_stem().unwrap().to_str().unwrap();
+        let name = format!("{stem}.{test}");
+        if name.len() + ".candidate.yaml".len() > 255 {
+            return Err("Choose a shorter file, class or method name for the import.".into());
+        }
+        Ok(Self {
+            source: self.source.clone(),
+            flow: self.flow.with_file_name(format!("{name}.yaml")),
+            report: self.report.with_file_name(format!("{name}.report.json")),
+        })
+    }
+}
+
 fn yaml(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|ext| ext.to_str()),
@@ -195,25 +211,31 @@ pub(super) fn discover(
             base = base.parent().unwrap();
         }
     }
+    Ok(files
+        .iter()
+        .map(|source| {
+            let relative = source.strip_prefix(base).unwrap();
+            Paths {
+                source: source.clone(),
+                flow: output.join(relative).with_extension("yaml"),
+                report: reports.join(relative).with_extension("report.json"),
+            }
+        })
+        .collect())
+}
+
+/// Check the final names, including collisions between a test and another file.
+pub(super) fn check_outputs(outcomes: &[Outcome]) -> Result<(), String> {
     let mut occupied = HashSet::new();
-    let mut paths = Vec::new();
-    for source in &files {
-        let relative = source.strip_prefix(base).unwrap();
-        let flow = output.join(relative).with_extension("yaml");
-        let report = reports.join(relative).with_extension("report.json");
-        for path in [&flow, &report] {
+    for item in outcomes {
+        for path in [&item.paths.flow, &item.paths.report] {
             if !occupied.insert(path_key(path)) {
                 return Err(format!("Output collision: {}", path.display()));
             }
         }
-        paths.push(Paths {
-            source: source.clone(),
-            flow,
-            report,
-        });
     }
-    for item in &paths {
-        for path in [&item.flow, &item.report] {
+    for item in outcomes {
+        for path in [&item.paths.flow, &item.paths.report] {
             if path
                 .ancestors()
                 .skip(1)
@@ -223,7 +245,7 @@ pub(super) fn discover(
             }
         }
     }
-    Ok(paths)
+    Ok(())
 }
 
 pub(super) fn checksum(bytes: &[u8]) -> String {
@@ -411,6 +433,7 @@ pub(super) fn publish(
                 || previous["version"] != 1
                 || previous["source"]["format"] != item.report["source"]["format"]
                 || previous["source"]["files"][0] != json!(paths.source)
+                || previous["source"]["test"] != item.report["source"]["test"]
                 || previous["output"]["path"] != json!(paths.flow)
                 || (flow.is_some() && !finished && previous["output"]["sha256"] != json!(before))
             {

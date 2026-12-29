@@ -305,6 +305,63 @@ fn an_interrupt_during_a_step_releases_the_device_and_ends_the_program() {
 }
 
 #[test]
+fn finishing_swift_tests_keeps_each_prompt_and_checkpoint_with_its_method() {
+    let world = allow();
+    file(
+        &world,
+        "Notes.swift",
+        r#"import XCTest
+class Notes: XCTestCase {
+    let app = XCUIApplication()
+    override func setUp() {
+        app.launch()
+    }
+    func testFirst() {
+        XCTAssertTrue(app.buttons["home"].exists)
+    }
+    func testSecond() {
+        XCTAssertTrue(app.buttons["open"].exists)
+    }
+}
+"#,
+    );
+    let run = |id, line| {
+        let step = json!({"step":{"visible":{"id":id}},"covers":[line]}).to_string();
+        let program = agent(&world, &[&step, DONE]);
+        finish(
+            hub(),
+            &world,
+            "xcuitest",
+            "Notes.swift",
+            &program,
+            &["--yes", "--limit", "1"],
+            &[],
+        )
+    };
+    let (first, _) = run("home", 8);
+    assert_eq!(first.code, 1, "{} {}", first.stdout, first.stderr);
+    assert_eq!(first.json()["units"][0]["covered"], json!([8]));
+    assert_eq!(first.json()["units"][0]["test"], "Notes.testFirst");
+    assert_eq!(first.json()["units"][1]["state"], "deferred");
+    let heard = read(&world, "heard");
+    assert!(heard.contains("app.launch()") && heard.contains("testFirst"));
+    assert!(!heard.contains("testSecond"));
+    let (second, _) = run("open", 11);
+    assert_eq!(second.code, 0, "{} {}", second.stdout, second.stderr);
+    assert_eq!(second.json()["units"][1]["covered"], json!([11]));
+    assert_eq!(starts(&world), 2);
+    let first_flow = ".tether/flows/Notes.Notes.testFirst.yaml";
+    assert!(read(&world, first_flow).contains("home"));
+    assert!(read(&world, ".tether/flows/Notes.Notes.testSecond.yaml").contains("open"));
+    file(&world, first_flow, "manual edit");
+    let (refused, trace) = run("open", 11);
+    assert_eq!(refused.code, 2);
+    assert_eq!(read(&world, first_flow), "manual edit");
+    assert_eq!(starts(&world), 2);
+    assert!(trace.actions().is_empty());
+}
+
+#[test]
 fn a_swift_case_naming_another_app_never_starts_the_agent_or_books_a_device() {
     let world = allow();
     file(
@@ -321,6 +378,40 @@ final class HomeTests: XCTestCase {
 "#,
     );
     let program = agent(&world, &[DONE]);
+    let (ran, trace) = finish(
+        hub(),
+        &world,
+        "xcuitest",
+        "Home.swift",
+        &program,
+        &["--yes"],
+        &[],
+    );
+    assert_eq!(ran.code, 2, "{} {}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("different app") || ran.stderr.contains("different app"));
+    assert!(trace.actions().is_empty());
+    assert_eq!(starts(&world), 0);
+
+    // A missing draft must not hide an explicit target in another method.
+    file(
+        &world,
+        "Home.swift",
+        r#"import XCTest
+final class HomeTests: XCTestCase {
+    func testHome() {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["home"].exists)
+    }
+    func testOther() {
+        let app = XCUIApplication(bundleIdentifier: "com.example.Other")
+        app.launch()
+        configureAccount()
+        XCTAssertTrue(app.staticTexts["home"].exists)
+    }
+}
+"#,
+    );
     let (ran, trace) = finish(
         hub(),
         &world,
