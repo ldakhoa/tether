@@ -40,7 +40,9 @@ Other flow options
   `launchApp`). One spelling for each thing: a file with both is refused. `tether flow schema`
   prints the whole format.
 - `at: [x, y]` on a `tap`, `long_press` or `double_tap` of an element touches another place than
-  the center, as fractions of its size from 0 to 1. A capture cannot record it: add it to the file.
+  the center, as fractions of its size from 0 to 1. Capture keeps the place for a unique visible target.
+  A verified switch change can become `turn_on` or `turn_off`. Check steps marked `review` and
+  resolve any `unconfirmed` press before replay.
 - `launch` waits up to 30 seconds for the app to draw and goes on as soon as it has.
   `wait_seconds` (1 to 120) sets another limit. The launch does not fail when the limit passes, so
   check what must be there. An app without accessibility elements always takes the whole wait.

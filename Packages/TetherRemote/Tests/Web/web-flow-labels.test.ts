@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FlowCapture, STEP_LIMIT, flowFile, flowSteps } from '../../Web/src/lib/flowCapture.ts';
+import { FlowCapture, STEP_LIMIT, flowFile, flowSteps, isPress, matchTargets } from '../../Web/src/lib/flowCapture.ts';
 import type { CaptureScreen, FlowInput } from '../../Web/src/lib/flowCapture.ts';
 import { labelAt, labelChecks, labelKey, labelOutlines, pickLabels, picturePoint, timeOrDate } from '../../Web/src/lib/flowLabels.ts';
-import { effectSample, observeChanges } from '../../Web/src/lib/flowEffects.ts';
+import { effectSample, observeChanges, transition } from '../../Web/src/lib/flowEffects.ts';
 import { replayFlow } from '../../Web/src/lib/flowReplay.ts';
 import { PICTURE_WINDOW } from '../../Web/src/lib/flowPictures.ts';
 import type { Progress } from '../../Web/src/lib/flowReplay.ts';
@@ -60,6 +60,33 @@ test('expiring tap pictures removes unchosen labels but never drops an authored 
     assert.equal(capture.afterTap(0), undefined);
     assert.equal(capture.selection().steps[1], 'back');
   }
+});
+
+test('accepting a verified switch proposal keeps selected labels independent and editable', () => {
+  const sample = (checked: boolean) => tree(
+    { ...row('Sound'), role: 'Switch', identifier: 'sound', enabled: true, checked },
+    { ...row('Saved', 180), path: '0.2' });
+  const before = sample(false);
+  const after = sample(true);
+  const capture = new FlowCapture(true);
+  capture.matchNext(matchTargets(before, display), 0);
+  const frame = picture();
+  capture.preparePicture(before, size, frame, 10);
+  capture.receive(touch('began'), display, 100, frame);
+  capture.receive(touch('ended'), display, 150);
+  capture.preparePicture(after, size, picture(255), 650);
+  const press = capture.getSnapshot().steps[0];
+  assert.ok(isPress(press));
+  const change = transition('sound', effectSample(before)!, effectSample(after)!, effectSample(after)!, 2000);
+  capture.observedSwitch(press, change, 150);
+  capture.setPaused(true);
+  assert.ok(capture.setLabelChecks(0, ['Saved']));
+  assert.equal(capture.matchedSwitch(press, change, 'verified'), true);
+  capture.applySwitch(0, press, true);
+  assert.deepEqual(capture.selection().steps, [{ turn_on: { id: 'sound' } }, { visible: { label: 'Saved', exact: true } }]);
+  assert.doesNotMatch(flowFile('Sound', '', capture.selection().steps, '').yaml, /Not a label|Not a hint|identity/);
+  assert.ok(capture.setLabelChecks(0, []));
+  assert.deepEqual(capture.selection().steps, [{ turn_on: { id: 'sound' } }]);
 });
 
 test('suggestions share their first screen with the picker, never a late or cancelled result', async () => {

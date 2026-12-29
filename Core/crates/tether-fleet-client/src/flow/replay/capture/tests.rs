@@ -1167,3 +1167,317 @@ fn library_availability_alone_can_never_authorize_the_capture_reset() {
     assert_eq!(reply["verified"], false);
     assert!(reply.get("yaml").is_none());
 }
+
+fn supports_offsets(mut request: Request) -> Result<String, &'static str> {
+    if request.tool == "check_flow" {
+        assert_eq!(request.arguments.remove("appControl"), Some(json!(true)));
+    }
+    success(request)
+}
+
+fn fixture_screen(example: &Value, key: &str) -> Value {
+    let mut elements = example[key].clone();
+    for (i, row) in elements.as_array_mut().unwrap().iter_mut().enumerate() {
+        row["ref"] = json!(format!("@e{}", i + 1));
+        let frame = &row["frame"];
+        row["center"] = json!({
+            "x":frame["x"].as_f64().unwrap() + frame["width"].as_f64().unwrap() / 2.0,
+            "y":frame["y"].as_f64().unwrap() + frame["height"].as_f64().unwrap() / 2.0
+        });
+    }
+    json!({"checkedTap":true, "screen":example["screen"], "elements":elements})
+}
+
+#[test]
+fn browser_and_mcp_preserve_the_same_intent_through_both_passes_and_yaml() {
+    let fixtures: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../Scripts/fixtures/flow-capture.json"
+    )))
+    .unwrap();
+    for example in fixtures {
+        let name = &example["name"];
+        let initial = fixture_screen(&example, "before");
+        let final_state = fixture_screen(&example, "after");
+        let before = screen::parse(&initial.to_string()).unwrap();
+        let after = screen::parse(&final_state.to_string()).unwrap();
+        let later = example
+            .get("later")
+            .map(|_| screen::parse(&fixture_screen(&example, "later").to_string()).unwrap());
+        let mut capture = capture();
+        capture.windows = super::effects::Windows([0; 3]);
+        let mut gesture = json!({"x":example["point"][0],"y":example["point"][1]});
+        if let Some(duration) = example.get("holdMs") {
+            gesture["holdMs"] = duration.clone();
+        }
+        let mut step = capture
+            .prepare(&request("tap", gesture), Some(&before), None)
+            .unwrap();
+        let delivered = r#"{"reach":"verified"}"#;
+        if screen::watch_switch(&step, &before, delivered) {
+            screen::confirm_switch(
+                &mut step,
+                &before,
+                &after,
+                later.as_ref().unwrap_or(&after),
+                std::time::Duration::from_secs(2),
+            );
+        }
+        let expected = &example["expected"];
+        let checked = expected
+            .get("turn_on")
+            .map(|_| true)
+            .or_else(|| expected.get("turn_off").map(|_| false));
+        assert_eq!(step.value, *expected, "{name}");
+        capture.record(step, Some(&before), Some(&after));
+        if let Some(checked) = checked {
+            capture.record(
+                CapturedStep::new(
+                    "visible",
+                    json!({"visible":{"id":"sound","checked":checked}}),
+                ),
+                None,
+                None,
+            );
+        }
+        let mut resets = 0;
+        let mut taps = 0;
+        let mut reached = false;
+        let offset = expected["tap"]
+            .get("at")
+            .or_else(|| expected["long_press"].get("at"));
+        let result = verify(&mut capture, json!({}), |request| {
+            match request.tool.as_str() {
+                "clear_app_data" => {
+                    resets += 1;
+                    // Restore the opposite state first. The second pass must
+                    // still assert the already satisfied state with no input.
+                    reached = checked.is_some() && resets == 2;
+                }
+                "query_ui_tree" => {
+                    return Ok(if reached {
+                        final_state.to_string()
+                    } else {
+                        initial.to_string()
+                    });
+                }
+                "tap" => {
+                    taps += 1;
+                    if let Some(checked) = checked {
+                        assert!(!reached);
+                        assert_eq!(request.arguments["if_checked"], !checked);
+                        reached = true;
+                    }
+                    if let Some(place) = offset {
+                        assert_eq!(request.arguments["at"], *place, "{name}");
+                    }
+                    if let Some(duration) = example.get("holdMs") {
+                        assert_eq!(request.arguments["holdMs"], *duration, "{name}");
+                    }
+                    return Ok(delivered.into());
+                }
+                _ => {}
+            }
+            if offset.is_some() {
+                supports_offsets(request)
+            } else {
+                success(request)
+            }
+        });
+        assert_eq!(result["verified"], true, "{name} {result}");
+        assert_eq!(
+            (resets, taps),
+            (2, if checked.is_some() { 1 } else { 2 }),
+            "{name}"
+        );
+        let yaml: Value = serde_yaml_ng::from_str(result["yaml"].as_str().unwrap()).unwrap();
+        assert_eq!(yaml["steps"][2], *expected, "{name}");
+        if let Some(checked) = checked {
+            assert_eq!(
+                yaml["steps"][3],
+                json!({"visible":{"id":"sound","checked":checked}})
+            );
+        }
+    }
+}
+
+#[test]
+fn switch_capture_requires_fresh_exclusive_evidence_and_a_verified_receipt() {
+    let mut item = button();
+    item["role"] = json!("Switch");
+    item["checked"] = json!(false);
+    let initial = json!({"checkedTap":true,"screen":{"width":400,"height":800},"elements":[item]});
+    let mut changed = initial.clone();
+    changed["elements"][0]["checked"] = json!(true);
+    let before = screen::parse(&initial.to_string()).unwrap();
+    let after = screen::parse(&changed.to_string()).unwrap();
+    let capture = capture();
+    let mut step = capture
+        .prepare(&request("tap", json!({"ref":"@e1"})), Some(&before), None)
+        .unwrap();
+    for reply in [
+        "",
+        "Done",
+        r#"{"reach":"delivered"}"#,
+        r#"{"reach":"unchecked"}"#,
+    ] {
+        assert!(!screen::watch_switch(&step, &before, reply));
+    }
+    screen::confirm_switch(
+        &mut step,
+        &before,
+        &after,
+        &after,
+        std::time::Duration::from_millis(3001),
+    );
+    assert!(step.review);
+    assert_eq!(step.action, "tap");
+    for mode in [
+        "legacy",
+        "unknown",
+        "disabled",
+        "clipped",
+        "no frame",
+        "shifted",
+        "duplicate ref",
+        "stale ref",
+        "keyboard",
+    ] {
+        let mut updated = changed.clone();
+        let row = &mut updated["elements"][0];
+        match mode {
+            "legacy" => updated["checkedTap"] = json!(false),
+            "unknown" => row["checked"] = Value::Null,
+            "disabled" => row["enabled"] = json!(false),
+            "clipped" => row["visibleFrame"] = json!({"x":40,"y":80,"width":20,"height":40}),
+            "no frame" => row["frame"] = Value::Null,
+            "shifted" => row["frame"]["x"] = json!(80),
+            "duplicate ref" => updated["elements"].as_array_mut().unwrap().push(button()),
+            "stale ref" => row["ref"] = json!("@e0"),
+            "keyboard" => {
+                let mut key = button();
+                key["identifier"] = json!("keyboard");
+                key["role"] = json!("Keyboard");
+                key["ref"] = json!("@e2");
+                updated["elements"].as_array_mut().unwrap().push(key);
+            }
+            _ => unreachable!(),
+        }
+        let sample = screen::parse(&updated.to_string()).unwrap();
+        screen::confirm_switch(
+            &mut step,
+            &before,
+            &sample,
+            &after,
+            std::time::Duration::from_secs(2),
+        );
+        assert!(step.review, "{mode}");
+        assert_eq!(step.action, "tap", "{mode}");
+    }
+    changed["omitted"] = json!(1);
+    assert!(screen::parse(&changed.to_string()).is_none());
+}
+
+#[test]
+fn interrupted_presses_remain_visible_and_unknown_delivery_never_replays() {
+    let mut capture = capture();
+    let before = screen(json!([button()]));
+    let gesture = request("tap", json!({"ref":"@e1","at":[0.25,1]}));
+    let step = capture.prepare(&gesture, Some(&before), None).unwrap();
+    capture.stage_press(&step);
+    let result = verify(&mut capture, json!({}), |_| {
+        panic!("an unconfirmed tap must not reset the app")
+    });
+    assert_eq!(result["refused"][0]["code"], "unconfirmed-input");
+    let list = data(capture.list(1, 10));
+    assert_eq!(list["steps"][1]["unconfirmed"], true);
+    assert_eq!(list["steps"][1]["at"], json!([0.25, 1]));
+    capture.delivered_press();
+    let list = data(capture.list(1, 10));
+    assert_eq!(list["steps"][1]["review"], true);
+    assert!(list["steps"][1].get("unconfirmed").is_none());
+    let mut delivered = step;
+    capture.finish_press(&mut delivered, false);
+    capture.record(delivered, Some(&before), None);
+    assert_eq!(data(capture.list(1, 10))["steps"][1]["review"], true);
+    for args in [
+        json!({"x":80,"y":100,"at":[0,0]}),
+        json!({"ref":"@e1","at":[-0.1,0.5]}),
+        json!({"ref":"@e1","at":[0,1,2]}),
+        json!({"ref":"@e1","at":[0,"x"]}),
+    ] {
+        assert!(
+            capture
+                .prepare(&request("tap", args), Some(&before), None)
+                .is_err()
+        );
+    }
+    for mode in ["disabled", "missing", "ambiguous", "clipped"] {
+        let mut item = button();
+        let mut elements = vec![];
+        match mode {
+            "disabled" => item["enabled"] = json!(false),
+            "missing" => item["frame"] = Value::Null,
+            "ambiguous" => elements.push(item.clone()),
+            "clipped" => item["visibleFrame"] = json!({"x":40,"y":80,"width":80,"height":20}),
+            _ => unreachable!(),
+        }
+        elements.push(item);
+        assert!(
+            capture
+                .prepare(&gesture, Some(&screen(json!(elements))), None)
+                .is_err(),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn reanchoring_and_repeated_touches_keep_the_place_and_order() {
+    let tree = screen(json!([button()]));
+    let mut capture = capture();
+    capture.windows = super::effects::Windows([0; 3]);
+    for hold in [None, None, Some(750)] {
+        let mut args = json!({"label":"Continue","at":[0.75,0.25]});
+        if let Some(duration) = hold {
+            args["holdMs"] = json!(duration);
+        }
+        record(&mut capture, "tap", args, Some(&tree), None);
+    }
+    let mut presses = Vec::new();
+    let refused = verify(&mut capture, json!({}), |request| {
+        assert!(matches!(
+            request.tool.as_str(),
+            "check_flow"
+                | tether_hub_link::agent::PREPARE_NETWORK
+                | tether_hub_link::agent::PREPARE_CAPTURE
+        ));
+        if request.tool == "check_flow" {
+            assert_eq!(request.arguments["appControl"], true);
+            return Err("not supported");
+        }
+        success(request)
+    });
+    assert_ne!(refused["verified"], true);
+    assert!(refused.get("yaml").is_none());
+    let result = verify(&mut capture, json!({}), |request| {
+        if request.tool == "tap" {
+            assert_eq!(request.arguments["at"], json!([0.75, 0.25]));
+            presses.push(request.arguments.get("holdMs").and_then(Value::as_u64));
+        }
+        supports_offsets(request)
+    });
+    assert_eq!(result["verified"], true, "{result}");
+    assert_eq!(presses, [None, None, Some(750), None, None, Some(750)]);
+    let yaml: Value = serde_yaml_ng::from_str(result["yaml"].as_str().unwrap()).unwrap();
+    for index in [2, 3] {
+        assert_eq!(
+            yaml["steps"][index],
+            json!({"tap":{"id":"next","at":[0.75,0.25]}})
+        );
+    }
+    assert_eq!(
+        yaml["steps"][4],
+        json!({"long_press":{"target":{"id":"next"},"at":[0.75,0.25],"duration_ms":750}})
+    );
+}
