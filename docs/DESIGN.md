@@ -3,7 +3,7 @@
 Tether puts a device on the screen and lets a person and an agent work on it together. No other
 kind of app has quite that job, so Tether has its own answer to how it should look and behave. This
 page is that answer, for whoever changes something a person sees: the Mac app, the iPhone and iPad
-app, the browser page or the Fleet dashboard.
+app, the browser page, the Linux window or the Fleet dashboard.
 
 What Tether should do is in [Product](PRODUCT.md). The first versions of the Mac window took their
 look from Xcode's Device Hub. That was a starting point and is not a target: judge a change by this
@@ -160,6 +160,9 @@ say which.
   finger and on a slow link.
 - **Fleet dashboard:** about many devices and people. It answers first which devices are free, who
   has the others and what is waiting for you. Opening a device leads to the browser page.
+- **Linux window:** the Mac window's sidebar, screen and inspector, in the browser page's colours,
+  as no system controls are shared by every Linux desktop. It shows no control for what the Linux
+  host can't do yet.
 - **iPhone and iPad app:** for looking in and stepping in, away from the desk.
 
 ## Pictures of Tether

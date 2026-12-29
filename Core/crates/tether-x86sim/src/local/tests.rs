@@ -1,7 +1,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use tether_core::model::Point;
+use tether_core::model::{HardwareButton, HidKey, KeyModifiers, Keystroke, Point};
 
 use super::*;
 
@@ -123,4 +123,45 @@ async fn a_paused_simulator_says_why_it_cannot_be_used() {
             .contains("paused")
     );
     assert!(simulators.open_session(WORK).await.is_err());
+}
+
+#[tokio::test]
+async fn keys_buttons_and_a_leading_dash_reach_the_launcher_as_commands_it_knows() {
+    let (root, simulators) = setup();
+    simulators.boot(WORK).await.unwrap();
+    let session = simulators.open_session(WORK).await.unwrap();
+    let mut modifiers = KeyModifiers::COMMAND;
+    modifiers.insert(KeyModifiers::SHIFT);
+    session
+        .press(Keystroke::new(HidKey(0x04), modifiers))
+        .await
+        .unwrap();
+    session.press_button(HardwareButton::Home).await.unwrap();
+    session
+        .press_button(HardwareButton::VolumeUp)
+        .await
+        .unwrap();
+    assert!(session.press_button(HardwareButton::Action).await.is_err());
+    session.type_text("-5 °C").await.unwrap();
+    let log = events(&root);
+    let sent: Vec<Vec<String>> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Vec<String>>(line).unwrap())
+        .filter(|line| line[0] == "--phone")
+        .map(|line| line[2..].to_vec())
+        .collect();
+    let last: Vec<String> = sent[sent.len() - 5..]
+        .iter()
+        .map(|line| line.join(" "))
+        .collect();
+    assert_eq!(
+        last,
+        [
+            "key shift+cmd+0x04 --after none",
+            "home",
+            "button volup",
+            "key 0x2d --after none",
+            "type 5 °C --after none",
+        ]
+    );
 }

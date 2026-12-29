@@ -13,6 +13,7 @@ const GUIDES = [
     /^docs\/[^/]+\.md$/,
     /^Core\/README\.md$/,
     /^Fleet\/README\.md$/,
+    /^Linux\/README\.md$/,
     /^Tools\/[^/]+\/README\.md$/,
     /^Packages\/[^/]+\/README\.md$/,
     /^Packages\/[^/]+\/[^/]+\/README\.md$/,

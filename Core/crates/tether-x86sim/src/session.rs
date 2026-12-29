@@ -13,13 +13,16 @@ use tether_android_host::session::encode_screenshot;
 use tether_core::device::DeviceSession;
 use tether_core::model::{
     AppInfo, AppLaunchOptions, Capabilities, DeviceDescriptor, DeviceError, DeviceResult,
-    DisplayInfo, EncodedScreenshot, ImageFormat, ImageResolution, Point, Rect, ScreenshotRequest,
-    UiElement,
+    DisplayInfo, EncodedScreenshot, HardwareButton, HidKey, ImageFormat, ImageResolution,
+    KeyModifiers, Keystroke, Point, Rect, ScreenshotRequest, UiElement,
 };
 use tokio::sync::{Mutex, MutexGuard};
 
 use crate::launcher::path_text;
 use crate::{capabilities, failure};
+
+/// The dash of a US keyboard, by its HID usage.
+const MINUS: HidKey = HidKey(0x2d);
 
 const WRONG: &str = "Cannot verify the identity of this simulator.";
 
@@ -254,6 +257,25 @@ impl<P: Phone + ?Sized + 'static> Session<P> {
         Ok(format!("{},{}", p.x, p.y))
     }
 
+    async fn key(&self, stroke: Keystroke) -> DeviceResult<()> {
+        let held = [
+            (KeyModifiers::CONTROL, "ctrl+"),
+            (KeyModifiers::OPTION, "alt+"),
+            (KeyModifiers::SHIFT, "shift+"),
+            (KeyModifiers::COMMAND, "cmd+"),
+        ];
+        let mut combination: String = held
+            .iter()
+            .filter(|(modifier, _)| stroke.modifiers.contains(*modifier))
+            .map(|(_, name)| *name)
+            .collect();
+        combination.push_str(&format!("{:#04x}", stroke.key.0));
+        self.0
+            .phone(&["key", &combination, "--after", "none"], 15)
+            .await
+            .map(drop)
+    }
+
     async fn apps(&self) -> DeviceResult<Vec<AppInfo>> {
         let bytes = self.0.phone(&["listapps", "--json"], 30).await?;
         let list: Apps =
@@ -350,16 +372,45 @@ impl<P: Phone + ?Sized + 'static> DeviceSession for Session<P> {
             .map(drop)
     }
 
+    async fn press(&self, keystroke: Keystroke) -> DeviceResult<()> {
+        let _guard = self.access().await?;
+        self.key(keystroke).await
+    }
+
+    async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
+        let _guard = self.access().await?;
+        let args: &[&str] = match button {
+            HardwareButton::Home => &["home"],
+            HardwareButton::Lock => &["lock"],
+            HardwareButton::AppSwitcher => &["appswitcher"],
+            HardwareButton::VolumeUp => &["button", "volup"],
+            HardwareButton::VolumeDown => &["button", "voldown"],
+            HardwareButton::Siri => &["button", "siri"],
+            HardwareButton::Side | HardwareButton::Action => {
+                return Err(DeviceError::Unsupported(format!(
+                    "the {} button",
+                    button.raw_name()
+                )));
+            }
+        };
+        self.0.phone(args, 15).await.map(drop)
+    }
+
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
         let _guard = self.access().await?;
-        // The launcher interprets flags anywhere in argv.
-        if text.starts_with('-') || text.contains('\0') {
-            return Err(DeviceError::Unsupported(
-                "text beginning with a dash or containing NUL".into(),
-            ));
+        if text.contains('\0') {
+            return Err(DeviceError::Unsupported("typing NUL".into()));
+        }
+        // The launcher interprets flags anywhere in argv, so a dash in front is typed as a key.
+        let rest = text.trim_start_matches('-');
+        for _ in 0..text.len() - rest.len() {
+            self.key(Keystroke::plain(MINUS)).await?;
+        }
+        if rest.is_empty() {
+            return Ok(());
         }
         self.0
-            .phone(&["type", text, "--after", "none"], 30)
+            .phone(&["type", rest, "--after", "none"], 30)
             .await
             .map(drop)
     }

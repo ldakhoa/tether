@@ -12,6 +12,8 @@ Tuist/.build/
 # Rust core and its generated Swift bridge (Scripts/build-core.sh)
 Core/target/
 Core/build/
+# The Linux window
+Linux/target/
 Packages/TetherAgent/Frameworks/
 Packages/TetherAgent/Sources/TetherCoreFFI/TetherCoreFFI.swift
 

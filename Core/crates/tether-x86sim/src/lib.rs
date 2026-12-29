@@ -34,7 +34,7 @@ fn is_worker_name(name: &str) -> bool {
 /// What a session can do with any phone.
 pub fn capabilities() -> Capabilities {
     use Capabilities as C;
-    C::DISPLAY | C::TOUCH | C::KEYBOARD | C::UI_TREE | C::APPS
+    C::DISPLAY | C::TOUCH | C::KEYBOARD | C::HARDWARE_BUTTONS | C::UI_TREE | C::APPS
 }
 
 fn failure(message: &str) -> DeviceError {

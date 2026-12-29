@@ -1011,10 +1011,11 @@ tether-fleet device screenshot phone.png --name phone
 tether-fleet device disconnect phone
 ```
 
-The worker supports screenshots, accessible elements, taps, swipes, text and basic app
-operations. Use a simulator build and add `--allow-installs` to the hold to install it.
-Keep the screen in portrait at its initial size. Text starting with a dash, custom launch
-arguments, live screen control, adb, saved baselines and browser pairing are unavailable.
+The worker supports screenshots, accessible elements, taps, swipes, text, keys, the
+Home, Lock, App Switcher, volume and Siri buttons, and basic app operations. Use a
+simulator build and add `--allow-installs` to the hold to install it. Keep the screen in
+portrait at its initial size. Custom launch arguments, live screen control, adb, saved
+baselines and browser pairing are unavailable.
 
 The worker exits after one lease or the idle timeout. Start the command again for a new
 device. It never borrows from a launcher pool. If the launcher rejects the model or

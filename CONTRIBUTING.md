@@ -242,6 +242,8 @@ package until approval.
   `tether-core`), `tether-hub-link` (its protocol and the Mac's connector), `tether-scratch`
   (temporary folders for tests), and `uniffi-bindgen-swift` (writes the bindings at build time).
   `Core/README.md` says how the pieces fit.
+- `Linux/`: the window on Linux (`tether-window`), a Cargo workspace of its own. See
+  [Linux/README.md](Linux/README.md).
 - `Fleet/`: the Fleet hub's React dashboard (`Fleet/Web`) and browser ownership tests. See
   [Fleet/README.md](Fleet/README.md).
 - `iOS/`: the iOS companion app (`TetherMobile`), with its own Tuist project and UI tests.
@@ -292,7 +294,7 @@ An app-only change needs just the first, and a change to package tests runs thos
 Mac. A change to Swift sources also tests dependent packages and the app. A change to a Rust crate
 tests the Swift packages that link it, and the app when it bundles the crate's command. A change
 that no Swift test reaches needs only Linux: the hub, the fleet client, the Fleet tests, the
-fixtures and most workflows. Such a change to Rust code is first built on a Mac after the merge.
+fixtures, the Linux window and most workflows. Such a change to Rust code is first built on a Mac after the merge.
 Shared build inputs and unknown files select the full Swift suite. When only package tests need the Mac, SwiftPM checks their manifests and
 dependencies, and the job skips the Rust bindings if no package links them.
 

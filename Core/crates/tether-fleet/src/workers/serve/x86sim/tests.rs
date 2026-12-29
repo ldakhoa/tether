@@ -41,7 +41,6 @@ async fn input_belongs_to_one_generation_and_stops_on_release() {
     let log = || fs::read_to_string(root.path().join("events")).unwrap();
     let before = log();
     assert!(session.tap(Point::new(100., 50.)).await.is_err());
-    assert!(session.type_text("--phone").await.is_err());
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert_eq!(
@@ -49,6 +48,10 @@ async fn input_belongs_to_one_generation_and_stops_on_release() {
         Err(DeviceError::Cancelled)
     );
     assert_eq!(log(), before);
+    // Typed as two keys and a word, so the launcher never sees text that looks like its own flag.
+    session.type_text("--phone").await.unwrap();
+    assert_eq!(log().matches(r#""key", "0x2d""#).count(), 2);
+    assert!(log().contains(r#""type", "phone""#));
     fs::write(root.path().join("fault"), "wrong").unwrap();
     assert!(session.tap(point).await.is_err());
     assert!(!log().contains("\"tap\""));

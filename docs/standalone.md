@@ -32,22 +32,34 @@ commands after step 1 then run from `build/standalone/bin`.
 
 ## On Linux
 
-`tether serve` also runs on x86-64 Linux, as an early build from source. It lets the `tether`
-command and MCP agents control iPhone and iPad simulators that run through
-[x86Sim](https://github.com/x86sim/x86sim), a separate project. Tether supplies neither x86Sim nor
-Apple's simulator runtimes. Check that your use of them is authorized under the applicable Apple
-agreements.
+Tether also runs on x86-64 Linux, as an early build from source. A window shows your iPhone and iPad
+simulators and takes your clicks and typing, and the `tether` command and MCP agents control the
+same ones. The simulators run through [x86Sim](https://github.com/x86sim/x86sim), a separate
+project. Tether supplies neither x86Sim nor Apple's simulator runtimes. Check that your use of them
+is authorized under the applicable Apple agreements.
 
 Install x86Sim and create a simulator with it first. Then build Tether with
 [rustup](https://rustup.rs) from the repository root:
 
 ```sh
 (cd Core && cargo build --release -p tether-cli -p tether-mcp -p tether-linux-host)
-export PATH="$PWD/Core/target/release:$PATH"
-tether serve
+(cd Linux && cargo build --release)
+export PATH="$PWD/Core/target/release:$PWD/Linux/target/release:$PATH"
+tether-window
 ```
 
-In another terminal:
+The window needs `libxkbcommon0`, and `libwayland-client0` on Wayland or `libxkbcommon-x11-0` on X11
+(package names on Debian and Ubuntu). It starts Tether's host, `tether-linux-daemon`, when none is
+running, and follows the desktop's light or dark setting.
+
+- **Click and drag** to tap and swipe. The wheel scrolls.
+- **Type** to write in the field that has the focus. Ctrl acts as the device's Command key, and
+  Ctrl+Shift+H goes Home. Tab leaves the screen for the next control.
+
+The host keeps running after you close the window, so that agents stay connected. To stop it, run
+`pkill -f tether-linux-daemon`.
+
+Without the window, `tether serve` runs the same host in a terminal. Then, in another one:
 
 ```sh
 tether devices
@@ -56,16 +68,17 @@ tether elements --refs
 tether tap @e1 --settle
 ```
 
-`tether serve` looks for `x86sim` on your PATH. If it is elsewhere, such as an AppImage, set
+The host looks for `x86sim` on your PATH. If it is elsewhere, such as an AppImage, set
 `TETHER_X86SIM` to its full path. To connect an agent, register `Core/target/release/tether-mcp`
 as in [Connect an MCP agent](#4-connect-an-mcp-agent-without-tetherapp). It starts the host when
 needed.
 
 | On Linux | |
 | --- | --- |
-| Works | List, start and stop simulators, screenshots, accessible elements, taps, swipes, text, and installing, launching and removing simulator builds |
-| Not yet | The browser page and any window, real iPhones and iPads, Android devices, recording, logs, network capture, `--demo`, joining a fleet |
-| Limits | Portrait only. Text can't start with a dash. Create and delete simulators in x86Sim |
+| Works | List, start and stop simulators, screenshots, accessible elements, taps, swipes, text, keys, Home, Lock, the App Switcher and the volume buttons, and installing, launching and removing simulator builds |
+| Not yet in the window | Long press and pinch, what an agent is doing, video smoother than a run of screenshots, and the Mac app's inspectors beyond the list of elements |
+| Not yet | The browser page, real iPhones and iPads, Android devices, recording, logs, network capture, `--demo`, joining a fleet |
+| Limits | Portrait only. Create and delete simulators in x86Sim |
 
 An app in the simulator is not isolated from your machine or its network, and x86Sim receives typed
 text as a command argument, which other programs on the machine can read. Only run builds you trust

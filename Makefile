@@ -270,8 +270,18 @@ lint: ## Clippy with warnings as errors, the Rust formatting check, the links in
 .PHONY: fmt
 fmt: ## Format the Rust code
 	cd Core && cargo fmt --all
+	cd Linux && cargo fmt
 
 ##@ iOS app, release and tools
+
+# heavy.sh serializes work on a Mac and needs its lockf, so nothing here goes through it.
+.PHONY: linux-window
+linux-window: ## On Linux: build Tether's window and its host, then test and lint the window
+	cd Core && cargo build --release --locked -j $(JOBS) -p tether-linux-host
+	cd Linux && cargo build --release --locked -j $(JOBS)
+	cd Linux && cargo test --locked -j $(JOBS)
+	cd Linux && cargo clippy --locked -j $(JOBS) --all-targets -- -D warnings
+	cd Linux && cargo fmt --check
 
 .PHONY: ios
 ios: $(REMOTE_FRAMEWORK) ## Write the iOS app's Xcode workspace

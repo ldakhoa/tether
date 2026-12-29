@@ -69,6 +69,12 @@ elif command == "screenshot":
 elif command == "tap":
     assert rest == ["40,100", "--after", "none"]
     (folder / "tapped").touch()
+elif command in ("type", "key"):
+    assert len(rest) == 3 and not rest[0].startswith("-") and rest[1:] == ["--after", "none"]
+elif command in ("home", "lock", "appswitcher"):
+    assert rest == []
+elif command == "button":
+    assert rest in (["volup"], ["voldown"], ["siri"])
 elif command == "listapps":
     assert rest == ["--json"]
     print(json.dumps(dict(schema=1, phone=name, apps={})))

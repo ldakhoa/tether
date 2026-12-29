@@ -34,7 +34,7 @@ NO_SWIFT = re.compile(r"""
     docs/ | \.claude/ | \.github/ISSUE_TEMPLATE/ | \.github/actions/fleet-flow/
     | \.github/workflows/(?!swift\.yml$|fleet-host\.yml$)
     | Fleet/(?!Web/) | Scripts/fixtures/ | Scripts/check-rules\.mjs$
-    | Tools/(tether-middleware|tether-distribution|fleet-docs)/
+    | Linux/ | Tools/(tether-middleware|tether-distribution|fleet-docs)/
     | Packages/TetherRemote/Tests/Web/
     | Core/crates/[^/]+/(tests|web)/
     | [^/]+\.md$ | (Core|Fleet|Packages/[^/]+|Core/crates/[^/]+|Tools/[^/]+)/README\.md$
