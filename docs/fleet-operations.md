@@ -249,6 +249,59 @@ outside the home folders; the unit names `ANDROID_HOME` from your environment, o
 `/opt/android-sdk`. It is a starting point: check it on your distribution before you rely on it, and
 read [what a leased app can reach](fleet-configuration.md#what-a-leased-app-can-reach).
 
+### What can run before login on a Mac?
+
+The supported Mac services start in the service account's desktop session. Unlocking the disk
+and connecting over SSH do not create that session. A hub running elsewhere can stay online
+while this Mac has no workers.
+
+```sh
+tether-fleet service availability --example
+tether-fleet service availability --example --json
+```
+
+These commands print **offline examples** on any platform. They check no machine, take no
+workers file and change no services. Exit 0 means the examples printed successfully. The JSON
+includes `example: true` and `preLoginSupported: false`. Use `tether-fleet doctor service` and
+`tether service status` to check the actual login services.
+
+Each example gives a next check and a rollback step. The hub column assumes a separate
+LaunchAgent in the same account. The worker column means that the pool can serve a verified
+Simulator session. A process ID alone proves neither.
+
+| Example state | Hub | Worker and Simulator | Stream | Approvals |
+| --- | --- | --- | --- | --- |
+| Boot, locked disk or restart | Unavailable | Unavailable | Unavailable | Unavailable |
+| Unlocked without a desktop session, including after logout | Login required | Login required | Login required | Login required |
+| Login, all checks passed | Healthy | Exclusive grant, readable UI, permitted action and clean release verified | Live frame verified | Owner approved the action |
+| Login, runtime missing | Can be healthy | Unavailable | Unavailable | Checked separately |
+| Login, permission missing | Can be healthy | Unavailable | Unavailable | Wait for the owner |
+| Login, no verified frame | Can be healthy | Can pass their checks | Unavailable | Checked separately |
+
+**Disposable Mac experiment for the operator.** Use a dedicated test Mac, a recovery operator
+at the console, a separate test pool and an explicitly approved reboot window. Keep FileVault
+and login policy unchanged. Never register a LaunchDaemon on a shared Mac. The example command
+cannot create a pre-login service.
+
+1. On the working login service, record the owner, settings and whether it was running. Save the
+   known-good login registration. Verify hub health, the worker, one grant, UI read, approved
+   action, stream and clean release. Drain the pool and confirm all guests were returned.
+2. Only with a separately reviewed experimental service, isolate the original login registration
+   so it cannot start a second owner. Reboot and record where disk unlock is required. If
+   unlocking also logs the user in, record pre-login as unverified.
+3. With the disk unlocked and before desktop login, check the hub and worker separately.
+   From an independent client request one private grant on the designated simulator, read its
+   UI, perform one permitted action, check a live frame and release it. Verify cleanup. Stop on
+   missing runtime, permission, ownership evidence or cleanup. Keep pre-login unavailable.
+4. Repeat at login, logout and restart, draining before each transition. Require fresh evidence
+   each time and verify only one owner of the pool. Record which checks required desktop login.
+
+**Rollback.** Keep new work blocked. Drain the trial, confirm cleanup, stop it and wait for
+its job and process to disappear. Remove only its unchanged registration. If a registration
+is unknown or edited, have the operator identify it before touching either job. Restore the
+saved login settings and previous running or stopped state. Confirm one owner, then repeat
+the checks on the login service before reopening the pool.
+
 ### Your own LaunchAgent or unit
 
 `tether service print` writes the unit Tether would install. To manage it yourself, save that text
