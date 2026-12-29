@@ -262,7 +262,7 @@ mod tests {
 
     use tether_fleet_client::worker::Platform;
 
-    use crate::workers::recover::tests::{GENERATION, UDID, World, world};
+    use crate::workers::recover::tests::{GENERATION, UDID, World, replace_marker, world};
     use crate::workers::recover::{Guests, SIMULATORS};
     use crate::workers::run::load_slot;
     use crate::workers::{marker, now_ms};
@@ -273,6 +273,8 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         deleted: RefCell<Vec<String>>,
+        /// The place in the pool that must remain locked through sealing.
+        reserved: Option<std::path::PathBuf>,
         /// Goes on running whatever it is told.
         runs: bool,
         /// Its runtime was removed.
@@ -302,6 +304,9 @@ mod tests {
             Ok(())
         }
         fn build_of(&self, _: &Baseline) -> Option<String> {
+            if let Some(pool_slot) = &self.reserved {
+                assert!(store::DirLock::held_by_writer(pool_slot).unwrap());
+            }
             (!self.gone).then(|| "24A434".into())
         }
     }
@@ -360,8 +365,13 @@ mod tests {
     #[test]
     fn a_device_that_waits_to_be_saved_becomes_a_version_and_is_removed() {
         let world = held(&request(Stage::Ready));
-        let machine = Fake::default();
+        let slot = world.file.pool.join("2");
+        let machine = Fake {
+            reserved: Some(slot.clone()),
+            ..Fake::default()
+        };
         let done = run(&world, &machine);
+        assert!(!store::DirLock::held(&slot).unwrap());
         let digest = done.outcome.clone().unwrap();
         assert_eq!(done.removed, Ok(()));
         assert_eq!(*machine.deleted.borrow(), [UDID]);
@@ -385,6 +395,45 @@ mod tests {
         assert_eq!(images(&world), 1);
         forget(&world.file, 1);
         assert_eq!(left(&world.file, 1), None);
+    }
+
+    #[test]
+    fn a_ready_save_cannot_publish_without_its_original_pool_place() {
+        let ready = || held(&request(Stage::Ready));
+        let refused = |world: &World| {
+            let result = run(world, &Fake::default());
+            assert_eq!(result.outcome, Err(reason::MISMATCH.into()));
+            assert_eq!(images(world), 0);
+            assert!(Baseline::load(&world.file.pool, "shop@1").is_err());
+            result.removed
+        };
+        let missing = ready();
+        std::fs::remove_dir(missing.file.pool.join("2").join(marker::OCCUPIED)).unwrap();
+        // Recovery can still remove the logged device from its private set.
+        refused(&missing).unwrap();
+        clean(&missing);
+
+        for busy in [true, false] {
+            let world = ready();
+            let slot = world.file.pool.join("2");
+            let marker = slot.join(marker::OCCUPIED);
+            let _lock = if busy {
+                Some(store::DirLock::try_take(&slot).unwrap().unwrap())
+            } else {
+                replace_marker(&marker, &world.file.state.join("saved"));
+                None
+            };
+            assert!(refused(&world).is_err());
+            assert!(marker.exists());
+            assert!(
+                world
+                    .file
+                    .daemon_state(1)
+                    .join(SIMULATORS)
+                    .join(UDID)
+                    .exists()
+            );
+        }
     }
 
     #[test]

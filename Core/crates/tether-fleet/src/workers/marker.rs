@@ -152,22 +152,40 @@ pub fn scan(pool: &Path) -> Result<Vec<Found>, String> {
     Ok(found)
 }
 
+/// A marker with no usable record may belong to the last worker that logged
+/// that place. Do not free it or block a different worker's recovery.
+pub fn checked(pool: &Path, logged: Option<&str>) -> Result<Vec<Found>, String> {
+    let entries = scan(pool)?;
+    if let Some(number) = logged.and_then(|s| s.parse::<u8>().ok())
+        && entries
+            .iter()
+            .any(|entry| entry.pool_slot == number && entry.record.is_none())
+    {
+        return Err(format!(
+            "Cannot confirm occupancy of pool slot {number}. Inspect its marker by hand."
+        ));
+    }
+    Ok(entries)
+}
+
 /// The marker whose record names this worker state directory, if any. An error counts as a
 /// marker left behind, so a slot whose pool cannot be read is parked rather than freed.
 pub fn for_state(pool: &Path, state: &Path) -> Result<Option<Found>, String> {
-    let Some(state) = path_identity(state) else {
-        return Ok(None);
-    };
-    Ok(scan(pool)?.into_iter().find(|found| {
+    Ok(find(scan(pool)?, state))
+}
+
+fn find(entries: Vec<Found>, state: &Path) -> Option<Found> {
+    let id = path_identity(state)?;
+    entries.into_iter().find(|found| {
         found
             .record
             .as_ref()
-            .is_some_and(|record| record.state == state)
-    }))
+            .is_some_and(|record| record.state == id)
+    })
 }
 
-pub fn left_for_state(pool: &Path, state: &Path) -> bool {
-    for_state(pool, state).map_or(true, |found| found.is_some())
+pub fn left_for_state(pool: &Path, state: &Path, logged: Option<&str>) -> bool {
+    checked(pool, logged).map_or(true, |entries| find(entries, state).is_some())
 }
 
 #[cfg(test)]
