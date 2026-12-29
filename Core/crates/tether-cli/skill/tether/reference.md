@@ -832,7 +832,10 @@ with `--hub`, `--build`, `--parallel 1` and `--yes` lets that agent write the mi
 source and the screen's text go to its vendor and count against the person's plan. `--minutes`
 bounds each test (default 20) and `--limit` the number of tests. A flow is written only after
 its exact bytes passed on a second, single-use device. Repeat the same command to go on: `next` in the
-JSON has it. Show the person every dropped assertion; `--accept-dropped` is theirs to decide.
+JSON has it. Compare `assertionLines` and each literal selector with the source. For example,
+`assertVisible: {id: sound, checked: false}` needs the same state in `visible`. A plain
+visibility check cannot cover that line. Keep dynamic IDs and unsupported checks open for
+review. Show the person every dropped assertion. Only they can decide on `--accept-dropped`.
 Use `--env NAME=value` for public data only. Review the reports in `.tether/import/` for gaps
 and compare assertion counts. Only complete flows get new YAML in `.tether/flows/`. Exit 1
 means at least one gap; 2 means an input, collision or I/O error. Never replay stale outputs:
