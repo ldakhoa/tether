@@ -532,29 +532,43 @@ leases go on. Inspect the slot:
 tether-fleet worker recover ~/FleetWorkers/workers.json 2
 ```
 
-`recover` takes that slot's lock and the locks a worker takes, so nothing can start on the slot
-meanwhile; the slot of a running worker is refused (`Slot 2 is in use`). It
-checks that no process holds the slot, that the pool's occupancy record names this slot's state
-folder and the generation its worker logged, and looks for the one simulator in the slot's
-private device set, or the one Android device in its private Android home (`FleetAVDs`, or
-`FleetWorld` for [a worker without a Mac](fleet-configuration.md#an-android-worker-without-a-mac)).
-It prints what it found and changes nothing. Then:
+`recover` locks the slot, its worker state and any pool slot it occupies. It checks the worker's
+generation and the identity of the device in its private simulator set or Android home. A running
+worker, a second guest, a conflicting pool record or an unexpected file stops recovery. Resolve
+the reported problem on that host before retrying.
+
+When the preview identifies what can be removed, it prints `--apply --expect` and 16 hexadecimal
+digits. Check the device and slot, then repeat the command with those options. For example, if
+the preview gave `8f43a6b0917de52c`, run
 
 ```sh
-tether-fleet worker recover ~/FleetWorkers/workers.json 2 --apply
+tether-fleet worker recover ~/FleetWorkers/workers.json 2 --apply --expect 8f43a6b0917de52c
 ```
 
-deletes exactly that device once (an emulator is stopped first), waits until macOS confirms the
-deletion, removes the occupancy record and frees the slot. It also removes preparation folders
-that finished generations of this slot left in the pool. Anything it does not expect, such as a
-second simulator, a device other than the one the worker logged, a record from another generation
-or a process that still holds the slot, stops it before it changes anything, with a sentence that
-says what to inspect. A running supervisor takes the slot back on its next pass and fills it again.
+A changed generation, guest or recovery plan invalidates that preview. Inspect the slot again
+before deciding what to do. An existing script that passes `--apply` alone still checks ownership
+of the current guest, but cannot detect a change since an earlier inspection.
 
-A worker that stopped after it created its device and before it logged the ID leaves a device that
-nothing names. `recover` shows it and adds `No device ID was logged, so nothing shows that this
-slot's worker created it.` Look at the device, then add `--apply` to remove it. `worker empty
---apply` and the recovery after a restart leave such a slot parked.
+With `--json`, `expect` is present only when the preview offers an action. `clean` says whether
+the slot has any worker files or device left to remove. A preview of an empty parked slot can
+therefore say `clean: true` and `applied: false`. Only a successful apply frees it. Recovery
+removes the one identified device, its cleanup markers and the preparation folders left by
+finished generations of this slot. A running supervisor can then refill it.
+
+A damaged occupancy record in the pool slot named by the worker also blocks
+cleanup. Check the pool on the host before trying to free the slot.
+
+If `recover` says `No device ID was logged`, it leaves the device and slot alone. The same
+rule applies to `worker empty --apply` and recovery after a restart. On the worker host, check
+the private `slots/2/current.log`. Recovery can use a complete matching worker event from that
+file. It cannot use a link, an unreadable file or a partial event. If ownership remains unclear,
+keep the slot parked. Once the owner has independently identified and removed the guest,
+inspect the slot again to finish the cleanup.
+
+The worker's logs, including `current.err` and the preceding worker's `previous.log` and
+`previous.err`, stay on the host. The hub receives
+[cleanup events](fleet-disposable-workers.md#what-the-hub-learns-from-the-supervisor) from a
+connected worker. A full or unavailable event file does not keep the slot occupied.
 
 A worker making a [saved simulator](fleet-disposable-workers.md#save-a-device-you-set-up)
 keeps an offline copy in `FleetSeed` while cloning and, if it contains apps, until the first
