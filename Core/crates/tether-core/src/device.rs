@@ -211,6 +211,12 @@ pub trait DeviceSession: Send + Sync {
 
     // MARK: Touch primitives
 
+    /// How many times a person sent input to this device themselves, on the mirror or from a
+    /// paired browser. It only grows. Agents' input does not count.
+    fn person_input_count(&self) -> u64 {
+        0
+    }
+
     /// A touch is coming, but its place is still being worked out. A backend that needs a moment
     /// before its first touch can start on that now. It returns at once and sends no input.
     fn prepare_for_input(&self) {}

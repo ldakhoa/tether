@@ -156,6 +156,7 @@ final class ViewInspectorUI {
         async throws
     {
         let options = AppLaunchOptions(environment: environment, terminateRunning: true)
+        PersonInput.shared.note(session.device.id)
         if let camera = session as? any CameraFeedSession, camera.cameraFeedStatus.source != nil {
             try await camera.launchAppWithCamera(bundleID: bundleID, options: options)
         } else {

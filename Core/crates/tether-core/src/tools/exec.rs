@@ -102,6 +102,8 @@ pub(super) struct CallReport {
     /// read: a fact of the call, never read off its message, which can repeat text the agent chose
     /// (what a fill typed, say).
     refused: OnceLock<String>,
+    /// How much people had used the device when the call opened it, before it read the screen.
+    pub(super) person_input: OnceLock<u64>,
     /// When the call went to the device, right after the holder's last ask before it.
     pub(super) dispatched: OnceLock<tokio::time::Instant>,
 }
@@ -212,6 +214,9 @@ pub struct Executor<'a> {
     pub owner: crate::temporary::Owner,
     /// Whose refs the call reads and uses (see [`ax_refs::RefOwner`]).
     pub(super) refs: &'a ax_refs::RefOwner,
+    /// How much people had used the device when the caller last saw its screen; `None` when it
+    /// never did, or when nobody else can use the device meanwhile.
+    pub(super) last_look: Option<u64>,
     /// Whether `read_app_file` hands the file back instead of saving it on this Mac.
     pub returns_app_files: bool,
     /// The hold's file of a lease operation ([`super::lease_operation`]), if this is one.
@@ -386,6 +391,11 @@ impl Executor<'_> {
             ToolCall::Web(call) => {
                 let device = require(device)?;
                 self.before_input(&device.id).await?;
+                if let super::webview::WebCall::Element { .. } = call
+                    && let Ok(session) = self.host.registry.session(&device.id).await
+                {
+                    self.note_person_input(session.as_ref());
+                }
                 return super::webview::run(self.host, device, call).await;
             }
             ToolCall::Buffer(call) => {
@@ -455,6 +465,7 @@ impl Executor<'_> {
             self.before_input(&device.id).await?;
         }
         let session = session.as_ref();
+        self.note_person_input(session);
         if call.lands_a_touch() {
             session.prepare_for_input();
         }
@@ -1833,6 +1844,26 @@ impl Executor<'_> {
         Ok(ToolOutput::text(text).with_summary(summary))
     }
 
+    /// Keeps the count from before the call reads the screen, so that a touch during the read
+    /// counts as one the caller has not seen.
+    fn note_person_input(&self, session: &dyn DeviceSession) {
+        let _ = self
+            .report
+            .person_input
+            .set(self.host.person_input.count(session));
+    }
+
+    /// Refuses a touch at bare coordinates once a person used the device after the caller's last
+    /// look at it: see [`super::person_input`].
+    fn unused_since_last_look(&self, session: &dyn DeviceSession) -> Result<(), ToolFailure> {
+        match self.last_look {
+            Some(seen) if seen != self.host.person_input.count(session) => {
+                Err(ToolFailure::Failed(super::person_input::USED_SINCE.into()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The point to touch, how to name it ("\"Sign In\" at (201, 295)"), and a note to append.
     async fn resolve(
         &self,
@@ -1846,6 +1877,7 @@ impl Executor<'_> {
         let leased = self.virtual_lease.is_some();
         let (point, at, note, verified) = match target {
             TapTarget::Point(point) => {
+                self.unused_since_last_look(session)?;
                 return Ok((*point, format::point(*point), String::new(), String::new()));
             }
             TapTarget::Ref(reference) | TapTarget::RefAt(reference, _) => {

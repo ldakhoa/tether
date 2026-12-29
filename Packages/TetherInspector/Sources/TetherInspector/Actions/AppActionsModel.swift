@@ -228,6 +228,7 @@ public final class AppActionsModel {
         guard canSendPush, let actionsSession, let app = targetApp else { return }
         let payload = Data(payloadText.utf8)
         await run(.push, done: "Sent to \(app.name)") {
+            PersonInput.shared.note(actionsSession.device.id)
             try await actionsSession.sendPushNotification(payload, to: app.bundleID)
         }
     }
@@ -323,6 +324,7 @@ public final class AppActionsModel {
     public func openLink() async {
         guard canOpenURLs, let url = resolvedLink, !isRunning(.deepLink) else { return }
         await run(.deepLink, done: "Opened") {
+            PersonInput.shared.note(self.session.device.id)
             try await self.session.openURL(url)
         }
     }
@@ -386,6 +388,8 @@ public final class AppActionsModel {
         let service = privacyService
         let label = service.title(for: session.device.platform)
         await run(.permission, done: "\(change.pastTense) \(label) for \(app.name)") {
+            // Changing a permission ends the app if it runs.
+            PersonInput.shared.note(actionsSession.device.id)
             try await actionsSession.changePermission(change, of: service, for: app.bundleID)
         }
         await loadPermissions()
@@ -476,6 +480,7 @@ public final class AppActionsModel {
         let overrides = launchOverrides
         remember()
         await run(.relaunch, done: "Relaunched \(app.name)") {
+            PersonInput.shared.note(self.session.device.id)
             _ = try await self.session.launchApp(bundleID: app.bundleID, options: overrides.relaunchOptions)
         }
     }

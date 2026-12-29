@@ -492,6 +492,7 @@ public final class DeviceSettingsModel {
                 let setting = pendingSettings.removeFirst()
                 inFlightSetting = setting
                 do {
+                    PersonInput.shared.note(session.device.id)
                     try await session.apply(setting)
                     confirmedState = confirmedState?.applying(setting)
                     if setting.key == .signalStrength { checkSignalLater() }
