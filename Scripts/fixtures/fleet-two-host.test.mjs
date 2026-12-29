@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import test from 'node:test'
-import { checkSetup, exercise, targets } from './fleet-two-host.mjs'
+import { checkSetup, exercise, reached, readyAgain, targets } from './fleet-two-host.mjs'
 
 const fixture = {
     mode: 'simulation', origin: 'http://127.0.0.1:4000',
@@ -64,4 +64,26 @@ test('only the two explicit, ready offers on independent hosts qualify', () => {
             { revision: null }, { capabilities: studio.capabilities }, { name: 'Other' }]
             .map(change => [{ ...first, ...change }, studio]),
     ]) assert.throws(() => targets(invalid), /distinct, ready synthetic hosts/)
+})
+
+test('a closed client alone does not make the same shared offer ready again', () => {
+    const pin = { host: 'A', sessionId: 'one', revision: 'current' }
+    const ready = { ...pin, status: 'ready', busy: false }
+    assert.equal(readyAgain([ready], pin), true)
+    for (const changed of [
+        { status: 'busy' }, { busy: true }, { revision: 'new' }, { host: 'B' }, { sessionId: 'two' },
+    ]) assert.equal(readyAgain([{ ...ready, ...changed }], pin), false)
+    assert.equal(readyAgain([ready, ready], pin), false)
+    assert.equal(readyAgain([], pin), false)
+})
+
+test('only pending states are polled and a terminal refusal never exposes the reply', () => {
+    const receipt = { status: 'expired', code: 'attach_expired' }
+    assert.equal(reached(receipt, 'expired'), receipt)
+    assert.equal(reached({ status: 'attaching' }, 'attached'), false)
+    assert.equal(reached({ status: 'reserved' }, 'expired'), false)
+    for (const status of ['busy', 'cancelled', 'ended', 'interrupted', 'unavailable', 'revoked']) {
+        assert.throws(() => reached({ status, message: 'private sample' }, 'reserved'),
+            error => error.name === 'Booking_' + status && !String(error).includes('private sample'))
+    }
 })

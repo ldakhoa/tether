@@ -39,6 +39,23 @@ export function targets(rows) {
     return { first, studio }
 }
 
+const terminal = new Set(['busy', 'cancelled', 'ended', 'expired', 'interrupted', 'revoked', 'unavailable', 'unconfirmed'])
+
+export function reached(answer, expected) {
+    if (answer.status === expected) return answer
+    if (!terminal.has(answer.status)) return false
+    // Only the fixed status above is safe to name in the public failure report.
+    const error = new Error('The booking ended before reaching the requested state.')
+    error.name = 'Booking_' + answer.status
+    throw error
+}
+
+export function readyAgain(items, pin) {
+    const matches = items.filter(row => row.host === pin.host && row.sessionId === pin.sessionId)
+    return matches.length === 1 && matches[0].revision === pin.revision
+        && matches[0].status === 'ready' && matches[0].busy === false
+}
+
 async function until(check, limit = 15_000) {
     const deadline = performance.now() + limit
     do {
@@ -197,10 +214,7 @@ export async function exercise(config, control, mark) {
     const interactive = fleetClient(origin, config.interactive)
     const member = page(config)
     const pin = ({ sessionId, revision }) => ({ sessionId, revision })
-    const expect = (client, id, status) => until(async () => {
-        const answer = await client.status(id)
-        return answer.status === status && answer
-    }, 30_000)
+    const expect = (client, id, status) => until(async () => reached(await client.status(id), status), 30_000)
     const guest = () => until(async () => {
         const { items } = await ci.explain()
         const ready = items.filter(one => one.name === 'Guest' && one.status === 'ready')
@@ -320,11 +334,23 @@ export async function exercise(config, control, mark) {
         const free = await guest()
         const unused = await reserve(free)
         mark('unattached')
+        // The socket closing can precede the hub releasing its booking. Wait for
+        // the host and hub to confirm release before making a single new request.
         await sibling.close()
-        const restored = await use(await reserve(studio), studio)
+        mark('sharedEnd')
+        assert.equal((await expect(ci, job, 'ended')).code, 'hold_ended')
+        await until(async () => {
+            const { shared } = await control('snapshot')
+            return !shared.held && shared.releases === 1 && readyAgain((await ci.explain()).items, studio)
+        })
+        mark('sharedReady')
+        const again = await reserve(studio)
+        const restored = await use(again, studio)
         await screen(restored, true, 0)
         await restored.close()
-        await expect(ci, unused, 'expired')
+        await expect(ci, again, 'ended')
+        mark('expiry')
+        assert.equal((await expect(ci, unused, 'expired')).code, 'attach_expired')
         await assert.rejects(attach(origin, config.ci, unused, pin(free)), FleetError)
         mark('expired')
         const final = await control('snapshot')
