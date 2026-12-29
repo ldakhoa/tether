@@ -264,6 +264,127 @@ async fn nothing_of_a_device_with_retention_none_is_stored_and_its_deletion_is_c
 }
 
 #[tokio::test]
+async fn nothing_of_a_device_with_retention_none_is_stored_in_worker_usage() {
+    use tether_hub_link::protocol::{More, WorkerBackend, WorkerPreparation};
+
+    for warm in [true, false] {
+        let setup = Setup::new("retention-usage", vec![]).await;
+        let page = PageServer::start("mac").await;
+        let generation = uuid::Uuid::new_v4().to_string();
+        let probe = Arc::new(Inspection::default());
+        let mut actions = worker("discarded");
+        let mut rows = actions.devices().await;
+        rows[0].state = if warm { "booted" } else { "shutdown" }.into();
+        actions.rack = Some(Arc::new(std::sync::Mutex::new(rows)));
+        actions.inspection = Some(probe.clone());
+        actions.preparation = Some(WorkerPreparation {
+            device: DEVICE.into(),
+            generation: generation.clone(),
+            backend: WorkerBackend::Avd,
+            prestarted: warm,
+        });
+        let mac = connect(&setup, "Disposable", &page, actions).await;
+        listed(&setup, 1).await;
+        let id = booking();
+        let body = asked();
+        let run = body["runId"].as_str().unwrap().to_owned();
+        ok(setup.ask(&id, body).await);
+        let receipt = setup.reserved(&id).await;
+        let mut hold = setup
+            .connect(&attach(&id, &receipt), &setup.key)
+            .await
+            .unwrap();
+        if !warm {
+            let boot = Request {
+                tool: "boot_device".into(),
+                arguments: Default::default(),
+            };
+            agent::send(&mut hold, &boot, MAX_REQUEST).await.unwrap();
+            assert!(matches!(
+                agent::receive(&mut hold, MAX_REPLY).await.unwrap(),
+                Reply::Done { .. }
+            ));
+        }
+        drop(hold);
+        setup
+            .seen(&id, "waiting for deletion", |row| {
+                row["release"]["state"] == "pending"
+            })
+            .await;
+
+        let usage = async || {
+            ok(setup
+                .fleet
+                .get("/api/operations/usage?by=outcome", &setup.cookie)
+                .await)
+        };
+        let retired = |reported| HostEvent {
+            more: Some(Box::new(More {
+                id: Some(reported),
+                counts: [("worker_claimed".into(), 1)].into(),
+                ..Default::default()
+            })),
+            ..says(HostEventKind::Retired)
+        };
+        if !warm {
+            // The cold worker replays a retirement from a previous generation
+            // of this device. Wait for the journal to see it before continuing.
+            mac.report_event(retired(uuid::Uuid::new_v4().to_string()));
+            eventually("an earlier retirement", async || {
+                usage().await["total"]["idle"]["retirements"] == 1
+            })
+            .await;
+            let pending = ok(setup.call("GET", &path(&id), Value::Null).await);
+            assert_eq!(pending["deviceDeleted"], Value::Null);
+            assert_eq!(pending["release"]["state"], "pending");
+            assert_eq!(usage().await["total"]["cleanup_pending"], 1);
+        }
+        let event = retired(generation.clone());
+        mac.report_event(event.clone());
+        mac.report_event(event);
+        setup
+            .seen(&id, "deletion notice", |row| row["deviceDeleted"] == "yes")
+            .await;
+        eventually(
+            "one retirement per generation and one completed grant",
+            async || {
+                let figures = usage().await;
+                let total = &figures["total"];
+                total["bookings"] == 1
+                    && total["idle"]["retirements"] == 1 + u64::from(!warm)
+                    && total["cleanup_pending"] == 0
+            },
+        )
+        .await;
+        let figures = usage().await;
+        let total = &figures["total"];
+        assert_eq!(total["warm_avd_hits"], u64::from(warm));
+        assert_eq!(total["cold_grants"], u64::from(!warm));
+        assert_eq!(total["cold_starts"], u64::from(!warm));
+        assert_eq!(total["unknown_worker_starts"], 0);
+        assert_eq!(total["cleanup_confirmed"], 1);
+        assert_eq!(total["cleanup_ms"]["samples"], 1);
+        assert_eq!(total["release_observed"], 0);
+        assert_eq!(total["idle"]["unclassified"], u64::from(!warm));
+        assert!(total["idle"]["unused_ms"].is_null());
+        let stats = ok(setup
+            .call("GET", "/api/v1/bookings/stats?since=7d", Value::Null)
+            .await);
+        assert_eq!(stats["warmAvdHits"], total["warm_avd_hits"]);
+        assert_eq!(stats["coldStarts"], total["cold_starts"]);
+        assert_eq!(stats["cleanupMs"], total["cleanup_ms"]);
+        assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.boots.load(Ordering::SeqCst), usize::from(!warm));
+        for secret in ["Private words", run.as_str(), generation.as_str(), DEVICE] {
+            assert!(!figures.to_string().contains(secret));
+            assert!(!stats.to_string().contains(secret));
+        }
+        mac.stop().await;
+        setup.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn a_deletion_the_mac_could_not_confirm_is_said() {
     let setup = Setup::new("retention-unconfirmed", vec![]).await;
     let page = PageServer::start("mac").await;

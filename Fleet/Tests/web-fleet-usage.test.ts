@@ -76,6 +76,19 @@ test('a period with only refusals offers the token chart even when the current g
   assert.equal(usageView(total, 'bookings'), 'chart');
 });
 
+test('worker observations distinguish cold grants, completed boots and each prestarted backend', () => {
+  const worker = { ...total, bookings: 10, cold_grants: 3, cold_starts: 1, warm_avd_hits: 2,
+    warm_container_hits: 1, warm_x86sim_hits: 2, unknown_worker_starts: 2 };
+  for (const key of ['cold_grants', 'cold_starts', 'warm_avd_hits', 'warm_container_hits',
+    'warm_x86sim_hits', 'unknown_worker_starts'] as const) {
+    assert.ok(metrics[key]);
+    assert.equal(chartRows([total], key, 'p50')[0].text, 'Unavailable');
+    assert.equal(chartRows([worker], key, 'p50')[0].value, worker[key]);
+  }
+  assert.match(metricNotes.cold_starts!, /boot/);
+  assert.match(metricNotes.unknown_worker_starts!, /older/);
+});
+
 test('requests without a reservation still show their outcomes and no timing samples', () => {
   const decline = { ...total, key: 'declined', requests: 1, bookings: 0, device_ms: 0, refusals: 1, expired: 0 };
   const cancelled = { ...decline, key: 'cancelled-before-grant', refusals: 0 };

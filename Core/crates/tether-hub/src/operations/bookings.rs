@@ -216,6 +216,12 @@ pub(crate) enum Cleanup {
     Unconfirmed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkerStart {
+    Cold { started: bool },
+    Warm(tether_hub_link::protocol::WorkerBackend),
+}
+
 /// How a booking ended, as the booking task saw it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Ending {
@@ -232,6 +238,7 @@ pub(crate) struct Ending {
     pub request_reply_ms: Option<u64>,
     pub request_success_ms: Option<u64>,
     pub cleanup: Option<Cleanup>,
+    pub worker: Option<WorkerStart>,
     pub boot_reply_ms: Option<u64>,
     pub first_frame_ms: Option<u64>,
     pub granted_ms: Option<u64>,

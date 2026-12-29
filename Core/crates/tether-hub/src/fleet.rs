@@ -21,7 +21,7 @@ use tether_hub_link::admission;
 use tether_hub_link::capacity::{MacCapacity, StartLimit};
 use tether_hub_link::protocol::{
     CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HOLDER_AGENT, HOLDER_MEMBER, HubMessage, LOAD_INTERVAL,
-    LoadReport, MemberRef,
+    LoadReport, MemberRef, WorkerBackend, WorkerPreparation,
 };
 use tether_hub_link::refusal::Code;
 use tokio::sync::{mpsc, oneshot};
@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::ConnectionPermit;
 use crate::history::{History, Reading};
 use crate::journal::Event;
+use crate::operations::host_events::DeletionScope;
 use crate::origin::OriginPolicy;
 use crate::secrets;
 use crate::store::{Fingerprint, Fleet, HostRecord, SessionRecord, StateDir};
@@ -329,6 +330,9 @@ pub struct LiveHost {
     reports_traits: bool,
     /// The device a disposable worker said it keeps started.
     warmed: Option<String>,
+    /// Private evidence from one disposable worker on this connection.
+    worker: Option<WorkerPreparation>,
+    worker_changed: bool,
     /// Whether the Mac takes stills for the fleet page.
     screen_previews: bool,
     previews: ControlReplies<Option<Vec<u8>>>,
@@ -691,6 +695,27 @@ impl<'a> AgentLease<'a> {
 }
 
 impl AgentLease<'_> {
+    /// Bind the deletion notice to this reservation before the Mac can receive the open.
+    pub(crate) fn deletion_scope(&self) -> DeletionScope {
+        let hosts = lock(&self.shared.hosts);
+        let Some(host) = hosts.get(self.host) else {
+            return DeletionScope::Uncertain;
+        };
+        if host.connection != self.connection
+            || !host.matches_agent(self.device, &self.revision)
+            || host.worker_changed
+        {
+            return DeletionScope::Uncertain;
+        }
+        let Some(worker) = &host.worker else {
+            return DeletionScope::Legacy;
+        };
+        match crate::operations::host_events::worker_generation(&worker.generation) {
+            Some(id) if worker.device == self.device => DeletionScope::Worker(self.connection, id),
+            _ => DeletionScope::Uncertain,
+        }
+    }
+
     /// Notes which hold the Mac reported for this lease, before its slot forgets it.
     fn note_hold(&self, slot: Option<&AgentSlot>) {
         if let Some(release) = &self.release
@@ -727,6 +752,8 @@ pub(crate) struct Release {
     /// The hold as the Mac reported it; unset when it never did.
     pub(crate) hold: std::sync::OnceLock<Option<String>>,
     pub(crate) confirmed: AtomicBool,
+    /// A snapshot taken under the dispatch lock, before another inventory can arrive.
+    pub(crate) worker: std::sync::OnceLock<WorkerPreparation>,
 }
 
 impl Drop for AgentLease<'_> {
@@ -766,6 +793,44 @@ impl LiveHost {
             "android" | "Android" => Some(Platform::Android),
             _ => None,
         }
+    }
+
+    fn note_worker(&mut self, devices: &[DeviceSummary], report: Option<WorkerPreparation>) {
+        // The last empty inventory normally precedes the retirement report.
+        if devices.is_empty() || self.worker_changed {
+            return;
+        }
+        let checked = report.filter(|worker| {
+            let [row] = devices else { return false };
+            self.single_use
+                && self.reports_events
+                && self.device_agent
+                && row.id == worker.device
+                && tether_hub_link::protocol::agent_device_id(&row.id)
+                && crate::operations::host_events::worker_generation(&worker.generation).is_some()
+                && match worker.backend {
+                    WorkerBackend::Avd | WorkerBackend::AndroidContainer => {
+                        row.kind == "emulator" && row.platform.eq_ignore_ascii_case("android")
+                    }
+                    WorkerBackend::X86sim => {
+                        worker.prestarted && row.kind == "simulator" && row.platform == "iOS"
+                    }
+                }
+        });
+        // A disposable worker can only have one lifetime on a connection.
+        // Conflicting reports make the evidence unusable, never the device.
+        if self.worker.is_some() && self.worker != checked {
+            self.worker_changed = true;
+            self.worker = None;
+        } else {
+            self.worker = checked;
+        }
+    }
+
+    fn worker_at_dispatch(&self, device: &str, cold: bool) -> Option<&WorkerPreparation> {
+        self.worker
+            .as_ref()
+            .filter(|worker| worker.device == device && worker.prestarted != cold)
     }
 
     /// A queue may span another owner's boot or shutdown. Read the
@@ -2108,6 +2173,8 @@ impl Shared {
             reports_events: features.events,
             reports_traits: features.traits,
             warmed: None,
+            worker: None,
+            worker_changed: false,
             screen_previews: !browser_disabled && features.sessions && features.screen_previews,
             previews: HashMap::new(),
             removals: HashMap::new(),
@@ -2294,6 +2361,7 @@ impl Shared {
                 label: &host.label,
                 connection,
                 previous_end: None,
+                worker: None,
             };
             let (reports, now) = (&self.operations.reports, tokio::time::Instant::now());
             if !reports.update(&self.notices.events, &from, news, now) {
@@ -2414,7 +2482,25 @@ impl Shared {
 
     /// Keeps a Mac's devices. Who holds them is kept only from a Mac that said it keeps
     /// sessions.
+    #[cfg(test)]
     pub fn set_devices(&self, id: &str, connection: u64, devices: Vec<DeviceSummary>) {
+        self.set_worker_devices(id, connection, devices, None);
+    }
+
+    pub(crate) fn worker_of(&self, id: &str, connection: u64) -> Option<WorkerPreparation> {
+        lock(&self.hosts)
+            .get(id)
+            .filter(|host| host.connection == connection && !host.cancel.is_cancelled())
+            .and_then(|host| host.worker.clone())
+    }
+
+    pub(crate) fn set_worker_devices(
+        &self,
+        id: &str,
+        connection: u64,
+        devices: Vec<DeviceSummary>,
+        worker: Option<WorkerPreparation>,
+    ) {
         // Check the full report outside the reservation lock, then install
         // it only if the reporting connection is still current.
         let Some((single_use, tags_compared)) = lock(&self.hosts)
@@ -2453,6 +2539,7 @@ impl Shared {
                     .as_ref()
                     .is_none_or(|lab| lab_host && tether_hub_link::lab::valid_row(device, lab))
             });
+            host.note_worker(&devices, worker);
             for device in &mut devices {
                 // A browser-only host or a shared USB device cannot advertise
                 // virtual automation features.
@@ -3655,6 +3742,11 @@ impl Shared {
                 *phase = AgentPhase::Dispatched;
                 let mut detail = crate::journal::Detail::mac(id, Some(&host.label));
                 if let Some(lease) = agent {
+                    if let Some(release) = &lease.release
+                        && let Some(worker) = host.worker_at_dispatch(lease.device, cold)
+                    {
+                        let _ = release.worker.set(worker.clone());
+                    }
                     detail = detail.device(lease.device);
                 }
                 self.notices

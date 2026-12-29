@@ -14,7 +14,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::bookings::{Cleanup, Ending, Facts, Requested};
+use super::bookings::{Cleanup, Ending, Facts, Requested, WorkerStart};
 
 /// The most finished grants kept, whatever their age.
 pub const MAX_GRANT_ROWS: i64 = 200_000;
@@ -239,6 +239,19 @@ impl Cleanup {
     }
 }
 
+impl WorkerStart {
+    fn code(self) -> &'static str {
+        use tether_hub_link::protocol::WorkerBackend;
+        match self {
+            Self::Cold { started: false } => "cold",
+            Self::Cold { started: true } => "cold_started",
+            Self::Warm(WorkerBackend::Avd) => "warm_avd",
+            Self::Warm(WorkerBackend::AndroidContainer) => "warm_container",
+            Self::Warm(WorkerBackend::X86sim) => "warm_x86sim",
+        }
+    }
+}
+
 /// Writes finished grants and refusal counts. Call it inside the writer's transaction.
 pub(crate) fn insert(
     transaction: &Connection,
@@ -254,9 +267,9 @@ pub(crate) fn insert(
                  reason, queue_ms, attach_ms, ready_ms, first_reply_ms, boot_reply_ms,
                  first_frame_ms, granted_ms, kind, host_label, device_id, device_label,
                  requested_pool, request_reply_ms, request_hash, first_reply_failed,
-                 request_success_ms, cleanup_state, cleanup_ms, cleanup_generation)
+                 request_success_ms, cleanup_state, cleanup_ms, cleanup_generation, worker_start)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                    ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29
+                    ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30
              WHERE NOT EXISTS (SELECT 1 FROM usage_grants WHERE request_hash = ?24)",
         )?;
         let mut supersede =
@@ -297,6 +310,7 @@ pub(crate) fn insert(
                 ending.cleanup.map(Cleanup::state),
                 ending.cleanup.and_then(Cleanup::ms),
                 ending.cleanup.and_then(Cleanup::generation),
+                ending.worker.map(WorkerStart::code),
             ])?;
         }
         let mut count = transaction.prepare_cached(
@@ -422,13 +436,19 @@ const TIMINGS: [(&str, &str); 10] = [
 ];
 
 // Count the same evidence in the operations summary and a token's history.
-const RESULTS: [(&str, &str); 6] = [
+const RESULTS: [(&str, &str); 12] = [
     ("failed_first_replies", "failedFirstReplies"),
     ("unknown_first_replies", "unknownFirstReplies"),
     ("cleanup_confirmed", "cleanupConfirmed"),
     ("release_observed", "releaseObserved"),
     ("cleanup_pending", "cleanupPending"),
     ("cleanup_unconfirmed", "cleanupUnconfirmed"),
+    ("cold_grants", "coldGrants"),
+    ("cold_starts", "coldStarts"),
+    ("warm_avd_hits", "warmAvdHits"),
+    ("warm_container_hits", "warmContainerHits"),
+    ("warm_x86sim_hits", "warmX86simHits"),
+    ("unknown_worker_starts", "unknownWorkerStarts"),
 ];
 
 #[derive(Default)]
@@ -439,6 +459,12 @@ impl Results {
         use rusqlite::types::ValueRef::Text;
         let failed: Option<bool> = row.get("first_reply_failed")?;
         let cleanup = row.get_ref("cleanup_state")?;
+        let worker = row.get_ref("worker_start")?;
+        let started = worker == Text(b"cold_started");
+        let cold = started || worker == Text(b"cold");
+        let avd = worker == Text(b"warm_avd");
+        let container = worker == Text(b"warm_container");
+        let x86sim = worker == Text(b"warm_x86sim");
         Ok([
             failed == Some(true),
             failed.is_none() && row.get::<_, Option<i64>>("first_reply_ms")?.is_some(),
@@ -446,6 +472,12 @@ impl Results {
             cleanup == Text(b"observed"),
             cleanup == Text(b"pending"),
             cleanup == Text(b"unconfirmed"),
+            cold,
+            started,
+            avd,
+            container,
+            x86sim,
+            !(cold || avd || container || x86sim),
         ])
     }
 
@@ -522,6 +554,46 @@ fn ungranted(
     Ok(())
 }
 
+/// An unused worker had no request. Its terminal event is kept once by origin
+/// under event retention, and never attributed to any token or booking group.
+fn idle(database: &Connection, since: i64, previous: bool) -> rusqlite::Result<Value> {
+    let columns = if previous {
+        "NULL, NULL"
+    } else {
+        "origin, more"
+    };
+    let mut query = database.prepare(&format!(
+        "SELECT {columns} FROM ops_events WHERE event='device.deleted' AND at >= ?1"
+    ))?;
+    let mut rows = query.query([since])?;
+    let mut retirements = 0u64;
+    let mut unknown = 0u64;
+    let mut unused = Vec::new();
+    while let Some(row) = rows.next()? {
+        retirements += 1;
+        let origin: Option<String> = row.get(0)?;
+        let more: Option<String> = row.get(1)?;
+        let counts = origin
+            .as_deref()
+            .and_then(|id| id.strip_prefix(super::host_events::WORKER_ORIGIN))
+            .and_then(super::host_events::worker_generation)
+            .and_then(|_| serde_json::from_str::<crate::journal::More>(more.as_deref()?).ok())
+            .map(|more| more.counts)
+            .unwrap_or_default();
+        match (counts.get("worker_claimed"), counts.get("unused_warm_ms")) {
+            (Some(0), Some(&ms)) => unused.push(u64::from(ms)),
+            (Some(0 | 1), None) => {}
+            _ => unknown += 1,
+        }
+    }
+    Ok(json!({
+        "retirements": retirements,
+        "unclassified": unknown,
+        "unused_ms": (!unused.is_empty()).then(|| unused.iter().sum::<u64>()),
+        "duration_ms": percentiles(unused),
+    }))
+}
+
 /// Usage from `since` on. Only hourly counts without a request ID are limited to token groups.
 pub(crate) fn summary(database: &Connection, since: i64, by: GroupBy) -> rusqlite::Result<Value> {
     // A later grant may replace a refusal. Read both from the same snapshot.
@@ -529,11 +601,12 @@ pub(crate) fn summary(database: &Connection, since: i64, by: GroupBy) -> rusqlit
     let mut groups: BTreeMap<Option<String>, Group> = BTreeMap::new();
     let mut total = Group::default();
     // The offline command can read an earlier hub's database without migrating it.
-    let (previous, prior_results): (bool, bool) = database.query_row(
+    let (previous, prior_results, prior_workers): (bool, bool, bool) = database.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('usage_grants') WHERE name = 'requested_pool'),
-                NOT EXISTS(SELECT 1 FROM pragma_table_info('usage_grants') WHERE name = 'first_reply_failed')",
+                NOT EXISTS(SELECT 1 FROM pragma_table_info('usage_grants') WHERE name = 'first_reply_failed'),
+                NOT EXISTS(SELECT 1 FROM pragma_table_info('usage_grants') WHERE name = 'worker_start')",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let key = if by == GroupBy::Pool && previous {
         "NULL"
@@ -553,8 +626,13 @@ pub(crate) fn summary(database: &Connection, since: i64, by: GroupBy) -> rusqlit
     } else {
         "first_reply_failed, cleanup_state"
     };
+    let worker = if prior_workers {
+        "NULL AS worker_start"
+    } else {
+        "worker_start"
+    };
     let mut query = database.prepare(&format!(
-        "SELECT {key}, granted_ms, outcome = 'expired', {columns}, {results}
+        "SELECT {key}, granted_ms, outcome = 'expired', {columns}, {results}, {worker}
          FROM usage_grants WHERE ended >= ?1 AND kind = 'booking'",
     ))?;
     let mut rows = query.query([since])?;
@@ -632,6 +710,7 @@ pub(crate) fn summary(database: &Connection, since: i64, by: GroupBy) -> rusqlit
         "refusalReasons": reasons,
         "unattributedRefusals": unattributed,
     });
+    summary["total"]["idle"] = idle(&database, since, prior_workers)?;
     summary["groups"] = Value::Array(
         groups
             .into_iter()
@@ -674,7 +753,7 @@ pub(crate) fn token_history(
     let mut query = database.prepare_cached(
         "SELECT outcome, queue_ms, attach_ms, ready_ms, first_reply_ms, boot_reply_ms,
                 first_frame_ms, granted_ms, request_reply_ms, request_success_ms, cleanup_ms,
-                first_reply_failed, cleanup_state
+                first_reply_failed, cleanup_state, worker_start
          FROM usage_grants WHERE token_id = ?1 AND ended >= ?2 AND kind = 'booking'
          ORDER BY ended DESC, id DESC LIMIT 100000",
     )?;
@@ -976,6 +1055,24 @@ pub(crate) fn write_table(
             }
         }
     }
+    let idle = &summary["total"]["idle"];
+    if idle["retirements"].as_u64().unwrap_or_default() > 0 {
+        let durations = &idle["duration_ms"];
+        writeln!(
+            out,
+            "\nRetirement notices  {}  unclassified  {}",
+            figure(&idle["retirements"]),
+            figure(&idle["unclassified"])
+        )?;
+        writeln!(
+            out,
+            "Unused warm workers  {}  total ms  {}  p50 ms  {}  p90 ms  {}",
+            figure(&durations["samples"]),
+            figure(&idle["unused_ms"]),
+            figure(&durations["p50"]),
+            figure(&durations["p90"])
+        )?;
+    }
     Ok(())
 }
 
@@ -1050,11 +1147,25 @@ pub(crate) fn csv(summary: &Value, by: GroupBy) -> String {
         }
     }
     header.extend(RESULTS.map(|(field, _)| field.replace('_', " ")));
+    header.extend(
+        [
+            "retirement notices",
+            "unclassified retirements",
+            "unused warm ms",
+            "unused warm samples",
+            "unused warm p50 ms",
+            "unused warm p90 ms",
+        ]
+        .map(str::to_owned),
+    );
     let mut output = crate::journal::csv_line(&header) + "\n";
     for (label, group) in groups(summary) {
         let mut row = cells(label, group);
         row.extend(extra.iter().map(|&(field, key)| figure(&group[field][key])));
         row.extend(RESULTS.map(|(field, _)| figure(&group[field])));
+        let idle = &group["idle"];
+        row.extend(["retirements", "unclassified", "unused_ms"].map(|field| figure(&idle[field])));
+        row.extend(["samples", "p50", "p90"].map(|field| figure(&idle["duration_ms"][field])));
         for cell in &mut row[1..] {
             if cell == "-" {
                 cell.clear();

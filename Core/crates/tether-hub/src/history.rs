@@ -154,6 +154,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
      ALTER TABLE usage_grants ADD COLUMN cleanup_state TEXT;
      ALTER TABLE usage_grants ADD COLUMN cleanup_ms INTEGER;
      ALTER TABLE usage_grants ADD COLUMN cleanup_generation TEXT;",
+    // An earlier booking says nothing about the worker's actual preparation.
+    "ALTER TABLE usage_grants ADD COLUMN worker_start TEXT;",
 ];
 
 /// One report, as the hub records it.
