@@ -58,6 +58,12 @@ fn fixture(root: &Path) -> Command {
         fs::write(&file, contents).unwrap();
         fs::set_permissions(&file, Permissions::from_mode(0o700)).unwrap();
     }
+    let mut command = local(root);
+    command.args(["setup", "android"]);
+    command
+}
+
+fn local(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tether-fleet"));
     command
         .env_clear()
@@ -69,8 +75,7 @@ fn fixture(root: &Path) -> Command {
         .env("ANDROID_AVD_HOME", root.join("avds"))
         .env("TETHER_HUB_API_TOKEN", "private-token")
         .env("TETHER_HUB_RUN_TOKEN", "private-token")
-        .env("TETHER_AUTH_TOKEN", "private-token")
-        .args(["setup", "android"]);
+        .env("TETHER_AUTH_TOKEN", "private-token");
     command
 }
 
@@ -167,8 +172,50 @@ fn attended_setup_confirms_each_change_then_rechecks_without_booting() {
             .contains("SDK tools")
     );
     assert_eq!(fs::read_dir(root.join("avds")).unwrap().count(), 8);
-    let log = interact(fixture(root), &[(".zshrc", "n")], 0);
+    let before = fs::read(root.join(".zshrc")).unwrap();
+    let log = interact(fixture(root), &[], 0);
+    assert!(log.contains("already in"));
+    assert_eq!(fs::read(root.join(".zshrc")).unwrap(), before);
+    assert!(!root.join(".zshrc.tether-backup").exists());
     assert!(!log.contains("Use avdmanager"));
+}
+
+#[test]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn an_existing_shell_profile_can_be_restored_after_a_confirmed_setup() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let profile = root.join(".zshrc");
+    let backup = root.join(".zshrc.tether-backup");
+    let personal = "export TEST_SETTING=private-value\n";
+    fs::write(&profile, personal).unwrap();
+    fs::set_permissions(&profile, Permissions::from_mode(0o600)).unwrap();
+    let log = interact(
+        fixture(root),
+        &[
+            ("sdkmanager", "yes"),
+            (".zshrc.tether-backup", "yes"),
+            ("Use avdmanager", "yes"),
+        ],
+        0,
+    );
+    assert!(!log.contains("private-value"));
+    assert_eq!(fs::read_to_string(&backup).unwrap(), personal);
+    assert_eq!(
+        fs::metadata(&backup).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    let installed = fs::read_to_string(&profile).unwrap();
+    assert!(installed.starts_with(personal));
+    assert_eq!(
+        fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(installed.matches("export ANDROID_HOME=").count(), 1);
+    interact(fixture(root), &[], 0);
+    assert_eq!(fs::read_to_string(&profile).unwrap(), installed);
+    fs::rename(backup, &profile).unwrap();
+    assert_eq!(fs::read_to_string(profile).unwrap(), personal);
 }
 
 #[test]
@@ -202,4 +249,89 @@ fn declining_or_running_in_ci_cannot_install_even_with_a_terminal() {
     assert!(!root.join(".zshrc").exists());
     assert!(!root.join("avds").exists());
     assert!(!root.join("SDK tools/platform-tools").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_hub_can_be_ready_while_no_device_tools_are_selected() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    fs::set_permissions(root, Permissions::from_mode(0o700)).unwrap();
+    let setup = local(root).arg("setup").output().unwrap();
+    let log = String::from_utf8(setup.stdout).unwrap();
+    assert_eq!(setup.status.code(), Some(1), "{log}");
+    assert!(log.contains("No target detected") && log.contains("doctor hub"));
+    assert!(log.contains("SETUP INCOMPLETE") && !log.contains("SETUP COMPLETE"));
+    let check = |args: &[&str], expected| {
+        let result = local(root)
+            .arg("doctor")
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(expected), "{report}");
+        assert!(!report.to_string().contains("private-token"));
+        report
+    };
+    let hub = check(&["hub", "--listen", "127.0.0.1:0"], 0);
+    assert_eq!(hub["common"][0]["id"], "hub_port");
+    assert!(hub["android"].is_null() && hub["ios"].is_null());
+    let worker = check(&["worker", "--state-dir", root.to_str().unwrap()], 0);
+    assert!(
+        worker["common"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "worker_state")
+    );
+    let both = check(&["android", "--listen", "127.0.0.1:0"], 1);
+    assert!(
+        both["common"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "hub_port" && item["status"] == "ok")
+    );
+    assert!(
+        both["android"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "sdk" && item["status"] == "fail")
+    );
+    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+}
+
+#[test]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn an_incompatible_image_names_the_needed_architecture_without_changing_the_sdk() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64-v8a"
+    } else {
+        "x86_64"
+    };
+    let mut command = fixture(root);
+    let images = root.join("SDK tools/system-images/android-35/google_apis");
+    let wrong = images.join("other-architecture");
+    fs::rename(images.join(arch), &wrong).unwrap();
+    let result = command.output().unwrap();
+    let log = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        log.contains(arch) && log.contains("Read-only setup"),
+        "{log}"
+    );
+    assert!(wrong.join("system.img").exists());
+    assert!(!root.join("SDK tools/platform-tools").exists());
+    assert!(!root.join("avds").exists());
+    fs::rename(wrong, images.join(arch)).unwrap();
+    let result = command.output().unwrap();
+    let ready = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        ready.contains(&format!("system-images;android-35;google_apis;{arch}")),
+        "{ready}"
+    );
 }
