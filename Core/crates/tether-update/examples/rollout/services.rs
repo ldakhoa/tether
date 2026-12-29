@@ -188,7 +188,7 @@ impl Host {
                 Compatibility::Compatible
             },
             active_leases: self.holds,
-            free_slots: 1u32.saturating_sub(self.holds),
+            free_slots: u32::from(self.observable() && self.holds == 0),
             recent_work: slot as u64,
         }
     }

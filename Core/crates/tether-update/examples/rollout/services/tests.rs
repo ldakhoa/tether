@@ -1,6 +1,36 @@
 use super::*;
 use crate::Simulation;
 
+#[test]
+fn a_stopped_service_cannot_be_the_spare_for_an_update() {
+    use tether_update::schedule::{Clock, Reason, Schedule};
+    let sim = Simulation::new(Case::Success);
+    let mut policy = sim.control.schedule.policy().unwrap().clone();
+    policy.reserve_slots = 1;
+    let clock = Clock {
+        now: sim.control.now,
+        zone: policy.window.zone.clone(),
+        offset_minutes: 0,
+        valid_until: sim.control.now + 86_400,
+    };
+    let schedule = Schedule::enabled(policy, sim.package.release);
+    let preview = |spare: &Host| {
+        schedule.preview(&clock, &[sim.services[0].inventory(0), spare.inventory(1)])
+    };
+    let mut spare = sim.services[1].clone();
+    // Declining updates does not prevent an otherwise healthy worker taking jobs.
+    spare.allowed = false;
+    assert!(preview(&spare).batch.is_some());
+    spare.desired = false;
+    assert_eq!(preview(&spare).skipped["0"], Reason::Reserve);
+    spare.desired = true;
+    spare.drained = true;
+    assert_eq!(preview(&spare).skipped["0"], Reason::Reserve);
+    spare.drained = false;
+    spare.holds = 1;
+    assert_eq!(preview(&spare).skipped["0"], Reason::Reserve);
+}
+
 /// Use a real planner decision and exercise the service one operation at a time.
 fn fixture(through: Stage) -> (Host, Command, Package) {
     let mut sim = Simulation::new(Case::Pilot);
