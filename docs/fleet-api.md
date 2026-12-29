@@ -3263,7 +3263,8 @@ that is not connected is not counted. Nothing here names a Mac, or what a saved 
 Lists devices that do not exist yet and that the disposable workers the token may use could make: a
 model with an installed system it runs. A worker reports them only when its operator lets the hub
 have devices made, and only what is installed on its Mac and allowed there; nothing is downloaded
-for it. The same device on several workers is one row, and nothing names a Mac.
+for it. The same device on several workers is one row per image and declared location.
+Nothing names a Mac.
 
 It takes the filters of [`GET /api/v1/devices`](#get-apiv1devices), which mean the same here. A
 device that does not exist has no tags, and a worker whose pool lends only devices with certain tags
@@ -3271,7 +3272,8 @@ is left out.
 
 Each of `items` has `platform` (`iOS`, `iPadOS` or `android`), `kind`, `modelKey`, `name` (the
 device's `model` once it exists), `osVersion` and `image` (its `workerImage`), all strings; `form`,
-`abi` and, for Android, `imageTag` when they are known (strings); `workers`, how many connected
+`abi`, `deviceLocation` (`eu` or `us`) and, for Android, `imageTag` when they are known (strings).
+`workers` counts how many connected
 workers could make it, and `open`, how many of them have no device now and a free place for one of
 this `kind` (integers). An answer holds
 at most 1,024 rows and a worker reports at most 256. When something was left out, the newest
@@ -3303,12 +3305,13 @@ systems come first and `cut` (boolean) is `true`.
 | form | "phone"\|"tablet"\|"foldable"\|"watch"\|"tv"\|"headset"? | The form factor, as the Mac [measured](fleet-device-control.md#what-the-mac-measures) it, or the operator declared it. |
 | imageTag | string? | The kind of system image a disposable Android device was made from, such as `google_apis`. |
 | baseline | string? | Matches nothing: a device that is made for a booking starts from no baseline. |
+| require | string? | Exact traits as for [explain](#get-apiv1devicesexplain). A worker must satisfy them before creating the device. |
 
 **Reply `200`**
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| items | [object] | The devices, by platform and model, each once. |
+| items | [object] | The devices, by platform, model, system image and declared location. |
 
 ### `GET /api/v1/devices/explain`
 
@@ -3323,6 +3326,14 @@ an administrator gave them [from the hub](fleet-macs.md#tags-from-the-hub). The 
 `requirements` then also has `sources`, as `tagSources` below, and its `source` is `operator` when a
 tag asked for comes from the hub alone.
 
+`device_location=eu` or `device_location=us` requires the
+[physical location declared by the operator](fleet-device-control.md#device-location).
+An absent declaration is unknown. A different one is incompatible. The hub rechecks the same
+requirement at grant when sent in `require` for a specific device or `match.require` for a selection.
+Location carries no egress or storage guarantee. `egress=system_proxy` requires the option to use
+the Android system proxy. The agent must still enable it. `egress=all_traffic` is unsupported.
+The `egress` entry in `requirements` reports `supported` (boolean) for the requested mechanism.
+
 What the Mac [measured](fleet-device-control.md#what-the-mac-measures) of `form`, `abi`, `gpu`,
 `modelKey` and `retention` comes before a declaration. Where the operator's profile says something
 else, the device meets neither value, and the label's `requirements` entry also has `declared` (the
@@ -3330,7 +3341,8 @@ operator's value) and `conflict` (`true`). A label nobody reported gives `unrepo
 from before these traits.
 
 When no device meets the requirements and a Mac could make one that does, the answer has `creatable`:
-at most 20 objects with `platform`, `kind`, `model`, `osVersion` (strings) and `open` (boolean: whether
+at most 20 objects with `platform`, `kind`, `model`, `modelKey`, `osVersion`, `image` (strings),
+`abi` and `deviceLocation` when known, and `open` (boolean: whether
 a slot for it is open now). Book such a device with [`match.create`](#post-apiv1bookingsid). When no
 Mac has the system, `advice` names it.
 
@@ -7325,7 +7337,8 @@ a disposable worker's device was made from, as [`GET /api/v1/baselines`](#get-ap
 it, without `workers`), `keepsNothing` (`true` when a booking with retention `none` can have it),
 `madeForBooking` (`true` for a device that was made for a booking of yours; only that booking can have
 it), `saveBaseline` (`true` when whoever books it can
-[save it](fleet-disposable-workers.md#save-the-device-you-hold)) and `declared` (the operator's labels). `conflicts` (array of strings) names
+[save it](fleet-disposable-workers.md#save-the-device-you-hold)) and `declared` (the operator's labels,
+including `device_location` when known). `conflicts` (array of strings) names
 the labels where the operator declared something else than the Mac measured. A device that others wait for has
 `queue`: how many are `waiting` and the highest `priority` among them (integers).
 
@@ -7366,7 +7379,7 @@ the labels where the operator declared something else than the Mac measured. A d
 | startSeconds | integer? | The longest a start of it may take, when its Mac allows more than the usual 360 seconds. |
 | hidden | boolean | Whether the team hid it. |
 | favorite | boolean | Whether the token's owner marked it. |
-| requirements | map? | Only from `explain` and `readiness`: for each label asked, `actual` (or `null`; for `tag`, the list of the device's tags) and `source`: `connector`, `operator` or `unknown`. |
+| requirements | map? | Only from `explain` and `readiness`. Each requested label has `actual` (or `null`, with a list for `tag`) and `source` (`connector`, `operator` or `unknown`). A revision mismatch sets `stale` to `true`. A measurement from a disconnected worker can have `stale` and `lastKnown` while `actual` remains unknown. |
 | unknown | [string]? | Likewise: labels nobody reported. |
 | status | "ready"\|"busy"\|"unknown"\|"incompatible"? | Likewise: this device's state. |
 | blockers | [object]? | Likewise: everything that would refuse or hold up a claim now, the first being `reason`. |

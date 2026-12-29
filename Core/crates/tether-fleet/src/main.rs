@@ -53,7 +53,7 @@ Usage: tether-fleet [--hub <origin>] [--token-file <path>] <command> [options] [
   devices explain          [list filters] [--session ID [--revision REV]] [--require KEY=VALUE,...]
                            [--build ID] Check availability, exact traits and whether a build runs
                            there, without claiming
-  devices catalog          [list filters but --baseline] List devices that do not exist yet and that a Mac could make
+  devices catalog          [list filters but --baseline] [--require KEY=VALUE,...] List devices a Mac could make
   baselines                List what the disposable workers you may use start from (device control token)
   bookings list            [--run ID] List this token’s unfinished bookings and direct holds
   bookings stats           Show this token’s recent booking outcomes and timings by revision
@@ -146,7 +146,7 @@ const SELECT: &[Opt] = &[
 const REQUIRE: Opt = Opt::value(
     "require",
     "key=value,...",
-    "Explain form, abi, image, gpu, network, adb, metro, play_services or isolation, and tags (tag=ci,tag=gpu).",
+    "Check form, abi, image, gpu, modelKey, retention, network, adb, metro, play_services, isolation or tags (tag=ci,tag=gpu). device_location=eu or us is the operator's declaration. egress=system_proxy checks Android proxy support only.",
 );
 const PIN: &[Opt] = &[
     Opt::value("session", "id", "Explain only this session ID."),
@@ -687,12 +687,18 @@ fn run(
             println!("Uploaded build {} (app {}).", build["id"], build["app_id"]);
         }
     } else if words == ["catalog"] {
-        if let Some(opt) =
-            (PIN.iter().chain(ABOUT).chain([&REQUIRE])).find(|opt| parsed.value(opt.long).is_some())
+        if let Some(opt) = PIN
+            .iter()
+            .chain(ABOUT)
+            .find(|opt| parsed.value(opt.long).is_some())
         {
             return Err(format!("--{} does not apply to devices catalog.", opt.long).into());
         }
-        let catalog = library::catalog(&client, &filters(name, &parsed)?)?;
+        let mut filters = filters(name, &parsed)?;
+        if let Some(value) = parsed.value("require") {
+            filters.insert("require".into(), json!(value));
+        }
+        let catalog = library::catalog(&client, &filters)?;
         if json {
             print_json(&catalog);
         } else {
@@ -709,7 +715,7 @@ fn run(
         if name == "devices" {
             if let Some(value) = parsed.value("require") {
                 if words != ["explain"] {
-                    return Err("--require needs devices explain.".into());
+                    return Err("--require needs devices explain or devices catalog.".into());
                 }
                 filters.insert("require".into(), json!(value));
             }
@@ -922,6 +928,8 @@ fn print_rows(name: &str, rows: &[Value]) {
             "imageTag",
             "workers",
             "open",
+            "image",
+            "deviceLocation",
         ],
         "baselines" => &["name", "version", "kind", "platform", "workers", "stale"],
         "apps" => &["id", "name", "bundle_ids", "version_name", "build_number"],
@@ -954,14 +962,30 @@ fn print_rows(name: &str, rows: &[Value]) {
                 Value::Object(fields) if *key == "requirements" => fields
                     .iter()
                     .filter_map(|(name, field)| {
-                        let actual = field["actual"].as_str()?;
                         let source = field["source"].as_str()?;
+                        let actual = match &field["actual"] {
+                            Value::String(value) => value.clone(),
+                            Value::Array(tags) => tags
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(","),
+                            Value::Null => "unknown".into(),
+                            _ => return None,
+                        };
+                        let note = if field["stale"] == true {
+                            ", stale"
+                        } else if field["supported"] == false {
+                            ", unsupported request"
+                        } else {
+                            ""
+                        };
                         // What the operator declared otherwise, which the device then never meets.
                         Some(match field["declared"].as_str() {
                             Some(declared) => {
-                                format!("{name}={actual} ({source}, declared {declared})")
+                                format!("{name}={actual} ({source}, declared {declared}{note})")
                             }
-                            None => format!("{name}={actual} ({source})"),
+                            None => format!("{name}={actual} ({source}{note})"),
                         })
                     })
                     .collect::<Vec<_>>()

@@ -98,7 +98,7 @@ pub fn catalog(client: &HttpClient, filters: &Map<String, Value>) -> Result<Valu
     if client.asks_for_real_devices() {
         return Err("A catalog has simulators and emulators only. Leave out --physical.".into());
     }
-    tether_hub_link::device_filter::DeviceFilter::parse(filters)?;
+    tether_hub_link::device_filter::DeviceFilter::catalog(filters.clone())?;
     page(client, &device_path("/api/v1/catalog", filters)?).map_err(|problem| {
         if problem.status == Some(404) {
             Problem::new(
@@ -251,9 +251,7 @@ fn device_path(base: &str, filters: &Map<String, Value>) -> Result<String, Strin
 
 pub(crate) fn check_explain(filters: &Map<String, Value>) -> Result<(), &'static str> {
     let mut fields = filters.clone();
-    if let Some(value) = fields.remove("require") {
-        tether_hub_link::device_filter::Requirements::parse(value.as_str().unwrap_or_default())?;
-    }
+    tether_hub_link::device_filter::Requirements::take(&mut fields)?;
     if let Some(build) = fields.remove("buildId")
         && build_id(&build).is_none()
     {

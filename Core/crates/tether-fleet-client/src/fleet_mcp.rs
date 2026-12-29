@@ -312,11 +312,13 @@ fn request(name: &str, args: &Map<String, Value>, devices: bool) -> Result<Read,
                 None => false,
                 Some(value) => value.as_bool().ok_or_else(invalid)?,
             };
+            if catalog {
+                tether_hub_link::device_filter::DeviceFilter::catalog(filters.clone())
+                    .map_err(|_| invalid())?;
+                return Ok(Read::Catalog(filters));
+            }
             tether_hub_link::device_filter::DeviceFilter::parse(&filters).map_err(|_| invalid())?;
-            return Ok(match catalog {
-                true => Read::Catalog(filters),
-                false => Read::Devices(filters),
-            });
+            return Ok(Read::Devices(filters));
         }
         "get_run" if args.len() == 1 => {
             let id = args
@@ -834,7 +836,20 @@ mod device_filter_tests {
             request("list_devices", catalog.as_object().unwrap(), true),
             Ok(Read::Catalog(filters)) if json!(filters) == json!({"imageTag":"google_apis"})
         ));
+        let traits = json!({"require":"device_location=eu,tag=ci"});
+        let asking = traits.as_object().unwrap();
+        assert!(matches!(
+            request("explain_devices", asking, true),
+            Ok(Read::Explain(filters)) if &filters == asking
+        ));
+        assert!(request("list_devices", asking, true).is_err());
+        let catalog = json!({"catalog":true,"require":traits["require"]});
+        assert!(matches!(
+            request("list_devices", catalog.as_object().unwrap(), true),
+            Ok(Read::Catalog(filters)) if &filters == asking
+        ));
         for invalid in [
+            json!({"catalog":true,"require":"device_location=eu,device_location=us"}),
             json!({"platform":"any"}),
             json!({"maxOs":17}),
             json!({"model":" "}),
