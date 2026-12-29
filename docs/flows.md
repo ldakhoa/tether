@@ -1545,17 +1545,20 @@ replacing the selector; uniqueness does not prove it is the intended control.
 
 Each suggestion also gets a separate `selector-1.patch.json`, `selector-2.patch.json`
 or `selector-3.patch.json` beside `failure.json`. Each file is a one-operation JSON
-Patch (RFC 6902) for the parsed YAML document. For example, applying this patch to
-step two changes only the target, keeping the press duration and any `expect` checks:
+Patch (RFC 6902) for the parsed YAML document. This example omits the file digest
+for clarity. Applying it to step two changes only the target, keeping the press
+duration and any `expect` checks.
 
 ```json
 [{"op":"replace","path":"/steps/1/long_press/target","value":{"id":"submit","within":3}}]
 ```
 
-Paths count from zero. Check `selector_path` against the original revision before
-applying **one** alternative. A patch does not check the previous selector. A
-selector expressed as a variable becomes a literal; the variable definition stays
-unchanged.
+Paths count from zero. Check `selector_path` before applying **one** alternative.
+A selector expressed as a variable becomes a literal. Its definition stays unchanged.
+
+New patches include `sourceSha256`, a SHA-256 digest of the exact UTF-8 file
+before variable expansion. Use Fleet or either Tether CLI to check it. Generic
+JSON Patch tools can ignore this extra field. Only use patches from a trusted run.
 
 ### Compare a selector in Runs
 
@@ -1563,7 +1566,9 @@ Open the failed step in **Runs**, expand **Review patch**, then choose **Compare
 local flow**. Select the original YAML revision. Fleet reads the file in this tab without
 uploading it. The comparison shows the selector, its replacement and the source line.
 It checks the action sequence through the failed step, the target path and the wait time.
-Two revisions can still have the same sequence, so confirm the control before proceeding.
+When a patch includes a digest, even a changed line ending or byte order mark
+blocks the copy. If the browser cannot verify the file, use the CLI. Older
+reports can lack a digest. When warned, check the original revision manually.
 
 **Download YAML copy** saves the full flow as `review.yaml`. The original stays unchanged.
 Keep the copy private and outside any folder CI runs as a suite. Select **Clear** or close
@@ -1595,8 +1600,10 @@ inside the replaced selector can disappear. Edit manually for YAML anchors,
 aliases, custom tags or a selector the checker cannot isolate. Keep the copy
 outside any folder your CI runs as a suite.
 
-Review the diff before replay. The check cannot tell if another revision has a
-different control at the same step or if the new target still matches the device.
+The CLI refuses a malformed or mismatched digest. If the patch has no digest,
+it warns you to verify the revision manually. The file digest covers neither
+command-line variable overrides nor the current device screen. Review the diff
+and confirm the intended control before replay.
 
 ## Expected changes
 
@@ -2382,9 +2389,9 @@ omits filenames and device ids. Keep public names and CI fields free of sensitiv
 
 By default, selector suggestions stay local. Add `--share-selectors` with `--record-hub` only if
 your team may see control identifiers, roles and labels from the test screen, and the texts your
-flows check for. A failed touch can then include up to three suggested selector mappings, each with
-the id, label and role of its element, and each failed check says which id, text and role it asks
-for. A text with a `${variable}` in it is left out.
+flows check for. A failed touch can then include the original file's SHA-256 digest and up
+to three suggested selector mappings, each with the id, label and role of its element. Each
+failed check says which id, text and role it asks for. A text with a `${variable}` in it is left out.
 
 In **Runs → Filters**, choose **With selector patches**. Select **Review selector patch**
 to open the first matching step. To compare suggestions without leaving the list, focus

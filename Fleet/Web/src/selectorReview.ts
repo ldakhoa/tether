@@ -56,7 +56,7 @@ function validSelector(value: Selector, replacement: boolean) {
   });
 }
 
-export function reviewSelector(bytes: ArrayBuffer, patch: SelectorSuggestion['patch'], actions: readonly string[]): Review {
+export async function reviewSelector(bytes: ArrayBuffer, patch: SelectorSuggestion['patch'], actions: readonly string[]): Promise<Review> {
   const index = actions.length - 1;
   const action = actions[index];
   if (bytes.byteLength > sizeLimit) return tooLarge;
@@ -65,7 +65,21 @@ export function reviewSelector(bytes: ArrayBuffer, patch: SelectorSuggestion['pa
   const [edit] = patch;
   const direct = `/steps/${index}/${action}`;
   const nested = edit?.path === `${direct}/target`;
-  if (edit?.op !== 'replace' || (!nested && (edit.path !== direct || action === 'pinch')) || !validSelector(edit.value, true)) return mismatch;
+  if (edit?.op !== 'replace' || (!nested && (edit.path !== direct || action === 'pinch')) || !validSelector(edit.value, true)
+      || Object.keys(edit).some(key => !['op', 'path', 'value', 'sourceSha256'].includes(key))) return mismatch;
+  if (Object.hasOwn(edit, 'sourceSha256')) {
+    const expected = edit.sourceSha256;
+    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) return mismatch;
+    try {
+      // Compare and edit the very same bytes, including a BOM and line endings.
+      bytes = bytes.slice(0);
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      const actual = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
+      if (actual !== expected) return { error: 'This file revision differs from the run. Choose the original flow.' };
+    } catch {
+      return { error: 'Cannot check this file revision here. Check the patch with the CLI.' };
+    }
+  }
   return reviewEdit(bytes, actions, doc => {
     const path = ['steps', index, action, ...(nested ? ['target'] : [])];
     const target = doc.getIn(path, true);

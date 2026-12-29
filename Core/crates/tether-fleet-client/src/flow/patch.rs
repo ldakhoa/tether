@@ -14,6 +14,13 @@ struct Replacement {
     op: String,
     path: String,
     value: Value,
+    // Only an absent revision denotes an old patch. An explicit null is invalid.
+    #[serde(default, rename = "sourceSha256", deserialize_with = "revision")]
+    source_sha256: Option<String>,
+}
+
+fn revision<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(reader).map(Some)
 }
 
 pub(super) fn validate(parsed: &Parsed) -> Result<(), String> {
@@ -197,6 +204,13 @@ fn replace(
         .and_then(|tail| tail.split('/').next()?.parse::<usize>().ok())
         .ok_or(invalid)?;
     let original = Flow::parse(output, &source, variables)?;
+    if let Some(expected) = &edit.source_sha256
+        && expected != &original.source_sha256
+    {
+        return Err(
+            "selector patch does not match this file revision. Use the original flow file.".into(),
+        );
+    }
     let step = original.steps.get(index).ok_or(invalid)?;
     let Action::Touch {
         target: Target::Element(before),
@@ -233,6 +247,11 @@ fn replace(
     if before.timeout(Duration::ZERO) != after.timeout(Duration::ZERO) {
         return Err("selector patch would change the wait deadline".into());
     }
+    if edit.source_sha256.is_none() {
+        diagnostic!(
+            "This selector patch has no file revision. Check the original flow and review the target before using the copy."
+        );
+    }
     Ok((flow, source))
 }
 
@@ -265,6 +284,38 @@ mod tests {
                 result,
                 source.replacen(target.trim_start(), r#"{"id":"save"}"#, 1)
             );
+        }
+    }
+
+    #[test]
+    fn a_revision_matches_only_the_exact_source_bytes() {
+        let source = "steps: [{tap: Save}, {visible: Saved}]\r\n";
+        let digest = crate::skill::digest(source.as_bytes());
+        let patch = json!([{"op":"replace","path":"/steps/0/tap","value":{"id":"save"},"sourceSha256":digest}]);
+        let apply = |text: &str, patch: &Value| {
+            replace(text.into(), &patch.to_string(), "copy", &Bindings::new())
+        };
+        let (_, copy) = apply(source, &patch).unwrap();
+        assert_eq!(copy, source.replacen("Save", r#"{"id":"save"}"#, 1));
+        for other in [
+            format!("\u{feff}{source}"),
+            source.replace("\r\n", "\n"),
+            source.replace("Saved", "Done"),
+            source.replace(", {visible: Saved}", ""),
+            source.replacen("Save", "Delete", 1),
+        ] {
+            assert!(apply(&other, &patch).is_err(), "{other:?}");
+        }
+        for malformed in [
+            Value::Null,
+            json!(false),
+            json!(""),
+            json!(digest.to_uppercase()),
+            json!("a".repeat(63)),
+        ] {
+            let mut invalid = patch.clone();
+            invalid[0]["sourceSha256"] = malformed;
+            assert!(apply(source, &invalid).is_err(), "{invalid}");
         }
     }
 
