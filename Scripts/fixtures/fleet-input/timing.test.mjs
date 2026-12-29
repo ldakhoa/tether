@@ -204,13 +204,21 @@ test('post-install inventory has both a command cap and the remaining preparatio
                 return inventory(iosTarget)
             }
             limit = options.timeout
-            if (fault === 'timeout') throw Object.assign(new Error('private'), { code: 'ETIMEDOUT' })
+            if (fault === 'timeout') {
+                ms += limit + 20
+                throw Object.assign(new Error('private'), { code: 'ETIMEDOUT' })
+            }
             ms += limit - (fault === 'late' ? 0 : 1)
             return inventory({ ...iosTarget, name: 'private' })
         }
-        const message = { late: 'list deadline', timeout: 'list timeout', replaced: 'identity unconfirmed' }[fault]
+        const cap = busy ? 90_000 : 120_000
+        const message = {
+            late: `list deadline before launch (${cap} ms of ${cap} ms)`,
+            timeout: `list timeout before launch (${cap + 20} ms of ${cap} ms)`,
+            replaced: 'identity unconfirmed',
+        }[fault]
         assert.throws(() => prepare('/', 'ios', name, env, run, () => ms), { message: 'Pulse iOS ' + message })
-        assert.equal(limit, busy ? 90_000 : 120_000)
+        assert.equal(limit, cap)
         assert.deepEqual(calls, ['list', 'install', 'list'])
     }
 })

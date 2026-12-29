@@ -98,16 +98,22 @@ NSString *checkPrivateNetwork(BOOL seed) {
         return @"network-route";
     }
     NSURL *root = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-    if (!root) return @"network-cache";
-    NSURLCache *cache = [[NSURLCache alloc] initWithMemoryCapacity:0 diskCapacity:1024 * 1024
-                                                     directoryURL:[root URLByAppendingPathComponent:@"FleetNetworkProbe" isDirectory:YES]];
-    if (!cache) return @"network-cache";
+    NSURL *directory = [root URLByAppendingPathComponent:@"FleetNetworkProbe" isDirectory:YES];
+    if (!directory || (seed && ![NSFileManager.defaultManager createDirectoryAtURL:directory
+                         withIntermediateDirectories:YES attributes:nil error:NULL])) return @"network-cache-directory";
+    NSURLCache *cache = [[NSURLCache alloc] initWithMemoryCapacity:64 * 1024 diskCapacity:1024 * 1024
+                                                     directoryURL:directory];
+    if (!cache) return @"network-cache-open";
     // Use the same cache key on both leases. The ephemeral listener port is
     // solely for the seed exchange. No request is sent to the cache key.
     NSURL *url = [NSURL URLWithString:@"http://127.0.0.1/fleet-network"];
     NSURLRequest *request = [NSURLRequest requestWithURL:url];
     NSCachedURLResponse *cached = [cache cachedResponseForRequest:request];
-    if (!seed) return isSyntheticResponse(cached.response, cached.data, url) ? nil : @"network-cache";
+    // Resume and reinstall each run in a fresh process. Neither can repopulate the cache.
+    if (!seed) {
+        if (!cached) return @"network-cache";
+        return isSyntheticResponse(cached.response, cached.data, url) ? nil : @"network-cache-content";
+    }
     if (cached) return @"network-inherited";
 
     NSData *wire = fetchSyntheticResponse();
@@ -123,7 +129,17 @@ NSString *checkPrivateNetwork(BOOL seed) {
                                                            headerFields:headers];
     if (!isSyntheticResponse(response, body, url)) return @"network-http";
 
-    [cache storeCachedResponse:[[NSCachedURLResponse alloc] initWithResponse:response data:body] forRequest:request];
-    cached = [cache cachedResponseForRequest:request];
-    return isSyntheticResponse(cached.response, cached.data, url) ? nil : @"network-cache";
+    // The driver terminates this process on receipt. Give this private cache time to write
+    // on the probe's background queue. Flushing the shared session only covers its cookies.
+    NSCachedURLResponse *entry = [[NSCachedURLResponse alloc] initWithResponse:response data:body
+                                                                     userInfo:nil storagePolicy:NSURLCacheStorageAllowed];
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 5;
+    [cache storeCachedResponse:entry forRequest:request];
+    while (NSProcessInfo.processInfo.systemUptime < deadline) {
+        cached = [cache cachedResponseForRequest:request];
+        if (cached && !isSyntheticResponse(cached.response, cached.data, url)) return @"network-cache-content";
+        if (cached && cache.currentDiskUsage > 0) return nil;
+        [NSThread sleepForTimeInterval:0.05];
+    }
+    return cached ? @"network-cache-disk" : @"network-cache";
 }

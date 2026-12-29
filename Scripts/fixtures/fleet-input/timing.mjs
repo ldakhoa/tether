@@ -76,7 +76,16 @@ export function prepare(directory, platform, name, env = process.env, run = exec
         function sim(stage, limit, ...args) {
             const start = now()
             const timeout = Math.min(limit, Math.floor(deadline - start))
-            if (timeout <= 0) throw new Error('Pulse iOS ' + stage + ' deadline')
+            function failure(reason) {
+                let message = 'Pulse iOS ' + stage + ' ' + reason
+                if (stage === 'list') {
+                    const phase = inventory.checks === 0 ? 'before install'
+                        : inventory.checks === 1 ? 'before launch' : 'during readiness'
+                    message += ` ${phase} (${Math.round(now() - start)} ms of ${Math.max(0, timeout)} ms)`
+                }
+                return new Error(message)
+            }
+            if (timeout <= 0) throw failure('deadline')
             let result
             try {
                 result = run('xcrun', ['simctl', stage, ...args], {
@@ -84,9 +93,9 @@ export function prepare(directory, platform, name, env = process.env, run = exec
                 })
             } catch (error) {
                 const reason = error.code === 'ETIMEDOUT' ? 'timeout' : 'failed'
-                throw new Error('Pulse iOS ' + stage + ' ' + reason)
+                throw failure(reason)
             }
-            if (now() - start >= timeout) throw new Error('Pulse iOS ' + stage + ' deadline')
+            if (now() - start >= timeout) throw failure('deadline')
             return result
         }
         // A fresh listing can also stall after install. Check the exact

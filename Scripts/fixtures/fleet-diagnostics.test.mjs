@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
+import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics, suiteExit } from './fleet-diagnostics.mjs'
+
+test('the live suite distinguishes command admission from losing a running hold', () => {
+    const cli = new URL('../../Core/crates/tether-fleet-client/src/session.rs', import.meta.url)
+    const names = /pub const (NO_DEVICE|HOLD_LOST): i32 = (\d+);/g
+    const values = Array.from(readFileSync(cli, 'utf8').matchAll(names), ([, name, code]) => [name, Number(code)])
+    assert.deepEqual(suiteExit, Object.fromEntries(values))
+})
 
 test('distinguishes slow ownership proof, transport failure and release uncertainty', () => {
     assert.deepEqual(suiteDiagnostics([
@@ -49,7 +57,8 @@ test('only exact CLI milestones and driver stages reach job logs', () => {
     assert.equal(lastWorkerCheck('Error: worker check: ios launch seed timeout'), 'worker check: ios launch seed timeout')
     assert.equal(lastWorkerCheck('worker check: background modes secret'), 'worker check: background modes')
     assert.equal(lastWorkerCheck('worker check: runtime grant'), 'worker check: runtime grant')
-    for (const stage of ['network-inherited', 'network-http', 'network-cache', 'network-route']) {
+    for (const stage of ['network-inherited', 'network-http', 'network-cache', 'network-route',
+        'network-cache-directory', 'network-cache-open', 'network-cache-content', 'network-cache-disk']) {
         const line = 'worker check: ios ' + stage + ' seed'
         assert.equal(lastWorkerCheck('Error: ' + line), line)
         assert.equal(lastWorkerCheck(line + ' private value'), undefined)
