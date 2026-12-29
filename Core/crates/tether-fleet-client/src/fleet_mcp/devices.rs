@@ -910,6 +910,11 @@ fn place_inside(at: &Value) -> bool {
 }
 
 fn valid(id: &str, request: &Request) -> bool {
+    // Only the flow runner sends a conditional tap. Direct taps do not record
+    // its guard, so accepting one could replay an unconditional press.
+    if request.tool == "tap" && request.arguments.contains_key("if_checked") {
+        return false;
+    }
     if request.tool == "tap"
         && let Some(text) = request.arguments.get("text")
     {
@@ -3096,6 +3101,7 @@ mod tests {
             assert!(valid(&id, &request(accepted.clone())), "{accepted}");
         }
         for refused in [
+            json!({"ref":"@e1","if_checked":false}),
             json!({"text":"Save","at":[2,0]}),
             json!({"text":"Save","at":"left"}),
             json!({"ref":"@e1","at":[0.5]}),
