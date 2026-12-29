@@ -161,6 +161,22 @@ final class HomeTests: XCTestCase {
         );
         assert!(!suite.0.join(OUTPUT).exists());
     }
+    // An empty sibling used to invalidate the entire file. It still has
+    // no draft, while the complete method gets its own reviewed proposal.
+    let split = Suite::new();
+    split.write(
+        "main.swift",
+        &case.replace("app.launch()", "app.launch()\n}\nfunc testTwo() {"),
+    );
+    let result = split
+        .review("xcuitest", &["main.swift", "--json"], 1)
+        .json();
+    assert!(!split.0.join(REPORT).exists());
+    assert_eq!(result["flows"][0]["test"], "HomeTests.testTwo");
+    assert!(result["flows"][0].get("hasDraft").is_none());
+    assert_eq!(result["flows"][1]["test"], "HomeTests.testHome");
+    assert_eq!(result["flows"][1]["hasDraft"], true);
+
     for (from, to) in [
         ("app.launch()", ""),
         ("app.launch()", "app.launch()\napp.launch()"),
@@ -180,7 +196,6 @@ final class HomeTests: XCTestCase {
         ("func testHome()", "func helper()"),
         ("continueAfterFailure = false", "configureApp()"),
         ("continueAfterFailure = false", "if ready { app.launch() }"),
-        ("app.launch()", "app.launch()\n}\nfunc testTwo() {"),
         ("app.launch()", "app.launch()\n/* hidden */"),
         ("app.launch()", "app.launch()\n// comment\rprepare()"),
         (
@@ -198,6 +213,10 @@ final class HomeTests: XCTestCase {
             ".exists",
             ".waitForExistence(timeout: 3), \"PrivateMarker\"",
         ),
+        ("doubleTap()", "press(forDuration: 0.0001)"),
+        ("doubleTap()", "press(forDuration: 0.9999)"),
+        ("doubleTap()", "press(forDuration: 60.001)"),
+        ("doubleTap()", "press(forDuration: budget)"),
         ("doubleTap()", "tap(); configureApp()"),
         ("doubleTap()", "tap()\nXCTAssertEqual(value, 1)"),
         ("doubleTap()", "tap()\nif needWait {"),
@@ -209,6 +228,216 @@ final class HomeTests: XCTestCase {
         assert!(!report.to_string().contains("PrivateMarker"));
         assert!(!suite.0.join(OUTPUT).exists());
     }
+}
+
+const SWIFT_SUITE: &str = r#"import XCTest
+@MainActor
+final class HomeTests: XCTestCase {
+    let app = XCUIApplication()
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        app.launch()
+        app.buttons["start"].tap()
+    }
+    func testOpen() {
+        app.cells["note"].press(forDuration: 1.25)
+        XCTAssertTrue(app.staticTexts["home"].exists)
+        app.buttons["next"].doubleTap()
+        XCTAssertTrue(app.buttons["done"].waitForExistence(timeout: 2))
+    }
+    @MainActor
+    func testManual() {
+        prepare()
+        if ready {
+            app.secureTextFields["key"].typeText("PrivateMarker")
+            XCTAssertFalse(app.staticTexts["title"].exists)
+        }
+        for _ in 0...1 {
+            app.buttons["retry"].tap()
+        }
+    }
+    private func prepare() {
+        XCTAssertFalse(app.buttons["expired"].exists)
+    }
+}
+class OtherTests: XCTestCase {
+    func testOpen() throws {
+        let app = XCUIApplication(bundleIdentifier: "com.example.Notes")
+        app.launch()
+        XCTAssertTrue(app.buttons["open"].exists)
+    }
+}
+"#;
+
+#[test]
+fn swift_reports_keep_shared_setup_and_separate_each_class_and_method() {
+    let suite = Suite::new();
+    suite.write("main.swift", SWIFT_SUITE);
+    let run = |args: &[&str], code| {
+        suite
+            .review(
+                "xcuitest",
+                &[&["main.swift", "--json"], args].concat(),
+                code,
+            )
+            .json()
+    };
+    let preview = run(&["--preview"], 1);
+    assert_eq!(preview["complete"], false);
+    assert!(!suite.0.join(".tether").exists());
+    let tests = [
+        "HomeTests.testOpen",
+        "HomeTests.testManual",
+        "OtherTests.testOpen",
+    ];
+    assert_eq!(preview["flows"].as_array().unwrap().len(), 3);
+    for (index, test) in tests.iter().enumerate() {
+        let row = &preview["flows"][index];
+        assert_eq!(row["test"], *test);
+        assert_eq!(row["hasDraft"] == true, index != 1);
+        assert!(row["flow"].is_null() && row["report"].is_null());
+    }
+    let batch = || run(&["--resume", "--limit", "1"], 1);
+    let path = |test: &str| format!(".tether/import/main.{test}.report.json");
+    for current in 0..3 {
+        let result = batch();
+        for (index, test) in tests.iter().enumerate() {
+            let row = &result["flows"][index];
+            let action = match index.cmp(&current) {
+                std::cmp::Ordering::Less => "unchanged",
+                std::cmp::Ordering::Equal => "written",
+                std::cmp::Ordering::Greater => "deferred",
+            };
+            assert_eq!(row["action"], action);
+            assert_eq!(row["report"], json!((index <= current).then(|| path(test))));
+            assert_eq!(suite.0.join(path(test)).exists(), index <= current);
+        }
+    }
+    let reports = tests.map(|test| {
+        let saved = suite.read(&path(test));
+        assert!(!saved.contains("PrivateMarker"));
+        let report: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(report["source"]["files"], json!(["main.swift"]));
+        assert_eq!(report["source"]["test"], test);
+        assert_eq!(report["complete"], false);
+        assert_eq!(report["assertions"]["converted"], 0);
+        report
+    });
+    let [home, manual, other] = &reports;
+    assert_eq!(home["source"]["revisions"], other["source"]["revisions"]);
+    assert_eq!(home["testLines"], json!([10]));
+    assert_eq!(home["assertions"]["source"], 2);
+    assert_eq!(
+        home["draft"]["steps"],
+        json!([
+            "launch", {"tap":{"id":"start"}},
+            {"long_press":{"target":{"id":"note"},"duration_ms":1250}},
+            {"visible":{"id":"home"}}, {"double_tap":{"id":"next"}},
+            {"visible":{"id":"done","within":2.0}}
+        ])
+    );
+    assert_eq!(other["testLines"], json!([32]));
+    assert_eq!(other["assertions"]["source"], 1);
+    assert_eq!(
+        other["draft"]["steps"],
+        json!([
+            {"launch":{"bundle_id":"com.example.Notes"}}, {"visible":{"id":"open"}}
+        ])
+    );
+    assert_eq!(manual["testLines"], json!([17]));
+    assert_eq!(manual["assertions"]["source"], 2);
+    assert!(manual.get("draft").is_none());
+    for (line, reason) in [
+        (18, "unsupported-call"),
+        (19, "conditional"),
+        (20, "private-input"),
+        (21, "unsupported-assertion"),
+        (23, "loop"),
+        (28, "unsupported-assertion"),
+    ] {
+        assert!(
+            manual["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["origin"]["line"] == line
+                    && item["reason"] == reason
+                    && item["detail"].as_str().is_some_and(|d| !d.is_empty())),
+            "{line} {manual}"
+        );
+    }
+    assert!(!suite.0.join(".tether/flows").exists());
+    // A missing checkpoint in the middle spends the budget on that test alone.
+    fs::remove_file(suite.0.join(path(tests[1]))).unwrap();
+    let recovered = batch();
+    assert_eq!(recovered["flows"][0]["action"], "unchanged");
+    assert_eq!(recovered["flows"][1]["action"], "written");
+    assert_eq!(recovered["flows"][2]["action"], "unchanged");
+    assert_eq!(
+        serde_json::from_str::<Value>(&suite.read(&path(tests[1]))).unwrap(),
+        *manual
+    );
+    let unchanged = suite.read(&path(tests[0]));
+    suite.write("main.swift", &SWIFT_SUITE.replace("retry", "again"));
+    run(&["--resume"], 2);
+    assert_eq!(suite.read(&path(tests[0])), unchanged);
+    run(&["--overwrite"], 1);
+    assert_ne!(suite.read(&path(tests[0])), unchanged);
+    suite.write(&path(tests[2]), "edited by hand");
+    for option in ["--resume", "--overwrite"] {
+        run(&[option], 2);
+        assert_eq!(suite.read(&path(tests[2])), "edited by hand");
+    }
+}
+
+#[test]
+fn a_shared_setup_gap_blocks_only_the_tests_using_it() {
+    let suite = Suite::new();
+    suite.write(
+        "main.swift",
+        &SWIFT_SUITE.replace("continueAfterFailure = false", "prepare()"),
+    );
+    let result = suite
+        .review("xcuitest", &["main.swift", "--json"], 1)
+        .json();
+    for i in 0..2 {
+        let row = &result["flows"][i];
+        assert!(row.get("hasDraft").is_none());
+        let saved = suite.read(row["report"].as_str().unwrap());
+        let report: Value = serde_json::from_str(&saved).unwrap();
+        assert!(
+            report["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["origin"]["line"] == 6 && item["reason"] == "unsupported-call")
+        );
+    }
+    assert_eq!(result["flows"][2]["hasDraft"], true);
+}
+
+#[test]
+fn swift_name_collisions_and_too_many_methods_fail_before_any_output() {
+    let suite = Suite::new();
+    let rejected = |args: &[&str]| {
+        let run = suite.review("xcuitest", args, 2);
+        assert!(!suite.0.join(".tether").exists());
+        format!("{}{}", run.stdout, run.stderr)
+    };
+    suite.write("main.swift", &SWIFT_SUITE.replace("testManual", "testOPEN"));
+    assert!(rejected(&["main.swift", "--preview"]).contains("collision"));
+    assert!(rejected(&["main.swift", "--overwrite"]).contains("collision"));
+    suite.write("main.swift", SWIFT_SUITE);
+    suite.write("main.HomeTests.testOpen.swift", "func testFixture() {}");
+    assert!(rejected(&[".", "--resume", "--limit", "1"]).contains("collision"));
+    let tests: String = (0..501)
+        .map(|n| format!("func testCase{n}() {{\n}}\n"))
+        .collect();
+    suite.write(
+        "many.swift",
+        &format!("import XCTest\nclass Cases: XCTestCase {{\n{tests}}}"),
+    );
+    assert!(rejected(&["many.swift", "--limit", "1"]).contains("500"));
 }
 
 #[test]
