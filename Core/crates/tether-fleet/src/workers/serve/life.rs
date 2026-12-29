@@ -66,8 +66,6 @@ pub trait Machine: Guest + 'static {
     fn check(&self, request: &LeaseRequest) -> Result<(), String>;
     async fn make(&self, request: &LeaseRequest, fill: Option<Fill>) -> Result<Made, String>;
     async fn start(&self, id: &str) -> Result<Measured, String>;
-    /// It was started and has ended by itself.
-    fn crashed(&self, id: &str) -> bool;
     /// Deletes the device, waiting for a start under way, and takes no other. An error means it
     /// may still be there.
     async fn retire(&self) -> Result<(), String>;
@@ -107,10 +105,6 @@ impl Machine for AndroidHost {
             gpu: lease.gpu,
             renderer: lease.renderer,
         })
-    }
-
-    fn crashed(&self, id: &str) -> bool {
-        AndroidHost::crashed(self, id)
     }
 
     async fn retire(&self) -> Result<(), String> {
@@ -173,10 +167,6 @@ impl Machine for ContainerHost {
             gpu: GpuMode::Software,
             renderer: self.renderer(id).await,
         })
-    }
-
-    fn crashed(&self, id: &str) -> bool {
-        ContainerHost::crashed(self, id)
     }
 
     async fn retire(&self) -> Result<(), String> {
@@ -387,10 +377,7 @@ impl Cause {
                 "worker_released",
                 "Retiring unused device at the supervisor's request.",
             ),
-            Self::Crashed => (
-                "worker_crashed",
-                "The unused started device stopped running. Retiring it.",
-            ),
+            Self::Crashed => ("worker_crashed", "The device stopped running. Retiring it."),
         };
         story.say(event, &system.says(message), &[]);
     }
@@ -692,6 +679,10 @@ impl Life {
                         );
                     }
                     if now.over {
+                        if now.crashed {
+                            self.cause = Some(Cause::Crashed);
+                            Cause::Crashed.tell(&self.story, self.system);
+                        }
                         break;
                     }
                 }

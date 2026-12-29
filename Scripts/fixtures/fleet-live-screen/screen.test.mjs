@@ -1,7 +1,30 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { checkDisplay, describeChanges, intervals, motion, scrollReport } from './timing.mjs'
-import { compare, jpegSize, picture, Screen, units } from './screen.mjs'
+import { compare, jpegSize, picture, rawAndroid, Screen, units } from './screen.mjs'
+
+test('a raw Android capture has its own size and one complete array of pixels', () => {
+    const pixels = Buffer.from(Array.from({ length: 24 }, (_, i) => i))
+    for (const [kind, format] of [[1, 'rgba'], [2, 'rgb0']]) {
+        const header = Buffer.alloc(16)
+        const bytes = () => Buffer.concat([header, pixels])
+        for (const [w, h, size] of [[2, 3, '2x3'], [3, 2, '3x2']]) {
+            for (const color of [0, 1, 2]) {
+                const words = [w, h, kind, color]
+                words.forEach((n, i) => header.writeUInt32LE(n, i * 4))
+                assert.deepEqual(rawAndroid(bytes()), { input: { size, format }, pixels })
+            }
+        }
+        assert.throws(() => rawAndroid(header.subarray(0, 15)), /header/)
+        assert.throws(() => rawAndroid(bytes().subarray(0, -1)), /size/)
+        assert.throws(() => rawAndroid(Buffer.concat([bytes(), bytes()])), /size/)
+        for (const [index, value] of [[0, 0], [1, 0], [0, 0xffffffff], [2, 3], [3, 7]]) {
+            const invalid = bytes()
+            invalid.writeUInt32LE(value, index * 4)
+            assert.throws(() => rawAndroid(invalid), /Android screenshot/)
+        }
+    }
+})
 
 test('reads the header of a picture', () => {
     const bytes = new Uint8Array(20)
