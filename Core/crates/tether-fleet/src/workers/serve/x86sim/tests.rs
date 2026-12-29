@@ -60,7 +60,7 @@ async fn input_belongs_to_one_generation_and_stops_on_release() {
         .swipe(point, Point::new(70., 90.), Duration::from_millis(250))
         .await
         .unwrap();
-    let guard = sim.gate.lock().await;
+    let guard = sim.session.hold().await;
     let pending = tokio::spawn(async move { session.tap(point).await });
     tokio::task::yield_now().await;
     sim.end_access();
@@ -78,12 +78,13 @@ async fn app_operations_stay_on_the_selected_simulator() {
     let (root, sim) = setup();
     sim.create().await.unwrap();
     sim.start().await.unwrap();
+    let session = Session(sim.clone());
     let bundle = "com.example.notes";
     let app = root.path().join("Notes.app");
     fs::create_dir(&app).unwrap();
-    assert!(sim.installed_apps().await.unwrap().is_empty());
-    sim.install_app(&app).await.unwrap();
-    let apps = sim.installed_apps().await.unwrap();
+    assert!(session.installed_apps().await.unwrap().is_empty());
+    session.install_app(&app).await.unwrap();
+    let apps = session.installed_apps().await.unwrap();
     assert_eq!(apps.len(), 1);
     assert_eq!(apps[0].bundle_id, bundle);
     assert!(apps[0].is_developer_app && apps[0].is_removable);
@@ -91,15 +92,18 @@ async fn app_operations_stay_on_the_selected_simulator() {
         terminate_running: true,
         ..Default::default()
     };
-    assert!(sim.launch_app("--phone", &options).await.is_err());
-    sim.launch_app(bundle, &options).await.unwrap();
-    assert_eq!(sim.foreground_app().await.unwrap().unwrap().name, "Demo");
-    sim.terminate_app(bundle).await.unwrap();
+    assert!(session.launch_app("--phone", &options).await.is_err());
+    session.launch_app(bundle, &options).await.unwrap();
+    assert_eq!(
+        session.foreground_app().await.unwrap().unwrap().name,
+        "Demo"
+    );
+    session.terminate_app(bundle).await.unwrap();
     options.arguments.push("custom".into());
-    assert!(sim.launch_app(bundle, &options).await.is_err());
-    assert!(sim.foreground_app().await.unwrap().is_none());
-    sim.uninstall_app(bundle).await.unwrap();
-    assert!(sim.installed_apps().await.unwrap().is_empty());
+    assert!(session.launch_app(bundle, &options).await.is_err());
+    assert!(session.foreground_app().await.unwrap().is_none());
+    session.uninstall_app(bundle).await.unwrap();
+    assert!(session.installed_apps().await.unwrap().is_empty());
     sim.retire().await.unwrap();
 }
 
@@ -120,7 +124,7 @@ async fn an_expired_hold_cancels_an_in_flight_command_before_retirement() {
     sim.create().await.unwrap();
     sim.start().await.unwrap();
     fs::write(root.path().join("fault"), "stall-tap").unwrap();
-    let session = sim.clone();
+    let session = Session(sim.clone());
     let tap = tokio::spawn(async move { session.tap(Point::new(40., 100.)).await });
     wait_for_launcher(root.path()).await;
     sim.end_access();
@@ -157,7 +161,8 @@ async fn a_replaced_device_directory_never_receives_input_or_cleanup() {
     fs::rename(path, root.path().join("original")).unwrap();
     fs::create_dir(path).unwrap();
     fs::write(path.join("name"), &sim.name).unwrap();
-    assert!(sim.tap(Point::new(40., 100.)).await.is_err());
+    let session = Session(sim.clone());
+    assert!(session.tap(Point::new(40., 100.)).await.is_err());
     assert!(sim.retire().await.is_err());
     let log = fs::read_to_string(root.path().join("events")).unwrap();
     assert!(!log.contains("\"tap\"") && !log.contains("\"delete\""));

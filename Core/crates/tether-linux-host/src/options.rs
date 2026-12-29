@@ -1,0 +1,132 @@
+//! What `tether serve` and `tether-mcp` pass on. An option this host cannot honour stops it with a
+//! sentence that says so, rather than being ignored.
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use tether_core::tools::Tool;
+use tether_core::tools::catalog::parse_allow;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub socket: Option<PathBuf>,
+    /// The action keys that run without a question
+    /// ([`tether_core::host::ApprovalRequest::action_key`]).
+    pub allow: BTreeSet<String>,
+    pub state_dir: Option<PathBuf>,
+    pub json: bool,
+}
+
+const NO_PAGE: &str = "The browser page is not available on Linux yet. Use --no-web.";
+
+impl Options {
+    pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        let mut options = Self::default();
+        let mut arguments = arguments.into_iter();
+        while let Some(argument) = arguments.next() {
+            let mut value = || {
+                arguments
+                    .next()
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| format!("{argument} needs a value."))
+            };
+            match argument.as_str() {
+                "--socket" => options.socket = Some(value()?.into()),
+                "--state-dir" => options.state_dir = Some(value()?.into()),
+                "--allow" => options.allow = allowed(&value()?)?,
+                "--json" => options.json = true,
+                // Nothing to do: this host never asks in a terminal of its own, has no real
+                // devices, and has no page that could be available.
+                "--detached" | "--no-real-devices" | "--session-web-if-available" => {}
+                "--web" | "--web-port" | "--web-root" | "--web-api-only" | "--network"
+                | "--tailscale" | "--allow-host" | "--session-pair" => return Err(NO_PAGE.into()),
+                "--demo" => {
+                    return Err("The demo devices are not available on Linux yet.".into());
+                }
+                "--real-devices" => {
+                    return Err("Real devices are not available on Linux yet.".into());
+                }
+                "--hub" => {
+                    return Err(
+                        "This host does not join a fleet. Use tether-fleet join on Linux.".into(),
+                    );
+                }
+                other => return Err(format!("{other} is not available on Linux yet.")),
+            }
+        }
+        Ok(options)
+    }
+}
+
+/// Reads `all`, or the action keys `tether serve` made of its own `--allow`. Those are taken as they
+/// are: `write_app_file` without its key for `source` means that `source` still asks.
+fn allowed(text: &str) -> Result<BTreeSet<String>, String> {
+    if text == "all" {
+        let keys = parse_allow(text)?.names();
+        return Ok(keys.split(',').map(str::to_owned).collect());
+    }
+    text.split(',')
+        .map(|key| {
+            let own_key = Tool::ALL.iter().any(|tool| tool.action_key(true) == key);
+            if !own_key {
+                parse_allow(key)?;
+            }
+            Ok(key.to_owned())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(arguments: &[&str]) -> Result<Options, String> {
+        Options::parse(arguments.iter().map(|text| (*text).to_owned()))
+    }
+
+    #[test]
+    fn takes_what_the_command_and_the_agent_helper_pass() {
+        let served = parse(&[
+            "--socket",
+            "/tmp/t/mcp.sock",
+            "--allow",
+            "install_app,write_app_file,write_app_file:source",
+            "--session-web-if-available",
+            "--json",
+        ])
+        .unwrap();
+        assert_eq!(served.socket, Some("/tmp/t/mcp.sock".into()));
+        assert!(served.json);
+        assert_eq!(
+            Vec::from_iter(served.allow),
+            ["install_app", "write_app_file", "write_app_file:source"]
+        );
+        assert!(parse(&["--detached", "--socket", "/tmp/t/mcp.sock"]).is_ok());
+    }
+
+    #[test]
+    fn all_leaves_out_what_the_command_leaves_out() {
+        let all = parse_allow("all").unwrap().names();
+        for text in ["all", all.as_str()] {
+            let allow = parse(&["--allow", text]).unwrap().allow;
+            assert!(allow.contains("install_app") && allow.contains("write_app_file"));
+            assert!(!allow.contains("write_app_file:source"));
+            assert!(!allow.contains("evaluate_webview_js"));
+        }
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_do() {
+        for (arguments, words) in [
+            (&["--web", "--session-pair"][..], "--no-web"),
+            (&["--demo"], "demo"),
+            (&["--real-devices"], "Real devices"),
+            (&["--hub", "https://fleet.example.com"], "tether-fleet join"),
+            (&["--run-goal"], "--run-goal"),
+            (&["--socket"], "needs a value"),
+            (&["--allow", "no_such_tool"], "unknown tool"),
+        ] {
+            let message = parse(arguments).unwrap_err();
+            assert!(message.contains(words), "{message}");
+        }
+    }
+}
