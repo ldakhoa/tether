@@ -46,7 +46,14 @@ export type CopyAnswer =
   | { copied: true; text: string }
   | { copied: false; pressed: boolean; reason: string };
 
+/** A paste may target a different device, but still needs the original source hold. */
+export interface PendingCopy {
+  readonly text: Promise<string | null>;
+  readonly current: () => boolean;
+}
+
 export interface CopierOptions {
+  controlKey: (deviceId: string) => string | null;
   /** Read at each press, as a browser may give or withdraw them. */
   environment?: () => {
     secure: boolean;
@@ -79,7 +86,7 @@ export class DeviceCopier {
   #without = new Set<string>();
   #toldOld = false;
   /** The copy still on its way, as the text it will put on this computer's clipboard. */
-  #inFlight: Promise<string | null> | null = null;
+  #inFlight: PendingCopy | null = null;
 
   constructor(options: CopierOptions) {
     this.#options = options;
@@ -99,7 +106,7 @@ export class DeviceCopier {
    * refused). Null when no copy is on its way. A paste that starts meanwhile waits for it, as the
    * browser's paste would otherwise bring what the clipboard held before.
    */
-  pending(): Promise<string | null> | null {
+  pending(): PendingCopy | null {
     return this.#inFlight;
   }
 
@@ -109,7 +116,8 @@ export class DeviceCopier {
    * called in the key press's own task: a browser lets a page write the clipboard only then.
    */
   take(deviceId: string, cut: boolean, press: () => void): boolean {
-    if (this.#without.has(deviceId)) return false;
+    const control = this.#options.controlKey(deviceId);
+    if (control === null || this.#without.has(deviceId)) return false;
     const offered = this.#options.offered();
     if (offered !== true) {
       if (offered === false && !this.#toldOld) {
@@ -118,13 +126,13 @@ export class DeviceCopier {
       }
       return false;
     }
-    void this.#bring(deviceId, cut, press);
+    void this.#bring(deviceId, cut, press, control);
     return true;
   }
 
-  async #bring(deviceId: string, cut: boolean, press: () => void): Promise<void> {
+  async #bring(deviceId: string, cut: boolean, press: () => void, control: string): Promise<void> {
     const session = this.#session;
-    const current = () => session === this.#session;
+    const current = () => session === this.#session && control === this.#options.controlKey(deviceId);
     const { say, timeoutMs = COPY_TIMEOUT_MS } = this.#options;
     const environment = (this.#options.environment ?? browser)();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -151,9 +159,10 @@ export class DeviceCopier {
         new Promise<null>((resolve) => { gaveUp = setTimeout(() => resolve(null), timeoutMs); }),
       ]).finally(() => clearTimeout(gaveUp))
       : Promise.resolve(null);
-    this.#inFlight = inFlight;
+    const pending = { text: inFlight, current };
+    this.#inFlight = pending;
     void inFlight.then(() => {
-      if (this.#inFlight === inFlight) this.#inFlight = null;
+      if (this.#inFlight === pending) this.#inFlight = null;
     });
 
     let reply: CopyAnswer;
@@ -207,7 +216,10 @@ function write(
   };
   if (ClipboardItem && clipboard?.write) {
     try {
-      const blob = text.then((value) => new Blob([value], { type: 'text/plain' }));
+      const blob = text.then((value) => {
+        if (!current()) throw new Error('Disconnected');
+        return new Blob([value], { type: 'text/plain' });
+      });
       // Not every browser reads the promise when the write fails before it is needed.
       blob.catch(() => {});
       return clipboard.write([new ClipboardItem({ 'text/plain': blob })])

@@ -54,6 +54,7 @@ interface Fixture {
   /** A browser without ClipboardItem, or whose write takes no promise, or that refuses all. */
   browser?: 'safari' | 'textOnly' | 'noPromise' | 'refuses';
   offered?: boolean | null;
+  controlKey?: CopierOptions['controlKey'];
   answer?: () => Promise<CopyAnswer>;
   timeoutMs?: number;
 }
@@ -84,6 +85,7 @@ function fixture(options: Fixture = {}) {
   });
   const copier = new DeviceCopier({
     environment,
+    controlKey: options.controlKey ?? (id => 'direct:' + id),
     offered: () => offered,
     copy: (deviceId, cut) => {
       calls += 1;
@@ -219,7 +221,7 @@ test('while a copy is on its way, pending gives the text it puts on the clipboar
   const pending = f.copier.pending();
   assert.ok(pending);
   arrive!({ copied: true, text: 'new text' });
-  assert.equal(await pending, 'new text');
+  assert.equal(await pending.text, 'new text');
   await settled();
   assert.equal(f.copier.pending(), null);
 });
@@ -232,7 +234,7 @@ test('a copy that puts nothing on the clipboard gives a waiting paste nothing', 
   ]) {
     const f = fixture(options);
     f.take();
-    assert.equal(await f.copier.pending(), null);
+    assert.equal(await f.copier.pending()?.text, null);
   }
 });
 
@@ -251,14 +253,45 @@ test('a reconnect discards late clipboard replies and fallback shortcuts from th
     client.take();
     const next = client.copier.pending();
     finishOld(reply);
-    assert.equal(await old, null);
+    assert.equal(await old?.text, null);
     assert.equal(client.copier.pending(), next);
     assert.deepEqual(client.written, []);
     assert.deepEqual(client.said, []);
     assert.equal(client.pressed(), 0);
     arrive!({ copied: true, text: 'new selection' });
-    assert.equal(await next, 'new selection');
+    assert.equal(await next?.text, 'new selection');
     assert.deepEqual(client.written, ['new selection']);
+  }
+});
+
+test('a new hold cannot receive clipboard text or a cut fallback from the previous one', async () => {
+  for (const browser of ['safari', 'textOnly', 'noPromise'] as const) {
+    let control: string | null = null;
+    let finish: (reply: CopyAnswer) => void;
+    const f = fixture({ browser, controlKey: () => control, answer: () => new Promise(resolve => { finish = resolve; }) });
+    assert.equal(f.take(), false);
+    assert.equal(f.calls(), 0);
+    control = 'first';
+    for (const reply of [
+      { copied: true as const, text: 'old selection' },
+      { copied: false as const, pressed: false, reason: 'Unavailable' },
+    ]) {
+      assert.equal(f.take(true), true);
+      const pending = f.copier.pending();
+      assert.ok(pending?.current());
+      control += '-next';
+      assert.equal(pending.current(), false);
+      finish!(reply);
+      assert.equal(await pending.text, null);
+      assert.deepEqual(f.written, []);
+      assert.deepEqual(f.said, []);
+      assert.equal(f.pressed(), 0);
+    }
+    assert.equal(f.take(), true);
+    const next = f.copier.pending();
+    finish!({ copied: true, text: 'new selection' });
+    assert.equal(await next?.text, 'new selection');
+    assert.deepEqual(f.written, ['new selection']);
   }
 });
 
@@ -268,7 +301,7 @@ test('a waiting paste is given up on with the copy', async (t) => {
   f.take();
   const pending = f.copier.pending();
   t.mock.timers.tick(5000);
-  assert.equal(await pending, null);
+  assert.equal(await pending?.text, null);
 });
 
 const reply = (text: string, isError = false): RemoteResult =>
