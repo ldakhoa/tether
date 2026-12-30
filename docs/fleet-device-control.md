@@ -781,9 +781,14 @@ keeps its original audience.
 
 The hub checks Watch credentials every second, even while a publisher is idle.
 Revoking a device token or the linked run's writer token ends its Watch for all
-viewers. Signing out closes only that browser session's view. Watch checks
-for sign-out on reconnect, at the end of a session and when returning to an ended
-tab. If signed out, it clears the picture, activity and exports in that tab.
+viewers. Signing out closes only that browser session's view. Watch checks the
+account before connecting, when the session ends and when you return to the tab.
+An open Watch link can keep receiving steps in the background. Watch hides the
+picture, activity and exports until it confirms the same member and retries if
+the hub is temporarily unavailable. A sign-out or account change clears them.
+The same member can still see the last picture after a normal end. Returning
+to an ended tab never restarts the stream.
+
 After 30 seconds of silence from the source, Watch and Live Grid show **Waiting
 for updates**. They can resume on the same connection. A stalled connection
 may close before the page receives the end notice. Ending a feed cannot recall
