@@ -89,6 +89,24 @@ test('an app in this page hands over its picture and says when nothing has chang
   assert.deepEqual(asked, [['picture', 466, ''], ['picture', 466, '7'], ['picture', 466, undefined]]);
 });
 
+test('a turned picture keeps every pixel the app drew', async (t) => {
+  const screen = new Screen({ kind: 'swift', name: 'Rounds', build: 'a', reviewToken: null }, new ScreenNetwork());
+  const inner = display('duo', true, 'portrait');
+  const bitmap = { width: inner.size.width * 2, height: inner.size.height * 2, close() {} } as ImageBitmap;
+  const { window: page, OffscreenCanvas: canvas } = globalThis;
+  t.after(() => { Object.assign(globalThis, { window: page, OffscreenCanvas: canvas }); });
+  Object.assign(globalThis, {
+    window: { tetherPicture: async () => ({ bitmap, shown: '7' }) },
+    OffscreenCanvas: class {
+      size: object;
+      constructor(width: number, height: number) { this.size = { width, height }; }
+      getContext() { return { translate() {}, rotate() {}, drawImage() {} }; }
+      transferToImageBitmap() { return this.size; }
+    },
+  });
+  assert.deepEqual((await screen.frame(inner, ''))?.frame, { width: inner.native.width * 2, height: inner.native.height * 2 });
+});
+
 test('agents can only act on one selected, running simulator, even with duplicate names', () => {
   const one = startSimulator(simulator('initial', 'duo', 'Duo', 'swift'), 'a', '');
   const two = { ...one, id: 'sim-11111111-1111-1111-1111-111111111111' };
