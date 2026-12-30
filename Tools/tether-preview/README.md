@@ -5,6 +5,10 @@ runs the same React app, device frame, bottom toolbar and inspector as the
 [browser client](../../Packages/TetherRemote/Web/README.md). The selected build supplies
 the app on the screen. The browser simulator runs independently of any paired devices.
 
+You don't need a Mac to try it with your own SwiftUI app. Ask for it
+[in Codex Cloud](#run-swiftui-in-codex-cloud) or
+[in Claude Code on the web](#run-swiftui-in-claude-code-on-the-web).
+
 [How it works](ARCHITECTURE.md) · [SwiftUI sample](Rounds.swift) · [Lakeside pricing code](Rates.swift)
 
 ## Try it
@@ -89,6 +93,32 @@ check the interface. That check doesn't verify a SwiftUI build.
 The compiler supports a subset of SwiftUI. Xcode is still required to build and sign
 a native app. The bundled Lakeside example uses HTML controls and a Swift function
 compiled to WebAssembly for pricing. It lets you test Tether without the Cloud compiler.
+
+## Run SwiftUI in Claude Code on the web
+
+1. Open [claude.ai/code](https://claude.ai/code), or **Code** in the Claude app, and start a cloud
+   session on the repository with your app. Its environment needs network access to GitHub,
+   `download.swift.org` and `registry.npmjs.org`. It needs about 4 GB of free disk and 8 GB of memory.
+2. Paste this request, with your app's folder and device:
+
+   > Clone https://github.com/ldakhoa/tether into /tmp/tether and follow
+   > /tmp/tether/.claude/skills/ios-preview/SKILL.md to preview the SwiftUI app in `App/` on
+   > iPhone Duo. Leave my source as it is unless the build needs a fix, and tell me about each one.
+   > Use the app in Tether before you give me the Artifact.
+
+   To start without an app, use a session on Tether itself and ask for an app in your own words:
+   "Make a scorekeeper for three rounds and preview it on iPhone Duo."
+3. Open the Artifact that Claude links to. It is private until you share it, and it opens in a
+   browser on a computer or a phone. The app runs inside the page, so there is no server to keep
+   alive.
+4. Wait for "Loading" to disappear, then tap the app and use **Closed**, **Partially Open** and
+   **Open** below the device.
+5. Ask for a change in the same session. Claude builds again and updates the Artifact, so the link
+   stays the same.
+
+The first build takes several minutes, because it sets up Swift and compiles the page twice. A page
+from Claude has no **Agent** connection and can't save a review for an agent. Describe the change in
+the chat instead. The [guide to the compiler](swiftui/README.md) has the commands and the limits.
 
 ## Use another simulator
 
