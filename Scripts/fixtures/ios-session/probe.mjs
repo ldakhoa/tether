@@ -75,6 +75,7 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
         let receipt = expected + '-cookie'
         if (privateSet) {
             if (['network-inherited', 'network-http', 'network-cache', 'network-route',
+                'network-listener', 'network-cache-port', 'network-cache-flush', 'network-cache-lookup', 'network-cache-task',
                 'network-cache-directory', 'network-cache-open', 'network-cache-content', 'network-cache-disk',
                 'network-cache-capacity', 'network-cache-policy'].includes(status)) {
                 throw new Error('worker check: ios ' + status + ' ' + mode)
