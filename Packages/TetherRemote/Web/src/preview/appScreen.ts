@@ -27,6 +27,10 @@ export type ServerRequest = AppRequest | { action: 'frame' };
 /** The simulator's screen that a command is for, and the size its app has to have. */
 export interface AppScreen extends Size { screen: string; build: string }
 
+/** What the page sends to `/screen`. `tab` lets a server give up the screens of a tab that is gone. */
+export type ServerCommand = AppScreen & ServerRequest & { tab?: string };
+export type CloseCommand = Omit<AppScreen, keyof Size> & { action: 'close'; tab?: string };
+
 /** Asks an app in this page for its picture. */
 export interface PictureRequest {
   action: 'picture';

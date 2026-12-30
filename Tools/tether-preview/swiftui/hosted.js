@@ -2,7 +2,7 @@
 // own server has. Each simulator's app runs in a frame of this page, out of sight, and answers the
 // screen commands that render.py answers on a server. Runs before the page's script.
 // The types of what passes through here are in Tether's preview/appScreen.ts, for both sides.
-/** @import { AppAnswer, AppCommand, AppMessage, AppRequest, AppScreen, PageMessage, Picture, PictureRequest } from '../../../Packages/TetherRemote/Web/src/preview/appScreen.ts' */
+/** @import { AppAnswer, AppCommand, AppMessage, AppRequest, AppScreen, CloseCommand, PageMessage, Picture, PictureRequest } from '../../../Packages/TetherRemote/Web/src/preview/appScreen.ts' */
 /** @typedef {{ frame: HTMLIFrameElement, state: 'loading' | 'running' | 'failed', message: string, settings: AppCommand | null, waiting: Set<() => void> }} Shown */
 {
   const source = JSON.parse(/** @type {HTMLElement} */ (document.getElementById('source')).textContent);
@@ -98,7 +98,7 @@
     return screen;
   }
 
-  /** @param {AppScreen & (AppRequest | { action: 'close' })} command */
+  /** @param {(AppScreen & AppRequest) | CloseCommand} command */
   async function answer(command) {
     // A request without a screen, such as a tab's watch, is for a server.
     if (command.build !== source.build || !command.screen) return null;

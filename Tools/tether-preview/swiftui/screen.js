@@ -296,7 +296,10 @@ export function startScreen() {
           query.dispatchEvent(Object.assign(new Event('change'), { media, matches }));
         }
         break;
-      default: throw new Error('Unknown screen command.');
+      default:
+        // The type check stops here when an action has no case above.
+        /** @satisfies {never} */ (command);
+        throw new Error('Unknown screen command.');
     }
     return new Blob([]);
   }

@@ -3,7 +3,7 @@ import { nativeToUpright, quarterTurns, uprightSize } from '../demo/geometry.ts'
 import { APPLE_FOLDABLE_COVER_SIZE, placeholderScreenSize } from '../lib/frame.ts';
 import type { TouchPhase } from '../lib/input.ts';
 import type { Orientation, Point, Size } from '../types.ts';
-import type { AppInput, ServerRequest } from './appScreen.ts';
+import type { AppInput, CloseCommand, ServerCommand, ServerRequest } from './appScreen.ts';
 import type { ScreenNetwork } from './network.ts';
 import type { DeviceSize, Source } from './preview.ts';
 
@@ -167,7 +167,9 @@ export class Screen {
       const response = await fetch('/screen', {
         method: 'POST', cache: 'no-store', redirect: 'error',
         headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': this.#app.screenToken! },
-        body: JSON.stringify({ ...command, ...size, tab, screen: this.#id, build: this.#app.build }),
+        body: JSON.stringify({
+          ...command, ...size, tab, screen: this.#id, build: this.#app.build,
+        } satisfies ServerCommand),
       });
       if (!response.ok) throw new Error('Could not reach the installed build. Check Tether Preview.');
       const result = await response.blob();
@@ -193,7 +195,7 @@ export class Screen {
     void fetch('/screen', {
       method: 'POST', keepalive: true, redirect: 'error',
       headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': this.#app.screenToken! },
-      body: JSON.stringify({ action: 'close', tab, screen: this.#id, build: this.#app.build }),
+      body: JSON.stringify({ action: 'close', tab, screen: this.#id, build: this.#app.build } satisfies CloseCommand),
     }).catch(() => { /* The server also expires abandoned screens. */ });
   }
 }
