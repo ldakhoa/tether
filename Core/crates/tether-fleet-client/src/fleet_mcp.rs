@@ -653,7 +653,9 @@ impl Fleet {
                         .await
                         .map(CallToolResponse::Complete);
                 }
-                if booked::reads(&arguments, self.physical) {
+                if booked::reads(&arguments, self.physical)
+                    && devices.replaces_booking(&arguments)?
+                {
                     self.leave_line(devices).await;
                 }
             }

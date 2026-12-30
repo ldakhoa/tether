@@ -961,7 +961,8 @@ by that check. Importing a URL into the library needs separate approval.
 
 For React Native, check `metro` in the device list and `device.metro` on the reserved or
 recovered booking. [Prepare the route](fleet-files-and-ports.md#reach-a-development-server-from-the-app)
-on the client that holds the device.
+on the client that holds the device. Only iOS and iPadOS simulators and Android
+emulators can offer this private route. A watchOS simulator cannot offer it.
 
 To install an approved library build as you attach, start Fleet MCP with
 `--allow-devices --allow-installs` and leave live sharing off. Choose a booted
@@ -969,12 +970,23 @@ device with a compatible build. Pass its numeric `preloadBuildId` alongside
 `bookingId`, `sessionId` and `revision`. Omit `capture` and finish any open capture for
 this device first. The Mac checks install permission after it grants the
 booking. Success returns `preloadedBuildId`. Launch the app separately.
-A refusal closes the connection and consumes the attachment. A lost reply
-may mean the build was installed. Check before taking any further action.
-For Watch, start with `--share-live` as well. Connect without `preloadBuildId` or
-`installUrl`, give the user `watchUrl`, then explicitly call `install_app` with the
-approved `buildId`. Fleet MCP refuses sharing together with `preloadBuildId` before
-it books or attaches a device.
+A mismatched session, revision or approved build ID stops the request before attach.
+If the Mac refuses the install after attach, the connection closes and the attachment
+is consumed. A lost reply may mean the build was installed. Check before taking any
+further action.
+
+To let the user watch the install, add `--share-live`. Fleet MCP refuses
+`preloadBuildId` with live sharing before booking or attaching. Omit both
+`preloadBuildId` and `installUrl` from `connect_device`. Give the user `watchUrl`,
+then call `install_app` with the returned `sessionId` and the exact approved library
+`buildId`. If the hold changes, check the new device and permission before acting.
+A [direct APK install](fleet-files-and-ports.md#a-file-or-a-build-from-a-web-address)
+needs its own approval and runs before Watch starts.
+
+While waiting for a device, keep calling `connect_device` with the returned
+`bookingId`. A valid replacement request can cancel the existing booking.
+Fleet MCP checks the format of direct pins, APK addresses and digests before
+giving up your place. A later download or attachment failure cannot restore it.
 
 Use `tether-fleet bookings list` to find unfinished requests owned by this
 device token. Add `--run "$run"` to inspect one CI run. Fleet MCP with

@@ -446,8 +446,13 @@ struct Agent {
 
 impl Agent {
     fn start(machine: &Machine) -> Self {
+        Self::with_options(machine, &[])
+    }
+
+    fn with_options(machine: &Machine, extra: &[&str]) -> Self {
         let mut server = machine
             .fleet(&["mcp", "--allow-devices"])
+            .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -575,6 +580,60 @@ fn an_agent_waits_in_line_over_several_calls_with_one_booking() {
     assert_eq!(device["held"], true);
     assert_eq!(device["bookingId"], booking);
     assert_eq!(hub.lock().unwrap().attaches, 1);
+}
+
+/// A malformed replacement must not consume the existing booking or attach another.
+fn keep_the_place(wrong: &[Value]) {
+    let (origin, hub) = lending();
+    hub.lock().unwrap().status = Some("pending".into());
+    let machine = Machine::new(&origin);
+    let mut agent = Agent::with_options(&machine, &["--allow-installs"]);
+    let (failed, waiting) = agent.connect(json!({"device":"iPhone 17 Pro","waitSeconds":1}));
+    assert!(!failed && waiting["held"] == false, "{waiting}");
+    let booking = waiting["bookingId"].as_str().unwrap();
+    for args in wrong {
+        let (failed, answer) = agent.connect(args.clone());
+        assert!(failed, "{args}: {answer}");
+        let hub = hub.lock().unwrap();
+        assert_eq!(
+            (hub.creates.len(), hub.cancels, hub.attaches),
+            (1, 0, 0),
+            "{args}"
+        );
+    }
+    let (failed, again) = agent.connect(json!({"bookingId":booking,"waitSeconds":1}));
+    assert!(!failed && again["bookingId"] == booking, "{again}");
+
+    // A valid direct claim still gives up the queued request exactly once.
+    let (failed, held) =
+        agent.connect(json!({"sessionId":session('A'),"revision":revision(),"typing":"keys"}));
+    assert!(!failed && held["sessionId"] == session('A'), "{held}");
+    let hub = hub.lock().unwrap();
+    assert_eq!((hub.creates.len(), hub.cancels, hub.attaches), (1, 1, 1));
+}
+
+#[test]
+fn a_bad_pin_does_not_cost_an_agent_its_place_in_line() {
+    keep_the_place(&[
+        json!({"sessionId":session('A'),"revision":"typo"}),
+        json!({"sessionId":session('A'),"revision":revision(),"bookingId":"typo"}),
+        json!({"sessionId":session('A'),"revision":revision(),"waitSeconds":1,
+            "alternatives":[{"sessionId":session('A'),"revision":revision()}]}),
+        json!({"sessionId":session('A'),"revision":revision(),"typing":"typo"}),
+        json!({"sessionId":session('A'),"revision":revision(),"capture":"yes"}),
+        json!({"sessionId":session('A'),"revision":revision(),"metadata":[]}),
+        json!({"sessionId":session('A'),"reset":true,"capture":true,"buildId":7}),
+    ]);
+}
+
+#[test]
+fn a_bad_apk_request_does_not_cost_an_agent_its_place_in_line() {
+    keep_the_place(&[
+        json!({"match":{"platform":"android"},"installUrl":"https://127.0.0.1/app.apk","installSha256":"typo"}),
+        json!({"sessionId":session('A'),"revision":revision(),"installUrl":"file:///app.apk"}),
+        json!({"sessionId":session('A'),"revision":revision(),"installUrl":7}),
+        json!({"sessionId":session('A'),"revision":revision(),"installUrl":"https://127.0.0.1/app.apk","installSha256":false}),
+    ]);
 }
 
 #[test]
