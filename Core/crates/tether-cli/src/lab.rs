@@ -306,7 +306,16 @@ pub async fn execute(
                         return Err(Refusal::NewApps(apps));
                     };
                     enroll_request.keep_new_apps = Some(keep);
-                    enroll::enroll(store, claims, probe, &enroll_request, &checked, now()).await?
+                    enroll::enroll_with_review(
+                        store,
+                        claims,
+                        probe,
+                        &enroll_request,
+                        &checked,
+                        Some(&apps),
+                        now(),
+                    )
+                    .await?
                 }
                 other => other?,
             };
@@ -570,6 +579,71 @@ mod tests {
                 .apps
                 .contains(&"com.example.new".to_owned())
         );
+    }
+
+    #[tokio::test]
+    async fn the_keep_or_remove_answer_applies_only_to_the_apps_shown() {
+        for keep in [true, false] {
+            for (phone, changed, same_apps) in [
+                (
+                    iphone("PHONE-A", "HW-A"),
+                    "com.example.new com.example.other",
+                    false,
+                ),
+                (iphone("PHONE-A", "HW-A"), "com.example.New", true),
+                (android("PHONE-A"), "com.example.New", false),
+                (android("PHONE-A"), "", false),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let store = LabStore::new(dir.path());
+                let probe = FakeProbe::with(vec![phone]);
+                let mut enroll =
+                    request(&words("enroll PHONE-A"), None, false, true, None, None).unwrap();
+                execute(&enroll, &store, None, &*probe, true, &NO)
+                    .await
+                    .unwrap();
+                let before = store.read().unwrap();
+                let apps = |text: &str| {
+                    probe.state().apps.insert("PHONE-A".into(), words(text));
+                };
+                apps("com.example.new");
+                enroll.yes = false;
+                let choose = |shown: &[String]| {
+                    assert_eq!(shown, ["com.example.new"]);
+                    apps(changed);
+                    Some(keep)
+                };
+                let questions = Questions {
+                    confirm: &|_| true,
+                    new_apps: &choose,
+                };
+                let answer = execute(&enroll, &store, None, &*probe, true, &questions).await;
+                if same_apps {
+                    // A change of case alone is still the same bundle ID on iOS.
+                    answer.unwrap();
+                    let file = store.read().unwrap();
+                    assert_eq!(file.phones[0].apps, words(if keep { changed } else { "" }));
+                    assert_eq!(file.holds.is_empty(), keep);
+                } else {
+                    assert_eq!(answer, Err(Refusal::NewApps(words(changed))));
+                    assert_eq!(store.read().unwrap(), before);
+                }
+
+                // An explicit flag covers the current list without a terminal question.
+                apps("com.example.extra");
+                enroll.yes = true;
+                enroll.new_apps = Some(keep);
+                execute(&enroll, &store, None, &*probe, true, &NO)
+                    .await
+                    .unwrap();
+                let file = store.read().unwrap();
+                assert_eq!(
+                    file.phones[0].apps,
+                    words(if keep { "com.example.extra" } else { "" })
+                );
+                assert_eq!(file.holds.is_empty(), keep);
+            }
+        }
     }
 
     #[tokio::test]

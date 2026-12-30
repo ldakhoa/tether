@@ -525,6 +525,9 @@ fn accounts() -> Vec<Route> {
         .json(json!({"action":"token","name":"Lab Mac","host":true,"write":false}))
         .save("lab_token", "/token")
         .call(Admin, "/api/account", 200)
+        .json(json!({"action":"token","name":"Linux worker","host":true,"write":false}))
+        .save("worker_token", "/token")
+        .call(Admin, "/api/account", 200)
         .json(json!({"action":"token","name":"History","host":false,"write":false,"devices":false,"operations":true}))
         .save("opstoken", "/token")
         .call(Admin, "/api/account", 403)
@@ -850,7 +853,8 @@ fn devices() -> Vec<Route> {
         {"role":"button","label":"Odd","frame":frame},
     ]});
 
-    let route = list(Route::new("GET /api/v1/devices"), "?platform=android")
+    let route = list(Route::new("GET /api/v1/devices"), "?platform=android");
+    let route = list(route, "?platform=android&pool=mobile")
         .save("emulator", "/items/0/sessionId")
         .save("emulator_rev", "/items/0/revision");
     let route = list(route, "?model=Phone")

@@ -214,6 +214,85 @@ async fn a_phone_nobody_enrolled_is_never_offered_held_or_changed() {
 }
 
 #[tokio::test]
+async fn a_phone_must_still_match_after_confirmation_and_after_reading_apps() {
+    let lab = Lab::new(vec![iphone("PHONE-A", "HW-A")]);
+    let request = Request {
+        id: "PHONE-A",
+        tags: None,
+        allow_network: false,
+        automatic: false,
+        keep_new_apps: None,
+    };
+    let checked = enroll::check(&lab.store, None, &*lab.probe, &request)
+        .await
+        .unwrap();
+    // A different phone arrived while the operator was confirming. Do not even ask for its apps.
+    lab.set("PHONE-A", |seen| seen.hardware = Some("HW-B".into()));
+    lab.probe.state().unreadable.insert("PHONE-A".into());
+    assert_eq!(
+        enroll::enroll(&lab.store, None, &*lab.probe, &request, &checked, 1).await,
+        Err(Refusal::StateUnknown)
+    );
+    assert!(lab.store.read().unwrap().phones.is_empty());
+
+    lab.set("PHONE-A", |seen| *seen = checked);
+    lab.probe.state().unreadable.clear();
+    lab.apps("PHONE-A", &[KEPT]);
+    let phone = lab.enroll("PHONE-A").await.unwrap();
+    let host = lab.host();
+    host.begin_hold(&phone.alias, LEASE).await.unwrap();
+    assert!(host.end_hold(&phone.alias, LEASE));
+    let marker = lab.marker(&phone.alias).unwrap();
+    // A swap during re-enrollment cannot change the kept list or cancel cleanup.
+    let probe = lab.probe.clone();
+    lab.probe.state().during_apps = Some(Box::new(move || {
+        let mut state = probe.state();
+        state.attached[0] = iphone("PHONE-A", "HW-B");
+        state.apps.clear();
+    }));
+    assert_eq!(
+        lab.enroll_with("PHONE-A", Some(true)).await,
+        Err(Refusal::StateUnknown)
+    );
+    assert_eq!(lab.marker(&phone.alias), Some(marker));
+    assert_eq!(lab.store.read().unwrap().phones, [phone]);
+    assert!(lab.uninstalled().is_empty());
+}
+
+#[tokio::test]
+async fn a_duplicate_id_cannot_be_enrolled_held_or_cleaned() {
+    let lab = Lab::new(vec![iphone("PHONE-A", "HW-A")]);
+    let phone = lab.enroll("PHONE-A").await.unwrap();
+    let host = lab.host();
+    host.begin_hold(&phone.alias, LEASE).await.unwrap();
+    lab.apps("PHONE-A", &["com.example.job"]);
+    lab.probe.state().attached.push(iphone("PHONE-A", "HW-B"));
+    assert_eq!(lab.enroll("PHONE-A").await, Err(Refusal::StateUnknown));
+    host.tick().await;
+    assert!(!host.holds("PHONE-A", LEASE));
+    assert!(host.begin_hold(&phone.alias, LEASE).await.is_err());
+    assert!(lab.uninstalled().is_empty());
+    lab.probe.state().attached.pop();
+    host.tick().await;
+    assert_eq!(lab.uninstalled(), ["com.example.job"]);
+}
+
+#[tokio::test]
+async fn a_mixed_lab_probes_only_the_enrolled_platform_for_each_id() {
+    let lab = Lab::new(vec![iphone("PHONE-A", "HW-A"), android("SERIAL-B")]);
+    lab.enroll("PHONE-A").await.unwrap();
+    lab.enroll("SERIAL-B").await.unwrap();
+    // A personal Android phone happens to have the same serial as a CoreDevice ID.
+    lab.probe.state().attached.push(android("PHONE-A"));
+    lab.probe.state().asked.clear();
+    let rows = offered(&lab.host()).await;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.state == PhoneState::Ready));
+    assert_eq!(lab.probe.state().asked, ["PHONE-A", "SERIAL-B"]);
+    assert_eq!(lab.enroll("PHONE-A").await, Err(Refusal::StateUnknown));
+}
+
+#[tokio::test]
 async fn enrollment_refuses_each_phone_it_cannot_keep_apart_and_writes_nothing() {
     let mut locked = iphone("LOCKED", "HW-L");
     locked.condition = Condition::Locked;
@@ -1068,9 +1147,9 @@ async fn holds_and_cleanups_ask_only_their_own_phone() {
     assert_eq!(lab.uninstalled().len(), 2);
     let only_a = Some(vec!["SERIAL-A".to_owned()]);
     let looks = lab.probe.state().looks.clone();
-    // One look to grant the hold, one to start the cleanup, one before each removal and one
-    // before the last listing.
-    assert_eq!(looks.len(), 5);
+    // One look to grant the hold, one to start the cleanup, one before each removal and
+    // one on either side of the last inventory.
+    assert_eq!(looks.len(), 6);
     assert!(looks.iter().all(|look| *look == only_a));
     // The periodic check asks about the enrolled phones only, unless --auto-enroll is on.
     lab.probe.state().looks.clear();
@@ -1353,6 +1432,68 @@ async fn tethers_own_test_runner_always_stays_on_the_phone() {
 }
 
 #[tokio::test]
+async fn a_change_of_case_keeps_the_ios_app_and_runner_through_cleanup_and_reenrollment() {
+    const VARIANT: &str = "COM.example.Kept";
+    const EXTRA: &str = "com.example.extra";
+    let lab = Lab::new(vec![iphone("PHONE-A", "HW-A")]);
+    lab.apps("PHONE-A", &[KEPT]);
+    let phone = lab.enroll("PHONE-A").await.unwrap();
+    std::fs::write(
+        lab.store.dir().join("DeviceControl.json"),
+        r#"{"bundlePrefix":"com.example.team"}"#,
+    )
+    .unwrap();
+    let runner = "COM.example.team.TetherDriverUITests.xctrunner";
+    let host = lab.host();
+    host.begin_hold(&phone.alias, LEASE).await.unwrap();
+    for app in [VARIANT, runner] {
+        assert_eq!(
+            host.installing("PHONE-A", LEASE, app),
+            Err(AppRefusal::Kept)
+        );
+        assert_eq!(
+            host.uninstalling("PHONE-A", LEASE, app),
+            Err(AppRefusal::Kept)
+        );
+    }
+    lab.apps("PHONE-A", &[VARIANT, runner, EXTRA]);
+    release(&host, &phone.alias, LEASE).await;
+    assert_eq!(lab.uninstalled(), [EXTRA]);
+    assert!(lab.events().contains(&LabEvent::Cleaned {
+        alias: phone.alias,
+        removed: 1,
+        missing: 0,
+    }));
+    // Removing new apps on re-enrollment must not drop the earlier app or adopt the runner.
+    lab.apps("PHONE-A", &[VARIANT, runner, EXTRA]);
+    let again = lab.enroll_with("PHONE-A", Some(false)).await.unwrap();
+    assert_eq!(again.new_apps, [EXTRA]);
+    assert_eq!(again.phone.apps, [VARIANT]);
+    lab.apps("PHONE-A", &[KEPT, runner, EXTRA]);
+    host.tick().await;
+    assert_eq!(lab.uninstalled(), [EXTRA, EXTRA]);
+    assert!(lab.marker(&again.phone.alias).is_none());
+}
+
+#[tokio::test]
+async fn android_packages_that_differ_only_in_case_are_distinct() {
+    const OTHER: &str = "com.example.Kept";
+    let lab = Lab::new(vec![android("SERIAL-A")]);
+    lab.apps("SERIAL-A", &[KEPT]);
+    let phone = lab.enroll("SERIAL-A").await.unwrap();
+    let host = lab.host();
+    host.begin_hold(&phone.alias, LEASE).await.unwrap();
+    host.installing("SERIAL-A", LEASE, OTHER).unwrap();
+    lab.apps("SERIAL-A", &[KEPT, OTHER]);
+    release(&host, &phone.alias, LEASE).await;
+    assert_eq!(lab.uninstalled(), [OTHER]);
+    lab.apps("SERIAL-A", &[KEPT, OTHER]);
+    let again = lab.enroll_with("SERIAL-A", Some(false)).await.unwrap();
+    assert_eq!(again.new_apps, [OTHER]);
+    assert_eq!(again.phone.apps, [KEPT]);
+}
+
+#[tokio::test]
 async fn an_android_app_named_like_the_test_runner_is_an_app_like_any_other() {
     const NAMED: &str = "com.example.TetherDriverUITests.xctrunner";
     let lab = Lab::new(vec![android("SERIAL-A")]);
@@ -1405,6 +1546,38 @@ async fn a_phone_whose_kept_app_was_replaced_is_blocked_until_the_operator_decid
     host.tick().await;
     assert_eq!(lab.uninstalled(), [KEPT]);
     assert!(lab.marker(&phone.alias).is_none());
+}
+
+#[tokio::test]
+async fn a_new_android_profile_stops_cleanup_before_the_next_removal() {
+    let lab = Lab::new(vec![android("SERIAL-A")]);
+    let phone = lab.enroll("SERIAL-A").await.unwrap();
+    let host = Arc::new(lab.host());
+    host.begin_hold(&phone.alias, LEASE).await.unwrap();
+    let apps = ["com.example.one", "com.example.two"];
+    lab.apps("SERIAL-A", &apps);
+    let slow = lab.slow(apps[0]);
+    let cleaning = tokio::spawn({
+        let (host, alias) = (host.clone(), phone.alias.clone());
+        async move { release(&host, &alias, LEASE).await }
+    });
+    lab.until_uninstalling(apps[0]).await;
+    lab.marks("SERIAL-A", |marks| marks.other_users = true);
+    slow.notify_one();
+    cleaning.await.unwrap();
+    assert_eq!(lab.uninstalled(), [apps[0]]);
+    let marker = lab.marker(&phone.alias).unwrap();
+    assert_eq!(marker.phase, Phase::Blocked);
+    assert_eq!(marker.reason.as_deref(), Some("other_users"));
+
+    lab.advance(30);
+    host.tick().await;
+    assert_eq!(lab.uninstalled(), [apps[0]]);
+    lab.marks("SERIAL-A", |marks| marks.other_users = false);
+    lab.advance(300);
+    host.tick().await;
+    assert!(lab.marker(&phone.alias).is_none());
+    assert_eq!(lab.uninstalled(), apps);
 }
 
 #[tokio::test]
@@ -1760,6 +1933,46 @@ async fn a_phone_swapped_at_the_end_of_its_cleanup_proves_nothing() {
     slow.notify_one();
     cleaning.await.unwrap();
     assert_eq!(lab.marker(&phone.alias).unwrap().phase, Phase::Cleaning);
+}
+
+#[tokio::test]
+async fn a_swap_during_the_final_inventory_keeps_the_cleanup_marker() {
+    for original in [android("SERIAL-A"), iphone("PHONE-A", "HW-A")] {
+        let lab = Lab::new(vec![original.clone()]);
+        let phone = lab.enroll(&original.id).await.unwrap();
+        let host = lab.host();
+        host.begin_hold(&phone.alias, LEASE).await.unwrap();
+        // The first listing arms a swap during the second one. The replacement also
+        // reports an empty app list, but that proves nothing about the held phone.
+        let probe = lab.probe.clone();
+        lab.probe.state().during_apps = Some(Box::new(move || {
+            let next = probe.clone();
+            probe.state().during_apps = Some(Box::new(move || {
+                next.state().attached[0].hardware = Some("HW-OTHER".into());
+            }));
+        }));
+        release(&host, &phone.alias, LEASE).await;
+        let marker = lab.marker(&phone.alias).expect("cleanup is still required");
+        assert_eq!(marker.phase, Phase::Cleaning);
+        assert_eq!(marker.attempts, 0);
+        assert!(!marker.running);
+        assert!(
+            !lab.events()
+                .iter()
+                .any(|event| matches!(event, LabEvent::Cleaned { .. }))
+        );
+
+        // Once the same phone returns, a fresh inventory can finish the cleanup.
+        lab.set(&phone.id, |seen| *seen = original);
+        host.clean_after_release(&phone.alias).await;
+        assert!(lab.marker(&phone.alias).is_none());
+        assert!(lab.events().contains(&LabEvent::Cleaned {
+            alias: phone.alias,
+            removed: 0,
+            missing: 0,
+        }));
+        assert!(lab.uninstalled().is_empty());
+    }
 }
 
 #[tokio::test]

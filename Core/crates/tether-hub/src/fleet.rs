@@ -188,7 +188,8 @@ pub struct HostFeatures {
 /// Whether a Mac that said `features` in its hello offers lab phones the hub accepts: only a
 /// Mac that serves agents and nobody else, and never a single-use guest.
 pub fn lab_devices(features: &HostFeatures) -> bool {
-    features.lab_devices
+    features.system.is_mac()
+        && features.lab_devices
         && features.sessions
         && features.admission
         && features.device_agent

@@ -29,9 +29,21 @@ pub fn devicectl_devices(listing: &Value, lock: impl Fn(&str) -> Option<bool>) -
     let Some(devices) = listing["result"]["devices"].as_array() else {
         return Vec::new();
     };
+    // Count before filtering. Discarding a contradictory row must not make a second phone
+    // with the same CoreDevice ID safe to query. As in device_info, case does not matter.
+    let mut counts = HashMap::new();
+    for id in devices.iter().filter_map(|d| d["identifier"].as_str()) {
+        *counts.entry(id.to_ascii_lowercase()).or_insert(0) += 1;
+    }
     devices
         .iter()
-        .filter_map(|device| devicectl_device(device, &lock))
+        .filter_map(|device| {
+            let id = device_token(&device["identifier"])?;
+            if counts.get(&id.to_ascii_lowercase()) != Some(&1) {
+                return None;
+            }
+            devicectl_device(device, id, &lock)
+        })
         .collect()
 }
 
@@ -44,74 +56,102 @@ fn text<'a>(value: &'a Value, paths: &[&[&str]]) -> Option<&'a str> {
     })
 }
 
-fn devicectl_device(device: &Value, lock: &impl Fn(&str) -> Option<bool>) -> Option<Attached> {
-    let id = device["identifier"].as_str().filter(|id| !id.is_empty())?;
-    let kind = text(
-        device,
-        &[
-            &["properties", "hardware", "deviceType"],
-            &["hardwareProperties", "deviceType"],
-        ],
-    )
-    .unwrap_or_default()
-    .to_ascii_lowercase();
-    let form = match kind.as_str() {
+fn device_token(value: &Value) -> Option<&str> {
+    value.as_str().filter(|token| {
+        !token.is_empty() && !token.chars().any(|c| c.is_whitespace() || c.is_control())
+    })
+}
+
+/// Xcode can supply the same field under `properties` and in the legacy dictionaries.
+/// A missing field is allowed (e.g. an unpaired device with no UDID). A malformed or
+/// contradictory value in either copy makes the whole row unsafe to use.
+fn device_field<'a>(sections: [&'a Value; 2], key: &str) -> Result<Option<&'a str>, ()> {
+    let mut found = None;
+    for section in sections {
+        if section.is_null() {
+            continue;
+        }
+        let Some(value) = section.as_object().ok_or(())?.get(key) else {
+            continue;
+        };
+        let token = device_token(value).ok_or(())?;
+        if found.is_some_and(|previous| previous != token) {
+            return Err(());
+        }
+        found = Some(token);
+    }
+    Ok(found)
+}
+
+/// Older tools may omit Developer Mode. Every status that is present must
+/// say enabled. Only the newer state dictionary also accepts a tagged value.
+fn developer_enabled(device: &Value) -> bool {
+    let legacy = &device["deviceProperties"];
+    let state = &device["properties"]["state"];
+    if [legacy, state]
+        .iter()
+        .any(|section| !section.is_null() && !section.is_object())
+    {
+        return false;
+    }
+    legacy
+        .get("developerModeStatus")
+        .is_none_or(|status| status == "enabled")
+        && state.get("developerModeStatus").is_none_or(|status| {
+            status == "enabled"
+                || (status.as_object().is_some_and(|tags| tags.len() == 1)
+                    && status["enabled"].is_object()
+                    && status["enabled"].get("mode").is_none_or(Value::is_u64))
+        })
+}
+
+fn devicectl_device(
+    device: &Value,
+    id: &str,
+    lock: &impl Fn(&str) -> Option<bool>,
+) -> Option<Attached> {
+    let hardware_fields = [
+        &device["properties"]["hardware"],
+        &device["hardwareProperties"],
+    ];
+    let connection_fields = [
+        &device["properties"]["connection"],
+        &device["connectionProperties"],
+    ];
+    let kind = device_field(hardware_fields, "deviceType").ok()??;
+    let form = match kind.to_ascii_lowercase().as_str() {
         "iphone" | "ipod" => Form::Phone,
         "ipad" => Form::Tablet,
         _ => return None,
     };
-    let reality = text(
-        device,
-        &[
-            &["properties", "hardware", "reality"],
-            &["hardwareProperties", "reality"],
-        ],
-    );
-    let virtual_device = reality == Some("simulated")
+    let simulated = match device_field(hardware_fields, "reality").ok()? {
+        Some("simulated") => true,
+        Some("physical") | None => false,
+        _ => return None,
+    };
+    let virtual_device = simulated
         || device["visibilityClass"] == "simulators"
         || device["properties"]["state"]["visibilityClass"] == "simulators";
-    let hardware = text(
-        device,
-        &[
-            &["properties", "hardware", "udid"],
-            &["hardwareProperties", "udid"],
-        ],
-    )
-    .map(str::to_owned);
-    let transport = text(
-        device,
-        &[
-            &["properties", "connection", "transportType"],
-            &["connectionProperties", "transportType"],
-        ],
-    );
-    let pairing = text(
-        device,
-        &[
-            &["properties", "connection", "pairingState"],
-            &["connectionProperties", "pairingState"],
-        ],
-    );
+    let hardware = device_field(hardware_fields, "udid")
+        .ok()?
+        .map(str::to_owned);
+    let transport = device_field(connection_fields, "transportType").ok()?;
+    let pairing = device_field(connection_fields, "pairingState").ok()?;
     let connection_state = text(device, &[&["properties", "connection", "state"]]);
     // A paired phone that is not here now is not attached.
-    if !virtual_device && (transport.is_none() || connection_state == Some("unavailable")) {
+    if !virtual_device && connection_state == Some("unavailable") {
         return None;
     }
+    // Automatic enrollment needs evidence of a cable. Keep simulators for the explicit refusal.
     let connection = match transport {
+        Some("wired") => Connection::Usb,
         Some("localNetwork") => Connection::Network,
-        _ => Connection::Usb,
+        _ if virtual_device => Connection::Usb,
+        _ => return None,
     };
-    let developer = device["properties"]["state"]["developerModeStatus"]
-        .as_str()
-        .or_else(|| {
-            device["properties"]["state"]["developerModeStatus"]
-                .as_object()
-                .and_then(|object| object.keys().next().map(String::as_str))
-        })
-        .or_else(|| device["deviceProperties"]["developerModeStatus"].as_str());
     let condition = if pairing.is_some_and(|pairing| pairing != "paired") {
         Condition::Untrusted
-    } else if developer.is_some_and(|status| status != "enabled") {
+    } else if !developer_enabled(device) {
         Condition::DeveloperModeOff
     } else {
         match lock(id) {
@@ -178,15 +218,24 @@ pub fn devicectl_locked(lock_state: &Value) -> Option<bool> {
 
 /// The apps a cleanup may remove, from `devicectl device info apps`: the ones developer tools
 /// installed (`builtByDeveloper`). Apps from the App Store or TestFlight are never among them.
-/// Fails when one has an ID it could not be uninstalled by: left out, it would stay unnoticed.
+/// A partial list at enrollment could let cleanup remove a previously installed app.
+/// Refuse ambiguous rows and developer apps without an ID usable for removal.
 pub fn devicectl_developer_apps(apps: &Value) -> Result<Vec<String>, String> {
-    apps["result"]["apps"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|app| app["builtByDeveloper"] == true && app["removable"] != false)
-        .map(|app| removable(app["bundleIdentifier"].as_str().unwrap_or_default()))
-        .collect()
+    let mut found = Vec::new();
+    for app in apps["result"]["apps"].as_array().ok_or("tool_failed")? {
+        if app["builtByDeveloper"] == false || app["removable"] == false {
+            continue;
+        }
+        if app["builtByDeveloper"] != true
+            || app.get("removable").is_some_and(|flag| !flag.is_boolean())
+        {
+            return Err("tool_failed".into());
+        }
+        found.push(removable(
+            app["bundleIdentifier"].as_str().unwrap_or_default(),
+        )?);
+    }
+    Ok(found)
 }
 
 fn removable(app: &str) -> Result<String, String> {
@@ -212,16 +261,34 @@ pub fn adb_serials(listing: &str) -> Vec<(String, String)> {
 }
 
 /// The script run on each Android phone: its properties, one per line.
-pub const ADB_PROBE: &str = "echo mfr=$(getprop ro.product.manufacturer); \
-     echo model=$(getprop ro.product.model); \
-     echo rel=$(getprop ro.build.version.release); \
-     echo abi=$(getprop ro.product.cpu.abilist); \
-     echo ser=$(getprop ro.serialno); \
-     echo char=$(getprop ro.build.characteristics); \
-     echo qemu=$(getprop ro.kernel.qemu); \
-     echo bqemu=$(getprop ro.boot.qemu); \
-     echo hw=$(getprop ro.hardware); \
-     echo lock=$(dumpsys window 2>/dev/null | grep -c -E 'mDreamingLockscreen=true|mShowingLockscreen=true|isKeyguardShowing=true')";
+/// Keep the window dump on the phone. Only a successful report with explicit false flags
+/// and no diagnostics proves the phone is unlocked. A single true flag takes precedence.
+pub const ADB_PROBE: &str = r#"echo mfr=$(getprop ro.product.manufacturer)
+echo model=$(getprop ro.product.model)
+echo rel=$(getprop ro.build.version.release)
+echo abi=$(getprop ro.product.cpu.abilist)
+echo ser=$(getprop ro.serialno)
+echo char=$(getprop ro.build.characteristics)
+echo qemu=$(getprop ro.kernel.qemu)
+echo bqemu=$(getprop ro.boot.qemu)
+echo hw=$(getprop ro.hardware)
+lock=unknown
+if window=$(dumpsys window 2>&1); then
+    flag='(^|[[:space:]])(mDreamingLockscreen|mShowingLockscreen|mKeyguardShowing|isKeyguardShowing)=[^[:space:]]*'
+    error='permission deni(al|ed)|securityexception|dump timeout|error dumping|failed to dump'
+    if fields=$(printf '%s\n' "$window" | grep -Eio "$flag|$error") && [ -n "$fields" ]; then
+        set -f
+        lock=0
+        for field in $fields; do
+            case "${field#*=}" in
+                true) lock=1; break ;;
+                false) ;;
+                *) lock=unknown ;;
+            esac
+        done
+    fi
+fi
+echo lock=$lock"#;
 
 /// One Android phone from its `adb` serial, the state word `adb devices` gave, and the output
 /// of [`ADB_PROBE`] (None when it could not run).
@@ -250,9 +317,11 @@ pub fn adb_device(serial: &str, state: &str, probe: Option<&str>) -> Attached {
         model.to_owned()
     };
     let condition = match state {
-        "device" if field("lock").parse::<u32>().is_ok_and(|n| n > 0) => Condition::Locked,
-        "device" if probe.is_some() => Condition::Ready,
-        "device" => Condition::Unknown,
+        "device" => match field("lock").parse::<u32>() {
+            Ok(0) => Condition::Ready,
+            Ok(_) => Condition::Locked,
+            Err(_) => Condition::Unknown,
+        },
         "unauthorized" | "authorizing" | "no" => Condition::DebuggingNotAllowed,
         _ => Condition::Unknown,
     };
@@ -302,8 +371,9 @@ pub fn adb_device(serial: &str, state: &str, probe: Option<&str>) -> Attached {
 pub fn adb_user_packages(listing: &str) -> Result<Vec<String>, String> {
     listing
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("package:"))
-        .map(removable)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| removable(line.strip_prefix("package:").ok_or("tool_failed")?))
         .collect()
 }
 
@@ -352,14 +422,24 @@ pub fn adb_install_times(dump: &str) -> Option<BTreeMap<String, i64>> {
 /// Whether `pm list users` names anyone besides the phone's first user (`UserInfo{0:…}`), such
 /// as a work profile. None when it does not list users.
 pub fn adb_other_users(listing: &str) -> Option<bool> {
-    let users: Vec<u32> = listing
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("UserInfo{"))
-        .map(|user| user.split(':').next()?.parse::<u32>().ok())
-        .collect::<Option<_>>()?;
-    users
-        .contains(&0)
-        .then(|| users.iter().any(|user| *user != 0))
+    let mut users = HashSet::new();
+    for line in listing.lines().map(str::trim) {
+        if line.is_empty() || line == "Users:" {
+            continue;
+        }
+        // Only a complete list can establish that there is no work profile.
+        let (info, suffix) = line.strip_prefix("UserInfo{")?.split_once('}')?;
+        let (id, fields) = info.split_once(':')?;
+        let (_, flags) = fields.rsplit_once(':')?;
+        if flags.is_empty()
+            || !flags.bytes().all(|c| c.is_ascii_hexdigit())
+            || suffix.contains("UserInfo")
+            || !users.insert(id.parse::<u32>().ok()?)
+        {
+            return None;
+        }
+    }
+    users.contains(&0).then_some(users.len() > 1)
 }
 
 /// Asks whether the phone takes `adb` connections over the network: Android 11 and later have a
@@ -422,14 +502,13 @@ impl SystemProbe {
         // gets no command of its own.
         let mut asking = JoinSet::new();
         for device in devicectl_devices(&listing, |_| None) {
-            if scope.includes(&device.id)
+            if scope.includes_phone(device.platform, &device.id)
                 && !device.virtual_device
                 && device.condition == Condition::Unknown
             {
                 let xcrun = self.xcrun.clone();
                 asking.spawn(async move {
-                    let args = ["device", "info", "lockState", "--device", &device.id];
-                    let state = devicectl(&xcrun, &args).await;
+                    let state = device_info(&xcrun, "lockState", &device.id).await;
                     let locked = state.ok().as_ref().and_then(devicectl_locked);
                     (device.id, locked)
                 });
@@ -442,7 +521,7 @@ impl SystemProbe {
             }
         }
         let mut phones = devicectl_devices(&listing, |id| locks.get(id).copied().flatten());
-        phones.retain(|device| scope.includes(&device.id));
+        phones.retain(|device| scope.includes_phone(device.platform, &device.id));
         Some(phones)
     }
 
@@ -452,7 +531,7 @@ impl SystemProbe {
         let listing = run(adb, &["devices", "-l"]).await.ok()?;
         let mut asking = JoinSet::new();
         for (index, (serial, state)) in adb_serials(&listing).into_iter().enumerate() {
-            if !scope.includes(&serial) {
+            if !scope.includes_phone(LabPlatform::Android, &serial) {
                 continue;
             }
             let adb = adb.clone();
@@ -517,6 +596,20 @@ async fn run(program: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Older tools omit the CoreDevice identifier. When present it must name the
+/// requested phone before its lock state or app inventory can be trusted.
+async fn device_info(xcrun: &Path, question: &str, id: &str) -> Result<Value, String> {
+    let reply = devicectl(xcrun, &["device", "info", question, "--device", id]).await?;
+    if let Some(reported) = reply["result"].get("deviceIdentifier")
+        && !reported
+            .as_str()
+            .is_some_and(|value| !value.trim().is_empty() && value.eq_ignore_ascii_case(id))
+    {
+        return Err("tool_failed".into());
+    }
+    Ok(reply)
+}
+
 async fn devicectl(xcrun: &Path, args: &[&str]) -> Result<Value, String> {
     let dir = std::env::temp_dir().join(format!("tether-lab-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir(&dir).map_err(|_| "tool_failed".to_owned())?;
@@ -572,14 +665,8 @@ impl PhoneProbe for SystemProbe {
     async fn apps(&self, phone: &Attached) -> Result<Vec<String>, String> {
         match phone.platform {
             LabPlatform::Ios => {
-                let apps = self
-                    .devicectl(&["device", "info", "apps", "--device", &phone.id])
-                    .await?;
-                if apps["result"]["apps"].is_array() {
-                    devicectl_developer_apps(&apps)
-                } else {
-                    Err("tool_failed".into())
-                }
+                let apps = device_info(&self.xcrun, "apps", &phone.id).await?;
+                devicectl_developer_apps(&apps)
             }
             LabPlatform::Android => {
                 let adb = self.adb.as_ref().ok_or("tool_unavailable")?;
@@ -593,12 +680,16 @@ impl PhoneProbe for SystemProbe {
         }
     }
 
+    async fn other_users(&self, phone: &Attached) -> Result<bool, String> {
+        let users = self.adb_shell(phone, &["pm", "list", "users"]).await?;
+        adb_other_users(&users).ok_or_else(|| "tool_failed".into())
+    }
+
     async fn marks(&self, phone: &Attached) -> Result<Marks, String> {
         if phone.platform != LabPlatform::Android {
             return Ok(Marks::default());
         }
-        let users = self.adb_shell(phone, &["pm", "list", "users"]).await?;
-        if adb_other_users(&users).ok_or("tool_failed")? {
+        if self.other_users(phone).await? {
             // Enough to refuse or block the phone; the rest is not asked.
             return Ok(Marks {
                 other_users: true,
@@ -627,7 +718,9 @@ impl PhoneProbe for SystemProbe {
                 .map(|_| ()),
             LabPlatform::Android => {
                 let adb = self.adb.as_ref().ok_or("tool_unavailable")?;
-                let out = run(adb, &["-s", &phone.id, "uninstall", app]).await?;
+                // A new profile could appear after the last inventory. Never
+                // let adb use its default of uninstalling for all users.
+                let out = run(adb, &["-s", &phone.id, "uninstall", "--user", "0", app]).await?;
                 if out.contains("Success") {
                     Ok(())
                 } else {
@@ -699,6 +792,182 @@ mod tests {
     }
 
     #[test]
+    fn automatic_enrollment_needs_a_confirmed_wired_iphone() {
+        use crate::lab::{enroll::automatic_candidates, store::LabFile};
+
+        let file = LabFile::default();
+        for transport in ["wired", "localNetwork", "unknown", "sameMachine", ""] {
+            let mut listing = iphone(json!({"connectionProperties.transportType":transport}));
+            for nested in [false, true] {
+                if nested {
+                    let device = &mut listing["result"]["devices"][0];
+                    device["properties"] = json!({"connection":device["connectionProperties"]});
+                    device["connectionProperties"] = Value::Null;
+                }
+                let phones = devicectl_devices(&listing, |_| Some(false));
+                let candidates = automatic_candidates(&file, &phones);
+                match transport {
+                    "wired" => assert_eq!(candidates.len(), 1),
+                    "localNetwork" => {
+                        assert!(candidates.is_empty());
+                        assert_eq!(phones[0].connection, Connection::Network);
+                    }
+                    _ => assert!(phones.is_empty(), "{transport}"),
+                }
+            }
+        }
+    }
+
+    fn wired_iphone_with_both_shapes() -> Value {
+        let mut listing: Value = serde_json::from_str(LIST).unwrap();
+        let mut device = listing["result"]["devices"][0].take();
+        device["properties"]["connection"]["transportType"] = json!("wired");
+        device["connectionProperties"]["transportType"] = json!("wired");
+        device
+    }
+
+    #[test]
+    fn devicectl_accepts_either_shape_or_agreeing_identity_and_transport() {
+        use crate::lab::{enroll::automatic_candidates, store::LabFile};
+
+        for omit in [
+            &[][..],
+            &["properties"],
+            &["hardwareProperties", "connectionProperties"],
+        ] {
+            let mut phone = wired_iphone_with_both_shapes();
+            for &key in omit {
+                phone.as_object_mut().unwrap().remove(key);
+            }
+            let listing = json!({"result":{"devices":[phone]}});
+            let phones = devicectl_devices(&listing, |_| Some(false));
+            let candidates = automatic_candidates(&LabFile::default(), &phones);
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(
+                candidates[0].hardware.as_deref(),
+                Some("00000000-000000000000A001")
+            );
+        }
+    }
+
+    #[test]
+    fn devicectl_refuses_conflicting_or_malformed_identity_and_transport() {
+        for (section, field, conflict) in [
+            ("connection", "transportType", "localNetwork"),
+            ("connection", "pairingState", "unpaired"),
+            ("hardware", "udid", "00000000-000000000000A002"),
+            ("hardware", "reality", "simulated"),
+            ("hardware", "deviceType", "iPad"),
+        ] {
+            for nested in [false, true] {
+                for bad in [
+                    json!(conflict),
+                    Value::Null,
+                    json!(7),
+                    json!(""),
+                    json!(" "),
+                ] {
+                    let mut phone = wired_iphone_with_both_shapes();
+                    if nested {
+                        phone["properties"][section][field] = bad;
+                    } else {
+                        phone[format!("{section}Properties")][field] = bad;
+                    }
+                    let listing = json!({"result":{"devices":[phone]}});
+                    assert!(
+                        devicectl_devices(&listing, |_| Some(false)).is_empty(),
+                        "{field}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn devicectl_refuses_malformed_identity_without_a_second_copy() {
+        for udid in [Value::Null, json!(7), json!(""), json!("HW B001")] {
+            let listing = iphone(json!({"hardwareProperties.udid":udid}));
+            assert!(devicectl_devices(&listing, |_| Some(false)).is_empty());
+        }
+    }
+
+    #[test]
+    fn devicectl_rejecting_a_conflict_cannot_make_a_duplicate_id_usable() {
+        let phone = wired_iphone_with_both_shapes();
+        let mut other = phone.clone();
+        other["hardwareProperties"]["udid"] = json!("00000000-000000000000A002");
+        let separate = iphone(json!({}))["result"]["devices"][0].take();
+        let listing = json!({"result":{"devices":[phone, other, separate]}});
+        let phones = devicectl_devices(&listing, |_| Some(false));
+        assert_eq!(phones.len(), 1);
+        assert_eq!(phones[0].hardware.as_deref(), Some("HW-B001"));
+    }
+
+    #[test]
+    fn devicectl_checks_both_developer_mode_reports_before_automatic_enrollment() {
+        use crate::lab::{enroll::automatic_candidates, store::LabFile};
+
+        for nested in [false, true] {
+            for status in [
+                json!("disabled"),
+                json!({"disabled": {}}),
+                json!({"enabled": {}, "unavailable": {}}),
+                json!({"enabled": false}),
+                json!({}),
+                json!(7),
+                Value::Null,
+            ] {
+                // Leave the other copy enabled, just as in Xcode's recording.
+                let mut phone = wired_iphone_with_both_shapes();
+                if nested {
+                    phone["properties"]["state"]["developerModeStatus"] = status;
+                } else {
+                    phone["deviceProperties"]["developerModeStatus"] = status;
+                }
+                let listing = json!({"result":{"devices":[phone]}});
+                let phones = devicectl_devices(&listing, |_| Some(false));
+                assert_eq!(phones[0].condition, Condition::DeveloperModeOff);
+                assert!(automatic_candidates(&LabFile::default(), &phones).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn devicectl_accepts_developer_mode_as_text_or_a_tag_and_keeps_legacy_devices() {
+        use crate::lab::{enroll::automatic_candidates, store::LabFile};
+
+        let mut phone = wired_iphone_with_both_shapes();
+        phone["deviceProperties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("developerModeStatus");
+        for status in [
+            Some(json!({"enabled":{"mode":1}})),
+            Some(json!("enabled")),
+            None,
+        ] {
+            let state = phone["properties"]["state"].as_object_mut().unwrap();
+            if let Some(status) = status {
+                state.insert("developerModeStatus".into(), status);
+            } else {
+                state.remove("developerModeStatus");
+            }
+            let listing = json!({"result":{"devices":[phone]}});
+            let phones = devicectl_devices(&listing, |_| Some(false));
+            assert_eq!(automatic_candidates(&LabFile::default(), &phones).len(), 1);
+        }
+
+        // A simulator is still identifiable for an explicit enrollment refusal.
+        let listing = iphone(json!({
+            "hardwareProperties.reality":"simulated",
+            "deviceProperties.developerModeStatus":"disabled"
+        }));
+        let phones = devicectl_devices(&listing, |_| None);
+        assert!(phones[0].virtual_device);
+        assert!(automatic_candidates(&LabFile::default(), &phones).is_empty());
+    }
+
+    #[test]
     fn each_refusal_of_enrollment_can_be_seen_in_the_listing() {
         let read = |changes| devicectl_devices(&iphone(changes), |_| Some(false)).pop();
         assert_eq!(read(json!({})).unwrap().condition, Condition::Ready);
@@ -733,6 +1002,41 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_ios_app_inventory_never_becomes_an_empty_or_partial_kept_list() {
+        let app = json!({"bundleIdentifier":"com.example.kept","builtByDeveloper":true});
+        let listing = |row: Value| json!({"result":{"apps":[app, row]}});
+        for row in [
+            Value::Null,
+            json!({}),
+            json!({"bundleIdentifier":"com.example.another","removable":true}),
+            json!({"bundleIdentifier":"com.example.another","builtByDeveloper":"true"}),
+            json!({"bundleIdentifier":"com.example.another","builtByDeveloper":true,"removable":"false"}),
+        ] {
+            assert_eq!(
+                devicectl_developer_apps(&listing(row)),
+                Err("tool_failed".into())
+            );
+        }
+        assert!(devicectl_developer_apps(&json!({"result":{}})).is_err());
+        assert!(
+            devicectl_developer_apps(&json!({"result":{"apps":[]}}))
+                .unwrap()
+                .is_empty()
+        );
+        // A definite exclusion needs no uninstallable ID. Older tools may omit
+        // the removable flag on an explicitly identified developer app.
+        for excluded in [
+            json!({"removable":false}),
+            json!({"builtByDeveloper":false}),
+        ] {
+            assert_eq!(
+                devicectl_developer_apps(&listing(excluded)).unwrap(),
+                ["com.example.kept"]
+            );
+        }
+    }
+
+    #[test]
     fn a_cleanup_sees_only_apps_developer_tools_installed() {
         let apps: Value = serde_json::from_str(APPS).unwrap();
         assert_eq!(
@@ -758,6 +1062,21 @@ mod tests {
             );
         }
         assert!(adb_user_packages("package:com.example.one\npackage:bad\n").is_err());
+    }
+
+    #[test]
+    fn an_unreadable_android_package_list_is_not_an_empty_or_partial_inventory() {
+        assert!(adb_user_packages(" \r\n").unwrap().is_empty());
+        assert_eq!(
+            adb_user_packages("package:com.example.Kept\r\n").unwrap(),
+            ["com.example.Kept"]
+        );
+        for text in [
+            "unexpected output",
+            "package:com.example.one\npackage com.example.kept\n",
+        ] {
+            assert!(adb_user_packages(text).is_err());
+        }
     }
 
     #[test]
@@ -816,6 +1135,14 @@ mod tests {
         for text in ["", "Error: no access", "\tUserInfo{x:Owner:c13}"] {
             assert_eq!(adb_other_users(text), None);
         }
+        for incomplete in [
+            "UserInfo{0:Owner",
+            "UserInfo{",
+            "unreadable",
+            "UserInfo{0:Second:10}",
+        ] {
+            assert_eq!(adb_other_users(&format!("{one}{incomplete}\n")), None);
+        }
         for (answer, on) in [
             ("wifi=0\nport=\n", Some(false)),
             ("wifi=null\nport=-1\n", Some(false)),
@@ -825,6 +1152,15 @@ mod tests {
             ("", None),
         ] {
             assert_eq!(adb_wireless(answer), on, "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_partial_android_probe_cannot_confirm_an_unlocked_phone() {
+        for lock in ["", "lock=", "lock=unknown", "lock=-1"] {
+            let reply = format!("ser=SERIAL-A\nrel=15\n{lock}\n");
+            let seen = adb_device("SERIAL-A", "device", Some(&reply));
+            assert_eq!(seen.condition, Condition::Unknown, "{lock}");
         }
     }
 
@@ -890,8 +1226,74 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn android_lock_probe_requires_explicit_unlock_evidence() {
+        // Exercise the script itself. A missing field in its input must not become lock=0.
+        let script = format!(
+            r#"getprop() {{ :; }}
+dumpsys() {{ printf '%s\n' "$WINDOW"; return "$STATUS"; }}
+{ADB_PROBE}"#
+        );
+        let condition = |window: &str, status: i32| {
+            let output = std::process::Command::new("/bin/sh")
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("WINDOW", window)
+                .env("STATUS", status.to_string())
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            let text = String::from_utf8(output.stdout).unwrap();
+            adb_device(
+                "SERIAL-A",
+                "device",
+                output.status.success().then_some(text.as_str()),
+            )
+            .condition
+        };
+        for field in [
+            "mDreamingLockscreen",
+            "mShowingLockscreen",
+            "isKeyguardShowing",
+            "mKeyguardShowing",
+        ] {
+            assert_eq!(
+                condition(&format!("  {field}=false other=true"), 0),
+                Condition::Ready
+            );
+            assert_eq!(condition(&format!("  {field}=true"), 0), Condition::Locked);
+        }
+        assert_eq!(
+            condition("mShowingLockscreen=false\nisKeyguardShowing=false", 0),
+            Condition::Ready
+        );
+        for window in [
+            "mShowingLockscreen=false isKeyguardShowing=true",
+            "mShowingLockscreen=false mKeyguardShowing=true",
+            "mDreamingLockscreen=true\nmShowingLockscreen=false",
+        ] {
+            assert_eq!(condition(window, 0), Condition::Locked, "{window}");
+        }
+        for window in [
+            "",
+            "an unfamiliar window report",
+            "mShowingLockscreen=unknown",
+            "mShowingLockscreen=unknown isKeyguardShowing=false",
+            "mShowingLockscreen=false mKeyguardShowing=unknown",
+            "notisKeyguardShowing=false",
+            "isKeyguardShowing=falsehood",
+            "Permission Denial: can't dump window",
+            "isKeyguardShowing=false\nPermission Denial: can't dump window",
+            "isKeyguardShowing=false\nDUMP TIMEOUT EXPIRED",
+        ] {
+            assert_eq!(condition(window, 0), Condition::Unknown, "{window}");
+        }
+        assert_eq!(condition("isKeyguardShowing=false", 1), Condition::Unknown);
+    }
+
     /// Stand-ins for `xcrun` and `adb` that write down how they were called.
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     mod tools {
         use super::*;
         use std::os::unix::fs::PermissionsExt;
@@ -921,13 +1323,14 @@ mod tests {
                     "xcrun",
                     "adb",
                     &format!(
-                        "for out in \"$@\"; do :; done\ncase \"$*\" in *lockState*) cat '{folder}/lock.json' ;; *) cat '{folder}/list.json' ;; esac > \"$out\""
+                        "for out in \"$@\"; do :; done\ncase \"$4\" in lockState) cat '{folder}/lock.json' ;; apps) cat '{folder}/apps.json' ;; *) cat '{folder}/list.json' ;; esac > \"$out\""
                     ),
                 ),
                 adb: Some(script(
                     "adb",
                     "xcrun",
                     "case \"$*\" in devices*) echo 'List of devices attached'; echo 'SERIAL-A device usb:1-1'; echo 'SERIAL-B device usb:1-2' ;; \
+                     *'uninstall --user 0 com.example.job') echo Success ;; \
                      *'list users') echo 'UserInfo{0:Owner:c13} running'; [ \"$2\" = SERIAL-B ] && echo 'UserInfo{10:Work:1030}' ;; \
                      *adb_wifi_enabled*) echo wifi=1; echo port= ;; \
                      *--checkin*) echo pkg,com.example.a,10101,1,7,8,? ;; \
@@ -938,6 +1341,56 @@ mod tests {
 
         fn calls(dir: &Path, tool: &str) -> String {
             std::fs::read_to_string(dir.join(tool)).unwrap_or_default()
+        }
+
+        #[tokio::test]
+        async fn devicectl_lock_and_apps_must_belong_to_the_requested_phone() {
+            let dir = tempfile::tempdir().unwrap();
+            let probe = probe(dir.path(), false);
+            let listing = iphone(json!({}));
+            let id = listing["result"]["devices"][0]["identifier"]
+                .as_str()
+                .unwrap();
+            std::fs::write(dir.path().join("list.json"), listing.to_string()).unwrap();
+            let ios = [(LabPlatform::Ios, id.to_owned())];
+            for (reported, same) in [
+                (Some(json!(id)), true),
+                (Some(json!(id.to_ascii_lowercase())), true),
+                (None, true), // Older tools omit the identifier.
+                (Some(json!("00000000-0000-0000-0000-00000000A001")), false),
+                (Some(Value::Null), false),
+                (Some(json!(42)), false),
+                (Some(json!("")), false),
+            ] {
+                let mut lock: Value = serde_json::from_str(LOCK).unwrap();
+                let mut apps: Value = serde_json::from_str(APPS).unwrap();
+                lock["result"]["passcodeRequired"] = json!(false);
+                for reply in [&mut lock, &mut apps] {
+                    if let Some(value) = &reported {
+                        reply["result"]["deviceIdentifier"] = value.clone();
+                    } else {
+                        reply["result"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("deviceIdentifier");
+                    }
+                }
+                std::fs::write(dir.path().join("lock.json"), lock.to_string()).unwrap();
+                std::fs::write(dir.path().join("apps.json"), apps.to_string()).unwrap();
+                let seen = probe.attached(Scope::Only(&ios)).await.unwrap();
+                let phone = &seen.phones[0];
+                let expected = if same {
+                    (Condition::Ready, Ok(vec!["com.example.dev-app".to_owned()]))
+                } else {
+                    (Condition::Unknown, Err("tool_failed".to_owned()))
+                };
+                assert_eq!(
+                    (phone.condition, probe.apps(phone).await),
+                    expected,
+                    "{reported:?}"
+                );
+            }
+            assert_eq!(calls(dir.path(), "adb"), "");
         }
 
         #[tokio::test]
@@ -965,6 +1418,23 @@ mod tests {
             assert_eq!(seen.phones.len(), 1);
             assert!(!calls(dir.path(), "adb").contains("SERIAL-B"));
             assert!(!calls(dir.path(), "xcrun").contains("lockState"));
+        }
+
+        #[tokio::test]
+        async fn an_android_cleanup_only_uninstalls_for_the_first_user() {
+            let dir = tempfile::tempdir().unwrap();
+            let probe = probe(dir.path(), false);
+            let seen = probe.attached(Scope::Id("SERIAL-A")).await.unwrap();
+            probe
+                .uninstall(&seen.phones[0], "com.example.job")
+                .await
+                .unwrap();
+            let calls = calls(dir.path(), "adb");
+            let removals: Vec<_> = calls
+                .lines()
+                .filter(|line| line.contains("uninstall"))
+                .collect();
+            assert_eq!(removals, ["-s SERIAL-A uninstall --user 0 com.example.job"]);
         }
 
         #[tokio::test]
