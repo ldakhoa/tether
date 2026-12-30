@@ -135,13 +135,14 @@ export function startScreen() {
     await painted();
   }
 
-  function draw({ width, height }) {
+  // The app on its background. A screenshot has one pixel for each point, as agents expect.
+  function draw({ width, height }, density = 1) {
     const canvas = app.querySelector('canvas');
-    const copy = new OffscreenCanvas(width, height);
+    const copy = new OffscreenCanvas(Math.round(width * density), Math.round(height * density));
     const context = copy.getContext('2d', { alpha: false });
     context.fillStyle = getComputedStyle(app).backgroundColor;
-    context.fillRect(0, 0, width, height);
-    if (canvas) context.drawImage(canvas, 0, 0, width, height);
+    context.fillRect(0, 0, copy.width, copy.height);
+    if (canvas) context.drawImage(canvas, 0, 0, copy.width, copy.height);
     return copy;
   }
 
@@ -175,7 +176,8 @@ export function startScreen() {
       await drawn();
       if (!fits(command) || name() === command.shown) return null;
     }
-    return { shown: name(), bitmap: draw(command).transferToImageBitmap() };
+    // Every pixel the app drew, or its text would be soft on a Retina display.
+    return { shown: name(), bitmap: draw(command, devicePixelRatio).transferToImageBitmap() };
   }
 
   async function run(command) {

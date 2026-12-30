@@ -55,13 +55,15 @@ export async function nativeFrame(jpeg: Blob, { native, orientation }: Display):
   return new Uint8Array(await blob.arrayBuffer());
 }
 
-// The same turn for a picture that nothing encoded.
-function nativePicture(bitmap: ImageBitmap, { native, orientation }: Display): ImageBitmap {
+// The same turn for a picture that nothing encoded. It keeps all its pixels, which are more than
+// the display has points when the page is on a Retina display.
+function nativePicture(bitmap: ImageBitmap, { orientation }: Display): ImageBitmap {
   const turns = quarterTurns(orientation);
   if (!turns) return bitmap;
-  const canvas = new OffscreenCanvas(native.width, native.height);
+  const [width, height] = turns % 2 ? [bitmap.height, bitmap.width] : [bitmap.width, bitmap.height];
+  const canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext('2d', { alpha: false })!;
-  ctx.translate(native.width / 2, native.height / 2);
+  ctx.translate(width / 2, height / 2);
   ctx.rotate(-turns * Math.PI / 2);
   ctx.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
   bitmap.close();
