@@ -7,9 +7,9 @@ Apple's SwiftUI, so check the result in a simulator before you ship.
 
 ## Set up once
 
-You need Ubuntu 24.04 with curl, gpg, git, Python 3.9 or later, Node.js 22.18 or later and npm.
-Allow about 4 GB of disk and 8 GB of memory. On another system, install the pinned Swift version
-from swift.org first.
+You need Ubuntu 24.04 or Debian 13 with curl, gpg, git, Python 3.9 or later, Node.js 22.18 or later
+and npm. Allow about 4 GB of disk and 8 GB of memory. On another system, install the pinned Swift
+version from swift.org first.
 
 ```sh
 Tools/tether-preview/swiftui/setup-linux.sh
@@ -19,6 +19,38 @@ make web-preview
 The first build also downloads the WebAssembly SDK and SwiftUIWeb. Each download is pinned to a
 checksum or a commit, and Swift's archive is checked against its signing keys. They stay with the
 builds in `~/.cache/tether/swiftui-web`, or in the folder named by `TETHER_SWIFTUI_CACHE`.
+
+## From a cloud session
+
+These steps are for a coding agent on Linux that was asked to build an app and launch it on Tether.
+They need no Mac, paired device, fleet invitation, plugin or Tether release. The first build can take
+15 minutes, so run it in the background and don't stop it early. The session must be able to reach github.com, registry.npmjs.org,
+download.swift.org and www.swift.org.
+
+1. Get Tether and the Swift compiler. The last line printed is the folder of the checkout.
+
+   ```sh
+   git clone --depth 1 https://github.com/ldakhoa/tether ~/tether
+   ~/tether/Tools/tether-preview/claude-plugin/skills/ios-preview/prepare.sh
+   export PATH="$(ls -d ~/.local/share/tether/swift-*/usr/bin | tail -1):$PATH"
+   ```
+
+2. Write the app in SwiftUI, in one Swift file or one folder with a single `@main` App. Don't
+   replace it with a web page: Tether compiles the Swift source.
+3. Build it, then export Tether's page with the app inside. The second command stops if the folder
+   already exists.
+
+   ```sh
+   cd ~/tether/Tools/tether-preview/swiftui
+   build=$(./build.py build "$app" --name "$name" --release)
+   ./build.py export "$build" "$page" --name "$name" --device iphone     # or iphone-duo, ipad
+   python3 -m http.server 3000 --bind 127.0.0.1 --directory "$page"
+   ```
+
+4. Open `http://127.0.0.1:3000` in the session's desktop browser and wait until the device shows the
+   app. Try its main action there, then leave the page open for the user. In Codex Cloud they open
+   **Desktop** beside the chat and choose **Take over**. In Claude Code, publish the folder as a
+   private Artifact.
 
 ## Build and open an app
 

@@ -35,6 +35,8 @@
 
 Invited to a fleet? [Join in your browser](docs/team-simulators.md#join-your-team). You can skip the installation.
 
+**No Mac?** Ask Codex or Claude Code in the cloud to build a SwiftUI app or game and launch it on Tether. It runs in the browser, with no Mac, connected device, download or fleet. [Steps for the agent](Tools/tether-preview/swiftui/README.md#from-a-cloud-session)
+
 Tether for Mac requires an **Apple silicon Mac with macOS 26 or later**. [Download Tether](https://github.com/ldakhoa/tether/releases/latest) and drag it to Applications, or use Homebrew.
 
 ```sh

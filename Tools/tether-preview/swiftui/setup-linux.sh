@@ -16,20 +16,28 @@ home="${TETHER_SWIFT_HOME:-$HOME/.local/share/tether/swift-$version}"
 export PATH="$home/usr/bin:$PATH"
 if ! swift --version 2>/dev/null | grep -qF "Swift version $version "; then
     # shellcheck disable=SC1091
-    if [ "$(. /etc/os-release && echo "$ID$VERSION_ID")" != ubuntu24.04 ]; then
-        echo "error: this script knows Ubuntu 24.04. Install Swift $version from swift.org, then run it again." >&2
-        exit 1
-    fi
+    platform="$(. /etc/os-release && echo "$ID${VERSION_ID:-}")"
+    case "$platform" in
+        ubuntu24.04) gcc=13 ;;
+        debian13) gcc=14 ;;
+        *)
+            echo "error: this script knows Ubuntu 24.04 and Debian 13, and this is $platform. Install Swift $version from swift.org, then run it again." >&2
+            exit 1 ;;
+    esac
+    packages=(binutils libc6-dev libcurl4-openssl-dev "libgcc-$gcc-dev" libncurses-dev libpython3-dev
+        libsqlite3-0 "libstdc++-$gcc-dev" libxml2-dev libz3-dev pkg-config tzdata zlib1g-dev)
     as_root=()
     [ "$(id -u)" = 0 ] || as_root=(sudo)
-    ${as_root[@]+"${as_root[@]}"} apt-get update -qq || echo "warning: some package lists were not updated" >&2
-    ${as_root[@]+"${as_root[@]}"} apt-get install -y -qq --no-install-recommends \
-        binutils libc6-dev libcurl4-openssl-dev libgcc-13-dev libncurses-dev libpython3-dev \
-        libsqlite3-0 libstdc++-13-dev libxml2-dev libz3-dev pkg-config tzdata zlib1g-dev
-    platform=ubuntu24.04
+    if [ "$(id -u)" = 0 ] || command -v sudo >/dev/null; then
+        ${as_root[@]+"${as_root[@]}"} apt-get update -qq || echo "warning: some package lists were not updated" >&2
+        ${as_root[@]+"${as_root[@]}"} apt-get install -y -qq --no-install-recommends "${packages[@]}"
+    else
+        # Some cloud sessions run without root. Most of these are for Swift's debugger, so go on.
+        echo "warning: no root here, so these could not be checked or installed: ${packages[*]}" >&2
+    fi
     [ "$(uname -m)" = x86_64 ] || platform="$platform-$(uname -m)"
     archive="swift-$version-RELEASE-$platform.tar.gz"
-    url="https://download.swift.org/swift-$version-release/${platform/24.04/2404}/swift-$version-RELEASE/$archive"
+    url="https://download.swift.org/swift-$version-release/${platform/./}/swift-$version-RELEASE/$archive"
     mkdir -p "$(dirname "$home")"
     work="$(mktemp -d "$home.XXXXXX")"
     trap 'rm -rf "$work"' EXIT

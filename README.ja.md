@@ -35,6 +35,8 @@
 
 Fleet に招待された方は、インストールせずに[ブラウザから参加](docs/team-simulators.md#join-your-team)できます。
 
+**Mac がない場合は、** クラウドの Codex や Claude Code に、SwiftUI のアプリやゲームを作って Tether で開くよう頼めます。ブラウザで動くので、Mac、接続したデバイス、ダウンロード、Fleet は不要です。[エージェント向けの手順](Tools/tether-preview/swiftui/README.md#from-a-cloud-session)
+
 Tether for Mac には **macOS 26 以降を搭載した Apple シリコン Mac** が必要です。[Tether をダウンロード](https://github.com/ldakhoa/tether/releases/latest)して「アプリケーション」にドラッグするか、Homebrew でインストールします。
 
 ```sh
