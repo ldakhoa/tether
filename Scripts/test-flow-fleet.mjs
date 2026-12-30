@@ -27,10 +27,10 @@ import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import test from 'node:test'
+import test, { describe } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
 async function until(description, check, attempts = 120) {
@@ -59,7 +59,7 @@ test('credential check rejects a token split across writes without printing it',
     assert.equal(checkedText([token], 'test stream', 'safe'), 'safe')
 })
 
-async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, demoState, videoSettings = {}, liveName, deviceSet, preboot, privateIOS = false, suite = false, demoInstall = false, disposableDemo = false } = {}) {
+async function fleet(context, { android = false, mixed = false, recovery = false, dashboardOnly = false, dedicated = false, cap = 2, leaseLimit, demoState, videoSettings = {}, liveName, deviceSet, preboot, privateIOS = false, suite = false, demoInstall = false, disposableDemo = false } = {}) {
     if (demoInstall) assert.ok(!liveName && !deviceSet && !privateIOS && !suite, 'install approval fixture is demo only')
     if (disposableDemo) assert.ok(demoInstall && leaseLimit && !android, 'only the isolated iPad fixture can opt in')
     const started = Date.now()
@@ -241,8 +241,21 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const wire = process.env.TETHER_TEST_FLEET_WIRE === '1'
     if (wire) assert.ok(liveName && !suite && process.env.TETHER_TEST_FLEET_KEYBOARD === '1'
         && process.env.TETHER_TEST_FLEET_INPUT === '1', 'wire measurements require the interactive frame fixture')
-    const serve = (listen, env) => start('tether', [
-        'hub', 'serve', '--listen', listen, '--state-dir', hubState,
+    // Browser-only workspace checks use the standalone Linux or Mac hub.
+    // The full suite continues through the CLI and the device daemon.
+    const program = dashboardOnly
+        ? resolve(process.env.CARGO_TARGET_DIR || 'Core/target', 'debug', 'tether-hub')
+        : 'tether'
+    const webRoot = join(directory, 'web')
+    if (dashboardOnly) {
+        // The hub supplies the dashboard shell. Only the unused device page
+        // needs a placeholder index in the temporary web distribution.
+        cpSync('Fleet/Web/dist', join(webRoot, 'dashboard'), { recursive: true })
+        writeFileSync(join(webRoot, 'index.html'), '<!doctype html><title>No devices</title>')
+    }
+    const serve = (listen, env) => start(program, [
+        ...(dashboardOnly ? ['serve', '--web-root', webRoot] : ['hub', 'serve']),
+        '--listen', listen, '--state-dir', hubState,
         '--load-limit', 'off', '--agent-devices', String(cap),
         ...(publicOrigin ? ['--public-origin', publicOrigin, '--trusted-proxies', '127.0.0.1'] : []),
     ], { ...env, TETHER_TEST_PROOF_TIMING: '1', ...(wire && { TETHER_TEST_FLEET_WIRE: '1' }) })
@@ -332,6 +345,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     }
     const adminPassword = randomBytes(24).toString('hex')
     await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: adminPassword })
+    if (dashboardOnly) return { origin, account, archive, qaAccess }
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
     let control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
     const adminControl = control
@@ -2335,10 +2349,11 @@ if (process.env.TETHER_LIVE_FRAME) {
 test('offline snapshot restores build bytes and requires replaying post-backup revocations',
     { timeout: 45000 }, context => fleet(context, { recovery: true }))
 
-if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
+function dashboardTests(dashboardOnly) {
+    const openHub = context => fleet(context, { dashboardOnly })
     test('tablet workspace clears the status bar and home indicator even when scrolling', async context => {
         const { browser } = await import('./fixtures/fleet-browser.mjs')
-        const { origin, account } = await fleet(context)
+        const { origin, account } = await openHub(context)
         const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
         const qa = browser()
         try {
@@ -2371,13 +2386,13 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
     for (const [width, height] of [[1440, 900], [390, 844]]) {
         test(`workspace appearance and logo replacement at ${width}px`, async context => {
             const { checkWorkspaceAppearance } = await import('./fixtures/fleet-team.mjs')
-            const { origin, account } = await fleet(context)
+            const { origin, account } = await openHub(context)
             await checkWorkspaceAppearance({ context, origin, account, until, width, height })
         })
 
         test(`review after contributor removal at ${width}px`, async context => {
             const { checkContributorRemoval } = await import('./fixtures/fleet-team.mjs')
-            const { origin, account, archive } = await fleet(context)
+            const { origin, account, archive } = await openHub(context)
             await checkContributorRemoval({ context, origin, account, archive, until, width, height })
         })
     }
@@ -2386,7 +2401,7 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
         for (const [width, height] of [[1440, 900], [390, 844]]) {
             test(`stale Team ${action} refusal at ${width}px`, async context => {
                 const { checkTeamRefusal } = await import('./fixtures/fleet-team.mjs')
-                const { origin, account, qaAccess } = await fleet(context)
+                const { origin, account, qaAccess } = await openHub(context)
                 await checkTeamRefusal({ context, origin, account, qaAccess, until, action, width, height })
             })
         }
@@ -2394,7 +2409,7 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
 
     test('phone tabs center their icons, keep their names and show labels again in the sidebar', async context => {
         const { browser } = await import('./fixtures/fleet-browser.mjs')
-        const { origin, account } = await fleet(context)
+        const { origin, account } = await openHub(context)
         const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
         const qa = browser()
         try {
@@ -2431,9 +2446,17 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
 
     test('stale Team proxy errors preserve the mutation result after a failed refresh', async context => {
         const { checkTeamProxyErrors } = await import('./fixtures/fleet-team.mjs')
-        const { origin, account } = await fleet(context)
+        const { origin, account } = await openHub(context)
         await checkTeamProxyErrors({ origin, account, until })
     })
+}
+
+if (process.env.TETHER_TEST_FLEET_BROWSER === 'dashboard') {
+    describe('Loopback dashboard', () => dashboardTests(true))
+}
+
+if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
+    dashboardTests(false)
 
     test('an offline Mac stops offering devices to browsers, CLI, MCP and parallel flows', async context => {
         const { browser } = await import('./fixtures/fleet-browser.mjs')
