@@ -2,7 +2,10 @@
 //! test uses these same requests and receipts with the update runner's fake package manager.
 
 use sha2::{Digest, Sha256};
-use tether_update::{Outcome, Progress, Request, Stage, Version, schedule::Batch};
+use tether_update::{
+    Outcome, Progress, Request, Stage, Version,
+    schedule::{Batch, Release},
+};
 
 /// One id per installation, decision and exact release. Never request an immediate restart.
 pub fn request(batch: &Batch, machine: &str, from: Version) -> Option<Request> {
@@ -13,10 +16,20 @@ pub fn request(batch: &Batch, machine: &str, from: Version) -> Option<Request> {
     {
         return None;
     }
-    let key = serde_json::to_vec(&(batch.started_at, &batch.release, machine, from)).ok()?;
+    issued(batch.started_at, &batch.release, machine, from)
+}
+
+/// Reconstruct the same request from a saved decision after its batch has retired.
+pub(super) fn issued(
+    started_at: u64,
+    release: &Release,
+    machine: &str,
+    from: Version,
+) -> Option<Request> {
+    let key = serde_json::to_vec(&(started_at, release, machine, from)).ok()?;
     Some(Request {
         id: format!("{:x}", Sha256::digest(key)),
-        version: batch.release.version,
+        version: release.version,
         now: false,
     })
 }
