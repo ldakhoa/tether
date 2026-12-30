@@ -34,5 +34,10 @@ if ! tether="$(git -C "$here" rev-parse --show-toplevel 2>/dev/null)" || [ ! -f 
 fi
 
 "$tether/Tools/tether-preview/swiftui/setup-linux.sh" >&2
-make -C "$tether" web-preview >&2
+if command -v pnpm >/dev/null; then
+    make -C "$tether" web-preview >&2
+else
+    pnpm="$(sed -n 's/^ *"packageManager": "\(.*\)",*$/\1/p' "$tether/Packages/TetherRemote/Web/package.json")"
+    npm exec --yes "--package=$pnpm" -- make -C "$tether" web-preview >&2
+fi
 echo "$tether"

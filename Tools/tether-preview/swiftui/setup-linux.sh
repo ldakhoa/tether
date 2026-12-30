@@ -28,7 +28,8 @@ if ! swift --version 2>/dev/null | grep -qF "Swift version $version "; then
         libsqlite3-0 "libstdc++-$gcc-dev" libxml2-dev libz3-dev pkg-config tzdata zlib1g-dev)
     as_root=()
     [ "$(id -u)" = 0 ] || as_root=(sudo)
-    if [ "$(id -u)" = 0 ] || command -v sudo >/dev/null; then
+    # A sudo that would ask for a password only helps when someone is there to type it.
+    if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null || { [ -t 0 ] && command -v sudo >/dev/null; }; then
         ${as_root[@]+"${as_root[@]}"} apt-get update -qq || echo "warning: some package lists were not updated" >&2
         ${as_root[@]+"${as_root[@]}"} apt-get install -y -qq --no-install-recommends "${packages[@]}"
     else

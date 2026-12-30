@@ -7,9 +7,9 @@ Apple's SwiftUI, so check the result in a simulator before you ship.
 
 ## Set up once
 
-You need Ubuntu 24.04 or Debian 13 with curl, gpg, git, Python 3.9 or later, Node.js 22.18 or later
-and npm. Allow about 4 GB of disk and 8 GB of memory. On another system, install the pinned Swift
-version from swift.org first.
+You need Ubuntu 24.04 or Debian 13 with curl, gpg, git, Make, Python 3.9 or later, Node.js 22.18 or
+later, npm and pnpm 10.33. Allow about 4 GB of disk and 8 GB of memory. On another system, install
+the pinned Swift version from swift.org first.
 
 ```sh
 Tools/tether-preview/swiftui/setup-linux.sh
@@ -27,7 +27,8 @@ They need no Mac, paired device, fleet invitation, plugin or Tether release. The
 15 minutes, so run it in the background and don't stop it early. The session must be able to reach github.com, registry.npmjs.org,
 download.swift.org and www.swift.org.
 
-1. Get Tether and the Swift compiler. The last line printed is the folder of the checkout.
+1. Get Tether and the Swift compiler. The last line printed is the folder of the checkout. The
+   script gets pnpm itself when it is missing.
 
    ```sh
    git clone --depth 1 https://github.com/ldakhoa/tether ~/tether
