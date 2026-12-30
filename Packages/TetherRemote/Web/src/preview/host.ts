@@ -9,7 +9,7 @@ import { PreviewDevice, Stream } from './device.ts';
 import { listen } from './agent.ts';
 import { persist, simulators, source } from './live.ts';
 import { review } from './reviews.ts';
-import { pointer } from './screen.ts';
+import { pointer, watchTab } from './screen.ts';
 import { sidebarDevice, simulator, type Simulator } from './simulators.ts';
 import { call, tools } from './tools.ts';
 import { hostName } from './transport.ts';
@@ -18,6 +18,7 @@ const keys = ['Backspace', 'Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'Ar
   'Home', 'End', 'PageUp', 'PageDown', 'Delete', 'Space'];
 
 export function startHost(): DemoHostLike {
+  watchTab(source);
   const devices = new Map(simulators.items.map(sim => [sim.id, new PreviewDevice(sim)]));
   let sequence = 0;
   window.addEventListener('pagehide', event => {

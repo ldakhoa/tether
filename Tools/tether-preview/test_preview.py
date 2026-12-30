@@ -130,7 +130,8 @@ class AppTests(unittest.TestCase):
 
     def request(self, path, head=False, host="localhost:3000", review=None, token="test",
                 origin="http://localhost:3000", screens=None, screen_token=""):
-        server = SimpleNamespace(hosts={"localhost:3000": "http://localhost:3000"}, reviews=self.folder,
+        server = SimpleNamespace(hosts={"localhost:3000": "http://localhost:3000", "preview.example": "https://preview.example"},
+                                 reviews=self.folder,
                                  screens=screens, screen_token="screen",
                                  build=BUILD, review_token="test", files={"/simulator": (PAGE, "text/html", preview.SANDBOX)})
         method, body = ("HEAD" if head else "GET", b"") if review is None else ("POST", json.dumps(review).encode())
@@ -181,6 +182,19 @@ class AppTests(unittest.TestCase):
         screen.request.assert_called_once_with(body)
         screen.request.side_effect = RuntimeError("app content")
         self.assertEqual(self.request("/screen", **args), (503, b""))
+
+    def test_only_loopback_can_watch_tabs_and_a_busy_watch_can_retry(self):
+        screen = Mock()
+        body = dict(action="watch", build=BUILD, tab="a" * 32)
+        args = dict(review=body, screens=screen, screen_token="screen")
+        self.assertEqual(self.request("/screen", review=body, screens=screen)[0], 403)
+        self.assertEqual(self.request("/screen", host="preview.example",
+                                      origin="https://preview.example", **args)[0], 403)
+        screen.watch.assert_not_called()
+        screen.watch.side_effect = [True, False]
+        self.assertEqual(self.request("/screen", **args), (204, b""))
+        self.assertEqual(self.request("/screen", **args), (202, b""))
+        screen.request.assert_not_called()
 
     def test_review_needs_the_origin_token_and_build_and_stays_private(self):
         report = {"build": BUILD, "notes": [{"text": "Undo the last item", "shapes": []}]}

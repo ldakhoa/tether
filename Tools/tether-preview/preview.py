@@ -211,6 +211,10 @@ class PreviewHandler(BaseHTTPRequestHandler):
                 return self.respond(json.dumps(agent.exchange(review)).encode(), "application/json")
             if live:
                 try:
+                    if isinstance(review, dict) and review.get("action") == "watch":
+                        if not self.server.hosts[host].startswith("http://"):
+                            return self.respond(status=403)
+                        return self.respond(status=204 if live.watch(review, self.connection) else 202)
                     self.respond(*live.request(review))
                 except RuntimeError:
                     self.respond(status=503)

@@ -10,6 +10,7 @@ import math
 import json
 import queue
 import re
+import selectors
 import shutil
 import sys
 import threading
@@ -21,6 +22,7 @@ KEYS = {"Backspace", "Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLef
         "ArrowRight", "Home", "End", "PageUp", "PageDown", "Delete", "Space"}
 MAX_SCREENS = 8
 IDLE_SECONDS = 30 * 60
+RECONNECT_SECONDS = 10
 NAVIGATION_MS = 90_000
 FIRST_DISPLAY_MS = 30_000
 ACTION_SECONDS = 20
@@ -43,12 +45,22 @@ def chord(value):
     return "+".join([modifiers[m] for m in parts] + [names.get(key, key)])
 
 
-def validate(command, build):
-    if (not isinstance(command, dict) or command.get("build") != build
-            or not isinstance(command.get("screen"), str)
-            or not re.fullmatch(r"[0-9a-f]{32}", command["screen"])):
-        raise ValueError("Unknown preview or screen.")
+def valid_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+
+
+def validate(command, build, *, watch=False):
+    if not isinstance(command, dict) or command.get("build") != build:
+        raise ValueError("Unknown preview.")
+    if (watch or "tab" in command) and not valid_id(command.get("tab")):
+        raise ValueError("Invalid preview tab.")
     action = command.get("action")
+    if watch:
+        if action != "watch":
+            raise ValueError("Expected a tab watch.")
+        return
+    if not valid_id(command.get("screen")):
+        raise ValueError("Unknown screen.")
     if action == "close":
         return
     size = command.get("width"), command.get("height")
@@ -82,7 +94,8 @@ def validate(command, build):
 
 
 class Screen:
-    def __init__(self, browser, kind, build, port, width, height):
+    def __init__(self, browser, kind, build, port, width, height, tab=None):
+        self.tab = tab
         self.swift = kind == "swift"
         url = f"http://127.0.0.1:{port}/builds/{build}/simulator" + ("?device=window" if self.swift else "")
         self.touched = time.monotonic()
@@ -204,11 +217,49 @@ class Screens:
         self.build = build
         self.port = port
         self.accessibility = accessibility
+        self.departed = {}
+        self.tab_lock = threading.Lock()
+        # Keep HTTP connections available for frames and input even when
+        # several tabs for this origin share one browser connection pool.
+        self.watches = threading.BoundedSemaphore(3)
         self.tasks = queue.Queue(32)
         self.ready = Future()
         self.worker = threading.Thread(target=self.serve, daemon=True)
         self.worker.start()
         self.ready.result(timeout=30)
+
+    def watch(self, command, connection):
+        """Wait for a loopback browser to disconnect, even if pagehide never ran."""
+        validate(command, self.build, watch=True)
+        tab = command["tab"]
+        with self.tab_lock:
+            self.departed.pop(tab, None)
+        # A normal timeout renews the watch. Only an actual disconnect marks
+        # this tab, and the next watch or display request cancels that mark.
+        if not self.watches.acquire(blocking=False):
+            return False
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(connection, selectors.EVENT_READ)
+                if selector.select(timeout=20):
+                    with self.tab_lock:
+                        self.departed[tab] = time.monotonic()
+                        if len(self.departed) > MAX_SCREENS * 4:
+                            self.departed.pop(next(iter(self.departed)))
+            return True
+        finally:
+            self.watches.release()
+
+    def reclaim(self, screens):
+        if len(screens) < MAX_SCREENS:
+            return
+        with self.tab_lock:
+            cutoff = time.monotonic() - RECONNECT_SECONDS
+            unused = ((screen.touched, key) for key, screen in screens.items()
+                      if self.departed.get(screen.tab, math.inf) < cutoff and screen.touched < cutoff)
+            _, key = min(unused, default=(None, None))
+        if key is not None:
+            screens.pop(key).context.close()
 
     def serve(self):
         try:
@@ -250,16 +301,20 @@ class Screens:
                 continue
             key = command["screen"]
             try:
+                tab = command.get("tab")
+                if key in screens and screens[key].tab != tab:
+                    raise ValueError("Choose a screen in this tab.")
                 if command["action"] == "close":
                     if key in screens:
                         screens.pop(key).context.close()
                     result.set_result((b"", "text/plain"))
                     continue
                 if key not in screens:
+                    self.reclaim(screens)
                     if len(screens) >= MAX_SCREENS:
                         raise RuntimeError("Close another simulator to free a display.")
                     screens[key] = Screen(browser, self.kind, self.build, self.port,
-                                          command["width"], command["height"])
+                                          command["width"], command["height"], tab)
                 result.set_result(screens[key].run(command, self.accessibility))
             except Exception as error:
                 # Don't send Playwright errors (which may include app content)
@@ -269,6 +324,9 @@ class Screens:
 
     def request(self, command):
         validate(command, self.build)
+        if "tab" in command:
+            with self.tab_lock:
+                self.departed.pop(command["tab"], None)
         result = Future()
         try:
             self.tasks.put_nowait((command, result))

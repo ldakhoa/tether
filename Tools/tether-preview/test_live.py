@@ -1,6 +1,8 @@
 """Live input, resize and agent routing without a browser, port or device."""
 
 import math
+import queue
+import socket
 import threading
 import time
 import unittest
@@ -102,6 +104,83 @@ class DisplayTests(unittest.TestCase):
             screen.run(dict(FRAME, action="tap", x=1, y=1), "")
         self.assertIsNone(screen.clip)
         self.assertEqual(screen.page.mouse.click.call_count, 2)
+
+
+class BrowserTabTests(unittest.TestCase):
+    def setUp(self):
+        self.host = object.__new__(render.Screens)
+        self.host.build = BUILD
+        self.host.departed = {}
+        self.host.tab_lock = threading.Lock()
+        self.host.watches = threading.BoundedSemaphore(1)
+        self.watch = dict(action="watch", tab=TAB, build=BUILD)
+
+    def test_watch_is_scoped_to_the_current_tab_and_build(self):
+        for changes in (dict(tab=None), dict(tab=""), dict(tab="third"), dict(tab=12),
+                        dict(action="frame"), dict(build="b" * 64)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.host.watch(dict(self.watch, **changes), None)
+        with self.assertRaises(ValueError):
+            render.validate(dict(FRAME, tab=""), BUILD)
+        with self.assertRaises(ValueError):
+            render.validate(self.watch, BUILD)
+        self.assertEqual(self.host.departed, {})
+
+    def test_quit_without_pagehide_is_detected_and_renewal_cancels_it(self):
+        connection, peer = socket.socketpair()
+        with connection:
+            peer.close()
+            self.assertTrue(self.host.watch(self.watch, connection))
+        self.assertIn(TAB, self.host.departed)
+        with patch("render.selectors.DefaultSelector") as selector:
+            selector.return_value.__enter__.return_value.select.return_value = []
+            self.assertTrue(self.host.watch(self.watch, Mock()))
+            self.assertNotIn(TAB, self.host.departed)
+            with self.host.watches:
+                self.assertFalse(self.host.watch(self.watch, Mock()))
+            selector.assert_called_once()
+
+    def test_only_a_full_server_reclaims_one_idle_disconnected_screen_after_grace(self):
+        old = time.monotonic() - render.RECONNECT_SECONDS - 1
+        first = Mock(tab=TAB, touched=old - 1)
+        second = Mock(tab=TAB, touched=old)
+        screens = {i: Mock(tab=OTHER, touched=old - 2) for i in range(render.MAX_SCREENS - 2)}
+        screens["first"] = first
+        self.host.departed[TAB] = old
+        self.host.reclaim(screens)
+        self.assertIn("first", screens)
+        screens["second"] = second
+        self.host.departed[TAB] = time.monotonic()
+        self.host.reclaim(screens)
+        self.assertEqual(len(screens), render.MAX_SCREENS)
+        self.host.departed[TAB] = old
+        self.host.reclaim(screens)
+        first.context.close.assert_called_once()
+        self.assertNotIn("first", screens)
+        self.assertEqual(len(screens), render.MAX_SCREENS - 1)
+        for screen in screens.values():
+            screen.context.close.assert_not_called()
+
+    @patch("render.Screen")
+    def test_a_second_tab_cannot_close_or_control_an_existing_screen(self, screen):
+        self.host.tasks = queue.Queue()
+        self.host.kind, self.host.port, self.host.accessibility = "swift", 3210, ""
+        screen.return_value.tab = TAB
+        screen.return_value.touched = time.monotonic()
+        replies = []
+        for action, tab in (("frame", TAB), ("frame", OTHER), ("close", OTHER), ("frame", TAB)):
+            replies.append(render.Future())
+            self.host.tasks.put((dict(FRAME, action=action, tab=tab), replies[-1]))
+        self.host.tasks.put(None)
+        with patch("builtins.print"):
+            self.host.dispatch(Mock())
+        self.assertIsNone(replies[0].exception())
+        self.assertIsInstance(replies[1].exception(), RuntimeError)
+        self.assertIsInstance(replies[2].exception(), RuntimeError)
+        self.assertIsNone(replies[3].exception())
+        screen.assert_called_once()
+        self.assertEqual(screen.return_value.run.call_count, 2)
+        screen.return_value.context.close.assert_not_called()
 
 
 class AgentTests(unittest.TestCase):
