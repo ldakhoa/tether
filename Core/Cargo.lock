@@ -3109,6 +3109,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tether-components",
+ "tether-scratch",
  "tether-service",
  "tether-update",
  "thiserror",
@@ -3226,6 +3227,7 @@ dependencies = [
  "plist",
  "serde_json",
  "tempfile",
+ "tether-scratch",
 ]
 
 [[package]]

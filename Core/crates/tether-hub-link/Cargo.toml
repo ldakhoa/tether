@@ -36,6 +36,7 @@ yamux = "=0.14.1"
 [dev-dependencies]
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
 tether-components = { path = "../tether-components", features = ["testing"] }
+tether-scratch = { path = "../tether-scratch" }
 time = { version = "=0.3.55", default-features = false, features = ["std"] }
 tokio = { workspace = true, features = ["signal", "test-util"] }
 

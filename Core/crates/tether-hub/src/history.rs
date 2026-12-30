@@ -862,6 +862,7 @@ mod tests {
     #[test]
     fn reads_a_database_in_a_folder_it_may_not_write_to() {
         use std::os::unix::fs::PermissionsExt;
+        let _obeying = tether_scratch::obey_permissions();
         let folder = tempfile::tempdir().unwrap();
         // A name that needs escaping in a URI.
         let inner = folder.path().join("state ?#%");
@@ -877,6 +878,7 @@ mod tests {
     #[test]
     fn says_when_a_folder_it_may_not_write_to_holds_changes_it_cannot_read() {
         use std::os::unix::fs::PermissionsExt;
+        let _obeying = tether_scratch::obey_permissions();
         let folder = tempfile::tempdir().unwrap();
         let inner = folder.path().join("copy");
         std::fs::create_dir(&inner).unwrap();

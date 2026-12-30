@@ -33,6 +33,7 @@ fn refuses(registry: &Arc<Registry>, device: &str) -> bool {
 
 #[tokio::test]
 async fn a_leftover_that_cannot_be_deleted_keeps_its_device_out() {
+    let _obeying = tether_scratch::obey_permissions();
     let folder = tempfile::tempdir().unwrap();
     let (files, _) = crashed_hold(folder.path(), "A", true);
     let first = registry(folder.path());

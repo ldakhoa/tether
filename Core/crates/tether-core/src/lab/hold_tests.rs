@@ -108,6 +108,7 @@ impl Lab {
     }
 
     /// A state folder that takes no writes, as on a full disk.
+    /// The test holds [`tether_scratch::obey_permissions`], or root would write all the same.
     fn writable(&self, writable: bool) {
         use std::os::unix::fs::PermissionsExt;
         let mode = if writable { 0o700 } else { 0o500 };
@@ -1553,6 +1554,7 @@ async fn a_held_phone_keeps_its_tags_until_the_hold_ends() {
 
 #[tokio::test]
 async fn a_hold_whose_end_cannot_be_written_is_over_at_once_and_cleaned_later() {
+    let _obeying = tether_scratch::obey_permissions();
     let lab = Lab::new(vec![android("SERIAL-A")]);
     let phone = lab.enroll("SERIAL-A").await.unwrap();
     let host = lab.host();
@@ -1586,6 +1588,7 @@ async fn a_hold_whose_end_cannot_be_written_is_over_at_once_and_cleaned_later() 
 
 #[tokio::test]
 async fn a_refused_hold_whose_marker_stays_is_taken_back_later() {
+    let _obeying = tether_scratch::obey_permissions();
     let lab = Lab::new(vec![android("SERIAL-A")]);
     let phone = lab.enroll("SERIAL-A").await.unwrap();
     let host = lab.host();
@@ -1601,6 +1604,7 @@ async fn a_refused_hold_whose_marker_stays_is_taken_back_later() {
 
 #[tokio::test]
 async fn an_absence_that_cannot_be_written_still_means_a_cleanup() {
+    let _obeying = tether_scratch::obey_permissions();
     let lab = Lab::new(vec![android("SERIAL-A")]);
     let phone = lab.enroll("SERIAL-A").await.unwrap();
     let host = lab.host();
@@ -1628,6 +1632,7 @@ async fn an_absence_that_cannot_be_written_still_means_a_cleanup() {
 
 #[tokio::test]
 async fn a_host_that_cannot_write_when_it_starts_ends_the_inherited_holds_later() {
+    let _obeying = tether_scratch::obey_permissions();
     let lab = Lab::new(vec![android("SERIAL-A")]);
     let phone = lab.enroll("SERIAL-A").await.unwrap();
     lab.host().begin_hold(&phone.alias, LEASE).await.unwrap();

@@ -1,10 +1,17 @@
-//! Temporary folders for tests. Everything a test program makes here sits in one folder of its
+//! What the tests of several crates share: temporary folders, and [`obey_permissions`] for tests
+//! that take a permission away.
+//!
+//! Everything a test program makes here sits in one folder of its
 //! own, which is removed when the program ends, whether its tests passed or not. Only a program
 //! that is killed leaves its folder behind.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+mod permissions;
+
+pub use permissions::{ObeyPermissions, obey_permissions};
 
 static IN_TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 static IN_TMP: OnceLock<PathBuf> = OnceLock::new();

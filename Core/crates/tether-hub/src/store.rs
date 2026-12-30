@@ -475,6 +475,7 @@ mod tests {
 
     #[test]
     fn says_which_file_and_folder_it_could_not_write_and_why() {
+        let _obeying = tether_scratch::obey_permissions();
         let path = scratch("unwritable");
         let state = StateDir::open(&path).unwrap();
         let folder = path.display().to_string();

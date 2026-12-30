@@ -238,7 +238,7 @@ package until approval.
   `tether-net` (the HTTP and HTTPS capture proxy), `tether-reach` (shared touch-inspection records),
   `tether-hub` (the self-hosted fleet hub, which builds for Linux too and must not depend on
   `tether-core`), `tether-hub-link` (its protocol and the Mac's connector), `tether-scratch`
-  (temporary folders for tests), and `uniffi-bindgen-swift` (writes the bindings at build time).
+  (temporary folders and permissions for tests), and `uniffi-bindgen-swift` (writes the bindings at build time).
   `Core/README.md` says how the pieces fit.
 - `Fleet/`: the Fleet hub's React dashboard (`Fleet/Web`) and browser ownership tests. See
   [Fleet/README.md](Fleet/README.md).

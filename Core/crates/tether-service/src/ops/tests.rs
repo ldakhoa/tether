@@ -1368,6 +1368,7 @@ fn a_failed_update_does_not_start_a_stopped_service() {
 /// When the new unit cannot be written, the service that was stopped for it runs again.
 #[test]
 fn a_unit_that_cannot_be_written_leaves_the_service_running() {
+    let _obeying = tether_scratch::obey_permissions();
     for platform in PLATFORMS {
         let bench = Bench::new();
         let fake = Fake::new();

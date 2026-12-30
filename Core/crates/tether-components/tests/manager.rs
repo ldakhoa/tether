@@ -201,10 +201,17 @@ const INSTALLER_TIMEOUT: Duration = Duration::from_secs(5);
 fn assert_child_stopped(mac: &Mac) {
     let path = mac.tools.folder().join("child");
     let child = fs::read_to_string(&path).expect("the installer must have started its child");
-    let alive = rustix::process::test_kill_process(
-        rustix::process::Pid::from_raw(child.trim().parse().unwrap()).unwrap(),
-    );
-    assert!(alive.is_err(), "the installer's own child still runs");
+    let child = rustix::process::Pid::from_raw(child.trim().parse().unwrap()).unwrap();
+    // A child that has ended keeps its number until the system's first process takes note, which
+    // some containers do only every few seconds. One that still runs would do so for good.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rustix::process::test_kill_process(child).is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the installer's own child still runs"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     fs::remove_file(path).unwrap();
 }
 

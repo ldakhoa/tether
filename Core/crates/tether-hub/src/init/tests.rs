@@ -795,6 +795,13 @@ fn a_tunnel_file_the_hub_can_read_becomes_its_setting() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         path.to_string_lossy().into_owned()
     };
+    // Stand-ins, because a machine can be without OpenSSH. They are looked for and not run.
+    let program = |name: &str| {
+        let path = private(name, "#!/bin/sh\nexit 1\n");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    program("ssh-keygen");
     let file = private(
         "tunnel.json",
         &serde_json::json!({
@@ -802,7 +809,8 @@ fn a_tunnel_file_the_hub_can_read_becomes_its_setting() {
             "user": "tether-tunnel",
             "identity_file": private("key", "made up"),
             "known_hosts_file": private("known", "edge.example.com ssh-ed25519 AAAA\n"),
-            "remote_port": 39002
+            "remote_port": 39002,
+            "ssh": program("ssh")
         })
         .to_string(),
     );

@@ -2147,6 +2147,7 @@ async fn counts_an_upgraded_socket_against_the_connection_limit() {
 
 #[tokio::test]
 async fn commands_name_the_state_folder_they_cannot_use_and_status_reads_a_read_only_one() {
+    let _obeying = tether_scratch::obey_permissions();
     use std::os::unix::fs::PermissionsExt;
     use tether_hub::command::{Command, Settings, run};
     let folder = scratch("read-only-state");
@@ -2322,6 +2323,7 @@ fn keeps_one_host_and_one_token_for_the_mac_the_hub_runs_on() {
 
 #[tokio::test]
 async fn a_hub_that_cannot_start_says_which_folder_or_address_is_the_problem() {
+    let _obeying = tether_scratch::obey_permissions();
     use std::os::unix::fs::PermissionsExt;
     let config = |listen, state_dir| tether_hub::HubConfig {
         listen,

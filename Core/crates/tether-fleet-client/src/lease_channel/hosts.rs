@@ -561,8 +561,10 @@ mod tests {
 
     #[test]
     fn this_machine_knows_its_own_addresses() {
-        for own in ["127.0.0.1", "::1"] {
-            assert!(ThisMachine.is_own(own.parse().unwrap()), "{own}");
+        assert!(ThisMachine.is_own(Ipv4Addr::LOCALHOST.into()));
+        // A container can be without IPv6, and then has no such address.
+        if UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            assert!(ThisMachine.is_own(Ipv6Addr::LOCALHOST.into()));
         }
         let listed = interface_addresses().unwrap();
         assert!(listed.contains(&Ipv4Addr::LOCALHOST.into()), "{listed:?}");

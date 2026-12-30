@@ -65,12 +65,21 @@ impl Owner {
     }
 }
 
+/// The loopback addresses this machine has: a container can be without IPv6.
+fn families() -> impl Iterator<Item = Family> {
+    let has = |family: &Family| std::net::UdpSocket::bind((family.loopback(), 0)).is_ok();
+    let families: Vec<_> = Family::BOTH.into_iter().filter(has).collect();
+    assert!(families.contains(&Family::V4));
+    families.into_iter()
+}
+
 /// A port nothing listens on.
 async fn free_port() -> u16 {
+    let has_v6 = families().any(|family| family == Family::V6);
     loop {
         let first = listen(Family::V4, 0).await.unwrap();
         let port = first.local_addr().unwrap().port();
-        if listen(Family::V6, port).await.is_ok() {
+        if !has_v6 || listen(Family::V6, port).await.is_ok() {
             return port;
         }
     }
@@ -112,7 +121,7 @@ async fn only_the_held_simulators_processes_reach_a_reversed_port() {
     let port = free_port().await;
     let (arrivals, mut arriving) = mpsc::channel(8);
     device.simulator.reverse(port, arrivals).await.unwrap();
-    for family in Family::BOTH {
+    for family in families() {
         // Another process of the Mac: closed, and nobody hears of it.
         let mut stranger = TcpStream::connect((family.loopback(), port)).await.unwrap();
         let _ = stranger.write_all(b"GET / HTTP/1.1\r\n\r\n").await;
@@ -158,7 +167,11 @@ async fn two_simulators_share_a_port_and_each_reaches_its_own_client() {
 #[tokio::test]
 async fn a_port_something_on_the_mac_listens_on_is_refused() {
     let device = held(&Arc::default());
-    for address in ["127.0.0.1:0", "[::1]:0", "0.0.0.0:0", "[::]:0"] {
+    let addresses = families().flat_map(|family| match family {
+        Family::V4 => ["127.0.0.1:0", "0.0.0.0:0"],
+        Family::V6 => ["[::1]:0", "[::]:0"],
+    });
+    for address in addresses {
         let other = TcpListener::bind(address).await.unwrap();
         let port = other.local_addr().unwrap().port();
         let (arrivals, _arriving) = mpsc::channel(8);

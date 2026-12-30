@@ -1314,6 +1314,7 @@ async fn ask_fails(opener: &mux::Opener) -> bool {
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_cleanup_quarantines_the_device() {
+    let _obeying = tether_scratch::obey_permissions();
     use std::os::unix::fs::PermissionsExt;
     let folder = tempfile::tempdir().unwrap();
     let registry = registry(folder.path());
