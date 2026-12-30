@@ -741,7 +741,7 @@ export class Mirror {
     const info = this.info;
     if (!info) return null;
     const sizes = { requested: this.#requestedLongSide, encoded: Math.max(info.width, info.height) };
-    const pixelsPerPoint = hasAllPixels(sizes)
+    const pixelsPerPoint = info.direct || hasAllPixels(sizes)
       ? sizes.encoded / Math.max(info.pointWidth, info.pointHeight)
       : catalogEntry(this.#device)?.scale ?? null;
     return pixelExactScale(pixelsPerPoint, globalThis.devicePixelRatio);
@@ -1252,6 +1252,8 @@ export class Mirror {
   #checkSize({ settled = false }: { settled?: boolean } = {}): void {
     const screen = this.#screenRect;
     if (this.#sharingMicrophone || this.#recording || this.status !== 'live' || !this.info || !screen || this.#pendingResize !== null) return;
+    // A picture handed over in this page has all the pixels its app drew, whatever size is asked for.
+    if (this.info.direct) return;
     let wanted = wantedLongSide(Math.max(screen.width, screen.height) * this.#displayScale, globalThis.devicePixelRatio);
     let bothScreens = false;
     if (this.posture) {

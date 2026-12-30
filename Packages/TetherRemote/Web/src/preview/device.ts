@@ -207,9 +207,12 @@ export class Stream {
 
   info() {
     const { native, orientation } = this.device.display;
+    const direct = picturesInPage();
+    // An app in this page draws every pixel of the display. A server's screenshots have one a point.
+    const density = direct ? devicePixelRatio : 1;
     return {
-      streamId: this.id, deviceId: this.device.sim.id, codec: 'mjpeg', direct: picturesInPage(),
-      ...native, pointWidth: native.width, pointHeight: native.height, orientation,
+      streamId: this.id, deviceId: this.device.sim.id, codec: 'mjpeg', direct,
+      width: Math.round(native.width * density), height: Math.round(native.height * density), pointWidth: native.width, pointHeight: native.height, orientation,
       capabilities: { touch: true, multiTouch: false, keyboard: true, buttons: false, rotation: !this.device.duo },
     };
   }
