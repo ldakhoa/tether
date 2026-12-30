@@ -44,19 +44,6 @@
   margin-right: 8px;
 }
 
-.preview-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 36px;
-}
-
-.preview-row :is(span, code) {
-  color: var(--secondary-text);
-  font-variant-numeric: tabular-nums;
-}
-
 .preview-workspace #review-overlay > div:nth-child(2) > div {
   flex-wrap: wrap;
   justify-content: center;

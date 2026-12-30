@@ -122,9 +122,11 @@ def load_app(args, bundle):
             hashlib.sha256(page).hexdigest(), page, HTML_POLICY, None)
 
 
-def responses(bundle, app, review_token):
+def responses(bundle, app, review_token, device=None):
     kind, name, build, page, policy, notices = app
     config = {"kind": kind, "name": name, "build": build, "reviewToken": review_token}
+    if device:
+        config["device"] = {"iphone": "phone", "iphone-duo": "duo", "ipad": "tablet"}[device]
     files = {
         "/": (bundle.read("preview.html"), "text/html", TETHER_POLICY),
         "/preview.json": (json.dumps(config).encode(), "application/json", TETHER_POLICY),
@@ -132,6 +134,11 @@ def responses(bundle, app, review_token):
     }
     if notices:
         files["/licenses.txt"] = (notices, "text/plain", SANDBOX)
+    # A simulator installs a reference to this immutable build. Serving it by
+    # digest keeps a restarted server from launching different bytes in its place.
+    for path in ("/simulator", "/licenses.txt"):
+        if path in files:
+            files[f"/builds/{build}{path}"] = files[path]
     for item in bundle.namelist():
         if item.startswith("assets/") or item in ("THIRD-PARTY-LICENSES.txt", "LICENSE.txt"):
             files["/" + item] = (bundle.read(item), ASSET_TYPES[Path(item).suffix], TETHER_POLICY)
@@ -205,7 +212,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
 def serve(args, bundle):
     app = load_app(args, bundle)
     token = secrets.token_urlsafe(32) if args.reviews else None
-    files = responses(bundle, app, token)
+    files = responses(bundle, app, token, args.device)
     portal = portal_origin(args.portal_status, args.port)
     address = "0.0.0.0" if portal else "127.0.0.1"
     with ThreadingHTTPServer((address, args.port), PreviewHandler) as server:
@@ -236,6 +243,8 @@ def main():
     parser.add_argument("--build-id", help="required with --swift-port, from the runner's build command")
     parser.add_argument("--port", type=int, default=0, help="Tether port (default: free loopback port)")
     parser.add_argument("--name", help="app name in the title bar")
+    parser.add_argument("--device", choices=("iphone", "iphone-duo", "ipad"),
+                        help="start the selected browser simulator with this build installed")
     parser.add_argument("--reviews", type=Path, help="allow explicit review saves to a private directory")
     parser.add_argument("--portal-status", type=Path, help="fresh private status for an owner-only HTTP preview")
     args = parser.parse_args()

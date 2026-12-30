@@ -1,20 +1,24 @@
 // A separate entry point. This page never pairs, opens a device socket or loads a native tool.
+import '../themeBoot.ts';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CSPProvider } from '@base-ui/react/csp-provider';
-import { X } from 'lucide-react';
+import { usePanelWidth } from '../ui/usePanelWidth.ts';
 import { DEFAULT_DESIGN_TOOLS, DesignSurface, MeasureLayer } from '../components/DesignSurface.tsx';
-import { DesignToolsPopover } from '../components/DesignToolsPopover.tsx';
+import { DesignToolsContent, DesignToolsPopover } from '../components/DesignToolsPopover.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { ZoomButtons } from '../components/ZoomButtons.tsx';
 import { zoomInScale, zoomOutScale } from '../lib/frame.ts';
 import { isEditableTarget } from '../lib/shortcuts.ts';
-import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
-import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip, MacTooltipProvider } from '../ui/MacTooltip.tsx';
-import type { DesignToolsState, Rect, Size } from '../types.ts';
-import { PreviewReview, ReviewNotes } from './PreviewReview.tsx';
-import { displaySearch, layoutFor, reloadSearch, type DeviceSize, type Sheet, type Source } from './preview.ts';
+import type { DesignToolsState, Size } from '../types.ts';
+import { ReviewNotes, usePreviewReview } from './PreviewReview.tsx';
+import { PreviewInspector, PreviewSettings } from './PreviewInspector.tsx';
+import { PreviewFrames, screenRadius } from './PreviewFrames.tsx';
+import { PreviewSidebar } from './PreviewSidebar.tsx';
+import { models, swiftDisplay } from './simulators.ts';
+import { readSource, useSimulators } from './useSimulators.ts';
+import { layoutFor, viewerChange, type Sheet, type Source } from './preview.ts';
 import icon from '../favicon.png';
 import './preview.css';
 
@@ -29,35 +33,42 @@ function Tool({ label, onClick, children, pressed, disabled }: {
   );
 }
 
-function box({ x, y, width, height }: Rect) {
-  return { left: x, top: y, width, height };
-}
-
-async function readSource(): Promise<Source> {
-  const response = await fetch('/preview.json', { cache: 'no-store' });
-  if (!response.ok) throw new Error();
-  return response.json();
-}
-
 function Workspace({ source }: { source: Source }) {
   const swift = source.kind === 'swift';
   const stage = useRef<HTMLDivElement>(null);
   const viewer = useRef<HTMLIFrameElement>(null);
   const [space, setSpace] = useState<Size>({ width: 0, height: 0 });
-  const [device, setDevice] = useState<DeviceSize>('phone');
-  const [landscape, setLandscape] = useState(false);
-  const [frame, setFrame] = useState(true);
-  const [inspector, showInspector] = useState(() => matchMedia('(min-width: 940px)').matches);
+  const [inspector, showInspector] = useState(() => matchMedia('(min-width: 700px)').matches);
+  const [activeTab, showTab] = useState('settings');
+  const [inspectorWidth, resizeInspector] = usePanelWidth('inspector', 'tether.preview.inspectorWidth');
+  const [sidebarWidth, resizeSidebar] = usePanelWidth('sidebar', 'tether.preview.sidebarWidth');
+  const [wide, setWide] = useState(() => matchMedia('(min-width: 1100px)').matches);
+  const [sidebar, showSidebar] = useState(wide);
   const [compact, setCompact] = useState(() => matchMedia('(max-width: 560px)').matches);
   const [zoom, setZoom] = useState<number | null>(null);
   const [locked, lockSize] = useState<Size | null>(null);
   const [tools, setTools] = useState(DEFAULT_DESIGN_TOOLS);
   const [reviewing, setReviewing] = useState(false);
-  const [editId, setEditId] = useState<string | null>(null);
   const [sheets, setSheets] = useState<Record<string, Sheet>>({});
-  const [search, setSearch] = useState(() => swift ? displaySearch(location.search) : '');
-  const [generation, restart] = useState(0);
-  const [error, setError] = useState('');
+  const sims = useSimulators(source, resetStage);
+  const { active, running, log, loading, error, logs } = sims;
+  const { model: device, landscape, folded, frame, search, generation } = active;
+
+  useEffect(() => {
+    const media = matchMedia('(min-width: 1100px)');
+    const update = () => { setWide(media.matches); showSidebar(media.matches); };
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  function resetStage() {
+    setReviewing(false);
+    changeTools({ measuring: false });
+    lockSize(null);
+    setZoom(null);
+    stage.current?.scrollTo(0, 0);
+    if (!matchMedia('(min-width: 1100px)').matches) showSidebar(false);
+  }
 
   useEffect(() => {
     const media = matchMedia('(max-width: 560px)');
@@ -70,28 +81,46 @@ function Workspace({ source }: { source: Source }) {
     const element = stage.current!;
     const measure = () => {
       const { clientWidth: width, clientHeight: height } = element;
-      if (width && height) setSpace({ width, height });
+      if (width && height) setSpace(prev => prev.width === width && prev.height === height ? prev : { width, height });
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     measure();
     return () => observer.disconnect();
-  }, []);
+  // Refit before paint when either sidebar changes. A phone tap immediately
+  // after closing the bottom inspector should hit the newly visible control.
+  }, [inspector, sidebar, wide]);
 
   useEffect(() => {
     const url = tools.comparisonUrl;
     return () => { if (url) URL.revokeObjectURL(url); };
   }, [tools.comparisonUrl]);
 
-  const { viewport, layout } = layoutFor(space, swift ? null : device, landscape, frame, zoom, locked);
+  const { viewport, layout } = layoutFor(space, swift ? null : device, landscape, frame, zoom, locked, folded);
   const scale = layout?.scale ?? 1;
-  const radius = (layout?.screenRadius ?? 0) + 'px';
+  const radius = screenRadius(layout);
   const screen = layout?.screen;
   const dimensions = viewport.width + ' × ' + viewport.height;
-  const label = swift ? 'SwiftUI viewer' : device === 'phone' ? 'iPhone' : 'iPad';
-  const sheetKey = [generation, label, dimensions].join('/');
-  const sheet = sheets[sheetKey] ?? { layout: swift ? label + search : label, viewport, notes: [] };
-  const interacting = !reviewing && !tools.measuring;
+  const label = swift ? swiftDisplay(search) : device === 'duo' ? 'iPhone Duo · ' + (folded ? 'Cover' : 'Inner') : models[device];
+  const sheetKey = [active.id, generation, label, search, dimensions].join('/');
+  const layoutName = (active.id === 'quick' || label.startsWith(active.name + ' · ') || label === active.name
+    ? '' : active.name + ' · ') + label + search;
+  const sheet = sheets[sheetKey] ?? { layout: layoutName, viewport, notes: [] };
+  const simulatorSheets = Object.entries(sheets).filter(([key]) => key.startsWith(active.id + '/'));
+  const busy = reviewing || tools.measuring || loading;
+  const interacting = running && !busy;
+
+  function fold() {
+    sims.update({ folded: !folded, landscape: folded });
+    resize(null);
+    log(folded ? 'Opened the inner display.' : 'Switched to the cover display.');
+  }
+
+  function rotate() {
+    sims.update({ landscape: !landscape });
+    resize(null);
+    log(landscape ? 'Rotated to portrait.' : 'Rotated to landscape.');
+  }
 
   function changeTools(patch: Partial<DesignToolsState>) {
     setTools(prev => ({ ...prev, ...patch }));
@@ -102,43 +131,41 @@ function Workspace({ source }: { source: Source }) {
     setZoom(next);
   }
 
-  function markUp(id: string | null) {
+  function markUp() {
     changeTools({ measuring: false });
     if (swift) lockSize(viewport);
     setZoom(null);
     stage.current?.scrollTo(0, 0);
-    setEditId(id);
+    showTab('review');
     setReviewing(true);
-    if (!matchMedia('(min-width: 940px)').matches) showInspector(false);
+    showInspector(matchMedia('(min-width: 700px)').matches);
+    log('Started markup.');
   }
 
   function finishReview() {
     setReviewing(false);
-    if (sheet.notes.length) showInspector(true);
+    if (sheet.notes.length) { showTab('review'); showInspector(true); }
     else if (swift) lockSize(null);
   }
 
-  async function reload(next: string) {
-    try {
-      const current = await readSource();
-      if (current.build !== source.build || current.kind !== source.kind) {
-        setError('A different build is available. Save your notes, then refresh this page.');
-        return;
-      }
-      setError('');
-      setSearch(next);
-      restart(n => n + 1);
-      if (!zoom) lockSize(null);
-    } catch {
-      setError('Could not reach Tether. The current preview is still open.');
-    }
+  const review = usePreviewReview({
+    sheet, reviewing, onStart: markUp, onDone: finishReview,
+    onChange: notes => setSheets(prev => ({ ...prev, [sheetKey]: { ...sheet, notes } })),
+  });
+
+  function reload(next = search) {
+    if (busy) return;
+    if (!zoom) lockSize(null);
+    void sims.launch(active, next);
   }
 
   useEffect(() => {
     if (!swift || !interacting) return;
     const receive = (event: MessageEvent) => {
-      const next = reloadSearch(event, viewer.current?.contentWindow ?? null, navigator.userActivation?.isActive);
-      if (next !== null) void reload(next);
+      const change = viewerChange(event, viewer.current?.contentWindow ?? null, navigator.userActivation?.isActive);
+      if (!change) return;
+      if (change.reload) reload(change.search);
+      else if (change.search !== search) sims.update({ search: change.search });
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
@@ -146,9 +173,21 @@ function Workspace({ source }: { source: Source }) {
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (!interacting || event.defaultPrevented || isEditableTarget(event.target)) return;
+      if (event.defaultPrevented || isEditableTarget(event.target)) return;
+      if (document.querySelector('dialog[open]')) return;
+      if (event.code === 'KeyS' && event.ctrlKey && event.metaKey) {
+        event.preventDefault();
+        showSidebar(!sidebar);
+        return;
+      }
+      if (event.code === 'KeyI' && event.altKey && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        showInspector(!inspector);
+        return;
+      }
+      if (busy) return;
       if (event.key === 'Escape' && inspector) { showInspector(false); return; }
-      if (!event.metaKey && !event.ctrlKey) return;
+      if (!running || (!event.metaKey && !event.ctrlKey)) return;
       switch (event.key) {
         case '0': resize(null); break;
         case '1': resize(1); break;
@@ -161,6 +200,14 @@ function Workspace({ source }: { source: Source }) {
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   });
+
+  const design = {
+    viewport: true, state: tools, onChange: changeTools,
+    onPickComparison: (file: File) => changeTools({
+      comparisonUrl: URL.createObjectURL(file), comparisonName: file.name, comparisonVisible: true,
+    }),
+    onClearComparison: () => changeTools({ comparisonUrl: null, comparisonName: '' }),
+  };
 
   const zoomButtons = (
     <div className="capsule titlebar-capsule" aria-label="Zoom" role="group">
@@ -175,35 +222,42 @@ function Workspace({ source }: { source: Source }) {
     <MacTooltipProvider>
       <div className="preview-workspace flex flex-col h-full">
         <header className="preview-bar flex items-center gap-2 px-3 py-2 shrink-0">
+          <MacTooltip label={sidebar ? 'Hide Sidebar' : 'Show Sidebar'} shortcut="⌃⌘S">
+            <button className="glass-button" type="button" id="button-sidebar" aria-controls="sidebar"
+              aria-expanded={sidebar} aria-label={sidebar ? 'Hide Devices' : 'Show Sidebar'} onClick={() => showSidebar(!sidebar)}>
+              <Icon name="sidebar" />
+            </button>
+          </MacTooltip>
           <img src={icon} className="size-8 max-[420px]:hidden" alt="" />
           <div className="min-w-0 mr-auto leading-tight">
             <h1 className="font-semibold truncate">{source.name}</h1>
-            <p className="text-[11px] text-secondary truncate">Tether Preview</p>
+            <p className="text-[11px] text-secondary truncate">{active.id === 'quick' ? 'Tether Preview' : active.name}</p>
           </div>
           {!compact && zoomButtons}
           <div className="capsule titlebar-capsule">
+            {!swift && device === 'duo' && (
+              <Tool label={folded ? 'Unfold' : 'Fold'} disabled={!interacting} onClick={fold}>
+                <Icon name={folded ? 'fold-open' : 'fold-closed'} />
+              </Tool>
+            )}
             {!swift && (
-              <Tool label="Rotate" disabled={!interacting} onClick={() => { setLandscape(!landscape); resize(null); }}>
+              <Tool label="Rotate" disabled={!interacting} onClick={rotate}>
                 <Icon name="rotate" />
               </Tool>
             )}
-            <Tool label="Reload App" disabled={!interacting} onClick={() => void reload(search)}>
+            <Tool label={running ? 'Reload App' : 'Launch App'} disabled={busy} onClick={() => reload()}>
               <Icon name="refresh" />
             </Tool>
           </div>
           <div className="capsule titlebar-capsule">
-            <DesignToolsPopover viewport state={tools} disabled={reviewing} onChange={changeTools}
-              onPickComparison={file => changeTools({
-                comparisonUrl: URL.createObjectURL(file), comparisonName: file.name, comparisonVisible: true,
-              })}
-              onClearComparison={() => changeTools({ comparisonUrl: null, comparisonName: '' })} />
-            <Tool label="Mark Up Preview" pressed={reviewing}
-              onClick={() => reviewing ? finishReview() : markUp(null)}>
+            <DesignToolsPopover {...design} disabled={!running || reviewing} />
+            <Tool label="Mark Up Preview" pressed={reviewing} disabled={!running || loading}
+              onClick={() => reviewing ? finishReview() : review.begin()}>
               <Icon name="review" />
             </Tool>
           </div>
           <MacTooltip label={inspector ? 'Hide Inspector' : 'Show Inspector'}>
-            <button className="glass-button" type="button" aria-label="Inspector" aria-controls="preview-inspector"
+            <button className="glass-button" type="button" aria-label="Inspector" id="button-tools" aria-controls="tools"
               aria-expanded={inspector} onClick={() => showInspector(!inspector)}>
               <Icon name="inspector" />
             </button>
@@ -211,42 +265,30 @@ function Workspace({ source }: { source: Source }) {
         </header>
 
         {error && <p role="alert" className="text-center p-2 text-error">{error}</p>}
-        <div className="window min-h-0 flex-1">
+        <div className="window min-h-0 flex-1" data-compact={String(!wide)}
+          data-sidebar={sidebar ? (wide ? 'shown' : 'popover') : 'hidden'}
+          style={{ '--sidebar-width': sidebarWidth + 'px', '--inspector-width': inspectorWidth + 'px' } as CSSProperties}>
+          <PreviewSidebar list={sims.list} active={active} busy={busy} shown={sidebar} drawer={!wide}
+            onHide={() => showSidebar(false)} onResize={resizeSidebar} onSelect={sims.select} onStart={sims.boot}
+            onCreate={sims.create} onShutdown={() => sims.stop(true)}
+            onRemove={() => {
+              setSheets(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => !key.startsWith(active.id + '/'))));
+              sims.remove();
+            }}
+            onSettings={() => { showInspector(true); showTab('settings'); if (!wide) showSidebar(false); }} />
           <main className="flex flex-1 min-h-0 min-w-0 flex-col">
             <div ref={stage} className="preview-stage relative flex-1 min-h-0 min-w-0">
               {layout && screen && (
-                <div className="relative" style={{
-                  width: Math.max(space.width, layout.body.x * 2 + layout.body.width),
-                  height: Math.max(space.height, layout.body.y * 2 + layout.body.height),
-                }}>
-                  {!swift && frame && (
-                    <div className="device-body" aria-hidden style={{
-                      ...box(layout.body), '--band': layout.band + 'px',
-                      '--body-radius': layout.bodyRadius + 'px',
-                      '--glass-radius': layout.bodyRadius - layout.band + 'px',
-                    } as CSSProperties} />
-                  )}
-                  <div className="absolute overflow-clip" style={{ ...box(screen), borderRadius: radius }}>
-                    <iframe ref={viewer} key={generation} title={source.name + ' preview'} sandbox="allow-scripts"
-                      referrerPolicy="no-referrer" src={'/simulator' + search} inert={!interacting}
-                      style={{ width: viewport.width, height: viewport.height, transform: 'scale(' + scale + ')' }}
-                      onLoad={event => {
-                        if (document.activeElement === document.body) event.currentTarget.focus({ preventScroll: true });
-                      }} />
-                  </div>
-                  {layout.cutout && <div className="device-cutout" data-kind={layout.cutoutKind}
-                    style={{ ...box(layout.cutout), transform: 'rotate(' + layout.turns * 90 + 'deg)' }} />}
+                <PreviewFrames items={sims.list.items} active={active} source={source} space={space} layout={layout}
+                  viewport={viewport} viewer={viewer} interacting={interacting} busy={busy}
+                  onLaunch={() => reload()} onLoad={() => log(label + ' viewer loaded · ' + dimensions + ' px.')}>
                   <DesignSurface designTools={tools} screenRect={screen} screenRadius={radius} uprightPoints={viewport} />
                   {tools.measuring && (
                     <MeasureLayer key={sheetKey} screenRect={screen} uprightPoints={viewport} unit="px"
                       onStop={() => changeTools({ measuring: false })} />
                   )}
-                  {reviewing && (
-                    <PreviewReview key={sheetKey} sheet={sheet} rect={screen} radius={radius}
-                      editId={editId} onDone={finishReview}
-                      onChange={notes => setSheets(prev => ({ ...prev, [sheetKey]: { ...sheet, notes } }))} />
-                  )}
-                </div>
+                  {reviewing && review.overlay(screen, radius)}
+                </PreviewFrames>
               )}
             </div>
             <footer className="preview-footer flex gap-2 px-3 items-center justify-center shrink-0">
@@ -259,45 +301,26 @@ function Workspace({ source }: { source: Source }) {
             </footer>
           </main>
 
-          <aside className="inspector" id="preview-inspector" aria-label="Preview Inspector" hidden={!inspector}>
-            <div className="flex items-center justify-between px-4 py-2">
-              <h2 className="text-[13px] font-semibold">Inspector</h2>
-              <button type="button" className="capsule-button" aria-label="Close Inspector" onClick={() => showInspector(false)}>
-                <X size={15} />
-              </button>
-            </div>
-            <div className="flex flex-col px-3 pb-4 gap-4 overflow-y-auto thin-scroll text-[12px]">
-              <MacSection title="Display">
-                <div className="px-2.5 divide-y divide-separator">
-                  {swift ? (
-                    <p className="py-2.5 text-secondary">Choose a device and orientation inside the SwiftUI viewer. Measurements include the viewer controls.</p>
-                  ) : (
-                    <>
-                      <div className="py-2">
-                        <MacSegmentedControl<DeviceSize> ariaLabel="Device" value={device} disabled={!interacting}
-                          options={[{ value: 'phone', label: 'iPhone' }, { value: 'tablet', label: 'iPad' }]}
-                          onChange={size => { setDevice(size); resize(null); }} />
-                      </div>
-                      <div className="preview-row">
-                        Device Frame
-                        <MacSwitch ariaLabel="Device Frame" checked={frame} onCheckedChange={setFrame} />
-                      </div>
-                    </>
-                  )}
-                  <div className="preview-row">Viewport <span>{dimensions} px</span></div>
-                  {compact && <div className="preview-row py-2">Zoom {zoomButtons}</div>}
-                </div>
-              </MacSection>
-              <ReviewNotes source={source} current={sheet} sheets={Object.values(sheets)} onEdit={markUp} />
-              <MacSection title="App">
-                <div className="px-2.5 divide-y divide-separator">
-                  <div className="preview-row">Source <span>{swift ? 'SwiftUI · WebAssembly' : source.kind === 'demo' ? 'WebAssembly sample' : 'Local HTML'}</span></div>
-                  <div className="preview-row">Build <code title={source.build}>{source.build.slice(0, 12)}</code></div>
-                  {swift && <a className="preview-row text-accent-text" target="_blank" rel="noreferrer" href="/licenses.txt">Preview licenses</a>}
-                </div>
-              </MacSection>
-            </div>
-          </aside>
+          <PreviewInspector shown={inspector} activeTab={activeTab} showTab={showTab} onResizeStart={resizeInspector}
+            source={source} target={active} running={running} busy={busy}
+            launch={() => reload()} quit={() => sims.stop(false)} shutdown={() => sims.stop(true)}
+            label={label} dimensions={dimensions} scale={scale} logs={logs}
+            settings={(
+              <PreviewSettings swift={swift} target={active} onFold={fold} disabled={!interacting} landscape={landscape}
+                rotate={rotate} frame={frame} setFrame={frame => sims.update({ frame })} dimensions={dimensions} zoomButtons={compact && zoomButtons}
+                changeDevice={size => {
+                  sims.update({ model: size, folded: false, landscape: size === 'duo' });
+                  resize(null);
+                  log('Switched to ' + models[size] + '.');
+                }}
+                design={running && !reviewing
+                  ? <DesignToolsContent {...design} />
+                  : <p className="text-[12px] text-secondary">{reviewing ? 'Finish marking up to use design tools.' : 'Launch the app to use design tools.'}</p>} />
+            )}
+            review={(
+              <ReviewNotes key={active.id} source={source} current={sheet} sheets={simulatorSheets.map(([, value]) => value)}
+                review={review} reviewing={reviewing} running={running && !loading} log={log} />
+            )} />
         </div>
       </div>
     </MacTooltipProvider>

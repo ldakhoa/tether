@@ -35,7 +35,7 @@ import { DestructiveButton, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
-import { MacSwitch } from '../ui/MacSwitch.tsx';
+import { SettingLabel, SettingSwitch } from './InspectorRows.tsx';
 import { GlassAppearance, GlassControls } from '../ui/WindowGlass.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { EmulatorEvents } from './EmulatorEvents.tsx';
@@ -393,15 +393,6 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
   );
 }
 
-function SettingLabel({ icon, label }: { icon: string; label: string }) {
-  return (
-    <span className="inline-flex items-center gap-2 min-w-0" data-lg-ignore="">
-      <Icon name={icon} className="icon w-[15px] h-[15px] text-secondary" />
-      <span className="text-[12px] text-primary truncate">{label}</span>
-    </span>
-  );
-}
-
 function SettingRow({ icon, label, setting, editable, busy, isAndroid, isTextSize, mode, segmented, onApply }: {
   icon: string;
   label: string;
@@ -499,17 +490,7 @@ function SettingRow({ icon, label, setting, editable, busy, isAndroid, isTextSiz
       </div>
     );
   }
-  return (
-    <div className="flex items-center justify-between gap-2 min-h-[35px] py-1">
-      <SettingLabel icon={icon} label={label} />
-      <MacSwitch
-        ariaLabel={label}
-        checked={value === true}
-        disabled={busy}
-        onCheckedChange={(checked) => onApply(checked)}
-      />
-    </div>
-  );
+  return <SettingSwitch icon={icon} label={label} value={value === true} busy={busy} onApply={onApply} />;
 }
 
 function ChoiceSliderSetting({ icon, label, value, choices, busy, isAndroid, isTextSize, onApply }: {

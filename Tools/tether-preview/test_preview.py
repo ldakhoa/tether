@@ -69,6 +69,24 @@ class AppTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name)
 
+    def test_simulator_presets_use_the_same_build_and_licenses(self):
+        bundle = Mock()
+        bundle.namelist.return_value = []
+        bundle.read.return_value = b"preview"
+        app = ("swift", "Rounds", BUILD, PAGE, preview.SANDBOX, NOTICES)
+        for device, model in ((None, None), ("iphone", "phone"), ("iphone-duo", "duo"), ("ipad", "tablet")):
+            with self.subTest(device=device):
+                files = preview.responses(bundle, app, None, device)
+                config = json.loads(files["/preview.json"][0])
+                self.assertEqual(config.get("device"), model)
+                self.assertEqual(config["build"], BUILD)
+                for path in ("/simulator", "/licenses.txt"):
+                    self.assertIs(files[f"/builds/{BUILD}{path}"], files[path])
+                    self.assertNotIn("/builds/" + "0" * 64 + path, files)
+        other = ("demo", "Lakeside", BUILD, PAGE, preview.HTML_POLICY, None)
+        files = preview.responses(bundle, other, None, "iphone-duo")
+        self.assertNotIn(f"/builds/{BUILD}/licenses.txt", files)
+
     def test_html_is_one_regular_file(self):
         page = self.folder / "Counter.html"
         page.write_bytes(PAGE)
@@ -110,10 +128,10 @@ class AppTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fresh"):
             preview.portal_origin(path, 3000)
 
-    def request(self, path, host="localhost:3000", review=None, token="test", origin="http://localhost:3000"):
+    def request(self, path, head=False, host="localhost:3000", review=None, token="test", origin="http://localhost:3000"):
         server = SimpleNamespace(hosts={"localhost:3000": "http://localhost:3000"}, reviews=self.folder,
                                  build=BUILD, review_token="test", files={"/simulator": (PAGE, "text/html", preview.SANDBOX)})
-        method, body = ("GET", b"") if review is None else ("POST", json.dumps(review).encode())
+        method, body = ("HEAD" if head else "GET", b"") if review is None else ("POST", json.dumps(review).encode())
         raw = (f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n"
                f"X-Tether-Review: {token}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n")
         sock = Mock()
@@ -124,6 +142,8 @@ class AppTests(unittest.TestCase):
 
     def test_only_selected_content_is_available(self):
         self.assertEqual(self.request("/simulator?device=tablet"), (200, PAGE))
+        self.assertEqual(self.request("/simulator", head=True), (200, b""))
+        self.assertEqual(self.request("/builds/other/simulator", head=True), (404, b""))
         self.assertEqual(self.request("/simulator", host="example.com")[0], 403)
         for path in ("/app.wasm", "/config.json", "/../preview.py", "/ws", "/reviews"):
             self.assertEqual(self.request(path)[0], 404)

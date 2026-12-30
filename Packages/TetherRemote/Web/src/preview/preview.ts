@@ -1,4 +1,4 @@
-import { BARE_SHAPE, frameLayout, frameShape, placeholderScreenSize } from '../lib/frame.ts';
+import { APPLE_FOLDABLE_COVER_SIZE, BARE_SHAPE, frameLayout, frameShape, placeholderScreenSize } from '../lib/frame.ts';
 import type { DraftReviewNote } from '../lib/review.ts';
 import type { Size } from '../types.ts';
 
@@ -7,9 +7,10 @@ export interface Source {
   name: string;
   build: string;
   reviewToken: string | null;
+  device?: DeviceSize;
 }
 
-export type DeviceSize = 'phone' | 'tablet';
+export type DeviceSize = 'phone' | 'tablet' | 'duo';
 export interface Sheet {
   viewport: Size;
   layout: string;
@@ -28,22 +29,30 @@ export function displaySearch(layout: string): string {
   return accepted.size ? '?' + accepted.toString() : '';
 }
 
-export function reloadSearch(event: Pick<MessageEvent, 'source' | 'origin' | 'data'>,
-  viewer: Window | null, userActive: boolean): string | null {
-  if (!viewer || event.source !== viewer || event.origin !== 'null' || !userActive) return null;
+export function viewerChange(event: Pick<MessageEvent, 'source' | 'origin' | 'data'>,
+  viewer: Window | null, userActive: boolean) {
+  if (!viewer || event.source !== viewer || event.origin !== 'null') return null;
   const message = event.data;
-  if (message?.type !== 'swift-preview:device' || message.reload !== true
+  if (message?.type !== 'swift-preview:device' || typeof message.reload !== 'boolean'
     || typeof message.layout !== 'string' || message.layout.length > 256) return null;
-  return displaySearch(message.layout);
+  // The viewer reports a change as soon as the user selects a display. A
+  // relaunch additionally requires a user gesture in this window or the frame.
+  if (message.reload && !userActive) return null;
+  return { reload: message.reload as boolean, search: displaySearch(message.layout) };
 }
 
 // Swift previews include their own device picker and bezel. Give that viewer the
 // whole stage. A standalone app instead gets the same body and fit as the mirror.
 export function layoutFor(view: Size, device: DeviceSize | null, landscape: boolean,
-  frame: boolean, zoom: number | null, locked: Size | null) {
-  const native = device ? placeholderScreenSize({ platform: device === 'phone' ? 'ios' : 'ipadOs' }) : locked ?? view;
+  frame: boolean, zoom: number | null, locked: Size | null, folded = false) {
+  const duo = device === 'duo';
+  // Tether's Duo inner display is 951 × 669 when open in landscape. The native
+  // geometry is portrait so the hinge and asymmetric cover radii rotate with it.
+  const native = duo ? (folded ? APPLE_FOLDABLE_COVER_SIZE : { width: 669, height: 951 })
+    : device ? placeholderScreenSize({ platform: device === 'phone' ? 'ios' : 'ipadOs' }) : locked ?? view;
   const framed = device && frame;
-  const shape = framed ? frameShape(device === 'phone' ? 'phoneWithIsland' : 'tablet', native.width, native.height) : BARE_SHAPE;
+  const family = duo ? (folded ? 'foldableCover' : 'foldableInner') : device === 'phone' ? 'phoneWithIsland' : 'tablet';
+  const shape = framed ? frameShape(family, native.width, native.height) : BARE_SHAPE;
   const turns = device && landscape ? 1 : 0;
   const viewport = turns ? { width: native.height, height: native.width } : native;
   const layout = frameLayout(shape, native.width, native.height, turns, view.width, view.height,
