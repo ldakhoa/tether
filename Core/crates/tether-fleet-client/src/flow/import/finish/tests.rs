@@ -412,3 +412,217 @@ fn a_program_reads_and_writes_one_line_per_turn_and_its_end_is_an_error() {
         json!({"version":1,"system":"rules","message":"line one\nline two"})
     );
 }
+
+#[test]
+fn swift_initializers_bind_only_executable_app_selections() {
+    use super::super::code::swift_app_mismatch;
+    let matching = r#"
+        // let app = XCUIApplication(bundleIdentifier: "com.example.Other")
+        /* XCUIApplication(bundleIdentifier: "com.example.Other") */
+        let note = "XCUIApplication(bundleIdentifier: \"com.example.Other\")"
+        let defaultApp = XCUIApplication()
+        let defaultViaInit = XCUIApplication.init()
+        var typed: XCUIApplication!
+        typed = .init()
+        typed = .init(bundleIdentifier: "com.example.Notes")
+        typed = .init(
+            bundleIdentifier: "com.example.Notes")
+        unrelated = .init(other: "something")
+        // typed = .init(bundleIdentifier: "com.example.Other")
+        let notes: XCUIApplication = .init(bundleIdentifier: "com.example.Notes")
+        let again: XCUIApplication = XCUIApplication()
+        launch(app: XCUIApplication(bundleIdentifier: "com.example.Notes"))
+        let explicit = XCUIApplication . init (bundleIdentifier: "com.example.Notes")
+        private let app = XCUIApplication(bundleIdentifier: "com.example.Notes") // selected
+    "#;
+    assert!(!swift_app_mismatch(matching, APP));
+    for other in [
+        r#"let other = XCUIApplication ( bundleIdentifier : "com.example.Other" )"#,
+        r#"let app = XCUIApplication(bundleIdentifier: "com.example.Other") /* active */"#,
+        r#"let app = XCUIApplication.init(bundleIdentifier: "com.example.Other")"#,
+        r#"typed = .init(bundleIdentifier: "com.example.Other")"#,
+        r#"typed = .init(
+            bundleIdentifier: "com.example.Other")"#,
+        "typed = .init(bundleIdentifier: unknown)",
+        r#"let app: XCUIApplication = .init(bundleIdentifier: "com.example.Other")"#,
+        r#"launch(app: XCUIApplication(bundleIdentifier: "com.example.Other"))"#,
+        r#"let app: XCUIApplication = XCUIApplicationAlias(bundleIdentifier: "com.example.Other")"#,
+        r#"let app = XCUIApplication . init (bundleIdentifier: "com.example.Other")"#,
+        r#"let app = XCUIApplication /* annotated */ (bundleIdentifier: "com.example.Other")"#,
+        r#"let app = XCUIApplication.init /* annotated */ (bundleIdentifier: "com.example.Other")"#,
+        r#"let app = XCUIApplication
+            .init(bundleIdentifier: "com.example.Other")"#,
+        "let app = XCUIApplication(bundleIdentifier: unknown)",
+        "let app = XCUIApplication(\n    bundleIdentifier: other)",
+    ] {
+        assert!(
+            swift_app_mismatch(&format!("{matching}\n{other}"), APP),
+            "{other}"
+        );
+    }
+}
+
+#[test]
+fn a_disabled_swift_method_does_not_block_an_independent_sibling() {
+    let temp = tempfile::tempdir_in(".").unwrap();
+    let base = Path::new(temp.path().file_name().unwrap());
+    let paths = files::Paths {
+        source: base.join("Notes.swift"),
+        flow: base.join("Notes.yaml"),
+        report: base.join("Notes.report.json"),
+    };
+    std::fs::write(
+        &paths.source,
+        r#"import XCTest
+class Notes: XCTestCase {
+    let app = XCUIApplication()
+    override func setUp() {
+        app.launch()
+        XCTAssertTrue(app.buttons["home"].exists)
+    }
+    func testIgnored() {
+        /* disabled */ if ready {
+            XCTAssertTrue(app.buttons["missing"].exists)
+        }
+    }
+    func testVisible() {
+        // try XCTSkipIf(true)
+        XCTAssertTrue(app.buttons["open"].exists)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut cases = Vec::new();
+    super::super::code::review(paths, "xcuitest", |outcome| {
+        let mut units = units::units(&outcome).unwrap();
+        assert_eq!(units.len(), 1);
+        cases.push((units.pop().unwrap(), outcome.report["draft"].is_object()));
+        Ok(())
+    })
+    .unwrap();
+    let [(ignored, false), (visible, true)] = cases.as_slice() else {
+        panic!("expected one stopped method and one draft");
+    };
+    assert!(ignored.manual);
+    assert!(!visible.manual);
+    assert_eq!(visible.test, "Notes.testVisible");
+    assert_eq!(
+        visible.assertions.keys().copied().collect::<Vec<_>>(),
+        [6, 15]
+    );
+    assert!(!visible.source.contains("missing"));
+}
+
+#[test]
+fn swift_checks_must_be_executable_and_have_distinct_origins() {
+    let temp = tempfile::tempdir_in(".").unwrap();
+    let base = Path::new(temp.path().file_name().unwrap());
+    let paths = files::Paths {
+        source: base.join("Notes.swift"),
+        flow: base.join("Notes.yaml"),
+        report: base.join("Notes.report.json"),
+    };
+    std::fs::write(
+        &paths.source,
+        r#"import XCTest
+class Notes: XCTestCase {
+    let app = XCUIApplication()
+    func testExample() {
+        let sample = "XCTAssertTrue(value)"
+    }
+    func testComment() {
+        app.launch() // XCTAssertTrue(value)
+    }
+    func testCombined() {
+        XCTAssertTrue(first); XCTAssertTrue(second)
+    }
+    func testReal() {
+        XCTAssertEqual(label, "XCTAssertEqual(a, b)") // XCTAssertTrue(false)
+    }
+    func testUnwrap() throws {
+        _ = try XCTUnwrap(result)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut cases = Vec::new();
+    super::super::code::review(paths, "xcuitest", |outcome| {
+        let mut units = units::units(&outcome).unwrap();
+        assert_eq!(units.len(), 1);
+        let unit = units.pop().unwrap();
+        cases.push((
+            unit.test,
+            unit.manual,
+            outcome.report["assertions"]["source"].as_u64().unwrap(),
+        ));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        cases,
+        [
+            ("Notes.testExample".to_owned(), true, 0),
+            ("Notes.testComment".to_owned(), true, 0),
+            ("Notes.testCombined".to_owned(), true, 2),
+            ("Notes.testReal".to_owned(), false, 1),
+            ("Notes.testUnwrap".to_owned(), false, 1),
+        ]
+    );
+}
+
+#[test]
+fn swift_extended_strings_cannot_create_or_conceal_source_checks() {
+    let temp = tempfile::tempdir_in(".").unwrap();
+    let base = Path::new(temp.path().file_name().unwrap());
+    for (statement, expected) in [
+        (r#"_ = "Current selection \(provider.current())""#, 0),
+        (r###"_ = #"tag " XCTAssertTrue(false) " text"#"###, 0),
+        (
+            r###"_ = ##"tag " // "##; XCTAssertFalse(app.buttons["error"].exists)"###,
+            1,
+        ),
+        (
+            r###"_ = #"tag " /* "#; XCTAssertFalse(app.buttons["error"].exists)"###,
+            1,
+        ),
+    ] {
+        let paths = files::Paths {
+            source: base.join("Notes.swift"),
+            flow: base.join("Notes.yaml"),
+            report: base.join("Notes.report.json"),
+        };
+        std::fs::write(
+            &paths.source,
+            format!(
+                r#"import XCTest
+class Notes: XCTestCase {{
+    let app = XCUIApplication()
+    func testExample() {{
+        app.launch()
+        XCTAssertTrue(app.buttons["home"].exists)
+        {statement}
+    }}
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let mut seen = 0;
+        super::super::code::review(paths, "xcuitest", |outcome| {
+            let units = units::units(&outcome).unwrap();
+            assert_eq!(units.len(), 1);
+            assert!(units[0].manual, "{statement}");
+            assert_eq!(
+                outcome.report["assertions"]["source"],
+                1 + expected,
+                "{statement}"
+            );
+            seen += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, 1);
+    }
+}

@@ -708,8 +708,9 @@ stop the batch before writing. The [overwrite rules](#preview-and-resume-an-impo
 apply to each report.
 
 Use `import XCTest`, plain `XCTestCase` classes and one declaration or statement per line.
-Declare `let app` in the class or the test. An explicit
-`XCUIApplication(bundleIdentifier: "com.example.Notes")` requires that exact bundle on replay.
+Declare `let app` in the class or the test. You can also specify the type, for example
+`let app: XCUIApplication = .init(bundleIdentifier: "com.example.Notes")`.
+An explicit bundle identifier requires that exact bundle on replay.
 Launch once per test, either in the method or in a shared `setUp()` or `setUpWithError()`
 using the class property. Setup may set `continueAfterFailure = false` before launch.
 After launch, use literal identifiers for taps, double taps and presses lasting 1 to 60,000
@@ -872,7 +873,12 @@ Compare each covered step with the original before adopting the flow. An existen
 differ from visibility, and a literal ID can refer to a different control in another build.
 An unresolved ID, script or unsupported negative assertion needs human review. Review
 branches, loops and multiple checks on one line separately, then split the source as needed.
-An older checkpoint that lacks a required checking step needs a fresh import in another folder.
+A Swift method needs a check of its own. Shared setup alone cannot establish a pass.
+Review skipped or conditional methods, early exits, expected failures, extended Swift
+strings, interpolation and ambiguous comments manually. Check the app in each setup and test. A later
+`.init(bundleIdentifier:)` can replace the original selection. A saved replay or candidate
+requires the same app, platform, build and source checks. If the earlier report lacks that
+evidence, keep it for review and start a fresh import with a different `--out`.
 
 | State | Meaning | What the same command does next |
 | --- | --- | --- |
@@ -885,8 +891,10 @@ An older checkpoint that lacks a required checking step needs a fresh import in 
 | `model_error` | The agent ended, did not answer or answered in another form. | Starts the test again. |
 | `deferred` | Not worked on in this run, for example because of `--limit`. | Takes it up. |
 
-`--limit` counts the tests given to the agent. A changed source starts over. A flow you edited
-is never replaced: move it, then run the command again. The command takes the device options of
+`--limit` counts the tests given to the agent. A changed source starts over. An edit to the
+candidate during replay stops publication and keeps your edit. Keep your edited files
+elsewhere and restore the originals before resuming, or choose another `--out`.
+The command takes the device options of
 [`flow run`](#run-on-a-fleet), except `--session`, `--platform` and
 `--no-install`, because every test needs a second device with the build.
 When the agent wants to type a private value you did not pass, the test becomes `captured` or
@@ -898,7 +906,12 @@ The exit status is 0 when every test is finished, 1 when at least one is not, 2 
 options and 130 after Ctrl-C, which releases the device and stops the agent. A cause with [a
 status of its own](fleet-cli.md#exit-statuses), such as no free device, ends with that. `--json`
 prints one object with `units`, each with its `source`, `state`, `flow`, `steps`, `covered` and
-`dropped` lines, `turns`, `minutes` and the `next` command.
+`dropped` lines, `turns`, `minutes` and a suggested `next` command when available.
+
+Review each suggestion before using it. A finished test suggests `flow run`. An import
+keeps your explicit `--minutes` and `--limit` values and omits `--yes`. A dropped test's
+suggestion includes `--accept-dropped`. This accepts **all pending dropped tests** in the
+same inputs, even with `--limit 1`. Read every dropped assertion before deciding.
 
 Each unit's `assertionLines` counts distinct source lines. The four counts below add up to
 `source`. The offline report counts assertion occurrences, which can include the same line on

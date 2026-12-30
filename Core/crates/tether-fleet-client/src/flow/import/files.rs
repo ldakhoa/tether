@@ -343,6 +343,15 @@ pub(super) fn save_finished(path: &Path, yaml: &str, before: Option<String>) -> 
     .map_err(|error| format!("Cannot write {}: {error}", path.display()))
 }
 
+/// Remove the published candidate only while it still holds the replayed bytes.
+pub(super) fn discard_candidate(path: &Path, expected: &[u8]) -> io::Result<()> {
+    let parent = directory(path.parent().unwrap(), false)?;
+    if contents(&parent, path, MAX_REPORT)? == expected {
+        unlinkat(&parent, path.file_name().unwrap(), AtFlags::empty())?;
+    }
+    Ok(())
+}
+
 /// Replaces the `finish` object of a saved report, and of `report`, its contents.
 pub(super) fn set_finish(path: &Path, report: &mut Value, finish: Value) -> Result<(), String> {
     const INVALID: &str = "Invalid import report.";
@@ -483,6 +492,25 @@ pub(super) fn publish(
             if same {
                 item.action = Action::Unchanged;
                 continue;
+            }
+            // With an unchanged source a new scan can change the meaning of a
+            // saved replay. Do not replace its report before checking that replay.
+            if mode == Writing::Finish
+                && item.report["finish"]["units"]
+                    .as_array()
+                    .is_some_and(|units| {
+                        units.iter().any(|unit| {
+                            matches!(
+                                unit["state"].as_str(),
+                                Some("finished" | "captured" | "dropped")
+                            )
+                        })
+                    })
+            {
+                return Err(format!(
+                    "The import report changed for {}. Review the earlier output and import in a new folder with --out.",
+                    paths.source.display()
+                ));
             }
             if mode == Writing::Resume {
                 return Err(format!(
