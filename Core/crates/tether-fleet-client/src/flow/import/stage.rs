@@ -23,10 +23,11 @@ fn declaration(line: &str, ext: &str) -> bool {
 }
 
 /// A literal bundle constrains even a test that needs manual steps.
-pub(super) fn swift_bundle(line: &str) -> Option<&str> {
-    let app = line
-        .strip_prefix("let app = XCUIApplication(bundleIdentifier:")?
-        .strip_suffix(')')?
+pub(super) fn swift_bundle(arguments: &str) -> Option<&str> {
+    let app = arguments
+        .strip_prefix("bundleIdentifier")?
+        .trim_start()
+        .strip_prefix(':')?
         .trim()
         .strip_prefix('"')?
         .strip_suffix('"')?;
@@ -34,10 +35,18 @@ pub(super) fn swift_bundle(line: &str) -> Option<&str> {
 }
 
 fn application(line: &str) -> Option<Value> {
-    if line == "let app = XCUIApplication()" {
+    let constructor = if let Some(value) = line.strip_prefix("let app: XCUIApplication = ") {
+        value
+            .strip_prefix(".init")
+            .or_else(|| value.strip_prefix("XCUIApplication"))?
+    } else {
+        line.strip_prefix("let app = XCUIApplication")?
+    };
+    let arguments = constructor.strip_prefix('(')?.strip_suffix(')')?.trim();
+    if arguments.is_empty() {
         return Some(json!("launch"));
     }
-    swift_bundle(line).map(|app| json!({"launch":{"bundle_id":app}}))
+    swift_bundle(arguments).map(|app| json!({"launch":{"bundle_id":app}}))
 }
 
 /// Recognize the entire selected case, one declaration or statement per line.
@@ -66,7 +75,7 @@ pub(super) fn swift_case(text: &str, report: &Value) -> Option<Value> {
         (candidate["origin"]["line"] == line).then(|| candidate["step"].clone())
     };
     let mut steps = Vec::new();
-    let property = lines.next_if(|(_, line)| line.starts_with("let app = "));
+    let property = lines.next_if(|(_, line)| application(line).is_some());
     let mut launched = false;
     if lines
         .next_if(|(_, line)| {

@@ -830,9 +830,16 @@ Unresolved steps require manual review. Keep the source and report after a setup
 Only when the person asks for it, `--finish-with claude-code|codex|antigravity|/absolute/program`
 with `--hub`, `--build`, `--parallel 1` and `--yes` lets that agent write the missing steps on a Fleet device. The
 source and the screen's text go to its vendor and count against the person's plan. `--minutes`
-bounds each test (default 20) and `--limit` the number of tests. A flow is written only after
-its exact bytes passed on a second, single-use device. Repeat the same command to go on: `next` in the
-JSON has it. Compare `assertionLines` and each literal selector with the source. For example,
+bounds each test (default 20) and `--limit` counts tests sent to the agent. A flow is written
+only after its exact bytes pass on a second, single-use device.
+Review the suggested `next` command in the JSON. An import keeps explicit `--minutes` and
+`--limit` values and omits `--yes`. A dropped test's suggestion includes `--accept-dropped`
+for all pending dropped tests in the same inputs.
+Resume with the same app, platform and build. Check every Swift method separately,
+including typed app declarations and later assignments in setup. Treat missing checks
+and skipped tests as incomplete. Preserve edited candidates and reports for the person.
+
+Compare `assertionLines` and each literal selector with the source. For example,
 `assertVisible: {id: sound, checked: false}` needs the same state in `visible`. A plain
 visibility check cannot cover that line. Keep dynamic IDs and unsupported checks open for
 review. Show the person every dropped assertion. Only they can decide on `--accept-dropped`.

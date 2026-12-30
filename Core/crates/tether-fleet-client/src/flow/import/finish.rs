@@ -75,11 +75,46 @@ enum State {
     Deferred,
 }
 
+const REVIEW_TARGET: &str = "The saved import does not establish the same app, platform and build. Review the earlier output and import in a new folder with --out.";
+const SOURCE_CHANGED: &str = "The source changed during the run. Nothing was published.";
+const CANDIDATE_CHANGED: &str = "The candidate flow changed. Nothing was published.";
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Target {
+    app: String,
+    platform: String,
+    build: i64,
+}
+
+impl Target {
+    fn selected(fleet: &Fleet) -> Result<Self, &'static str> {
+        Ok(Self {
+            app: fleet.bundle().ok_or("Missing build.")?.to_owned(),
+            platform: fleet
+                .build_platform()
+                .ok_or("Missing build platform.")?
+                .to_owned(),
+            build: fleet.build.as_ref().ok_or("Missing build.")?.id,
+        })
+    }
+
+    fn recheck(&self, fleet: &Fleet) -> Result<(), &'static str> {
+        if Self::selected(fleet)? != *self {
+            return Err(
+                "The selected build changed. Review its app and platform before continuing.",
+            );
+        }
+        Ok(())
+    }
+}
+
 /// What the report keeps about one unit. It holds no text of the source, the screen or the model.
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     test: String,
     state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<Target>,
     reason: String,
     steps: usize,
     covered: Vec<Value>,
@@ -99,6 +134,7 @@ impl Record {
         Self {
             test: unit.test.clone(),
             state,
+            target: None,
             reason: reason.into(),
             steps: 0,
             covered: Vec::new(),
@@ -121,8 +157,11 @@ struct Ledger {
 }
 
 impl Ledger {
-    fn of(report: &Value) -> Self {
-        serde_json::from_value(report["finish"].clone()).unwrap_or_default()
+    fn of(report: &Value) -> Result<Self, String> {
+        let Some(saved) = report.get("finish") else {
+            return Ok(Self::default());
+        };
+        serde_json::from_value(saved.clone()).map_err(|_| REVIEW_TARGET.into())
     }
 
     fn put(&mut self, record: &Record) {
@@ -358,9 +397,15 @@ struct Row {
     exit: Option<i32>,
 }
 
-fn known(ledger: &Ledger, report: &Value, unit: &Unit, path: &Path) -> Result<bool, String> {
+/// Return the checksum from this read so the writer can require those same bytes.
+fn known(
+    ledger: &Ledger,
+    report: &Value,
+    unit: &Unit,
+    path: &Path,
+) -> Result<(bool, Option<String>), String> {
     let Some(data) = files::existing(path)? else {
-        return Ok(false);
+        return Ok((false, None));
     };
     let checksum = files::checksum(&data);
     let written = path
@@ -372,7 +417,7 @@ fn known(ledger: &Ledger, report: &Value, unit: &Unit, path: &Path) -> Result<bo
         && report["output"]["path"] == json!(path)
         && report["output"]["sha256"] == json!(checksum);
     if written || imported {
-        Ok(written)
+        Ok((written, Some(checksum)))
     } else {
         Err(format!(
             "{} was not written by this import, or was edited. Keep it elsewhere, then run the command again.",
@@ -381,10 +426,7 @@ fn known(ledger: &Ledger, report: &Value, unit: &Unit, path: &Path) -> Result<bo
     }
 }
 
-fn keeps_assertions(unit: &Unit, record: &Record, data: &[u8]) -> bool {
-    let Ok(mut doc) = serde_yaml_ng::from_slice::<Value>(data) else {
-        return false;
-    };
+fn keeps_assertions(unit: &Unit, record: &Record, mut doc: Value) -> bool {
     let Some(steps) = doc.get_mut("steps").and_then(Value::as_array_mut) else {
         return false;
     };
@@ -412,15 +454,15 @@ fn keeps_assertions(unit: &Unit, record: &Record, data: &[u8]) -> bool {
     })
 }
 
-fn plan(unit: &Unit, report: &Value, accept: bool) -> Result<Plan, String> {
-    let ledger = Ledger::of(report);
-    let published = known(&ledger, report, unit, &unit.flow)?;
-    let candidate = known(&ledger, report, unit, &unit.candidate)?;
+fn plan(unit: &Unit, report: &Value, accept: bool, target: &Target) -> Result<Plan, String> {
+    let ledger = Ledger::of(report)?;
+    let (published, _) = known(&ledger, report, unit, &unit.flow)?;
+    let (candidate, _) = known(&ledger, report, unit, &unit.candidate)?;
     if unit.manual {
         return Ok(Plan::Keep(Record::new(
             unit,
             State::Stopped,
-            "Review branches, loops and unresolved source lines manually. Split this test before finishing it.",
+            "Review skipped or conditional steps, loops and unresolved lines. Give each test its own check before finishing it.",
         )));
     }
     let record = ledger
@@ -431,13 +473,20 @@ fn plan(unit: &Unit, report: &Value, accept: bool) -> Result<Plan, String> {
     // covering this line. Recheck saved bytes before trusting that checkpoint.
     if let Some(saved) = &record {
         let path = match saved.state {
-            State::Finished if published => Some(&unit.flow),
-            State::Captured | State::Dropped if candidate => Some(&unit.candidate),
+            State::Finished => Some((&unit.flow, published)),
+            State::Captured | State::Dropped => Some((&unit.candidate, candidate)),
             _ => None,
         };
-        if let Some(path) = path {
+        if let Some((path, written)) = path {
+            if !written || saved.target.as_ref() != Some(target) {
+                return Err(REVIEW_TARGET.into());
+            }
             let data = files::existing(path)?.ok_or("The saved flow is gone.")?;
-            if !keeps_assertions(unit, saved, &data) {
+            let doc: Value = serde_yaml_ng::from_slice(&data).map_err(|_| REVIEW_TARGET)?;
+            if doc["app_id"] != target.app {
+                return Err(REVIEW_TARGET.into());
+            }
+            if !keeps_assertions(unit, saved, doc) {
                 return Err("The saved flow does not preserve its source checks. Review it and import in a new folder.".into());
             }
         }
@@ -473,9 +522,9 @@ fn finish(parsed: &Parsed, as_json: bool, token: Option<&str>) -> Result<i32, Pr
     let stop = CancellationToken::new();
     // Refuses wrong options and an unusable build before anything is written or asked.
     let fleet = options.fleet(&options.booking, &stop)?;
-    let app = fleet.bundle().ok_or("Missing build.")?.to_owned();
-    let platform = fleet.build_platform().unwrap_or_default().to_owned();
-    match (parsed.value("from"), platform.as_str()) {
+    let target = Target::selected(&fleet)?;
+    let app = target.app.as_str();
+    match (parsed.value("from"), target.platform.as_str()) {
         (Some("xcuitest"), "android") | (Some("espresso"), "ios") => {
             return Err("The build is for another platform than these tests.".into());
         }
@@ -499,14 +548,19 @@ fn finish(parsed: &Parsed, as_json: bool, token: Option<&str>) -> Result<i32, Pr
             || outcome.report["source"]["format"] == "xcuitest"
                 && units
                     .iter()
-                    .any(|unit| super::code::swift_app_mismatch(&unit.source, &app))
+                    .any(|unit| super::code::swift_app_mismatch(&unit.source, app))
         {
             return Err(
                 "The selected build is for a different app than this test launches.".into(),
             );
         }
         for unit in units {
-            let plan = plan(&unit, &outcome.report, parsed.has("accept-dropped"))?;
+            let plan = plan(
+                &unit,
+                &outcome.report,
+                parsed.has("accept-dropped"),
+                &target,
+            )?;
             jobs.push(Job {
                 outcome: index,
                 unit,
@@ -547,7 +601,7 @@ fn finish(parsed: &Parsed, as_json: bool, token: Option<&str>) -> Result<i32, Pr
         None
     } else {
         let program = options.program()?;
-        confirm(&options, &program, &asked, &outcomes, &app)?;
+        confirm(&options, &program, &asked, &outcomes, app)?;
         Some(program)
     };
     let signals =
@@ -555,8 +609,7 @@ fn finish(parsed: &Parsed, as_json: bool, token: Option<&str>) -> Result<i32, Pr
     let mut work = Work {
         options: &options,
         stop: &stop,
-        app: &app,
-        platform: &platform,
+        target: &target,
         ended: None,
     };
     let mut rows = Vec::new();
@@ -567,6 +620,10 @@ fn finish(parsed: &Parsed, as_json: bool, token: Option<&str>) -> Result<i32, Pr
             _ if stop.is_cancelled() || work.ended.is_some() => (
                 Record::new(&job.unit, State::Deferred, "Not started in this run."),
                 work.ended,
+            ),
+            _ if !unchanged(outcome) => (
+                Record::new(&job.unit, State::Deferred, SOURCE_CHANGED),
+                None,
             ),
             (Plan::Replay(record), _) => work.replay(&job.unit, outcome, record.clone())?,
             (Plan::Model, Some(program)) => work.capture(&job.unit, outcome, program)?,
@@ -704,8 +761,7 @@ fn label(outcome: &Outcome, unit: &Unit) -> String {
 struct Work<'a> {
     options: &'a Options<'a>,
     stop: &'a CancellationToken,
-    app: &'a str,
-    platform: &'a str,
+    target: &'a Target,
     /// The status of a cause that also stops every later unit: no device, no hub, no access.
     ended: Option<i32>,
 }
@@ -720,7 +776,7 @@ impl Work<'_> {
         record: &Record,
         written: Option<(&Path, &str)>,
     ) -> Result<(), String> {
-        let mut ledger = Ledger::of(&outcome.report);
+        let mut ledger = Ledger::of(&outcome.report)?;
         ledger.put(record);
         if let Some((path, checksum)) = written
             && let Some(path) = path.to_str()
@@ -739,8 +795,7 @@ impl Work<'_> {
         path: &Path,
         yaml: &str,
     ) -> Result<(), String> {
-        known(&Ledger::of(&outcome.report), &outcome.report, unit, path)?;
-        let before = files::existing(path)?.map(|data| files::checksum(&data));
+        let (_, before) = known(&Ledger::of(&outcome.report)?, &outcome.report, unit, path)?;
         self.save(
             outcome,
             record,
@@ -762,7 +817,7 @@ impl Work<'_> {
         let head = format!(
             "version: 1\nname: {}\napp_id: {}\nsteps:\n",
             json!(name),
-            json!(self.app)
+            json!(self.target.app)
         );
         let opening = if unit.starts_clean {
             vec![json!("clear_state"), json!("launch")]
@@ -772,13 +827,13 @@ impl Work<'_> {
         let clean = if clear {
             vec![json!("clear_state"), json!("launch")]
         } else {
-            vec![json!({"launch":{"bundle_id":self.app,"terminate_running":true}})]
+            vec![json!({"launch":{"bundle_id":self.target.app,"terminate_running":true}})]
         };
         let secrets: Vec<_> = self.options.secrets.keys().map(String::as_str).collect();
         let first = prompt::First {
             format: self.options.parsed.value("from").unwrap_or_default(),
-            app: self.app,
-            platform: self.platform,
+            app: &self.target.app,
+            platform: &self.target.platform,
             source: &unit.source,
             part: unit
                 .lines
@@ -792,6 +847,7 @@ impl Work<'_> {
         let start = Instant::now();
         let booked = (|| {
             let mut fleet = self.options.fleet(&self.options.booking, self.stop)?;
+            self.target.recheck(&fleet)?;
             let flow = Flow::parse("unit", &talk::yaml(&head, &clean), &Bindings::new())?;
             fleet.validate(&flow, &self.options.secrets)?;
             runner::with_device(
@@ -802,7 +858,7 @@ impl Work<'_> {
                 clear,
                 |held| {
                     let task = Task {
-                        app: self.app,
+                        app: &self.target.app,
                         head: &head,
                         opening: &opening,
                         clean: &clean,
@@ -854,6 +910,7 @@ impl Work<'_> {
         };
         let (state, reason, secret) = verdict(end, !result.dropped.is_empty());
         let mut record = Record {
+            target: Some(self.target.clone()),
             steps: result.steps.len(),
             covered: unit.places(&result.covered),
             dropped: unit.places(&result.dropped),
@@ -894,15 +951,21 @@ impl Work<'_> {
             &unit.candidate,
             Some(checksum.as_str()),
         ) {
-            return Err("The candidate flow changed. Nothing was published.".into());
+            return Err(CANDIDATE_CHANGED.into());
         }
         let yaml = String::from_utf8(data).map_err(|_| "The candidate flow changed.")?;
-        let (state, reason, exit) = match self.passes(unit, &yaml, &mut record) {
-            Ok(()) if !unchanged(outcome) => (
-                record.state,
-                "The source changed during the run. Nothing was published.",
-                None,
-            ),
+        // The source may have changed while the agent was working, or while
+        // the replay was running. Check it on both sides of that booking.
+        let replay = if unchanged(outcome) {
+            self.passes(unit, &yaml, &mut record)
+        } else {
+            Err(Replay::NotRun(SOURCE_CHANGED, None))
+        };
+        let (state, reason, exit) = match replay {
+            Ok(()) if !unchanged(outcome) => (record.state, SOURCE_CHANGED, None),
+            Ok(()) if files::existing(&unit.candidate)?.as_deref() != Some(yaml.as_bytes()) => {
+                return Err(CANDIDATE_CHANGED.into());
+            }
             Ok(()) => (State::Finished, "", None),
             Err(Replay::Failed) => (State::Failed, "The replay failed.", None),
             Err(Replay::NotRun(reason, exit)) => (record.state, reason, exit),
@@ -918,8 +981,8 @@ impl Work<'_> {
                 self.save(outcome, &record, None)?;
                 return Err(error.into());
             }
-            // The published file holds the same bytes.
-            let _ = std::fs::remove_file(&unit.candidate);
+            // An edit while saving the report or flow still belongs to the person.
+            let _ = files::discard_candidate(&unit.candidate, yaml.as_bytes());
         } else {
             record.state = state;
             self.save(outcome, &record, None)?;
@@ -947,6 +1010,9 @@ impl Work<'_> {
             booking.set_value("capabilities", all);
         }
         let mut fleet = self.options.fleet(&booking, self.stop).map_err(not_run)?;
+        self.target
+            .recheck(&fleet)
+            .map_err(|reason| Replay::NotRun(reason, Some(exit::USAGE)))?;
         let path = unit.flow.to_string_lossy();
         let flow = Flow::parse_observed(&path, yaml, &Bindings::new(), fleet.bundle(), |_| {})
             .map_err(|error| not_run(error.into()))?;
@@ -1091,6 +1157,9 @@ fn next(options: &Options<'_>, unit: &Unit, record: &Record) -> Option<String> {
     }
     if let Some(minutes) = options.parsed.value("minutes") {
         more.extend(["--minutes", minutes]);
+    }
+    if let Some(limit) = options.parsed.value("limit") {
+        more.extend(["--limit", limit]);
     }
     for pair in options.parsed.values("env") {
         more.extend(["--env", pair]);

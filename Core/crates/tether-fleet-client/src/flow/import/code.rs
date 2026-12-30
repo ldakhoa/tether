@@ -177,25 +177,52 @@ fn appium(line: &str) -> Option<Value> {
 #[derive(Default)]
 struct Blocks {
     depth: usize,
-    quote: Option<&'static str>,
+    quote: Option<String>,
+}
+
+/// Extended Swift strings end at the same number of hashes as they
+/// opened with. Bare quotes and comment markers inside them are text.
+fn extended_string(text: &str) -> Option<(&str, String)> {
+    let quoted = text.trim_start_matches('#');
+    let count = text.len() - quoted.len();
+    if count == 0 || !quoted.starts_with('"') {
+        return None;
+    }
+    let width = if quoted.starts_with("\"\"\"") { 3 } else { 1 };
+    let (delimiter, rest) = quoted.split_at(width);
+    Some((rest, format!("{delimiter}{}", &text[..count])))
 }
 
 impl Blocks {
-    fn skip(&mut self, mut text: &str, python: bool) -> bool {
+    /// Visit words outside strings and comments, even when the line
+    /// cannot be converted as a whole. Never infer a step from such a line.
+    fn skip(
+        &mut self,
+        mut text: &str,
+        python: bool,
+        swift: bool,
+        mut word: impl FnMut(&str, &str),
+    ) -> bool {
         let mut block = self.depth > 0 || self.quote.is_some();
         while !text.is_empty() {
-            if let Some(end) = self.quote {
+            if let Some(end) = self.quote.as_deref() {
                 let Some((before, rest)) = text.split_once(end) else {
                     return true;
                 };
-                if before
-                    .bytes()
-                    .rev()
-                    .take_while(|byte| *byte == b'\\')
-                    .count()
-                    % 2
-                    == 1
-                {
+                let escaped = if end.ends_with('#') {
+                    before
+                        .strip_suffix(end.trim_start_matches('"'))
+                        .is_some_and(|prefix| prefix.ends_with('\\'))
+                } else {
+                    before
+                        .bytes()
+                        .rev()
+                        .take_while(|byte| *byte == b'\\')
+                        .count()
+                        % 2
+                        == 1
+                };
+                if escaped {
                     text = rest;
                     continue;
                 }
@@ -219,8 +246,12 @@ impl Blocks {
                 .find(|start| text.starts_with(start))
             {
                 block = true;
-                self.quote = Some(start);
+                self.quote = Some(start.to_owned());
                 text = &text[start.len()..];
+            } else if swift && let Some((rest, end)) = extended_string(text) {
+                block = true;
+                self.quote = Some(end);
+                text = rest;
             } else if let Some(quote @ ('\'' | '"')) = text.chars().next() {
                 let mut chars = text[1..].chars();
                 while let Some(character) = chars.next() {
@@ -228,12 +259,25 @@ impl Blocks {
                         break;
                     }
                     if character == '\\' {
-                        chars.next();
+                        let escaped = chars.next();
+                        // Swift interpolation can contain executable calls and
+                        // nested quotes. Leave it for a person to review.
+                        if swift && escaped == Some('(') {
+                            block = true;
+                        }
                     }
                 }
                 text = chars.as_str();
             } else {
-                text = &text[text.chars().next().unwrap().len_utf8()..];
+                let end = text
+                    .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '#')
+                    .unwrap_or(text.len());
+                if end == 0 {
+                    text = &text[text.chars().next().unwrap().len_utf8()..];
+                } else {
+                    word(&text[..end], &text[end..]);
+                    text = &text[end..];
+                }
             }
         }
         block
@@ -244,10 +288,65 @@ impl Blocks {
 /// explicit app before an agent gets the source or a device.
 pub(super) fn swift_app_mismatch(source: &str, selected: &str) -> bool {
     let mut blocks = Blocks::default();
+    let mut shorthand = false;
     source.lines().any(|raw| {
-        let line = raw.trim().trim_end_matches(';').trim_end();
-        !blocks.skip(line, false)
-            && super::stage::swift_bundle(line).is_some_and(|id| id != selected)
+        let mut mismatch = false;
+        blocks.skip(raw, false, true, |name, rest| {
+            if mismatch {
+                return;
+            }
+            // A property declared in the fixture can be assigned in setUp.
+            // The first argument of .init( may start on the next line.
+            let (prefix, token) = raw.split_at(raw.len() - rest.len() - name.len());
+            if shorthand && name == "bundleIdentifier" {
+                let arguments = token.split_once(')').map(|(args, _)| args.trim());
+                mismatch = arguments.and_then(super::stage::swift_bundle) != Some(selected);
+            }
+            let mut call = rest.trim_start();
+            shorthand = name == "init"
+                && prefix.trim_end().ends_with('.')
+                && call
+                    .strip_prefix('(')
+                    .is_some_and(|value| !value.trim_start().starts_with(')'));
+            if name != "XCUIApplication" {
+                return;
+            }
+            // The variable name, access modifier and trailing comment
+            // have no bearing on which app this initializer selects.
+            if prefix.trim_end().ends_with(':') {
+                // A type annotation can introduce an implicit .init call.
+                let after_type = call.trim_start_matches(['!', '?']).trim_start();
+                if let Some(value) = after_type.strip_prefix('=') {
+                    call = value.trim_start();
+                    if call
+                        .strip_prefix("XCUIApplication")
+                        .is_some_and(|rest| rest.trim_start().starts_with(['(', '.']))
+                    {
+                        return; // The next token is checked directly.
+                    }
+                } else if after_type.is_empty()
+                    || after_type.starts_with([',', ')'])
+                    || after_type.starts_with("//")
+                {
+                    return;
+                }
+            }
+            if let Some(member) = call.strip_prefix('.') {
+                call = member
+                    .trim_start()
+                    .strip_prefix("init")
+                    .unwrap_or("")
+                    .trim_start();
+            }
+            // Comments, split initializers and aliases are not reliable selectors.
+            let arguments = call
+                .strip_prefix('(')
+                .and_then(|args| args.split_once(')'))
+                .map(|(args, _)| args.trim());
+            mismatch = arguments != Some("")
+                && arguments.and_then(super::stage::swift_bundle) != Some(selected);
+        });
+        mismatch
     })
 }
 
@@ -353,15 +452,52 @@ fn scan(paths: Paths, format: &str, source: Option<&str>, revision: Option<&str>
             }
             let line = offset + 1;
             let statement = raw.trim().trim_end_matches(';').trim_end();
+            if format == "xcuitest" && raw.contains('\r') {
+                converter.gap("block", line, UNKNOWN, "");
+            }
             if statement.is_empty() {
                 continue;
             }
             let inside = blocks.depth > 0 || blocks.quote.is_some();
-            if blocks.skip(statement, python) {
-                if inside && (blocks.depth > 0 || blocks.quote.is_some()) {
+            let mut swift_assertions = 0;
+            let mut gate = None;
+            let block = blocks.skip(statement, python, format == "xcuitest", |name, rest| {
+                if format != "xcuitest" {
+                    return;
+                }
+                if (name.starts_with("XCTAssert")
+                    || matches!(name, "XCTFail" | "XCTUnwrap" | "assert" | "expect" | "#expect" | "#require"))
+                    && rest.trim_start().starts_with('(')
+                {
+                    swift_assertions += 1;
+                }
+                match name {
+                    "#if" | "#elseif" | "#else" | "#endif" | "if" | "guard" | "switch"
+                    | "else" => gate = code_gap("if"),
+                    "XCTSkip" | "XCTSkipIf" | "XCTSkipUnless" | "XCTExpectFailure" | "return"
+                    | "throw" | "fatalError" => {
+                        gate = Some(("exit", Failure("conditional", "Review early exits, skipped tests and expected failures before replay.")));
+                    }
+                    "for" | "while" | "repeat" => gate = code_gap("for"),
+                    _ => {}
+                }
+            });
+            if block {
+                if inside
+                    && (blocks.depth > 0 || blocks.quote.is_some())
+                    && swift_assertions == 0
+                    && gate.is_none()
+                {
                     continue;
                 }
                 converter.gap("block", line, UNKNOWN, "");
+                if swift_assertions > 0 {
+                    converter.assertions += swift_assertions;
+                    converter.gap("assertion", line, CHECK, "");
+                }
+                if let Some((command, failure)) = gate {
+                    converter.gap(command, line, failure, "");
+                }
                 continue;
             }
             if statement.starts_with(if python { "#" } else { "//" }) {
@@ -406,24 +542,33 @@ fn scan(paths: Paths, format: &str, source: Option<&str>, revision: Option<&str>
                 ]
                 .iter()
                 .any(|name| statement.contains(name));
-                let assertion = [
-                    "XCTAssert",
-                    "assert",
-                    ".check(",
-                    "expect(",
-                    "#expect(",
-                    "XCTFail(",
-                ]
-                .iter()
-                .any(|name| statement.contains(name));
+                // Swift completion binds each assertion to a unique source line.
+                // A string or trailing comment cannot supply a missing check.
+                let assertions = if format == "xcuitest" {
+                    swift_assertions
+                } else {
+                    usize::from(
+                        [
+                            "XCTAssert",
+                            "assert",
+                            ".check(",
+                            "expect(",
+                            "#expect(",
+                            "XCTFail(",
+                        ]
+                        .iter()
+                        .any(|name| statement.contains(name)),
+                    )
+                };
+                let assertion = assertions > 0;
                 if input {
                     converter.gap("input", line, INPUT, "");
                 }
                 if assertion {
-                    converter.assertions += 1;
+                    converter.assertions += assertions;
                     converter.gap("assertion", line, CHECK, "");
                 }
-                if let Some((command, failure)) = code_gap(statement)
+                if let Some((command, failure)) = gate.or_else(|| code_gap(statement))
                     && (command != "call" || (format == "xcuitest" && !input && !assertion))
                 {
                     converter.gap(command, line, failure, "");
