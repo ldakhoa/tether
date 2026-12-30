@@ -284,9 +284,7 @@ impl<Control: Driver> Runner<'_, Control> {
                                 evidence.effect = Some("failed");
                                 evidence.message =
                                     Some("The expected change was already true before the touch.");
-                                return Err(Problem::product(
-                                    "the expected change was already true before the touch",
-                                ));
+                                return Err(condition.already_true(self.private));
                             }
                             Err(problem) if problem.kind == "product" => (),
                             Err(problem) => return Err(problem),

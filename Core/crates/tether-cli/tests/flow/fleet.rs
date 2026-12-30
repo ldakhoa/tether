@@ -963,6 +963,12 @@ fn a_variable_on_one_device_ends_the_flows_of_the_others_before_their_next_step(
             "7",
             "--share-live",
             "--share-screenshots",
+            "--junit",
+            "interrupted.xml",
+            "--summary",
+            "interrupted.md",
+            "--dashboard-origin",
+            "https://dashboard.example.com",
         ],
         &[("TETHER_HUB_RUN_TOKEN", REPORT)],
     );
@@ -975,10 +981,36 @@ fn a_variable_on_one_device_ends_the_flows_of_the_others_before_their_next_step(
     assert_eq!(sent(":press_button"), 0, "{trace:?}");
     assert_eq!(sent(":screenshot"), 0, "{trace:?}");
     assert_eq!(sent(":disconnect_device"), 2, "{trace:?}");
+    let launch = trace.payload("/flows/0");
+    assert_eq!(launch["steps"][0]["status"], "failed");
+    assert_eq!(launch["failureMessage"], "Step 1 (launch) failed");
     let other = trace.payload("/flows/1");
     assert_eq!(other["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(other["steps"][0]["name"], "back");
     assert_eq!(other["steps"][0]["status"], "passed");
     assert_eq!(other["failureKind"], "environment");
+    assert_eq!(other["failureMessage"], "Flow interrupted");
+    let result = ran.json();
+    let reason = launch["steps"][0]["message"].as_str().unwrap();
+    assert!(reason.starts_with("The hub added variables"));
+    assert_eq!(
+        result["flows"][0]["problem"]["message"],
+        format!("step 1 (launch): {reason}")
+    );
+    assert_eq!(result["flows"][1]["problem"]["message"], reason);
+    let xml = std::fs::read_to_string(world.folder().join("interrupted.xml")).unwrap();
+    assert!(xml.contains(
+        r#"<error type="environment" message="step 1 (launch): The hub added variables"#
+    ));
+    assert!(xml.contains(r#"<error type="environment" message="The hub added variables"#));
+    let summary = std::fs::read_to_string(world.folder().join("interrupted.md")).unwrap();
+    let run = format!("https://dashboard.example.com/?run={RUN}");
+    assert_eq!(
+        result["first_failure_url"],
+        format!("{run}&case=1&step=1#runs")
+    );
+    assert!(summary.contains(&format!("{run}&case=2#runs")));
+    assert!(!xml.contains(PRIVATE) && !summary.contains(PRIVATE));
     for suffix in ["/flows/0", "/flows/1"] {
         assert!(trace.payload(suffix).get("deviceId").is_none(), "{trace:?}");
     }
@@ -3517,20 +3549,56 @@ fn switch_steps_do_not_retry_a_lost_press_or_turn_the_switch_back_on_a_second_ru
             "intent.yaml",
             &format!("steps: [{step}, {step}, {{visible: {{id: sound, checked: {wanted}}}}}]"),
         );
-        for close in ["", "tap"] {
+        for (close, live) in [("", false), ("tap", false), ("", true), ("tap", true)] {
             let hub = Hub {
                 switch: Some(!wanted),
                 close,
                 ..Hub::default()
             };
-            let (ran, trace) = hub.run(&world, &["intent.yaml", "--device", "Test A"], &[]);
+            let mut args = vec!["intent.yaml", "--device", "Test A"];
+            if live {
+                args.extend(["--share-live", "--junit", "switch.xml"]);
+            }
+            let (ran, trace) = hub.run(&world, &args, &[]);
             assert_eq!(
-                ran.code == 0,
-                close.is_empty(),
+                ran.code,
+                if close.is_empty() { 0 } else { 2 },
                 "{} {}",
                 ran.stdout,
                 ran.stderr
             );
+            if live {
+                let name = if wanted { "turn_on" } else { "turn_off" };
+                let steps = &ran.json()["flows"][0]["steps"];
+                assert_eq!(steps[0]["name"], name);
+                let events: Vec<_> = trace
+                    .0
+                    .iter()
+                    .filter(|(path, _)| path.ends_with(":watch_activity"))
+                    .map(|(_, event)| event)
+                    .collect();
+                assert_eq!(
+                    events[0],
+                    &json!({"flow":1,"step":1,"action":name,"status":"running"})
+                );
+                let xml = std::fs::read_to_string(world.folder().join("switch.xml")).unwrap();
+                if close.is_empty() {
+                    assert_eq!(steps[0]["state_change"], "changed");
+                    assert_eq!(steps[1]["state_change"], "already_satisfied");
+                    assert_eq!(events.len(), 6);
+                    assert_eq!(
+                        events[3],
+                        &json!({"flow":1,"step":2,"action":name,"status":"passed"})
+                    );
+                    assert_eq!(events[5]["action"], "visible");
+                    assert!(!xml.contains("<error"));
+                } else {
+                    assert_eq!(steps[0]["state_change"], "uncertain");
+                    assert_eq!(events.len(), 1);
+                    assert!(xml.contains(&format!("step 1 ({name})")));
+                }
+                assert!(!json!(events).to_string().contains("sound"));
+            }
             let count = |name: &str| {
                 trace
                     .actions()

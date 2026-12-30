@@ -132,6 +132,116 @@ fn record(
     (ran, posts)
 }
 
+fn switch_fixture(world: &World, after: UiElement) -> Arc<tether_core::testing::FakeSession> {
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    let screen =
+        |item| UiElement::new("Application", Rect::new(0., 0., 402., 874.)).children(vec![item]);
+    let off = toggle("0");
+    phone.set_ui_tree(screen(off.clone()));
+    phone.set_tree_after_tap(screen(after));
+    phone.set_hit_test(move |_| Ok(Some(off.clone())));
+    phone
+}
+
+fn toggle(value: &str) -> UiElement {
+    UiElement::new("Switch", Rect::new(20., 100., 60., 40.))
+        .identifier("private_toggle")
+        .value(value)
+}
+
+#[test]
+fn switch_outcomes_match_the_local_result_without_sharing_a_private_run_or_selector() {
+    for private in [false, true] {
+        let world = allow();
+        let phone = switch_fixture(&world, toggle("1"));
+        std::fs::write(
+            world.folder().join("switch.yml"),
+            "steps:
+  - turnOff: {id: private_toggle}
+  - turn_on: {id: private_toggle}
+  - visible: {id: private_toggle, checked: true}
+  - turn_off: {id: missing_toggle, within: 0.2}",
+        )
+        .unwrap();
+        let mut args = vec!["switch.yml"];
+        if private {
+            std::fs::write(
+                world.folder().join("skipped.yml"),
+                "tags: [skip]\nsteps: [{type: {secret: EXAMPLE_INPUT}}]",
+            )
+            .unwrap();
+            args.extend(["skipped.yml", "--exclude-tags", "skip"]);
+        }
+        let (ran, posts) = record(&world, &args, &[], |_| None);
+        assert_eq!(ran.code, 1, "{} {}", ran.stderr, ran.stdout);
+        assert_eq!(phone.touches().len(), 2, "one press");
+        let local = &ran.json()["flows"][0]["steps"];
+        let mut sent = posts.iter().filter(|(path, _)| path.ends_with("/flows/0"));
+        let report = &sent.next().unwrap().1;
+        assert!(sent.next().is_none());
+        assert_eq!(report["failureKind"], "product");
+        assert_eq!(report["steps"].as_array().unwrap().len(), 4);
+        for (index, expected) in [
+            Some("already_satisfied"),
+            Some("changed"),
+            None,
+            Some("refused"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let step = &report["steps"][index];
+            assert_eq!(local[index]["state_change"].as_str(), expected);
+            assert_eq!(step["name"], local[index]["name"]);
+            assert_eq!(step["status"], local[index]["status"]);
+            if private && expected.is_some() {
+                for field in ["reach", "effect", "message"] {
+                    assert!(step.get(field).is_none(), "{field}");
+                }
+            }
+            assert_eq!(
+                step.get("stateChange"),
+                expected.filter(|_| !private).map(Value::from).as_ref()
+            );
+        }
+        assert!(!json!(posts).to_string().contains("_toggle"));
+    }
+}
+
+#[test]
+fn switch_outcomes_distinguish_a_wrong_value_from_lost_verification_without_repeating_input() {
+    for (after, expected, kind, code) in [
+        (toggle("0"), "failed", "product", 1),
+        (
+            UiElement::new("Button", Rect::new(20., 100., 60., 40.)).identifier("private_toggle"),
+            "uncertain",
+            "environment",
+            2,
+        ),
+    ] {
+        let world = allow();
+        let phone = switch_fixture(&world, after);
+        std::fs::write(
+            world.folder().join("switch.yml"),
+            "steps: [{turn_on: {id: private_toggle, within: 2}}, back]",
+        )
+        .unwrap();
+        let retries = if expected == "uncertain" { "1" } else { "0" };
+        let (ran, posts) = record(&world, &["switch.yml", "--retries", retries], &[], |_| None);
+        assert_eq!(ran.code, code, "{} {}", ran.stderr, ran.stdout);
+        assert_eq!(phone.touches().len(), 2);
+        let mut sent = posts.iter().filter(|(path, _)| path.ends_with("/flows/0"));
+        let report = &sent.next().unwrap().1;
+        assert!(sent.next().is_none());
+        assert_eq!(report["failureKind"], kind);
+        assert!(report.get("attempts").is_none());
+        assert_eq!(report["steps"].as_array().unwrap().len(), 1);
+        assert_eq!(report["steps"][0]["reach"], "verified");
+        assert_eq!(ran.json()["flows"][0]["steps"][0]["state_change"], expected);
+        assert_eq!(report["steps"][0]["stateChange"], expected);
+    }
+}
+
 #[test]
 fn a_verified_touch_shares_the_actual_point_but_not_the_target_or_blocker() {
     let world = allow();
@@ -521,11 +631,24 @@ fn shared_effects_distinguish_an_unsent_touch_from_a_missing_change() {
     }
     let (ran, posts) = record(
         &world,
-        &["before.yml", "after.yml", "--within", "0.001"],
+        &[
+            "before.yml",
+            "after.yml",
+            "--within",
+            "0.001",
+            "--junit",
+            "effects.xml",
+        ],
         &[],
         |_| None,
     );
     assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+    let junit = std::fs::read_to_string(world.folder().join("effects.xml")).unwrap();
+    assert!(junit.contains(
+        "step 1 (tap): the expected change was already true before the touch (appear #1, gone #1)"
+    ), "{junit}");
+    assert!(junit.contains("step 1 (tap): unmet expectations: appear #1"));
+    assert!(!junit.contains("Private screen title"));
     let before = &posts[2].1["steps"][0];
     let after = &posts[4].1["steps"][0];
     assert!(before.get("reach").is_none());
@@ -577,6 +700,8 @@ fn shared_effects_distinguish_an_unsent_touch_from_a_missing_change() {
             "skip",
             "--within",
             "0.001",
+            "--junit",
+            "private.xml",
         ],
         &[],
         |_| None,
@@ -584,6 +709,9 @@ fn shared_effects_distinguish_an_unsent_touch_from_a_missing_change() {
     assert_eq!(ran.code, 1);
     assert_eq!(posts[2].1["steps"][0]["effect"], "failed");
     assert!(posts[2].1["steps"][0].get("expectations").is_none());
+    let junit = std::fs::read_to_string(world.folder().join("private.xml")).unwrap();
+    assert!(junit.contains("already true before the touch"));
+    assert!(!junit.contains("appear #") && !junit.contains("gone #"));
 }
 
 #[test]

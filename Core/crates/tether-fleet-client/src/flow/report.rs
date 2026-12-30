@@ -158,15 +158,19 @@ impl Case {
         }
     }
 
+    /// A flow can stop between steps. Only an actual failure has a step number.
+    pub(super) fn failed_step(&self) -> Option<(usize, &StepResult)> {
+        self.steps
+            .iter()
+            .enumerate()
+            .find(|(_, step)| step.status == "failed")
+            .map(|(index, step)| (index + 1, step))
+    }
+
     pub fn fail(&mut self, mut problem: Problem) {
         self.status = "failed";
-        if let Some(last) = self.steps.last() {
-            problem.message = format!(
-                "step {} ({}): {}",
-                self.steps.len(),
-                last.name,
-                problem.message
-            );
+        if let Some((number, step)) = self.failed_step() {
+            problem.message = format!("step {number} ({}): {}", step.name, problem.message);
         }
         self.problem = Some(problem);
     }
@@ -413,10 +417,8 @@ fn failure_url(run: &str, index: usize, case: &Case) -> Option<String> {
         return None;
     }
     let step = case
-        .steps
-        .iter()
-        .position(|step| step.status == "failed")
-        .map(|position| format!("&step={}", position + 1))
+        .failed_step()
+        .map(|(number, _)| format!("&step={number}"))
         .unwrap_or_default();
     Some(format!("{run}&case={}{step}#runs", index + 1))
 }
@@ -640,7 +642,7 @@ pub(super) fn finish_run(
                 for selector in &problem.suggestions {
                     eprintln!("  Suggested selector: {selector}");
                 }
-                if let Some(step) = case.steps.last().filter(|step| step.status == "failed") {
+                if let Some((_, step)) = case.failed_step() {
                     let mut seen = 0;
                     for item in &step.evidence.expectations {
                         if let (Some(group), Some(entry), Some(line)) = (

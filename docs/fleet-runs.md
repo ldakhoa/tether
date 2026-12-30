@@ -91,6 +91,26 @@ Admins can check usage and change retention in **Settings → Defaults → Flow 
 The [video API and storage guide](run-videos.md) explains who can upload or view clips,
 what the hub removes first and why a recording might end early.
 
+## Switch outcomes
+
+For `turn_on` and `turn_off`, expand the steps to see what the runner observed. The Runs API
+calls this field `stateChange`. In the runner’s JSON it is `state_change`.
+
+- `already_satisfied` means the switch was already in the requested state. No press was needed.
+- `changed` means the runner verified the target and confirmed the new state after one press.
+- `refused` means the runner sent no press.
+- `failed` means the runner verified the press but observed the wrong final state.
+- `uncertain` means the press may have reached the device. Check the switch before continuing.
+
+When reporting a step, send `passed` for `already_satisfied` or `changed` and `failed` for the
+other outcomes. A `changed` or `failed` result requires `reach` of `verified` and an `effect` of
+`confirmed` or `failed`, respectively. An `uncertain` result may have `verified` reach. Otherwise
+omit reach and effect.
+
+Private runs omit switch outcomes, touch receipts and effect details for these steps.
+Older runners do not send `stateChange`, and older hubs discard it.
+When it is absent, a passing step alone cannot tell you whether the runner pressed the switch.
+
 ## Read reports from an agent
 
 For the steps and a client configuration to copy, see

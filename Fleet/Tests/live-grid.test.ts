@@ -45,6 +45,20 @@ test('Grid redacts extra fields and never mistakes a quiet screen for a failure'
   assert.equal(timeline(items, step).targets?.length, 0);
 });
 
+test('Live Grid names switch steps without exposing selectors', () => {
+  for (const [action, label] of [['turn_on', 'Turn on'], ['turn_off', 'Turn off']]) {
+    const event = { action, flow: 1, step: 1, status: 'passed', id: 'private' };
+    const step = activity(event);
+    assert.equal(step?.label, label);
+    assert.ok(!JSON.stringify(step).includes('private'));
+    assert.equal(activity({ ...event, characters: 1 }), null);
+    assert.deepEqual(activity({ ...event, point: [0, 1] })?.point, [0, 1]);
+    assert.equal(activity({ ...event, point: [0, -1] }), null);
+    assert.equal(activity({ ...event, point: [0, 1], end: [1, 0] }), null);
+  }
+  assert.equal(activity({ action: 'turnOn', flow: 1, step: 1, status: 'passed' }), null);
+});
+
 test('Live Grid names device commands and network changes without their arguments', () => {
   for (const [action, label] of [['run_in_guest', 'Run device command'], ['network', 'Change network']]) {
     const step = activity({ action, flow: 1, step: 1, status: 'passed', arguments: ['private'] });

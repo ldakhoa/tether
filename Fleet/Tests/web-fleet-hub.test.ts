@@ -1840,6 +1840,45 @@ test('selector patch review copies only the selected operation, never an entire 
   assert.deepEqual(page.posted, []);
 });
 
+test('Runs show switch outcomes without inferring a press from status or echoing unknown evidence', async () => {
+  const id = '00000000-0000-0000-0000-00000000a001';
+  const rows = [
+    { name: 'turn_on', status: 'passed', stateChange: 'already_satisfied' },
+    { name: 'turn_off', status: 'passed', stateChange: 'changed', reach: 'verified', effect: 'confirmed' },
+    { name: 'turn_off', status: 'failed', stateChange: 'refused' },
+    { name: 'turn_on', status: 'failed', stateChange: 'failed', reach: 'verified', effect: 'failed' },
+    { name: 'turn_on', status: 'failed', stateChange: 'uncertain' },
+    { name: 'turn_off', status: 'failed', stateChange: 'uncertain', reach: 'verified' },
+    { name: 'turn_on', status: 'passed' },
+    { name: 'turn_off', status: 'failed', stateChange: 'private value' },
+    { name: 'tap', status: 'passed', stateChange: 'already_satisfied' },
+    { name: 'turn_on', status: 'failed', stateChange: 'already_satisfied' },
+  ];
+  const page = fleetPage(address => address === `/api/v1/runs/${id}` ? { status: 200, body: {
+    id, status: 'failed', createdAt: NOW, flows: rows.map((step, idx) => ({
+      idx, name: 'Setting', status: step.status, steps: [{ durationMs: 1, ...step }],
+    })),
+  } } : { status: 401, body: {} }, `?run=${id}`);
+  await settle();
+  loadLibrary(page);
+  vm.runInContext(runsScript(), page.context);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const content = texts(page.element('run-content')).join(' ');
+  const results = dashboard(page).workspace().runs;
+  assert.ok(results && 'run' in results);
+  const expected = [
+    'Already on · No press needed', 'Target verified · Turned off', 'Press refused · No input sent',
+    'Target verified · Did not turn on', 'Switch state uncertain', 'Target verified · Switch state uncertain',
+    '', '', '', '',
+  ];
+  assert.deepEqual(Array.from(results.run.flows, flow => flow.steps![0].evidence), expected);
+  for (const label of expected.filter(Boolean)) assert.ok(content.includes(label), label);
+  assert.ok(!content.includes('private value'));
+  assert.deepEqual(page.posted, []);
+});
+
 test('run screenshots are scoped to completed flows and supplied hub paths cannot override previews', async () => {
   const id = '00000000-0000-0000-0000-00000000a001';
   const page = fleetPage(address => address === `/api/v1/runs/${id}` ? { status: 200, body: {
@@ -4748,6 +4787,20 @@ test('device builds show their actual target and minimum system without opening 
     assert.equal(library.review.test === null, target === 'device');
     assert.equal(page.posted.length, 0);
   }
+});
+
+test('Watch shows switch intent once per step and ignores noncanonical names', () => {
+  const { socket, get } = watchPage();
+  socket.emit({ flow: 1, step: 1, action: 'turn_on', status: 'running' });
+  socket.emit({ flow: 1, step: 1, action: 'turn_on', status: 'passed', point: [0.2, 0.3] });
+  socket.emit({ flow: 1, step: 2, action: 'turn_off', status: 'failed' });
+  socket.emit({ flow: 1, step: 3, action: 'turnOn', status: 'passed' });
+  socket.emit({ flow: 1, step: 4, action: 'turn_on', status: 'passed', characters: 2 });
+  socket.emit({ flow: 1, step: 5, action: 'turn_off', status: 'passed', point: [1.2, 0.3] });
+  const labels = texts(get('watch-activity'));
+  assert.equal(labels.filter(label => label === '1. Turn on').length, 1);
+  assert.ok(labels.includes('2. Turn off'));
+  assert.ok(!labels.some(label => /^[345]\. /.test(label)));
 });
 
 test('Watch identifies commands and network changes without exposing their inputs', () => {
