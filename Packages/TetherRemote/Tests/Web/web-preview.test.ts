@@ -68,6 +68,27 @@ test('a cancelled or failed display change leaves the running screen usable', as
   assert.equal(await jpeg.text(), 'picture');
 });
 
+test('an app in this page hands over its picture and says when nothing has changed', async (t) => {
+  const screen = new Screen({ kind: 'swift', name: 'Rounds', build: 'a', reviewToken: null }, new ScreenNetwork());
+  const cover = display('duo', false, 'portrait');
+  const bitmap = { width: 466, height: 678 } as ImageBitmap;
+  const asked: unknown[] = [];
+  const before = globalThis.window;
+  t.after(() => { globalThis.window = before; });
+  globalThis.window = { tetherPicture: async (command: Record<string, unknown>) => {
+    asked.push([command.action, command.width, command.shown]);
+    return command.shown === '7' ? null : { bitmap, shown: '7' };
+  } } as never;
+  t.mock.method(globalThis, 'fetch', () => assert.fail('A picture in the page needs no request.'));
+  assert.deepEqual(await screen.frame(cover, ''), { frame: bitmap, shown: '7' });
+  assert.equal(await screen.frame(cover, '7'), null);
+  const ready = screen.prepare(cover);
+  await assert.rejects(screen.frame(cover, ''), /changing displays/);
+  await ready;
+  assert.equal(screen.takeFrame(cover.size), bitmap);
+  assert.deepEqual(asked, [['picture', 466, ''], ['picture', 466, '7'], ['picture', 466, undefined]]);
+});
+
 test('agents can only act on one selected, running simulator, even with duplicate names', () => {
   const one = startSimulator(simulator('initial', 'duo', 'Duo', 'swift'), 'a', '');
   const two = { ...one, id: 'sim-11111111-1111-1111-1111-111111111111' };

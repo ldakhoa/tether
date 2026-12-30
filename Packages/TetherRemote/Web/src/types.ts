@@ -142,6 +142,8 @@ export interface StreamInfo extends Size {
   streamId: number;
   deviceId: string;
   codec: VideoCodec;
+  /** The app runs in this page and hands over its pictures without encoding them. */
+  direct?: boolean;
   pointWidth: number;
   pointHeight: number;
   orientation: Orientation;

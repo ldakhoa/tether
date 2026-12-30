@@ -124,23 +124,66 @@ export function startScreen() {
     requestAnimationFrame(() => { clearTimeout(timer); setTimeout(done); });
   });
 
-  async function picture({ width, height }, type) {
+  function fits({ width, height }) {
     const canvas = app.querySelector('canvas');
-    for (let i = 0; i < 10 && !(innerWidth === width && innerHeight === height
-      && (!canvas || Math.round(canvas.getBoundingClientRect().width) === width)); i++) await painted();
+    return innerWidth === width && innerHeight === height
+      && (!canvas || Math.round(canvas.getBoundingClientRect().width) === width);
+  }
+
+  async function settle(size) {
+    for (let i = 0; i < 10 && !fits(size); i++) await painted();
     await painted();
+  }
+
+  function draw({ width, height }) {
+    const canvas = app.querySelector('canvas');
     const copy = new OffscreenCanvas(width, height);
     const context = copy.getContext('2d', { alpha: false });
     context.fillStyle = getComputedStyle(app).backgroundColor;
     context.fillRect(0, 0, width, height);
     if (canvas) context.drawImage(canvas, 0, 0, width, height);
-    return copy.convertToBlob({ type, quality: 0.94 });
+    return copy;
+  }
+
+  // SwiftUIWeb's painter counts the frames it has drawn. Whoever waits hears of the next one at once:
+  // an animation frame of our own could come before the app's, or a refresh later.
+  const waiting = new Set();
+  let painter = null;
+  function drawn() {
+    const info = window.__swiftuiwebGL;
+    if (!info) return painted();
+    if (painter !== info) {
+      let { frames } = painter = info;
+      Object.defineProperty(info, 'frames', {
+        configurable: true, enumerable: true, get: () => frames,
+        set(count) { frames = count; for (const heard of [...waiting]) heard(); },
+      });
+    }
+    return new Promise(resolve => {
+      const heard = () => { clearTimeout(timer); waiting.delete(heard); resolve(); };
+      const timer = setTimeout(heard, 100);
+      waiting.add(heard);
+    });
+  }
+
+  // The app as an ImageBitmap once it shows something else than the picture that `shown` names, or
+  // null if it does not draw. Tether then asks again, with the size that the display has by then.
+  async function picture(command) {
+    const name = () => `${window.__swiftuiwebGL?.frames ?? performance.now()} ${command.width}x${command.height}`;
+    if (command.shown === undefined) await settle(command);
+    else if (!fits(command) || name() === command.shown) {
+      await drawn();
+      if (!fits(command) || name() === command.shown) return null;
+    }
+    return { shown: name(), bitmap: draw(command).transferToImageBitmap() };
   }
 
   async function run(command) {
     switch (command.action) {
-      case 'frame': return picture(command, 'image/jpeg');
-      case 'screenshot': return picture(command, 'image/png');
+      case 'picture': return picture(command);
+      case 'screenshot':
+        await settle(command);
+        return draw(command).convertToBlob();
       case 'elements': return new Blob([JSON.stringify(window.readElements(document.body))], { type: 'application/json' });
       case 'pointer': pointer(command); break;
       case 'tap':
@@ -169,7 +212,8 @@ export function startScreen() {
     const [port] = event.ports;
     if (event.source !== parent || !port || event.data?.type !== 'tether:screen') return;
     try {
-      port.postMessage({ result: await run(event.data.command) });
+      const result = await run(event.data.command);
+      port.postMessage({ result }, result?.bitmap ? [result.bitmap] : []);
     } catch (error) {
       port.postMessage({ error: String(error?.message ?? error) });
     }

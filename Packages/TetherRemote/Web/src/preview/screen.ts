@@ -13,7 +13,22 @@ export function display(model: DeviceSize, inner: boolean, rotation: Orientation
 }
 
 export type Display = ReturnType<typeof display>;
-interface PreparedFrame { size: Size; data?: Uint8Array }
+
+/** One picture of the app in the display's native orientation: a JPEG, or the picture itself. */
+export type Frame = Uint8Array | ImageBitmap;
+interface PreparedFrame { size: Size; frame?: Frame }
+
+/** A picture handed over by an app that runs in this page. `shown` names what it shows. */
+export interface Picture { bitmap: ImageBitmap; shown: string }
+
+// On an exported page, hosted.js runs the app in the page itself. It gives the app's picture
+// without encoding it as soon as the app has drawn something other than what `shown` names, or null
+// if that takes longer than a moment.
+declare global {
+  interface Window { tetherPicture?: (command: Record<string, unknown>) => Promise<Picture | null> }
+}
+
+export const picturesInPage = () => typeof window === 'object' && Boolean(window.tetherPicture);
 
 export function pointer(phase: string, point: Point, orientation: Orientation) {
   return { action: 'pointer', phase, ...nativeToUpright(point, orientation) };
@@ -38,6 +53,19 @@ export async function nativeFrame(jpeg: Blob, { native, orientation }: Display):
   const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.96));
   if (!blob) throw new Error('Could not turn this frame.');
   return new Uint8Array(await blob.arrayBuffer());
+}
+
+// The same turn for a picture that nothing encoded.
+function nativePicture(bitmap: ImageBitmap, { native, orientation }: Display): ImageBitmap {
+  const turns = quarterTurns(orientation);
+  if (!turns) return bitmap;
+  const canvas = new OffscreenCanvas(native.width, native.height);
+  const ctx = canvas.getContext('2d', { alpha: false })!;
+  ctx.translate(native.width / 2, native.height / 2);
+  ctx.rotate(-turns * Math.PI / 2);
+  ctx.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
+  bitmap.close();
+  return canvas.transferToImageBitmap();
 }
 
 export type Preferences = { appearance: 'light' | 'dark'; reduceMotion: boolean; contrast: boolean };
@@ -92,9 +120,9 @@ export class Screen {
     const turn: PreparedFrame = { size: display.size };
     this.#turn = turn;
     try {
-      const jpeg = await this.#request(display.size, { action: 'frame' });
+      const frame = (await this.#frame(display))!.frame;
       if (this.#turn !== turn) return;
-      turn.data = await nativeFrame(jpeg, display);
+      turn.frame = frame;
       if (this.#closed) throw new Error('The app stopped during the fold.');
     } catch (error) {
       if (this.#turn !== turn) return;
@@ -106,7 +134,7 @@ export class Screen {
   takeFrame(size?: Size) {
     const turn = this.#turn;
     this.#turn = undefined;
-    return turn && turn.size.width === size?.width && turn.size.height === size.height ? turn.data : undefined;
+    return turn && turn.size.width === size?.width && turn.size.height === size.height ? turn.frame : undefined;
   }
 
   request(size: Size, command: Record<string, unknown>) {
@@ -114,9 +142,26 @@ export class Screen {
     return this.#request(size, command);
   }
 
+  // The app's next frame, or null if it still shows what `shown` names. Without `shown`, the
+  // frame is drawn after the display has its new size and all earlier input has arrived.
+  frame(display: Display, shown?: string) {
+    if (this.preparing) return Promise.reject(new Error('Wait for the Duo to finish changing displays.'));
+    return this.#frame(display, shown);
+  }
+
+  async #frame(display: Display, shown?: string): Promise<{ frame: Frame; shown?: string } | null> {
+    if (!picturesInPage()) return { frame: await nativeFrame(await this.#request(display.size, { action: 'frame' }), display) };
+    const ask = () => window.tetherPicture!({
+      action: 'picture', shown, ...display.size, screen: this.#id, build: this.#app.build,
+    });
+    if (this.#closed) throw new Error('The app is no longer running.');
+    // Waiting for the app to draw must not hold up a touch.
+    const picture = await (shown === undefined ? this.#queue(ask) : ask());
+    return picture && { frame: nativePicture(picture.bitmap, display), shown: picture.shown };
+  }
+
   #request(size: Size, command: Record<string, unknown>) {
-    const run = async () => {
-      if (this.#closed) throw new Error('The app is no longer running.');
+    return this.#queue(async () => {
       const start = performance.now();
       const response = await fetch('/screen', {
         method: 'POST', cache: 'no-store', redirect: 'error',
@@ -127,8 +172,14 @@ export class Screen {
       const result = await response.blob();
       this.#network.record(start, response, result.size);
       return result;
-    };
-    const result = this.#tail.then(run);
+    });
+  }
+
+  #queue<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.#tail.then(() => {
+      if (this.#closed) throw new Error('The app is no longer running.');
+      return run();
+    });
     this.#tail = result.then(() => {}, () => {});
     return result;
   }

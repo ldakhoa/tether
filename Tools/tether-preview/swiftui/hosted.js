@@ -7,7 +7,7 @@
 
   function open(id) {
     const frame = document.createElement('iframe');
-    const screen = { frame, state: 'loading', message: 'Loading ' + source.name + '…', settings: null };
+    const screen = { frame, state: 'loading', message: 'Loading ' + source.name + '…', settings: null, waiting: new Set() };
     frame.sandbox = 'allow-scripts';
     frame.title = source.name;
     frame.inert = true;
@@ -32,10 +32,12 @@
   function send(screen, command) {
     return new Promise((resolve, reject) => {
       const { port1, port2 } = new MessageChannel();
-      const timer = setTimeout(() => { port1.close(); reject(new Error('The app did not answer.')); }, 20000);
+      const done = () => { clearTimeout(timer); port1.close(); screen.waiting.delete(quit); };
+      const timer = setTimeout(() => { done(); reject(new Error('The app did not answer.')); }, 20000);
+      const quit = () => { done(); resolve(null); };
+      screen.waiting.add(quit);
       port1.onmessage = ({ data }) => {
-        clearTimeout(timer);
-        port1.close();
+        done();
         if (data.error) reject(new Error(data.error));
         else resolve(data.result);
       };
@@ -43,7 +45,7 @@
     });
   }
 
-  function notice(text, { width, height }, type) {
+  function notice(text, { width, height }) {
     const canvas = document.createElement('canvas');
     Object.assign(canvas, { width, height });
     const context = canvas.getContext('2d');
@@ -53,23 +55,40 @@
     context.textAlign = 'center';
     context.font = '16px system-ui';
     context.fillText(text, width / 2, height / 2, width - 48);
-    return new Promise(done => canvas.toBlob(done, type));
+    return canvas;
+  }
+
+  // Tether takes the app's pictures from here (preview/screen.ts). They never leave the page, so
+  // they are not encoded: the app sends an ImageBitmap once it has drawn, or null if it does not.
+  window.tetherPicture = async command => {
+    if (command.build !== source.build) throw new Error('This is another build.');
+    const screen = place(command);
+    if (screen.state === 'running') return send(screen, command);
+    const shown = `${screen.state} ${command.width}x${command.height}`;
+    if (command.shown === shown) return new Promise(done => setTimeout(done, 100, null));
+    return { bitmap: await createImageBitmap(notice(screen.message, command)), shown };
+  };
+
+  function place({ screen: id, width, height }) {
+    const screen = screens.get(id) ?? open(id);
+    Object.assign(screen.frame.style, { width: width + 'px', height: height + 'px' });
+    return screen;
   }
 
   async function answer(command) {
     // A request without a screen, such as a tab's watch, is for a server.
     if (command.build !== source.build || !command.screen) return null;
     if (command.action === 'close') {
-      screens.get(command.screen)?.frame.remove();
+      const closed = screens.get(command.screen);
+      closed?.frame.remove();
+      for (const quit of closed?.waiting ?? []) quit();
       screens.delete(command.screen);
       return new Blob([]);
     }
-    const screen = screens.get(command.screen) ?? open(command.screen);
-    Object.assign(screen.frame.style, { width: command.width + 'px', height: command.height + 'px' });
+    const screen = place(command);
     if (command.action === 'settings') screen.settings = command;
     if (screen.state === 'running') return send(screen, command);
-    if (command.action === 'frame') return notice(screen.message, command, 'image/jpeg');
-    if (command.action === 'screenshot') return notice(screen.message, command, 'image/png');
+    if (command.action === 'screenshot') return new Promise(done => notice(screen.message, command).toBlob(done));
     if (command.action === 'elements') throw new Error(screen.message);
     return new Blob([]);
   }
