@@ -49,7 +49,8 @@ without a compiler, simulator or paired device.
 3. Open the printed Tether URL in the **Cloud desktop** browser. In the Cloud
    conversation, open **Desktop** alongside chat. Select **Take over** to interact
    if the agent has control. The browser should show one device and one toolbar.
-   Check the app name and build in **Info**.
+   Check the app name and build in **Info**. The first launch of a large build
+   can take up to two minutes. Wait for the first app image before testing taps.
 4. Tap **Add point** once, then **Save round**. Check that the first row shows one
    point and the current score returns to zero. Change the theme and fold the device.
    Both the score and theme should survive the transition.

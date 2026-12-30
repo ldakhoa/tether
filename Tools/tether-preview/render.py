@@ -21,6 +21,10 @@ KEYS = {"Backspace", "Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLef
         "ArrowRight", "Home", "End", "PageUp", "PageDown", "Delete", "Space"}
 MAX_SCREENS = 8
 IDLE_SECONDS = 30 * 60
+NAVIGATION_MS = 90_000
+FIRST_DISPLAY_MS = 30_000
+ACTION_SECONDS = 20
+STARTUP_SECONDS = (NAVIGATION_MS + FIRST_DISPLAY_MS) / 1000 + ACTION_SECONDS
 
 
 def chord(value):
@@ -78,10 +82,9 @@ def validate(command, build):
 
 
 class Screen:
-    def __init__(self, browser, app, origin, width, height):
-        kind, _, build, page, policy, _ = app
+    def __init__(self, browser, kind, build, port, width, height):
         self.swift = kind == "swift"
-        self.url = f"{origin}/builds/{build}/simulator" + ("?device=window" if self.swift else "")
+        url = f"http://127.0.0.1:{port}/builds/{build}/simulator" + ("?device=window" if self.swift else "")
         self.touched = time.monotonic()
         self.context = browser.new_context(viewport={"width": width, "height": height},
                                            accept_downloads=False, service_workers="block")
@@ -89,17 +92,21 @@ class Screen:
             self.page = self.context.new_page()
             self.page.set_default_timeout(8000)
 
-            def respond(route):
+            def allow_app(route):
                 request = route.request
-                if (request.url == self.url and request.method == "GET"
+                if (request.url == url and request.method == "GET"
                         and request.is_navigation_request() and request.frame == self.page.main_frame):
-                    route.fulfill(status=200, body=page, content_type="text/html; charset=utf-8",
-                                  headers={"Content-Security-Policy": policy, "Referrer-Policy": "no-referrer"})
+                    # Chromium can read our immutable, sandboxed response directly.
+                    # Copying a SwiftUI viewer through the automation pipe can take
+                    # longer than the whole app startup on a Cloud computer.
+                    route.continue_()
                 else:
                     route.abort()
 
-            self.context.route("**/*", respond)
-            self.page.goto(self.url)
+            self.context.route("**/*", allow_app)
+            response = self.page.goto(url, timeout=NAVIGATION_MS)
+            if response is None or response.status != 200 or response.url != url:
+                raise RuntimeError("Could not load the installed build.")
             self.pressed = False
             self.clip = None
             self.fit(width, height)
@@ -123,7 +130,7 @@ class Screen:
         screen = self.page.locator("iframe:visible").first
         for _ in range(5):
             self.page.set_viewport_size(viewport)
-            screen.wait_for(state="visible")
+            screen.wait_for(state="visible", timeout=FIRST_DISPLAY_MS if self.clip is None else 8000)
             self.page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
             box = screen.bounding_box()
             if not box:
@@ -192,9 +199,10 @@ class Screen:
 
 
 class Screens:
-    def __init__(self, app, origin, accessibility):
-        self.app = app
-        self.origin = origin
+    def __init__(self, kind, build, port, accessibility):
+        self.kind = kind
+        self.build = build
+        self.port = port
         self.accessibility = accessibility
         self.tasks = queue.Queue(32)
         self.ready = Future()
@@ -250,7 +258,8 @@ class Screens:
                 if key not in screens:
                     if len(screens) >= MAX_SCREENS:
                         raise RuntimeError("Close another simulator to free a display.")
-                    screens[key] = Screen(browser, self.app, self.origin, command["width"], command["height"])
+                    screens[key] = Screen(browser, self.kind, self.build, self.port,
+                                          command["width"], command["height"])
                 result.set_result(screens[key].run(command, self.accessibility))
             except Exception as error:
                 # Don't send Playwright errors (which may include app content)
@@ -259,11 +268,14 @@ class Screens:
                 result.set_exception(RuntimeError("Could not render this app."))
 
     def request(self, command):
-        validate(command, self.app[2])
+        validate(command, self.build)
         result = Future()
         try:
             self.tasks.put_nowait((command, result))
-            return result.result(timeout=20)
+            # A new context starts with its media settings or its first frame.
+            # Don't extend the lifetime of a queued tap or key during startup.
+            startup = command["action"] in ("settings", "frame")
+            return result.result(timeout=STARTUP_SECONDS if startup else ACTION_SECONDS)
         except (queue.Full, TimeoutError) as error:
             result.cancel()
             raise RuntimeError("Screen busy.") from error

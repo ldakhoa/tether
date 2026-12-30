@@ -52,7 +52,11 @@ implements the normal browser messages for devices, streams and tools.
 and launches an independent screen. There is no device pairing, OS image, app
 signing or installation on any physical device.
 
-[render.py](render.py) loads the original viewer in Window mode. It measures
+[render.py](render.py) opens the verified viewer in Window mode. Chromium reads
+the original response directly from the preview's build-specific loopback URL.
+This avoids copying a large SwiftUI document through the browser automation
+connection. Startup allows 90 seconds for navigation and 30 for the first
+display. Input keeps its shorter timeout. The renderer then measures
 the app iframe and adjusts the outer viewport until the app has the exact size
 of the chosen display. Only the app rectangle is captured. Tether's toolbars
 stay outside that rectangle. If the viewer cannot fit, the display fails instead

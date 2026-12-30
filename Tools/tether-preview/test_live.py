@@ -4,7 +4,7 @@ import math
 import threading
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import agent
 import render
@@ -16,6 +16,57 @@ FRAME = dict(action="frame", width=951, height=669, build=BUILD, screen=TAB)
 
 
 class DisplayTests(unittest.TestCase):
+    def test_the_only_navigation_is_the_pinned_build_on_tethers_own_listener(self):
+        url = f"http://127.0.0.1:3210/builds/{BUILD}/simulator?device=window"
+        browser = Mock()
+        context = browser.new_context.return_value
+        page = context.new_page.return_value
+        page.goto.return_value.status = 200
+        page.goto.return_value.url = url
+        page.locator.return_value.first.bounding_box.side_effect = [
+            dict(x=0, y=0, width=951, height=597), dict(x=0, y=0, width=951, height=669),
+        ]
+        render.Screen(browser, "swift", BUILD, 3210, 951, 669)
+        page.goto.assert_called_once_with(url, timeout=render.NAVIGATION_MS)
+        self.assertGreater(render.NAVIGATION_MS, 43_000)
+        self.assertGreater(render.STARTUP_SECONDS * 1000, render.NAVIGATION_MS + render.FIRST_DISPLAY_MS)
+        guard = context.route.call_args.args[1]
+        for location, method, is_main, navigation in [
+            (url, "GET", True, True), (url, "POST", True, True),
+            (url, "GET", False, True), (url, "GET", True, False),
+            (url.replace(BUILD, "b" * 64), "GET", True, True),
+            ("http://127.0.0.1:3210/preview.json", "GET", True, True),
+            ("https://example.com/", "GET", True, True),
+        ]:
+            route = Mock()
+            route.request.url, route.request.method = location, method
+            route.request.frame = page.main_frame if is_main else Mock()
+            route.request.is_navigation_request.return_value = navigation
+            guard(route)
+            allowed = location == url and method == "GET" and is_main and navigation
+            self.assertEqual(route.continue_.call_count, int(allowed))
+            self.assertEqual(route.abort.call_count, int(not allowed))
+            route.fulfill.assert_not_called()
+
+    def test_unavailable_build_closes_context_before_touching_the_app(self):
+        browser = Mock()
+        context = browser.new_context.return_value
+        page = context.new_page.return_value
+        page.goto.return_value.status = 404
+        with self.assertRaisesRegex(RuntimeError, "installed build"):
+            render.Screen(browser, "swift", BUILD, 3210, 951, 669)
+        context.close.assert_called_once()
+        page.mouse.click.assert_not_called()
+
+    @patch("render.Future")
+    def test_only_starting_a_display_gets_the_longer_wait(self, future):
+        screens = object.__new__(render.Screens)
+        screens.tasks, screens.build = Mock(), BUILD
+        screens.request(FRAME)
+        future.return_value.result.assert_called_with(timeout=render.STARTUP_SECONDS)
+        screens.request(dict(FRAME, action="tap", x=0.5, y=0.5))
+        future.return_value.result.assert_called_with(timeout=render.ACTION_SECONDS)
+
     def test_app_inputs_are_tied_to_the_selected_build_and_an_upright_display(self):
         for width, height in render.DISPLAYS:
             render.validate(dict(FRAME, width=width, height=height), BUILD)
