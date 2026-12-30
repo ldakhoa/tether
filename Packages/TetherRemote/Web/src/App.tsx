@@ -30,7 +30,7 @@ import { keepDebugOptions } from './lib/simulatorTools.ts';
 import { formatBytes } from './lib/network.ts';
 import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
 import { ScreenUnlockButton, UnlockButton } from './components/PasscodeKeypad.tsx';
-import { RequestCard, RequestMarks } from './components/RequestCard.tsx';
+import { RequestCard, RequestMark, RequestMarks } from './components/RequestCard.tsx';
 import { DEVICE_REQUESTS_TOOL, RequestFeed, requestMarks, shownRequest, type RequestCall } from './lib/deviceRequests.ts';
 import { RequestNotifier, type NotificationClass } from './lib/requestNotifications.ts';
 import { LockWatch, PASSCODE_KEYPAD_TOOL, canUseKeypad } from './lib/passcodeKeypad.ts';
@@ -188,7 +188,7 @@ import { ACTING_SHORTCUTS, hasOpenDialog, keyboardPlace, shortcutAvailable, shor
 import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
 import { pageSessions, SessionBar, SessionLayer, useEnding, useEndedHere, useEndedStreams, useSessionCleanup, useSessionClock, useSessions, useTakingOverDevices } from './components/Sessions.tsx';
-import { deviceControlState, endedStays, heldCover, heldReason, mayShow, shownDevices, streamStep, takeControlStreamStep } from './lib/sessions.ts';
+import { deviceControlState, endedStays, heldCover, heldReason, mayShow, sessionLabel, shownDevices, streamStep, takeControlStreamStep } from './lib/sessions.ts';
 import type {
   AccessibilitySeverity,
   ConnectionState,
@@ -3431,6 +3431,11 @@ function RemoteApp() {
             ? () => setNewSimulatorOpen(true)
             : undefined}
           deviceActions={deviceActions}
+          rowInfo={device => ({
+            needs: marks.get(device.id),
+            mark: <RequestMark deviceId={device.id} />,
+            sessionText: sessionLabel(sessionsSnapshot, device.id, sessionNow, device.state !== 'unavailable'),
+          })}
           shown={sidebarShown}
           compact={compact}
           onHide={() => showSidebar(false)}

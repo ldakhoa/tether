@@ -33,14 +33,22 @@ import { MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { errorMessage } from '../types.ts';
 
-interface NewSimulatorDialogProps {
+type NewSimulatorDialogProps = {
   open: boolean;
   onClose: () => void;
+} & ({
   /** Calls a tool that acts on the Mac (no device). */
   callHostTool: (tool: string, args: Record<string, unknown>) => Promise<RemoteResult>;
-  /** The simulator was made; its id when the answer named one. */
   onCreated: (id: string | null) => void;
-}
+  previewCatalog?: never;
+  onCreatePreview?: never;
+} | {
+  /** A tab-local WebAssembly simulator needs neither a host tool nor a native runtime. */
+  previewCatalog: SimulatorCatalog;
+  onCreatePreview: (model: string, name: string) => void;
+  callHostTool?: never;
+  onCreated?: never;
+});
 
 type CatalogState =
   | { name: 'loading' }
@@ -54,7 +62,7 @@ const PLATFORM_OPTIONS: ReadonlyArray<{ value: NewDevicePlatform; label: string 
   { value: 'android', label: 'Android' },
 ];
 
-export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: NewSimulatorDialogProps) {
+export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated, previewCatalog, onCreatePreview }: NewSimulatorDialogProps) {
   const dialogRef = useModal(open);
   const [catalogState, setCatalogState] = useState<CatalogState>({ name: 'loading' });
   const [form, setForm] = useState<NewSimulatorForm>(EMPTY_FORM);
@@ -69,6 +77,11 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
     setForm(EMPTY_FORM);
     setCreating(false);
     setError(null);
+    if (previewCatalog) {
+      setCatalogState({ name: 'loaded', catalog: previewCatalog });
+      setForm(initialForm(previewCatalog));
+      return;
+    }
     callHostTool('list_simulator_models', { format: 'json' })
       .then((result) => {
         if (cancelled) return;
@@ -80,7 +93,7 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
         if (!cancelled) setCatalogState({ name: 'failed', message: errorMessage(reason) });
       });
     return () => { cancelled = true; };
-  }, [open, callHostTool]);
+  }, [open, callHostTool, previewCatalog]);
 
   const catalog = catalogState.name === 'loaded' ? catalogState.catalog : null;
   const platform = form.platform ?? 'apple';
@@ -107,6 +120,10 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
     setCreating(true);
     setError(null);
     try {
+      if (onCreatePreview) {
+        onCreatePreview(args.model, args.name);
+        return;
+      }
       const answer = replyText(await callHostTool('create_simulator', args), 'answer');
       onCreated(createdSimulatorId(answer));
     } catch (reason) {
@@ -134,7 +151,9 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
       onClose={onClose}
     >
       <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
-        <DialogHeader id="new-simulator-title" title={labels.title} subtitle="Made on the Mac, shut down until you start it" />
+        <DialogHeader id="new-simulator-title" title={labels.title} subtitle={previewCatalog
+          ? 'Runs in this browser tab. Start it to install and launch the current build.'
+          : 'Made on the Mac, shut down until you start it'} />
 
         {catalogState.name === 'loading' && (
           <p className="flex items-center gap-2 text-[12px] text-secondary">
@@ -191,12 +210,12 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
             )}
 
             <label htmlFor="new-simulator-runtime" className="text-[12px] text-secondary text-right">
-              {labels.runtime}
+              {previewCatalog ? 'Runtime' : labels.runtime}
             </label>
             {runtimeOptions.length > 0 ? (
               <MacSelect
                 id="new-simulator-runtime"
-                ariaLabel={labels.runtime}
+                ariaLabel={previewCatalog ? 'Runtime' : labels.runtime}
                 value={form.runtimeId}
                 options={runtimeOptions}
                 disabled={creating}

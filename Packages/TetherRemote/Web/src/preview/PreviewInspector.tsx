@@ -11,6 +11,7 @@ import type { LogEntry } from '../lib/tools.ts';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
 import { MacFilterField, MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { previewTabs } from './diagnostics.ts';
+import { models, swiftDisplay, type Simulator } from './simulators.ts';
 import type { DeviceSize, Source } from './preview.ts';
 import { PreviewLogs, PreviewNetwork } from './PreviewDiagnostics.tsx';
 
@@ -34,7 +35,8 @@ function Appearance() {
 
 interface SettingsProps {
   swift: boolean;
-  device: DeviceSize;
+  target: Simulator;
+  onFold: () => void;
   changeDevice: (device: DeviceSize) => void;
   landscape: boolean;
   rotate: () => void;
@@ -47,22 +49,36 @@ interface SettingsProps {
 }
 
 export function PreviewSettings({
-  swift, device, changeDevice, landscape, rotate, frame, setFrame, disabled, dimensions, zoomButtons, design,
+  swift, target, onFold, changeDevice, landscape, rotate, frame, setFrame, disabled, dimensions, zoomButtons, design,
 }: SettingsProps) {
+  const device = target.model;
   return (
     <div className="flex flex-1 flex-col gap-2.5 min-h-0 overflow-y-auto thin-scroll pb-2">
       <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Display">
         {swift ? (
-          <p className="py-2.5 text-[12px] text-secondary">
-            Choose the device and orientation in the SwiftUI viewer. Measurements include its controls.
-          </p>
+          <>
+            <InfoRow label="Display" value={swiftDisplay(target.search)} />
+            <p className="py-2.5 text-[12px] text-secondary">
+              Use View in the SwiftUI viewer to change displays or rotate. Choose Foldable for iPhone Duo.
+              Measurements include the viewer controls.
+            </p>
+          </>
         ) : (
           <>
-            <div className="py-2">
-              <MacSegmentedControl<DeviceSize> ariaLabel="Device" value={device} disabled={disabled}
-                options={[{ value: 'phone', label: 'iPhone' }, { value: 'tablet', label: 'iPad' }]}
-                onChange={changeDevice} />
-            </div>
+            {target.id === 'quick' ? (
+              <div className="py-2">
+                <MacSegmentedControl<DeviceSize> ariaLabel="Device" value={device} disabled={disabled}
+                  options={[{ value: 'phone', label: 'iPhone' }, { value: 'duo', label: 'Duo' }, { value: 'tablet', label: 'iPad' }]}
+                  onChange={changeDevice} />
+              </div>
+            ) : <InfoRow label="Model" value={models[device]} />}
+            {device === 'duo' && (
+              <div className="py-2">
+                <MacSegmentedControl ariaLabel="Duo display" value={target.folded ? 'cover' : 'inner'} disabled={disabled}
+                  options={[{ value: 'cover', label: 'Cover' }, { value: 'inner', label: 'Inner' }]}
+                  onChange={value => { if ((value === 'cover') !== target.folded) onFold(); }} />
+              </div>
+            )}
             <SettingSwitch label="Device Frame" icon="android-frame" value={frame} busy={disabled} onApply={setFrame} />
             <SettingSwitch label="Landscape" icon="rotate" value={landscape} busy={disabled} onApply={rotate} />
           </>
@@ -84,6 +100,8 @@ export function PreviewSettings({
 }
 
 interface AppProps {
+  target: Simulator;
+  shutdown: () => void;
   source: Source;
   running: boolean;
   busy: boolean;
@@ -91,9 +109,20 @@ interface AppProps {
   quit: () => void;
 }
 
-function PreviewApp({ source, running, busy, launch, quit }: AppProps) {
+function PreviewApp({ target, source, running, busy, launch, quit }: AppProps) {
   const [filter, setFilter] = useState('');
   const [message, setMessage] = useState('');
+  if (!target.installed) {
+    return (
+      <MacSection title="Available Build">
+        <InfoRow label="App" value={source.name} />
+        <InfoRow label="Simulator" value={target.name} />
+        <div className="px-3 py-2">
+          <button type="button" className="push-button primary w-full" disabled={busy} onClick={launch}>Install and Launch</button>
+        </div>
+      </MacSection>
+    );
+  }
   const matches = [source.name, source.build].some(text => text.toLowerCase().includes(filter.trim().toLowerCase()));
   return (
     <>
@@ -133,7 +162,7 @@ interface PreviewInspectorProps extends AppProps {
 export function PreviewInspector({
   shown, activeTab, showTab, onResizeStart, settings, review, label, dimensions, scale, logs, ...app
 }: PreviewInspectorProps) {
-  const { source, running } = app;
+  const { source, running, target } = app;
   const swift = source.kind === 'swift';
   const panels: Record<string, ReactNode> = {
     settings,
@@ -141,6 +170,7 @@ export function PreviewInspector({
       <div className="flex flex-1 flex-col gap-3.5 min-h-0 overflow-y-auto thin-scroll pb-3">
         <MacSection title="Display">
           <div className="divide-y divide-separator">
+            <InfoRow label="Simulator" value={target.name} />
             <InfoRow label="Device" value={label} />
             <InfoRow label="Viewport" value={dimensions + ' px'} />
             <InfoRow label="Zoom" value={Math.round(scale * 100) + '%'} />
@@ -149,15 +179,20 @@ export function PreviewInspector({
         <MacSection title="Session">
           <div className="divide-y divide-separator">
             <InfoRow label="App" value={source.name} />
-            <InfoRow label="Status" value={running ? 'Running' : 'Stopped'} />
+            <InfoRow label="Runtime" value="Browser" />
+            <InfoRow label="Status" value={target.phase === 'shutdown' ? 'Shut Down' : running ? 'Running' : 'Stopped'} />
             <InfoRow label="Source" value={swift ? 'SwiftUI · WebAssembly' : source.kind === 'demo' ? 'WebAssembly sample' : 'Local HTML'} />
-            <InfoRow label="Build" mono value={source.build} />
+            <InfoRow label="Build" mono value={target.installed ?? 'Not installed'} />
             {swift && <a className="block p-3 text-[12px] text-accent-text" target="_blank" rel="noreferrer" href="/licenses.txt">Preview licenses</a>}
           </div>
         </MacSection>
+        <button type="button" className="push-button" disabled={app.busy}
+          onClick={target.phase === 'shutdown' ? app.launch : app.shutdown}>
+          {target.phase === 'shutdown' ? 'Start' : 'Shut Down'}
+        </button>
       </div>
     ),
-    apps: <PreviewApp {...app} />,
+    apps: <PreviewApp key={target.id} {...app} />,
     logs: <PreviewLogs logs={logs} active={shown && activeTab === 'logs'} />,
     network: <PreviewNetwork active={shown && activeTab === 'network'} />,
     review,

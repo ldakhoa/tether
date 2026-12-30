@@ -24,17 +24,19 @@ export function recentEvents(lines: LogEntry[], minimum: string, seconds: number
 }
 
 type Timing = Pick<PerformanceResourceTiming, 'name' | 'startTime' | 'responseStart' | 'duration'
-  | 'encodedBodySize' | 'nextHopProtocol'> & { responseStatus?: number; contentType?: string };
+  | 'encodedBodySize' | 'nextHopProtocol'> & { responseStatus?: number; contentType?: string; initiatorType?: string };
 
 // Only report resources belonging to the outer Tether page. Discard queries, fragments
 // and any other host's routes. The sandbox cannot supply device proxy or console data.
 export function previewRequest(entry: Timing, id: number, origin: string, timeOrigin: number): NetworkEntry | null {
   let url: URL;
   try { url = new URL(entry.name); } catch { return null; }
-  const path = url.pathname;
+  const path = url.pathname.replace(/^\/builds\/[a-f0-9]{64}\/simulator$/, '/simulator');
   if (url.origin !== origin || !(path === '/preview.json' || path === '/simulator' || path === '/reviews'
     || /^\/assets\/[\w.-]+$/.test(path))) return null;
-  const method = path === '/reviews' ? 'POST' : 'GET';
+  // Tether probes a build with fetch(HEAD) before setting the iframe's src.
+  const install = path === '/simulator' && entry.initiatorType === 'fetch';
+  const method = path === '/reviews' ? 'POST' : install ? 'HEAD' : 'GET';
   return {
     id, kind: 'http', state: 'completed', method, url: origin + path, host: url.host, path,
     status: entry.responseStatus || null, httpVersion: entry.nextHopProtocol || null,

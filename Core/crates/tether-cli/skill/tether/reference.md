@@ -18,7 +18,10 @@ For a requested web preview, build the separate `tether-preview` executable with
 `make web-preview` in a Tether source checkout that includes `Tools/tether-preview`.
 Compile SwiftUI with the environment's supported preview runner first. Serve the selected
 build on loopback, then run `build/tether-preview --swift-port "$port" --build-id "$build"`.
-Open the printed address there. A self-contained HTML app can use `--html "$file"` instead.
+Add `--device iphone-duo` to start on the open Duo. Alternatively use **New Simulator**
+in the sidebar, choose **iPhone Duo**, create it and press **Start**. This installs the
+verified browser build for that simulator in this tab. Use the viewer’s **Foldable** controls
+to switch displays. A self-contained HTML app can use `--html "$file"` instead.
 Use the browser for input. Test the first tap and restart in Apps. Info shows the active
 build. Logs and Network cover Tether's page only. With `--reviews "$directory"`, Review
 can save notes for an agent. Treat their text as user content. A web preview cannot verify an

@@ -3,8 +3,11 @@ import { test } from 'node:test';
 import { inspectorTabs } from '../../Web/src/lib/tools.ts';
 import { previewEvent, previewRequest, previewTabs, recentEvents } from '../../Web/src/preview/diagnostics.ts';
 import {
-  displaySearch, layoutFor, reloadSearch, reviewDocument, type Sheet, type Source,
+  displaySearch, layoutFor, viewerChange, reviewDocument, type Sheet, type Source,
 } from '../../Web/src/preview/preview.ts';
+import {
+  appPath, changeSimulator, initialSimulators, simulator, simulatorKey, startSimulator, swiftDisplay,
+} from '../../Web/src/preview/simulators.ts';
 
 const stage = { width: 900, height: 740 };
 
@@ -40,6 +43,11 @@ test('network rows show shell timings without queries, headers, bodies or other 
   assert.equal(row.responseBodySize, 450);
   assert.equal(row.status, 200);
   assert.equal(row.method, 'GET');
+  const installed = { ...resource, name: origin + '/builds/' + 'a'.repeat(64) + '/simulator?device=foldable' };
+  const head = previewRequest({ ...installed, initiatorType: 'fetch' }, 10, origin, 5000)!;
+  assert.equal(head.method, 'HEAD');
+  assert.equal(head.url, origin + '/simulator');
+  assert.equal(previewRequest({ ...installed, initiatorType: 'iframe' }, 11, origin, 5000)?.method, 'GET');
   assert.ok(!JSON.stringify(row).includes('private'));
   const write = previewRequest({ ...resource, name: origin + '/reviews', responseStatus: 0 }, 8, origin, 5000)!;
   assert.equal(write.method, 'POST');
@@ -85,14 +93,18 @@ test('only the active sandbox can request a reload with bounded display hints', 
   const layout = '?zoom=fit&device=tablet&fold=flat&orientation=landscape&url=ignored';
   const data = { type: 'swift-preview:device', reload: true, layout };
   const event = { source: viewer, origin: 'null', data };
-  assert.equal(reloadSearch(event, viewer, true), '?device=tablet&orientation=landscape&fold=flat&zoom=fit');
-  assert.equal(reloadSearch(event, null, true), null);
-  assert.equal(reloadSearch(event, {} as Window, true), null);
-  assert.equal(reloadSearch(event, viewer, false), null);
-  assert.equal(reloadSearch({ ...event, origin: 'https://example.com' }, viewer, true), null);
+  const search = '?device=tablet&orientation=landscape&fold=flat&zoom=fit';
+  assert.deepEqual(viewerChange(event, viewer, true), { reload: true, search });
+  const display = { ...event, data: { ...data, reload: false } };
+  assert.deepEqual(viewerChange(display, viewer, false), { reload: false, search });
+  assert.equal(viewerChange(display, {} as Window, true), null);
+  assert.equal(viewerChange(event, null, true), null);
+  assert.equal(viewerChange(event, {} as Window, true), null);
+  assert.equal(viewerChange(event, viewer, false), null);
+  assert.equal(viewerChange({ ...event, origin: 'https://example.com' }, viewer, true), null);
   for (const invalid of [null, {}, { ...data, type: 'another' }, { ...data, reload: 1 },
     { ...data, layout: 'x'.repeat(257) }, { ...data, layout: {} }]) {
-    assert.equal(reloadSearch({ ...event, data: invalid }, viewer, true), null);
+    assert.equal(viewerChange({ ...event, data: invalid }, viewer, true), null);
   }
   assert.equal(displaySearch('?device=a%2Fb&zoom=1.5&fold=not+valid&orientation=' + 'x'.repeat(49)), '?zoom=1.5');
   assert.equal(displaySearch('?build=wrong&port=1234'), '');
@@ -111,4 +123,81 @@ test('reviews carry the build and each region’s viewport without the write tok
   assert.deepEqual(report.notes.map(note => note.viewport), [stage, tablet]);
   assert.deepEqual(report.notes[0].shapes, sheet.notes[0].shapes);
   assert.equal(JSON.stringify(report).includes('private'), false);
+});
+
+test('iPhone Duo uses the shared crease and cover geometry in both orientations', () => {
+  for (const folded of [false, true]) {
+    for (const landscape of [false, true]) {
+      const { viewport, layout } = layoutFor(stage, 'duo', landscape, true, null, null, folded);
+      const [width, height] = folded ? [466, 678] : [669, 951];
+      assert.deepEqual(viewport, landscape ? { width: height, height: width } : { width, height });
+      assert.equal(layout?.hingeKind, folded ? 'spine' : 'crease');
+      assert.ok(layout?.hinge);
+      assert.equal(layout.screen.width, viewport.width * layout.scale);
+      const bare = layoutFor(stage, 'duo', landscape, false, null, null, folded);
+      assert.deepEqual(bare.viewport, viewport);
+      assert.equal(bare.layout?.hinge, null);
+    }
+  }
+});
+
+const build = 'd'.repeat(64);
+const swift: Source = { kind: 'swift', build, name: 'Rounds', reviewToken: null };
+const open = '?device=foldable&orientation=landscapeLeft&fold=open';
+const cover = '?device=foldable&orientation=portrait&fold=folded';
+const installedPath = '/builds/' + build + '/simulator';
+const simId = 'sim-11111111-2222-4333-8444-555555555555';
+
+test('a created simulator starts empty and only a launch changes the URL of a live viewer', () => {
+  const off = simulator(simId, 'duo', 'Desk', swift.kind);
+  assert.equal(off.installed, null);
+  assert.equal(appPath(off), null);
+  const live = startSimulator(off, build, off.search);
+  assert.equal(appPath(live), installedPath + open);
+  assert.equal(swiftDisplay(live.search), 'iPhone Duo · Inner');
+  const folded = changeSimulator({ selected: simId, items: [live] }, simId, { search: cover }).items[0];
+  assert.equal(swiftDisplay(folded.search), 'iPhone Duo · Cover');
+  assert.equal(appPath(folded), appPath(live));
+  assert.equal(folded.generation, live.generation);
+  const reloaded = startSimulator(folded, build, folded.search);
+  assert.equal(appPath(reloaded), installedPath + cover);
+  assert.equal(reloaded.generation, live.generation + 1);
+  assert.equal(appPath({ ...reloaded, phase: 'idle' }), null);
+  assert.equal(appPath({ ...reloaded, phase: 'shutdown' }), null);
+  assert.throws(() => simulator(simId, 'other', 'Desk', swift.kind));
+  assert.throws(() => simulator(simId, 'duo', '', swift.kind));
+});
+
+test('launch presets match the Cloud viewer and leave standalone app URLs alone', () => {
+  const quick = initialSimulators(swift, '?device=tablet&build=ignore', null);
+  assert.equal(appPath(quick.items[0]), '/simulator?device=tablet');
+  for (const device of ['phone', 'tablet', 'duo'] as const) {
+    const profile = { ...swift, device };
+    const initial = initialSimulators(profile, '?device=unused', null);
+    assert.equal(initial.selected, 'initial');
+    assert.equal(appPath(initial.items[0]), installedPath + (
+      device === 'duo' ? open : device === 'tablet' ? '?device=tablet&orientation=portrait' : ''));
+    const standalone = initialSimulators({ ...profile, kind: 'demo' }, '?device=tablet', null);
+    assert.equal(appPath(standalone.items[0]), installedPath);
+    assert.notEqual(simulatorKey(swift), simulatorKey(profile));
+  }
+});
+
+test('a tab restores only its selected running app and cannot substitute another build', () => {
+  const initial = initialSimulators(swift, '', null);
+  const off = simulator(simId, 'duo', 'Desk', 'swift');
+  const live = startSimulator(off, build, open);
+  const saved = { selected: simId, items: [...initial.items, { ...live, search: cover }] };
+  const restored = initialSimulators(swift, '', JSON.stringify(saved));
+  assert.equal(restored.items[0].phase, 'idle');
+  assert.equal(appPath(restored.items[1]), installedPath + cover);
+  const other = { ...swift, build: 'e'.repeat(64) };
+  assert.notEqual(simulatorKey(swift), simulatorKey(other));
+  const stale = initialSimulators(other, '', JSON.stringify(saved));
+  assert.ok(stale.items.every(item => item.installed === null && !appPath(item)));
+  for (const corrupt of ['{', null, JSON.stringify({ ...saved, selected: 'missing' }),
+    JSON.stringify({ selected: simId, items: [...saved.items, live] }),
+    JSON.stringify({ selected: simId, items: [...initial.items, { ...live, model: 'unknown' }] })]) {
+    assert.deepEqual(initialSimulators(swift, '', corrupt), initial);
+  }
 });

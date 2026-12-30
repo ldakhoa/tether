@@ -7,9 +7,10 @@ target bundles and `WebClientServer` serves. That folder is generated and not ch
 - `index.html`: the page shell mounting `#root`.
 - `src/main.tsx`, `src/App.tsx`, `src/components/`: the TypeScript React UI components.
 - The separate [browser preview](../../../Tools/tether-preview/README.md) uses `preview.html`
-  and `src/preview/` to show a sandboxed web app with the same inspector, zoom, design
-  and review controls. `components/Inspector.tsx` and `lib/tools.ts` provide the shared
-  tab bar and tab order. `make web-preview` builds it without `src/pkg/`, pairing or a device host.
+  and `src/preview/` to show a sandboxed web app. Both pages use `components/Sidebar.tsx`,
+  `NewSimulatorDialog.tsx` and `Inspector.tsx`. The preview supplies browser simulators,
+  one verified build and local diagnostics. Both pages share zoom, design and review controls.
+  `make web-preview` builds it without `src/pkg/`, pairing or a device host.
 - [Fleet](../../../Fleet/README.md) builds the dashboard separately. The dashboard and
   device inspector share build reviews through [TetherWebShared](../../TetherWebShared).
 - `src/lib/`: TypeScript modules for the connection, credentials, mirror decoder, input, device
