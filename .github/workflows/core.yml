@@ -47,6 +47,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - run: python3 -B Scripts/ci/test_overlap_tests.py
       # A pull request is checked out as a merge, whose first parent is the branch it goes to.
       # The tests that read docs/ or fixtures outside Core run in Scripts/check.sh, whatever changed.
       - name: Look for changes that reach the Fleet programs
@@ -170,8 +171,31 @@ jobs:
           restore-keys: |
             core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
 
+      # Cargo runs one test program after another, and most of them spend their time waiting. On a
+      # pull request they run side by side first, and check.sh gets each result when Cargo starts
+      # that program. Whatever has no result runs then. After the merge they run one by one.
+      - name: Let Cargo ask for results that are there already
+        if: github.event_name == 'pull_request'
+        run: |
+          {
+            echo "TETHER_CI_TEST_RESULTS=$RUNNER_TEMP/test-results"
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=python3 -B $PWD/Scripts/ci/overlap_tests.py run"
+          } >> "$GITHUB_ENV"
+
+      # One step, because the variables GitHub sets for a step are part of what a result is for.
       - name: Checks
-        run: Scripts/check.sh
+        id: checks
+        run: |
+          if [[ -n "${TETHER_CI_TEST_RESULTS:-}" ]]; then
+            python3 -B Scripts/ci/overlap_tests.py ahead || echo '::warning::Not every test ran ahead.'
+          fi
+          Scripts/check.sh
+
+      - name: Look for results that nothing asked for
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          CHECKS: ${{ steps.checks.outcome }}
+        run: python3 -B Scripts/ci/overlap_tests.py left
 
   # Builds only when the dependencies changed or the cache is gone.
   linux-cache:

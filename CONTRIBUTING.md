@@ -294,6 +294,13 @@ fixtures and most workflows. Such a change to Rust code is first built on a Mac 
 Shared build inputs and unknown files select the full Swift suite. When only package tests need the Mac, SwiftPM checks their manifests and
 dependencies, and the job skips the Rust bindings if no package links them.
 
+On a pull request the Rust test programs run side by side before `Scripts/check.sh` starts, and it
+gets each result when Cargo comes to that program ([`Scripts/ci/overlap_tests.py`](Scripts/ci/overlap_tests.py)).
+Every test still runs in full, and one that fails beside others fails the check. A test must
+therefore not claim a fixed port or a shared file, and a program that needs the whole processor is
+listed there as `ALONE`. After the merge and in
+`make check` the programs run one after another.
+
 The Rules workflow runs [`Scripts/check-rules.mjs`](Scripts/check-rules.mjs), which you can run
 yourself with `node Scripts/check-rules.mjs --base origin/main`:
 
