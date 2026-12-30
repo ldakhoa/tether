@@ -1,9 +1,9 @@
 import { strict as assert } from 'node:assert';
-import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { test } from 'node:test';
 import { attach, OutcomeUnknownError, withWorkerDevices } from '../Client/device.ts';
+import { acceptAgent, message, readRequests, wsFrame } from './node-fleet-hub.ts';
 import { bookingId, FleetError } from '../Client/fleet.ts';
 
 const token = 'synthetic-device-token';
@@ -11,24 +11,11 @@ const pins = ['a', 'b'].map(c => ({ sessionId: c.repeat(43), revision: 'r'.repea
 // The fake hub reads what to do on attach from the revision.
 const revision = (word: string) => word.padEnd(43, 'x');
 
-// A WebSocket frame from the hub: binary, unmasked.
-function wsFrame(payload: Uint8Array): Buffer {
-  const head = payload.length < 126 ? Buffer.from([0x82, payload.length])
-    : payload.length < 65536 ? Buffer.from([0x82, 126, payload.length >> 8, payload.length & 255])
-      : (() => { const b = Buffer.alloc(10); b[0] = 0x82; b[1] = 127; b.writeBigUInt64BE(BigInt(payload.length), 2); return b; })();
-  return Buffer.concat([head, payload]);
-}
-
-function message(value: unknown): Buffer {
-  const body = Buffer.from(JSON.stringify(value));
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(body.length);
-  return Buffer.concat([length, body]);
-}
-
 const ID = /\d{10}-[a-f0-9-]{36}/g;
 
 interface HubOptions {
+  /** The test decides when an in-flight Page Down may finish. */
+  pageDown?: (finish: () => void) => void;
   /** Booking status the hub reports instead of reserved. */
   status?: string;
   /** Milliseconds each renewal takes. */
@@ -109,9 +96,7 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
       socket.end('HTTP/1.1 409 Conflict\r\ncontent-length: 0\r\n\r\n');
       return;
     }
-    const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
-    socket.on('error', () => undefined);
+    acceptAgent(req, socket);
     if (url.includes('revision=fail')) return void socket.write(wsFrame(message({ status: 'failed', message: 'The Mac declined the session.' })));
     if (url.includes('revision=wait')) return void socket.write(wsFrame(message({ status: 'waiting', reason: 'load' })));
     // The ready frame arrives in two WebSocket messages: the client must join them.
@@ -120,49 +105,27 @@ async function hub(t: { after(fn: () => void): void }, options: HubOptions = {})
       socket.write(wsFrame(ready.subarray(0, 3)));
       socket.write(wsFrame(ready.subarray(3)));
     }, url.includes('revision=late') ? 1500 : 0);
-    let input = Buffer.alloc(0);
-    let stream = Buffer.alloc(0);
-    socket.on('data', (chunk: Buffer) => {
-      input = Buffer.concat([input, chunk]);
-      while (input.length >= 6) {
-        const opcode = input[0] & 15;
-        let length = input[1] & 127;
-        let offset = 2;
-        if (length === 126) { length = input.readUInt16BE(2); offset = 4; }
-        else if (length === 127) { length = Number(input.readBigUInt64BE(2)); offset = 10; }
-        if (input.length < offset + 4 + length) return;
-        const mask = input.subarray(offset, offset + 4);
-        const payload = Buffer.from(input.subarray(offset + 4, offset + 4 + length).map((b, i) => b ^ mask[i % 4]));
-        input = input.subarray(offset + 4 + length);
-        if (opcode === 8) return socket.end();
-        if (opcode !== 2) continue;
-        stream = Buffer.concat([stream, payload]);
-        while (stream.length >= 4 && stream.length >= 4 + stream.readUInt32BE(0)) {
-          const size = stream.readUInt32BE(0);
-          const request = JSON.parse(stream.subarray(4, 4 + size).toString());
-          stream = stream.subarray(4 + size);
-          requests.push(request);
-          const answer = (value: unknown) => socket.write(wsFrame(message(value)));
-          switch (request.tool) {
-            case 'type_text': socket.destroy(); return;
-            case 'save_baseline': if (!options.save) { socket.destroy(); return; } answer(options.save); break;
-            case 'screenshot': answer({ status: 'image', mime: 'image/png', data: 'iVBORw0KGgo=' }); break;
-            case 'query_ui_tree': {
-              // A large reply in many small WebSocket messages.
-              const whole = message({ status: 'done', text: 'e'.repeat(8 * 1024 * 1024) });
-              for (let at = 0; at < whole.length; at += 4096) socket.write(wsFrame(whole.subarray(at, at + 4096)));
-              break;
-            }
-            case 'press_key':
-              if (request.arguments.key === 'pagedown') setTimeout(() => answer({ status: 'done', text: 'Done.' }), 200);
-              // Any other key never answers, like an action that hangs.
-              break;
-            // The first start on this Mac has to wait for another one.
-            case 'boot_device': answer(starts++ ? { status: 'done', text: 'Started.' } : { status: 'waiting', reason: 'another_starting' }); break;
-            case 'disconnect_device': answer({ status: 'released' }); socket.end(); return;
-            default: answer({ status: 'done', text: 'Done.' });
-          }
+    readRequests(socket, request => {
+      requests.push(request);
+      const answer = (value: unknown) => socket.write(wsFrame(message(value)));
+      switch (request.tool) {
+        case 'type_text': socket.destroy(); return;
+        case 'save_baseline': if (!options.save) { socket.destroy(); return; } answer(options.save); break;
+        case 'screenshot': answer({ status: 'image', mime: 'image/png', data: 'iVBORw0KGgo=' }); break;
+        case 'query_ui_tree': {
+          // A large reply in many small WebSocket messages.
+          const whole = message({ status: 'done', text: 'e'.repeat(8 * 1024 * 1024) });
+          for (let at = 0; at < whole.length; at += 4096) socket.write(wsFrame(whole.subarray(at, at + 4096)));
+          break;
         }
+        case 'press_key':
+          if (request.arguments.key === 'pagedown') options.pageDown?.(() => answer({ status: 'done', text: 'Done.' }));
+          // Any other key never answers, like an action that hangs.
+          break;
+        // The first start on this Mac has to wait for another one.
+        case 'boot_device': answer(starts++ ? { status: 'done', text: 'Started.' } : { status: 'waiting', reason: 'another_starting' }); break;
+        case 'disconnect_device': answer({ status: 'released' }); socket.end(); return;
+        default: answer({ status: 'done', text: 'Done.' });
       }
     });
   });
@@ -186,14 +149,18 @@ async function until(done: () => boolean): Promise<void> {
 const timers = () => process.getActiveResourcesInfo().filter(kind => kind === 'Timeout').length;
 
 test('attach sends the token in a header, runs one call at a time and never repeats an unknown one', async t => {
-  const { origin, seen, requests } = await hub(t);
+  let finish: (() => void) | undefined;
+  const { origin, seen, requests } = await hub(t, { pageDown: done => { finish = done; } });
   const id = bookingId();
   const device = await attach(origin, token, id, pins[0]);
   assert.equal(seen[0], 'ATTACH /api/v1/bookings/ID/attach?sessionId=' + pins[0].sessionId + '&revision=' + pins[0].revision);
   assert.deepEqual(await device.call('tap', { x: 10, y: 20 }), { status: 'done', text: 'Done.' });
   assert.deepEqual(await device.call('screenshot', { format: 'png' }), { status: 'image', mime: 'image/png', data: 'iVBORw0KGgo=' });
   const slow = device.call('press_key', { key: 'pagedown' });
+  await until(() => !!finish);
+  assert(finish);
   await assert.rejects(device.call('tap', { x: 1, y: 1 }), /Another call is still running/);
+  finish();
   assert.equal((await slow).status, 'done');
   await assert.rejects(device.call('type_text', { text: 'hello' }), OutcomeUnknownError);
   assert(device.closed);

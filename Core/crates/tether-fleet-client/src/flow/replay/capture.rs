@@ -66,6 +66,7 @@ pub(crate) struct CapturedStep {
     withheld: bool,
     block: Option<usize>,
     failed: bool,
+    review: bool,
     candidates: Vec<Value>,
     before: bool,
     more: bool,
@@ -85,6 +86,7 @@ impl CapturedStep {
             withheld: false,
             block: None,
             failed: false,
+            review: false,
             candidates: Vec::new(),
             before: false,
             more: false,
@@ -147,8 +149,13 @@ impl Capture {
                 if step.more {
                     description["candidatesLimited"] = json!(true);
                 }
-                if step.failed {
+                if step.failed && step.block.is_some() {
                     description["failedBlock"] = json!(true);
+                } else if step.failed {
+                    description["unconfirmed"] = json!(true);
+                }
+                if step.review {
+                    description["review"] = json!(true);
                 }
                 if step.block.is_some() {
                     description["source"] = json!("run_flow");
@@ -169,9 +176,12 @@ impl Capture {
                     description["target"] = json!("coordinates");
                 } else if matches!(
                     step.action.as_str(),
-                    "tap" | "long_press" | "pinch" | "double_tap"
+                    "tap" | "long_press" | "pinch" | "double_tap" | "turn_on" | "turn_off"
                 ) {
                     description["target"] = json!("selector");
+                    if let Some(at) = step.value[&step.action].get("at") {
+                        description["at"] = at.clone();
+                    }
                 }
                 description
             })
@@ -235,6 +245,27 @@ impl Capture {
             return Err(FULL);
         }
         Ok(step)
+    }
+
+    // The connection can be lost while dispatching a press or reading
+    // its result. Keep its place in the recording through either await.
+    pub(crate) fn stage_press(&mut self, step: &CapturedStep) {
+        let mut staged = step.clone();
+        staged.failed = true;
+        staged.review = true;
+        self.record(staged, None, None);
+    }
+
+    pub(crate) fn delivered_press(&mut self) {
+        self.steps.last_mut().expect("staged press").failed = false;
+    }
+
+    pub(crate) fn finish_press(&mut self, step: &mut CapturedStep, observed: bool) {
+        let previous = self.steps.pop().expect("staged press");
+        self.bytes -= previous.bytes();
+        if !observed || self.bytes + step.bytes() > MAX_BYTES {
+            *step = previous;
+        }
     }
 
     pub(crate) fn record(

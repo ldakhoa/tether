@@ -227,6 +227,9 @@ fn outcome(fields: &Value) -> Result<&str> {
 fn selector_patch(step: &Value, index: usize, yaml: &str) -> Option<Value> {
     let action = step["name"].as_str()?;
     if step["status"] != "failed"
+        || step
+            .get("index")
+            .is_some_and(|sent| sent.as_u64() != Some(index as u64))
         || !matches!(action, "tap" | "double_tap" | "long_press" | "pinch")
     {
         return None;
@@ -262,7 +265,20 @@ fn selector_patch(step: &Value, index: usize, yaml: &str) -> Option<Value> {
             return None;
         }
     }
-    Some(json!([{"op":"replace","path":path,"value":value}]))
+    let mut patch = json!([{"op":"replace","path":path,"value":value}]);
+    if let Some(source) = step.get("sourceSha256") {
+        // An invalid revision must not silently become an unversioned patch.
+        let digest = source.as_str()?;
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        patch[0]["sourceSha256"] = source.clone();
+    }
+    Some(patch)
 }
 
 /// A name as a flow can hold it: short, visible and without a variable.

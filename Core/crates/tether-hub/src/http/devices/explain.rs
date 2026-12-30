@@ -144,6 +144,34 @@ pub(super) fn evaluate(row: &Value, requested: &Requirements) -> Evaluation {
     let mut found = Evaluation::default();
     let conflicts = conflicts(row);
     for (key, expected) in &requested.traits {
+        if key == "egress" {
+            // The hub narrows these capabilities to the ones the pool permits on this device.
+            // An agent must still opt in and set the system proxy during its hold.
+            let offers = |feature: &str| {
+                row["capabilities"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|name| name == feature))
+            };
+            let proxy = row["kind"] == "emulator"
+                && row["platform"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("android"))
+                && ["single_use", "agents_only", "egress", "ports"]
+                    .into_iter()
+                    .all(offers);
+            let supported = proxy && expected == "system_proxy";
+            if !supported {
+                found.missing.push(key.clone());
+            }
+            found.evidence.insert(
+                key.clone(),
+                json!({
+                    "actual": if proxy { "system_proxy" } else { "unsupported" },
+                    "source": "connector", "supported": supported,
+                }),
+            );
+            continue;
+        }
         let known = measured(row, key);
         if !known.is_empty() {
             let conflict = conflicts.contains(&key.as_str());
@@ -207,6 +235,39 @@ pub(super) fn evaluate(row: &Value, requested: &Requirements) -> Evaluation {
     found
 }
 
+#[test]
+fn only_a_disposable_android_offer_can_support_the_system_proxy() {
+    let requirement = |text| Requirements::parse(text).unwrap();
+    let proxy = requirement("egress=system_proxy");
+    let all = requirement("egress=all_traffic");
+    let mut row = json!({
+        "platform":"android","kind":"emulator",
+        "capabilities":["single_use","agents_only","egress","ports"],
+        "tags":["eu","egress"],"declared":{"network":"all_traffic"},
+    });
+    let actual = evaluate(&row, &proxy);
+    assert!(actual.unmet().next().is_none());
+    assert_eq!(actual.evidence["egress"]["actual"], "system_proxy");
+    let stronger = evaluate(&row, &all);
+    assert_eq!(stronger.unmet().next(), Some(Code::Requirements));
+    assert_eq!(stronger.evidence["egress"]["supported"], false);
+    let location = evaluate(&row, &requirement("device_location=eu"));
+    assert_eq!(location.unmet().next(), Some(Code::Unreported));
+    for field in ["kind", "platform", "capabilities"] {
+        let mut incomplete = row.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            evaluate(&incomplete, &proxy).unmet().next(),
+            Some(Code::Requirements)
+        );
+    }
+    row["capabilities"] = json!(["egress"]);
+    assert_eq!(
+        evaluate(&row, &proxy).evidence["egress"]["actual"],
+        "unsupported"
+    );
+}
+
 /// The answer for `viewer`. With `real`, `devices` are the lab phones its pool names.
 pub(super) async fn report(
     shared: &std::sync::Arc<Shared>,
@@ -232,12 +293,9 @@ pub(super) async fn report(
             "Check the session ID and revision.",
         );
     }
-    let requested = match fields.remove("require") {
-        Some(raw) => match Requirements::parse(raw.as_str().unwrap_or_default()) {
-            Ok(values) => values,
-            Err(message) => return error(shared, StatusCode::BAD_REQUEST, message),
-        },
-        None => Default::default(),
+    let requested = match Requirements::take(&mut fields) {
+        Ok(values) => values,
+        Err(message) => return error(shared, StatusCode::BAD_REQUEST, message),
     };
     let build = match fields.remove("buildId") {
         None => None,
@@ -303,6 +361,10 @@ pub(super) async fn report(
         let mut blockers = Vec::new();
         if revision.as_ref().is_some_and(|rev| row["revision"] != *rev) {
             blockers.push(Code::StaleRevision);
+            row["metro"] = super::booking::metro::unavailable();
+            for evidence in found.evidence.values_mut() {
+                evidence["stale"] = true.into();
+            }
         }
         // In the order a booking checks: whether agents may have the Mac, what the device is, and
         // then what holds it up now.
@@ -416,7 +478,13 @@ pub(super) async fn report(
             .any(|code| row["reason"] == code.word())
     });
     let lacking;
-    let advice = if !creatable.is_empty() {
+    let advice = if requested
+        .traits
+        .get("egress")
+        .is_some_and(|value| value == "all_traffic")
+    {
+        "Routing all traffic is unsupported. The Android system proxy carries only traffic from apps that use it."
+    } else if !creatable.is_empty() {
         "No device fits, but a Mac can make one. Book it with match.create, or with --create."
     } else if let Some(found) = &downloadable {
         lacking = found.advice();
@@ -503,23 +571,38 @@ fn newest_baseline(
 /// The devices that `fits` and that a Mac could make for a booking, each once, and whether one could
 /// be made now. Those of one Mac come with the newest systems first.
 fn creatable(shared: &Shared, viewer: Viewer<'_>, fits: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let makers = super::catalog::makers(shared, viewer).unwrap_or_default();
+    let mut seen = std::collections::BTreeMap::<_, usize>::new();
     let mut found: Vec<Value> = Vec::new();
-    for maker in super::catalog::makers(shared, viewer).unwrap_or_default() {
+    for maker in &makers {
         for entry in &maker.catalog.report.entries {
-            let Some((row, _)) = maker.describe(shared, entry).filter(|(row, _)| fits(row)) else {
+            if !maker
+                .describe(shared, entry)
+                .is_some_and(|(row, _)| fits(&row))
+            {
                 continue;
-            };
-            let names = ["platform", "kind", "model", "osVersion"];
-            let known =
-                (found.iter()).position(|one| names.iter().all(|name| one[*name] == row[*name]));
-            match known {
-                Some(at) if maker.catalog.open => found[at]["open"] = true.into(),
-                Some(_) => {}
-                None if found.len() < CREATABLE => found.push(json!({
-                    "platform": row["platform"], "kind": row["kind"], "model": row["model"],
-                    "osVersion": row["osVersion"], "open": maker.catalog.open,
-                })),
-                None => break,
+            }
+            // Preserve catalog order and identity, including distinct images of the same OS.
+            let key = (entry, maker.location());
+            let open = maker.is_open(entry);
+            if let Some(&index) = seen.get(&key) {
+                if open {
+                    found[index]["open"] = true.into();
+                }
+            } else if found.len() < CREATABLE {
+                seen.insert(key, found.len());
+                let mut row = json!({
+                    "platform": entry.platform, "kind": entry.kind(), "model": entry.name,
+                    "modelKey": entry.model_key, "osVersion": entry.os_version,
+                    "image": entry.image, "open": open,
+                });
+                if let Some(abi) = &entry.abi {
+                    row["abi"] = abi.as_str().into();
+                }
+                if let Some(location) = maker.location() {
+                    row["deviceLocation"] = location.into();
+                }
+                found.push(row);
             }
         }
     }
@@ -674,13 +757,22 @@ fn refused_phones(shared: &Shared, viewer: Viewer<'_>) -> Vec<Value> {
 fn away_row(session: &str, away: crate::fleet::away::AwayDevice, asked: &Requirements) -> Value {
     let row = &away.row;
     let tag = (!asked.tags.is_empty()).then_some("tag");
-    let requirements: Map<String, Value> = asked
+    let mut requirements: Map<String, Value> = asked
         .traits
         .keys()
         .map(String::as_str)
         .chain(tag)
         .map(|key| (key.to_owned(), json!({"actual": null, "source": "unknown"})))
         .collect();
+    let traits = super::measured_traits(&json!(row.traits));
+    if let Some(known) = &traits {
+        for (key, evidence) in &mut requirements {
+            if let Some(last) = known.get(key) {
+                evidence["stale"] = true.into();
+                evidence["lastKnown"] = last.clone();
+            }
+        }
+    }
     let mut shown = json!({
         "sessionId": session, "revision": away.revision, "host": away.label,
         "name": row.name, "displayName": row.name, "platform": row.platform,
@@ -695,7 +787,7 @@ fn away_row(session: &str, away: crate::fleet::away::AwayDevice, asked: &Require
         // Only a Mac's devices come back: another machine's are for one lease each.
         "blockers": [blocker(away.code, Some(HostSystem::Mac))],
     });
-    if let Some(traits) = super::measured_traits(&json!(row.traits)) {
+    if let Some(traits) = traits {
         shown["traits"] = traits;
     }
     shown

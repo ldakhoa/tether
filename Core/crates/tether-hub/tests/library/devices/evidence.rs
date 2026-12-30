@@ -501,6 +501,7 @@ async fn the_device_list_and_explain_filter_by_os_platform_and_a_declared_label(
             "hostOverLimit",
             "hostStarting",
             "kind",
+            "metro",
             "model",
             "name",
             "osVersion",
@@ -512,6 +513,18 @@ async fn the_device_list_and_explain_filter_by_os_platform_and_a_declared_label(
             "state"
         ]
     );
+    // This host advertises no private Metro port. The explanation is public,
+    // with no address, listener state or details of a different hold.
+    for row in [ios, android] {
+        assert_eq!(
+            row["metro"],
+            json!({
+                "mechanism": null, "devicePort": 8081, "preparation": "unavailable",
+                "prerequisites": ["Private reverse port 8081"],
+                "next": "Choose a simulator or emulator whose hold allows reverse port 8081."
+            })
+        );
+    }
     assert_eq!(ios["osVersion"], "26.0");
     assert_eq!(ios["state"], "booted");
     assert!(!all.to_string().contains("private-tag"));

@@ -28,6 +28,7 @@ pub mod copy;
 pub mod launch;
 pub mod package;
 mod reason;
+pub mod schedule;
 pub mod state;
 pub mod supervised;
 mod version;

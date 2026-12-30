@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/fleet-linux-programs.yml"
+      - ".github/actions/fleet-flow/**"
       - "Core/crates/tether-update/**"
       - "Core/crates/tether-hub/**"
       - "Core/crates/tether-fleet/**"
@@ -127,6 +128,11 @@ jobs:
           path: build/fleet-release/
           if-no-files-found: error
           retention-days: 7
+      - name: Check the Fleet action with a source build and a preinstalled client
+        if: github.event_name == 'pull_request'
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: python3 .github/actions/fleet-flow/test.py --source "$VERSION"
 
   proof:
     name: Clean machines and hub image on ${{ matrix.arch }}
@@ -256,6 +262,11 @@ jobs:
         with:
           name: program-tether
           path: build/fleet-release
+      - name: Install the assembled client with the Fleet flow action and test it on loopback
+        if: github.event_name == 'pull_request' && needs.source.outputs.combined == 'true'
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: python3 .github/actions/fleet-flow/test.py --package build/fleet-release "$VERSION"
       - name: Stage the native CLI through the Fleet updater
         if: needs.source.outputs.combined == 'true'
         env:

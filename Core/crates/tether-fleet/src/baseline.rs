@@ -17,13 +17,17 @@ const HELP: &str = "Usage: tether-fleet baseline list <pool> [--json]
        tether-fleet baseline create <pool> <name@version> --ios <type@runtime> [--json]
        tether-fleet baseline prepare <pool> <name@version> --from <name@version[#digest]>
            [--install <app>]... [--run-flow <file>]... [--daemon <path to tether>] [--json]
+       tether-fleet baseline prepare <pool> <name@version> --platform ios|android
+           --model <name or profile> --os <version or API> [--image-tag <Android tag>]
+           [--install <app>]... [--run-flow <file>]... [--daemon <path to tether>] [--json]
        tether-fleet baseline prepare <pool> <name@version> --discard [--json]
        tether-fleet baseline save <pool> <name@version> [--yes] [--json]
        tether-fleet baseline check <pool> [<name@version>] [--max-age <30d>] [--json]
        tether-fleet baseline remove <pool> <name@version> [--recipe|--image] [--apply] [--json]
 Use the absolute path to a private worker pool. create saves a device recipe: a worker
 starts from a fresh guest of an installed catalog image. prepare starts one device that no
-hub offers, and save keeps it as you set it up: a worker starts from its own copy.";
+hub offers, and save keeps it as you set it up: a worker starts from its own copy.
+Choose --from or a device kind. On Android, choose --image-tag if several native images fit.";
 
 pub fn run(args: &[String]) -> Result<i32, String> {
     let words = args

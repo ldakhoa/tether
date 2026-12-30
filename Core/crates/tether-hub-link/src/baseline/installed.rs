@@ -3,7 +3,7 @@
 //! Nothing here downloads, repairs or saves anything: a stale baseline is reported with its
 //! reason, and a person decides.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -185,6 +185,16 @@ impl Installed {
         self.build(baseline.platform(), image).flatten()
     }
 
+    /// A private preparation needs the Android disk and a revision the package actually names.
+    pub fn preparation_build(&self, baseline: &Baseline) -> Option<String> {
+        match baseline.platform() {
+            Platform::Ios => self.build_of(baseline),
+            Platform::Android => {
+                preparation_revision(self.sdk.as_deref()?, baseline.model_and_image().1)
+            }
+        }
+    }
+
     /// Why `baseline` is stale on this Mac at `now` (seconds since 1970), if it is.
     pub fn stale(&self, baseline: &Baseline, max_age: Option<Duration>, now: u64) -> Option<Stale> {
         let (_, image) = baseline.model_and_image();
@@ -216,20 +226,97 @@ impl Installed {
     /// The spec of an installed simulator kind: `model` as people name it ("iPhone 17 Pro") and
     /// `os` as a version or the start of one ("27", "27.0"). The newest runtime that fits.
     pub fn simulator_spec(&self, model: &str, os: &str) -> Option<String> {
-        self.ios
-            .as_ref()?
-            .iter()
-            .filter(|(id, _)| id.starts_with("com.apple.CoreSimulator.SimRuntime.iOS-"))
-            .filter(|(_, runtime)| auto::fits(&runtime.version, os))
+        self.matching_runtimes(os)
             .filter_map(|(id, runtime)| {
                 let (_, kind) = runtime
                     .types
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case(model.trim()))?;
-                Some((auto::numbers(&runtime.version), format!("{kind}@{id}")))
+                Some((auto::numbers(&runtime.version)?, format!("{kind}@{id}")))
             })
             .max()
             .map(|(_, spec)| spec)
+    }
+
+    fn matching_runtimes<'a>(
+        &'a self,
+        os: &'a str,
+    ) -> impl Iterator<Item = (&'a String, &'a Runtime)> {
+        self.ios
+            .iter()
+            .flatten()
+            .filter(|(id, _)| id.starts_with("com.apple.CoreSimulator.SimRuntime.iOS-"))
+            .filter(move |(_, runtime)| auto::fits(&runtime.version, os))
+    }
+
+    /// A person preparing a device needs a single matching image. Do not apply the preference
+    /// order of an automatically replenished worker to the state they are about to save.
+    pub(super) fn preparation_spec(
+        &self,
+        platform: Platform,
+        model: &str,
+        os: &str,
+        tag: Option<&str>,
+    ) -> Result<String, &'static str> {
+        const MISSING: &str = "No installed runtime or native image fits this device and OS.";
+        if platform == Platform::Ios {
+            if tag.is_some() {
+                return Err("--image-tag applies only to an Android emulator.");
+            }
+            let mut choices = self
+                .matching_runtimes(os)
+                .flat_map(|(id, runtime)| {
+                    runtime
+                        .types
+                        .iter()
+                        .filter(move |(name, _)| name.eq_ignore_ascii_case(model.trim()))
+                        .filter_map(move |(_, kind)| {
+                            Some((auto::numbers(&runtime.version)?, format!("{kind}@{id}")))
+                        })
+                })
+                .collect::<BTreeSet<_>>();
+            let (version, spec) = choices.pop_last().ok_or(MISSING)?;
+            if choices.last().is_some_and(|(other, _)| *other == version) {
+                return Err(
+                    "Several simulator types fit this model and OS. Use --from with an exact recipe.",
+                );
+            }
+            return Ok(spec);
+        }
+        let sdk = self
+            .sdk
+            .as_deref()
+            .filter(|sdk| sdk.join("emulator/emulator").is_file())
+            .ok_or(MISSING)?;
+        let api = os
+            .parse::<u16>()
+            .ok()
+            .filter(|level| (1..=999).contains(level) && level.to_string() == os)
+            .ok_or("Give --os the Android API level, for example 36.")?;
+        let abi = native_abi().ok_or(MISSING)?;
+        let profile = model.trim().to_ascii_lowercase().replace(' ', "-");
+        if profile == "phone-live" {
+            return Err("The phone-live profile needs a Linux emulator worker.");
+        }
+        let mut images = [
+            "google_apis",
+            "google_apis_playstore",
+            "default",
+            "google_atd",
+            "aosp_atd",
+        ]
+        .into_iter()
+        .filter(|name| tag.is_none_or(|tag| *name == tag))
+        .map(|tag| format!("system-images/android-{api}/{tag}/{abi}/"))
+        .filter(|image| sdk.join(image).join("system.img").is_file());
+        let image = images.next().ok_or(MISSING)?;
+        if images.next().is_some() {
+            return Err("Several installed Android images fit. Choose one with --image-tag.");
+        }
+        if preparation_revision(sdk, &image).is_none() {
+            return Err("Cannot confirm Pkg.Revision of this Android system image.");
+        }
+        Ok(format!("{profile}@{image}"))
     }
 
     /// The name and the system version of the simulator kind `key` stands for
@@ -319,11 +406,7 @@ impl Installed {
     /// as the API level.
     pub fn emulator_spec(&self, profile: &str, api: &str) -> Option<String> {
         auto::numbers(api).filter(|n| n.len() == 1)?;
-        let abi = match std::env::consts::ARCH {
-            "aarch64" => "arm64-v8a",
-            "x86_64" => "x86_64",
-            _ => return None,
-        };
+        let abi = native_abi()?;
         let sdk = self.sdk.as_deref()?;
         ["google_apis", "google_apis_playstore", "default"]
             .iter()
@@ -333,19 +416,42 @@ impl Installed {
     }
 }
 
-/// `Pkg.Revision` of an installed system image such as `system-images/android-36/google_apis/arm64-v8a/`.
-fn revision(sdk: &Path, image: &str) -> Option<String> {
-    let folder = sdk.join(image.trim_end_matches('/'));
-    let text = std::fs::read_to_string(folder.join("source.properties")).ok()?;
-    let revision = text.lines().find_map(|line| {
+fn native_abi() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "aarch64" => Some("arm64-v8a"),
+        "x86_64" => Some("x86_64"),
+        _ => None,
+    }
+}
+
+fn revisions(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.lines().filter_map(|line| {
         let (key, value) = line.split_once('=')?;
         (key.trim() == "Pkg.Revision").then(|| value.trim().replace(' ', "-"))
-    });
+    })
+}
+
+/// Inventory has always treated an omitted revision as 1, even without a local disk.
+fn revision(sdk: &Path, image: &str) -> Option<String> {
+    let text = std::fs::read_to_string(sdk.join(image).join("source.properties")).ok()?;
     Some(
-        revision
+        revisions(&text)
+            .next()
             .filter(|r| !r.is_empty())
             .unwrap_or_else(|| "1".into()),
     )
+}
+
+fn preparation_revision(sdk: &Path, image: &str) -> Option<String> {
+    let folder = sdk.join(image);
+    let disk = folder.join("system.img").metadata().ok()?;
+    if !disk.is_file() || disk.len() == 0 {
+        return None;
+    }
+    let text = std::fs::read_to_string(folder.join("source.properties")).ok()?;
+    let mut found = revisions(&text);
+    let build = found.next()?;
+    (!build.is_empty() && found.next().is_none()).then_some(build)
 }
 
 #[cfg(test)]
@@ -483,8 +589,47 @@ mod tests {
         std::fs::create_dir(sdk.path().join("system-images/android-35")).unwrap();
         assert_eq!(now.emulators(), [36]);
         assert_eq!(now.simulators(), None);
+        let prepare = |api: &str| now.preparation_spec(Platform::Android, "Pixel 9", api, None);
+        // A recipe can be inspected from metadata alone. An actual preparation needs the image.
+        assert!(prepare("36").is_err());
+        std::fs::write(sdk.path().join(&image).join("system.img"), "disk").unwrap();
+        assert_eq!(prepare("36").unwrap(), spec);
+        for api in ["036", "36.0", "0", "9999", "../36"] {
+            assert!(prepare(api).is_err());
+        }
         let recipe = Baseline::new("a@1", Platform::Android, &spec, Hardware::default());
         assert_eq!(now.build_of(&recipe).as_deref(), Some("7"));
+        assert_eq!(now.preparation_build(&recipe).as_deref(), Some("7"));
+        for text in [
+            "Pkg.Desc=x",
+            "Pkg.Revision=  ",
+            "Pkg.Revision=7\nPkg.Revision=8",
+        ] {
+            std::fs::write(sdk.path().join(&image).join("source.properties"), text).unwrap();
+            assert_eq!(
+                now.emulator_spec("Pixel 9", "36").as_deref(),
+                Some(spec.as_str())
+            );
+            assert!(prepare("36").is_err());
+            assert_eq!(now.preparation_build(&recipe), None);
+        }
+    }
+
+    #[test]
+    fn a_device_kind_cannot_break_a_tie_between_simulator_types_in_the_newest_runtime() {
+        let mut runtimes: Value = serde_json::from_str(RUNTIMES).unwrap();
+        let newest = &mut runtimes["runtimes"][1]["supportedDeviceTypes"];
+        newest.as_array_mut().unwrap().push(serde_json::json!({
+            "name": "iPhone 17", "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-alt"
+        }));
+        let now = Installed::from_parts(Some(&runtimes.to_string()), None);
+        let prepare = |os, tag| now.preparation_spec(Platform::Ios, "iPhone 17", os, tag);
+        assert!(prepare("27", None).is_err_and(|error| error.contains("--from")));
+        assert_eq!(
+            prepare("27.0", None).ok(),
+            now.simulator_spec("iPhone 17", "27.0")
+        );
+        assert!(prepare("27.0", Some("default")).is_err());
     }
 
     #[test]

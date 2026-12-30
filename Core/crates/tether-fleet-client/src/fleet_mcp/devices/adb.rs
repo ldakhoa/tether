@@ -203,6 +203,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn asking_for_another_sessions_files_leaves_the_open_adb_server_alone() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let folder = tempfile::tempdir().unwrap();
+        let channel = offering(folder.path(), Feature::Files);
+        let local = tempfile::tempdir().unwrap();
+        let access = FleetDeviceAccess {
+            adb: true,
+            files: Some(local.path().to_owned()),
+            ..FleetDeviceAccess::default()
+        };
+        let devices = Devices::new(&origin, "token", false, access).unwrap();
+        let client = async move {
+            let (id, revision) = mac::held();
+            let held = json!({"sessionId":id,"revision":revision});
+            mac::call(&devices, "connect_device", held).await.unwrap();
+            let opened = mac::call(&devices, "device_adb", json!({"sessionId":id}))
+                .await
+                .unwrap();
+            let port = port(&opened);
+            assert_eq!(asked(port, &["host:list-forward"]).await, "OKAY0000");
+
+            let other = json!({"sessionId":"B".repeat(43), "action":"list"});
+            let refused = mac::call(&devices, "device_files", other).await.unwrap();
+            assert_eq!(refused["isError"], true);
+            assert!(refused.to_string().contains(super::super::CONNECT_FIRST));
+            let state = devices.state.lock().await;
+            assert!(channel::is_open(&state, &id));
+            drop(state);
+            assert_eq!(asked(port, &["host:list-forward"]).await, "OKAY0000");
+        };
+        tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(mac::hub(&listener, channel), client)
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn adb_and_a_flow_capture_never_share_a_hold() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());

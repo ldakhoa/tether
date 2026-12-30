@@ -1469,6 +1469,99 @@ test('watch is receive-only, coalesces steps, draws gestures and keeps the last 
   assert.equal(timers.has(1000), false);
 });
 
+test('Watch reports a stalled source and resumes on the same read-only connection', () => {
+  const { socket, sockets, get, timers } = watchPage();
+  socket.emit({ state: 'stalled' });
+  assert.equal(get('watch-status').textContent, 'Waiting for updates');
+  assert.equal(get('watch-placeholder').textContent, 'Waiting for updates');
+  assert.equal(get('watch-retry').hidden, true);
+  socket.emit({ state: 'live' });
+  assert.equal(get('watch-status').textContent, 'Live');
+  assert.equal(get('watch-placeholder').textContent, 'Waiting for the device screen…');
+  assert.equal(sockets.length, 1);
+  assert.equal(timers.size, 0);
+});
+
+test('Watch discards a pending and queued picture after takeover, leaving or reconnecting', async () => {
+  for (const end of ['takeover', 'pagehide', 'reconnect']) {
+    const { context, socket, sockets, canvas, lifecycle, timers } = watchPage();
+    let release!: () => void;
+    let closed = 0, started = 0;
+    context.createImageBitmap = () => new Promise(resolve => {
+      started++;
+      release = () => resolve({ width: 100, height: 200, close() { closed++; } });
+    });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    if (end === 'takeover') socket.emit({ state: 'ended' });
+    if (end === 'pagehide') lifecycle.get('pagehide')!();
+    if (end === 'reconnect') {
+      socket.onclose!({ target: socket });
+      await settle();
+      timers.get(1000)!();
+      sockets[1].emit({ state: 'live' });
+    }
+    release();
+    await settle();
+    assert.equal(canvas.hidden, true, end);
+    assert.equal(closed, 1, end);
+    assert.equal(started, 1, end);
+    if (end === 'reconnect') {
+      sockets[1].onmessage!({ data: new ArrayBuffer(8) });
+      release();
+      await settle();
+      assert.equal(canvas.hidden, false);
+    }
+  }
+});
+
+test('Watch stops retrying and clears the previous account’s picture and activity on lost access', async () => {
+  for (const status of [200, 401, 403]) {
+    const { context, socket, canvas, get, timers } = watchPage();
+    socket.emit({ state: 'live', runId: '0362c1a2-7476-455f-beef-657eabe89a39' });
+    socket.emit({ flow: 1, step: 1, action: 'tap', status: 'running' });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    await settle();
+    assert.equal(canvas.hidden, false);
+    context.fetch = async () => Response.json({}, { status });
+    socket.onclose!({ target: socket });
+    await settle();
+    assert.equal(get('watch-status').textContent, 'Sign in to watch.');
+    assert.equal(get('watch-report').getAttribute('href'), null);
+    assert.equal(canvas.hidden, true);
+    assert.ok(texts(get('watch-activity')).includes('No steps received yet.'));
+    assert.equal(timers.has(1000), false);
+  }
+});
+
+test('Watch checks access when sign-out arrives as an end notice or while an ended tab is away', async () => {
+  for (const away of [false, true]) {
+    const { context, socket, canvas, get, timers, sockets, lifecycle } = watchPage();
+    socket.emit({ state: 'live', runId: '0362c1a2-7476-455f-beef-657eabe89a39' });
+    socket.emit({ flow: 1, step: 1, action: 'tap', status: 'passed' });
+    socket.onmessage!({ data: new ArrayBuffer(8) });
+    await settle();
+    const signedOut = async () => Response.json({ profile: null });
+    if (!away) context.fetch = signedOut;
+    socket.emit({ state: 'ended' });
+    await settle();
+    if (away) {
+      assert.equal(canvas.hidden, false);
+      assert.equal(get('watch-status').textContent, 'Session ended');
+      lifecycle.get('pagehide')!();
+      context.fetch = signedOut;
+      lifecycle.get('pageshow')!();
+      await settle();
+    }
+    assert.equal(get('watch-status').textContent, 'Sign in to watch.');
+    assert.equal(canvas.hidden, true);
+    assert.equal(get('watch-report').getAttribute('href'), null);
+    assert.ok(texts(get('watch-activity')).includes('No steps received yet.'));
+    assert.equal(timers.has(1000), false);
+    assert.equal(sockets.length, 1);
+  }
+});
+
 const verification = { flow: 3, attempt: 2, steps: 3, refined: false };
 const verifiedSource = '# MCP capture verified on try 2 (2 recorded steps).\nname: Demo\nsteps: [clear_state, launch, back]\n';
 
@@ -2585,6 +2678,218 @@ test('the build library groups versions, gates edits and only offers compatible 
   assert.equal(page.element('upload-build').hidden, true);
 });
 
+async function deletionPreviewPage() {
+  const build = { ...sampleBuild, delete_after: NOW + 86400 };
+  const page = fleetPage(address => address === '/api/v1/builds/23'
+    ? { status: 200, body: build } : { status: 401, body: {} }, '?build=23');
+  await settle();
+  loadLibrary(page);
+  const dialog = Object.assign(page.element('library-dialog'), {
+    open: false, showModal() { this.open = true; }, close() { this.open = false; },
+  });
+  const view = dashboard(page, true);
+  page.render(mixedFleet({ accounts: true, role: 'qa' }));
+  await settle();
+  const library = view.workspace().library;
+  assert.ok(library && 'review' in library && library.review.previewDeletion);
+  const result = { build, siblings: 3, comments: 4, images: 2, recordings: 5, runs: 6, running: 1,
+    screenshots: 7, videos: 8, deliveries: 9, liveUse: 'unknown' };
+  return { page, view, dialog, open: library.review.previewDeletion, result };
+}
+
+test('a deletion preview reads one version, warns about activity and only offers Close', async () => {
+  const { page, dialog, open, result } = await deletionPreviewPage();
+  const calls: string[] = [];
+  page.context.fetch = async (url: string, options: RequestInit) => {
+    calls.push(`${options.method} ${url}`);
+    return Response.json(result);
+  };
+  open();
+  await settle();
+  assert.equal(dialog.open, true);
+  assert.match(page.element('library-dialog-title').textContent, /#23/);
+  const details = [...texts(page.element('library-fields')), page.element('library-feedback').textContent].join(' ');
+  for (const part of ['Notes', '2.0', '(11)', 'In Progress', 'Scheduled for deletion', '3 other builds',
+    '4 comments', '2 images', '5 recordings', '6 flow runs', '1 running', '7 screenshots', '8 videos',
+    '9 queued', 'preloads', 'installs', 'downloads']) assert.ok(details.includes(part), details);
+  assert.equal(buttons(page.element('library-fields')).length, 0);
+  assert.equal(page.element('library-submit').hidden, true);
+  assert.equal(page.element('library-cancel').textContent, 'Close');
+  assert.equal(focus.active, page.element('library-cancel'));
+  await page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+  page.context.document.getElementById('library-cancel').onclick();
+  assert.equal(dialog.open, false);
+  assert.deepEqual(calls, ['GET /api/v1/builds/23/deletion-preview']);
+  assert.equal(page.location.search, '?build=23');
+});
+
+test('a deletion preview rejects changed versions, stale schedules and malformed counts', async () => {
+  const { page, open, result } = await deletionPreviewPage();
+  for (const delta of [{ id: 24 }, { app_id: 7 }, { build_number: '12' }, { version_name: '3.0' },
+    { status_label: 'Done' }, { delete_after: null }, { binary: { version_name: '1', build_number: '11' } }]) {
+    page.context.fetch = async () => Response.json({ ...result, build: { ...result.build, ...delta } });
+    open();
+    await settle();
+    assert.match(page.element('library-feedback').textContent, /reopen/i);
+    assert.deepEqual(texts(page.element('library-fields')), []);
+  }
+  for (const delta of [{ recordings: -1 }, { running: 7 }, { images: 5 }, { liveUse: 'clear' }]) {
+    page.context.fetch = async () => Response.json({ ...result, ...delta });
+    open();
+    await settle();
+    assert.match(page.element('library-feedback').textContent, /preview/i);
+    assert.deepEqual(texts(page.element('library-fields')), []);
+  }
+});
+
+test('a closed deletion preview and a change to Viewer both discard late responses', async () => {
+  const { page, view, dialog, open, result } = await deletionPreviewPage();
+  const pending: AbortSignal[] = [];
+  const fetch = page.context.fetch;
+  page.context.fetch = async (url: string, options: RequestInit) => {
+    if (!url.endsWith('/deletion-preview')) return fetch(url, options);
+    pending.push(options.signal!);
+    return Response.json(result);
+  };
+  open();
+  page.context.document.getElementById('library-dialog').oncancel({});
+  dialog.close();
+  await settle();
+  assert.deepEqual(texts(page.element('library-fields')), []);
+  open();
+  page.render(mixedFleet({ accounts: true, role: 'viewer' }));
+  await settle();
+  assert.equal(dialog.open, false);
+  assert.deepEqual(texts(page.element('library-fields')), []);
+  const library = view.workspace().library;
+  assert.ok(library && 'review' in library && !library.review.previewDeletion);
+  open();
+  assert.deepEqual(pending.map(signal => signal.aborted), [true, true]);
+});
+
+for (const [changed, status] of [[true, 200], [true, 401], [false, 401]] as const) {
+  test(`a deletion preview returning ${status} belongs to the requesting member (changed: ${changed})`, async () => {
+    const { page, view, dialog, open, result } = await deletionPreviewPage();
+    const fetch = page.context.fetch;
+    let signal: AbortSignal | undefined;
+    page.context.fetch = async (url: string, options: RequestInit) => {
+      if (!url.endsWith('/deletion-preview')) return fetch(url, options);
+      assert.equal(options.method, 'GET');
+      signal = options.signal!;
+      return Response.json(status === 200 ? result : { error: 'Sign in again.' }, { status });
+    };
+    open();
+    // A response may be queued before the account changes, but handled afterwards.
+    if (changed) page.render(mixedFleet({ accounts: true, member_id: 'm_next', role: 'qa' }));
+    await settle();
+    assert.equal(dialog.open, false);
+    assert.deepEqual(texts(page.element('library-fields')), []);
+    assert.equal(signal?.aborted, true);
+    assert.equal(page.member().hidden, !changed);
+    if (changed) assert.equal(view.workspace().memberId, 'm_next');
+  });
+}
+
+for (const action of ['previewDeletion', 'schedule'] as const) {
+  test(`switching to a sibling build closes the old ${action} dialog`, async () => {
+    const { page, view, dialog, result } = await deletionPreviewPage();
+    const library = view.workspace().library;
+    assert.ok(library && 'review' in library && library.review.deletion && library.review[action]);
+    const requests: string[] = [];
+    page.context.fetch = async (url: string, options: RequestInit) => {
+      requests.push(options.method + ' ' + url);
+      if (url.endsWith('/deletion-preview')) return Response.json(result);
+      return Response.json({ ...result.build, id: 24, build_number: '12' });
+    };
+    library.review[action]!();
+    await settle();
+    assert.equal(dialog.open, true);
+    if (action === 'schedule') assert.equal(page.element('library-submit').textContent, 'Keep Build');
+    page.location.search = '?build=24';
+    page.showView();
+    await settle();
+    const next = view.workspace().library;
+    assert.ok(next && 'review' in next && next.review.id === 24);
+    assert.equal(dialog.open, false);
+    library.review[action]!();
+    assert.equal(dialog.open, false);
+    await page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+    assert.ok(requests.every(call => call.startsWith('GET ')));
+  });
+}
+
+test('Keep Build and Schedule each need a fresh confirmation on the same review', async () => {
+  const { page, view, dialog, result } = await deletionPreviewPage();
+  const calls: string[] = [];
+  page.context.fetch = async (url: string, options: RequestInit) => {
+    if (options.method === 'GET') {
+      return Response.json({ ...result.build, delete_after: calls.length === 1 ? null : result.build.delete_after });
+    }
+    calls.push(options.method + ' ' + url);
+    return Response.json({ ok: true });
+  };
+  const confirm = () => page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+  for (const label of ['Keep Build', 'Schedule']) {
+    const library = view.workspace().library;
+    assert.ok(library && 'review' in library && library.review.schedule);
+    library.review.schedule();
+    assert.equal(page.element('library-submit').textContent, label);
+    // A fresh list of hosts for this same member is not a new review.
+    page.render(mixedFleet({ accounts: true, role: 'qa', hosts: [] }));
+    assert.equal(dialog.open, true);
+    await Promise.all([confirm(), confirm()]);
+    assert.equal(dialog.open, false);
+    await confirm();
+  }
+  assert.deepEqual(calls, ['DELETE /api/v1/builds/23/schedule-deletion', 'POST /api/v1/builds/23/schedule-deletion']);
+});
+
+test('a late schedule response cannot sign out the next member or cancel the confirmed request', async () => {
+  const { page, view } = await deletionPreviewPage();
+  const library = view.workspace().library;
+  assert.ok(library && 'review' in library && library.review.schedule);
+  const fetch = page.context.fetch;
+  const requests: RequestInit[] = [];
+  page.context.fetch = async (url: string, options: RequestInit) => {
+    if (options.method === 'GET') return fetch(url, options);
+    requests.push(options);
+    return Response.json({ error: 'Sign in again.' }, { status: 401 });
+  };
+  library.review.schedule();
+  const pending = page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+  page.render(mixedFleet({ accounts: true, member_id: 'm_next', role: 'qa' }));
+  await pending;
+  assert.equal(requests.length, 1);
+  assert.ok(!requests[0].signal?.aborted);
+  assert.equal(view.workspace().memberId, 'm_next');
+});
+
+for (const change of ['refresh', 'member', 'role', 'cancel']) {
+  test(`a schedule confirmation is discarded on ${change}`, async () => {
+    const { page, view, dialog } = await deletionPreviewPage();
+    const library = view.workspace().library;
+    assert.ok(library && 'review' in library && library.review.schedule);
+    const fetch = page.context.fetch;
+    const calls: string[] = [];
+    page.context.fetch = async (url: string, options: RequestInit) => {
+      if (options.method === 'GET') return fetch(url, options);
+      calls.push(url);
+      return Response.json({ ok: true });
+    };
+    library.review.schedule();
+    assert.equal(dialog.open, true);
+    if (change === 'refresh') page.context.document.getElementById('reload-library').onclick();
+    if (change === 'member') page.render(mixedFleet({ accounts: true, member_id: 'm_next', role: 'qa' }));
+    if (change === 'role') page.render(mixedFleet({ accounts: true, role: 'viewer' }));
+    if (change === 'cancel') page.context.document.getElementById('library-cancel').onclick();
+    if (change !== 'cancel') library.review.schedule();
+    await page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+    await settle();
+    assert.equal(dialog.open, false);
+    assert.deepEqual(calls, []);
+  });
+}
+
 test('deleting a build needs confirmation, handles a running flow and returns to its app', async () => {
   const page = fleetPage(address => {
     if (address === '/api/v1/builds/23') return { status: 200, body: sampleBuild };
@@ -3295,6 +3600,31 @@ test('the build picker respects platform, hiding, CPU admission, boot exceptions
   assert.equal(machines().hosts.length, 4);
   const android = await testPicker(targets, 'android');
   assert.deepEqual(Array.from(android.machines().hosts, host => host.id), ['Other']);
+});
+
+test('the build picker accepts exactly the platform and device kinds supported by Start QA', async () => {
+  const target = (id: string, platform: string, kind: string) =>
+    mac(id, { sessions: true, devices: [{ ...device('phone', 'booted'), platform, kind }] });
+  const hosts = [
+    target('Phone', 'iOS', 'simulator'), target('Tablet', 'iPadOS', 'simulator'),
+    target('First', 'android', 'emulator'), target('Second', 'Android', 'emulator'),
+    target('Physical', 'android', 'physical'), target('Unknown', 'android', 'unknown'),
+    target('Wrong', 'android', 'simulator'), target('Other', 'iOS', 'emulator'),
+  ];
+  const ios = await testPicker(hosts);
+  assert.deepEqual(Array.from(ios.machines().hosts, host => host.id), ['Phone', 'Tablet']);
+  const { machines, devices, render, page, opened } = await testPicker(hosts, 'android');
+  assert.deepEqual(Array.from(machines().hosts, host => host.id), ['First', 'Second']);
+  machines().select('Second');
+  const chosen = devices().groups[0].entries[0];
+  render([hosts[2], target('Second', 'Android', 'physical')]);
+  assert.equal(devices().groups.length, 0);
+  await chosen.open();
+  assert.deepEqual(page.posted, []);
+  assert.deepEqual(opened, []);
+  render(hosts);
+  await devices().groups[0].entries[0].open();
+  assert.deepEqual(opened, ['/h/Second/?device=phone&build=23#pair=123456']);
 });
 
 test('all Macs build selection scopes identical device IDs and follows live eligibility and search', async () => {

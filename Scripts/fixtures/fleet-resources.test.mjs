@@ -63,6 +63,10 @@ test('missing, reset or changing CPU counters never mask the suite outcome', () 
     }
 })
 
+test('only a Mac can sample a real process table', { skip: process.platform === 'darwin' }, async () => {
+    await assert.rejects(sampleWindow({ hub }), /Darwin ps is required/)
+})
+
 const fakeTable = (cpu, rss) => `21 1 0:0${cpu}.00 ${rss}\n`
 
 test('a window waits for a slow process table without blocking the event loop', async () => {

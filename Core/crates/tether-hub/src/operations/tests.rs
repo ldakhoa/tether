@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use rusqlite::Connection;
 
-use super::bookings::{Ending, Facts};
+use super::bookings::{Ending, Facts, Requested};
 use super::usage::{self, Grant, GroupBy};
 use super::{LogLevel, Settings, events};
 use crate::fleet::Shared;
@@ -274,6 +274,14 @@ fn csv_cells_cannot_become_formulas() {
     assert_eq!(csv_line(CSV_HEADER).split(',').count(), CSV_HEADER.len());
 }
 
+fn request(hash: &str, pool: &str, platform: &str) -> Requested {
+    Requested {
+        hash: hash.into(),
+        pool: Some(pool.into()),
+        platform: Some(platform.into()),
+    }
+}
+
 fn grant(ended: i64, host: &str, token: &str, queue: u64, ready: u64) -> Grant {
     Grant {
         started: ended - 60,
@@ -368,7 +376,18 @@ fn usage_groups_bookings_device_time_and_refusals() {
     assert_eq!(groups[1]["connect_ms"]["p50"], serde_json::Value::Null);
     let csv = usage::csv(&summary, GroupBy::Mac);
     let row = csv.lines().nth(2).unwrap();
-    assert!(row.ends_with(",,"), "an unknown figure is empty: {row}");
+    let cells: std::collections::HashMap<_, _> = csv
+        .lines()
+        .next()
+        .unwrap()
+        .split(',')
+        .zip(row.split(','))
+        .collect();
+    assert_eq!(
+        cells["first frame p90 ms"], "",
+        "an unknown figure is empty: {row}"
+    );
+    assert_eq!(cells["cleanup p50 ms"], "");
 
     let by_token = usage::summary(&database, 0, GroupBy::Token).unwrap();
     let keys: Vec<_> = by_token["groups"]
@@ -393,16 +412,579 @@ fn usage_groups_bookings_device_time_and_refusals() {
 }
 
 #[test]
+fn usage_counts_each_request_once_and_keeps_stage_samples_separate() {
+    use super::bookings::Cleanup;
+    use serde_json::json;
+    let database = database();
+    let since = 1_800_000_000 - usage::DEFAULT_SINCE;
+    // Five finished grants at the edge of the week. The first reply really did take 0 ms.
+    let mut bookings: Vec<_> = (0..5)
+        .map(|n| {
+            let mut g = grant(since + n, "mac-1", "token-1", 100 * n as u64, 30);
+            g.facts.request = Some(request(&format!("request-{n}"), "mobile", "ios"));
+            if n == 0 {
+                g.facts.platform = Some("iOS".into());
+                g.ending.ready_ms = Some(0);
+            } else if n == 1 {
+                g.facts.platform = Some("iPadOS".into());
+            }
+            g.ending.attach_ms = Some(if n == 0 { 0 } else { 20 });
+            g.ending.boot_reply_ms = (n > 0).then_some(40);
+            g.ending.first_reply_ms = Some(50 * n as u64);
+            g.ending.request_reply_ms = Some(500 * (n as u64 + 1));
+            g.ending.first_reply_failed = Some(n == 0);
+            g.ending.request_success_ms = Some(500 * (n as u64 + 1) + if n == 0 { 25 } else { 0 });
+            g.ending.cleanup = Some(Cleanup::Confirmed(Some(25 * (n as u64 + 1))));
+            g.ending.first_frame_ms = Some(100 * (n as u64 + 1));
+            g
+        })
+        .collect();
+    // Neither interruption reached a device reply. One timed out before attaching.
+    for outcome in ["expired", "cancelled"] {
+        let mut g = grant(since + 10, "mac-2", "token-1", 700, 0);
+        g.facts.request = Some(request(&format!("request-{outcome}"), "lab", "android"));
+        g.facts.platform = Some("Android".into());
+        g.outcome = outcome;
+        g.held_ms = if outcome == "expired" { 15_000 } else { 5_000 };
+        g.ending.ready_ms = None;
+        g.ending.attach_ms = (outcome == "cancelled").then_some(90);
+        g.ending.cleanup = Some(if outcome == "expired" {
+            Cleanup::Observed
+        } else {
+            Cleanup::Unconfirmed
+        });
+        bookings.push(g);
+    }
+    // A retry may turn an early refusal into a later grant, or time out in the queue.
+    let failed = |id: &str, outcome, reason| usage::Attempt {
+        request: request(id, "lab", "android"),
+        ended: since + 20,
+        token: Some("token-1".into()),
+        outcome,
+        reason,
+        queued: outcome != "declined",
+    };
+    let mut pending = usage::Pending::default();
+    for id in ["request-0", "decline", "wait", "cancel"] {
+        pending.ungranted(failed(id, "declined", "busy"));
+        pending.ungranted(failed(id, "declined", "changed"));
+    }
+    let batch = pending.take();
+    assert_eq!(batch.attempts.len(), 4);
+    batch.insert(&database).unwrap();
+    let mut retry = bookings[0].clone();
+    retry.ended += 20;
+    retry.outcome = "expired";
+    retry.ending.first_frame_ms = None;
+    retry.ending.first_reply_failed = Some(false);
+    retry.ending.cleanup = Some(Cleanup::Unconfirmed);
+    bookings.push(retry.clone());
+    bookings.push(grant(since - 1, "mac-1", "token-1", 1, 1));
+    let mut direct = grant(since, "mac-1", "token-1", 2, 2);
+    direct.facts.kind = super::bookings::Kind::Agent;
+    bookings.push(direct);
+    usage::insert(
+        &database,
+        &bookings,
+        &[(
+            (since.div_euclid(3600), "token-1".into(), "holder-limit"),
+            1,
+        )],
+    )
+    .unwrap();
+    usage::insert(&database, &[retry], &[]).unwrap();
+    pending.ungranted(failed("request-0", "declined", "busy"));
+    pending.ungranted(failed("wait", "queue-expired", "queue-expired"));
+    pending.ungranted(failed("cancel", "cancelled-before-grant", "cancelled"));
+    let failed_write = pending.take();
+    pending.ungranted(failed("wait", "declined", "busy"));
+    pending.restore(failed_write);
+    let retries = pending.take();
+    retries.insert(&database).unwrap();
+    retries.insert(&database).unwrap();
+    let seq: i64 = database
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'usage_grants'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(seq, 9, "replays must not consume the row limit");
+    let history = usage::token_history(&database, "token-1", since).unwrap();
+    assert_eq!(history["grants"], 7);
+    assert_eq!(history["requests"], 10);
+    assert_eq!(history["unattributedRefusals"], 1);
+    assert_eq!(
+        history["noGrantOutcomes"],
+        json!({"declined":1,"queue-expired":1,"cancelled-before-grant":1})
+    );
+    assert_eq!(
+        history["refusals"],
+        json!({"busy":1,"queue-expired":1,"holder-limit":1})
+    );
+    let other = usage::token_history(&database, "another-token", since).unwrap();
+    assert_eq!(other["requests"], 0);
+    assert_eq!(other["cleanupConfirmed"], 0);
+    assert_eq!(other["requestSuccessMs"]["samples"], 0);
+    assert_eq!(
+        history["outcomes"],
+        json!({"ended":5,"expired":1,"cancelled":1})
+    );
+    let (times, _) = usage::connect_times(&database, "mac-1", "iPhone 17", since + 1).unwrap();
+    assert_eq!(times.len(), 4);
+    assert_eq!(usage::percentiles(times).p90, None);
+    for (by, key) in [
+        ("pool", "mobile"),
+        ("platform", "ios"),
+        ("outcome", "ended"),
+    ] {
+        let by = GroupBy::parse(by).unwrap();
+        let summary = usage::summary(&database, since, by).unwrap();
+        let total = &summary["total"];
+        assert_eq!(total["bookings"], 7);
+        assert_eq!(total["device_ms"], 320_000);
+        assert_eq!(total["requests"], 10);
+        assert_eq!(total["expired"], 2);
+        assert_eq!(total["missing_frames"], 2);
+        assert_eq!(total["refusals"], 3);
+        assert_eq!(summary["unattributedRefusals"], 1);
+        assert_eq!(summary["refusalReasons"], history["refusals"]);
+        let rows = summary["groups"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|g| g["requests"].as_u64().unwrap())
+                .sum::<u64>(),
+            10
+        );
+        if by == GroupBy::Outcome {
+            for name in ["declined", "queue-expired", "cancelled-before-grant"] {
+                let row = rows.iter().find(|row| row["key"] == name).unwrap();
+                assert_eq!(row["requests"], 1);
+                assert_eq!(row["bookings"], 0);
+                assert_eq!(row["queue_ms"]["samples"], 0);
+                assert_eq!(row["missing_frames"], 0);
+            }
+        }
+        assert_eq!(total["connect_ms"], json!({"samples":6,"p50":30,"p90":90}));
+        assert_eq!(total["ready_ms"], json!({"samples":5,"p50":30,"p90":30}));
+        assert_eq!(
+            total["boot_reply_ms"],
+            json!({"samples":4,"p50":null,"p90":null})
+        );
+        assert_eq!(total["first_reply_ms"], history["firstReplyMs"]);
+        assert_eq!(total["request_reply_ms"], history["requestReplyMs"]);
+        assert_eq!(total["request_success_ms"], history["requestSuccessMs"]);
+        assert_eq!(total["cleanup_ms"], history["cleanupMs"]);
+        for (field, name, expected) in [
+            ("failed_first_replies", "failedFirstReplies", 1),
+            ("unknown_first_replies", "unknownFirstReplies", 0),
+            ("cleanup_confirmed", "cleanupConfirmed", 5),
+            ("release_observed", "releaseObserved", 1),
+            ("cleanup_pending", "cleanupPending", 0),
+            ("cleanup_unconfirmed", "cleanupUnconfirmed", 1),
+        ] {
+            assert_eq!(total[field], expected);
+            assert_eq!(total[field], history[name]);
+        }
+        assert_eq!(total["first_frame_ms"], history["firstFrameMs"]);
+        let group = summary["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["key"] == key)
+            .unwrap();
+        assert_eq!(group["bookings"], 5);
+        assert_eq!(group["queue_ms"], json!({"samples":5,"p50":200,"p90":400}));
+        assert_eq!(
+            group["first_reply_ms"],
+            json!({"samples":5,"p50":100,"p90":200})
+        );
+        assert_eq!(
+            group["request_reply_ms"],
+            json!({"samples":5,"p50":1500,"p90":2500})
+        );
+        assert_eq!(
+            group["request_success_ms"],
+            json!({"samples":5,"p50":1500,"p90":2500})
+        );
+        assert_eq!(group["cleanup_ms"], json!({"samples":5,"p50":75,"p90":125}));
+        assert_eq!(group["release_observed"], 0);
+        assert_eq!(
+            group["first_frame_ms"],
+            json!({"samples":5,"p50":300,"p90":500})
+        );
+        let csv = usage::csv(&summary, by);
+        let mut lines = csv.lines();
+        let headings = lines.next().unwrap().split(',');
+        let line = lines.find(|s| s.split(',').next() == Some(key)).unwrap();
+        let cells: std::collections::HashMap<_, _> = headings.zip(line.split(',')).collect();
+        assert_eq!(cells["requests"], "5");
+        assert_eq!(cells["request to reply samples"], "5");
+        assert_eq!(cells["request to reply p50 ms"], "1500");
+        assert_eq!(cells["request to reply p90 ms"], "2500");
+        assert_eq!(cells["request success p90 ms"], "2500");
+        assert_eq!(cells["failed first replies"], "1");
+        assert_eq!(cells["cleanup confirmed"], "5");
+        assert_eq!(cells["cleanup p50 ms"], "75");
+        assert_eq!(cells["cleanup p90 ms"], "125");
+        assert_eq!(cells["boot reply p50 ms"], "");
+        let mut table = Vec::new();
+        usage::write_table(&summary, by, &mut table).unwrap();
+        let table = String::from_utf8(table).unwrap();
+        assert!(table.contains("1500") && table.contains("2500"));
+        for text in [&csv, &table, &summary.to_string()] {
+            assert!(!text.contains("request-") && !text.contains("token-1"));
+        }
+    }
+    usage::prune(&database, since + 21 + 86_400, 1).unwrap();
+    let after = usage::summary(&database, 0, GroupBy::Pool).unwrap();
+    assert_eq!(after["total"]["requests"], 0);
+}
+
+#[test]
+fn usage_worker_counts_and_idle_reconcile_without_attributing_unused_time_to_a_token() {
+    use super::bookings::WorkerStart::{Cold, Warm};
+    use serde_json::json;
+    use tether_hub_link::protocol::WorkerBackend::{AndroidContainer, Avd, X86sim};
+
+    let database = database();
+    let since = 1_800_000_000 - usage::DEFAULT_SINCE;
+    let starts = [
+        Some(Cold { started: true }),
+        Some(Cold { started: false }),
+        Some(Cold { started: false }),
+        Some(Warm(Avd)),
+        Some(Warm(Avd)),
+        Some(Warm(AndroidContainer)),
+        Some(Warm(X86sim)),
+        Some(Warm(X86sim)),
+        None,
+        None,
+    ];
+    let grants: Vec<_> = starts
+        .into_iter()
+        .enumerate()
+        .map(|(index, worker)| {
+            let mut g = grant(since, "mac-1", "token-1", 0, 50);
+            let platform = if index < 6 { "android" } else { "ios" };
+            g.facts.request = Some(request(&format!("worker-{index}"), "mobile", platform));
+            g.facts.platform = Some(platform.into());
+            g.ending.worker = worker;
+            g
+        })
+        .collect();
+    // Five warm intervals, one claimed worker and one unused cold worker.
+    let reports: Vec<_> = [Some(0), Some(20), Some(60), Some(80), Some(120), None, None]
+        .into_iter()
+        .enumerate()
+        .map(|(index, ms)| {
+            let mut row = record(since, Event::DeviceDeleted, Detail::default());
+            row.origin = Some(format!("worker:{}", uuid::Uuid::new_v4()));
+            row.detail
+                .more
+                .counts
+                .insert("worker_claimed".into(), u32::from(index == 5));
+            if let Some(ms) = ms {
+                row.detail.more.counts.insert("unused_warm_ms".into(), ms);
+            }
+            row
+        })
+        .collect();
+    for _ in 0..2 {
+        usage::insert(&database, &grants, &[]).unwrap();
+        events::insert(&database, &reports).unwrap();
+    }
+    // An older hub took UUIDs and arbitrary counts. They prove no worker identity.
+    let mut older = record(since, Event::DeviceDeleted, Detail::default());
+    older.origin = Some(uuid::Uuid::new_v4().to_string());
+    older.detail.more.counts =
+        [("worker_claimed".into(), 0), ("unused_warm_ms".into(), 900)].into();
+    let past = record(since - 1, Event::DeviceDeleted, Detail::default());
+    events::insert(&database, &[older, past]).unwrap();
+
+    let token = usage::token_history(&database, "token-1", since).unwrap();
+    assert!(token.get("idle").is_none());
+    for by in [GroupBy::Pool, GroupBy::Platform, GroupBy::Outcome] {
+        let summary = usage::summary(&database, since, by).unwrap();
+        let total = &summary["total"];
+        assert_eq!(total["bookings"], 10);
+        assert_eq!(
+            total["idle"],
+            json!({
+                "retirements": 8, "unclassified": 1, "unused_ms": 280,
+                "duration_ms": {"samples": 5, "p50": 60, "p90": 120}
+            })
+        );
+        let rows = summary["groups"].as_array().unwrap();
+        assert!(rows.iter().all(|row| row.get("idle").is_none()));
+        let csv = usage::csv(&summary, by);
+        let mut lines = csv.lines();
+        let headings = lines.next().unwrap().split(',');
+        let cells: std::collections::HashMap<_, _> = headings
+            .zip(lines.next_back().unwrap().split(','))
+            .collect();
+        assert!(lines.all(|line| line.ends_with(",,,,,,")));
+        assert_eq!(cells["unused warm samples"], "5");
+        assert_eq!(cells["unused warm ms"], "280");
+        assert_eq!(cells["unused warm p90 ms"], "120");
+        for (field, name, expected) in [
+            ("cold_grants", "coldGrants", 3u64),
+            ("cold_starts", "coldStarts", 1),
+            ("warm_avd_hits", "warmAvdHits", 2),
+            ("warm_container_hits", "warmContainerHits", 1),
+            ("warm_x86sim_hits", "warmX86simHits", 2),
+            ("unknown_worker_starts", "unknownWorkerStarts", 2),
+        ] {
+            assert_eq!(total[field], expected);
+            assert_eq!(token[name], expected);
+            assert_eq!(cells[&field.replace('_', " ")[..]], expected.to_string());
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row[field].as_u64().unwrap())
+                    .sum::<u64>(),
+                expected
+            );
+        }
+    }
+    let next = usage::summary(&database, since + 1, GroupBy::Outcome).unwrap();
+    assert_eq!(next["total"]["idle"]["duration_ms"]["samples"], 0);
+    assert!(next["total"]["idle"]["unused_ms"].is_null());
+}
+
+#[test]
+fn usage_reads_old_grants_before_and_after_the_pool_migration() {
+    let mut database = Connection::open_in_memory().unwrap();
+    let previous = MIGRATIONS
+        .iter()
+        .position(|step| step.contains("ADD COLUMN requested_pool"))
+        .unwrap();
+    for migration in &MIGRATIONS[..previous] {
+        database.execute_batch(migration).unwrap();
+    }
+    database
+        .pragma_update(None, "user_version", previous as i64)
+        .unwrap();
+    database
+        .execute_batch(
+            "INSERT INTO usage_grants (started, ended, host_id, outcome, first_reply_ms, platform)
+             VALUES (100, 150, 'mac-1', 'ended', 0, 'unknown label'),
+                    (100, 150, 'mac-1', 'ended', NULL, NULL)",
+        )
+        .unwrap();
+    let before = usage::summary(&database, 150, GroupBy::Pool).unwrap();
+    assert_eq!(before["total"]["unknown_worker_starts"], 2);
+    assert_eq!(before["total"]["cold_grants"], 0);
+    let results = MIGRATIONS
+        .iter()
+        .position(|step| step.contains("ADD COLUMN first_reply_failed"))
+        .unwrap();
+    for migration in &MIGRATIONS[previous..results] {
+        database.execute_batch(migration).unwrap();
+    }
+    database
+        .pragma_update(None, "user_version", results as i64)
+        .unwrap();
+    assert_eq!(
+        before,
+        usage::summary(&database, 150, GroupBy::Pool).unwrap()
+    );
+    migrate(&mut database).unwrap();
+    assert_eq!(
+        before,
+        usage::summary(&database, 150, GroupBy::Pool).unwrap()
+    );
+    let platforms = usage::summary(&database, 150, GroupBy::Platform).unwrap();
+    assert_eq!(platforms["groups"], before["groups"]);
+    let group = &before["groups"][0];
+    assert!(group["key"].is_null());
+    assert_eq!(group["bookings"], 2);
+    assert_eq!(group["missing_frames"], 2);
+    assert_eq!(group["first_reply_ms"]["samples"], 1);
+    assert_eq!(group["request_reply_ms"]["samples"], 0);
+    assert!(group["request_reply_ms"]["p50"].is_null());
+    assert_eq!(group["failed_first_replies"], 0);
+    assert_eq!(group["unknown_first_replies"], 1);
+    assert_eq!(group["request_success_ms"]["samples"], 0);
+    assert_eq!(group["cleanup_ms"]["samples"], 0);
+    assert_eq!(group["cleanup_pending"], 0);
+}
+
+#[test]
+fn usage_cleanup_record_only_accepts_the_same_pending_grant_once() {
+    use super::bookings::Cleanup;
+    let database = database();
+    let mut pending = usage::Pending::default();
+    let generation = uuid::Uuid::new_v4();
+    let result = Cleanup::Confirmed(Some(75));
+    let totals = || usage::summary(&database, 0, GroupBy::Outcome).unwrap()["total"].clone();
+    let mut first = grant(2_000, "mac-1", "token-1", 10, 0);
+    first.facts.request = Some(request("a", "mobile", "ios"));
+    first.ending.cleanup = Some(Cleanup::Pending(generation));
+    // The same Mac and device can already be held for a different request.
+    let mut second = first.clone();
+    let newer = uuid::Uuid::new_v4();
+    second.facts.request = Some(request("b", "mobile", "ios"));
+    second.ending.cleanup = Some(Cleanup::Pending(newer));
+    pending.grant(first.clone());
+    pending.grant(second);
+    pending.cleanup("a".into(), newer, result);
+    pending.cleanup("b".into(), generation, result);
+    pending.take().insert(&database).unwrap();
+    assert_eq!(totals()["cleanup_pending"], 2);
+    assert_eq!(totals()["cleanup_ms"]["samples"], 0);
+
+    // Restore a failed transaction before newer reports. Replaying a terminal end
+    // or a conflicting confirmation cannot replace the first matching result.
+    pending.cleanup("a".into(), generation, result);
+    let failed = pending.take();
+    pending.cleanup("a".into(), generation, Cleanup::Observed);
+    pending.restore(failed);
+    pending.take().insert(&database).unwrap();
+    pending.grant(first);
+    pending.cleanup("a".into(), generation, Cleanup::Confirmed(Some(1)));
+    pending.cleanup("b".into(), newer, Cleanup::Observed);
+    pending.cleanup("b".into(), newer, result);
+    pending.take().insert(&database).unwrap();
+    let total = totals();
+    assert_eq!(total["bookings"], 2);
+    assert_eq!(total["cleanup_pending"], 0);
+    assert_eq!(total["cleanup_confirmed"], 1);
+    assert_eq!(total["release_observed"], 1);
+    assert_eq!(
+        total["cleanup_ms"],
+        serde_json::json!({"samples":1,"p50":null,"p90":null})
+    );
+    let row: (i64, i64) = database
+        .query_row(
+            "SELECT sum(cleanup_ms), count(cleanup_generation) FROM usage_grants",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (75, 0));
+
+    // A reply may arrive before the grant reaches disk. No acknowledgement
+    // should recreate a row pruned under the existing retention policy.
+    let mut third = grant(2_001, "mac-1", "token-1", 10, 0);
+    third.facts.request = Some(request("c", "mobile", "ios"));
+    third.ending.cleanup = Some(Cleanup::Pending(newer));
+    pending.grant(third);
+    pending.cleanup("c".into(), newer, Cleanup::Unconfirmed);
+    pending.take().insert(&database).unwrap();
+    assert_eq!(totals()["cleanup_unconfirmed"], 1);
+    usage::prune(&database, 2_002 + 86_400, 1).unwrap();
+    pending.cleanup("c".into(), newer, result);
+    pending.take().insert(&database).unwrap();
+    assert_eq!(totals()["bookings"], 0);
+}
+
+#[test]
+fn usage_waits_for_the_end_and_ignores_repeated_worker_reports() {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind};
+    let folder = tempfile::tempdir().unwrap();
+    let shared = shared(folder.path());
+    let usage = || {
+        super::write(&shared, None, false);
+        usage::summary(&shared.history.database(), 0, GroupBy::Outcome).unwrap()["total"].clone()
+    };
+    let mut g = grant(1_700_000_000, "mac-1", "token-1", 50, 80);
+    g.facts.request = Some(request("one-request", "mobile", "ios"));
+    g.ending.granted_ms = Some(12_000);
+    let report = HostEvent {
+        event: HostEventKind::Provisioned,
+        at: g.started,
+        device: Some(g.facts.device.clone()),
+        reason: None,
+        count: None,
+        more: None,
+    };
+    super::bookings::requested(&shared, &g.facts);
+    super::bookings::queued(&shared, &g.facts, Some(1), 0);
+    shared.operations.reports.receive(
+        &shared.notices.events,
+        &sender("mac-1", 1),
+        vec![report; 3],
+        0,
+        tokio::time::Instant::now(),
+    );
+    super::bookings::granted(&shared, &g.facts, 50);
+    assert_eq!(usage()["bookings"], 0);
+    for _ in 0..2 {
+        super::bookings::ended(&shared, &g.facts, g.ending);
+        let total = usage();
+        assert_eq!(total["bookings"], 1);
+        assert_eq!(total["device_ms"], 12_000);
+        assert_eq!(total["first_reply_ms"]["samples"], 0);
+    }
+}
+
+#[test]
+fn usage_keeps_each_queued_outcome_even_if_a_retry_is_rejected() {
+    use super::bookings::{ended, rejected};
+    use serde_json::json;
+    let folder = tempfile::tempdir().unwrap();
+    let shared = shared(folder.path());
+    for _ in 0..2 {
+        for outcome in ["busy", "cancelled", "expired"] {
+            let selection = request(outcome, "mobile", "ios");
+            rejected(&shared, "test", outcome, &selection, "admission-denied");
+            if outcome != "busy" {
+                let facts = Facts {
+                    request: Some(selection),
+                    booking: outcome.into(),
+                    ..Default::default()
+                };
+                ended(
+                    &shared,
+                    &facts,
+                    Ending {
+                        outcome,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        super::write(&shared, None, false);
+        let snapshot = usage::summary(&shared.history.database(), 0, GroupBy::Outcome).unwrap();
+        assert_eq!(snapshot["total"]["bookings"], 0);
+        assert_eq!(snapshot["total"]["requests"], 3);
+        assert_eq!(snapshot["total"]["refusals"], 2);
+        assert_eq!(snapshot["total"]["expired"], 1);
+        assert_eq!(
+            snapshot["refusalReasons"],
+            json!({"admission-denied":1,"queue-expired":1})
+        );
+        let groups = snapshot["groups"].as_array().unwrap();
+        for name in ["declined", "queue-expired", "cancelled-before-grant"] {
+            assert!(
+                groups
+                    .iter()
+                    .any(|g| g["key"] == name && g["requests"] == 1)
+            );
+        }
+    }
+}
+
+#[test]
 fn usage_queue_and_refusal_keys_are_bounded() {
     let mut pending = usage::Pending::default();
     for n in 0..1100 {
         pending.grant(grant(n, "mac-1", "token-1", 1, 1));
         pending.refusal(n, Some("token-1"), "busy");
+        pending.ungranted(usage::Attempt {
+            request: request(&n.to_string(), "lab", "android"),
+            ended: n,
+            token: None,
+            outcome: "declined",
+            reason: "busy",
+            queued: false,
+        });
     }
-    let (grants, refusals) = pending.take();
-    assert_eq!(grants.len(), 1024);
-    assert_eq!(refusals.len(), 1024);
-    assert_eq!(pending.dropped, 76 + 76);
+    let batch = pending.take();
+    assert_eq!(batch.grants.len(), 1024);
+    assert_eq!(batch.refusals.len(), 1024);
+    assert_eq!(batch.attempts.len(), 1024);
+    assert_eq!(pending.dropped, 3 * 76);
 }
 
 #[test]
@@ -867,6 +1449,7 @@ fn sender(mac: &str, connection: u64) -> super::host_events::Sender<'_> {
         label: "Studio Mac",
         connection,
         previous_end: None,
+        worker: None,
     }
 }
 
@@ -948,8 +1531,176 @@ fn connecting_again_does_not_let_a_mac_report_more_events_a_minute() {
     assert_eq!(taken("mac-1"), 121);
 }
 
+fn worker_sender(connection: u64, generation: uuid::Uuid) -> super::host_events::Sender<'static> {
+    use tether_hub_link::protocol::{WorkerBackend, WorkerPreparation};
+    let mut from = sender("mac-1", connection);
+    from.worker = Some(WorkerPreparation {
+        generation: generation.to_string(),
+        device: "device-1".into(),
+        backend: WorkerBackend::Avd,
+        prestarted: true,
+    });
+    from
+}
+
+fn retirement(
+    generation: uuid::Uuid,
+    claimed: u32,
+    unused: Option<u32>,
+) -> tether_hub_link::protocol::HostEvent {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
+    let mut more = More {
+        id: Some(generation.to_string()),
+        counts: [("worker_claimed".into(), claimed)].into(),
+        ..Default::default()
+    };
+    if let Some(ms) = unused {
+        more.counts.insert("unused_warm_ms".into(), ms);
+    }
+    HostEvent {
+        device: Some("device-1".into()),
+        more: Some(Box::new(more)),
+        ..HostEvent::new(HostEventKind::Retired, crate::fleet::now())
+    }
+}
+
+#[test]
+fn worker_deletion_witness_needs_a_matching_live_worker_and_consistent_claim() {
+    use super::host_events::{DeletionScope, ReleaseEvidence, Reports};
+    let generation = uuid::Uuid::new_v4();
+    let from = worker_sender(7, generation);
+    let received = tokio::time::Instant::now();
+    let observe = |source: &super::host_events::Sender<'_>, id: uuid::Uuid, claimed, unused| {
+        let journal = Journal::default();
+        let reports = Reports::default();
+        let word = reports.deletion("mac-1", "device-1", DeletionScope::Worker(7, generation));
+        let event = retirement(id, claimed, unused);
+        reports.receive(&journal, source, vec![event.clone(), event], 0, received);
+        let mut kept = journal.kept();
+        assert_eq!(kept.len(), 1);
+        let observed = *word.borrow();
+        (observed, kept.remove(0).2.more.counts)
+    };
+    let (witness, counts) = observe(&from, generation, 1, None);
+    assert_eq!(
+        witness,
+        Some(ReleaseEvidence::Deleted {
+            connection: 7,
+            generation,
+            received
+        })
+    );
+    assert_eq!(counts["worker_claimed"], 1);
+    let (unused, counts) = observe(&from, generation, 0, Some(20));
+    assert_eq!(unused, None);
+    assert_eq!(counts["unused_warm_ms"], 20);
+    for (observed, counts) in [
+        observe(&from, generation, 1, Some(20)),
+        observe(&from, generation, 0, None),
+        observe(&from, uuid::Uuid::new_v4(), 1, None),
+        observe(&sender("mac-1", 8), generation, 0, Some(20)),
+    ] {
+        assert_eq!(observed, None);
+        assert!(counts.is_empty());
+    }
+}
+
+#[test]
+fn a_retirement_only_wakes_its_own_generation_and_connection_even_over_the_limit() {
+    use super::host_events::{DeletionScope, PER_MINUTE, ReleaseEvidence, Reports};
+    use tether_hub_link::protocol::{HostEvent, HostEventKind};
+
+    let reports = Reports::default();
+    let journal = Journal::default();
+    let now = tokio::time::Instant::now();
+    let watch = |connection, generation| {
+        reports.deletion(
+            "mac-1",
+            "device-1",
+            DeletionScope::Worker(connection, generation),
+        )
+    };
+    let old = uuid::Uuid::new_v4();
+    let new = uuid::Uuid::new_v4();
+    let first = watch(7, old);
+    let next = watch(7, new);
+    let reconnected = watch(8, new);
+    let expected = |connection, generation| {
+        Some(ReleaseEvidence::Deleted {
+            connection,
+            generation,
+            received: now,
+        })
+    };
+    let tell = |source, events| reports.receive(&journal, &source, events, 0, now);
+    let noise = HostEvent::new(HostEventKind::Provisioned, crate::fleet::now());
+    tell(sender("mac-1", 7), vec![noise; PER_MINUTE as usize]);
+    tell(worker_sender(7, old), vec![retirement(old, 1, None)]);
+    assert_eq!(*first.borrow(), expected(7, old));
+    assert_eq!(*next.borrow(), None);
+    assert_eq!(*reconnected.borrow(), None);
+
+    // A replay over the new connection, a legacy report and conflicting
+    // counts all leave both later observers waiting.
+    let mut legacy = retirement(new, 1, None);
+    legacy.more = None;
+    tell(sender("mac-1", 8), vec![legacy.clone()]);
+    let mut failed = retirement(old, 1, None);
+    failed.event = HostEventKind::CleanupUnconfirmed;
+    tell(
+        worker_sender(8, new),
+        vec![
+            retirement(old, 1, None),
+            legacy,
+            failed,
+            retirement(new, 1, Some(10)),
+        ],
+    );
+    assert_eq!(*next.borrow(), None);
+    assert_eq!(*reconnected.borrow(), None);
+    tell(worker_sender(7, new), vec![retirement(new, 1, None)]);
+    assert_eq!(*next.borrow(), expected(7, new));
+    assert_eq!(*reconnected.borrow(), None);
+    tell(worker_sender(8, new), vec![retirement(new, 1, None)]);
+    assert_eq!(*reconnected.borrow(), expected(8, new));
+    assert_eq!(*first.borrow(), expected(7, old));
+}
+
+#[test]
+fn a_worker_failure_and_retirement_with_the_same_id_are_distinct_in_the_journal() {
+    use super::host_events::{DeletionScope, ReleaseEvidence, Reports};
+    use tether_hub_link::protocol::HostEventKind;
+
+    let reports = Reports::default();
+    let journal = Journal::default();
+    let generation = uuid::Uuid::new_v4();
+    let from = worker_sender(7, generation);
+    let word = reports.deletion("mac-1", "device-1", DeletionScope::Worker(7, generation));
+    let now = tokio::time::Instant::now();
+    let tell = |event: tether_hub_link::protocol::HostEvent| {
+        reports.receive(&journal, &from, vec![event.clone(), event], 0, now);
+    };
+    let mut failed = retirement(generation, 1, None);
+    failed.event = HostEventKind::CleanupUnconfirmed;
+    failed.more.as_mut().unwrap().counts.clear();
+    tell(failed);
+    assert_eq!(*word.borrow(), Some(ReleaseEvidence::Unconfirmed));
+    tell(retirement(generation, 1, None));
+    assert_eq!(
+        *word.borrow(),
+        Some(ReleaseEvidence::Deleted {
+            connection: 7,
+            generation,
+            received: now
+        })
+    );
+    assert_eq!(numbers(&journal, Event::DeviceQuarantined).len(), 1);
+    assert_eq!(numbers(&journal, Event::DeviceDeleted).len(), 1);
+}
+
 #[test]
 fn a_deletion_is_told_to_who_waits_for_it_even_from_a_mac_over_its_limit() {
+    use super::host_events::DeletionScope;
     use tether_hub_link::protocol::{HostEvent, HostEventKind};
     let journal = Journal::default();
     let reports = super::host_events::Reports::default();
@@ -965,18 +1716,24 @@ fn a_deletion_is_told_to_who_waits_for_it_even_from_a_mac_over_its_limit() {
         };
         reports.receive(&journal, &sender(mac, 1), vec![event; count], 0, now);
     };
-    let word = reports.deletion("mac-1", "device-1");
-    let other = reports.deletion("mac-1", "device-2");
+    let word = reports.deletion("mac-1", "device-1", DeletionScope::Legacy);
+    let other = reports.deletion("mac-1", "device-2", DeletionScope::Legacy);
     tell("mac-2", HostEventKind::Retired, "device-1", 1);
     assert_eq!(*word.borrow(), None, "another Mac's word");
     tell("mac-1", HostEventKind::Provisioned, "device-1", 500);
     assert_eq!(*word.borrow(), None, "another event");
     tell("mac-1", HostEventKind::CleanupUnconfirmed, "device-1", 1);
-    assert_eq!(*word.borrow(), Some(false));
+    assert_eq!(
+        *word.borrow(),
+        Some(super::host_events::ReleaseEvidence::Unconfirmed)
+    );
     // A later attempt of the Mac may still delete it, and then it is gone for good.
     tell("mac-1", HostEventKind::Retired, "device-1", 1);
     tell("mac-1", HostEventKind::CleanupUnconfirmed, "device-1", 1);
-    assert_eq!(*word.borrow(), Some(true));
+    assert_eq!(
+        *word.borrow(),
+        Some(super::host_events::ReleaseEvidence::Observed)
+    );
     assert_eq!(*other.borrow(), None);
 }
 

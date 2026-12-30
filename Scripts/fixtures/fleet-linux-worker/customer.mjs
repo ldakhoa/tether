@@ -21,6 +21,32 @@ const KEYBOARD = 'uptime; settings get secure default_input_method; ' +
 const MISSING = flow('Look for a button that is not there', `launch: ${APP}`,
     'visible: {label: Sign in, within: 60}', 'visible: {label: Not in this app, within: 3}')
 
+// Only for SIGN_IN, one case on one worker with no retries. Never include the
+// job's text, report values or a device name in this public diagnostic.
+function signInStage(results) {
+    const unknown = 'unknown stage'
+    if (results.length > 1 << 20) return unknown
+    let report
+    try { report = JSON.parse(results) } catch { return unknown }
+    if (report?.exit_code !== 2 || !Array.isArray(report.flows) || report.flows.length !== 1) return unknown
+    const item = report.flows[0]
+    const steps = item?.steps
+    const names = ['launch', 'visible', 'tap', 'type']
+    if (!Array.isArray(steps) || steps.length > names.length || item.attempts ||
+        !steps.every((step, i) => step?.name === names[i] && (step.status === 'passed' ||
+            (step.status === 'failed' && i === steps.length - 1)))) return unknown
+    const assigned = typeof item.device === 'string' && item.device.length > 0
+    if (!assigned && (Object.hasOwn(item, 'device') || steps.length)) return unknown
+    let stage = unknown
+    if (item.status === 'failed' && item.problem?.kind === 'environment') {
+        if (!steps.length) stage = assigned ? 'assigned, before launch' : 'before device assignment'
+        else if (steps.at(-1).status === 'failed') stage = names[steps.length - 1]
+    } else if (item.status === 'passed' && steps.length === names.length && steps.at(-1).status === 'passed') {
+        stage = 'steps passed'
+    }
+    return report.release_unconfirmed === true ? `${stage}, release unconfirmed` : stage
+}
+
 /// The flow action's own script, with what a job gives it. Returns its exit status, the JUnit
 /// report and the other outputs.
 async function action(fleet, name, inputs) {
@@ -42,8 +68,11 @@ async function action(fleet, name, inputs) {
     const outputs = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => line.split(/=(.*)/s, 2)))
     const junit = outputs.junit ? readFileSync(outputs.junit, 'utf8') : ''
     if (junit) writeFileSync(join(fleet.logs, `${name}.junit.xml`), fleet.scrubber.clean(junit))
-    if (outputs.results) writeFileSync(join(fleet.logs, `${name}.results.json`), fleet.scrubber.clean(readFileSync(outputs.results, 'utf8')))
-    return { status: done.status, text: done.text, outputs, junit }
+    const results = outputs.results ? readFileSync(outputs.results, 'utf8') : ''
+    if (outputs.results) writeFileSync(join(fleet.logs, `${name}.results.json`), fleet.scrubber.clean(results))
+    const text = name === 'ci-pass' && done.status === 2 && outputs['exit-code'] === '2'
+        ? `Fleet sign-in exited 2 (${signInStage(results)}).` : done.text
+    return { status: done.status, text, outputs, junit }
 }
 
 const attribute = (junit, name) => Number(new RegExp(`<testsuites?[^>]*\\b${name}="(\\d+)"`).exec(junit)?.[1])
@@ -107,13 +136,43 @@ async function waitForAndroid(fleet, name, notes) {
     return elements
 }
 
+function emailValue(field) {
+    if (field.secure || field.role === 'SecureTextField') return 'secure'
+    if (field.role !== 'TextField') return 'wrong-role'
+    const { value } = field
+    if (typeof value !== 'string') return 'missing'
+    if (!value) return 'empty'
+    if (value === 'Email') return 'hint'
+    if (value === TYPED) return 'exact'
+    if (value === TYPED.repeat(2)) return 'repeated'
+    if (TYPED.startsWith(value)) return 'prefix'
+    if (TYPED.endsWith(value)) return 'suffix'
+    return 'other'
+}
+
+// Keep the whole diagnosis on the summary's first line. The photo can fill a
+// screen dump before the field appears, and a dump can expose private text.
+function typingSummary(elements, waits) {
+    const has = id => elements.some(e => e.identifier === `${APP}:id/${id}`)
+    const fields = elements.filter(e => e.role === 'TextField')
+    const email = elements.filter(e => e.identifier === `${APP}:id/email`)
+    const summary = `alert=${hasAlert(elements)} wait=${asking(elements)} waits=${waits} ` +
+        `title=${has('sign_in_title')} button=${has('sign_in')} fields=${fields.length} email=${email.length}`
+    if (email.length !== 1) return summary
+    const [field] = email
+    return summary + ` focused=${field.focused === true} enabled=${field.enabled === true} ` +
+        `offscreen=${field.offscreen === true} value=${emailValue(field)}`
+}
+
 export async function verifyTyped(fleet, name, notes) {
     let elements = await elementsOf(fleet, name)
-    for (let left = 5; left && asking(elements); left--) {
+    let waits = 0
+    while (waits < 5 && asking(elements)) {
         elements = await waitForAndroid(fleet, name, notes)
+        waits++
     }
     assert.ok(!hasAlert(elements) && elements.some(e => e.role === 'TextField' && e.value === TYPED),
-        `the text is not on the screen:\n${JSON.stringify(elements).slice(0, 1500)}`)
+        `the text is not on the screen: ${typingSummary(elements, waits)}`)
 }
 
 // Only the fixed sign-in flow runs here. If its report is missing, incomplete
@@ -163,6 +222,14 @@ export async function lease(fleet, steps, { foreignApk, foreignAbi, name = 'one'
         assert.notEqual(status, 0, 'the app of an earlier job is still there')
         return held.device
     })
+    if (process.env.CHECK_EARLIER_CLIENT === '1') {
+        const { compareClients } = await import('./clients.mjs')
+        await steps.run('clients', 'both Node clients see the same occupied worker', { needs: ['clean'] }, async () => {
+            const held = await fleet.json(fleet.client(['device', 'status', name, '--json']))
+            assert.equal(held.state, 'held')
+            return compareClients(fleet.origin, fleet.control, held)
+        })
+    }
     await steps.run('typed', 'install from the library, a flow, its text on the screen and a picture', { needs: ['clean'] }, async () => {
         assert.ok(fleet.build, 'no build in the library')
         const file = join(fleet.folder, 'sign-in.yaml')

@@ -27,6 +27,9 @@ struct Grant {
     mac: String,
     mode: Mode,
     tokens: Vec<Token>,
+    /// The operator's declaration for this worker, including devices it could make.
+    #[serde(default, deserialize_with = "present")]
+    device_location: Option<tether_hub_link::device_filter::DeviceLocation>,
     #[serde(default, deserialize_with = "limit")]
     max_lease_seconds: Option<NonZeroU32>,
     #[serde(default)]
@@ -130,6 +133,11 @@ fn traits<'de, D: serde::Deserializer<'de>>(
         tether_hub_link::device_filter::profile_traits(&text).map_err(serde::de::Error::custom)?;
     if values.contains_key("isolation") {
         return Err(serde::de::Error::custom("Isolation cannot be declared."));
+    }
+    if values.contains_key("device_location") || values.contains_key("egress") {
+        return Err(serde::de::Error::custom(
+            "A profile cannot declare a worker's location or egress support.",
+        ));
     }
     // What becomes of a device after a lease follows from how its Mac runs.
     if values.contains_key("retention") {
@@ -317,6 +325,13 @@ impl Pools {
         }
         let names = names(groups, &grants).ok_or_else(invalid)?;
         Ok(Self(Some(grants), names))
+    }
+
+    pub(super) fn device_location(
+        &self,
+        mac: Option<&str>,
+    ) -> Option<tether_hub_link::device_filter::DeviceLocation> {
+        self.0.as_ref()?.get(mac?)?.device_location
     }
 
     pub(super) fn profile(
@@ -808,6 +823,8 @@ fn invalid_or_ambiguous_profiles_never_load() {
         "isolation=single_use",
         "isolation=vm",
         "retention=kept",
+        "device_location=eu",
+        "egress=system_proxy",
         "modelKey=Pixel 9",
         "abi=x,abi=y",
         "admin=yes",
@@ -817,6 +834,35 @@ fn invalid_or_ambiguous_profiles_never_load() {
         let mut changed = entry.clone();
         changed["traits"] = bad.into();
         assert!(load(serde_json::json!([changed])).is_err());
+    }
+}
+
+#[test]
+fn location_is_optional_and_has_one_value_per_worker() {
+    use tether_hub_link::device_filter::DeviceLocation;
+    let mac = "0123456789012345678901";
+    let load = |extra: &str| {
+        let data = format!(r#"[{{"mac":"{mac}","tokens":[],"mode":"shared"{extra}}}]"#);
+        Pools::parse(data.as_bytes())
+    };
+    assert_eq!(load("").unwrap().device_location(Some(mac)), None);
+    for (word, expected) in [("eu", DeviceLocation::Eu), ("us", DeviceLocation::Us)] {
+        let pools = load(&format!(r#","device_location":"{word}""#)).unwrap();
+        assert_eq!(pools.device_location(Some(mac)), Some(expected));
+        assert_eq!(pools.device_location(None), None);
+    }
+    for value in [
+        "null",
+        "2",
+        r#"{"eu":null}"#,
+        r#""EU""#,
+        r#""any""#,
+        r#""eu","device_location":"us""#,
+    ] {
+        assert!(
+            load(&format!(r#","device_location":{value}"#)).is_err(),
+            "{value}"
+        );
     }
 }
 

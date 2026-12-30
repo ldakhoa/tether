@@ -3,6 +3,32 @@
 Limit how many disposable workers run on a Mac, and run a worker that is used once and then
 removed. The workers are part of [device control for agents and CI](fleet-device-control.md).
 
+## Choose a device host
+
+Start with the [host requirements](fleet.md#requirements). Match the app to the offered
+platform, target and CPU. A simulator build, an iPhone build and an Android APK serve
+different devices. For Android, check `traits.abi` before relying on translated code.
+
+| Host and runtime | Display and control | What the operator provides and keeps |
+| --- | --- | --- |
+| Apple silicon Mac, macOS 26 or later, iOS or iPadOS simulator | Mac browser sessions and agent control, subject to the host's permissions | Install Xcode and the selected runtime. For a single-use worker, keep the baseline and delete the job's simulator. |
+| Apple silicon Mac, Android emulator | Mac browser sessions and agent control | Install the SDK, tools, JDK and an `arm64-v8a` image. Retire the job's virtual device. |
+| [Intel Mac](standalone.md#intel-macs), experimental macOS 26 source build | Test the demo and each installed runtime before offering it | Build the standalone host and use `x86_64` simulator slices or Android images. Check disposal on the same machine. |
+| [Linux with KVM](#workers-on-a-linux-machine), Intel or AMD x86-64 | Headless Android emulator with software graphics. The holder's live screen and adb each need a separate opt-in. | Give the service account access to KVM and a local SDK with a matching image. Retire each virtual device. |
+| [Local Docker on Linux](#android-in-a-container-without-kvm), Android 11 or later | Software display, one-finger input, no leased adb or emulator console | Use a trusted dedicated host, a rootful Linux engine, binder and a local image for the CPU pinned by digest. Remove each container, data volume and network. The kernel is shared. |
+| [Windows 11 x86-64](#a-windows-pc) through WSL 2 | The Linux emulator and its controls run inside the distribution | Enable virtualization, systemd and nested KVM. Keep worker data on the Linux file system. WSL 1 and Windows 10 cannot supply this worker. |
+| [Experimental iPhone worker](#experimental-single-use-iphone-worker), x86-64 Linux | Portrait screenshots, elements and basic agent input. No paired browser or live screen. | Supply an authorized runtime and schema 1 launcher. Check the created device and its directory are gone before slot reuse. |
+| [Dedicated USB lab](fleet-lab-phones.md), agents-only Mac | iOS and iPadOS 17 or later need separate control setup. Android 10 or later needs USB debugging. | Enroll each test phone and grant its pool. Cleanup keeps pre-existing apps, their data and device settings. |
+
+Native Windows hosts and alternative container engines are unsupported. A new host
+adapter would need to report installed images, CPU and acceleration, create one
+private device per lease, route only the controls it offers and recover interrupted
+cleanup. A Windows adapter would also need native service and process supervision.
+A container adapter would need local engine, image, network and volume checks.
+Before enabling either, test a compatible job and a refused build on a disposable
+machine, interrupt one of two workers and prove that its replacement starts clean
+while the other job continues. Keep the slot closed when deletion cannot be confirmed.
+
 ## One supervisor for a Mac's workers
 
 `tether-fleet worker` keeps a Mac's disposable devices ready. You describe what to keep ready in
@@ -345,8 +371,11 @@ It makes one decision at a time, about once a second:
   one for that baseline then starts unbooted, until a lease uses one again.
 - When a target has more unused devices than it wants, after an edit to the file lowered `ready`
   or replaced its baseline, the supervisor gives one back at a time (`surplus`).
-- When a started device stops on its own while unused, its worker retires it (`worker_crashed`)
-  and the supervisor starts a replacement after 10 seconds, doubling up to 10 minutes. After three
+- A worker retires a started device that stops on its own (`worker_crashed`). A confirmed
+  emulator or container exit also ends an active hold. A missing inventory reading alone
+  cannot confirm that exit. A replacement has a new identity and cannot renew the old hold.
+  Check the outcome of the last action before starting a new booking.
+  The supervisor starts a replacement after 10 seconds, doubling up to 10 minutes. After three
   failures in a row, it stops that target (`target_stopped`); `status` says so. Saving the file
   again resumes it. A device that was ready and then retired normally clears the count.
 - It reads the file again when it changes. A file that is not valid or private, or that names a
@@ -507,8 +536,11 @@ parked.
 A worker that stopped between creating its device and logging it leaves a device without a logged
 ID, which the supervisor does not remove. The slot is parked, and after a restart the log says
 `restart_recovery_failed` with `Slot 2's simulator is not the one its worker created. Inspect it by
-hand.` (or `Android device`). `tether-fleet worker recover <file> 2` shows the device and says that
-no ID was logged; `--apply` removes it once you have looked.
+hand.` (or `Android device`). `tether-fleet worker recover <file> 2` shows the device. Even after
+inspection, `--apply` refuses to remove a guest without a matching worker record or log. Keep the
+slot parked until its owner can establish what happened. After the owner removes the guest
+independently, [inspect the slot again](fleet-operations.md#a-parked-worker-slot) and use the
+new preview to finish cleanup.
 
 ### What the hub learns from the supervisor
 
@@ -722,18 +754,49 @@ Keep the original baseline for screenshot comparisons, pixel coordinates or
 density tests. The smaller display is a Linux emulator profile. Container
 workers and the Mac's Android device templates have no such profile.
 
-Run the **Fleet live screen** workflow by hand once for each profile. Both
-can run at the same time, though hosted machines vary in speed. For a direct
-comparison, run the check locally on the same machine for both profiles.
-It scrolls Settings six times per sample. The first H.264 sample is
-on a freshly started device. After the control checks, the same device runs
-three samples each of JPEG at up to 15 fps and H.264. `changedFps` counts visible changes
-per second. `fps` also counts repeated frames.
-For a local run set `CHECK_SCROLL=1` and `CHECK_PROFILE=phone-live` or
-`CHECK_PROFILE=phone` as described in
-[the check](../Scripts/fixtures/fleet-live-screen/check.mjs). Use the same
-Android 35 image for both runs. Set `CHECK_AOSP=1` for the stock `default`
-image or leave it unset for `google_apis`.
+To compare the profiles, run **Fleet live screen** by hand and select
+`paired`. One Linux KVM runner alternates `phone` and `phone-live` twice,
+starting a fresh emulator each time. The check requires `-gpu lavapipe`.
+Each run has its own folder in the artifact, including `steps.txt` and the
+pictures used to check image quality and touch positions.
+
+Read the `scroll` lines in `steps.txt`. Each sample covers six swipes in
+Settings. Compare the **first** entry of `nextChangeMs` in the `cold` H.264
+sample separately from the next five. After the control checks, the same
+device runs three warm samples each of JPEG at up to 15 fps and H.264.
+Keep codecs separate. Compare the range across runs as well as the median.
+
+- Times start at touch down. `beginAcceptedMs` and `firstMoveAcceptedMs`
+  measure the replies. `nextPictureMs` measures receipt of any picture.
+  `nextChangeMs` measures receipt of the first one whose decoded pixels
+  visibly differ from the preceding picture. A repeat key picture can
+  arrive first. `null` means no change was seen in that swipe's window.
+  An animation from the previous swipe can continue into the next.
+- `appFrames`, `appP50Ms` and `appP90Ms` come from Android's rendering
+  statistics for Settings. `workerPictureToChangeMs` measures the gap between
+  those first and changed pictures on the worker's clock. JPEG is stamped
+  before the worker encodes it and H.264 after the worker receives it from
+  Android. These times alone cannot isolate the cost of encoding.
+- `changedFps` counts visible changes per second. `fps` includes repeats.
+  `emulatorCpu` counts processors used. The check decodes the whole batch
+  afterwards with ffmpeg (`offlineDecodeMs`). A delay in that step cannot
+  affect the recorded arrival times. Browser decoding and painting need a
+  separate measurement.
+
+For a local pair, set `CHECK_HUB`, `CHECK_FLEET`, `CHECK_DEX` and
+`ANDROID_HOME` as described in [the check](../Scripts/fixtures/fleet-live-screen/check.mjs).
+Use the same machine, Android 35 image, build options and check script for
+each revision. Set `CHECK_AOSP=1` for the stock `default` image or leave it
+unset for `google_apis`. Choose a fresh output folder each time.
+
+```sh
+CHECK_OUT=build/scroll-before bash Scripts/fixtures/fleet-live-screen/paired.sh
+# Point the three program paths at the new build, then repeat.
+CHECK_OUT=build/scroll-after bash Scripts/fixtures/fleet-live-screen/paired.sh
+```
+
+To time just one profile, set `CHECK_SCROLL=1` and `CHECK_PROFILE=phone-live`
+or `CHECK_PROFILE=phone` when running `check.mjs`.
 
 ### Join with one command
 
@@ -778,6 +841,10 @@ What else is allowed?
 - A script names the answers: `--android 36,35`, `--allow installs,screen,adb` or `--allow none`, and
   `--yes`. Without `--allow` a new machine allows `installs`. With `--json`, `joined` says that the
   machine has its place in the fleet, and `ready` how many devices can be borrowed now.
+- When you rerun `join --yes` without `--android`, every saved system image must still be installed.
+  If one is missing, the service keeps its previous settings and permissions and no new link is used.
+  Restore the missing image or select the replacement versions with `--android`. To stop lending
+  instead, use `tether-fleet join leave`.
 - To allow [updates from the hub](fleet-operations.md#linux-worker-updates), keep the service in
   the background and select **Let hub administrators update Tether** or include `updates` in
   `--allow`. This is off by default and requires the Linux program in `~/.local/bin`.
@@ -874,8 +941,15 @@ what Android's `init` does, and does not offer a device where that did not work:
   kernel's tracing.
 
 Each lease gets a new container with a network and a data volume of its own, and all three are
-deleted with it. A killed worker leaves them, and `worker recover` removes them. What differs from an
-emulator:
+deleted with it. If a worker is killed, `worker recover` checks the engine's ownership labels
+before removal. New workers also keep the full container ID in the private device folder.
+A changed or missing ID, a renamed container or an incomplete creation with a container still
+present stops cleanup. Leave the slot parked and inspect the engine before attempting recovery.
+An older worker that recorded only a name and marker has no original ID to compare. Recovery
+checks the label and uses the ID it finds for the rest of that cleanup. An older worker cannot
+recover the new two-file record.
+
+A container differs from an emulator in several ways.
 
 - A start takes 10 to 40 seconds with four processor threads. A container is given 3 GB of memory
   unless the baseline says `--memory-mb`, and Android uses 1 to 1.5 GB of it.
@@ -1165,6 +1239,32 @@ quiet and prints its ID with the options that reach it. Set it up with the `teth
 options. The device is in no hub and no lease can get it. It takes none of the pool's numbered slots,
 but it uses this Mac's memory like any other device. A drained pool prepares nothing.
 
+If you have no recipe yet, give the kind of device in place of `--from`. For example,
+choose one of these preparations on the Mac that holds the pool.
+
+```sh
+tether-fleet baseline prepare "$pool" shop@1 --platform ios --model "iPhone 17" --os 27
+tether-fleet baseline prepare "$pool" checkout@1 --platform android --model pixel-9 --os 36
+```
+
+For iOS the newest installed runtime that fits the version must offer one matching
+simulator type. For Android, `--os` is the API level and `--model` is an emulator profile.
+The Mac needs a native emulator image for that API. If several fit, choose one with
+`--image-tag`, for example `--image-tag google_apis`. The other supported tags are
+`google_apis_playstore`, `default`, `aosp_atd` and `google_atd`. Containers and
+`phone-live` need a Linux worker. Nothing is downloaded.
+
+The command records the choice as an `auto-` recipe and pins the preparation to that
+version. An explicit tag has its own recipe so an automatic worker keeps its usual
+image choice. Use `--from` for a specific recipe, hardware settings or saved device.
+Preparation checks a saved device's files, build and service tier before copying.
+It refuses a missing tier or changed build. For iOS it must also confirm and
+record the installed simulator runtime build before starting from a recipe,
+including one named with `--from`. Check the installed runtime in Xcode if
+the build is unavailable. A kind selects the device hardware.
+[Service tiers and the features they keep](fleet-sessions.md#service-tiers-of-a-mac)
+are chosen at start.
+
 Two options do the usual steps, in the order you give them, and may be repeated:
 
 ```sh
@@ -1186,6 +1286,25 @@ tether-fleet baseline prepare "$pool" shop@1 --discard
 
 It deletes only the device that preparation made. A name and version is saved once; prepare `shop@2`
 from `shop@1` to change it.
+
+If the runtime build or image revision changes during preparation, restore
+the original build before retrying or discard the preparation and start again.
+For iOS, `save` checks the runtime before copying and again after writing
+the copy, before taking the lock to publish it. Keep the runtime installed
+and unchanged until the command finishes. Older preparations without a
+recorded build can still be saved. For those, the checks during a save
+cannot confirm the build that originally started the device.
+
+On Android, preparation and save both require a nonempty `system.img` and a
+single explicit `Pkg.Revision` in the image's `source.properties`. Inventory
+can still list a package from metadata alone. If the disk or revision goes
+missing, restore the matching package before retrying a save. The emulator
+also has to confirm the save after flushing its writes and shutting down.
+If it stops without that confirmation, discard the preparation.
+
+Before downgrading Tether, finish or discard each private preparation with the
+version of `tether-fleet` that started it or a newer version. Older clients
+reject preparation records that include the installed build.
 
 Then use `shop@1` like any other baseline: `"baseline": "shop@1"` in the workers file, or
 `--fleet-baseline`. The pin that `save` prints covers the recipe and the list of saved files.
@@ -1295,13 +1414,33 @@ permissions changed is reported; the contents are not read. `tether-fleet worker
 | `tier_missing` | The reduced set of services it was prepared with is no longer offered. |
 | `too_old` | It is older than `--max-age`, or `limits.baseline_max_age` in the workers file. |
 
-Only the first stops a worker; the others are a reason to prepare a new version. Nothing is repaired,
-downloaded or saved again by itself.
+For existing worker targets, only `runtime_missing` blocks startup. The other reasons are
+warnings. A new private `baseline prepare --from` also refuses a changed or unconfirmed
+build and a missing service tier. Nothing is repaired, downloaded or saved again by itself.
+
+`baseline check --json` gives the version's `pin` and `kind`. A saved device also
+has `ageSeconds`, `serviceTier` and `quiet`, with a `note` if it did not settle.
+The `stale` and `reason` fields explain when to replace it. After a restart a
+warm worker needs the same platform and recipe to count toward its target.
+If the target pins a digest or uses a sandbox, a worker without a record of
+that choice is replaced once free.
 
 `remove` says what it would delete, and deletes with `--apply`. It refuses a version that a running
 worker or supervisor uses, that a workers file of this pool names or that a preparation is made from.
-If a recipe and a saved device have the same name and version, every use of it is refused; add
-`--recipe` or `--image` to remove one of them.
+A preview reserves nothing. With `--apply`, the command checks again while the pool
+holds off other removals and new preparation records. Paths to the same pool count as
+one pool even when a parent directory has an alias.
+Both preview and removal need a complete list of preparations, including stopped ones.
+The preparations folder and each named preparation must be private directories owned by
+this account. Inspect any unreadable or linked folder before trying again. If the folder
+has more than 256 entries, save or discard individual preparations by name first.
+
+If a recipe and a saved device have the same name and version, neither can start.
+Add `--recipe` or `--image` to remove one of them even when a workers file names the
+version. Every preparation made from that version must pin the one you keep.
+If its pin is missing or no longer matches, inspect the preparation before giving
+it up. You can still run `tether-fleet baseline prepare "$pool" shop@1 --discard`
+with the name of the preparation, even while the collision prevents saving it.
 
 ### Remove a version from another computer
 

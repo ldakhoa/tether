@@ -55,6 +55,8 @@ async fn preflight_accepts_capture_actions_without_reading_or_acting() {
     for step in [
         json!("back"),
         json!("settle"),
+        json!({"turnOn":{"id":"quiet"}}),
+        json!({"turn_off":{"role":"switch", "index":0, "within":10}}),
         json!("ime_action"),
         json!({"type":{"secret":"INPUT_1"}}),
         json!({"type":{"secret":"INPUT_1","clear":true}}),
@@ -65,6 +67,7 @@ async fn preflight_accepts_capture_actions_without_reading_or_acting() {
         json!({"rotate":"portrait"}),
         json!({"fold":"half_open"}),
         json!({"visible":{"id":"go"}}),
+        json!({"visible":{"role":"switch","index":0,"checked":false}}),
         json!({"absent":{"label":"Old", "exact":true}}),
         json!({"tap":[0,1],"viewport":[402,874]}),
         json!({"long_press":{"target":{"id":"go"},"duration_ms":500},"expect":{"gone":[{"id":"go"}]}}),
@@ -125,6 +128,10 @@ async fn malformed_and_non_capture_steps_never_reach_a_tool_or_approval() {
         json!({"tap":{"device":"other"}}),
         json!({"swipe":{"from":[0,0],"to":[1,1]}}),
         json!({"tap":"go","visible":"ok"}),
+        json!({"visible":{"id":"go","checked":"false"}}),
+        json!({"turn_on":{"id":"quiet","within":11}}),
+        json!({"turnOff":[0.5,0.5]}),
+        json!({"turnOn":{"id":"quiet","checked":false}}),
         json!({"long_press":{"target":"go","duration_ms":30001}}),
         json!({"settle":{"timeout_ms":500}}),
     ] {
@@ -189,6 +196,74 @@ async fn match_and_verify_use_reach_receipts_and_do_not_return_ui_content() {
         assert!(!result.to_string().contains("Private label"));
     }
     assert_eq!(harness.phone().touches().len(), 4);
+}
+
+#[tokio::test]
+async fn browser_switch_intent_is_idempotent_and_preserves_the_following_assertion() {
+    let control = |on| {
+        UiElement::new("Switch", Rect::new(10., 100., 100., 50.))
+            .label("Private label")
+            .identifier("sound")
+            .value(if on { "1" } else { "0" })
+    };
+    let tree = |on| {
+        UiElement::new("Application", Rect::new(0., 0., 402., 874.)).children(vec![control(on)])
+    };
+    for wanted in [false, true] {
+        for start in [false, true] {
+            let harness = setup();
+            let phone = harness.phone();
+            phone.set_ui_tree(tree(start));
+            phone.set_hit_test(move |_| Ok(Some(control(start))));
+            phone.set_tree_after_tap(tree(wanted));
+            let action = if wanted { "turnOn" } else { "turn_off" };
+            let command = json!({"mode":"verify","step":{(action):{"id":"sound"}}});
+            for repeat in [false, true] {
+                let result = report(&harness, command.clone()).await;
+                assert_eq!(result["status"], "passed", "{result}");
+                let evidence = if repeat || start == wanted {
+                    json!({"state_change":"already_satisfied"})
+                } else {
+                    json!({"state_change":"changed","reach":"verified","effect":"confirmed"})
+                };
+                assert_eq!(result["evidence"], evidence);
+                assert!(!result.to_string().contains("Private label"));
+                assert_eq!(phone.touches().len(), if start == wanted { 0 } else { 2 });
+            }
+            let check = report(
+                &harness,
+                json!({"mode":"verify","step":{"visible":{"id":"sound","checked":wanted}}}),
+            )
+            .await;
+            assert_eq!(check["status"], "passed");
+            assert_eq!(phone.touches().len(), if start == wanted { 0 } else { 2 });
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_browser_reads_the_checked_state_without_touching_the_control() {
+    let harness = setup();
+    let switch = |value: &str| {
+        UiElement::new("Switch", Rect::new(10., 100., 100., 50.))
+            .identifier("sound")
+            .label("Private label")
+            .value(value)
+    };
+    for (value, checked) in [("0", false), ("1", true)] {
+        harness.phone().set_ui_tree(
+            UiElement::new("Application", Rect::new(0., 0., 402., 874.))
+                .children(vec![switch(value)]),
+        );
+        let result = report(
+            &harness,
+            json!({"mode":"verify","step":{"visible":{"id":"sound","checked":checked}}}),
+        )
+        .await;
+        assert_eq!(result["status"], "passed", "{result}");
+        assert!(!result.to_string().contains("Private label"));
+    }
+    assert!(harness.phone().events().is_empty());
 }
 
 #[tokio::test]

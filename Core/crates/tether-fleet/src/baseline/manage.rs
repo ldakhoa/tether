@@ -11,13 +11,24 @@ use tether_fleet_client::session::exit;
 use tether_fleet_client::worker::installed::Stale;
 use tether_fleet_client::worker::{self, Baseline, Held, Kind, Platform, hold};
 
-use super::prepare::{self, Preparation, Start};
+use super::prepare::{self, Preparation, Source, Start};
 use crate::workers::recover::System;
 use crate::workers::{config, host, named, now_ms};
 
 /// Said before every save, because a copy of a device is also a copy of what is signed in on it.
 const SHARED: &str = "Every copy of a saved device starts with the same accounts, app data and \
      identifiers, so save only a device that uses test accounts.";
+
+const PREPARE_OPTIONS: &[&str] = &[
+    "--from",
+    "--install",
+    "--run-flow",
+    "--daemon",
+    "--platform",
+    "--model",
+    "--os",
+    "--image-tag",
+];
 
 /// The words of one command, sorted: what is neither a flag nor the value of one is a position.
 struct Words<'a> {
@@ -58,6 +69,31 @@ impl<'a> Words<'a> {
         let first = found.next().map(|(_, value)| *value);
         found.next().is_none().then_some(first)
     }
+
+    fn source(&self) -> Option<Source<'a>> {
+        match (
+            self.one("--from")?,
+            self.one("--platform")?,
+            self.one("--model")?,
+            self.one("--os")?,
+            self.one("--image-tag")?,
+        ) {
+            (Some(pin), None, None, None, None) => Some(Source::Version(pin)),
+            (None, Some("ios"), Some(model), Some(os), None) => Some(Source::Kind {
+                platform: Platform::Ios,
+                model,
+                os,
+                image_tag: None,
+            }),
+            (None, Some("android"), Some(model), Some(os), image_tag) => Some(Source::Kind {
+                platform: Platform::Android,
+                model,
+                os,
+                image_tag,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// Runs one of this file's commands. `None` when the words are not one of them.
@@ -65,17 +101,12 @@ pub fn run(words: &[&str], json: bool) -> Option<Result<i32, String>> {
     let (command, rest) = words.split_first()?;
     Some(match *command {
         "prepare" => {
-            let words = Words::read(
-                rest,
-                &["--discard"],
-                &["--from", "--install", "--run-flow", "--daemon"],
-            )?;
+            let words = Words::read(rest, &["--discard"], PREPARE_OPTIONS)?;
             let [pool, id] = words.positions[..] else {
                 return None;
             };
-            let from = words.one("--from")?;
             let daemon = words.one("--daemon")?.map(PathBuf::from);
-            match (from, words.has("--discard")) {
+            match (words.source(), words.has("--discard")) {
                 (None, true) if words.values.is_empty() => discard(Path::new(pool), id, json),
                 (Some(from), false) => {
                     let steps = words
@@ -131,16 +162,13 @@ fn needs_a_mac() -> Result<(), String> {
 }
 
 /// `tether install` or `tether flow run` for the prepared device, and no other.
-fn step(program: &Path, prep: &Preparation, option: &str, value: &str) -> Command {
+fn step(program: &Path, socket: &Path, device: &str, option: &str, value: &str) -> Command {
     let mut command = Command::new(program);
     command
         .arg("--socket")
-        .arg(prep.socket())
+        .arg(socket)
         // Without the preparation's own process the command must fail, not start the app.
-        .arg("--no-launch");
-    if let Some(device) = &prep.record.device {
-        command.args(["--device", device]);
-    }
+        .args(["--no-launch", "--device", device]);
     match option {
         "--install" => command.args(["install", value]),
         _ => command.args(["flow", "run", value]),
@@ -152,7 +180,7 @@ fn step(program: &Path, prep: &Preparation, option: &str, value: &str) -> Comman
 fn prepare(
     pool: &Path,
     id: &str,
-    from: &str,
+    from: Source<'_>,
     daemon: Option<PathBuf>,
     steps: &[(&str, &str)],
     json: bool,
@@ -167,18 +195,22 @@ fn prepare(
         id,
         from,
         program: &program,
+        installed: &host::installed(),
     })?;
     eprintln!("Making the device and waiting for it to become quiet. This can take some minutes.");
-    if let Err(error) = prep.wait_until_ready() {
-        return Err(match prep.remove(&System) {
-            Ok(()) => format!("{error} Nothing of it was left."),
-            Err(left) => format!(
-                "{error} {left} When that is settled, remove it with baseline prepare --discard."
-            ),
-        });
-    }
+    let device = match prep.wait_until_ready() {
+        Ok(device) => device,
+        Err(error) => {
+            return Err(match prep.remove(&System) {
+                Ok(()) => format!("{error} Nothing of it was left."),
+                Err(left) => format!(
+                    "{error} {left} When that is settled, remove it with baseline prepare --discard."
+                ),
+            });
+        }
+    };
     for (option, value) in steps {
-        let mut command = step(&program, &prep, option, value);
+        let mut command = step(&program, &prep.socket(), &device, option, value);
         if json {
             // What the steps print is for a person; the one JSON answer stays alone on stdout.
             use std::os::fd::AsFd;
@@ -193,7 +225,6 @@ fn prepare(
             return Ok(exit::FAILED);
         }
     }
-    let device = prep.record.device.as_deref().unwrap_or_default();
     if json {
         print_json(
             &json!({"id": id, "from": prep.record.from, "device": device,
@@ -316,12 +347,21 @@ impl Checked {
         self.damaged.is_none() && !self.stale.is_some_and(Stale::blocks)
     }
 
-    fn row(&self) -> Value {
+    fn row(&self, now: u64) -> Value {
         let mut row = json!({"id": self.baseline.id(), "kind": self.baseline.kind().as_str(),
             "platform": match self.baseline.platform() {
                 Platform::Ios => "ios",
                 Platform::Android => "android",
             }, "ok": self.startable()});
+        row["pin"] = self.baseline.pin().into();
+        if let Some(image) = self.baseline.image() {
+            row["ageSeconds"] = now.saturating_sub(image.created_at).into();
+            row["serviceTier"] = image.tier.as_deref().unwrap_or("stock").into();
+            row["quiet"] = image.quiet.into();
+            if !image.quiet {
+                row["note"] = "Saved before the device became quiet.".into();
+            }
+        }
         if let Some(stale) = self.stale {
             row["stale"] = stale.as_str().into();
             row["reason"] = stale.sentence().into();
@@ -360,7 +400,7 @@ fn check(pool: &Path, id: Option<&str>, max_age: Option<&str>, json: bool) -> Re
         .collect::<Vec<_>>();
     let fine = checked.iter().all(Checked::startable);
     if json {
-        let items = checked.iter().map(Checked::row).collect::<Vec<_>>();
+        let items = checked.iter().map(|one| one.row(now)).collect::<Vec<_>>();
         print_json(&json!({"valid": fine, "items": items}));
     } else if checked.is_empty() {
         println!("No baselines in this pool.");
@@ -403,31 +443,63 @@ pub(crate) fn remove_unused(
     kind: Option<Kind>,
     apply: bool,
 ) -> Result<Kind, Stays> {
+    remove_with(pool, id, kind, apply, worker::remove)
+}
+
+pub(super) fn remove_with(
+    pool: &Path,
+    id: &str,
+    kind: Option<Kind>,
+    apply: bool,
+    remove: impl FnOnce(&Path, &str, Option<Kind>, bool) -> Result<Kind, &'static str>,
+) -> Result<Kind, Stays> {
     worker::version(id).map_err(|error| Stays::Other(error.into()))?;
-    // A recipe and a saved device with one name stop every worker of that name. Taking one of
-    // them away repairs the workers file that names it.
-    let repairs = kind.is_some()
-        && Baseline::list(pool)
-            .is_ok_and(|all| all.iter().filter(|one| one.id() == id).count() == 2);
-    if !repairs {
-        let made_from = |from: &str| from.split_once('#').map_or(from, |(id, _)| id) == id;
-        if let Some((record, _)) = prepare::list(pool)
-            .map_err(Stays::Other)?
+    // Keep the scan valid through removal. A preparation cannot publish its first
+    // record meanwhile, and two repairs cannot each count the other kind as retained.
+    // Taking this lock can create the recipe store, so a preview must skip it.
+    let _change = if apply {
+        Some(worker::changing(pool).map_err(|error| Stays::Other(error.into()))?)
+    } else {
+        None
+    };
+    // Repairing a collision can unblock a workers file. A preparation, even a stopped one,
+    // still needs its exact source. Only its pin can prove it uses the version we keep.
+    let preparations = prepare::list(pool).map_err(Stays::Other)?;
+    let retained = kind.and_then(|remove| {
+        let all = Baseline::list(pool).ok()?;
+        let removed = all
             .iter()
-            .find(|(record, _)| made_from(&record.from))
-        {
-            return Err(Stays::InUse(format!(
-                "The preparation of {} is made from this baseline. Save or discard it first.",
-                record.id
-            )));
+            .find(|one| one.id() == id && one.kind() == remove)?;
+        let kept = all
+            .iter()
+            .find(|one| one.id() == id && one.kind() != remove)?;
+        let pin = kept.pin();
+        (pin != removed.pin()).then_some(pin)
+    });
+    for (record, _) in preparations {
+        let from = record
+            .from
+            .split_once('#')
+            .map_or(record.from.as_str(), |(id, _)| id);
+        if from != id || retained.as_deref() == Some(record.from.as_str()) {
+            continue;
         }
-        if named::names(pool, id).map_err(Stays::Other)? {
-            return Err(Stays::InUse(
-                "A workers file of this pool names this baseline. Change that target first.".into(),
-            ));
-        }
+        let remedy = if retained.is_some() {
+            "Remove only the other kind if its pin permits it, or discard the preparation first."
+        } else {
+            "Save or discard it first."
+        };
+        return Err(Stays::InUse(format!(
+            "The preparation of {} is made from this baseline. {remedy}",
+            record.id
+        )));
     }
-    worker::remove(pool, id, kind, apply).map_err(|error| match error {
+    if retained.is_none() && named::names(pool, id).map_err(Stays::Other)? {
+        return Err(Stays::InUse(
+            "A workers file of this pool names this baseline. Change that target first.".into(),
+        ));
+    }
+    remove(pool, id, kind, apply).map_err(|error| match error {
         worker::MISSING => Stays::Missing,
         worker::IN_USE => Stays::InUse(error.into()),
         _ => Stays::Other(error.into()),
@@ -461,6 +533,115 @@ fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_steps_always_target_the_private_socket_and_confirmed_device() {
+        for option in ["--install", "--run-flow"] {
+            let command = step(
+                Path::new("tether"),
+                Path::new("private/s"),
+                "one",
+                option,
+                "sample",
+            );
+            assert!(command.get_args().take(5).eq([
+                "--socket",
+                "private/s",
+                "--no-launch",
+                "--device",
+                "one"
+            ]));
+        }
+    }
+
+    #[test]
+    fn a_saved_devices_check_reports_its_pin_tier_age_settling_and_invalidation() {
+        use std::os::unix::fs::PermissionsExt;
+        use tether_fleet_client::worker::image::{self, Facts};
+        let dir = tempfile::tempdir().unwrap();
+        let pool = dir.path();
+        let device = pool.join("1");
+        std::fs::create_dir(&device).unwrap();
+        for path in [pool, &device] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::write(device.join("device.plist"), "private sample").unwrap();
+        let spec = "com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-27-0";
+        let recipe = Baseline::create(pool, "phone@1", Platform::Ios, spec).unwrap();
+        let facts = Facts {
+            source: "sample-device".into(),
+            build: "24A434".into(),
+            tier: Some("slim".into()),
+            quiet: false,
+            tether: "1.0.0".into(),
+        };
+        let baseline = image::seal(pool, "shop@1", &recipe, &device, facts).unwrap();
+        let when = baseline.image().unwrap().created_at;
+        let pin = baseline.pin();
+        let checked = Checked {
+            baseline,
+            stale: Some(Stale::TooOld),
+            damaged: None,
+        };
+        let row = checked.row(when + 60);
+        assert_eq!(row["id"], "shop@1");
+        assert_eq!(row["pin"], pin);
+        assert_eq!(row["kind"], "image");
+        assert_eq!(row["serviceTier"], "slim");
+        assert_eq!(row["ageSeconds"], 60);
+        assert_eq!(row["quiet"], false);
+        assert_eq!(row["stale"], "too_old");
+        assert!(row["note"].is_string() && row["reason"].is_string());
+        assert_eq!(checked.row(when - 1)["ageSeconds"], 0);
+        assert!(!row.to_string().contains("sample-device"));
+    }
+
+    #[test]
+    fn preparation_requires_one_exact_source_or_one_complete_kind() {
+        fn source<'a>(args: &[&'a str]) -> Option<Source<'a>> {
+            Words::read(args, &["--discard"], PREPARE_OPTIONS)?.source()
+        }
+        assert!(matches!(
+            source(&["--from", "shop@1"]),
+            Some(Source::Version("shop@1"))
+        ));
+        let ios = ["--platform", "ios", "--model", "iPhone 17", "--os", "27"];
+        assert!(matches!(
+            source(&ios),
+            Some(Source::Kind {
+                platform: Platform::Ios,
+                model: "iPhone 17",
+                os: "27",
+                image_tag: None,
+            })
+        ));
+        let android = [
+            "--platform",
+            "android",
+            "--model",
+            "pixel-9",
+            "--os",
+            "36",
+            "--image-tag",
+            "default",
+        ];
+        assert!(matches!(
+            source(&android),
+            Some(Source::Kind {
+                platform: Platform::Android,
+                model: "pixel-9",
+                os: "36",
+                image_tag: Some("default"),
+            })
+        ));
+        for option in android.as_chunks::<2>().0 {
+            assert!(source(&[&["--from", "shop@1"][..], option].concat()).is_none());
+            assert!(source(&[&android[..], option].concat()).is_none());
+        }
+        assert!(source(&[&ios[..], &android[6..]].concat()).is_none());
+        assert!(source(&ios[..4]).is_none());
+        assert!(source(&["--from", "a@1", "--from", "b@1"]).is_none());
+    }
 
     #[test]
     fn words_are_flags_options_or_positions_and_an_unknown_option_is_refused() {

@@ -37,6 +37,21 @@ pub fn note(path: &Path, file: &WorkersFile) -> Result<(), String> {
     store::write_private(&file.pool.join(FILE), &bytes)
 }
 
+/// A pool can have several absolute paths, for example through an alias of its parent.
+fn same_pool(pool: &Path, configured: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::MetadataExt;
+    if pool == configured {
+        return Ok(true);
+    }
+    let identity = |path: &Path| std::fs::metadata(path).map(|info| (info.dev(), info.ino()));
+    let unreadable = |_| "Cannot compare the workers file's pool with this pool.".to_owned();
+    let other = match identity(configured) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        other => other.map_err(unreadable)?,
+    };
+    Ok(identity(pool).map_err(unreadable)? == other)
+}
+
 /// Whether a workers file of this pool names the baseline `id`. A file that no longer exists or
 /// uses another pool now does not count; one that cannot be read might, so it is an error.
 pub fn names(pool: &Path, id: &str) -> Result<bool, String> {
@@ -49,7 +64,7 @@ pub fn names(pool: &Path, id: &str) -> Result<bool, String> {
         let file = WorkersFile::load(&path).map_err(|_| {
             "A workers file of this pool cannot be read, so it may use this baseline. Run tether-fleet worker check with it."
         })?;
-        if file.pool == pool && file.targets.iter().any(|target| target.uses(id)) {
+        if file.targets.iter().any(|target| target.uses(id)) && same_pool(pool, &file.pool)? {
             return Ok(true);
         }
     }
@@ -60,6 +75,25 @@ pub fn names(pool: &Path, id: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn compare_the_pool_directories_when_a_parent_is_an_alias() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("pools");
+        let pool = parent.join("one");
+        std::fs::create_dir_all(&pool).unwrap();
+        let alias = root.path().join("alias");
+        symlink(&parent, &alias).unwrap();
+        assert!(same_pool(&pool, &alias.join("one")).unwrap());
+        let second = parent.join("two");
+        assert!(!same_pool(&pool, &second).unwrap());
+        std::fs::create_dir(&second).unwrap();
+        assert!(!same_pool(&pool, &second).unwrap());
+        let looped = root.path().join("loop");
+        symlink(&looped, &looped).unwrap();
+        assert!(same_pool(&pool, &looped).is_err());
+    }
 
     #[test]
     fn a_pool_knows_the_workers_files_that_name_a_baseline() {

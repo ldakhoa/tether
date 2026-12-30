@@ -218,6 +218,11 @@ Tether may offer more tools than this file lists.
   credential settings out of its browser tools. A handoff means no input was sent.
   Inspect fresh refs, clarify the goal or plan in the client.
 
+- For a local `tap` on a switch or checkbox, pair a `ref` with `if_checked` set to its current
+  boolean state. A mismatch or a failed live hit test stops the press. Read the screen after
+  dispatch. Never fall back to coordinates or an unguarded tap. In Fleet, set the desired
+  switch state in a flow and verify the result.
+
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled, offscreen or unstable. An element that moved since the ref was
   read (the keyboard came up, say) is touched at its new place once it holds still there; when that
@@ -812,9 +817,11 @@ With explicit permission, `--repair-agent /trusted/local/program --yes` asks for
 gap review. It runs with your OS permissions. Use only an approved offline adapter.
 The default limit becomes one new report, with `--agent-timeout` in seconds.
 Review every suggestion in the report against the original assertions. No automatic replay.
-A single Swift UI test in an `XCTestCase` can have `draft.steps` in its offline
-`flow import --from xcuitest HomeTests.swift` report without a helper. Exit 1 still
-means review is needed. Match the test target to the chosen iOS build before replay.
+`flow import --from xcuitest HomeTests.swift` can propose `draft.steps` offline.
+For several methods, match each `test` to its own report and checksum. Check the
+shared setup and every assertion using the original line numbers. Exit 1 still
+means review is needed. Keep methods with gaps separate from drafts and match
+the test target to the chosen iOS build before replay.
 For one code test, review a staged proposal with the person first. Check all IDs, setup and
 assertions, including existence versus visibility. With their approval, use
 `flow run .tether/import/home.report.json --promote-import home.py --reviewed-import CHECKSUM`
@@ -825,7 +832,10 @@ with `--hub`, `--build`, `--parallel 1` and `--yes` lets that agent write the mi
 source and the screen's text go to its vendor and count against the person's plan. `--minutes`
 bounds each test (default 20) and `--limit` the number of tests. A flow is written only after
 its exact bytes passed on a second, single-use device. Repeat the same command to go on: `next` in the
-JSON has it. Show the person every dropped assertion; `--accept-dropped` is theirs to decide.
+JSON has it. Compare `assertionLines` and each literal selector with the source. For example,
+`assertVisible: {id: sound, checked: false}` needs the same state in `visible`. A plain
+visibility check cannot cover that line. Keep dynamic IDs and unsupported checks open for
+review. Show the person every dropped assertion. Only they can decide on `--accept-dropped`.
 Use `--env NAME=value` for public data only. Review the reports in `.tether/import/` for gaps
 and compare assertion counts. Only complete flows get new YAML in `.tether/flows/`. Exit 1
 means at least one gap; 2 means an input, collision or I/O error. Never replay stale outputs:
@@ -900,6 +910,13 @@ go back. Set `within: 15` on the selector for a 15-second search instead of the 
 Search controls the pause before lift and stops after three scrolls without progress.
 Before a point gesture, swipe or plain scroll the runner waits up to three seconds for the
 layout to stop moving. Use a visibility check first; a still screen may be the wrong screen.
+
+To read a switch without pressing it, use `visible: {id: sound, checked: false}`.
+Pick one control with the selector first. Both reads, 200 ms apart, must agree within the
+step's wait. If the device omits the state, report it as unknown.
+Set a switch with `turn_on: {id: sound}` or `turn_off: {id: sound}`. The host checks the
+state again at the press. An already satisfied step sends no input. An uncertain press
+requires inspection before continuing. Never substitute an unconditional tap.
 
 For a touch, use `expect: {appear: [{id: sound, checked: true}], gone: [{text: Enable}]}`
 to require a transition. All additions and removals must hold together in one snapshot within
@@ -1488,8 +1505,20 @@ page cursor from `--json` to `--after` and continue while the response has `"mor
 `--follow --json` prints one page per line. From another computer, `tether-fleet admin events
 --follow` does the same with an administrator token, and `tether-fleet admin logs` shows the hub's
 own log lines that name no address, file or person. If a page has `"truncated": true` or the
-cursor expires, check the service log for missing events. `tether hub usage --since 7d --by
-member` adds up bookings, device time, refusals and waits. `tether hub alerts list` shows
+cursor expires, check the service log for missing events.
+
+`tether hub usage --since 7d --by member` counts completed requests, reservations, device
+time and refusals. Use `--by pool` for the requested pool, `--by platform` for the device
+family or `--by outcome` to separate queue timeouts and cancellations from finished leases.
+Each timing needs five samples to report p50 and p90. Leave missing times unknown. The first
+delivered reply can be an error. Check the time to the first successful command reply.
+An earlier unclassified reply leaves that time unknown. Cleanup requires an acknowledgement
+or verified deletion of the same worker on the original connection. Check the command result
+before reporting success. Count confirmed cold starts as a subset of cold grants. Leave
+unknown starts unclassified. Unused warm time comes from retained retirement notices and
+belongs only to the fleet total.
+
+`tether hub alerts list` shows
 where the hub sends its alerts and `alerts check` checks `alerts.json`, both without sending
 anything; `alerts test <destination>` sends a real message, so run it only when asked. Avoid
 collecting the service log itself without reviewing it for private data.

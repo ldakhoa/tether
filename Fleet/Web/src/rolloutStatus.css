@@ -1,0 +1,63 @@
+#rollout {
+  display: grid;
+  gap: var(--section-gap);
+  max-width: 52rem;
+  margin: auto;
+  padding: var(--page-inset);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+#rollout header { padding: var(--card-inset); }
+#rollout ol { display: grid; gap: var(--section-gap); }
+
+.rollout-card {
+  display: grid;
+  gap: var(--section-gap);
+  min-width: 0;
+  padding: var(--card-inset);
+}
+
+.rollout-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.rollout-card nav a {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
+  color: var(--accent);
+  text-decoration: underline;
+}
+.rollout-line,
+.rollout-card dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.rollout-line { align-items: center; }
+
+.rollout-card textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+}
+
+.rollout-card progress { display: block; width: 100%; margin-top: 4px; }
+.rollout-card dt { color: var(--secondary); font-size: var(--text-xs); }
+.rollout-card dl > div { padding-block: 4px; }
+.rollout-card dl > div + div,
+.rollout-incident { border-top: 1px solid var(--border); }
+.rollout-incident { padding-top: var(--section-gap); }
+.rollout-incident h4 { font-weight: 600; margin-bottom: 4px; }
+
+@media (pointer: coarse), (max-width: 639px) {
+  #rollout button, .rollout-card nav a { min-height: var(--touch-target); }
+}

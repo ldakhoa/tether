@@ -106,6 +106,8 @@ pub const KEPT: &[&str] = &[
     "TETHER_HUB_QUEUE_PER_MAC",
     "TETHER_HUB_QUEUE_PER_ACCOUNT",
     "TETHER_HUB_DEVICES_PER_ACCOUNT",
+    "TETHER_HUB_IOS_DEVICES_PER_ACCOUNT",
+    "TETHER_HUB_ANDROID_DEVICES_PER_ACCOUNT",
     "TETHER_HUB_BOOKING_RECORDS",
     "TETHER_HUB_BOOKING_RECORDS_MAX",
     "TETHER_HUB_INSPECTION_RELEASE_WAIT",
@@ -227,6 +229,10 @@ pub const ELSEWHERE: &[(&str, &str)] = &[
     (
         "TETHER_FLEET_BOOKING",
         "tells one person's scripts which booking holds their device",
+    ),
+    (
+        "TETHER_FLEET_CONTAINER_DISK_BYTES",
+        "the worker supervisor sets the disk limit from the workers file",
     ),
     (
         "TETHER_FLEET_DEVICE",
@@ -402,6 +408,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_workers_unit_does_not_inherit_the_container_disk_limit() {
+        let (names, variable) = lookup(&[("TETHER_FLEET_CONTAINER_DISK_BYTES", "1")]);
+        let environment = for_unit(Kind::Workers, &names, variable, Path::new("/")).unwrap();
+        assert!(environment.kept.is_empty());
+        assert_eq!(environment.left_out, ["TETHER_FLEET_CONTAINER_DISK_BYTES"]);
     }
 
     #[test]

@@ -399,6 +399,39 @@ A build with its newest review material, for a quick look.
 | comments[].truncated | boolean | Whether `body` was cut. |
 | comments[].image | boolean | Whether the comment has an image. |
 
+### `GET /api/v1/builds/:id/deletion-preview`
+
+Read the [material tied to one build](fleet-builds.md#previewing-deletion) in one
+snapshot. The preview changes nothing, reserves nothing and gives no assurance that
+deletion is safe. A running flow blocks immediate deletion. Check with reviewers
+before removing history, especially when `build.status_label` is `In Progress`.
+
+**Callers:** admin, developer, qa.
+
+**Status**
+
+| Status | Meaning |
+| --- | --- |
+| 200 | The deletion preview. |
+| 400 | The id is invalid. |
+| 404 | No such build. |
+
+**Reply `200`**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| build | Build | The selected build, including the current version, archive size and deletion schedule. |
+| siblings | integer | Other builds of the same app, which would stay. |
+| comments | integer | Comments on the build. |
+| images | integer | Attached comment images. |
+| recordings | integer | Stored review recordings, including expired ones awaiting cleanup. |
+| runs | integer | Flow runs, including completed runs and their results. |
+| running | integer | How many of those runs are still running. |
+| screenshots | integer | Flow screenshots still recorded against those runs. |
+| videos | integer | Flow video files still recorded against those runs. |
+| deliveries | integer | Queued review notifications for the build. |
+| liveUse | string | Always `unknown`. The hub cannot rule out open reviews, preloads, installs or downloads. |
+
 ### `PATCH /api/v1/builds/:id`
 
 Changes how a build is shown, or its review status. Send only what changes; `null` or an empty
@@ -1032,6 +1065,7 @@ The step reports of one run are limited to 8 MiB together (`413`).
 | steps[].reachNote | string? | A note on it. |
 | steps[].effect | string? | What the step changed on screen. |
 | steps[].selectorPath | string? | Where the selector is in the flow file; used to offer a repair. |
+| steps[].sourceSha256 | string? | Lowercase SHA-256 of the original UTF-8 file bytes, before variable expansion. Send only with a shared selector path. An invalid digest prevents a repair patch. |
 | steps[].suggestions | [object]? | Up to three repairs. |
 | steps[].suggestions[].yaml | string | A replacement selector. |
 | steps[].suggestions[].element | object? | The element it picks. Of this and `expected`, the hub keeps names of up to 128 bytes without control characters and `${`, and drops the rest. |
@@ -3230,7 +3264,8 @@ that is not connected is not counted. Nothing here names a Mac, or what a saved 
 Lists devices that do not exist yet and that the disposable workers the token may use could make: a
 model with an installed system it runs. A worker reports them only when its operator lets the hub
 have devices made, and only what is installed on its Mac and allowed there; nothing is downloaded
-for it. The same device on several workers is one row, and nothing names a Mac.
+for it. The same device on several workers is one row per image and declared location.
+Nothing names a Mac.
 
 It takes the filters of [`GET /api/v1/devices`](#get-apiv1devices), which mean the same here. A
 device that does not exist has no tags, and a worker whose pool lends only devices with certain tags
@@ -3238,7 +3273,8 @@ is left out.
 
 Each of `items` has `platform` (`iOS`, `iPadOS` or `android`), `kind`, `modelKey`, `name` (the
 device's `model` once it exists), `osVersion` and `image` (its `workerImage`), all strings; `form`,
-`abi` and, for Android, `imageTag` when they are known (strings); `workers`, how many connected
+`abi`, `deviceLocation` (`eu` or `us`) and, for Android, `imageTag` when they are known (strings).
+`workers` counts how many connected
 workers could make it, and `open`, how many of them have no device now and a free place for one of
 this `kind` (integers). An answer holds
 at most 1,024 rows and a worker reports at most 256. When something was left out, the newest
@@ -3270,12 +3306,13 @@ systems come first and `cut` (boolean) is `true`.
 | form | "phone"\|"tablet"\|"foldable"\|"watch"\|"tv"\|"headset"? | The form factor, as the Mac [measured](fleet-device-control.md#what-the-mac-measures) it, or the operator declared it. |
 | imageTag | string? | The kind of system image a disposable Android device was made from, such as `google_apis`. |
 | baseline | string? | Matches nothing: a device that is made for a booking starts from no baseline. |
+| require | string? | Exact traits as for [explain](#get-apiv1devicesexplain). A worker must satisfy them before creating the device. |
 
 **Reply `200`**
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| items | [object] | The devices, by platform and model, each once. |
+| items | [object] | The devices, by platform, model, system image and declared location. |
 
 ### `GET /api/v1/devices/explain`
 
@@ -3290,6 +3327,14 @@ an administrator gave them [from the hub](fleet-macs.md#tags-from-the-hub). The 
 `requirements` then also has `sources`, as `tagSources` below, and its `source` is `operator` when a
 tag asked for comes from the hub alone.
 
+`device_location=eu` or `device_location=us` requires the
+[physical location declared by the operator](fleet-device-control.md#device-location).
+An absent declaration is unknown. A different one is incompatible. The hub rechecks the same
+requirement at grant when sent in `require` for a specific device or `match.require` for a selection.
+Location carries no egress or storage guarantee. `egress=system_proxy` requires the option to use
+the Android system proxy. The agent must still enable it. `egress=all_traffic` is unsupported.
+The `egress` entry in `requirements` reports `supported` (boolean) for the requested mechanism.
+
 What the Mac [measured](fleet-device-control.md#what-the-mac-measures) of `form`, `abi`, `gpu`,
 `modelKey` and `retention` comes before a declaration. Where the operator's profile says something
 else, the device meets neither value, and the label's `requirements` entry also has `declared` (the
@@ -3297,7 +3342,8 @@ operator's value) and `conflict` (`true`). A label nobody reported gives `unrepo
 from before these traits.
 
 When no device meets the requirements and a Mac could make one that does, the answer has `creatable`:
-at most 20 objects with `platform`, `kind`, `model`, `osVersion` (strings) and `open` (boolean: whether
+at most 20 objects with `platform`, `kind`, `model`, `modelKey`, `osVersion`, `image` (strings),
+`abi` and `deviceLocation` when known, and `open` (boolean: whether
 a slot for it is open now). Book such a device with [`match.create`](#post-apiv1bookingsid). When no
 Mac has the system, `advice` names it.
 
@@ -3403,6 +3449,8 @@ no other token.
 | limits.leaseMax | integer | The longest booking, in seconds. |
 | limits.leaseIdle | integer | How long a hold lasts without a request, in seconds. |
 | limits.devicesPerAccount | integer\|null | How many devices an account may hold at once. |
+| limits.iosDevicesPerAccount | integer\|null | How many iOS and iPadOS devices an account may hold in total. Older hubs omit this field. |
+| limits.androidDevicesPerAccount | integer\|null | How many Android devices an account may hold at once. Older hubs omit this field. |
 | limits.queuePerAccount | integer | How many devices an account may wait for on one Mac. |
 | limits.queuePerMac | integer | How many may wait on one Mac. |
 | hub | object | The hub. |
@@ -3858,6 +3906,7 @@ mean that it is not over.
 | --- | --- | --- |
 | sessionId | string? | The device. Send it with `revision`, or one of `candidates` and `match` instead. |
 | revision | string? | Its revision. |
+| preloadBuildId | integer? | With `sessionId` and `revision`, check this positive library build ID for the booted device before booking and at grant. A missing, closed or incompatible build fails with `requirements`. This never installs a build or imports a URL. |
 | candidates | [object]? | 1 to 15 different devices, any of which will do. |
 | candidates[].sessionId | string | The device. |
 | candidates[].revision | string | Its revision. |
@@ -4038,9 +4087,15 @@ the data.
 | 4 to 7 | The picture's number. A gap is what was dropped for a reader that was slow. |
 | 8 to 15 | When it was taken, in microseconds of a clock that only runs forward. |
 
-A picture is 4 MiB at most. A reader that falls behind loses pictures up to the next key picture, or
-gets only the newest JPEG. One that takes nothing for 10 seconds, or answers no ping for as long,
-is ended with `stalled`. A screen that does not change sends no pictures.
+A picture is at most 4 MiB including the header. The worker queues up to 4 MiB of pictures
+in addition to a write in progress. A reader that falls behind loses pictures up to the next
+key picture, or gets only the newest JPEG. A change of format replaces the old queued pictures
+and their description. A screen that does not change sends no pictures.
+
+A write blocked for 10 seconds or a client that stops answering pings ends the connection.
+The hub sends `stalled` if it can. If the hold ends or a write stalls partway through a
+message, the socket can close without an end notice. Discard the unfinished message and
+check the booking before reconnecting. Do not repeat input whose result is unknown.
 
 You send, each with a `seq` larger than the last one:
 
@@ -4302,6 +4357,7 @@ booking.
 | items[].device.kind | string | Its kind. |
 | items[].device.osVersion | string\|null | Its system version. |
 | items[].device.model | string\|null | Its model. |
+| items[].device.metro | Metro | The granted device's route, as in a receipt. |
 | items[].expiresAt | integer\|null | As in a receipt. |
 | items[].code | string\|null | As in a receipt. |
 | items[].reason | string\|null | As in a receipt. |
@@ -4324,6 +4380,7 @@ booking.
 | items[].attachBy | integer\|null | As in a receipt. |
 | items[].label | string\|null | As in a receipt. |
 | items[].agentLabel | string? | As in a receipt. |
+| items[].preloadBuildId | integer? | The owner's requested build, as in a receipt. |
 | items[].meta | map? | As in a receipt. |
 | items[].handover | "open"\|"attached"\|null | As in a receipt. |
 | items[].browserScreen | boolean? | True when the dashboard can open this reserved emulator. |
@@ -4382,6 +4439,7 @@ What other people hold is not here, for an administrator either: they have
 | items[].device.kind | string | Its kind. |
 | items[].device.osVersion | string\|null | Its system version. |
 | items[].device.model | string\|null | Its model. |
+| items[].device.metro | Metro | The granted device's route, as in a receipt. |
 | items[].expiresAt | integer\|null | As in a receipt. |
 | items[].code | string\|null | As in a receipt. |
 | items[].reason | string\|null | As in a receipt. |
@@ -4404,6 +4462,7 @@ What other people hold is not here, for an administrator either: they have
 | items[].attachBy | integer\|null | As in a receipt. |
 | items[].label | string\|null | As in a receipt. |
 | items[].agentLabel | string? | As in a receipt. |
+| items[].preloadBuildId | integer? | The owner's requested build, as in a receipt. |
 | items[].meta | map? | As in a receipt. |
 | items[].handover | "open"\|"attached"\|null | As in a receipt. |
 | items[].serviceTier | object | As in a receipt. |
@@ -4773,6 +4832,9 @@ restart. Percentiles appear from five samples.
 | items[].firstFrameMs | Timing | Time to the first picture. |
 | since | integer? | With `since`: where the figures start, in seconds since 1970. |
 | grants | integer? | With `since`: finished grants. |
+| requests | integer? | Finished grants and requests that ended without a grant, counted once each. |
+| noGrantOutcomes | map? | With `since`, how many ended without a grant for each outcome. |
+| unattributedRefusals | integer? | Earlier or direct refusals without a booking ID, included in refusals only. |
 | outcomes | map? | With `since`: how many ended in each way. |
 | refusals | map? | With `since`: how many were refused, for each reason. |
 | totalGrantedMs | integer? | With `since`: time devices were held, in all. |
@@ -4780,7 +4842,22 @@ restart. Percentiles appear from five samples.
 | queueMs | Percentiles? | With `since`: time in the queue. |
 | attachMs | Percentiles? | With `since`: time to attach. |
 | readyMs | Percentiles? | With `since`: time until the Mac was ready. |
-| firstReplyMs | Percentiles? | With `since`: time to the first reply. |
+| firstReplyMs | Percentiles? | From client attachment to the first forwarded command reply. |
+| requestReplyMs | Percentiles? | With `since`, from queue entry to the first forwarded command reply. |
+| requestSuccessMs | Percentiles? | From queue entry to the first verified successful command reply. |
+| failedFirstReplies | integer? | Bookings where the first forwarded command reply reported failure. |
+| unknownFirstReplies | integer? | First replies whose status was unknown, including older records. |
+| cleanupMs | Percentiles? | From release or hold end to acknowledged cleanup or verified worker deletion on the original connection. |
+| cleanupConfirmed | integer? | Bookings with acknowledged cleanup or verified deletion of the worker that held the device. |
+| releaseObserved | integer? | Releases seen in inventory or a deletion notice without a verified cleanup for that booking. |
+| cleanupPending | integer? | Bookings still awaiting confirmation at the last update. |
+| cleanupUnconfirmed | integer? | Bookings whose release or deletion the hub could not confirm. |
+| coldGrants | integer? | Ready grants from disposable workers whose devices were shut down at dispatch. |
+| coldStarts | integer? | Cold grants with a confirmed successful boot reply, counted once per booking. |
+| warmAvdHits | integer? | Ready grants from Android workers that had already started their virtual device. |
+| warmContainerHits | integer? | Ready grants from Android workers that had already started their container. |
+| warmX86simHits | integer? | Ready grants from iOS workers that had already started x86sim. |
+| unknownWorkerStarts | integer? | Bookings without enough evidence of worker preparation, including older records and other hosts. |
 | bootReplyMs | Percentiles? | With `since`: time to the first boot reply. |
 | firstFrameMs | Percentiles? | With `since`: time to the first picture. |
 
@@ -5053,8 +5130,11 @@ that pool target or for the individual worker that reported it. Both expire afte
 
 ### `GET /api/operations/usage`
 
-What finished bookings used, as `tether hub usage` counts it. Refusals are counted per token, so
-the groups hold them only with `by=token`.
+What finished requests used, as `tether hub usage` counts it. Requests without a grant use
+the pool and platform the caller named, if known. Earlier and direct refusals without a
+booking ID are counted only in totals and token groups. The [timings](fleet-operations.md#usage) are in
+milliseconds. Each stage counts only its own observations. A missing reply or frame contributes
+no sample. The requested pool can be absent even when the Mac belongs to a pool.
 
 **Callers:** admin, operations token, administrator token.
 
@@ -5070,7 +5150,7 @@ the groups hold them only with `by=token`.
 | Name | Type | Meaning |
 | --- | --- | --- |
 | since | string? | How far back, such as `90m`, `24h` or `7d` (default), up to `400d`. |
-| by | "mac"\|"member"\|"token"\|"model"? | What to group by; `mac` by default. |
+| by | "mac"\|"member"\|"token"\|"model"\|"pool"\|"platform"\|"outcome"? | What to group by; `mac` by default. |
 | format | "json"\|"csv"\|"text"? | `json` (default), comma-separated values, or JSON with `text`. |
 
 **Reply `200`**
@@ -5078,24 +5158,76 @@ the groups hold them only with `by=token`.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | since | integer | Where the figures start, in seconds since 1970. |
-| by | "mac"\|"member"\|"token"\|"model" | What the groups are. |
+| by | "mac"\|"member"\|"token"\|"model"\|"pool"\|"platform"\|"outcome" | What the groups are. |
 | minimumSamples | integer | Samples a percentile needs. |
-| refusalReasons | map | How many bookings were refused, for each reason. |
+| refusalReasons | map | How many requests were refused, for each reason. |
+| unattributedRefusals | integer | Earlier or direct refusals without a booking ID, excluded from the request count. |
 | total | object | Everything together. |
 | total.key | string\|null | `null`. |
-| total.bookings | integer | Finished bookings. |
+| total.requests | integer | Finished bookings and requests that ended without a grant, counted once each. |
+| total.bookings | integer | Finished bookings that reserved a device. |
 | total.device_ms | integer | Milliseconds devices were held. |
 | total.refusals | integer | Refused bookings. |
 | total.queue_ms | Percentiles | Time in the queue. |
-| total.connect_ms | Percentiles | Time until the device was ready. |
+| total.connect_ms | Percentiles | Time to ready, falling back to attach. |
+| total.expired | integer | Queue waits, reservations or leases that expired. |
+| total.missing_frames | integer | Finished bookings with no frame recorded. |
+| total.attach_ms | Percentiles | From client attachment to opening the Mac connection. |
+| total.ready_ms | Percentiles | From client attachment to ready. |
+| total.boot_reply_ms | Percentiles | From the boot request to its reply. |
+| total.first_reply_ms | Percentiles | From client attachment to the first forwarded command reply. |
+| total.request_reply_ms | Percentiles | From queue entry to the first forwarded command reply. |
+| total.request_success_ms | Percentiles | From queue entry to the first verified successful command reply. |
+| total.failed_first_replies | integer | Bookings where the first forwarded command reply reported failure. |
+| total.unknown_first_replies | integer | First replies whose status was unknown, including older records. |
+| total.cleanup_ms | Percentiles | From release or hold end to acknowledged cleanup or verified worker deletion on the original connection. |
+| total.cleanup_confirmed | integer | Bookings with acknowledged cleanup or verified deletion of the worker that held the device. |
+| total.release_observed | integer | Releases seen in inventory or a deletion notice without a verified cleanup for that booking. |
+| total.cleanup_pending | integer | Bookings still awaiting confirmation at the last update. |
+| total.cleanup_unconfirmed | integer | Bookings whose release or deletion the hub could not confirm. |
+| total.cold_grants | integer | Ready grants from disposable workers whose devices were shut down at dispatch. |
+| total.cold_starts | integer | Cold grants with a confirmed successful boot reply, counted once per booking. |
+| total.warm_avd_hits | integer | Ready grants from Android workers that had already started their virtual device. |
+| total.warm_container_hits | integer | Ready grants from Android workers that had already started their container. |
+| total.warm_x86sim_hits | integer | Ready grants from iOS workers that had already started x86sim. |
+| total.unknown_worker_starts | integer | Bookings without enough evidence of worker preparation, including older records and other hosts. |
+| total.idle | object | Retained retirement notices for the period. Unused workers have no booking or group. |
+| total.idle.retirements | integer | Retirement notices, including unclassified ones. |
+| total.idle.unclassified | integer | Notices without a verified claim or unused state. |
+| total.idle.unused_ms | integer\|null | Total measured warm time of workers retired without a claim, or `null` when none was measured. |
+| total.idle.duration_ms | Percentiles | Measured warm intervals for those unused workers. |
+| total.first_frame_ms | Percentiles | From client attachment to the first published frame. |
 | groups | [object] | One entry per group. |
-| groups[].key | string\|null | The id or model; `null` when a booking had none. |
+| groups[].key | string\|null | The group value or `null` when unknown. |
 | groups[].name | string\|null | The name the hub has for that id. |
-| groups[].bookings | integer | Finished bookings. |
+| groups[].requests | integer | Finished bookings and requests that ended without a grant, counted once each. |
+| groups[].bookings | integer | Finished bookings that reserved a device. |
 | groups[].device_ms | integer | Milliseconds devices were held. |
 | groups[].refusals | integer | Refused bookings. |
 | groups[].queue_ms | Percentiles | Time in the queue. |
-| groups[].connect_ms | Percentiles | Time until the device was ready. |
+| groups[].connect_ms | Percentiles | Time to ready, falling back to attach. |
+| groups[].expired | integer | Queue waits, reservations or leases that expired. |
+| groups[].missing_frames | integer | Finished bookings with no frame recorded. |
+| groups[].attach_ms | Percentiles | From client attachment to opening the Mac connection. |
+| groups[].ready_ms | Percentiles | From client attachment to ready. |
+| groups[].boot_reply_ms | Percentiles | From the boot request to its reply. |
+| groups[].first_reply_ms | Percentiles | From client attachment to the first forwarded command reply. |
+| groups[].request_reply_ms | Percentiles | From queue entry to the first forwarded command reply. |
+| groups[].request_success_ms | Percentiles | From queue entry to the first verified successful command reply. |
+| groups[].failed_first_replies | integer | Bookings where the first forwarded command reply reported failure. |
+| groups[].unknown_first_replies | integer | First replies whose status was unknown, including older records. |
+| groups[].cleanup_ms | Percentiles | From release or hold end to acknowledged cleanup or verified worker deletion on the original connection. |
+| groups[].cleanup_confirmed | integer | Bookings with acknowledged cleanup or verified deletion of the worker that held the device. |
+| groups[].release_observed | integer | Releases seen in inventory or a deletion notice without a verified cleanup for that booking. |
+| groups[].cleanup_pending | integer | Bookings still awaiting confirmation at the last update. |
+| groups[].cleanup_unconfirmed | integer | Bookings whose release or deletion the hub could not confirm. |
+| groups[].cold_grants | integer | Ready grants from disposable workers whose devices were shut down at dispatch. |
+| groups[].cold_starts | integer | Cold grants with a confirmed successful boot reply, counted once per booking. |
+| groups[].warm_avd_hits | integer | Ready grants from Android workers that had already started their virtual device. |
+| groups[].warm_container_hits | integer | Ready grants from Android workers that had already started their container. |
+| groups[].warm_x86sim_hits | integer | Ready grants from iOS workers that had already started x86sim. |
+| groups[].unknown_worker_starts | integer | Bookings without enough evidence of worker preparation, including older records and other hosts. |
+| groups[].first_frame_ms | Percentiles | From client attachment to the first published frame. |
 | text | string? | With `format=text`: the figures as `tether-hub usage` prints them. |
 
 **Reply `200` (`text/csv`)**
@@ -6662,8 +6794,11 @@ runs. It ends when the run does. One person publishes at most twelve views and a
 
 ### `GET /api/watch/:id`
 
-Watches one view from a signed-in browser, with the hub's own `origin`. Four people watch a view
-at once, two connections each. After the first message come the pictures, the steps, `lagged` when
+Watches one view from a signed-in browser, with the hub's own `origin`. A view takes up to four
+connections in total and up to two per person. Watch and Live Grid share the latest picture
+of a feed (up to 1 MiB). Each viewer writes one message at a time. A viewer that falls behind
+skips older pictures, and a write blocked for four seconds closes only that viewer's connection.
+After the first message come the pictures, the steps, `lagged` when
 steps were dropped, `stalled` when nothing came from the device for 30 seconds, and `ended`. When a
 stalled view goes on, `live` comes again and then the latest picture. States may be added: ignore
 one you do not know.
@@ -6888,13 +7023,13 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | platform | string | `ios` or `android`. |
 | bundle_id | string | The bundle id or package name. |
 | process_name | string | The process name the app runs as. |
-| version_name | string | The version shown: an edit if there is one, else the file's. |
-| build_number | string | The build number shown, likewise. |
+| version_name | string\|null | The edited version or the one in the file. `null` if neither is available. |
+| build_number | string\|null | The edited build number or the one in the file. `null` if neither is available. |
 | version_label | string\|null | A label shown beside the version, if one was given. |
 | status_label | string\|null | The review status: `Backlog`, `In Progress`, `Done` or `Rejected`. |
 | binary | object | What the file itself declares, whatever was edited. |
-| binary.version_name | string | The version in the file. |
-| binary.build_number | string | The build number in the file. |
+| binary.version_name | string\|null | The version in the file, or `null` if absent. |
+| binary.build_number | string\|null | The build number in the file, or `null` if absent. |
 | abis | [string]\|null | The ABIs of an APK's native libraries; empty when it has no native code, `null` for an iOS build or one uploaded before the hub read them. |
 | target | "simulator"\|"device"\|null | What an iOS build is made for; `null` for an APK, which serves both. |
 | minimum_os | string\|null | The oldest iOS version the app declares, if it does. |
@@ -7050,6 +7185,7 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | flows[].steps[].suggestions[].patch[].op | string | The operation, `replace`. |
 | flows[].steps[].suggestions[].patch[].path | string | A JSON Pointer into the flow. |
 | flows[].steps[].suggestions[].patch[].value | map | The new selector. |
+| flows[].steps[].suggestions[].patch[].sourceSha256 | string? | The file digest from the failed step. Compare it with the original bytes before editing. Older patches omit it and need manual revision review. |
 | flows[].steps[].expectations | [object]? | The checks that failed, for the last step of a product failure. |
 | flows[].steps[].expectations[].group | "appear"\|"gone" | Which list. |
 | flows[].steps[].expectations[].entry | integer | The check's number. |
@@ -7272,6 +7408,22 @@ sentence. `by` says whether the `hub` or the `mac` refused, and `missing_bytes`,
 For a signed-in member, a session in which a build from the library was installed also has
 `session.build`: `id`, `name`, `bundle_id`, `version_name`, `build_number` and `version_label`.
 
+### Shape `Metro`
+
+The private [Metro route](fleet-files-and-ports.md#reach-a-development-server-from-the-app)
+offered by a particular hold. The hub cannot check a listener on the runner. Only a successful
+`device_ports` check on the attached client reports `prepared`.
+
+**Fields**
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| mechanism | "reverse"\|null | A private reverse rule or `null` without one. |
+| devicePort | integer | The app connects to port 8081 on the device's loopback interface. |
+| preparation | "unavailable"\|"unprepared"\|"check_client"\|"ended" | Whether a route is unavailable, needs preparation, must be checked on the attached client or belonged to a hold that ended. |
+| prerequisites | [string] | What the runner needs for the route. |
+| next | string | The next action for this offer. |
+
 ### Shape `DeviceRow`
 
 A device as `GET /api/v1/devices` lists it. A Mac that is paused for agents, disposable workers and
@@ -7281,7 +7433,8 @@ a disposable worker's device was made from, as [`GET /api/v1/baselines`](#get-ap
 it, without `workers`), `keepsNothing` (`true` when a booking with retention `none` can have it),
 `madeForBooking` (`true` for a device that was made for a booking of yours; only that booking can have
 it), `saveBaseline` (`true` when whoever books it can
-[save it](fleet-disposable-workers.md#save-the-device-you-hold)) and `declared` (the operator's labels). `conflicts` (array of strings) names
+[save it](fleet-disposable-workers.md#save-the-device-you-hold)) and `declared` (the operator's labels,
+including `device_location` when known). `conflicts` (array of strings) names
 the labels where the operator declared something else than the Mac measured. A device that others wait for has
 `queue`: how many are `waiting` and the highest `priority` among them (integers).
 
@@ -7319,10 +7472,11 @@ the labels where the operator declared something else than the Mac measured. A d
 | pools | [string]? | The names the operator gave groups that its Mac is in. Left out when there is none. |
 | watching | boolean? | `false` when nobody may open a live view of it; otherwise left out. |
 | hostSystem | "linux-x86_64"\|"linux-arm64"? | What the machine that has it runs when that is not a Mac. |
+| metro | Metro? | The offered route on a connected device, subject to its pool and the actual grant. A stale revision reports `unavailable`. An operator's `metro=yes` label alone proves no route. |
 | startSeconds | integer? | The longest a start of it may take, when its Mac allows more than the usual 360 seconds. |
 | hidden | boolean | Whether the team hid it. |
 | favorite | boolean | Whether the token's owner marked it. |
-| requirements | map? | Only from `explain` and `readiness`: for each label asked, `actual` (or `null`; for `tag`, the list of the device's tags) and `source`: `connector`, `operator` or `unknown`. |
+| requirements | map? | Only from `explain` and `readiness`. Each requested label has `actual` (or `null`, with a list for `tag`) and `source` (`connector`, `operator` or `unknown`). A revision mismatch sets `stale` to `true`. A measurement from a disconnected worker can have `stale` and `lastKnown` while `actual` remains unknown. |
 | unknown | [string]? | Likewise: labels nobody reported. |
 | status | "ready"\|"busy"\|"unknown"\|"incompatible"? | Likewise: this device's state. |
 | blockers | [object]? | Likewise: everything that would refuse or hold up a claim now, the first being `reason`. |
@@ -7387,6 +7541,7 @@ so ask for the status again while it is `saving`; the booking's events do not te
 | code | string\|null | While `pending`, what it waits for, such as `held` or `host_pressure`; once over, why it ended, such as `queue_expired`, `create_failed`, `attach_expired`, `hold_ended` or `ended_by_operator`. See the [codes](#codes). |
 | label | string\|null | What you said the booking is for. |
 | agentLabel | string? | The name the booking's `tether-agent-label` header gave. Left out of the answer to somebody the booking was [handed to](#post-apiv1bookingsidhandover). |
+| preloadBuildId | integer? | The owner's requested library build, kept when the same request is repeated. Omitted for a guest. An install still needs explicit approval. |
 | meta | map? | The `meta` you booked with, when you sent any. Left out of the answer to somebody the booking was [handed to](#post-apiv1bookingsidhandover). |
 | sessionId | string\|null | The device; `null` until the hub chose one. |
 | revision | string\|null | Its revision. |
@@ -7397,6 +7552,7 @@ so ask for the status again while it is `saving`; the booking's events do not te
 | device.kind | string | `simulator`, `emulator` or `physical`. |
 | device.osVersion | string\|null | Its system version. |
 | device.model | string\|null | Its model. |
+| device.metro | Metro | The granted device's route. A guest without port rights sees `unavailable`. |
 | serviceTier | object | The services of the device. |
 | serviceTier.asked | object\|null | What the booking asked for. |
 | serviceTier.asked.name | string | The tier. |

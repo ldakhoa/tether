@@ -14,8 +14,10 @@ use std::time::{Duration, Instant};
 use rustix::process::Signal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tether_android_host::world::{AVD_PREFIX, is_worker_avd_name};
 use tether_fleet_client::worker::image::Step;
-use tether_fleet_client::worker::{Baseline, Platform, hold, private_dir, version};
+use tether_fleet_client::worker::installed::Installed;
+use tether_fleet_client::worker::{Baseline, Platform, auto, changing, hold, private_dir, version};
 
 use super::seal::{self, Machine, Stopped, device_files};
 use crate::workers::child::{self, Reader};
@@ -24,6 +26,7 @@ use crate::workers::store::{self, DirLock};
 use crate::workers::{SOCKET_LIMIT, now_ms};
 
 const STORE: &str = ".tether-preparations";
+const MAX_ENTRIES: usize = 256;
 const DRAIN: &str = ".tether-drain";
 const RECORD: &str = "prep.json";
 const STATE: &str = "state";
@@ -38,6 +41,12 @@ const KEPT: &str =
     "The prepared device is kept. Try again, or remove it with baseline prepare --discard.";
 
 const NOT_REMOVED: &str = "Cannot remove the preparation's folder.";
+const UNCONFIRMED_IMAGE: &str =
+    "Cannot confirm system.img and Pkg.Revision of the prepared Android system image.";
+const UNCONFIRMED_RUNTIME: &str =
+    "Cannot confirm the installed simulator runtime build. Check the runtime in Xcode.";
+const UNCONFIRMED_DEVICE: &str =
+    "Cannot confirm that the preparation started the device it created.";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +56,9 @@ pub struct Record {
     pub id: String,
     /// The pin of the baseline it was made from.
     pub from: String,
+    /// The installed build when the guest was made. Older preparations omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build: Option<String>,
     /// Milliseconds since 1970.
     pub created_at: u64,
     /// Device and inode of the state folder.
@@ -71,6 +83,7 @@ pub struct Record {
 struct Told {
     device: Option<String>,
     started: bool,
+    inconsistent: bool,
     /// The guest was shut down in order: all its writes are in its files.
     whole: bool,
     /// Shut down for a save, after waiting for it to become quiet.
@@ -86,6 +99,14 @@ impl Told {
         let text = |key: &str| value[key].as_str();
         match text("event") {
             Some("provisioned") => {
+                self.whole = false;
+                self.quiet = false;
+                // A private daemon makes exactly one guest. Never replace the first
+                // ID (also used to check ownership on discard) with a later report.
+                if self.device.is_some() || self.started {
+                    self.inconsistent = true;
+                    return;
+                }
                 self.device = text("device")
                     .filter(|device| {
                         (1..=64).contains(&device.len())
@@ -94,14 +115,29 @@ impl Told {
                                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
                     })
                     .map(str::to_owned);
+                self.inconsistent |= self.device.is_none();
             }
-            Some("started") => self.started = true,
+            Some("warmed" | "started") => {
+                // Boot and startup both name the one device that was provisioned.
+                self.started |= text("event") == Some("started");
+                self.inconsistent |=
+                    self.device.is_none() || text("device") != self.device.as_deref();
+            }
             Some("prepared") => {
-                self.whole = true;
-                self.quiet = text("quiet") == Some("true");
+                // A running guest emits a settling result before its disks are flushed. A
+                // device already off when the process got the save signal has no such result.
+                self.whole = self.device.is_some()
+                    && text("device") == self.device.as_deref()
+                    && matches!(text("quiet"), Some("true" | "false"));
+                self.quiet = self.whole && text("quiet") == Some("true");
             }
-            Some("kept") => self.whole = true,
+            Some("kept") => {
+                self.whole = false;
+                self.quiet = false;
+            }
             Some("error") => {
+                self.whole = false;
+                self.quiet = false;
                 self.error = text("message").map(|text| {
                     text.chars()
                         .filter(|c| !c.is_control())
@@ -111,6 +147,26 @@ impl Told {
             }
             _ => {}
         }
+    }
+
+    fn ready_device(&self, record: &Record, platform: Platform) -> Result<&str, &'static str> {
+        let device = self.device.as_deref().ok_or(UNCONFIRMED_DEVICE)?;
+        let valid = match platform {
+            Platform::Ios => recover::is_uuid(device),
+            Platform::Android => {
+                is_worker_avd_name(device)
+                    && (cfg!(debug_assertions) || device.starts_with(AVD_PREFIX))
+            }
+        };
+        if !valid
+            || !self.started
+            || self.inconsistent
+            || record.device != self.device
+            || record.files.is_none()
+        {
+            return Err(UNCONFIRMED_DEVICE);
+        }
+        Ok(device)
     }
 }
 
@@ -153,34 +209,59 @@ fn read(dir: &Path, id: &str) -> Result<Option<Record>, String> {
 }
 
 /// The preparations of a pool, in the order of their names, with whether each one's guest runs.
+/// Removal relies on this list even for a stopped preparation, so never return a partial scan.
 pub fn list(pool: &Path) -> Result<Vec<(Record, bool)>, String> {
+    const UNREADABLE: &str =
+        "Cannot read all preparations. Inspect the pool's preparations folder.";
     let dir = pool.join(STORE);
+    match std::fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(UNREADABLE.into()),
+        Ok(_) => {}
+    }
+    let root = private_dir(rustix::fs::CWD, &dir)
+        .map_err(|_| "The pool's preparations are not private to this account.")?;
+    let names = std::fs::read_dir(&dir).map_err(|_| UNREADABLE)?;
     let mut found = Vec::new();
-    if let Ok(names) = std::fs::read_dir(&dir) {
-        private_dir(rustix::fs::CWD, &dir)
-            .map_err(|_| "The pool's preparations are not private to this account.")?;
-        for name in names.take(256).flatten() {
-            let Some(id) = name.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if version(&id).is_err() {
-                continue;
-            }
-            if let Some(record) = read(&dir.join(&id), &id)? {
-                let runs = child::process(record.pid, record.spawned_at).is_some();
-                found.push((record, runs));
-            }
+    for (index, name) in names.enumerate() {
+        if index >= MAX_ENTRIES {
+            return Err(format!(
+                "The preparations folder has more than {MAX_ENTRIES} entries. Save or discard individual preparations first."
+            ));
+        }
+        let name = name.map_err(|_| UNREADABLE)?.file_name();
+        let Some(id) = name.to_str().filter(|id| version(id).is_ok()) else {
+            continue;
+        };
+        // Only a missing record in a real private folder can mean creation was interrupted.
+        private_dir(&root, Path::new(id))
+            .map_err(|_| "A preparation is not a private folder owned by this account.")?;
+        if let Some(record) = read(&dir.join(id), id)? {
+            let runs = child::process(record.pid, record.spawned_at).is_some();
+            found.push((record, runs));
         }
     }
     found.sort_by(|a, b| version(&a.0.id).cmp(&version(&b.0.id)));
     Ok(found)
 }
 
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    Version(&'a str),
+    Kind {
+        platform: Platform,
+        model: &'a str,
+        os: &'a str,
+        image_tag: Option<&'a str>,
+    },
+}
+
 /// What a new preparation starts.
 pub struct Start<'a> {
     pub pool: &'a Path,
     pub id: &'a str,
-    pub from: &'a str,
+    pub from: Source<'a>,
+    pub installed: &'a Installed,
     /// The `tether` command that runs the guest.
     pub program: &'a Path,
 }
@@ -242,6 +323,7 @@ impl Preparation {
             pool,
             id,
             from,
+            installed,
             program,
         } = *start;
         version(id)?;
@@ -252,13 +334,44 @@ impl Preparation {
         if std::fs::symlink_metadata(pool.join(DRAIN)).is_ok() {
             return Err("This pool is drained, so no device is prepared in it. Run tether-fleet pool resume first.".into());
         }
-        let from = hold(pool, from)?;
         let dir = folder(pool, id);
         if dir.join(SOCKET).as_os_str().len() > SOCKET_LIMIT {
             return Err("The path of this pool is too long for the preparation's local socket. Use a pool with a shorter path or a shorter name.".into());
         }
         if !program.is_file() {
             return Err("The tether command was not found. Name it with --daemon.".into());
+        }
+        let from = match from {
+            Source::Version(pin) => hold(pool, pin)?,
+            Source::Kind {
+                platform,
+                model,
+                os,
+                image_tag,
+            } => {
+                let recipe =
+                    auto::for_preparation(pool, id, platform, model, os, image_tag, installed)?;
+                hold(pool, &recipe.pin())?
+            }
+        };
+        let source = &from.baseline;
+        if source.container().is_some() || source.model_and_image().0 == "phone-live" {
+            return Err("Choose a Mac simulator or native emulator recipe for preparation.".into());
+        }
+        // A recipe has no saved build to compare against. Record what it will start with,
+        // even for an explicit --from that did not go through the installed model catalog.
+        let build = installed
+            .preparation_build(source)
+            .filter(|build| !build.trim().is_empty())
+            .ok_or(match source.platform() {
+                Platform::Ios => UNCONFIRMED_RUNTIME,
+                Platform::Android => UNCONFIRMED_IMAGE,
+            })?;
+        if source.image().is_some() {
+            if let Some(stale) = installed.stale(source, None, now_ms() / 1000) {
+                return Err(stale.sentence().into());
+            }
+            from.verify()?;
         }
         store::ensure_dir(&pool.join(STORE))?;
         if !store::ensure_dir(&dir)? {
@@ -274,6 +387,7 @@ impl Preparation {
                 version: 1,
                 id: id.to_owned(),
                 from: from.baseline.pin(),
+                build: Some(build),
                 created_at: now_ms(),
                 state: identity(&dir.join(STATE)).ok_or("Cannot read the new state folder.")?,
                 pid: None,
@@ -294,8 +408,16 @@ impl Preparation {
         Ok(one)
     }
 
+    /// Publish the pinned source under the same lock as removal. Keep the source hold
+    /// from start until launch, but release the pool lock before touching the daemon.
+    fn publish_record(&self) -> Result<(), String> {
+        let _change = changing(&self.pool)?;
+        Baseline::load(&self.pool, &self.record.from)?;
+        self.write()
+    }
+
     fn launch(&mut self, program: &Path) -> Result<(), String> {
-        self.write()?;
+        self.publish_record()?;
         let log = |name: &str| {
             use std::os::unix::fs::OpenOptionsExt;
             std::fs::OpenOptions::new()
@@ -375,7 +497,7 @@ impl Preparation {
 
     /// Waits until the guest can be set up. The device its process names is written down with
     /// the identity of its folder as soon as it is there.
-    pub fn wait_until_ready(&mut self) -> Result<(), String> {
+    pub fn wait_until_ready(&mut self) -> Result<String, String> {
         let platform = Baseline::load(&self.pool, &self.record.from)?.platform();
         let began = Instant::now();
         loop {
@@ -390,8 +512,15 @@ impl Preparation {
                 self.write()?;
             }
             if told.started && !ended {
+                let device = told.ready_device(&self.record, platform)?;
+                if identity(&self.state()) != Some(self.record.state)
+                    || identity(&device_files(&self.state(), platform, device)) != self.record.files
+                {
+                    return Err(UNCONFIRMED_DEVICE.into());
+                }
                 self.record.ready = true;
-                return self.write();
+                self.write()?;
+                return Ok(device.to_owned());
             }
             if ended {
                 return Err(told
@@ -468,18 +597,57 @@ impl Preparation {
         if !self.record.ready {
             return Err("This device never finished starting, so there is nothing to save.".into());
         }
+        // An older command may have recorded readiness on a bare started event.
+        self.told().ready_device(&self.record, like.platform())?;
         // The process waits until the guest is quiet, shuts it down and leaves its files.
         self.stop(Signal::USR1, STOP_WAIT)?;
         let told = self.told();
+        told.ready_device(&self.record, like.platform())?;
         let found = self.storage(machine)?;
+        let android = if like.platform() == Platform::Android {
+            let build = machine
+                .prepared_android_build(&like)
+                .ok_or(UNCONFIRMED_IMAGE)?;
+            if self
+                .record
+                .build
+                .as_ref()
+                .is_some_and(|expected| expected != &build)
+            {
+                return Err("The Android system image changed. Prepare a new device.".into());
+            }
+            Some(build)
+        } else {
+            None
+        };
         let stopped = Stopped {
             state: &self.state(),
             storage: &found,
-            whole: told.whole,
-            quiet: told.quiet,
+            expected_build: self.record.build.as_deref().or(android.as_deref()),
+            whole: told.whole && self.record.device == told.device,
+            quiet: told.quiet && self.record.device == told.device,
         };
-        seal::seal(&self.pool, &self.record.id, &like, &stopped, machine, step)
-            .map_err(|refused| refused.sentence)
+        // The disk or package can disappear during a long copy. Check once more under
+        // the publication lock, before a worker can see the new version.
+        let mut checked = |stage| {
+            step(stage)?;
+            if stage == Step::Publishing
+                && let Some(build) = &android
+                && machine.prepared_android_build(&like).as_ref() != Some(build)
+            {
+                return Err(UNCONFIRMED_IMAGE);
+            }
+            Ok(())
+        };
+        seal::seal(
+            &self.pool,
+            &self.record.id,
+            &like,
+            &stopped,
+            machine,
+            &mut checked,
+        )
+        .map_err(|refused| refused.sentence)
     }
 
     /// Stops the guest and removes it with everything else in this preparation's folder.
@@ -533,6 +701,6 @@ pub fn kept(error: &str) -> String {
     format!("{error} {KEPT}")
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 #[path = "prepare_tests.rs"]
 mod tests;
