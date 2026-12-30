@@ -1,24 +1,37 @@
 // The app's side of a simulator screen when Tether's page runs without a server (hosted.js).
 // Tether draws the device, so the app is never seen itself: it paints out of sight, and answers with
-// pictures and visible elements to the same commands that render.py takes.
+// pictures and visible elements to the same commands that render.py takes. The types of what passes
+// through here are in Tether's preview/appScreen.ts, for both sides.
+/** @import { AppAnswer, AppCommand, AppMessage, PageMessage, Picture, PictureRequest, Preferences } from '../../../Packages/TetherRemote/Web/src/preview/appScreen.ts' */
+/** @import { Size } from '../../../Packages/TetherRemote/Web/src/types.ts' */
+/** @typedef {Record<string, unknown> & { key: string, metaKey?: boolean, ctrlKey?: boolean, altKey?: boolean, shiftKey?: boolean }} KeyEvent */
+
+/** @type {Record<string, (settings: Preferences) => boolean>} */
 const MEDIA = {
   '(prefers-color-scheme: dark)': command => command.appearance === 'dark',
   '(prefers-reduced-motion: reduce)': command => command.reduceMotion,
   '(prefers-contrast: more)': command => command.contrast,
 };
+/** @type {Record<string, string>} */
 const MODIFIERS = { shift: 'shiftKey', ctrl: 'ctrlKey', control: 'ctrlKey', cmd: 'metaKey', command: 'metaKey', alt: 'altKey', option: 'altKey' };
+/** @type {Record<string, string>} */
 const KEYS = { return: 'Enter', enter: 'Enter', esc: 'Escape', escape: 'Escape', tab: 'Tab', space: ' ', delete: 'Backspace', backspace: 'Backspace', up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', arrowup: 'ArrowUp', arrowdown: 'ArrowDown', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight', home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown' };
 
+/** @param {string} search */
 export function isScreen(search) {
   return new URLSearchParams(search).has('screen');
 }
 
-// "cmd+shift+a" as the fields of a keyboard event.
+/**
+ * "cmd+shift+a" as the fields of a keyboard event.
+ * @param {string} text
+ */
 export function chord(text) {
   const parts = text.toLowerCase().split('+');
-  const name = parts.pop();
+  const name = /** @type {string} */ (parts.pop());
   const key = KEYS[name] ?? (/^[a-z0-9]$/.test(name) ? name : null);
   if (!key || !parts.every(part => part in MODIFIERS)) throw new Error('Unsupported key sequence.');
+  /** @type {KeyEvent} */
   const event = { key, bubbles: true, cancelable: true };
   for (const part of parts) event[MODIFIERS[part]] = true;
   event.code = key === ' ' ? 'Space' : /^[a-z]$/.test(key) ? 'Key' + key.toUpperCase() : /^\d$/.test(key) ? 'Digit' + key : key;
@@ -26,27 +39,38 @@ export function chord(text) {
   return event;
 }
 
-// What an edit leaves in a text field: its text and the caret.
+/**
+ * What an edit leaves in a text field: its text and the caret.
+ * @param {string} value
+ * @param {number} start
+ * @param {number} end
+ * @param {string | null} inserted Null deletes backward.
+ */
 export function edit(value, start, end, inserted) {
   if (inserted === null && start === end) start = Math.max(0, start - ([...value.slice(0, start)].pop()?.length ?? 0));
   const text = inserted ?? '';
   return { value: value.slice(0, start) + text + value.slice(end), caret: start + text.length };
 }
 
-// Safari gives a frame that nobody has clicked in fewer than 30 animation frames a second, and nobody
-// ever clicks in this one. The page around it has all of them, and passes one on for each request.
+/**
+ * Safari gives a frame that nobody has clicked in fewer than 30 animation frames a second, and nobody
+ * ever clicks in this one. The page around it has all of them, and passes one on for each request.
+ * @param {Window} window
+ */
 export function framesFromPage(window) {
   const { parent, performance } = window;
+  /** @type {Map<number, FrameRequestCallback>} */
   let waiting = new Map();
   let last = 0;
   window.requestAnimationFrame = callback => {
-    if (waiting.size === 0) parent.postMessage({ type: 'tether:frame' }, '*');
+    if (waiting.size === 0) parent.postMessage(/** @satisfies {AppMessage} */ ({ type: 'tether:frame' }), '*');
     waiting.set(++last, callback);
     return last;
   };
+  /** @type {typeof waiting} */
   let running = new Map();
   window.cancelAnimationFrame = id => { waiting.delete(id); running.delete(id); };
-  window.addEventListener('message', ({ source, data }) => {
+  window.addEventListener('message', (/** @type {MessageEvent<PageMessage>} */ { source, data }) => {
     if (source !== parent || data?.type !== 'tether:frame') return;
     [running, waiting] = [waiting, new Map()];
     for (const [id, callback] of running) {
@@ -60,10 +84,11 @@ export function framesFromPage(window) {
 export function startScreen() {
   framesFromPage(window);
   document.body.dataset.bare = '';
-  const app = document.getElementById('app');
+  const app = /** @type {HTMLElement} */ (document.getElementById('app'));
   // Every frame ends up in the first canvas, where it can be read back.
   window.__swiftuiwebGLConfig = { mode: 'blit' };
   // The browser's focus stays in Tether, which sends the keys here. The app keeps its own.
+  /** @type {HTMLElement | null} */
   let focused = null;
   document.hasFocus = () => true;
   Object.defineProperty(document, 'activeElement', { get: () => focused?.isConnected ? focused : document.body });
@@ -86,11 +111,14 @@ export function startScreen() {
   const native = window.matchMedia.bind(window);
   const queries = Object.fromEntries(Object.keys(MEDIA).map(media => [media, Object.assign(new EventTarget(),
     { media, matches: native(media).matches })]));
-  window.matchMedia = media => queries[media] ?? native(media);
+  window.matchMedia = media => /** @type {MediaQueryList} */ (queries[media]) ?? native(media);
 
+  /** @type {any} The element under the finger. */
   let target = null;
+  /** @returns {any} The text field that has the focus, if one has. */
   const field = () => document.activeElement?.matches('input, textarea') ? document.activeElement : null;
 
+  /** @param {{ phase: string, x: number, y: number }} touch */
   function pointer({ phase, x, y }) {
     const clientX = Math.min(innerWidth - 1, x * innerWidth), clientY = Math.min(innerHeight - 1, y * innerHeight);
     if (phase === 'began') {
@@ -99,8 +127,8 @@ export function startScreen() {
     }
     if (!target) return;
     const options = { clientX, clientY, bubbles: true, cancelable: true, view: window };
-    const send = (type, more) => target.dispatchEvent(new PointerEvent(type,
-      { ...options, pointerId: 1, isPrimary: true, pointerType: 'touch', ...more }));
+    const send = (/** @type {string} */ type, /** @type {PointerEventInit} */ more = {}) => target.dispatchEvent(
+      new PointerEvent(type, { ...options, pointerId: 1, isPrimary: true, pointerType: 'touch', ...more }));
     if (phase === 'moved') return send('pointermove', { buttons: 1 });
     if (phase === 'began') return send('pointerdown', { buttons: 1 });
     send(phase === 'ended' ? 'pointerup' : 'pointercancel');
@@ -111,6 +139,10 @@ export function startScreen() {
     target = null;
   }
 
+  /**
+   * @param {HTMLInputElement} input
+   * @param {string | null} inserted
+   */
   function change(input, inserted) {
     const next = edit(input.value, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, inserted);
     input.value = next.value;
@@ -118,6 +150,7 @@ export function startScreen() {
     input.dispatchEvent(new InputEvent('input', { bubbles: true, data: inserted }));
   }
 
+  /** @param {KeyEvent} event */
   function press(event) {
     const receiver = field() ?? document.body;
     const handled = !receiver.dispatchEvent(new KeyboardEvent('keydown', event));
@@ -133,6 +166,7 @@ export function startScreen() {
     receiver.dispatchEvent(new KeyboardEvent('keyup', event));
   }
 
+  /** @param {string} text */
   function type(text) {
     if (field()) return change(field(), text);
     for (const key of text) {
@@ -143,38 +177,48 @@ export function startScreen() {
   }
 
   // A frame that is out of view can be given no animation frames at all.
+  /** @type {() => Promise<void>} */
   const painted = () => new Promise(done => {
     const timer = setTimeout(done, 100);
     requestAnimationFrame(() => { clearTimeout(timer); setTimeout(done); });
   });
 
+  /** @param {Size} size */
   function fits({ width, height }) {
     const canvas = app.querySelector('canvas');
     return innerWidth === width && innerHeight === height
       && (!canvas || Math.round(canvas.getBoundingClientRect().width) === width);
   }
 
+  /** @param {Size} size */
   async function settle(size) {
     for (let i = 0; i < 10 && !fits(size); i++) await painted();
     await painted();
   }
 
-  // A picture this much smaller than the canvas is made in steps of a half. Browsers skip pixels
-  // in a larger step, which leaves small text blocky when a device is shown small.
+  /**
+   * A picture this much smaller than the canvas is made in steps of a half. Browsers skip pixels
+   * in a larger step, which leaves small text blocky when a device is shown small.
+   * @param {HTMLCanvasElement | OffscreenCanvas} canvas
+   * @param {number} width
+   */
   function halved(canvas, width) {
     while (canvas.width >= width * 2) {
       const half = new OffscreenCanvas(Math.ceil(canvas.width / 2), Math.ceil(canvas.height / 2));
-      half.getContext('2d').drawImage(canvas, 0, 0, half.width, half.height);
+      /** @type {OffscreenCanvasRenderingContext2D} */ (half.getContext('2d')).drawImage(canvas, 0, 0, half.width, half.height);
       canvas = half;
     }
     return canvas;
   }
 
-  // The app on its background. A screenshot has one pixel for each point, as agents expect.
+  /**
+   * The app on its background. A screenshot has one pixel for each point, as agents expect.
+   * @param {Size} size
+   */
   function draw({ width, height }, density = 1) {
     const canvas = app.querySelector('canvas');
     const copy = new OffscreenCanvas(Math.round(width * density), Math.round(height * density));
-    const context = copy.getContext('2d', { alpha: false });
+    const context = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext('2d', { alpha: false }));
     context.fillStyle = getComputedStyle(app).backgroundColor;
     context.fillRect(0, 0, copy.width, copy.height);
     if (canvas) context.drawImage(halved(canvas, copy.width), 0, 0, copy.width, copy.height);
@@ -183,8 +227,11 @@ export function startScreen() {
 
   // SwiftUIWeb's painter counts the frames it has drawn. Whoever waits hears of the next one at once:
   // an animation frame of our own could come before the app's, or a refresh later.
+  /** @type {Set<() => void>} */
   const waiting = new Set();
+  /** @type {{ frames: number } | null} */
   let painter = null;
+  /** @returns {Promise<void>} */
   function drawn() {
     const info = window.__swiftuiwebGL;
     if (!info) return painted();
@@ -202,8 +249,12 @@ export function startScreen() {
     });
   }
 
-  // The app as an ImageBitmap once it shows something else than the picture that `shown` names, or
-  // null if it does not draw. Tether then asks again, with the size that the display has by then.
+  /**
+   * The app as an ImageBitmap once it shows something else than the picture that `shown` names, or
+   * null if it does not draw. Tether then asks again, with the size that the display has by then.
+   * @param {Size & PictureRequest} command
+   * @returns {Promise<Picture | null>}
+   */
   async function picture(command) {
     const name = () => `${window.__swiftuiwebGL?.frames ?? performance.now()} ${command.width}x${command.height}@${command.density}`;
     if (command.shown === undefined) await settle(command);
@@ -216,6 +267,10 @@ export function startScreen() {
     return { shown: name(), bitmap: draw(command, command.density).transferToImageBitmap() };
   }
 
+  /**
+   * @param {AppCommand} command
+   * @returns {Promise<Blob | Picture | null>}
+   */
   async function run(command) {
     switch (command.action) {
       case 'picture': return picture(command);
@@ -246,19 +301,22 @@ export function startScreen() {
     return new Blob([]);
   }
 
-  window.addEventListener('message', async event => {
+  window.addEventListener('message', async (/** @type {MessageEvent<PageMessage>} */ event) => {
     const [port] = event.ports;
     if (event.source !== parent || !port || event.data?.type !== 'tether:screen') return;
     try {
       const result = await run(event.data.command);
-      port.postMessage({ result }, result?.bitmap ? [result.bitmap] : []);
-    } catch (error) {
-      port.postMessage({ error: String(error?.message ?? error) });
+      port.postMessage(/** @satisfies {AppAnswer} */ ({ result }), result && 'bitmap' in result ? [result.bitmap] : []);
+    } catch (/** @type {any} */ error) {
+      port.postMessage(/** @satisfies {AppAnswer} */ ({ error: String(error?.message ?? error) }));
     }
   });
 }
 
-// Tether shows its own loading picture until the app says that it has started, or why it has not.
+/**
+ * Tether shows its own loading picture until the app says that it has started, or why it has not.
+ * @param {{ failed?: string }} message
+ */
 export function report(message) {
-  if (isScreen(location.search)) parent.postMessage({ type: 'tether:app', ...message }, '*');
+  if (isScreen(location.search)) parent.postMessage(/** @satisfies {AppMessage} */ ({ type: 'tether:app', ...message }), '*');
 }

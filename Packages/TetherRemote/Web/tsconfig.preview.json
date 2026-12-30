@@ -1,5 +1,9 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "moduleSuffixes": [".preview", ""] },
-  "include": ["src/preview/main.tsx"]
+  "compilerOptions": { "moduleSuffixes": [".preview", ""], "allowJs": true, "checkJs": true },
+  "include": [
+    "src/preview/main.tsx",
+    "../../../Tools/tether-preview/swiftui/hosted.js",
+    "../../../Tools/tether-preview/swiftui/screen.js"
+  ]
 }
