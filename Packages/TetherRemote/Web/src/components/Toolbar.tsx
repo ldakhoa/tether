@@ -389,7 +389,7 @@ function PostureControls({
   return (
     <div
       id="posture-controls"
-      className="posture-controls relative flex flex-none items-center gap-0.5 ml-0.5 pl-1.5 border-l border-separator"
+      className="posture-controls relative flex flex-none items-center gap-0.5"
       role="group"
       aria-label="Posture"
       aria-describedby="posture-reason"
