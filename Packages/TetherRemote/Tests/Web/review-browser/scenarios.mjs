@@ -185,6 +185,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
 
   const writes = () => calls.filter((c) => c.tool === 'save_review');
   const panel = () => document.querySelector('#panel-review');
+  const reviewError = () => panel()?.querySelector('[role="alert"]');
   const overlay = () => document.querySelector('#review-overlay');
   const find = (text, scope = panel()) => [...(scope?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === text) ?? null;
   const row = (id) => [...(panel()?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.includes(`Subject ${id}`)) ?? null;
@@ -491,7 +492,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       check(writes()[0]?.args.notes?.[0]?.text === 'Keep these changes', 'Note lost on dispatch');
       save.resolve({ ...reply('Unable to save'), isError: true });
       await waitFor(() => !input.disabled && !input.readOnly, 'unfrozen textarea');
-      check(input.value === 'Keep these changes' && panel()?.textContent.includes('Unable to save'), 'Failed save lost text or error');
+      check(input.value === 'Keep these changes' && reviewError()?.textContent.includes('Unable to save'), 'Failed save lost text or error');
     },
     async recovery() {
       await changeDraft('Local edits from this draft');
@@ -540,7 +541,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       await click(find('Save Changes'), 'Save Changes');
       await waitFor(() => refresh.used, 'post-save refresh');
       refresh.reject(new Error('List failed'));
-      await waitFor(() => panel()?.textContent.includes('List failed'), 'failed refresh error');
+      await waitFor(() => reviewError()?.textContent.includes('List failed'), 'failed refresh error');
       await settle();
       check(panel()?.textContent.includes('New review wording') && !find('Save Changes') && writes().length === 1,
         'Lost accepted review or retried save');
@@ -938,7 +939,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       check(!args.request_id && !args.prompt && !args.review_id && !args.edit_token && args.outcome === 'submitted' &&
         args.notes?.[0]?.text === 'Standalone note without pending' && args.notes?.[0]?.shapes?.[0]?.kind === 'rect',
         'Wrong standalone save payload');
-      check(!panel()?.querySelector('.text-error'), 'Unexpected error after standalone save');
+      check(!reviewError(), 'Unexpected error after standalone save');
     },
     async requestSubmit() {
       pendingList = [makePending('p1', 'Check header layout')];
@@ -1004,7 +1005,7 @@ export function createMountedReviewHarness({ readyTimeoutMs = DEFAULT_READY_TIME
       check(!overlay()?.textContent.includes('Check pricing card') && !find('Approve', overlay()), 'Dead banner remained visible');
       check(Boolean(document.querySelector('#review-overlay svg rect')) && panel()?.textContent.includes('Preserve this note after end'),
         'Draft notes or shape were lost when request ended');
-      check(!panel()?.querySelector('.text-error'), 'Unexpected error shown on clean request end');
+      check(!reviewError(), 'Unexpected error shown on clean request end');
 
       await click(find('Save Note'), 'Standalone Save Note');
       await waitFor(() => writes().length === 1 && !overlay() && panel()?.textContent.includes('Preserve this note after end'), 'saved standalone review');
