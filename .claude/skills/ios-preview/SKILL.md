@@ -1,0 +1,53 @@
+---
+name: ios-preview
+description: Build an iPhone, iPad or iPhone Duo app in SwiftUI on Linux and give the user a private page where they can use it inside Tether, with no Mac. Use in a cloud session when asked to make, change, run or preview a SwiftUI app or game. Not for native Xcode builds, tests in Apple's simulator, or source-only work.
+---
+
+# Preview a SwiftUI app in Tether
+
+Compile the user's own Swift files. Never show an HTML imitation of the app. The page draws it with
+an independent implementation of part of SwiftUI, so say that a native build still needs Xcode.
+[The guide](../../../Tools/tether-preview/swiftui/README.md) lists what is not supported.
+
+## Set up once per machine
+
+```sh
+Tools/tether-preview/swiftui/setup-linux.sh     # then run the PATH line it prints
+make web-preview                                # build/tether-preview
+```
+
+## Write the app
+
+One `@main` App with a `WindowGroup`, in one Swift file or one folder. Keep an existing app's files
+where they are and pass only the app target's folder. Use a labeled `Button` for everything that is
+tapped. Let backgrounds ignore the safe area and keep text and controls inside it.
+
+## Build and check
+
+```sh
+cd Tools/tether-preview/swiftui
+build=$(./build.py build "$app" --name "$name")          # 64 characters; anything else is a failure
+./build.py serve "$build" --port 3211                    # in the background
+../../../build/tether-preview --swift-port 3211 --build-id "$build" --name "$name" --port 3000   # too
+```
+
+If the build fails, fix the Swift source and leave the last working preview alone. Open
+`http://127.0.0.1:3000` in the installed Chromium and use the app: the first tap changes the state
+exactly once, the main action works, and the state survives rotating and folding. Look at a
+screenshot. Stop only the servers you started.
+
+## Give it to the user
+
+```sh
+build=$(./build.py build "$app" --name "$name" --release)
+./build.py export "$build" "$folder" --name "$name" --device iphone     # or iphone-duo, ipad
+```
+
+Create an Artifact from every file in `$folder`, each under its path in that folder, with
+`index.html` as the page. It is private to the user, opens on a phone, and needs no server. For an
+edit, export to a new folder and update the same Artifact, removing files that are gone, so that the
+link stays the same. If this session cannot create Artifacts, build with `-o App.html` and send that
+one file: it has the app and its device controls, without Tether around them.
+
+Tell the user what you tried in the app, what SwiftUI parts are missing or look different, and that
+closing the page discards the app's state.

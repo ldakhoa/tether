@@ -5,7 +5,8 @@
     build.py serve "$id" --port 3211
     tether-preview --swift-port 3211 --build-id "$id"
 
-`build -o App.html` also writes the page as one file. No Mac, Xcode or simulator is used.
+`build -o App.html` also writes the page as one file, and `export` writes Tether's page around a
+build as a folder for a static host. No Mac, Xcode or simulator is used.
 """
 
 import argparse
@@ -23,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 SWIFT_VERSION = "6.4.4"
@@ -35,6 +37,7 @@ RUNTIME_URL = "https://github.com/iamcgn/swiftui-web.git"
 RUNTIME_COMMIT = "04671a9fe09b4c8df5e0d6b5aba94c4ef45bb279"
 # What Tether Preview requires of the page it embeds.
 SANDBOX = "sandbox allow-scripts; connect-src 'none'; base-uri 'none'; form-action 'none'"
+DEVICES = {"iphone": "phone", "iphone-duo": "duo", "ipad": "tablet"}
 SKIPPED = {".build", ".git", ".swiftpm", "DerivedData", "Pods", "Carthage", "node_modules"}
 
 MANIFEST = """\
@@ -339,6 +342,35 @@ def serve(token, port):
         server.serve_forever()
 
 
+def export(token, output, name, device, tether):
+    """Write Tether's page around one build as plain files that any static host can serve."""
+    viewer, notices = load(cache_folder() / "builds", token)
+    if not zipfile.is_zipfile(tether):
+        raise ValueError(f"{tether} is missing. Run make web-preview at the root of the checkout.")
+    if output.exists():
+        raise ValueError(f"{output} already exists. Choose a new folder.")
+    source = {"kind": "swift", "name": name, "build": token, "reviewToken": None, "device": DEVICES[device]}
+    with zipfile.ZipFile(tether) as bundle:
+        shell = bundle.read("preview.html").decode()
+        # The first element of the head, so that it runs before the page's own script.
+        start = (f"<title>{html.escape(name)}</title>\n"
+                 '<script type="application/json" id="source">'
+                 + json.dumps(source).replace("<", "\\u003c") + "</script>\n"
+                 f"<script>{(HERE / 'hosted.js').read_text()}</script>")
+        shell, count = re.subn("<title>.*?</title>", lambda _: start, shell, count=1)
+        if not count:
+            raise ValueError(f"{tether} has no page this version can use.")
+        output.mkdir(parents=True)
+        for item in bundle.namelist():
+            if re.fullmatch(r"assets/[\w.-]+|(THIRD-PARTY-LICENSES|LICENSE)\.txt", item):
+                (output / item).parent.mkdir(exist_ok=True)
+                (output / item).write_bytes(bundle.read(item))
+    (output / "index.html").write_text(shell)
+    (output / "app.html").write_bytes(viewer)
+    (output / "licenses.txt").write_bytes(notices)
+    print(output)
+
+
 def build(source, output, name, debug):
     source = source.resolve(strict=True)
     files = swift_sources(source)
@@ -381,10 +413,19 @@ def main():
     serving = commands.add_parser("serve", help="serve one build on this computer")
     serving.add_argument("build_id")
     serving.add_argument("--port", type=int, required=True)
+    exporting = commands.add_parser("export", help="write Tether's page around one build as a folder")
+    exporting.add_argument("build_id")
+    exporting.add_argument("output", type=Path, help="a folder that does not exist yet")
+    exporting.add_argument("--name", default="SwiftUI", help="app name in the title bar")
+    exporting.add_argument("--device", choices=DEVICES, default="iphone")
+    exporting.add_argument("--tether", type=Path, default=HERE.parents[2] / "build/tether-preview",
+                           help="the packaged preview (default: build/tether-preview)")
     args = parser.parse_args()
     try:
         if args.command == "build":
             build(args.source, args.output, args.name or args.source.resolve().stem, not args.release)
+        elif args.command == "export":
+            export(args.build_id, args.output, args.name, args.device, args.tether)
         else:
             serve(args.build_id, args.port)
     except (ValueError, OSError) as error:

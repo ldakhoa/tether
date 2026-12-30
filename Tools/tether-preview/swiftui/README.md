@@ -46,6 +46,17 @@ as long.
 The viewer has an iPhone, an iPad and a foldable, which Tether shows as iPhone Duo. Changing,
 rotating or folding the device keeps the app's state. **Reload App** starts the same build over.
 
+## Share the page without a server
+
+```sh
+./build.py export "$build" stay-page --name Stay --device iphone-duo
+```
+
+This writes Tether's page and the app as plain files for any static host. Serve them from the root
+or a subfolder. In a Claude Code cloud session, ask for a preview of a SwiftUI app: the
+[ios-preview](../../../.claude/skills/ios-preview/SKILL.md) skill builds it, checks it and puts
+these files in a private Artifact. Notes can't be saved for an agent from an exported page.
+
 ## Limits
 
 - Package dependencies, Xcode build settings and more than one target are not read.
