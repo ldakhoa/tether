@@ -94,8 +94,18 @@
   }
 
   const request = window.fetch.bind(window);
+
+  // The export keeps the 3D iPhone Duo's file as text, because a host may not give visitors others.
+  async function binary(address, options) {
+    const response = await request(address + '.b64.txt', options);
+    if (!response.ok) return response;
+    return new Response(Uint8Array.from(atob((await response.text()).trim()), character => character.charCodeAt(0)));
+  }
+
   window.fetch = async (input, options) => {
     if (input === '/preview.json') return Response.json(source);
+    const address = String(input?.url ?? input);
+    if (address.endsWith('.bin')) return binary(address, options);
     if (input !== '/screen') return request(input, options);
     try {
       const result = await answer(JSON.parse(options.body));

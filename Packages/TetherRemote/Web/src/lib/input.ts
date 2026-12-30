@@ -191,6 +191,16 @@ export class InputController {
       this.#cleanups.push(() => target.removeEventListener(type, wrapped));
     };
 
+    // A touch or a click also focuses the stage, so that the keys go to the device. The focus ring
+    // is for someone who came here with the keyboard, not for someone playing with a pointer.
+    // A button on the stage takes the focus itself, so the stage would never lose the mark.
+    listen<PointerEvent>(stage, 'pointerdown', (event) => {
+      if (!onStageControl(event.target)) stage.dataset.pointerFocus = 'true';
+    }, { capture: true });
+    listen(stage, 'blur', () => {
+      // The stage keeps the focus while another window is in front.
+      if (document.activeElement !== stage) delete stage.dataset.pointerFocus;
+    });
     listen<PointerEvent>(stage, 'pointerdown', (event) => this.#down(event));
     listen<PointerEvent>(stage, 'pointermove', (event) => this.#move(event));
     listen<PointerEvent>(stage, 'pointerleave', () => {

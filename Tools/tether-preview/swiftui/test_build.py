@@ -1,5 +1,6 @@
 """Checks that need neither Swift nor a network."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -106,12 +107,14 @@ class BuildTests(unittest.TestCase):
         token = build.store(self.folder / "builds", b"<html>", b"notices")
         with zipfile.ZipFile(self.folder / "tether", "w") as bundle:
             for name, text in {"preview.html": "<title>T</title><script src=x></script>", "assets/a.js": "1",
+                               "assets/duo-a.bin": "shells",
                                "assets/../../up.js": "no", "__main__.py": "no"}.items():
                 bundle.writestr(name, text)
         out = self.folder / "out"
         build.export(token, out, "</script>Stay", "iphone-duo", self.folder / "tether")
         self.assertEqual(sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()),
-                         ["app.html", "assets/a.js", "index.html", "licenses.txt"])
+                         ["app.html", "assets/a.js", "assets/duo-a.bin.b64.txt", "index.html", "licenses.txt"])
+        self.assertEqual(base64.b64decode((out / "assets/duo-a.bin.b64.txt").read_text()), b"shells")
         page = (out / "index.html").read_text()
         self.assertEqual(page.count("</script>"), 3)
         self.assertLess(page.index(token), page.index("src=x"))
