@@ -1,0 +1,71 @@
+# Checks Tether Preview on Linux, without a device or a Swift compiler. The preview shows the ordinary
+# browser client around an app, and its layout server repeats the client's display sizes and hinge
+# angles, so a change to the client runs these checks too.
+name: Tether Preview
+
+on:
+  pull_request:
+    paths:
+      - "Tools/tether-preview/**"
+      - "Tools/LakesideDemo/Assets/cabin.webp"
+      - "Packages/TetherRemote/Web/**"
+      - "Packages/TetherRemote/Tests/Web/web-preview.test.ts"
+      - "Packages/TetherWebShared/**"
+      - ".agents/plugins/marketplace.json"
+      - "LICENSE"
+      - "Makefile"
+      - ".github/workflows/tether-preview.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Tools/tether-preview/**"
+      - "Tools/LakesideDemo/Assets/cabin.webp"
+      - "Packages/TetherRemote/Web/**"
+      - "Packages/TetherRemote/Tests/Web/web-preview.test.ts"
+      - "Packages/TetherWebShared/**"
+      - ".agents/plugins/marketplace.json"
+      - "LICENSE"
+      - "Makefile"
+      - ".github/workflows/tether-preview.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tether-preview-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  preview:
+    name: Preview page and server
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: Packages/TetherRemote/Web/package.json
+          cache: true
+          cache_dependency_path: Packages/TetherRemote/Web/pnpm-lock.yaml
+      - run: make test-web-preview
+
+  layout:
+    name: Layout server
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: make test-preview-layout

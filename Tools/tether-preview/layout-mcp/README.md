@@ -53,6 +53,8 @@ npm run check:worker
 npm run dev:local
 ```
 
+`make test-preview-layout` at the root of the checkout runs the first three.
+
 The tests compare the six viewports and both starting displays at every
 whole hinge angle against Tether's browser code. The Worker build check
 runs locally. The last command starts a development server on `127.0.0.1:8794`.
