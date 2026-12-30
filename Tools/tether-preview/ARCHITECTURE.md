@@ -1,0 +1,82 @@
+# How Tether Preview runs a SwiftUI app
+
+The Cloud SwiftUI runner compiles your Swift source to WebAssembly (Wasm). **The app runs
+in the browser.** Tether puts its existing zoom, design and review controls around the
+runner's viewer. A tap goes straight to the app. The server only needs to serve the build
+and, if you opt in, save review notes.
+
+## One build, one review, one edit
+
+```mermaid
+sequenceDiagram
+    participant Agent as Coding agent
+    participant Runner as Cloud SwiftUI runner
+    participant Host as Tether Preview
+    participant Browser as Your browser
+    Agent->>Runner: Build the SwiftUI source
+    Runner-->>Agent: Verified build ID
+    Agent->>Runner: Serve that build on loopback
+    Agent->>Host: Start with the runner port and build ID
+    Host->>Runner: Read /simulator and /licenses.txt
+    Runner-->>Host: Viewer with Wasm and license notices
+    Host->>Host: Verify both files against the ID
+    Browser->>Host: Open preview
+    Host-->>Browser: Tether UI and sandboxed viewer
+    Browser->>Browser: Tap a button and update Swift state
+    opt Save for Agent
+        Browser->>Host: Submit a marked region and comment
+        Host->>Host: Write a private review file
+        Agent->>Agent: Read the local file and edit Swift
+        Agent->>Runner: Compile the next build
+    end
+```
+
+For example, suppose the first version of a counter has **Add** and **Reset**. Mark the
+counter and write “Show the last three rounds and let me undo one.” The agent can read
+the saved note, edit the Swift state and views, compile a second build and open it in
+Tether. Check that Undo removes the last round and the total changes by the right amount.
+
+## Where each part runs
+
+| Part | Responsibility |
+| --- | --- |
+| Cloud SwiftUI runner | Compiles a supported subset of SwiftUI. Serves one self-contained viewer with the Wasm, device picker and rotation controls, plus license notices. |
+| Tether Preview on the same computer | Reads the two files over loopback. Keeps the verified pair in memory and serves them with the Tether browser UI. The portable executable needs Python 3. |
+| Tether in your browser | Reuses the React controls for zoom, grid, rulers, comparison images, measurement and markup. Hosts the viewer inside a sandboxed frame. |
+| App inside the frame | Runs the Swift app logic and draws the interface. Resizing and zooming keep the app running. Reloading starts that build over. |
+| Coding agent | Reads the notes you explicitly save, edits the source, builds again and checks the new behavior. |
+
+## What crosses the boundary
+
+- **Builds.** Tether checks the viewer and notices against one build ID. A mismatch
+  stops startup. A new build gets a new Tether session. Keep the first one open until
+  the second works. Reloading never recompiles the source.
+- **Input.** The browser sends taps to the embedded viewer. Tether blocks app input
+  during measurement and markup. Animations and timers can keep running. The viewer
+  handles device selection, so Tether leaves its own device frame off for SwiftUI.
+- **Reviews.** Marked regions use CSS pixels relative to the entire viewer, including
+  the viewer controls. The JSON contains the build ID, viewport, shapes and comments.
+  It contains no screenshot. You can download it or explicitly save it to a private
+  directory when the server was launched with `--reviews`.
+- **Access.** The server defaults to loopback. Opening it from another device requires
+  a verified private preview route. The server never exposes the workspace, compiler
+  or saved reviews.
+
+## How this fits with regular Tether
+
+The paired Tether browser uses WebAssembly for its remote protocol and video decoding.
+It displays a device stream and sends input to a host. This experiment shares that
+browser UI with a separate entry point. SwiftUI preview mode needs no paired device.
+
+Use Xcode on a Mac for native builds, signing and installation. A browser run can
+verify interactions in the supported SwiftUI subset. Native accessibility, device
+logs, cameras and other platform integrations still need a native test.
+
+## Code map
+
+- [Build the portable executable](build.py) and [serve one selected app](preview.py).
+- [Load the browser workspace](../../Packages/TetherRemote/Web/src/preview/main.tsx) and
+  [fit the viewer and handle reloads](../../Packages/TetherRemote/Web/src/preview/preview.ts).
+- [Reuse the design overlays](../../Packages/TetherRemote/Web/src/components/DesignSurface.tsx)
+  and [save review notes](../../Packages/TetherRemote/Web/src/preview/PreviewReview.tsx).
+- [Install and try it](README.md), including the standalone HTML and Wasm sample.

@@ -65,22 +65,23 @@ function hostPort(): number {
 }
 
 export default defineConfig(({ command, mode }) => {
-  if (mode === 'demo') {
+  if (mode === 'demo' || mode === 'preview') {
+    const demo = mode === 'demo';
     return {
       resolve: { dedupe },
-      plugins: [glassAssets(), tailwindcss(), react(), demoHost()],
+      plugins: [glassAssets(), tailwindcss(), react(), demo && demoHost()],
       // Relative addresses: the folder works from any path of any static host.
       base: './',
       publicDir: false,
       build: {
-        outDir: source('../../../build/web-demo'),
+        outDir: source(demo ? '../../../build/web-demo' : '../../../build/web-preview'),
         emptyOutDir: true,
         assetsInlineLimit: 0,
         modulePreload: { polyfill: false },
         license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
         sourcemap: false,
         reportCompressedSize: false,
-        rollupOptions: { input: { index: source('./demo.html') } },
+        rollupOptions: { input: { index: source(demo ? './demo.html' : './preview.html') } },
       },
       server: { host: 'localhost', strictPort: true },
     };

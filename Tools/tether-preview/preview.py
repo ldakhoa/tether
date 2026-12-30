@@ -1,0 +1,258 @@
+"""Show one self-contained browser app in Tether, without a Mac or a device host."""
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import sys
+import tempfile
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+from zipfile import ZipFile
+
+PAGE_LIMIT = 256 << 20
+NOTICES_LIMIT = 16 << 20
+REVIEW_LIMIT = 1 << 20
+TETHER_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
+    "connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'"
+)
+SANDBOX = "sandbox allow-scripts; connect-src 'none'; base-uri 'none'; form-action 'none'"
+HTML_POLICY = (
+    SANDBOX + "; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; "
+    "style-src 'unsafe-inline'; font-src data:; img-src data: blob:; media-src data: blob:"
+)
+ASSET_TYPES = {
+    ".css": "text/css", ".js": "text/javascript", ".png": "image/png",
+    ".svg": "image/svg+xml", ".txt": "text/plain",
+}
+
+
+def read_file(path, limit, *, private=False):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise ValueError("Expected a nonempty regular file within the size limit.")
+        if private and (
+            info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o077
+            or not 0 <= time.time() - info.st_mtime <= 30
+        ):
+            raise ValueError("Use a fresh private portal status file.")
+        data = f.read(info.st_size + 1)
+        if len(data) != info.st_size:
+            raise ValueError("Input changed while reading.")
+        return data
+
+
+def portal_origin(path, port):
+    """Only a fresh, unambiguous owner HTTP preview can opt into a non-loopback bind."""
+    if path is None:
+        return None
+    status = json.loads(read_file(path, 16384, private=True))
+    environment = os.environ.get("CODEX_ENVIRONMENT_ID")
+    if (
+        not environment or not isinstance(status, dict) or not port
+        or status.get("environment_id") != environment
+        or status.get("observations_current") is not True or status.get("portals_error")
+        or not isinstance(status.get("portals"), list) or len(status["portals"]) != 1
+    ):
+        raise ValueError("No current HTTP preview for this environment.")
+    portal = status["portals"][0]
+    if (
+        not isinstance(portal, dict) or portal.get("protocol") != "http"
+        or portal.get("port") != port or not isinstance(portal.get("url"), str)
+    ):
+        raise ValueError("HTTP preview port does not match.")
+    url = urlsplit(portal["url"])
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or url.password is not None or url.path not in ("", "/") or url.query or url.fragment):
+        raise ValueError("Expected a private HTTPS preview origin.")
+    return "https://" + url.netloc
+
+
+def runner_asset(port, path, mime, limit):
+    """Read a fixed public endpoint on the selected local runner. Never follow redirects."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        connection.request("GET", path)
+        reply = connection.getresponse()
+        if (reply.status != 200 or not reply.getheader("Content-Type") or reply.headers.get_content_type() != mime
+                or reply.getheader("Transfer-Encoding") or reply.getheader("Content-Encoding")
+                or reply.length is None or not 0 < reply.length <= limit):
+            raise ValueError(f"Expected the Swift preview runner's {path} response.")
+        policy = reply.getheader("Content-Security-Policy", "")
+        if policy != SANDBOX:
+            raise ValueError(f"Missing preview sandbox on {path}.")
+        return reply.read()
+    finally:
+        connection.close()
+
+
+def swift_snapshot(port, build_id):
+    """Pin the viewer and its notices together, even if the runner updates between GETs."""
+    if not re.fullmatch("[0-9a-f]{64}", build_id):
+        raise ValueError("Expected the Swift runner's 64-character build ID.")
+    viewer = runner_asset(port, "/simulator", "text/html", PAGE_LIMIT)
+    notices = runner_asset(port, "/licenses.txt", "text/plain", NOTICES_LIMIT)
+    actual = hashlib.sha256(hashlib.sha256(viewer).digest() + hashlib.sha256(notices).digest())
+    if actual.hexdigest() != build_id:
+        raise ValueError("The runner is serving a different build. Check the port and build ID.")
+    return viewer, notices
+
+
+def load_app(args, bundle):
+    if args.swift_port is not None:
+        page, notices = swift_snapshot(args.swift_port, args.build_id)
+        return "swift", args.name or "SwiftUI", args.build_id, page, SANDBOX, notices
+    if args.demo:
+        page = bundle.read("lakeside.html")
+        name = "Lakeside"
+    else:
+        if args.html.suffix.lower() not in (".html", ".htm"):
+            raise ValueError("Select a self-contained HTML file, including its WebAssembly runtime.")
+        page = read_file(args.html, PAGE_LIMIT)
+        name = args.html.stem
+    return ("demo" if args.demo else "html", args.name or name,
+            hashlib.sha256(page).hexdigest(), page, HTML_POLICY, None)
+
+
+def responses(bundle, app, review_token):
+    kind, name, build, page, policy, notices = app
+    config = {"kind": kind, "name": name, "build": build, "reviewToken": review_token}
+    files = {
+        "/": (bundle.read("preview.html"), "text/html", TETHER_POLICY),
+        "/preview.json": (json.dumps(config).encode(), "application/json", TETHER_POLICY),
+        "/simulator": (page, "text/html", policy),
+    }
+    if notices:
+        files["/licenses.txt"] = (notices, "text/plain", SANDBOX)
+    for item in bundle.namelist():
+        if item.startswith("assets/") or item in ("THIRD-PARTY-LICENSES.txt", "LICENSE.txt"):
+            files["/" + item] = (bundle.read(item), ASSET_TYPES[Path(item).suffix], TETHER_POLICY)
+    return files
+
+
+class PreviewHandler(BaseHTTPRequestHandler):
+    timeout = 30
+
+    def log_message(self, *_):
+        pass  # URLs and review notes are private.
+
+    def respond(self, data=b"", mime="text/plain", policy=TETHER_POLICY, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", mime + ("; charset=utf-8" if mime.startswith("text/") else ""))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Security-Policy", policy)
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, no-store, no-transform")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if "/licenses.txt" in self.server.files:
+            self.send_header("Link", '<./licenses.txt>; rel="license"')
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def do_GET(self):
+        if self.headers.get("Host") not in self.server.hosts:
+            return self.respond(status=403)
+        asset = self.server.files.get(self.path.partition("?")[0])
+        if not asset:
+            return self.respond(status=404)
+        self.respond(*asset)
+
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        if self.path != "/reviews" or not self.server.reviews:
+            return self.respond(status=404)
+        host = self.headers.get("Host")
+        if (host not in self.server.hosts or self.headers.get("Origin") != self.server.hosts[host]
+                or self.headers.get("X-Tether-Review") != self.server.review_token):
+            return self.respond(status=403)
+        length = self.headers.get("Content-Length", "")
+        if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
+                or not re.fullmatch("[0-9]{1,7}", length) or not 0 < int(length) <= REVIEW_LIMIT):
+            return self.respond(status=400)
+        try:
+            review = json.loads(self.rfile.read(int(length)))
+            if (not isinstance(review, dict) or review.get("build") != self.server.build
+                    or not isinstance(review.get("notes"), list) or not review["notes"]
+                    or not all(isinstance(note, dict) and isinstance(note.get("text"), str)
+                               and isinstance(note.get("shapes"), list) for note in review["notes"])):
+                return self.respond(status=400)
+            # No user-controlled filenames, overwrites, or HTTP access to the saved notes.
+            with tempfile.NamedTemporaryFile("w", dir=self.server.reviews, prefix="review-",
+                                             suffix=".json", delete=False) as out:
+                json.dump(review, out, indent=2)
+                out.write("\n")
+            name = Path(out.name).name
+            print(f"Saved {name}", flush=True)
+            self.respond(json.dumps({"file": name}).encode(), "application/json", status=201)
+        except (ValueError, RecursionError):
+            self.respond(status=400)
+        except OSError:
+            self.respond(status=500)
+
+
+def serve(args, bundle):
+    app = load_app(args, bundle)
+    token = secrets.token_urlsafe(32) if args.reviews else None
+    files = responses(bundle, app, token)
+    portal = portal_origin(args.portal_status, args.port)
+    address = "0.0.0.0" if portal else "127.0.0.1"
+    with ThreadingHTTPServer((address, args.port), PreviewHandler) as server:
+        port = server.server_port
+        server.hosts = {f"{name}:{port}": f"http://{name}:{port}" for name in ("127.0.0.1", "localhost")}
+        if portal:
+            server.hosts[urlsplit(portal).netloc] = portal
+        server.files = files
+        server.build = app[2]
+        server.reviews = args.reviews
+        server.review_token = token
+        if args.reviews:
+            args.reviews.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = args.reviews.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise ValueError("Use a private review directory owned by you (mode 0700).")
+        url = portal or f"http://127.0.0.1:{port}"
+        print(f"Tether Preview  {url}/", flush=True)
+        server.serve_forever()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--swift-port", type=int, help="port of the running local SwiftUI preview")
+    source.add_argument("--html", type=Path, help="one self-contained HTML app with inline assets")
+    source.add_argument("--demo", action="store_true", help="try the Lakeside WebAssembly sample")
+    parser.add_argument("--build-id", help="required with --swift-port, from the runner's build command")
+    parser.add_argument("--port", type=int, default=0, help="Tether port (default: free loopback port)")
+    parser.add_argument("--name", help="app name in the title bar")
+    parser.add_argument("--reviews", type=Path, help="allow explicit review saves to a private directory")
+    parser.add_argument("--portal-status", type=Path, help="fresh private status for an owner-only HTTP preview")
+    args = parser.parse_args()
+    if (args.swift_port is None) != (args.build_id is None):
+        parser.error("Use --swift-port and --build-id together.")
+    if ((args.port != 0 and not 1024 <= args.port <= 65535)
+            or (args.swift_port is not None and not 1024 <= args.swift_port <= 65535)):
+        parser.error("Use ports from 1024 to 65535.")
+    os.umask(0o077)
+    try:
+        with ZipFile(sys.argv[0]) as bundle:
+            serve(args, bundle)
+    except (ValueError, OSError, http.client.HTTPException, RecursionError) as error:
+        parser.exit(1, f"Tether Preview: {error}\n")
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

@@ -100,6 +100,7 @@ import { readThemeSettings, setPageTheme } from './lib/pageTheme.ts';
 import type { ThemeMode } from './lib/pageTheme.ts';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Stage } from './components/Stage.tsx';
+import { DEFAULT_DESIGN_TOOLS } from './components/DesignSurface.tsx';
 import { AppInstallLayer, useAppInstall } from './components/AppInstall.tsx';
 import { RecordingLayer, useSessionRecording } from './components/SessionRecording.tsx';
 import { useManualCapture } from './components/useManualCapture.ts';
@@ -304,20 +305,7 @@ function readScreenshotFrame(): boolean {
 }
 
 function readDesignTools(): DesignToolsState {
-  const defaults: DesignToolsState = {
-    showGrid: false,
-    gridSpacing: 8,
-    gridColor: '#0a84ff',
-    gridOpacity: 0.35,
-    showRulers: false,
-    measuring: false,
-    magnifying: false,
-    comparisonUrl: null,
-    comparisonName: '',
-    comparisonOpacity: 0.5,
-    comparisonBlend: 'normal',
-    comparisonVisible: true,
-  };
+  const defaults = DEFAULT_DESIGN_TOOLS;
   try {
     const raw = localStorage.getItem(DESIGN_TOOLS_KEY);
     if (!raw) return defaults;

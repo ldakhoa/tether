@@ -16,6 +16,8 @@ interface DesignToolsPopoverProps {
   disabled: boolean;
   /** The trigger's tooltip, which says why when the tools are off. */
   help?: string;
+  /** Sandboxed web content uses CSS pixels and cannot supply pixels to the loupe. */
+  viewport?: boolean;
   state: DesignToolsState;
   onChange: (patch: Partial<DesignToolsState>) => void;
   onPickComparison: (file: File) => void;
@@ -48,6 +50,7 @@ const GRID_SWATCHES = [
 export function DesignToolsPopover({
   disabled,
   help = 'Design Tools',
+  viewport = false,
   state,
   onChange,
   onPickComparison,
@@ -93,7 +96,7 @@ export function DesignToolsPopover({
                     variant="inline"
                     ariaLabel="Grid spacing"
                     value={String(state.gridSpacing)}
-                    options={SPACING_OPTIONS}
+                    options={viewport ? SPACING_OPTIONS.map(({ value }) => ({ value, label: `${value} px` })) : SPACING_OPTIONS}
                     onValueChange={(val) => onChange({ gridSpacing: Number(val) })}
                   />
                 </div>
@@ -159,18 +162,22 @@ export function DesignToolsPopover({
                     />
                   </div>
                   <p className="text-[10.5px] leading-snug text-tertiary">
-                    Drag across the screen to measure in points. Clicks do not reach the device while active.
+                    {viewport
+                      ? 'Drag to measure in CSS pixels. Input to the preview is blocked while measuring.'
+                      : 'Drag across the screen to measure in points. Clicks do not reach the device while active.'}
                   </p>
                 </div>
               </div>
             </MacSection>
 
-            <MacSection title="Magnifier">
-              <MagnifierCard
-                magnifying={state.magnifying}
-                onMagnifyingChange={(magnifying) => onChange(magnifying ? { magnifying, measuring: false } : { magnifying })}
-              />
-            </MacSection>
+            {!viewport && (
+              <MacSection title="Magnifier">
+                <MagnifierCard
+                  magnifying={state.magnifying}
+                  onMagnifyingChange={(magnifying) => onChange(magnifying ? { magnifying, measuring: false } : { magnifying })}
+                />
+              </MacSection>
+            )}
 
             <MacSection title="Compare with Design">
               <div className="px-2.5 py-2 flex flex-col gap-2">

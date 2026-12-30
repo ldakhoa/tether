@@ -66,6 +66,7 @@ import {
   MacMenuSeparator,
 } from '../ui/MacMenu.tsx';
 import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
+import { ZoomButtons, type ZoomControlsState } from './ZoomButtons.tsx';
 import { DesignToolsPopover } from './DesignToolsPopover.tsx';
 import { OfflineButton } from './OfflineToggle.tsx';
 import { Icon } from './Icon.tsx';
@@ -91,11 +92,7 @@ const SYSTEM_ICONS: Record<SystemActionName, typeof Bell> = {
   spotlight: Search,
 };
 
-export interface ZoomControlsState {
-  mode: 'fit' | number;
-  canZoomIn: boolean;
-  canZoomOut: boolean;
-}
+export type { ZoomControlsState } from './ZoomButtons.tsx';
 
 /**
  * How much of the title bar has moved into the More Actions menu for want of room, as a Mac
@@ -462,56 +459,8 @@ export function Titlebar({
         )}
 
         <div ref={zoomRef} className="capsule titlebar-capsule" role="group" aria-label="Zoom" hidden={gridActive || overflow >= 1}>
-          <MacTooltip label="Zoom Out" shortcut="⌘−">
-            <button
-              id="button-zoom-out"
-              type="button"
-              className="capsule-button"
-              aria-label="Zoom Out"
-              disabled={!canZoom || !zoom.canZoomOut}
-              onClick={onZoomOut}
-            >
-              <Icon name="zoom-out" className="icon w-4 h-4" />
-            </button>
-          </MacTooltip>
-          <MacTooltip label="Zoom to Fit" shortcut="⌘0">
-            <button
-              id="button-zoom-fit"
-              type="button"
-              className="capsule-button"
-              aria-label="Zoom to Fit"
-              aria-pressed={zoom.mode === 'fit'}
-              disabled={!canZoom}
-              onClick={onZoomFit}
-            >
-              <Icon name="zoom-fit" className="icon w-4 h-4" />
-            </button>
-          </MacTooltip>
-          <MacTooltip label="Actual Size" shortcut="⌘1">
-            <button
-              id="button-zoom-actual"
-              type="button"
-              className="capsule-button"
-              aria-label="Actual Size"
-              aria-pressed={zoom.mode === 1}
-              disabled={!canZoom}
-              onClick={onZoomActual}
-            >
-              <Icon name="zoom-actual" className="icon w-4 h-4" />
-            </button>
-          </MacTooltip>
-          <MacTooltip label="Zoom In" shortcut="⌘+">
-            <button
-              id="button-zoom-in"
-              type="button"
-              className="capsule-button"
-              aria-label="Zoom In"
-              disabled={!canZoom || !zoom.canZoomIn}
-              onClick={onZoomIn}
-            >
-              <Icon name="zoom-in" className="icon w-4 h-4" />
-            </button>
-          </MacTooltip>
+          <ZoomButtons canZoom={canZoom} zoom={zoom} onZoomOut={onZoomOut} onZoomFit={onZoomFit}
+            onZoomActual={onZoomActual} onZoomIn={onZoomIn} />
         </div>
 
         <div className="capsule titlebar-capsule">

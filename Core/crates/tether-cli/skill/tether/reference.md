@@ -12,6 +12,17 @@ refused before anything is done, and the error names the right one. Ask `tools/l
 `tether tools --json`) for the exact schema of the Tether you are talking to: a newer
 Tether may offer more tools than this file lists.
 
+## Browser previews
+
+For a requested web preview, build the separate `tether-preview` executable with
+`make web-preview` in a Tether source checkout that includes `Tools/tether-preview`.
+Compile SwiftUI with the environment's supported preview runner first. Serve the selected
+build on loopback, then run `build/tether-preview --swift-port "$port" --build-id "$build"`.
+Open the printed address there. A self-contained HTML app can use `--html "$file"` instead.
+Use the browser for input. Test the first tap and restart. A web preview cannot verify an
+iOS build, drive a paired device or provide its accessibility tree. See the tool's README
+for private hosting and how to save visual notes for an agent.
+
 ## Devices
 
 - `list_devices`: `state` (`booted` | `all`), `format` (`text` | `json`). Under the table, a

@@ -129,6 +129,15 @@ web-client: ## Build the browser pages and WebAssembly without the Swift binding
 web-demo: web-client ## Build the browser page's demo (made-up devices) into build/web-demo
 	$(HEAVY) pnpm --dir $(WEB) run build:demo
 
+.PHONY: web-preview test-web-preview
+web-preview: ## Package the browser-only app preview as build/tether-preview
+	$(FLEET_HEAVY) pnpm --dir $(WEB) install --frozen-lockfile
+	$(FLEET_HEAVY) pnpm --dir $(WEB) run build:preview
+
+test-web-preview: web-preview ## Check the preview adapter without a device or a Swift compiler
+	$(FLEET_HEAVY) node --test --test-concurrency=4 Packages/TetherRemote/Tests/Web/web-preview.test.ts
+	$(FLEET_HEAVY) python3 -B -m unittest discover -s Tools/tether-preview -v
+
 install-cli: standalone-cli ## Install the CLI and MCP tools into PREFIX (default ~/.local)
 	$(HEAVY) Scripts/install-standalone.sh --prefix "$(PREFIX)"
 
