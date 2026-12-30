@@ -137,20 +137,24 @@ test('a private seed without a disk count needs two cold cache reads', async t =
 })
 
 for (const phase of ['resume', 'reinstall']) {
-    for (const [receipt, reason] of [
-        [pending, 'unexpected status'],
-        ['network-cache', 'network-cache'],
-        ['network-cache-content', 'network-cache-content'],
-        ['network-cache-policy', 'network-cache-policy'],
-    ]) {
-        test('a pending private seed cannot cover ' + reason + ' on ' + phase, async t => {
-            const { commands, launches, run } = privateProbe(t, {
-                report: mode => mode === 'seed' ? pending : mode === phase ? receipt : privateReceipt(mode),
+    for (const [label, seed] of [['pending', pending], ['counted', privateReceipt('seed')]]) {
+        for (const [receipt, reason] of [
+            [pending, 'unexpected status'],
+            [privateReceipt('seed'), 'unexpected status'],
+            ['network-cache', 'network-cache'],
+            ['network-cache-directory', 'network-cache-directory'],
+            ['network-cache-content', 'network-cache-content'],
+            ['network-cache-policy', 'network-cache-policy'],
+        ]) {
+            test(label + ' seed cannot cover ' + receipt + ' on ' + phase, async t => {
+                const { commands, launches, run } = privateProbe(t, {
+                    report: mode => mode === 'seed' ? seed : mode === phase ? receipt : privateReceipt(mode),
+                })
+                await assert.rejects(run(), { message: 'worker check: ios ' + reason + ' ' + phase })
+                assert.deepEqual(launches, phase === 'resume' ? ['seed', 'resume'] : ['seed', 'resume', 'reinstall'])
+                assert.equal(commands.at(-1), 'launch')
             })
-            await assert.rejects(run(), { message: 'worker check: ios ' + reason + ' ' + phase })
-            assert.deepEqual(launches, phase === 'resume' ? ['seed', 'resume'] : ['seed', 'resume', 'reinstall'])
-            assert.equal(commands.at(-1), 'launch')
-        })
+        }
     }
 }
 

@@ -117,21 +117,44 @@ NSString *checkPrivateNetwork(BOOL seed, BOOL *counted) {
     if (seed ? (host || port) : (!host || !port || strcmp(host, "127.0.0.1") || strcmp(port, "1"))) {
         return @"network-route";
     }
-    NSURL *root = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *root = [files URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL *directory = [root URLByAppendingPathComponent:@"FleetNetworkProbe" isDirectory:YES];
-    if (!directory || (seed && ![NSFileManager.defaultManager createDirectoryAtURL:directory
-                         withIntermediateDirectories:YES attributes:nil error:NULL])) return @"network-cache-directory";
-    NSURLCache *cache = [[NSURLCache alloc] initWithMemoryCapacity:0 diskCapacity:1024 * 1024
+    if (!directory) return @"network-cache-directory";
+    BOOL folder = NO;
+    BOOL exists = [files fileExistsAtPath:directory.path isDirectory:&folder];
+    if (seed) {
+        // No preceding lease may have left even the private cache folder behind.
+        if (exists) return @"network-inherited";
+        if (![files createDirectoryAtURL:directory withIntermediateDirectories:YES
+                              attributes:nil error:NULL]) return @"network-cache-directory";
+    } else if (!exists || !folder) {
+        // Opening the cache could otherwise create a new directory on a cold read.
+        return @"network-cache-directory";
+    }
+
+    // Foundation can decline the store altogether with a zero memory budget.
+    // Give it room to stage the response. Each cold launch starts with empty memory.
+    const NSUInteger memory = 256 * 1024;
+    const NSUInteger disk = 1024 * 1024;
+    NSURLCache *cache = [[NSURLCache alloc] initWithMemoryCapacity:memory diskCapacity:disk
                                                      directoryURL:directory];
     if (!cache) return @"network-cache-open";
-    if (cache.memoryCapacity != 0 || cache.diskCapacity == 0) return @"network-cache-capacity";
+    if (cache.memoryCapacity != memory || cache.diskCapacity != disk) return @"network-cache-capacity";
     // Use the same cache key on both leases. The ephemeral listener port is
     // solely for the seed exchange. No request is sent to the cache key.
     NSURL *url = [NSURL URLWithString:@"http://127.0.0.1/fleet-network"];
     NSURLRequest *request = [NSURLRequest requestWithURL:url];
     NSCachedURLResponse *cached = [cache cachedResponseForRequest:request];
     // Resume and reinstall each run in a fresh process. Neither can repopulate the cache.
-    if (!seed) return checkEntry(cached, url);
+    if (!seed) {
+        NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 5;
+        while (!cached && NSProcessInfo.processInfo.systemUptime < deadline) {
+            [NSThread sleepForTimeInterval:0.05];
+            cached = [cache cachedResponseForRequest:request];
+        }
+        return checkEntry(cached, url);
+    }
     if (cached) return @"network-inherited";
 
     NSData *wire = fetchSyntheticResponse();
