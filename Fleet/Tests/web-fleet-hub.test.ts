@@ -1840,11 +1840,76 @@ test('Watch tracks a retry at the same flow and step even when its result goes m
   socket.emit({ ...event, status: 'failed' });
   assert.equal(context.latest.failure.step, 1);
   socket.emit(event);
-  assert.equal(context.latest.groups[0].rows[0].status, 'running');
+  assert.equal(context.latest.groups[0].rows[0].status, 'failed');
+  assert.equal(context.latest.groups[1].rows[0].status, 'running');
   socket.emit({ state: 'ended' });
-  assert.equal(context.latest.groups[0].rows[0].outcome, 'No result');
-  assert.equal(context.latest.failure, undefined);
-  assert.equal(context.latest.received, 1);
+  assert.equal(context.latest.groups[1].rows[0].outcome, 'No result');
+  assert.equal(context.latest.failure.id, context.latest.groups[0].id);
+  assert.equal(context.latest.received, 2);
+});
+
+test('Watch keeps failures in their own flow attempts after a shorter retry and a recovery', async () => {
+  const { context, socket, get } = await watchPage();
+  const first = { flow: 1, step: 1, action: 'turn_on', status: 'running' };
+  const second = { flow: 1, step: 2, action: 'visible', status: 'failed' };
+  socket.emit(first);
+  socket.emit({ ...first, status: 'passed' });
+  socket.emit(second);
+  socket.emit(second);
+  socket.emit(first);
+  socket.emit({ ...first, point: [0.3, 0.7] });
+  socket.emit({ ...first, status: 'failed' });
+  assert.ok(texts(get('watch-activity')).includes('Flow 1 · Attempt 2'));
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  socket.emit(first);
+  socket.emit({ ...first, status: 'passed' });
+  socket.emit({ ...second, status: 'passed' });
+  const { groups, targets, received } = context.latest;
+  assert.equal(received, 5);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].rows[1].status, 'failed');
+  assert.equal(groups[1].rows.length, 1);
+  assert.equal(groups[1].rows[0].status, 'failed');
+  assert.equal(groups[2].title, 'Flow 1 · Attempt 3');
+  assert.equal(groups[2].rows[1].status, 'passed');
+  assert.notEqual(groups[0].id, groups[1].id);
+  assert.deepEqual(Array.from(targets, (target: { id: string; step: number }) => [target.id, target.step]),
+    [[groups[0].id, 2], [groups[1].id, 1]]);
+});
+
+test('Watch coalesces interrupted and non-flow updates without creating retries', async () => {
+  const { context, socket } = await watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const first = { flow: 1, step: 1, action: 'tap', status: 'running' };
+  socket.emit(first);
+  socket.emit({ state: 'lagged' });
+  socket.emit(first);
+  socket.emit({ ...first, status: 'passed' });
+  for (const extra of [{ direct: true }, { test: 1 }, { verification, flow: verification.flow }]) {
+    socket.emit({ ...first, ...extra, status: 'failed' });
+    socket.emit({ ...first, ...extra });
+    socket.emit({ ...first, ...extra, status: 'passed' });
+  }
+  assert.equal(context.latest.received, 4);
+  assert.equal(context.latest.groups.length, 4);
+  assert.equal(context.latest.targets.length, 0);
+});
+
+test('Watch bounds flow attempts even after their first steps leave the timeline', async () => {
+  const { context, socket } = await watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const first = { flow: 1, step: 1, action: 'tap', status: 'running' };
+  for (let step = 1; step <= 101; step++) socket.emit({ ...first, step, status: step === 101 ? 'failed' : 'passed' });
+  socket.emit(first);
+  assert.equal(context.latest.groups.length, 2);
+  assert.equal(context.latest.groups[0].rows.length, 99);
+  assert.equal(context.latest.targets[0].step, 101);
+  for (let step = 1; step <= 100; step++) socket.emit({ ...first, step, status: 'passed' });
+  assert.equal(context.latest.groups.length, 1);
+  assert.equal(context.latest.groups[0].title, 'Flow 1 · Attempt 2');
+  assert.equal(context.latest.groups[0].rows.length, 100);
+  assert.equal(context.latest.targets.length, 0);
+  assert.equal(context.latest.received, 201);
 });
 
 test('Watch accepts a verification result after restoring the page and preserves explicit failure locations', async () => {

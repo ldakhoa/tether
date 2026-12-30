@@ -300,6 +300,25 @@ const connectWatchDashboard = (() => {
       && point.every(value => Number.isFinite(value) && value >= 0 && value <= 1);
   }
 
+  // Retries reuse the flow number. Only a new start after step 1 finished
+  // proves a retry. Gesture updates and interrupted steps can still be running.
+  function flowGroup(source, event) {
+    let group;
+    // The last retained row identifies the latest attempt, even if its
+    // first step has already left the 100-step history.
+    for (const section of steps.values()) {
+      if (section.source === source) group = section;
+    }
+    if (!group || (event.step === 1 && event.status === 'running' && group.firstFinished)) {
+      const attempt = (group?.attempt ?? 0) + 1;
+      const id = attempt === 1 ? source : `${source}:attempt:${attempt}`;
+      const title = `Flow ${event.flow}` + (attempt === 1 ? '' : ` · Attempt ${attempt}`);
+      group = { id, title, source, attempt, rows: new Map() };
+    }
+    if (event.step === 1 && event.status !== 'running') group.firstFinished = true;
+    return group;
+  }
+
   function activity(event) {
     if (event.verification !== undefined && event.action === undefined) {
       if (verification(event)) render();
@@ -315,15 +334,17 @@ const connectWatchDashboard = (() => {
         || (event.end !== undefined && (!event.point || !['swipe', 'scroll'].includes(event.action) || !validPoint(event.end)))) return;
     const direct = event.direct === true;
     const source = `${direct ? 'device' : 'flow'}:${event.flow}`;
-    const id = event.test ? `test:${event.test}` : source;
     let group;
     if (event.verification !== undefined) {
       group = verification(event);
       if (!group) return;
     } else {
-      const title = event.test ? 'Test' : direct ? 'Device actions' : `Flow ${event.flow}`;
-      group = sections.get(id) ?? { id, title, rows: new Map(), count: 0 };
-      sections.set(id, group);
+      if (event.test || direct) {
+        const id = event.test ? `test:${event.test}` : source;
+        const title = event.test ? 'Test' : 'Device actions';
+        group = sections.get(id) ?? { id, title, rows: new Map(), count: 0 };
+      } else group = flowGroup(source, event);
+      sections.set(group.id, group);
       currentTest = event.test ? group : null;
     }
     const key = `${group.id}:${source}:${event.step}`;
