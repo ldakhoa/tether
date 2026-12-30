@@ -3298,6 +3298,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
     deviceName: selectedDevice.name,
     decoding: decoding({
       codec: mirrorView.info?.codec ?? null,
+      direct: mirrorView.info?.direct,
       preference: streamCodec,
       secure: globalThis.isSecureContext !== false,
       webCodecs: hasWebCodecs(),

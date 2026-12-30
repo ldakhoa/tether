@@ -42,7 +42,7 @@ import { bench, measureSharpness } from './bench.ts';
 import type { CaptureScreen } from './flowCapture.ts';
 import { Presenter } from './presenter.ts';
 import type { QueuedFrame } from './presenter.ts';
-import { decodeJpeg, forceSoftware, pictureColorSpace, hasSoftwareH264, hasWebCodecs, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
+import { bitmapPicture, decodeJpeg, forceSoftware, pictureColorSpace, hasSoftwareH264, hasWebCodecs, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
 import { streamLatency } from './streamLatency.ts';
 import { SoftwareVideoDecoder } from './softwareVideo.ts';
 import { placeSideButtons, sideButtons } from './frameButtons.ts';
@@ -1656,7 +1656,7 @@ export class Mirror {
     this.#sizes.set(frame.captureTimeUs, { size, receivedUs: performance.now() * 1000 });
     this.#counters.decoding += 1;
     try {
-      const picture = await decodeJpeg(frame.data, decode.signal);
+      const picture = frame.picture ? bitmapPicture(frame.picture) : await decodeJpeg(frame.data, decode.signal);
       if (decode.signal.aborted) {
         picture.close();
         return;
