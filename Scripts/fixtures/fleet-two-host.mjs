@@ -63,6 +63,19 @@ export function reached(answer, expected) {
     throw error
 }
 
+// This particular grant returned a Watch frame and a tap reply before the
+// caller cancelled it. A missing measurement is not a zero-duration sample.
+export function measuredCancellation(receipt) {
+    assert.ok(receipt?.status === 'cancelled' && receipt.code === 'cancelled' && receipt.grant === 'ready',
+        'Expected the cancellation of the original ready booking.')
+    const { queueMs, attachMs, readyMs, firstReplyMs, firstFrameMs, grantedMs } = receipt
+    const timing = { queueMs, attachMs, readyMs, firstReplyMs, firstFrameMs, grantedMs }
+    for (const [name, value] of Object.entries(timing)) {
+        assert.ok(Number.isSafeInteger(value) && value >= 0, 'Missing or invalid booking timing ' + name)
+    }
+    return timing
+}
+
 export function readyAgain(items, pin) {
     const matches = items.filter(row => row.host === pin.host && row.sessionId === pin.sessionId)
     return matches.length === 1 && matches[0].revision === pin.revision
@@ -298,6 +311,7 @@ export async function exercise(config, control, mark) {
         assert.equal((await control('snapshot')).guest.claims, 1)
         await mcp.call('tap', { sessionId: first.sessionId, x: 10, y: 20 })
         await interactive.cancel(agentId)
+        await expect(interactive, agentId, 'cancelled')
         await barrier(state => state.cleaning && state.edited)
         mark('cleaning')
         await absent()
@@ -371,9 +385,8 @@ export async function exercise(config, control, mark) {
             assert.equal(state.claims, state.releases)
             assert.equal(state.held, false)
         }
-        const { queueMs, attachMs, readyMs, firstReplyMs, firstFrameMs, grantedMs } = await interactive.status(agentId)
-        return { simulation: true, guest: final.guest, shared: final.shared,
-            timing: { queueMs, attachMs, readyMs, firstReplyMs, firstFrameMs, grantedMs } }
+        const timing = measuredCancellation(await interactive.status(agentId))
+        return { simulation: true, guest: final.guest, shared: final.shared, timing }
     } finally {
         await Promise.allSettled([...devices].map(device => device.close()))
         await mcp.stop()
