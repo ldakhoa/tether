@@ -349,7 +349,8 @@ def export(token, output, name, device, tether):
         raise ValueError(f"{tether} is missing. Run make web-preview at the root of the checkout.")
     if output.exists():
         raise ValueError(f"{output} already exists. Choose a new folder.")
-    source = {"kind": "swift", "name": name, "build": token, "reviewToken": None, "device": DEVICES[device]}
+    # Tether draws the device itself for a page of this kind. A SwiftUI runner brings its own.
+    source = {"kind": "html", "name": name, "build": token, "reviewToken": None, "device": DEVICES[device]}
     with zipfile.ZipFile(tether) as bundle:
         shell = bundle.read("preview.html").decode()
         # The first element of the head, so that it runs before the page's own script.

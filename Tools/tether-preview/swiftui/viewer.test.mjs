@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { displaySearch } from '../../../Packages/TetherRemote/Web/src/preview/preview.ts';
-import { choose, fitScale, readLayout, screenSize, toggleFold, writeLayout } from './viewer.js';
+import { choose, fitScale, isBare, readLayout, screenSize, toggleFold, writeLayout } from './viewer.js';
 
 test('a layout survives the reload that Tether performs', () => {
   for (const layout of [
@@ -33,6 +33,11 @@ test('a phone gets the whole page unless a device was chosen', () => {
   assert.equal(readLayout('', 1200).device, 'phone');
   assert.equal(readLayout('?device=foldable', 390).device, 'foldable');
   assert.equal(readLayout(displaySearch('?device=window'), 1200).device, 'window');
+});
+
+test('only a page that Tether draws the device around is bare', () => {
+  assert.equal(isBare('?bare'), true);
+  assert.equal(isBare(displaySearch('?device=phone&bare=1')), false);
 });
 
 test('a device fits its space without growing past its real size', () => {

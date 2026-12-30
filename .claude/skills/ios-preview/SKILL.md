@@ -27,23 +27,23 @@ tapped. Let backgrounds ignore the safe area and keep text and controls inside i
 ```sh
 cd Tools/tether-preview/swiftui
 build=$(./build.py build "$app" --name "$name")          # 64 characters; anything else is a failure
-./build.py serve "$build" --port 3211                    # in the background
-../../../build/tether-preview --swift-port 3211 --build-id "$build" --name "$name" --port 3000   # too
+./build.py export "$build" "$folder" --name "$name" --device iphone     # or iphone-duo, ipad
+python3 -m http.server 3000 --bind 127.0.0.1 --directory "$folder"      # in the background
 ```
 
 If the build fails, fix the Swift source and leave the last working preview alone. Open
 `http://127.0.0.1:3000` in the installed Chromium and use the app: the first tap changes the state
-exactly once, the main action works, and the state survives rotating and folding. Look at a
-screenshot. Stop only the servers you started.
+exactly once, the main action works, and the state survives Tether's Rotate and, on an iPhone Duo,
+Fold. Look at a screenshot. Stop only the servers you started.
 
 ## Give it to the user
 
 ```sh
 build=$(./build.py build "$app" --name "$name" --release)
-./build.py export "$build" "$folder" --name "$name" --device iphone     # or iphone-duo, ipad
+./build.py export "$build" "$release" --name "$name" --device iphone
 ```
 
-Create an Artifact from every file in `$folder`, each under its path in that folder, with
+Create an Artifact from every file in `$release`, each under its path in that folder, with
 `index.html` as the page. It is private to the user, opens on a phone, and needs no server. For an
 edit, export to a new folder and update the same Artifact, removing files that are gone, so that the
 link stays the same. If this session cannot create Artifacts, build with `-o App.html` and send that

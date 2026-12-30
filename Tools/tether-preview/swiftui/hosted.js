@@ -1,11 +1,12 @@
 // Lets Tether's preview page run from a folder of files, where nothing answers at the addresses
-// its own server has. Runs before the page's script.
+// its own server has, and draw the device around an app that has no controls of its own. Runs before
+// the page's script.
 {
   const source = JSON.parse(document.getElementById('source').textContent);
-  const app = /^\/(?:builds\/([0-9a-f]{64})\/)?simulator(\?.*)?$/;
+  const app = /^\/(?:builds\/([0-9a-f]{64})\/)?simulator(?:\?.*)?$/;
   const local = address => {
     const match = app.exec(address);
-    if (match) return !match[1] || match[1] === source.build ? 'app.html' + (match[2] ?? '') : null;
+    if (match) return !match[1] || match[1] === source.build ? 'app.html?bare' : null;
     return address === '/licenses.txt' ? 'licenses.txt' : null;
   };
 

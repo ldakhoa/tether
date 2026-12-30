@@ -42,7 +42,16 @@ export function fitScale(size, space) {
   return Math.max(0.2, Math.min(1, space.width / size.width, space.height / size.height));
 }
 
+// Tether draws the device and its controls around a bare page, which holds nothing but the app.
+export function isBare(search) {
+  return new URLSearchParams(search).has('bare');
+}
+
 export function startViewer() {
+  if (isBare(location.search)) {
+    document.body.dataset.bare = '';
+    return;
+  }
   let layout = readLayout(location.search, innerWidth);
   const find = id => document.getElementById(id);
   const stage = find('stage'), body = find('device'), screen = find('app');

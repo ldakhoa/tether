@@ -53,7 +53,8 @@ rotating or folding the device keeps the app's state. **Reload App** starts the 
 ./build.py export "$build" stay-page --name Stay --device iphone-duo
 ```
 
-This writes Tether's page and the app as plain files for any static host. Serve them from the root
+This writes Tether's page and the app as plain files for any static host. The app's own controls are
+left out: Tether draws the device around it and folds, rotates and switches it. Serve them from the root
 or a subfolder. In a Claude Code cloud session, ask for a preview of a SwiftUI app: the
 [ios-preview](../../../.claude/skills/ios-preview/SKILL.md) skill builds it, checks it and puts
 these files in a private Artifact. Notes can't be saved for an agent from an exported page.
