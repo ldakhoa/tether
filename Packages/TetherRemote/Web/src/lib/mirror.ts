@@ -740,6 +740,8 @@ export class Mirror {
   #pixelExactScale(): number | null {
     const info = this.info;
     if (!info) return null;
+    // An app in this page draws at the display's own density, also after a move to another display.
+    if (info.direct) return 1;
     const sizes = { requested: this.#requestedLongSide, encoded: Math.max(info.width, info.height) };
     const pixelsPerPoint = hasAllPixels(sizes)
       ? sizes.encoded / Math.max(info.pointWidth, info.pointHeight)
