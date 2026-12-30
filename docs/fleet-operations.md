@@ -545,8 +545,13 @@ the preview gave `8f43a6b0917de52c`, run
 tether-fleet worker recover ~/FleetWorkers/workers.json 2 --apply --expect 8f43a6b0917de52c
 ```
 
-A changed generation, guest or recovery plan invalidates that preview. Inspect the slot again
-before deciding what to do. An existing script that passes `--apply` alone still checks ownership
+A changed generation, guest or recovery plan invalidates that preview. For an Android container,
+this includes a change to the recorded container ID even when the device name stays the same.
+The worker checks the plan again after locking the folder. It also checks the recorded
+container ID before each removal and before deleting the device files. If the record changes
+during cleanup, the worker stops. Earlier removals may have succeeded. An incomplete or
+conflicting record keeps the slot parked. Inspect it before trying again.
+An existing script that passes `--apply` alone still checks ownership
 of the current guest, but cannot detect a change since an earlier inspection.
 
 With `--json`, `expect` is present only when the preview offers an action. `clean` says whether

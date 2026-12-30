@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rustix::fs::{AtFlags, Mode, mkdirat, unlinkat};
 use rustix::io::Errno;
 use rustix::process::Signal;
+use tether_android_host::container;
 use tether_android_host::world::{
     ADB_SOCKET, Marker as AndroidMarker, MarkerKind, TEST_AVD_PREFIX, World as AndroidWorld,
     is_worker_avd_name,
@@ -50,9 +51,15 @@ pub trait Guests {
     }
     /// Removes the whole folder of a `tether-fleet worker serve`: it stops the processes that
     /// worker started and deletes its device, both proven by what the worker wrote down first.
-    fn remove_world(&self, world: &Path) -> Result<(), String> {
-        let (open, recovery) = AndroidWorld::open(world).map_err(|error| error.to_string())?;
-        if !recovery.kept.is_empty() || !open.worker_avds().is_empty() {
+    fn remove_world(&self, world: &Path, expected: &WorldIdentity) -> Result<(), String> {
+        let (open, recovery) = AndroidWorld::open_if(world, || {
+            world_device(world, "worker").is_ok_and(|current| current.as_ref() == Some(expected))
+        })
+        .map_err(|error| error.to_string())?;
+        if !recovery.kept.is_empty()
+            || !open.worker_avds().is_empty()
+            || world_device(world, "worker")? != Some((None, None))
+        {
             return Err("The Android device or a process of its worker is still there.".into());
         }
         // The lock inside goes last, with the folder.
@@ -303,6 +310,9 @@ pub struct Storage {
     pub guest: Guest,
     pub pending: bool,
     seed: Option<Seed>,
+    // Part of the local preview digest. The report never prints a container ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    container: Option<container::Identity>,
 }
 
 /// A copy that never booted. Older workers put the device set directly in FleetSeed.
@@ -422,10 +432,28 @@ fn android_device(
     Ok(found)
 }
 
+type WorldIdentity = (Option<String>, Option<container::Identity>);
+
 /// Opening a world also recovers every marked process, even when the AVD has
 /// already gone. Include that evidence in the device checked against the log.
-fn world_device(world: &Path, owner: &str) -> Result<Option<String>, String> {
+fn world_device(world: &Path, owner: &str) -> Result<Option<WorldIdentity>, String> {
     use std::os::unix::fs::MetadataExt;
+
+    // Repeat the folder check immediately before removing the whole world.
+    let Some(files) = entries(world)? else {
+        return Ok(None);
+    };
+    if files.iter().any(|(name, dir)| {
+        !matches!(
+            (name.as_str(), *dir),
+            ("home" | "avd" | "tmp" | "run" | "logs" | "markers", true)
+                | ("worker.lock" | "adb.sock", false)
+        )
+    }) {
+        return Err(format!(
+            "{owner}'s Android worker folder holds something unexpected. Inspect it by hand."
+        ));
+    }
 
     let unexpected =
         || format!("{owner}'s Android worker has an unexpected marker. Inspect it by hand.");
@@ -472,15 +500,17 @@ fn world_device(world: &Path, owner: &str) -> Result<Option<String>, String> {
         }
     }
     // A container uses the same AVD naming scheme. Its record authorizes
-    // engine cleanup and cannot describe an emulator at the same time. A newer record keeps
-    // the engine's ID in a file beside it, which the cleanup verifies before it deletes.
-    if let Some(name) = &device
-        && let Some(record) = read(&avd.join(format!("{name}.avd/container")), 2)?
-        && (emulator || !matches!(record.as_slice(), b"1\n" | b"2\n"))
-    {
+    // engine cleanup and cannot describe an emulator at the same time.
+    let identity = match &device {
+        Some(name) => {
+            container::recorded(&avd.join(format!("{name}.avd"))).map_err(|_| unexpected())?
+        }
+        None => None,
+    };
+    if emulator && identity.is_some() {
         return Err(unexpected());
     }
-    Ok(device)
+    Ok(Some((device, identity)))
 }
 
 /// Looks at the private storage of one state folder. The one guest in it must be `logged`, the
@@ -497,6 +527,7 @@ pub fn storage(
     let simulators = entries(&state.join(SIMULATORS))?;
     let emulators = entries(&state.join(EMULATORS))?;
     let mut guest = Guest::None;
+    let mut container = None;
     let mut pending = false;
     if let Some(names) = simulators {
         let mut found = Vec::new();
@@ -564,24 +595,13 @@ pub fn storage(
         }
     }
     let world = state.join(WORLD);
-    if let Some(files) = entries(&world)? {
-        if files.iter().any(|(name, dir)| {
-            !matches!(
-                (name.as_str(), *dir),
-                ("home" | "avd" | "tmp" | "run" | "logs" | "markers", true)
-                    | ("worker.lock" | "adb.sock", false)
-            )
-        }) {
-            return Err(format!(
-                "{owner}'s Android worker folder holds something unexpected. Inspect it by hand."
-            ));
-        }
+    if let Some((device, identity)) = world_device(&world, owner)? {
         if guest != Guest::None {
             return Err(format!(
                 "{owner} holds the devices of two kinds of worker. Inspect it by hand."
             ));
         }
-        let device = world_device(&world, owner)?;
+        container = identity;
         if let Some(name) = &device
             && !logged.map_or(unlogged_allowed, |device| device == name)
         {
@@ -594,6 +614,7 @@ pub fn storage(
     Ok(Storage {
         guest,
         pending,
+        container,
         seed: copied_simulator(state, owner)?,
     })
 }
@@ -917,9 +938,18 @@ pub fn remove_guest(
             }
             remove_entry(state, EMULATORS, true)?;
         }
-        Guest::World(_) => guests
-            .remove_world(&state.join(WORLD))
-            .map_err(|error| format!("{error} {kept}"))?,
+        Guest::World(expected) => {
+            let world = state.join(WORLD);
+            let reviewed = (expected.clone(), found.container.clone());
+            if world_device(&world, owner)?.as_ref() != Some(&reviewed) {
+                return Err(format!(
+                    "{owner}'s Android device changed since inspection. {kept}"
+                ));
+            }
+            guests
+                .remove_world(&world, &reviewed)
+                .map_err(|error| format!("{error} {kept}"))?;
+        }
     }
     if found.pending {
         remove_entry(&state.join(SIMULATORS), PENDING, true)
@@ -2154,6 +2184,170 @@ pub(super) mod tests {
         std::os::unix::fs::symlink("absent", &path).unwrap();
         refused(&w, &fake, "holds a link");
         assert!(!world.join("worker.lock").exists());
+    }
+
+    // Reading an identity or refusing stale evidence must never open a worker world.
+    struct NoWorld;
+
+    impl Guests for NoWorld {
+        fn delete_simulator(&self, _: &Path, _: &str) -> Result<(), String> {
+            panic!("unexpected simulator")
+        }
+        fn emulator_process(&self, _: &str) -> Result<Option<i32>, String> {
+            panic!("unexpected emulator")
+        }
+        fn remove_world(&self, _: &Path, _: &WorldIdentity) -> Result<(), String> {
+            panic!("reached engine cleanup without the reviewed identity")
+        }
+    }
+
+    fn as_container(w: &World) -> PathBuf {
+        let avd = as_linux_worker(w, ANDROID).join("avd");
+        std::fs::remove_file(avd.join(format!("{ANDROID}.ini"))).unwrap();
+        let folder = avd.join(format!("{ANDROID}.avd"));
+        store::write_private(&folder.join("container"), b"1\n").unwrap();
+        folder
+    }
+
+    #[test]
+    fn checked_recovery_never_adopts_an_emulator_in_place_of_a_container() {
+        let w = world();
+        let folder = as_container(&w);
+        let root = w.file.daemon_state(1).join(WORLD);
+        let marker = folder.join("container");
+        let receipt = folder.join("container-id");
+        store::write_private(&marker, b"2\n").unwrap();
+        store::write_private(&receipt, format!("{}\n", "a".repeat(64)).as_bytes()).unwrap();
+        let expected = world_device(&root, "worker").unwrap().unwrap();
+
+        let result = AndroidWorld::open_if(&root, || {
+            let current = world_device(&root, "worker").unwrap();
+            let approved = current.as_ref() == Some(&expected);
+            if approved {
+                // The same name now describes an emulator, which needs no engine.
+                std::fs::remove_file(&marker).unwrap();
+                std::fs::remove_file(&receipt).unwrap();
+                std::fs::write(root.join(format!("avd/{ANDROID}.ini")), b"").unwrap();
+            }
+            approved
+        });
+        assert!(result.is_err());
+        assert!(folder.exists());
+        assert!(root.join(format!("avd/{ANDROID}.ini")).exists());
+        assert!(w.file.pool.join("2").join(marker::OCCUPIED).exists());
+    }
+
+    #[test]
+    fn a_container_receipt_changed_in_place_invalidates_the_preview() {
+        let w = world();
+        let folder = as_container(&w);
+        let receipt = folder.join("container-id");
+        let preview = || review(&w.file, 1, false, None, &NoWorld).unwrap();
+        let older = preview().expect.unwrap();
+        store::write_private(&folder.join("container"), b"2\n").unwrap();
+        store::write_private(&receipt, b"pending\n").unwrap();
+        let pending = preview().expect.unwrap();
+        assert_ne!(pending, older);
+        let first = "a".repeat(64);
+        std::fs::write(&receipt, format!("{first}\n")).unwrap();
+        let ready = preview();
+        assert!(!serde_json::to_string(&ready).unwrap().contains(&first));
+        let approved = ready.expect.unwrap();
+        assert_ne!(approved, pending);
+        assert_eq!(preview().expect.as_ref(), Some(&approved));
+        std::fs::write(&receipt, format!("{}\n", "b".repeat(64))).unwrap();
+        let error = review(&w.file, 1, true, Some(&approved), &NoWorld).unwrap_err();
+        assert!(error.contains("changed since the preview"), "{error}");
+        assert!(receipt.exists());
+        assert!(w.file.pool.join("2").join(marker::OCCUPIED).exists());
+        assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+        assert!(
+            !w.file
+                .daemon_state(1)
+                .join(WORLD)
+                .join("worker.lock")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn an_unexpected_entry_after_inspection_prevents_world_cleanup() {
+        let w = world();
+        let root = as_linux_worker(&w, ANDROID);
+        let state = w.file.daemon_state(1);
+        let place = Place::slot(1);
+        let found = storage(&state, &place, Some(ANDROID), false, &NoWorld).unwrap();
+        let extra = root.join("unrelated");
+        std::fs::write(&extra, b"preserve").unwrap();
+        let error = remove_guest(&state, &place, &found, &NoWorld).unwrap_err();
+        assert!(error.contains("unexpected"), "{error}");
+        assert_eq!(std::fs::read(extra).unwrap(), b"preserve");
+        assert!(root.join("avd").exists());
+    }
+
+    #[test]
+    fn a_different_container_receipt_stops_the_last_cleanup_step() {
+        let w = world();
+        let folder = as_container(&w);
+        let state = w.file.daemon_state(1);
+        let place = Place::slot(1);
+        let found = storage(&state, &place, Some(ANDROID), false, &NoWorld).unwrap();
+        store::write_private(&folder.join("container"), b"2\n").unwrap();
+        store::write_private(&folder.join("container-id"), b"pending\n").unwrap();
+        let error = remove_guest(&state, &place, &found, &NoWorld).unwrap_err();
+        assert!(error.contains("changed since inspection"), "{error}");
+        assert!(folder.exists());
+    }
+
+    #[test]
+    fn ambiguous_receipts_block_preview_manual_repair_and_restart() {
+        let w = world();
+        let folder = as_container(&w);
+        let marker = folder.join("container");
+        let receipt = folder.join("container-id");
+        let refuses = || {
+            let record = load_slot(&w.file, 1);
+            for error in [
+                review(&w.file, 1, false, None, &NoWorld).unwrap_err(),
+                review(&w.file, 1, true, None, &NoWorld).unwrap_err(),
+                after_restart(&w.file, 1, &record, &NoWorld).unwrap_err(),
+            ] {
+                assert!(error.contains("unexpected marker"), "{error}");
+            }
+            assert!(w.file.pool.join("2").join(marker::OCCUPIED).exists());
+            assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+            assert!(
+                !w.file
+                    .daemon_state(1)
+                    .join(WORLD)
+                    .join("worker.lock")
+                    .exists()
+            );
+        };
+        store::write_private(&receipt, b"pending\n").unwrap();
+        refuses(); // the earlier format has no separate ID
+        std::fs::remove_file(&receipt).unwrap();
+        store::write_private(&marker, b"2\n").unwrap();
+        refuses(); // missing
+        for value in [
+            "a".repeat(64),
+            format!("{}\n", "A".repeat(64)),
+            format!("{}\nx", "a".repeat(64)),
+        ] {
+            store::write_private(&receipt, value.as_bytes()).unwrap();
+            refuses();
+        }
+        store::write_private(&receipt, b"pending\n").unwrap();
+        let other = w.file.state.join("other");
+        std::fs::hard_link(&receipt, &other).unwrap();
+        refuses();
+        std::fs::remove_file(&receipt).unwrap();
+        std::os::unix::fs::symlink(&other, &receipt).unwrap();
+        refuses();
+        std::fs::remove_file(&receipt).unwrap();
+        std::fs::rename(other, &receipt).unwrap();
+        std::fs::remove_file(marker).unwrap();
+        refuses(); // orphan
     }
 
     #[test]

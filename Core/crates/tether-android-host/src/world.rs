@@ -154,6 +154,14 @@ impl World {
     /// Opens (creating if needed) the folder at `root`, takes its lock and recovers from a
     /// worker that ended without cleaning up.
     pub fn open(root: &Path) -> Result<(Self, Recovery), HostError> {
+        Self::open_if(root, || true)
+    }
+
+    /// Recheck a recovery plan under the world lock and again after waiting for processes.
+    pub fn open_if(
+        root: &Path,
+        still_owned: impl Fn() -> bool,
+    ) -> Result<(Self, Recovery), HostError> {
         if !root.is_absolute() {
             return Err(HostError::Setup(
                 "The worker folder must be an absolute path.".into(),
@@ -193,6 +201,15 @@ impl World {
             root: root.to_owned(),
             lock,
         };
+        let check = || {
+            if !still_owned() {
+                return Err(HostError::Setup(
+                    "The worker folder changed since inspection.".into(),
+                ));
+            }
+            Ok(())
+        };
+        check()?;
         for folder in [
             world.home(),
             world.user_home(),
@@ -204,7 +221,7 @@ impl World {
         ] {
             private_folder(&folder)?;
         }
-        let recovery = world.recover();
+        let recovery = world.recover(&check)?;
         Ok((world, recovery))
     }
 
@@ -337,7 +354,7 @@ impl World {
     /// Every process of this user is searched, not only the one a marker recorded: a worker can
     /// end after starting an emulator and before writing down its process or before the
     /// emulator announced itself, and that emulator is still using the device's files.
-    fn recover(&self) -> Recovery {
+    fn recover(&self, check: &dyn Fn() -> Result<(), HostError>) -> Result<Recovery, HostError> {
         let mut recovery = Recovery::default();
         let mut devices = std::collections::BTreeSet::new();
         for marker in self.read_markers() {
@@ -368,8 +385,10 @@ impl World {
         // With the devices that have no marker: a worker that ended between making the device
         // and writing the marker, or a marker that could not be read.
         devices.extend(self.worker_avds());
+        // Stopping adb can take seconds. Reject a changed set before touching any AVD in it.
+        check()?;
         for name in devices {
-            let retired = self.retire(&name);
+            let retired = self.retire_if(&name, check);
             if retired.stopped {
                 recovery.stopped.push(name.clone());
             }
@@ -389,7 +408,7 @@ impl World {
                 }
             }
         }
-        recovery
+        Ok(recovery)
     }
 
     /// Removes the virtual device `name`: stops the processes its marker proves the worker
@@ -397,6 +416,10 @@ impl World {
     /// the marker does not prove is left running, and then the files and the marker stay. Waits
     /// for processes to end, so call it off the async threads.
     pub fn retire(&self, name: &str) -> Retired {
+        self.retire_if(name, &|| Ok(()))
+    }
+
+    fn retire_if(&self, name: &str, check: &dyn Fn() -> Result<(), HostError>) -> Retired {
         let marker = self
             .read_markers()
             .into_iter()
@@ -423,8 +446,8 @@ impl World {
             )))
         } else {
             let folder = self.avd_home().join(format!("{name}.avd"));
-            let removed = crate::container::remove_left(&folder, name);
-            removed
+            crate::container::remove_left(&folder, name, check)
+                .and_then(|()| check())
                 .and_then(|()| self.delete_avd(name))
                 .and_then(|()| match &marker {
                     Some(marker) => self.remove_marker(marker),
@@ -793,6 +816,54 @@ mod tests {
         ] {
             assert!(!is_worker_avd_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_recovery_plan_is_confirmed_while_locked_before_any_device_is_removed() {
+        let (_dir, root) = root();
+        let (world, _) = World::open(&root).unwrap();
+        let name = "Fleet-CI-00000000-0000-0000-0000-00000000A005";
+        let folder = world.avd_home().join(format!("{name}.avd"));
+        fs::create_dir(&folder).unwrap();
+        drop(world);
+        let refused = World::open_if(&root, || {
+            assert!(matches!(World::open(&root), Err(HostError::Busy)));
+            assert!(folder.exists());
+            false
+        });
+        assert!(matches!(refused, Err(HostError::Setup(_))));
+        assert!(folder.exists());
+        let (_world, recovery) = World::open_if(&root, || folder.exists()).unwrap();
+        assert_eq!(recovery.deleted, [name]);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn checked_recovery_does_not_adopt_another_guest_after_inspection() {
+        let (_dir, root) = root();
+        let (world, _) = World::open(&root).unwrap();
+        let first = "Fleet-CI-00000000-0000-0000-0000-00000000A001";
+        let second = "Fleet-CI-00000000-0000-0000-0000-00000000A002";
+        let reviewed = world.avd_home().join(format!("{first}.avd"));
+        let added = world.avd_home().join(format!("{second}.avd"));
+        fs::create_dir(&reviewed).unwrap();
+        drop(world);
+
+        let result = World::open_if(&root, || {
+            let approved = reviewed.exists() && !added.exists();
+            if approved {
+                // Publish the second device just after the first check, without a race.
+                fs::create_dir(&added).unwrap();
+            }
+            approved
+        });
+        assert!(matches!(result, Err(HostError::Setup(_))));
+        assert!(reviewed.exists() && added.exists());
+
+        // Startup without a one-device recovery plan still handles all its own devices.
+        let (_world, recovery) = World::open(&root).unwrap();
+        assert_eq!(recovery.deleted, [first, second]);
+        assert!(!reviewed.exists() && !added.exists());
     }
 
     #[test]
