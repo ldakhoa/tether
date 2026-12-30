@@ -92,6 +92,9 @@ def validate(command, build, *, watch=False):
     elif action not in ("frame", "screenshot", "elements"):
         raise ValueError("Unknown screen command.")
 
+# Where a Swift viewer shows its app: Codex Cloud's puts it in a frame, swiftui/shell.html in the page.
+SWIFT_SCREEN = "iframe:visible, #device > #app"
+
 
 class Screen:
     def __init__(self, browser, kind, build, port, width, height, tab=None):
@@ -140,7 +143,7 @@ class Screen:
         # The Swift runner's Window mode fits its app into the space left by
         # its own controls. Measure that space on each resize. A changed viewer
         # must fail visibly instead of forwarding taps to the runner toolbar.
-        screen = self.page.locator("iframe:visible").first
+        screen = self.page.locator(SWIFT_SCREEN).first
         for _ in range(5):
             self.page.set_viewport_size(viewport)
             screen.wait_for(state="visible", timeout=FIRST_DISPLAY_MS if self.clip is None else 8000)
@@ -201,8 +204,17 @@ class Screen:
                                     reduced_motion="reduce" if command["reduceMotion"] else "no-preference",
                                     contrast="more" if command["contrast"] else "no-preference")
         elif action == "elements":
-            app = self.page.frame_locator("iframe:visible").first if self.swift else self.page
-            result = app.locator("body").evaluate(accessibility)
+            if not self.swift:
+                result = self.page.locator("body").evaluate(accessibility)
+            elif self.page.locator("iframe:visible").count():
+                result = self.page.frame_locator("iframe:visible").first.locator("body").evaluate(accessibility)
+            else:
+                # The app is in the viewer's own page, below its controls.
+                result = self.page.locator("#app").evaluate(accessibility)
+                result["screen"] = dict(width=self.clip["width"], height=self.clip["height"])
+                for element in result["elements"]:
+                    element["frame"]["x"] -= self.clip["x"]
+                    element["frame"]["y"] -= self.clip["y"]
             return json.dumps(result).encode(), "application/json"
         elif action == "frame":
             return self.page.screenshot(type="jpeg", quality=94, clip=self.clip), "image/jpeg"

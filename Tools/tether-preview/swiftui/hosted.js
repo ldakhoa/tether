@@ -57,7 +57,8 @@
   }
 
   async function answer(command) {
-    if (command.build !== source.build) return null;
+    // A request without a screen, such as a tab's watch, is for a server.
+    if (command.build !== source.build || !command.screen) return null;
     if (command.action === 'close') {
       screens.get(command.screen)?.frame.remove();
       screens.delete(command.screen);

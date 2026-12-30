@@ -1,5 +1,6 @@
 """Live input, resize and agent routing without a browser, port or device."""
 
+import json
 import math
 import queue
 import socket
@@ -49,6 +50,20 @@ class DisplayTests(unittest.TestCase):
             self.assertEqual(route.continue_.call_count, int(allowed))
             self.assertEqual(route.abort.call_count, int(not allowed))
             route.fulfill.assert_not_called()
+
+    def test_elements_of_an_app_in_the_viewers_own_page_are_measured_from_its_display(self):
+        screen = object.__new__(render.Screen)
+        screen.swift, screen.pressed, screen.page = True, False, Mock()
+        screen.clip = dict(x=0, y=40, width=951, height=669)
+        frames, app = Mock(), Mock()
+        frames.count.return_value = 0
+        app.evaluate.return_value = dict(screen=dict(width=951, height=709), omitted=0,
+                                         elements=[dict(frame=dict(x=10, y=50, width=20, height=20))])
+        screen.page.locator.side_effect = lambda where: app if where == "#app" else frames
+        body, _ = screen.run(dict(FRAME, action="elements"), "script")
+        result = json.loads(body)
+        self.assertEqual(result["screen"], dict(width=951, height=669))
+        self.assertEqual(result["elements"][0]["frame"], dict(x=10, y=10, width=20, height=20))
 
     def test_unavailable_build_closes_context_before_touching_the_app(self):
         browser = Mock()
