@@ -7,7 +7,10 @@ helper="$PWD/Scripts/fixtures/fleet-installed.mjs"
 cd candidate
 source_dir=$PWD
 revision=$(git rev-parse HEAD)
-test "$revision" = 473c632b9b60fe5fab95f54ce30f1bbf5029f916
+expected=$(node "$helper" revision "$FLEET_INSTALL_SUITE" "$GITHUB_SHA")
+test "$revision" = "$expected"
+state=$(git status --porcelain)
+test -z "$state"
 echo "Release source $revision, checks $GITHUB_SHA"
 xcodebuild -version
 umask 077

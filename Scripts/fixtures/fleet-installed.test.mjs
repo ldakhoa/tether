@@ -1,6 +1,30 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { exerciseTyping, fieldVisible, receipt, selectRuntimes } from './fleet-installed.mjs'
+
+test('the staged Release uses either the original candidate or the full dispatched commit', () => {
+    const revision = 'ab'.repeat(20)
+    const original = '473c632b9b60fe5fab95f54ce30f1bbf5029f916'
+    const select = (suite, sha) => spawnSync(process.execPath,
+        [fileURLToPath(new URL('./fleet-installed.mjs', import.meta.url)), 'revision', suite, sha],
+        { encoding: 'utf8', timeout: 5000 })
+    for (const [suite, expected] of [['installed', original], ['installed-current', revision]]) {
+        const result = select(suite, revision)
+        assert.equal(result.status, 0, result.stderr)
+        assert.equal(result.stdout, expected + '\n')
+    }
+    for (const [suite, sha] of [
+        ['frame', revision], ['keyboard', revision], ['installed-old', revision],
+        ['installed-current', 'main'], ['installed-current', revision.slice(1)],
+        ['installed', ''], ['installed-current', revision + '\n'],
+    ]) {
+        const result = select(suite, sha)
+        assert.equal(result.status, 1)
+        assert.equal(result.stdout, '')
+    }
+})
 
 function runtime(version, extra = {}) {
     return {

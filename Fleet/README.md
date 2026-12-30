@@ -74,6 +74,18 @@ It includes the lazy YAML comparison module, license notices and compressed asse
 The hub supplies the page shell, so the dashboard distribution alone has no index page.
 Run `make test-web` to check both browser clients and the middleware together.
 
+### Check a staged Release build
+
+Run the **Fleet simulator frame** workflow manually on the branch under review.
+Choose `installed-current` to build the exact commit selected for the run.
+Choose `installed` to repeat the original check at `473c632b9` with the
+selected branch’s checks. The job prints both commit IDs before it builds.
+
+The hosted Mac stages the CLI, daemon and dashboard in a temporary directory.
+It checks tablet and phone layouts in Chrome, then exercises keyboard input on
+disposable iOS simulators. Check the job log for the runtimes exercised.
+The job does not publish a release.
+
 ### Check browser ownership and tablet layout on a demo Mac
 
 With `agent-browser` on PATH and its browser installed, build both CLIs and the
