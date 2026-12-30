@@ -149,6 +149,13 @@ tether-fleet device files put --url https://example.com/seed/cabins.json
   device is held. If sending or installing it fails, the hold ends and `installed` in the answer
   says whether anything may be on the device. Installing needs approval at the Mac as ever.
 
+Use `installUrl` or `--install-url` only with explicit permission for that APK. For a
+Fleet MCP `match`, choose `platform` `android` and `kind` `emulator`. A conflicting kind
+or platform stops the request before download. With `--share-live`, the APK installs
+before Watch starts. If the Mac confirms installation and Watch then fails, Fleet MCP
+reports `installed: true` and ends the hold. Do not repeat the install.
+This leaves the library unchanged. Never substitute a URL for an approved library build ID.
+
 `installUrl` takes an `.apk` only, so it works on Android emulators. A simulator's build is a
 folder, which one address cannot name: upload it to the hub's library and install it with
 `install_app`.

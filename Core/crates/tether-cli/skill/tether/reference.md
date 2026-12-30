@@ -984,7 +984,9 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   You get a started device of your own: a free one at once, else one a Mac makes, else you wait in
   line. One call waits `waitSeconds`, 45 at most. An answer with "held": false has the place in line
   and a booking: call again with only that `bookingId` until you have the device, or stop and tell the
-  person. Five minutes without a call give the place up. A refusal names what there is instead; pick
+  person. Five minutes without a call give the place up. A valid replacement request can cancel
+  that booking. Keep its ID when correcting a malformed pin, APK address or digest.
+  A refusal names what there is instead. Pick
   from it only if the person left the choice to you. `match` beside `device` narrows it further. When any fitting device will do, `match` says what it must be (`platform`, `model`,
   `osVersion` or `minOs`/`maxOs`, `form`, `require: "tag=ci"`, `baseline`, `pool`) and the hub
   chooses; add `waitSeconds` to wait for one, and use the `sessionId` it returns. `create: true` in
@@ -1009,8 +1011,11 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   Omit alternatives and waiting. If the reply is lost, check booking status before proceeding.
   Only when explicitly asked to install a compatible library build on attach,
   add its numeric `preloadBuildId` on a booted device. Requires `--allow-installs`,
-  no live sharing, no capture and Mac approval. A refusal consumes the attachment.
-  Check `preloadedBuildId` on success; on a refusal, `"installed"` says whether anything is on the device. Never retry an uncertain install.
+  no live sharing, no capture and Mac approval. Check `preloadedBuildId` on success.
+  A refusal before attach leaves the booking alone. After attach, a refused install
+  consumes the attachment. Check `"installed"` when present and never retry an uncertain
+  install. To watch a library install, connect without either install option, share
+  the returned `watchUrl`, then call `install_app` with the approved `buildId` and `sessionId`.
   Only when the user gives an HTTPS address of an `.apk` to test, pass it as `installUrl`
   (with `installSha256` if they give one) to an Android emulator's connect. Requires
   `--allow-installs` and Mac approval; this computer downloads it before the device is claimed,
