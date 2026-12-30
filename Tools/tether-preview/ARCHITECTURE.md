@@ -121,8 +121,11 @@ is still running. Agent access is optional and restricted to loopback launches.
 
 - Use trusted apps on isolated computers. Each screen runs with a fresh browser
   context. The app retains the document sandbox. External asset requests are
-  blocked. At most eight screens can be active per server. The server reclaims
-  a screen after 30 minutes without a request.
+  blocked. At most eight screens can be active per server. Normal tab closure
+  releases its screens. On loopback the server watches up to three tabs at a
+  time for abrupt disconnections. If all eight screens are in use, it can free
+  the oldest disconnected screen after allowing ten seconds to reconnect.
+  Other screens have the usual 30-minute idle limit.
 - Each launch is pinned to one build. Restarting a simulator relaunches that
   build. Opening a new build starts a new session. The tab saves simulator
   metadata across refreshes, never the live Wasm heap.

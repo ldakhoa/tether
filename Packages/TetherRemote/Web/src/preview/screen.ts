@@ -42,6 +42,34 @@ export async function nativeFrame(jpeg: Blob, { native, orientation }: Display):
 
 export type Preferences = { appearance: 'light' | 'dark'; reduceMotion: boolean; contrast: boolean };
 
+let tab: string | undefined;
+
+// A whole browser process can quit without sending pagehide. One outstanding
+// request per local tab lets the host notice and reclaim its screens under pressure.
+export function watchTab(app: Source) {
+  if (tab || location.protocol !== 'http:') return;
+  tab = crypto.randomUUID().replaceAll('-', '');
+  const controller = new AbortController();
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) controller.abort();
+  });
+  const body = JSON.stringify({ action: 'watch', tab, build: app.build });
+  async function watch() {
+    while (!controller.signal.aborted) {
+      try {
+        const result = await fetch('/screen', {
+          method: 'POST', signal: controller.signal, redirect: 'error',
+          headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': app.screenToken! }, body,
+        });
+        if (result.status === 204) continue;
+        if (result.status !== 202) return;
+      } catch { /* Reconnect when a loopback connection drops. */ }
+      if (!controller.signal.aborted) await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  }
+  void watch();
+}
+
 // One opaque screen per running app. A session can have overlapping stream
 // subscriptions while a fold or zoom is replacing its mirror. Serialize input,
 // resize and screenshots here, never in the selected-device UI.
@@ -93,7 +121,7 @@ export class Screen {
       const response = await fetch('/screen', {
         method: 'POST', cache: 'no-store', redirect: 'error',
         headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': this.#app.screenToken! },
-        body: JSON.stringify({ ...command, ...size, screen: this.#id, build: this.#app.build }),
+        body: JSON.stringify({ ...command, ...size, tab, screen: this.#id, build: this.#app.build }),
       });
       if (!response.ok) throw new Error('Could not reach the installed build. Check Tether Preview.');
       const result = await response.blob();
@@ -113,7 +141,7 @@ export class Screen {
     void fetch('/screen', {
       method: 'POST', keepalive: true, redirect: 'error',
       headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': this.#app.screenToken! },
-      body: JSON.stringify({ action: 'close', screen: this.#id, build: this.#app.build }),
+      body: JSON.stringify({ action: 'close', tab, screen: this.#id, build: this.#app.build }),
     }).catch(() => { /* The server also expires abandoned screens. */ });
   }
 }
