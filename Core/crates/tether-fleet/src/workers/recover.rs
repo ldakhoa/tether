@@ -472,10 +472,11 @@ fn world_device(world: &Path, owner: &str) -> Result<Option<String>, String> {
         }
     }
     // A container uses the same AVD naming scheme. Its record authorizes
-    // engine cleanup and cannot describe an emulator at the same time.
+    // engine cleanup and cannot describe an emulator at the same time. A newer record keeps
+    // the engine's ID in a file beside it, which the cleanup verifies before it deletes.
     if let Some(name) = &device
         && let Some(record) = read(&avd.join(format!("{name}.avd/container")), 2)?
-        && (emulator || record != b"1\n")
+        && (emulator || !matches!(record.as_slice(), b"1\n" | b"2\n"))
     {
         return Err(unexpected());
     }
@@ -763,7 +764,9 @@ fn preview_id(file: &WorkersFile, record: &SlotRecord, plan: &Plan) -> Result<St
         }
         if let Some(name) = device {
             paths.push(root.join(format!("markers/emulator-{name}.json")));
-            paths.push(root.join(format!("avd/{name}.avd/container")));
+            for file in ["container", "container-id"] {
+                paths.push(root.join(format!("avd/{name}.avd/{file}")));
+            }
         }
         paths.push(root);
     }
@@ -2163,13 +2166,27 @@ pub(super) mod tests {
         refused(&w, &fake, "unexpected marker");
         store::write_private(&path, b"1\n").unwrap();
         refused(&w, &fake, "unexpected marker");
+        store::write_private(&path, b"2\n").unwrap();
+        refused(&w, &fake, "unexpected marker");
         std::fs::remove_file(world.join(format!("avd/{ANDROID}.ini"))).unwrap();
-        assert!(
+        store::write_private(&path, b"3\n").unwrap();
+        refused(&w, &fake, "unexpected marker");
+        let reviewed = || {
             review(&w.file, 1, false, None, &fake)
                 .unwrap()
                 .expect
-                .is_some()
-        );
+                .unwrap()
+        };
+        store::write_private(&path, b"1\n").unwrap();
+        reviewed();
+        // The container host now writes the engine's ID beside its record. Another ID is
+        // another container, so an earlier review does not cover it.
+        let id = world.join(format!("avd/{ANDROID}.avd/container-id"));
+        store::write_private(&path, b"2\n").unwrap();
+        store::write_private(&id, b"pending\n").unwrap();
+        let earlier = reviewed();
+        store::write_private(&id, format!("{}\n", "a".repeat(64)).as_bytes()).unwrap();
+        assert!(earlier != reviewed());
         let alias = w.file.state.join("copy");
         std::fs::hard_link(&path, &alias).unwrap();
         refused(&w, &fake, "unexpected marker");

@@ -244,6 +244,35 @@ fn a_shell_gets_only_the_variables() {
 }
 
 #[test]
+fn a_name_whose_hold_shows_as_ended_is_borrowed_again_while_its_holder_exits() {
+    let (origin, _hub) = lending();
+    let machine = Machine::new(&origin);
+    machine.expect(&["borrow", "iPhone", "--name", "phone"], 0);
+    for named in [true, false] {
+        machine.expect(&["return", "phone"], 0);
+        assert_eq!(machine.status("phone")["state"], "ended");
+        // An exiting holder keeps its lock for a moment after it wrote down the end.
+        let exiting = std::fs::File::open(machine.state().join("phone.lock")).unwrap();
+        exiting.lock().unwrap();
+        let exit = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(1500));
+            drop(exiting);
+        });
+        let mut borrow = machine.fleet(&["borrow", "iPhone", "--json"]);
+        if named {
+            borrow.args(["--name", "phone"]);
+        } else {
+            borrow.env("TETHER_FLEET_DEVICE", "phone");
+        }
+        let (code, stdout, stderr) = output(borrow.output().unwrap());
+        exit.join().unwrap();
+        assert_eq!(code, 0, "{stderr}");
+        let held: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(held["name"], "phone");
+    }
+}
+
+#[test]
 fn a_hub_that_restarts_gives_the_place_back_and_a_lost_place_is_a_new_one() {
     let (origin, hub) = lending();
     hub.lock().unwrap().line = [

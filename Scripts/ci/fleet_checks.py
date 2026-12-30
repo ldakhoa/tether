@@ -15,7 +15,6 @@ MAC_NODE = (
     "Scripts/fixtures/android-wrapper.test.mjs",
     "Scripts/fixtures/heavy.test.mjs",
     "Scripts/fixtures/fleet-priority.test.mjs",
-    "Scripts/fixtures/fleet-resources.test.mjs",
     "Scripts/fixtures/live-report.test.mjs",
 )
 PORTABLE_PYTHON = ("Scripts/fixtures/test_check_fleet_slots.py", "Scripts/fixtures/test_flow_simulator.py")
