@@ -1,4 +1,4 @@
 #import <Foundation/Foundation.h>
 
-// Returns a fixed failure receipt, or nil on success.
-NSString *checkPrivateNetwork(BOOL seed);
+// Only a cold read proves persistence. The seed also reports whether the cache counted bytes.
+NSString *checkPrivateNetwork(BOOL seed, BOOL *counted);

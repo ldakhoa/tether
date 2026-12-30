@@ -1251,6 +1251,10 @@ device overrides removed. Run only trusted commands and keep the driver in the f
 
 Fleet verifies the Mac, user and device before installation. `--build` installs through
 the usual Mac approval path. Use `--no-install` with it to associate an existing installation.
+The post-boot lookup asks the default simulator set for booted devices only.
+During a slow simulator lookup the CLI checks that the same local
+device is still held. A lost check stops the read. The check does not extend the
+inventory deadline or replace the fresh proof before starting the driver.
 After reserving a report, the CLI records the failed preparation stage
 when it can still reach the hub. A missing boot acknowledgement means the
 device may have started. Check its state before retrying. If the hub does

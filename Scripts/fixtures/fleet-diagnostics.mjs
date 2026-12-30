@@ -62,10 +62,13 @@ const diagnostics = new Map([
     ['The Mac did not confirm device release; closing the connection.', 'release unconfirmed'],
 ])
 
+const pendingSeed = 'ios network-cache-pending seed'
+
 export function suiteDiagnostics(stderr) {
     const prefix = 'tether-fleet: '
     const labels = new Set()
     for (const line of stderr.split(/\r?\n/)) {
+        if (line === 'worker check: ' + pendingSeed) labels.add('private cache disk count pending at seed')
         if (!line.startsWith(prefix)) continue
         const message = line.slice(prefix.length)
         const run = /^(Preparing|Started) Fleet run [a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.exec(message)
@@ -105,7 +108,8 @@ export function lastWorkerCheck(stderr) {
         const stage = match[1]
         if (checks.has(stage)
             || /^ios (?:seed|resume|reinstall) (?:container|status)$/.test(stage)
-            || /^ios (?:cookie|pasteboard|network-(?:inherited|http|cache(?:-directory|-open|-content|-disk)?|route)|unexpected status) (?:seed|resume|reinstall)$/.test(stage)
+            || stage === pendingSeed
+            || /^ios (?:cookie|pasteboard|network-(?:inherited|http|cache(?:-directory|-open|-content|-disk|-capacity|-policy)?|route)|unexpected status) (?:seed|resume|reinstall)$/.test(stage)
             || /^ios pasteboard sync (?:unsafe|deadline)$/.test(stage)
             || /^ios (?:private )?inventory (?:timeout|failed)$/.test(stage)
             || /^ios (?:bootstatus|install|get-app-container|launch|privacy|terminate|spawn) (?:seed|resume|reinstall)(?: timeout| deadline| exit \d{1,3}| failed)?$/.test(stage)) {

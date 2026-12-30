@@ -10,9 +10,19 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-static const char requestBytes[] = "GET /fleet-network HTTP/1.0\r\n\r\n";
-static const char responseBytes[] = "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n"
-    "Content-Length: 9\r\nCache-Control: max-age=86400\r\n\r\nsynthetic";
+static const char requestBytes[] = "GET /fleet-network HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+static NSData *syntheticReply(void) {
+    NSDateFormatter *date = [NSDateFormatter new];
+    date.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    date.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    date.dateFormat = @"EEE, dd MMM yyyy HH:mm:ss 'GMT'";
+    NSString *reply = [NSString stringWithFormat:
+        @"HTTP/1.1 200 OK\r\nDate: %@\r\nContent-Type: text/plain\r\n"
+        @"Content-Length: 9\r\nCache-Control: public, max-age=86400\r\n\r\nsynthetic",
+        [date stringFromDate:[NSDate date]]];
+    return [reply dataUsingEncoding:NSASCIIStringEncoding];
+}
 
 static BOOL waitForSocket(int fd, short event) {
     struct pollfd socket = {.fd = fd, .events = event};
@@ -54,7 +64,9 @@ static NSData *fetchSyntheticResponse(void) {
     struct sockaddr_in source;
     socklen_t length = sizeof(loopback);
     char request[sizeof(requestBytes) - 1];
-    char reply[sizeof(responseBytes) - 1];
+    NSData *expected = syntheticReply();
+    NSMutableData *reply = [NSMutableData dataWithLength:expected.length];
+    if (!expected.length || !reply) goto cleanup;
 
     if (fcntl(listener, F_SETFL, O_NONBLOCK) == -1 ||
         bind(listener, (struct sockaddr *)&loopback, sizeof(loopback)) == -1 ||
@@ -71,9 +83,10 @@ static NSData *fetchSyntheticResponse(void) {
     if (send(client, requestBytes, sizeof(request), 0) != sizeof(request) ||
         recv(server, request, sizeof(request), MSG_WAITALL) != sizeof(request) ||
         memcmp(request, requestBytes, sizeof(request)) != 0) goto cleanup;
-    if (send(server, responseBytes, sizeof(reply), 0) == sizeof(reply) &&
-        recv(client, reply, sizeof(reply), MSG_WAITALL) == sizeof(reply)) {
-        response = [NSData dataWithBytes:reply length:sizeof(reply)];
+    if (send(server, expected.bytes, expected.length, 0) == (ssize_t)expected.length &&
+        recv(client, reply.mutableBytes, reply.length, MSG_WAITALL) == (ssize_t)reply.length &&
+        [reply isEqualToData:expected]) {
+        response = reply;
     }
 
 cleanup:
@@ -89,7 +102,14 @@ static BOOL isSyntheticResponse(NSURLResponse *response, NSData *body, NSURL *ur
         [body isEqualToData:[@"synthetic" dataUsingEncoding:NSUTF8StringEncoding]];
 }
 
-NSString *checkPrivateNetwork(BOOL seed) {
+static NSString *checkEntry(NSCachedURLResponse *entry, NSURL *url) {
+    if (!entry) return @"network-cache";
+    if (entry.storagePolicy != NSURLCacheStorageAllowed) return @"network-cache-policy";
+    return isSyntheticResponse(entry.response, entry.data, url) ? nil : @"network-cache-content";
+}
+
+NSString *checkPrivateNetwork(BOOL seed, BOOL *counted) {
+    *counted = NO;
     // Check the simulator's launch environment independently of the app container.
     // The driver sets only the two address fields. It installs no routing library.
     const char *host = getenv("TETHER_PROXY_HOST");
@@ -101,19 +121,17 @@ NSString *checkPrivateNetwork(BOOL seed) {
     NSURL *directory = [root URLByAppendingPathComponent:@"FleetNetworkProbe" isDirectory:YES];
     if (!directory || (seed && ![NSFileManager.defaultManager createDirectoryAtURL:directory
                          withIntermediateDirectories:YES attributes:nil error:NULL])) return @"network-cache-directory";
-    NSURLCache *cache = [[NSURLCache alloc] initWithMemoryCapacity:64 * 1024 diskCapacity:1024 * 1024
+    NSURLCache *cache = [[NSURLCache alloc] initWithMemoryCapacity:0 diskCapacity:1024 * 1024
                                                      directoryURL:directory];
     if (!cache) return @"network-cache-open";
+    if (cache.memoryCapacity != 0 || cache.diskCapacity == 0) return @"network-cache-capacity";
     // Use the same cache key on both leases. The ephemeral listener port is
     // solely for the seed exchange. No request is sent to the cache key.
     NSURL *url = [NSURL URLWithString:@"http://127.0.0.1/fleet-network"];
     NSURLRequest *request = [NSURLRequest requestWithURL:url];
     NSCachedURLResponse *cached = [cache cachedResponseForRequest:request];
     // Resume and reinstall each run in a fresh process. Neither can repopulate the cache.
-    if (!seed) {
-        if (!cached) return @"network-cache";
-        return isSyntheticResponse(cached.response, cached.data, url) ? nil : @"network-cache-content";
-    }
+    if (!seed) return checkEntry(cached, url);
     if (cached) return @"network-inherited";
 
     NSData *wire = fetchSyntheticResponse();
@@ -125,21 +143,27 @@ NSString *checkPrivateNetwork(BOOL seed) {
     NSDictionary *headers = parsed ? CFBridgingRelease(CFHTTPMessageCopyAllHeaderFields(message)) : nil;
     CFRelease(message);
     if (status != 200) return @"network-http";
-    NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:status HTTPVersion:@"HTTP/1.0"
+    NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:status HTTPVersion:@"HTTP/1.1"
                                                            headerFields:headers];
     if (!isSyntheticResponse(response, body, url)) return @"network-http";
 
-    // The driver terminates this process on receipt. Give this private cache time to write
-    // on the probe's background queue. Flushing the shared session only covers its cookies.
+    // Give the private cache the same bounded time to write. Disk usage is aggregate:
+    // neither a positive count nor a successful read in this process proves retention.
     NSCachedURLResponse *entry = [[NSCachedURLResponse alloc] initWithResponse:response data:body
                                                                      userInfo:nil storagePolicy:NSURLCacheStorageAllowed];
     NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 5;
     [cache storeCachedResponse:entry forRequest:request];
     while (NSProcessInfo.processInfo.systemUptime < deadline) {
         cached = [cache cachedResponseForRequest:request];
-        if (cached && !isSyntheticResponse(cached.response, cached.data, url)) return @"network-cache-content";
-        if (cached && cache.currentDiskUsage > 0) return nil;
+        if (cached) {
+            NSString *failure = checkEntry(cached, url);
+            if (failure) return failure;
+            if (cache.currentDiskUsage > 0) {
+                *counted = YES;
+                return nil;
+            }
+        }
         [NSThread sleepForTimeInterval:0.05];
     }
-    return cached ? @"network-cache-disk" : @"network-cache";
+    return checkEntry(cached, url);
 }

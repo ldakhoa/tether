@@ -13,8 +13,8 @@ pub(crate) mod video;
 
 pub(crate) use live::watch_url;
 pub use record::import_junit;
-pub use runner::external;
 pub(crate) use runner::while_held;
+pub use runner::{external, external_with_progress};
 
 use std::collections::BTreeMap;
 use std::path::Path;

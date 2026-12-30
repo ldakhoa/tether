@@ -3,7 +3,7 @@ mod admission_tests;
 mod external;
 mod held;
 pub(in crate::flow) use external::supervise_at_interval;
-pub use external::{external, while_held};
+pub use external::{external, external_with_progress, while_held};
 pub(in crate::flow) use held::{Held, Waited, refused as refused_as, with_device};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
