@@ -23,7 +23,12 @@
 
   addEventListener('message', ({ source: sender, data }) => {
     const screen = [...screens.values()].find(item => item.frame.contentWindow === sender);
-    if (!screen || data?.type !== 'tether:app') return;
+    if (!screen) return;
+    if (data?.type === 'tether:frame') {
+      requestAnimationFrame(time => sender.postMessage({ type: 'tether:frame', time: performance.timeOrigin + time }, '*'));
+      return;
+    }
+    if (data?.type !== 'tether:app') return;
     screen.state = data.failed ? 'failed' : 'running';
     if (data.failed) screen.message = 'The app stopped. ' + String(data.failed).slice(0, 200);
     else if (screen.settings) send(screen, screen.settings);

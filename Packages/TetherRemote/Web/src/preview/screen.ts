@@ -28,6 +28,15 @@ declare global {
   interface Window { tetherPicture?: (command: Record<string, unknown>) => Promise<Picture | null> }
 }
 
+/**
+ * Pixels for each point in the picture of an app in this page. The app draws at the density of the
+ * browser's display, but pixels that are not shown cost time, most of all in Safari. As on a real
+ * device, a long side of 0 asks for all of them, which a recording does.
+ */
+export function pictureDensity({ width, height }: Size, maxLongSide: number, pixelRatio: number): number {
+  return Math.min(pixelRatio, (maxLongSide || Infinity) / Math.max(width, height));
+}
+
 export const picturesInPage = () => typeof window === 'object' && Boolean(window.tetherPicture);
 
 export function pointer(phase: string, point: Point, orientation: Orientation) {
@@ -146,15 +155,15 @@ export class Screen {
 
   // The app's next frame, or null if it still shows what `shown` names. Without `shown`, the
   // frame is drawn after the display has its new size and all earlier input has arrived.
-  frame(display: Display, shown?: string) {
+  frame(display: Display, shown?: string, density?: number) {
     if (this.preparing) return Promise.reject(new Error('Wait for the Duo to finish changing displays.'));
-    return this.#frame(display, shown);
+    return this.#frame(display, shown, density);
   }
 
-  async #frame(display: Display, shown?: string): Promise<{ frame: Frame; shown?: string } | null> {
+  async #frame(display: Display, shown?: string, density?: number): Promise<{ frame: Frame; shown?: string } | null> {
     if (!picturesInPage()) return { frame: await nativeFrame(await this.#request(display.size, { action: 'frame' }), display) };
     const ask = () => window.tetherPicture!({
-      action: 'picture', shown, ...display.size, screen: this.#id, build: this.#app.build,
+      action: 'picture', shown, density: density ?? window.devicePixelRatio, ...display.size, screen: this.#id, build: this.#app.build,
     });
     if (this.#closed) throw new Error('The app is no longer running.');
     // Waiting for the app to draw must not hold up a touch.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { displaySearch } from '../../../Packages/TetherRemote/Web/src/preview/preview.ts';
-import { chord, edit, isScreen } from './screen.js';
+import { chord, edit, framesFromPage, isScreen } from './screen.js';
 import { choose, fitScale, readLayout, screenSize, toggleFold, writeLayout } from './viewer.js';
 
 test('a layout survives the reload that Tether performs', () => {
@@ -60,4 +60,28 @@ test('typing replaces the selection and deletes whole characters', () => {
 test('a device fits its space without growing past its real size', () => {
   assert.equal(fitScale({ width: 400, height: 800 }, { width: 2000, height: 2000 }), 1);
   assert.equal(fitScale({ width: 400, height: 800 }, { width: 400, height: 400 }), 0.5);
+});
+
+test('the page around the app sets the pace of its animation', () => {
+  const asked = [], ran = [];
+  const parent = { postMessage: message => asked.push(message.type) };
+  let deliver;
+  const app = { parent, performance: { timeOrigin: 1000 }, reportError: error => ran.push(error.message),
+    addEventListener: (_, listener) => { deliver = listener; } };
+  framesFromPage(app);
+  const frame = time => deliver({ source: parent, data: { type: 'tether:frame', time } });
+
+  app.requestAnimationFrame(time => { ran.push(time); app.requestAnimationFrame(next => ran.push(next)); });
+  const dropped = app.requestAnimationFrame(() => ran.push('dropped'));
+  app.requestAnimationFrame(() => { throw new Error('broken'); });
+  app.cancelAnimationFrame(dropped);
+  assert.deepEqual(asked, ['tether:frame'], 'one request for all that wait');
+  deliver({ source: {}, data: { type: 'tether:frame', time: 0 } });
+  assert.deepEqual(ran, [], 'only the page around it counts');
+  frame(1016);
+  assert.deepEqual(ran, [16, 'broken'], 'what a frame asks for waits for the next one');
+  assert.equal(asked.length, 2);
+  frame(1032);
+  assert.deepEqual(ran, [16, 'broken', 32]);
+  assert.equal(asked.length, 2, 'a still app asks for nothing');
 });

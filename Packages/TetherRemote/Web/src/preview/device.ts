@@ -9,7 +9,7 @@ import type { Snapshot } from './elements.ts';
 import { ScreenNetwork } from './network.ts';
 import { previewEvent } from './diagnostics.ts';
 import { persist, source } from './live.ts';
-import { display, nativeFrame, picturesInPage, Screen, type Frame, type Preferences } from './screen.ts';
+import { display, nativeFrame, pictureDensity, picturesInPage, Screen, type Frame, type Preferences } from './screen.ts';
 import type { Simulator } from './simulators.ts';
 
 type Deliver = (event: object) => void;
@@ -188,6 +188,7 @@ export class Stream {
   readonly device: PreviewDevice;
   readonly id: number;
   readonly send: Deliver;
+  readonly #maxLongSide: number;
   view?: Size;
   loading?: Promise<void>;
   #pending = false;
@@ -198,18 +199,25 @@ export class Stream {
   #activeUntil = 0;
   #failures = 0;
 
-  constructor(id: number, device: PreviewDevice, send: Deliver) {
+  constructor(id: number, device: PreviewDevice, send: Deliver, maxLongSide = 0) {
     this.id = id;
     this.device = device;
     this.send = send;
+    this.#maxLongSide = maxLongSide;
     this.device.streams.add(this);
+  }
+
+  get #density() {
+    return picturesInPage() ? pictureDensity(this.device.display.native, this.#maxLongSide, devicePixelRatio) : 1;
   }
 
   info() {
     const { native, orientation } = this.device.display;
+    const density = this.#density;
     return {
       streamId: this.id, deviceId: this.device.sim.id, codec: 'mjpeg', direct: picturesInPage(),
-      ...native, pointWidth: native.width, pointHeight: native.height, orientation,
+      width: Math.round(native.width * density), height: Math.round(native.height * density),
+      pointWidth: native.width, pointHeight: native.height, orientation,
       capabilities: { touch: true, multiTouch: false, keyboard: true, buttons: false, rotation: !this.device.duo },
     };
   }
@@ -255,7 +263,7 @@ export class Stream {
     this.#again = false;
     try {
       const captureTimeUs = nowUs();
-      const next = screen ? await screen.frame(display, this.#known(screen))
+      const next = screen ? await screen.frame(display, this.#known(screen), this.#density)
         : { frame: await nativeFrame(await idleFrame(display.size), display), shown: undefined };
       if (!device.streams.has(this) || screen !== device.screen || revision !== device.hinge.displayRevision
         || display.orientation !== device.display.orientation) return;
