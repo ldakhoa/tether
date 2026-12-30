@@ -43,8 +43,11 @@ body => {
   const screen = { width: innerWidth, height: innerHeight };
   const elements = [];
   let omitted = 0;
+  // SwiftUIWeb paints on a canvas and lays a transparent element over each thing it drew.
+  const painted = body.querySelector('canvas ~ [aria-label="SwiftUI content"]');
   const controls = 'button,input,select,textarea,a[href],[role],h1,h2,h3,h4,h5,h6';
   for (const el of body.querySelectorAll('*')) {
+    if (el === painted) continue;
     if (el.closest('[hidden],[aria-hidden=true],script,style,[inert]') || el.isContentEditable) continue;
     const direct = el.matches(controls);
     if (el.parentElement?.closest(controls) && !direct) continue;
@@ -55,7 +58,8 @@ body => {
     const width = Math.min(innerWidth, bounds.right) - x, height = Math.min(innerHeight, bounds.bottom) - y;
     if (width < 1 || height < 1) continue;
     const style = getComputedStyle(el);
-    if (style.visibility !== 'visible' || style.display === 'none' || style.opacity === '0') continue;
+    if (style.visibility !== 'visible' || style.display === 'none'
+      || (style.opacity === '0' && !painted?.contains(el))) continue;
     const role = roleOf(el);
     const label = labelOf(el);
     if (role === 'StaticText' && !label) continue;
