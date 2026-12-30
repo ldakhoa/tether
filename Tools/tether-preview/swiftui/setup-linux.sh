@@ -33,7 +33,10 @@ if ! swift --version 2>/dev/null | grep -qF "Swift version $version "; then
     mkdir -p "$(dirname "$home")"
     work="$(mktemp -d "$home.XXXXXX")"
     trap 'rm -rf "$work"' EXIT
-    curl -fsSL --retry 3 -o "$work/$archive" "$url"
+    curl -fsSL --retry 3 -o "$work/$archive" "$url" || {
+        echo "error: could not download $url. If the network is restricted, allow download.swift.org." >&2
+        exit 1
+    }
     curl -fsSL --retry 3 -o "$work/$archive.sig" "$url.sig"
     # The server can send the keys compressed whether or not the client asked for that.
     curl -fsSL --retry 3 -o "$work/keys" https://www.swift.org/keys/all-keys.asc

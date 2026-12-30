@@ -7,14 +7,19 @@ description: Build an iPhone, iPad or iPhone Duo app in SwiftUI on Linux and giv
 
 Compile the user's own Swift files. Never show an HTML imitation of the app. The page draws it with
 an independent implementation of part of SwiftUI, so say that a native build still needs Xcode.
-[The guide](../../../Tools/tether-preview/swiftui/README.md) lists what is not supported.
+[The guide](https://github.com/ldakhoa/tether/blob/main/Tools/tether-preview/swiftui/README.md) lists what is not supported.
 
 ## Set up once per machine
 
 ```sh
-Tools/tether-preview/swiftui/setup-linux.sh     # then run the PATH line it prints
-make web-preview                                # build/tether-preview
+tether=$("${CLAUDE_SKILL_DIR}/prepare.sh" | tail -1)      # Tether's source, Swift and Tether's page
+export PATH="$(ls -d ~/.local/share/tether/swift-*/usr/bin | tail -1):$PATH"
 ```
+
+An empty `$tether` is a failure. Run it in the background if a command may only take two minutes, and
+use full paths for `$app` and the output folders below. If it stops because a host is
+blocked, do not work around that. Tell the user which one to add to **Allowed domains** in the
+environment's settings, and that a new session then has it.
 
 ## Write the app
 
@@ -25,7 +30,7 @@ tapped. Let backgrounds ignore the safe area and keep text and controls inside i
 ## Build and check
 
 ```sh
-cd Tools/tether-preview/swiftui
+cd "$tether/Tools/tether-preview/swiftui"
 build=$(./build.py build "$app" --name "$name")          # 64 characters; anything else is a failure
 ./build.py export "$build" "$folder" --name "$name" --device iphone     # or iphone-duo, ipad
 python3 -m http.server 3000 --bind 127.0.0.1 --directory "$folder"      # in the background

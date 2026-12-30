@@ -96,18 +96,11 @@ compiled to WebAssembly for pricing. It lets you test Tether without the Cloud c
 
 ## Run SwiftUI in Claude Code on the web
 
-1. Open [claude.ai/code](https://claude.ai/code), or **Code** in the Claude app, and start a cloud
-   session on the repository with your app. Its environment needs network access to GitHub,
-   `download.swift.org` and `registry.npmjs.org`. It needs about 4 GB of free disk and 8 GB of memory.
-2. Paste this request, with your app's folder and device:
-
-   > Clone https://github.com/ldakhoa/tether into /tmp/tether and follow
-   > /tmp/tether/.claude/skills/ios-preview/SKILL.md to preview the SwiftUI app in `App/` on
-   > iPhone Duo. Leave my source as it is unless the build needs a fix, and tell me about each one.
-   > Use the app in Tether before you give me the Artifact.
-
-   To start without an app, use a session on Tether itself and ask for an app in your own words:
-   "Make a scorekeeper for three rounds and preview it on iPhone Duo."
+1. Add the **tether-preview** plugin to your claude.ai account and allow `download.swift.org` in your
+   cloud environment. [The plugin's guide](claude-plugin/README.md#set-up-once) has both steps, and
+   you do them once.
+2. Start a cloud session on the repository with your app, at [claude.ai/code](https://claude.ai/code)
+   or under **Code** in the Claude app, and ask: "Preview my app in Tether on iPhone Duo."
 3. Open the Artifact that Claude links to. It is private until you share it, and it opens in a
    browser on a computer or a phone. The app runs inside the page, so there is no server to keep
    alive.
@@ -116,9 +109,10 @@ compiled to WebAssembly for pricing. It lets you test Tether without the Cloud c
 5. Ask for a change in the same session. Claude builds again and updates the Artifact, so the link
    stays the same.
 
-The first build takes several minutes, because it sets up Swift and compiles the page twice. A page
-from Claude has no **Agent** connection and can't save a review for an agent. Describe the change in
-the chat instead. The [guide to the compiler](swiftui/README.md) has the commands and the limits.
+In a session on Tether itself, the skill is already there. The first preview takes several minutes.
+A page from Claude has no **Agent** connection and can't save a review for an agent, so describe the
+change in the chat instead. The [guide to the compiler](swiftui/README.md) has the commands and the
+limits.
 
 ## Use another simulator
 
