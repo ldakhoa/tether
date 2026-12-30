@@ -20,8 +20,10 @@ CI](fleet-device-control.md) covers virtual devices.
 - Use phones that are only for testing. Cleanup removes every app that was not on the phone when you
   enrolled it, with its data. It undoes nothing else ([What cleanup does not
   undo](#what-cleanup-does-not-undo)), so give a phone only to tokens that trust each other.
-- An iPhone or iPad must trust the Mac and have Developer Mode on; an Android phone must allow USB
-  debugging from the Mac.
+- An iPhone or iPad must trust the Mac and have Developer Mode on. If Xcode reports conflicting
+  Developer Mode values, the Mac keeps the phone out of automatic enrollment and refuses to
+  lend it. Check Developer Mode on the phone and reconnect it.
+- An Android phone must allow USB debugging from the Mac.
 - A locked phone is not lent. On an iPhone or iPad, remove the passcode, or set Auto-Lock to
   Never (Settings > Display & Brightness). On an Android phone, set the screen lock to None
   (Settings > Security) and turn on Stay awake (Developer options): Tether counts any lock
@@ -58,7 +60,8 @@ tether lab unenroll <alias>
 
 - `attached` lists each connected real phone's platform and exact ID: the CoreDevice identifier of
   an iPhone or iPad, the `adb` serial of an Android phone. Simulators and emulators are never
-  listed.
+  listed. If the Mac cannot tell whether an iPhone or iPad is connected by cable or over the
+  local network, Tether leaves it out.
 - `enroll` takes the exact ID, never a name. It checks the phone first and refuses with a code:
   `not_found`, `not_trusted`, `locked`, `developer_mode_off`, `usb_debugging_not_allowed`,
   `virtual_device`, `same_phone_other_id`, `unsupported_os`, `enrolled_elsewhere`,
@@ -67,15 +70,22 @@ tether lab unenroll <alias>
   `new_apps`, `cannot_list_phones` or `storage`; `tag` and `unenroll` refuse a phone that is not
   enrolled with `not_enrolled`. Then it says what Tether does after each hold, including after the
   phone was unplugged, locked or away, and asks you to type the last four characters of the ID;
-  `--yes` skips the question in a script.
+  `--yes` skips the question in a script. Tether checks the phone again after
+  confirmation and after reading its apps. If two phones report the same ID,
+  the hardware changes or the Android lock state is unclear, enrollment stops
+  with `state_unknown`. Connect only the intended phone and unlock it before retrying.
 - Enrolling records the apps installed now, at most 2000. They are the apps the phone keeps:
   cleanup never removes them. For an Android phone it also records when each was first installed,
-  to notice one that was replaced.
+  to notice one that was replaced. iOS bundle IDs are compared without regard to case.
+  Android package names are case-sensitive.
 - On an iPhone or iPad, Tether's own test runner is always kept, and no holder may install an app
   under its ID: `<prefix>.TetherDriverUITests.xctrunner`, with the prefix that `tether control on`
   uses with this state folder. Another app whose ID ends like that is an app like any other.
 - `apps_unreadable` means that Tether cannot read the phone's apps, or that one has an ID it could
-  not remove the app by. Such a phone could not be cleaned.
+  not remove the app by. Enrollment and cleanup stop if Android returns an unreadable
+  package line or if the Mac cannot tell whether a listed iOS app could be removed.
+  An iOS lock or app report that names a different device also stops the check.
+  Check the device tools and try again with a complete app list.
 - An Android phone with a second user or a work profile is refused (`other_users`), because Tether
   does not clean their apps. So is one whose serial number is a placeholder that other phones share,
   such as `0123456789ABCDEF` (`shared_serial`).
@@ -87,7 +97,9 @@ tether lab unenroll <alias>
 - Enrolling again keeps the alias and the tags unless you give `--tags`. It is refused while the
   phone is held or cleaned. Apps installed since the last enrollment, on Android also those
   uninstalled and installed again, are listed, and Tether asks whether to keep them between holds or
-  have the next cleanup remove them; with `--yes`, say which with `--keep-new-apps` or
+  have the next cleanup remove them. Your answer applies to the app IDs shown. If that list
+  changes before you confirm, enrollment stops without saving changes. Run the command
+  again to review the new list. With `--yes`, specify `--keep-new-apps` or
   `--remove-new-apps`, or the command refuses with `new_apps`.
 - A phone reached over the network, not by cable, needs `--allow-network`.
 - `tag` replaces a phone's tags: up to 16, each 1–32 lowercase letters, digits, `-` or `_`. A
@@ -125,12 +137,15 @@ tether serve --hub https://fleet.example.com --hub-token-file ~/.tether/hub-toke
 - One `tether serve` at a time offers the phones of a state folder. A second one on the same folder
   names the process that has it and does not start.
 - `--auto-enroll` adds ready phones plugged in by cable, with no tags. It never adds a phone
-  someone unenrolled by hand, nor one reached over the network.
+  someone unenrolled by hand, nor one reached over the network. If Xcode reports duplicate
+  device IDs or contradictory hardware, pairing or connection details, the Mac
+  leaves those entries out. Check the cable and the device listing before retrying.
 - The Mac checks its enrolled phones every ten seconds, and asks nothing of any other phone
   (with `--auto-enroll` it also looks for new ones). The hub sees each phone's alias, model, system
   version, form (phone or tablet), tags and state, never its serial, UDID, name or address.
 - A hub that does not know lab phones never receives them. A Mac that does not run with
-  `--lab-devices` never sends them.
+  `--lab-devices` never sends them. The hub refuses lab phones from Linux hosts, including
+  those running under WSL 2.
 
 A phone's state is one of:
 
@@ -322,7 +337,9 @@ The cleanup:
 
 1. checks that the same phone answers under the enrolled ID, and stops if it does not;
 2. removes every app that is not on the phone's kept list, including those the hold installed,
-   checking the phone again before each removal;
+   checking the phone again before each removal. On Android it reads the user list before
+   each uninstall. It stops if it cannot read the list or if another user or work profile
+   appears. Removal targets user 0 only, even if the list changes during the command.
 3. lists the apps again and fails if any of them remains;
 4. on Android, fails if a kept app was uninstalled and installed anew (`kept_app_replaced`), if
    debugging over the network was turned on (`wireless_debugging_on`), or if the phone has a second

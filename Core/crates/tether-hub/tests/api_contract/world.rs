@@ -17,7 +17,7 @@ use tether_hub_link::{Connector, HostActions, HubAddress, LinkStatus, WsByteStre
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use super::fixtures::{FORM, multipart};
-use super::mac::ScriptedMac;
+use super::mac::{LinuxWorker, ScriptedMac};
 use super::proxy::Signer;
 use super::routes::{Body, Call, Route, UPGRADE, Who};
 use super::support::{Answer, Fleet, PageServer, SteadyLoad, eventually, wait_for};
@@ -180,8 +180,6 @@ impl World {
                     config.sessions = true;
                     if lab {
                         config.watching = false;
-                        // The other of the two is a Mac, which says nothing.
-                        config.system = tether_hub_link::system::HostSystem::LinuxArm;
                     } else {
                         config.tiers = Tiers::parse("stock,lean", "--service-tiers").unwrap();
                         config.android_tiers = true;
@@ -190,6 +188,21 @@ impl World {
                 .await;
             macs.push((connector, page));
         }
+        let page = PageServer::start("linux").await;
+        let worker = self
+            .fleet
+            .connect_configured(
+                &self.ids["worker_token"],
+                &page,
+                Arc::new(LinuxWorker),
+                |config| {
+                    config.system = tether_hub_link::system::HostSystem::LinuxArm;
+                    config.sessions = true;
+                    config.watching = false;
+                },
+            )
+            .await;
+        macs.push((worker, page));
         self.wait_for_macs().await;
         self.write_pools().await;
         self.fleet.restart().await;
@@ -205,7 +218,7 @@ impl World {
         self.change_limits().await;
     }
 
-    /// Ends the scripted Mac's connection. Only the lab Mac stays.
+    /// Ends the shared Mac's connection. The lab Mac and Linux worker stay.
     pub async fn mac_leaves(&mut self) {
         let (connector, _page) = self.macs.remove(0);
         connector.stop().await;
@@ -231,10 +244,12 @@ impl World {
         ];
         let mac = self.token_id(Who::Admin, "Mac").await;
         let lab = self.token_id(Who::Admin, "Lab Mac").await;
+        let worker = self.token_id(Who::Admin, "Linux worker").await;
         let pools = json!({
             "pools": [
                 {"mac": mac, "mode": "shared", "tokens": devices},
                 {"mac": lab, "mode": "agents_only", "tokens": devices, "lab_phones": ["tag:demo"]},
+                {"mac": worker, "mode": "agents_only", "tokens": devices},
             ],
             "names": {"mobile": [mac]},
         });
@@ -312,10 +327,10 @@ impl World {
         drop(hold);
     }
 
-    /// Waits until the hub lists both Macs' devices and load.
+    /// Waits for devices and load from both Macs and the separate Linux worker.
     async fn wait_for_macs(&self) {
         let token = format!("Bearer {}", self.tokens[&Who::ViewToken]);
-        eventually("the Macs to report their devices and load", async || {
+        eventually("the hosts to report their devices and load", async || {
             let answer = self
                 .fleet
                 .send("GET", "/api/v1/fleet", &[("authorization", &token)], "")
@@ -326,6 +341,12 @@ impl World {
                     host["load"].is_object() && host["total"].as_u64().is_some_and(|n| n > 1)
                 });
                 reporting.count() == 2
+                    && hosts.iter().any(|host| {
+                        host["name"] == "Linux worker"
+                            && host["system"] == "linux-arm64"
+                            && host["load"].is_object()
+                            && host["total"] == 1
+                    })
             })
         })
         .await;

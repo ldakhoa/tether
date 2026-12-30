@@ -495,10 +495,12 @@ impl LabHost {
 
     /// Why `phone` cannot be used now, from what the probe sees; None when it is ready.
     fn condition(phone: &Phone, attached: &[Attached]) -> Option<AbsentReason> {
-        let Some(seen) = attached.iter().find(|seen| seen.id == phone.id) else {
+        let mut matching = attached.iter().filter(|seen| seen.id == phone.id);
+        let Some(seen) = matching.next() else {
             return Some(AbsentReason::Unplugged);
         };
-        if seen.virtual_device
+        if matching.next().is_some()
+            || seen.virtual_device
             || seen.platform != phone.platform
             || seen
                 .hardware
@@ -794,10 +796,12 @@ impl LabHost {
         let file = self.store.read()?;
         let phone = file.phone(device_id).ok_or(AppRefusal::Ended)?;
         let runner = super::runner_id(self.store.dir());
-        // Bundle IDs that differ only in case name one app. Package names do not.
-        let ios = phone.platform == LabPlatform::Ios;
-        let is = |kept: &str| kept == app || (ios && kept.eq_ignore_ascii_case(app));
-        if (ios && is(&runner)) || phone.apps.iter().any(|kept| is(kept)) {
+        if super::is_tether_runner(phone.platform, app, &runner)
+            || phone.apps.iter().any(|kept| {
+                kept == app
+                    || (phone.platform == LabPlatform::Ios && kept.eq_ignore_ascii_case(app))
+            })
+        {
             return Err(AppRefusal::Kept);
         }
         Ok(())
@@ -1179,8 +1183,8 @@ impl LabHost {
 
     async fn cleanup(&self, phone: &Phone, hold: &Hold) -> Result<(usize, usize), Failure> {
         let seen = self.look_at(phone).await?;
-        let kept: HashSet<&str> = phone.apps.iter().map(String::as_str).collect();
-        let installed: HashSet<&str> = hold.installed.iter().map(String::as_str).collect();
+        let kept = phone.platform.app_keys(&phone.apps);
+        let installed = phone.platform.app_keys(&hold.installed);
         // Tether's own test runner always stays: `tether control on` put it there.
         let runner = super::runner_id(self.store.dir());
         let remove = |app: &str| {
@@ -1192,11 +1196,24 @@ impl LabHost {
             .apps(&seen)
             .await
             .map_err(|_| Failure::Failed("apps_unreadable"))?;
-        let mut removed = 0;
-        for app in before.iter().filter(|app| remove(app)) {
+        let mut removed = HashSet::new();
+        for app in &before {
+            let key = phone.platform.app_key(app);
+            if !remove(&key) || !removed.insert(key) {
+                continue;
+            }
             // This phone alone is checked again before each change: it may have been swapped.
             // So is its marker: without it the phone is not this lab's to clean any more.
             let seen = self.look_at(phone).await?;
+            if phone.platform == LabPlatform::Android
+                && self
+                    .probe
+                    .other_users(&seen)
+                    .await
+                    .map_err(|_| Failure::Failed("apps_unreadable"))?
+            {
+                return Err(Failure::Failed("other_users"));
+            }
             if !self.still_cleaning(phone, hold) {
                 return Err(Failure::Absent);
             }
@@ -1204,7 +1221,6 @@ impl LabHost {
                 .uninstall(&seen, app)
                 .await
                 .map_err(|_| Failure::Failed("uninstall_failed"))?;
-            removed += 1;
         }
         // The list that proves the cleanup must come from this phone too.
         let seen = self.look_at(phone).await?;
@@ -1213,10 +1229,10 @@ impl LabHost {
             .apps(&seen)
             .await
             .map_err(|_| Failure::Failed("apps_unreadable"))?;
-        let left: HashSet<&str> = after.iter().map(String::as_str).collect();
-        if after
+        let left = phone.platform.app_keys(&after);
+        if left
             .iter()
-            .any(|app| remove(app) && (!kept.contains(app.as_str()) || before.contains(app)))
+            .any(|app| remove(app) && (!kept.contains(app) || removed.contains(app)))
         {
             return Err(Failure::Failed("apps_remain"));
         }
@@ -1225,6 +1241,8 @@ impl LabHost {
             .marks(&seen)
             .await
             .map_err(|_| Failure::Failed("apps_unreadable"))?;
+        // A swap during the final inventory could make a different phone look clean.
+        self.look_at(phone).await?;
         if marks.other_users {
             return Err(Failure::Failed("other_users"));
         }
@@ -1237,12 +1255,8 @@ impl LabHost {
         if phone.installed_at.iter().any(replaced) {
             return Err(Failure::Failed("kept_app_replaced"));
         }
-        let missing = phone
-            .apps
-            .iter()
-            .filter(|app| !left.contains(app.as_str()))
-            .count();
-        Ok((removed, missing))
+        let missing = kept.difference(&left).count();
+        Ok((removed.len(), missing))
     }
 
     fn still_cleaning(&self, phone: &Phone, hold: &Hold) -> bool {
@@ -1392,7 +1406,10 @@ pub mod fake {
             let phones: Vec<Attached> = state
                 .attached
                 .iter()
-                .filter(|phone| answered.contains(&phone.platform) && scope.includes(&phone.id))
+                .filter(|phone| {
+                    answered.contains(&phone.platform)
+                        && scope.includes_phone(phone.platform, &phone.id)
+                })
                 .cloned()
                 .collect();
             let asked: Vec<String> = phones.iter().map(|phone| phone.id.clone()).collect();

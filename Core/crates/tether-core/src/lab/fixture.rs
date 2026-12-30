@@ -71,7 +71,7 @@ impl PhoneProbe for FixtureProbe {
                 .read()?
                 .phones
                 .into_iter()
-                .filter(|phone| scope.includes(&phone.id))
+                .filter(|phone| scope.includes_phone(phone.platform, &phone.id))
                 .collect(),
             answered: vec![LabPlatform::Ios, LabPlatform::Android],
         })
