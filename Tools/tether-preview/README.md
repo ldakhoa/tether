@@ -34,6 +34,26 @@ without a compiler, simulator or paired device.
 
 ## Run SwiftUI in Codex Cloud
 
+### With an attached preview package
+
+Attach the Tether Preview ZIP to a private Cloud chat with the SwiftUI compiler.
+You can paste this request into the chat.
+
+> Verify the attached package against SHA256SUMS. Use the iPhone and iPad apps
+> and games skill to compile Rounds.swift and serve its verified build on loopback.
+> Follow the Tether README to run the packaged tether-preview with --live,
+> --device iphone-duo, --agent and --reviews private-reviews. Open Tether on
+> the Cloud desktop beside this chat. Leave both sidebars and the bottom toolbar
+> visible. Tap Add point, then Save round. Switch to Partially Open, then Closed.
+> Add a point on the cover and reopen. Check that the first round and the current
+> score both show 1. Use only browser simulators. Keep the desktop private
+> and leave the working tab open.
+
+If the environment lacks the SwiftUI compiler, use the Lakeside command above to
+check the interface. That check doesn't verify a SwiftUI build.
+
+### From the command line
+
 1. Choose a Cloud environment that provides the **iPhone and iPad apps and games**
    skill and SwiftUI compiler. Follow that skill to build [Rounds.swift](Rounds.swift)
    and serve the successful build on loopback. Keep its 64-character build ID.
@@ -49,7 +69,8 @@ without a compiler, simulator or paired device.
 3. Open the printed Tether URL in the **Cloud desktop** browser. In the Cloud
    conversation, open **Desktop** alongside chat. Select **Take over** to interact
    if the agent has control. The browser should show one device and one toolbar.
-   Check the app name and build in **Info**.
+   Check the app name and build in **Info**. The first launch of a large build
+   can take up to two minutes. Wait for the first app image before testing taps.
 4. Tap **Add point** once, then **Save round**. Check that the first row shows one
    point and the current score returns to zero. Change the theme and fold the device.
    Both the score and theme should survive the transition.

@@ -52,7 +52,11 @@ implements the normal browser messages for devices, streams and tools.
 and launches an independent screen. There is no device pairing, OS image, app
 signing or installation on any physical device.
 
-[render.py](render.py) loads the original viewer in Window mode. It measures
+[render.py](render.py) opens the verified viewer in Window mode. Chromium reads
+the original response directly from the preview's build-specific loopback URL.
+This avoids copying a large SwiftUI document through the browser automation
+connection. Startup allows 90 seconds for navigation and 30 for the first
+display. Input keeps its shorter timeout. The renderer then measures
 the app iframe and adjusts the outer viewport until the app has the exact size
 of the chosen display. Only the app rectangle is captured. Tether's toolbars
 stay outside that rectangle. If the viewer cannot fit, the display fails instead
@@ -71,7 +75,10 @@ and shell animator drive the same bottom controls as Live.
 | Partially Open | 130° | 951 × 669 |
 | Closed | 0° | 466 × 678 |
 
-A fold resizes the same app. It preserves SwiftUI state. Mirrored input passes
+A fold resizes the same app. It preserves SwiftUI state. When a fold from rest
+changes displays, Tether finishes pending input and waits for the first frame
+at the new size before turning the 3D model. This keeps a slow resize from
+showing a score left over from the previous visit to that display. Mirrored input passes
 through the current frame geometry into upright app coordinates. A touch from an
 obsolete display revision is ignored. Screenshots are lossless PNGs of the app.
 The Record button saves the mirror. To capture the conversation or toolbar,

@@ -35,7 +35,7 @@ interface Fold {
 
 interface Hooks {
   transitions(): boolean;
-  modelComing(): Promise<void> | null;
+  modelComing(target: number): Promise<void> | null;
   modelPlays(): boolean;
   started(degrees: number, fromRest: boolean): void;
   changed(switched: boolean): void;
@@ -79,7 +79,7 @@ export class DuoHinge {
    * `DemoHost.modelComing`), so that the fold plays in 3D and not as a jump between displays.
    */
   fold(degrees: number): Promise<void> {
-    const coming = this.#fold === null ? this.#hooks.modelComing() : null;
+    const coming = this.#fold === null ? this.#hooks.modelComing(degrees) : null;
     if (!coming) {
       this.#wantedFold = null;
       return this.#foldNow(degrees);

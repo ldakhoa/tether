@@ -3393,6 +3393,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
       pendingPosture={pendingFoldPosture}
       capturingScreenshot={capturingScreenshot}
       canRecord={canRecord}
+      sessionRecordingShortcut={fleet}
       canGoBack={canGoBack}
       recording={isRecordingSelected}
       recordingBusy={recordingBusy}

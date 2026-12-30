@@ -11,7 +11,10 @@ readSource().then(async source => {
     const { prepare, rememberReview, select } = await import('./live.ts');
     prepare(source);
     await import('../themeBoot.ts');
-    const { App } = await import('../App.tsx');
+    const [{ App }] = await Promise.all([
+      import('../App.tsx'),
+      source.agent && import('./agent.ts').then(agent => agent.prepareAgent()),
+    ]);
     const { followDisplayRate } = await import('../lib/displayRate.ts');
     root.render(<CSPProvider disableStyleElements><App onFrozenReview={rememberReview} onSelection={select} /></CSPProvider>);
     followDisplayRate();

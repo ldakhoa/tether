@@ -168,9 +168,13 @@ class PreviewHandler(BaseHTTPRequestHandler):
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if "/licenses.txt" in self.server.files:
             self.send_header("Link", '<./licenses.txt>; rel="license"')
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(data)
+        try:
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+        except ConnectionError:
+            # Closing a tab cancels pending frames and agent polls mid-response.
+            self.close_connection = True
 
     def do_GET(self):
         if self.headers.get("Host") not in self.server.hosts:
@@ -255,7 +259,8 @@ def serve(args, bundle):
         server.agent = None
         if args.live:
             from render import Screens
-            server.screens = Screens(app, url, bundle.read("accessibility.js").decode())
+            # The renderer always uses our own listener, even for an owner portal.
+            server.screens = Screens(app[0], server.build, port, bundle.read("accessibility.js").decode())
         try:
             if args.agent:
                 from agent import Agent

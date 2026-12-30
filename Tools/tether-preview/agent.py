@@ -121,6 +121,13 @@ class Agent:
             raise ValueError("Invalid tab.")
         with self.condition:
             now = time.monotonic()
+            if request.get("action") == "leave":
+                # A reload can release an idle channel immediately. A pending
+                # call must finish or expire against its original tab.
+                if self.client == client and not self.pending:
+                    self.client = None
+                    self.condition.notify_all()
+                return {}
             if request.get("action") == "answer":
                 job = self.pending
                 if (not job or not job.get("sent") or "response" in job or job["client"] != client
@@ -133,11 +140,15 @@ class Agent:
                 raise ValueError("Unknown request.")
             if self.client and client != self.client and (now - self.last_poll < 4 or self.pending):
                 return {"available": False}
+            # Report ownership on the first poll so the toolbar can settle immediately.
+            first = self.client != client
             self.client = client
             self.last_poll = now
             ready = lambda: self.pending is not None and not self.pending.get("sent")
-            if not ready():
+            if not first and not ready():
                 self.condition.wait(timeout=1)
+            if self.client != client:
+                return {"available": False}
             response = {"available": True, "agents": self.connected}
             if ready() and self.pending["client"] == client:
                 self.pending["sent"] = True
