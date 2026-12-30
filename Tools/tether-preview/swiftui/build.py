@@ -367,8 +367,12 @@ def export(token, output, name, device, tether):
         output.mkdir(parents=True)
         for item in bundle.namelist():
             if re.fullmatch(r"assets/[\w.-]+|(THIRD-PARTY-LICENSES|LICENSE)\.txt", item):
+                data = bundle.read(item)
+                # Some hosts give visitors text and pictures only. hosted.js reads this back.
+                if item.endswith(".bin"):
+                    item, data = item + ".b64.txt", base64.b64encode(data)
                 (output / item).parent.mkdir(exist_ok=True)
-                (output / item).write_bytes(bundle.read(item))
+                (output / item).write_bytes(data)
     (output / "index.html").write_text(shell)
     (output / "app.html").write_bytes(viewer)
     (output / "licenses.txt").write_bytes(notices)
