@@ -191,7 +191,8 @@ struct ReviewTests {
             message: "Check booking screen"
         )
         let outcome1Task = Task { await center.requestReview(req1) }
-        try await Task.sleep(for: .milliseconds(20))
+        defer { outcome1Task.cancel() }
+        try await Self.waitForReview { center.pendingRequests == [req1] }
         #expect(center.pendingRequest(for: deviceID)?.id == "req-approve")
         center.answer(req1, in: nil, approved: true)
         let outcome1 = await outcome1Task.value
@@ -207,7 +208,8 @@ struct ReviewTests {
             message: "Check Reserve button"
         )
         let outcome2Task = Task { await center.requestReview(req2) }
-        try await Task.sleep(for: .milliseconds(20))
+        defer { outcome2Task.cancel() }
+        try await Self.waitForReview { center.pendingRequests == [req2] }
 
         let device = DeviceDescriptor(
             id: deviceID,
@@ -219,11 +221,7 @@ struct ReviewTests {
             state: .booted,
             backendID: "fake"
         )
-        let registry = DeviceRegistry(backends: [FakeBackend(devices: [device])])
-        await registry.start()
-        let mirror = MirrorModel(device: device, registry: registry)
-        mirror.connect()
-        try await Task.sleep(for: .milliseconds(60))
+        let mirror = try await Self.connectedMirror(device)
 
         await center.startReview(for: mirror, request: req2)
         let session = try #require(center.session(for: deviceID))
@@ -302,7 +300,7 @@ struct ReviewTests {
         await registry.start()
         let mirror = MirrorModel(device: device, registry: registry)
         mirror.connect()
-        try await Task.sleep(for: .milliseconds(60))
+        try await waitForReview { mirror.reviewSession != nil }
         return mirror
     }
 
@@ -594,8 +592,9 @@ struct ReviewTests {
     }
 
     @Test func aRequestThatArrivedAfterTheSessionWasReplacedIsNotAnsweredWithTheOldReview() async throws {
-        let service = RecordingReviewService()
-        service.saveDelay = .milliseconds(200)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let service = RecordingReviewService(saveGate: gate.stream)
         let center = ReviewCenter(service: service)
         let device = Self.lakesidePhone("DEV-LATER")
         let mirror = try await Self.connectedMirror(device)
@@ -608,7 +607,7 @@ struct ReviewTests {
         ) { $0.text = "Put price on button" }
 
         let submitting = Task { await center.submit(session.submission, mirror: mirror) }
-        try await Task.sleep(for: .milliseconds(60))
+        try await Self.waitForReview { service.startedSaving }
         // The person closes the draft while it is being saved, and an agent asks for a review.
         center.endReview(for: device.id)
         let later = ReviewRequest(
@@ -619,9 +618,11 @@ struct ReviewTests {
             message: "Check the screen again"
         )
         let outcome = Task { await center.requestReview(later) }
-        try await Task.sleep(for: .milliseconds(20))
+        defer { outcome.cancel() }
+        try await Self.waitForReview { center.pendingRequests == [later] }
         #expect(center.pendingRequest(for: device.id)?.id == later.id)
 
+        gate.continuation.finish()
         _ = try #require(await submitting.value)
         // The review that was saved answers nothing the agent asked after it was started.
         #expect(center.pendingRequest(for: device.id)?.id == later.id)
@@ -968,7 +969,6 @@ private final class RecordingReviewService: ReviewService, @unchecked Sendable {
     private let base = InMemoryReviewService()
     private let lock = NSLock()
     private var discardedIDs: [DeviceID] = []
-    private var delay: Duration = .zero
 
     private let saveGate: AsyncStream<Void>?
     private let failSave: Bool
@@ -985,10 +985,6 @@ private final class RecordingReviewService: ReviewService, @unchecked Sendable {
     }
 
     var discarded: [DeviceID] { lock.withLock { discardedIDs } }
-    var saveDelay: Duration {
-        get { lock.withLock { delay } }
-        set { lock.withLock { delay = newValue } }
-    }
 
     var reviewsFolder: URL { base.reviewsFolder }
 
@@ -1003,7 +999,6 @@ private final class RecordingReviewService: ReviewService, @unchecked Sendable {
         if let saveGate {
             for await _ in saveGate { break }
         }
-        try await Task.sleep(for: saveDelay)
         if failSave { throw CocoaError(.fileWriteOutOfSpace) }
         return try await base.saveReview(draft)
     }

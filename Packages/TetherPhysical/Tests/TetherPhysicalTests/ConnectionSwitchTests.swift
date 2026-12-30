@@ -1030,22 +1030,34 @@ struct ConnectionSwitchTests {
 
     /// A foldable's panels come over a display stream of their own, which has no sound either.
     @Test func preferringSoundMovesAFoldablesMirrorBothWays() async throws {
-        let captures = FakeCaptureSource(frame: DisplayFrame(surface: try picture(width: 201, height: 285), sequence: 1))
-        let phone = try await StreamingPhone(capture: captures, stream: FakeStreamSource(size: (704, 1000)), panel: "inner")
+        // This capture produces a single picture. Keep it fresh while the test
+        // waits for each source to put its own picture on the same display.
+        let now = ContinuousClock.now
+        let frame = DisplayFrame(surface: try picture(width: 201, height: 285), sequence: 1)
+        let captures = FakeCaptureSource(frame: frame)
+        let phone = try await StreamingPhone(capture: captures, stream: FakeStreamSource(size: (704, 1000)), panel: "inner") {
+            $0.now = { now }
+        }
         let display = try #require(phone.session.display)
         phone.session.setAudioPreviewEnabled(true)
         #expect(try await phone.reaches { phone.session.mirrorDescription == "HEVC · USB" })
         #expect(captures.openCount == 0)
 
         phone.session.setAudioPreviewEnabled(true, preferred: true)
-        #expect(try await phone.reaches { phone.session.mirrorDescription == "Screen capture · USB" })
+        #expect(try await phone.reaches {
+            phone.session.mirrorDescription == "Screen capture · USB"
+                && display.latestFrame?.surface === frame.surface && captures.last?.previewsAudio == true
+        })
         let capture = try #require(captures.last)
         #expect(capture.previewsAudio)
         #expect(!phone.session.isStreaming)
 
         phone.session.setAudioPreviewEnabled(true, preferred: false)
         #expect(!capture.previewsAudio)
-        #expect(try await phone.reaches { phone.session.mirrorDescription == "HEVC · USB" })
+        #expect(try await phone.reaches {
+            guard let surface = display.latestFrame?.surface else { return false }
+            return phone.session.mirrorDescription == "HEVC · USB" && surface !== frame.surface
+        })
         #expect(captures.openCount == 1)
         #expect(phone.session.display === display)
         await phone.close()
