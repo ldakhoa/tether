@@ -19,7 +19,7 @@ inputs:
 outputs:
   key:
     description: Cache key of the Cargo registry and Core/target
-    value: cargo-v3-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}-${{ inputs.revision }}
+    value: cargo-v4-${{ inputs.toolchain }}-${{ steps.cargo.outputs.setup }}-${{ steps.cargo.outputs.digest }}-${{ inputs.revision }}
   cache-hit:
     description: Whether that cache was restored
     value: ${{ steps.restore.outputs.cache-hit }}
@@ -61,15 +61,20 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        digest=$({
-          git ls-tree -r -z HEAD -- .cargo Core/.cargo Core/Cargo.lock Core/Cargo.toml \
-            Core/crates/*/Cargo.toml Scripts/build-core.sh Scripts/build-remote-core.sh \
+        # Cargo cannot see a change to these scripts, and the flags change every crate.
+        setup=$({
+          git ls-tree -r -z HEAD -- .cargo Core/.cargo Scripts/build-core.sh Scripts/build-remote-core.sh \
             Scripts/lib/cargo-target.sh Scripts/lib/rust-bindings.sh Scripts/lib/workspace-rustc.sh
           printf '%s\0' "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
             "${CARGO_INCREMENTAL:-}" "${CARGO_PROFILE_DEV_DEBUG:-}" "${CARGO_PROFILE_RELEASE_DEBUG:-}" \
             "${CARGO_PROFILE_RELEASE_LTO:-}" "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-}" \
             "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
         } | shasum -a 256 | cut -d ' ' -f 1)
+        digest=$({
+          printf '%s\0' "$setup"
+          git ls-tree -r -z HEAD -- Core/Cargo.lock Core/Cargo.toml Core/crates/*/Cargo.toml
+        } | shasum -a 256 | cut -d ' ' -f 1)
+        echo "setup=$setup" >> "$GITHUB_OUTPUT"
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
     # The cache action reads path again during post-job cleanup. A nested
@@ -94,8 +99,13 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           Core/target
-        key: cargo-v3-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}-${{ inputs.revision }}
-        restore-keys: cargo-v3-${{ inputs.toolchain }}-${{ steps.cargo.outputs.digest }}-
+        key: cargo-v4-${{ inputs.toolchain }}-${{ steps.cargo.outputs.setup }}-${{ steps.cargo.outputs.digest }}-${{ inputs.revision }}
+        # When a manifest or the lock file changed, a pull request starts from the newest build of
+        # main all the same: Cargo knows which crates that concerns. Main starts anew, or what it
+        # saves would gather every version of a dependency there ever was.
+        restore-keys: |
+          cargo-v4-${{ inputs.toolchain }}-${{ steps.cargo.outputs.setup }}-${{ steps.cargo.outputs.digest }}-
+          ${{ github.event_name == 'pull_request' && format('cargo-v4-{0}-{1}-', inputs.toolchain, steps.cargo.outputs.setup) || '' }}
 
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       if: inputs.fleet == 'true'
