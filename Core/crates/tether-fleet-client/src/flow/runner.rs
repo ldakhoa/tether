@@ -24,7 +24,7 @@ mod fleet;
 pub(super) use fleet::run_fleet;
 pub(super) use fleet::supervise_at_interval;
 pub(super) use fleet::{Held, Waited, refused_as, with_device};
-pub use fleet::{external, while_held};
+pub use fleet::{external, external_with_progress, while_held};
 
 #[cfg(test)]
 mod motion_tests;

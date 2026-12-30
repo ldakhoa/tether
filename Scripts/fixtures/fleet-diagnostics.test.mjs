@@ -33,6 +33,15 @@ test('private command, watch and driver output never enters diagnostics', () => 
     ].join('\n')), ['command timeout'])
 })
 
+test('a missing cold read preserves the exact pending seed diagnostic only', () => {
+    const pending = 'worker check: ios network-cache-pending seed'
+    const stderr = pending + '\nError: worker check: ios network-cache resume'
+    assert.deepEqual(suiteDiagnostics(stderr), ['private cache disk count pending at seed'])
+    assert.equal(lastWorkerCheck(stderr), 'worker check: ios network-cache resume')
+    assert.deepEqual(suiteDiagnostics(pending + ' secret'), [])
+    assert.deepEqual(suiteDiagnostics(pending.replace('seed', 'resume')), [])
+})
+
 test('boot progress accepts complete daemon records with fixed stages only', () => {
     const event = stage => JSON.stringify({ event: 'simulator_boot', stage, secret: 'private' })
     const output = ['null', '{', '{"event":"other","stage":"ready"}', event('state'),
@@ -58,11 +67,17 @@ test('only exact CLI milestones and driver stages reach job logs', () => {
     assert.equal(lastWorkerCheck('worker check: background modes secret'), 'worker check: background modes')
     assert.equal(lastWorkerCheck('worker check: runtime grant'), 'worker check: runtime grant')
     for (const stage of ['network-inherited', 'network-http', 'network-cache', 'network-route',
-        'network-cache-directory', 'network-cache-open', 'network-cache-content', 'network-cache-disk']) {
+        'network-cache-directory', 'network-cache-open', 'network-cache-content', 'network-cache-disk',
+        'network-cache-policy', 'network-cache-capacity']) {
         const line = 'worker check: ios ' + stage + ' seed'
         assert.equal(lastWorkerCheck('Error: ' + line), line)
         assert.equal(lastWorkerCheck(line + ' private value'), undefined)
     }
+    const pending = 'worker check: ios network-cache-pending '
+    assert.equal(lastWorkerCheck(pending + 'seed'), pending + 'seed')
+    assert.equal(lastWorkerCheck(pending + 'seed private'), undefined)
+    assert.equal(lastWorkerCheck(pending + 'resume'), undefined)
+    assert.equal(lastWorkerCheck(pending + 'reinstall'), undefined)
     assert.equal(lastWorkerCheck('worker check: ios cookie resume'), 'worker check: ios cookie resume')
     assert.equal(lastWorkerCheck('worker check: ios cookie resume secret'), undefined)
     assert.equal(lastWorkerCheck('worker check: ios microphone denial'), 'worker check: ios microphone denial')

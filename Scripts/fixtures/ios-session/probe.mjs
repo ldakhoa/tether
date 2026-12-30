@@ -75,10 +75,16 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
         let receipt = expected + '-cookie'
         if (privateSet) {
             if (['network-inherited', 'network-http', 'network-cache', 'network-route',
-                'network-cache-directory', 'network-cache-open', 'network-cache-content', 'network-cache-disk'].includes(status)) {
+                'network-cache-directory', 'network-cache-open', 'network-cache-content', 'network-cache-disk',
+                'network-cache-capacity', 'network-cache-policy'].includes(status)) {
                 throw new Error('worker check: ios ' + status + ' ' + mode)
             }
-            receipt += mode === 'seed' ? '-private-network-seeded' : '-private-network-retained'
+            // An exact seed read can precede disk accounting. The two cold processes below
+            // must each recover the entry without another write, whatever the seed reported.
+            if (mode === 'seed' && status === receipt + '-private-network-pending') {
+                console.error('worker check: ios network-cache-pending seed')
+                receipt += '-private-network-pending'
+            } else receipt += mode === 'seed' ? '-private-network-seeded' : '-private-network-retained'
         }
         assert.ok(status === receipt, 'worker check: ios unexpected status ' + mode)
         sim('terminate', app)

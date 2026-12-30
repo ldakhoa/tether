@@ -55,6 +55,7 @@ test('private inventory rejects duplicate, wrong state, unowned or redirected st
 
 const privateReceipt = mode => mode === 'seed'
     ? 'seeded-v2-cookie-private-network-seeded' : 'resumed-v2-cookie-private-network-retained'
+const pending = 'seeded-v2-cookie-private-network-pending'
 
 function privateProbe(t, { sync = () => '0', report = privateReceipt } = {}) {
     const { root, set, row } = fixture(t)
@@ -108,6 +109,51 @@ test('private probe pins the set and checks sync before every launch through rei
         'spawn', 'privacy', 'privacy', 'privacy', 'get_app_container', 'sync', 'launch', 'terminate', 'install', 'get_app_container', 'sync', 'launch', 'terminate'])
 })
 
+test('a shared login cannot use a pending private seed receipt', async t => {
+    const { row } = fixture(t)
+    const shared = { ...row, name: 'TetherTest-Flow-01234567-abc' }
+    const sandbox = join(row.dataPath, 'Containers', 'Data', 'Application', 'sandbox')
+    mkdirSync(join(sandbox, 'Documents'), { recursive: true })
+    const calls = []
+    function execute(_, [, command]) {
+        calls.push(command)
+        if (command === 'get_app_container') return sandbox
+        if (command === 'launch') writeFileSync(join(sandbox, 'Documents', 'seed'), pending)
+        return ''
+    }
+    await assert.rejects(checkLogin(id, shared.name, { devices: { ios: [shared] } }, execute),
+        { message: 'worker check: ios unexpected status seed' })
+    assert.deepEqual(calls, ['bootstatus', 'install', 'get_app_container', 'launch'])
+})
+
+test('a private seed without a disk count needs two cold cache reads', async t => {
+    const { commands, launches, run } = privateProbe(t, {
+        report: mode => mode === 'seed' ? pending : privateReceipt(mode),
+    })
+    await run()
+    assert.deepEqual(launches, ['seed', 'resume', 'reinstall'])
+    assert.deepEqual(commands.filter(command => ['install', 'launch', 'terminate'].includes(command)),
+        ['install', 'launch', 'terminate', 'launch', 'terminate', 'install', 'launch', 'terminate'])
+})
+
+for (const phase of ['resume', 'reinstall']) {
+    for (const [receipt, reason] of [
+        [pending, 'unexpected status'],
+        ['network-cache', 'network-cache'],
+        ['network-cache-content', 'network-cache-content'],
+        ['network-cache-policy', 'network-cache-policy'],
+    ]) {
+        test('a pending private seed cannot cover ' + reason + ' on ' + phase, async t => {
+            const { commands, launches, run } = privateProbe(t, {
+                report: mode => mode === 'seed' ? pending : mode === phase ? receipt : privateReceipt(mode),
+            })
+            await assert.rejects(run(), { message: 'worker check: ios ' + reason + ' ' + phase })
+            assert.deepEqual(launches, phase === 'resume' ? ['seed', 'resume'] : ['seed', 'resume', 'reinstall'])
+            assert.equal(commands.at(-1), 'launch')
+        })
+    }
+}
+
 for (const [name, sync, expected] of [
     ['enabled', () => '1', []],
     ['missing', () => { throw new Error('private path') }, []],
@@ -148,6 +194,10 @@ for (const [mode, result, failure] of [
     ['seed', 'network-cache-directory', 'network-cache-directory'],
     ['seed', 'network-cache-open', 'network-cache-open'],
     ['seed', 'network-cache-disk', 'network-cache-disk'],
+    ['seed', 'network-cache-policy', 'network-cache-policy'],
+    ['seed', 'network-cache-capacity', 'network-cache-capacity'],
+    ['seed', 'network-cache-pending', 'unexpected status'],
+    ['seed', pending + ' private', 'unexpected status'],
     ['seed', 'network-cache-disk private', 'unexpected status'],
     ['resume', 'network-cache-content', 'network-cache-content'],
     ['seed', 'seeded-v2-cookie-private', 'unexpected status'],

@@ -97,8 +97,10 @@ static BOOL checkLoginCookie(BOOL seed) {
             };
             if (privateNetwork && [receipt hasSuffix:@"-private"]) {
                 dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                    NSString *failure = checkPrivateNetwork(seed);
-                    finish(failure ?: [receipt stringByAppendingString:seed ? @"-network-seeded" : @"-network-retained"]);
+                    BOOL counted;
+                    NSString *failure = checkPrivateNetwork(seed, &counted);
+                    NSString *suffix = seed ? (counted ? @"-network-seeded" : @"-network-pending") : @"-network-retained";
+                    finish(failure ?: [receipt stringByAppendingString:suffix]);
                 });
             } else {
                 finish(receipt);
