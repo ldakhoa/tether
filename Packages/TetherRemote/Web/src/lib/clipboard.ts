@@ -236,8 +236,9 @@ function write(
 // may refuse the page its clipboard (no permission, or no secure context); the page then shows
 // the text in a sheet to paste into or copy from by hand.
 
-import type { RemoteResult } from '../types.ts';
-import { parseJSON } from './tools.ts';
+import { errorMessage, type Orientation, type RemoteResult } from '../types.ts';
+import { parseJSON, replyText } from './tools.ts';
+import type { ClipboardSheet } from '../components/ClipboardDialog.tsx';
 
 /** The tool that puts text on the device's pasteboard (`insert: false` leaves it there). */
 export const SEND_CLIPBOARD_TOOL = 'paste_text';
@@ -298,3 +299,71 @@ export const clipboardNotice = {
   nothingToGet: (device: string) => `${device}’s pasteboard holds no text.`,
   received: (device: string) => `Copied ${device}’s pasteboard to the clipboard.`,
 };
+
+/** Both Copy Screen and the screenshot preview may outlive the original
+ * view. Do not touch the clipboard or a preview until its reply is current. */
+export async function deliverScreenshot(
+  current: () => boolean,
+  request: () => Promise<RemoteResult>,
+  accept: (blob: Blob, orientation: Orientation) => Promise<void>,
+): Promise<void> {
+  if (!current()) return;
+  const result = await request();
+  if (!current()) return;
+  if (result.type !== 'screenshot') throw new Error('Tether sent no picture.');
+  await accept(new Blob([result.png], { type: 'image/png' }), result.orientation);
+}
+
+/** The toolbar and its fallback sheet share one selection. Browser permission
+ * and the device reply can both outlive it, including on a failed request. */
+export function toolbarClipboard({ current, name, call, show, say, clipboard = browserClipboard }: {
+  current: () => boolean;
+  name: string;
+  call: (tool: string, args?: Record<string, unknown>) => Promise<RemoteResult>;
+  show: (sheet: ClipboardSheet) => void;
+  say: (message: string) => void;
+  clipboard?: () => TextClipboard | null;
+}) {
+  async function sendText(text: string) {
+    if (!current()) return;
+    try {
+      const result = await call(SEND_CLIPBOARD_TOOL, sendClipboardArguments(text));
+      if (!current()) return;
+      replyText(result, 'pasteboard reply');
+      say(clipboardNotice.sent(name));
+    } catch (error) {
+      if (current()) say(`Could not send the clipboard. ${errorMessage(error)}`);
+    }
+  }
+
+  async function send() {
+    if (!current()) return;
+    const read = await readClipboard(clipboard());
+    if (!current()) return;
+    if ('refused' in read) show({ mode: 'send' });
+    else if (!read.text) say(clipboardNotice.nothingToSend);
+    else await sendText(read.text);
+  }
+
+  async function get() {
+    if (!current()) return;
+    try {
+      const result = await call(GET_CLIPBOARD_TOOL);
+      if (!current()) return;
+      const text = pasteboardTextFrom(result);
+      if (text === null) return say(clipboardNotice.nothingToGet(name));
+      const copied = await writeClipboard(clipboard(), text);
+      if (!current()) return;
+      if (copied) say(clipboardNotice.received(name));
+      else show({ mode: 'get', text });
+    } catch (error) {
+      if (current()) say(`Could not get the clipboard. ${errorMessage(error)}`);
+    }
+  }
+
+  async function copy(text: string) {
+    return current() && await writeClipboard(clipboard(), text) && current();
+  }
+
+  return { send, get, sendText, copy };
+}

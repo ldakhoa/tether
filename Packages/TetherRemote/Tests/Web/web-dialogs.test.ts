@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import test from 'node:test';
+import { PageSessions } from '../../Web/src/lib/pageSessions.ts';
 
 const web = createRequire(new URL('../../Web/package.json', import.meta.url));
 const ts = web('typescript');
@@ -29,6 +30,8 @@ const hooks = registerHooks({
 const { DialogHeader, DialogFooter } = await import(dialog);
 const { DestructiveButton } = await import(shared);
 const { ShutdownDialog } = await import(source('components/ShutdownDialog'));
+const { TypeTextDialog } = await import(source('components/TypeTextDialog'));
+const { MediaInput, useMediaImport } = await import(source('components/MediaImport'));
 const { PowerCycleDialog } = await import(source('components/PowerCycleDialog'));
 hooks.deregister();
 
@@ -63,6 +66,153 @@ test('a pending Type Text request leaves Cancel available without allowing a sec
   const busy = html(h(DialogFooter, { action: 'Type', ready: true, busyLabel: 'Typing…', cancelWhileBusy: true }));
   assert.match(busy, /<button type="button" class="push-button">Cancel<\/button>/);
   assert.match(busy, /<button type="submit"[^>]*disabled[^>]*>Type<\/button>/);
+});
+
+test('a cancelled Type Text draft belongs only to the device and hold that opened it', async t => {
+  const { document } = await import('./standInDom.ts');
+  const { act } = web('react');
+  const { createRoot } = web('react-dom/client');
+  const create = document.createElement;
+  t.mock.method(document, 'createElement', (tag: string) => {
+    const element = create(tag);
+    element.focus = () => {};
+    element.showModal = () => { element.open = true; };
+    element.close = () => { element.open = false; };
+    return element;
+  });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  t.after(() => act(async () => root.unmount()));
+  const field = () => host.querySelector('[aria-label="Text to type"]');
+  const button = (label: string) => host.all((node: { textContent: string }) => node.textContent === label)[0];
+  const submit = () => act(async () => field().props.onKeyDown({ key: 'Enter', ctrlKey: true, preventDefault() {} }));
+  const sent: string[] = [];
+  let open = false, current = true;
+  const render = (owner: string) => root.render(h(TypeTextDialog, {
+    owner, open, deviceName: 'Test phone', current: () => current,
+    onSend: async (text: string) => {
+      sent.push(text);
+      return text === 'ready' ? { refusal: null, keep: false } : { refusal: 'No field has focus.', keep: true };
+    },
+    onClose: () => { open = false; render(owner); },
+  }));
+  for (const owner of ['first', 'second', 'replacement']) {
+    await act(async () => { open = true; render(owner); });
+    assert.equal(field().props.value, '');
+    await act(async () => field().props.onChange({ target: { value: owner } }));
+    await submit();
+    assert.equal(field().props.value, owner);
+    assert.match(host.textContent, /No field has focus/);
+    await act(async () => button('Cancel').props.onClick());
+    assert.equal(open, false);
+  }
+  await act(async () => { open = true; render('fresh'); });
+  await act(async () => field().props.onChange({ target: { value: 'ready' } }));
+  const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const paste = Promise.withResolvers<string>();
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: () => paste.promise } });
+  t.after(() => {
+    if (saved) Object.defineProperty(navigator, 'clipboard', saved);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  });
+  await act(async () => {
+    const waiting = button('Paste').props.onClick();
+    current = false; // Permission changed before the roster redrew the dialog.
+    paste.resolve('old clipboard');
+    await waiting;
+  });
+  assert.equal(field().props.value, 'ready');
+  await submit();
+  assert.deepEqual(sent, ['first', 'second', 'replacement']);
+  current = true;
+  await submit();
+  assert.equal(open, false);
+  assert.equal(sent.at(-1), 'ready');
+});
+
+test('Import Media keeps the original selection through the file chooser and every chunk', async t => {
+  const { document } = await import('./standInDom.ts');
+  const { act } = web('react');
+  const host = document.createElement('div');
+  const root = web('react-dom/client').createRoot(host);
+  t.after(() => act(async () => root.unmount()));
+  const events = new Map();
+  const sent: unknown[] = [];
+  const sessions = new PageSessions();
+  let pause: Promise<void> | undefined;
+  const connection = {
+    protocolVersion: 15, isConnected: true, send: () => true,
+    on(key, callback) { events.set(key, callback); return () => events.delete(key); },
+    async request(build) {
+      const { deviceId, offset } = build(sent.length + 1);
+      sent.push([deviceId, offset]);
+      await pause;
+      return { type: 'done' };
+    },
+  };
+  t.after(sessions.attach(connection, assert.fail));
+  const list = registrationId => events.get('devices')({ devices: [{ id: 'A', registrationId }, { id: 'B' }] });
+  const grant = () => events.get('deviceSessions')({
+    sessions: ['A', 'B'].map(deviceId => ({ deviceId, holder: { kind: 'you' }, sinceMs: 42 })),
+  });
+  list('first');
+  grant();
+  let media;
+  function Stage({ id }) {
+    media = useMediaImport(connection, id, assert.fail);
+    return h(MediaInput, { media });
+  }
+  const render = id => act(async () => root.render(h(Stage, { id })));
+  // Synchronous in-memory slices with a promise at the same boundary as a
+  // browser file read. A turn drains the promises without waiting for I/O.
+  const bytes = new Uint8Array(300_000);
+  const file = {
+    name: 'sample.png', size: bytes.length,
+    slice: (start: number, end: number) => ({ async arrayBuffer() { return bytes.slice(start, end).buffer; } }),
+  };
+  const input = () => host.querySelector('[id="media-input"]').props;
+  const choose = () => input().onClick({ preventDefault: assert.fail });
+  const finish = () => act(async () => {
+    input().onChange({ target: { files: [file] } });
+    await new Promise(resolve => setImmediate(resolve));
+  });
+  await render('A');
+  choose();
+  await render('B');
+  await finish();
+  assert.deepEqual(sent, []);
+  await render('A');
+  choose();
+  list('second');
+  await render('A');
+  await finish();
+  assert.deepEqual(sent, []);
+  choose();
+  await finish();
+  assert.deepEqual(sent, [['A', 0], ['A', 262144]]);
+  await act(async () => {
+    const reading = media.importMedia([file]);
+    list('third');
+    await reading;
+  });
+  assert.equal(sent.length, 2, 'a guest changed before the first file read finished');
+  await render('A');
+  const waiting = Promise.withResolvers<void>();
+  pause = waiting.promise;
+  await act(async () => {
+    const upload = media.importMedia([file, file]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(sent.at(-1), ['A', 0]);
+    events.get('sessionEnded')({ deviceId: 'A', atMs: 42, reason: { kind: 'expired' } });
+    grant();
+    waiting.resolve();
+    await upload;
+  });
+  assert.equal(sent.length, 3, 'no late second chunk or next file on a replacement hold');
+  await render('A');
+  choose();
+  await finish();
+  assert.deepEqual(sent.slice(3), [['A', 0], ['A', 262144]]);
 });
 
 test('erase and delete show a warning, restart and ordinary confirmation keep the primary action', () => {

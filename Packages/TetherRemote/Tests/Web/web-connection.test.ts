@@ -267,6 +267,114 @@ test('a new personal hold in the same millisecond cannot reuse the old draft key
   assert.notEqual(a, b);
 });
 
+for (const kept of [false, true]) {
+  test('a replacement registration invalidates only its own pending copy on a ' + (kept ? 'kept' : 'direct') + ' connection', async t => {
+    const { connection, start, sent } = harness(t);
+    const page = new PageSessions();
+    t.after(page.attach(connection, () => {}));
+    const socket = await start();
+    const list = (registrationId: string | null, name = 'Phone') => socket.deliver({
+      type: 'devices',
+      devices: [...(registrationId === null ? [] : [{ id: 'A', name, state: 'booted', registrationId }]),
+        { id: 'B', name: 'Other', state: 'booted' }],
+    });
+    const report = () => {
+      if (kept) socket.deliver({ type: 'deviceSessions',
+        sessions: ['A', 'B'].map(deviceId => ({ deviceId, holder: { kind: 'you' }, sinceMs: 42 })) });
+    };
+    const copy = (deviceId: string) => {
+      const promise = connection.request(requestId => ({
+        type: 'callTool', requestId, deviceId, tool: 'copy_selection', argumentsJson: '{}',
+      }));
+      const requestId = sent.at(-1).requestId;
+      const reply = () => socket.deliver({ type: 'reply', requestId,
+        result: { type: 'tool', text: '{"copied":true,"text":"example"}' } });
+      return { promise, reply };
+    };
+    list('first');
+    report();
+    const sibling = page.controlKey('B');
+    const first = page.controlKey('A');
+    assert.ok(first && sibling);
+    const stops: string[] = [];
+    t.after(page.followControl('A', first, () => stops.push('A')));
+    t.after(page.followControl('B', sibling, () => stops.push('B')));
+    const rename = copy('A');
+    list('first', 'Renamed');
+    rename.reply();
+    assert.equal((await rename.promise).type, 'tool');
+    assert.equal(page.controlKey('A'), first);
+    assert.deepEqual(stops, []);
+    const stale = copy('A');
+    const valid = copy('B');
+    list('second');
+    report();
+    stale.reply();
+    await assert.rejects(stale.promise, /Open this device/);
+    assert.deepEqual(stops, ['A']);
+    const second = page.controlKey('A');
+    assert.ok(second && second !== first);
+    assert.equal(page.screenshotKey('A'), second);
+    const removed = copy('A');
+    list(null);
+    list('second');
+    removed.reply();
+    await assert.rejects(removed.promise, /Open this device/);
+    assert.notEqual(page.controlKey('A'), second);
+    assert.equal(page.controlKey('B'), sibling);
+    valid.reply();
+    assert.equal((await valid.promise).type, 'tool');
+    const fresh = copy('A');
+    fresh.reply();
+    assert.equal((await fresh.promise).type, 'tool');
+    assert.deepEqual(stops, ['A']);
+  });
+}
+
+test('a terminal notice blocks text and links before the roster catches up', async t => {
+  const { connection, start, sent } = harness(t);
+  const sessions = new PageSessions();
+  t.after(sessions.attach(connection, () => {}));
+  const socket = await start();
+  const ask = (deviceId: string, tool: string) =>
+    connection.request(requestId => ({ type: 'callTool', requestId, deviceId, tool, argumentsJson: '{}' }));
+  const reply = () => socket.deliver({ type: 'reply', requestId: sent.at(-1).requestId,
+    result: { type: 'tool', text: '{"text":"example"}' } });
+  const succeeds = async (id: string, tool: string) => {
+    const before = sent.length;
+    const pending = ask(id, tool);
+    assert.equal(sent.length, before + 1);
+    assert.equal(sent.at(-1).deviceId, id);
+    reply();
+    assert.equal((await pending).type, 'tool');
+  };
+  socket.deliver({ type: 'devices', devices: [{ id: 'A' }, { id: 'B' }] });
+  await succeeds('A', 'type_text'); // A direct connection without a session roster.
+  const report = () => socket.deliver({ type: 'deviceSessions',
+    sessions: ['A', 'B'].map(deviceId => ({ deviceId, holder: { kind: 'you' }, sinceMs: 42 })) });
+  report();
+  const old = sessions.controlKey('A');
+  const pending = ask('A', 'get_pasteboard');
+  socket.deliver({ type: 'sessionEnded', deviceId: 'A', atMs: 42, reason: { kind: 'expired' } });
+  reply();
+  await assert.rejects(pending, /Open this device/);
+  for (const tool of ['paste_text', 'get_pasteboard', 'type_text', 'copy_selection', 'open_url']) {
+    const before = sent.length;
+    const denied = ask('A', tool);
+    assert.equal(sent.length, before);
+    await assert.rejects(denied, /Open this device/);
+    await succeeds('B', tool);
+  }
+  report(); // A replacement in the same millisecond.
+  assert.notEqual(sessions.controlKey('A'), old);
+  await succeeds('A', 'paste_text');
+  const opening = ask('A', 'open_url');
+  socket.deliver({ type: 'devices', devices: [{ id: 'A', registrationId: 'replacement' }, { id: 'B' }] });
+  reply();
+  await assert.rejects(opening, /Open this device/);
+  await succeeds('A', 'open_url');
+});
+
 test('a folded display sends input only for its own active device and stream', async t => {
   const { connection, start, sent } = harness(t);
   const sessions = new PageSessions();

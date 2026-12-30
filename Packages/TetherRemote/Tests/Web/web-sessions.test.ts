@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { PageSessions } from '../../Web/src/lib/pageSessions.ts';
+import { deliverScreenshot, toolbarClipboard } from '../../Web/src/lib/clipboard.ts';
 import {
   SessionBook,
   ShownDevicesSender,
@@ -382,6 +383,153 @@ test('an end notice stops input before the new roster, but leaves a newer grant 
   report(first, other);
   assert.ok(page.controlKey(A));
   assert.notEqual(page.controlKey(A), key);
+});
+
+test('screenshots follow the view grant, including standalone and an agent watched without control', t => {
+  const { page, emit, report, detach } = control(15);
+  t.after(detach);
+  emit('devices', { devices: [{ id: A, name: 'Phone' }] });
+  const standalone = page.screenshotKey(A);
+  assert.ok(standalone);
+  assert.equal(page.controlKey(A), standalone);
+  report();
+  assert.equal(page.screenshotKey(A), null, 'do not acquire a free device');
+  const person = { deviceId: A, holder: { kind: 'person' as const, name: 'Ana' }, sinceMs: NOW };
+  report(person);
+  assert.equal(page.screenshotKey(A), null);
+  const owner = { ...person, holder: { kind: 'you' as const } };
+  report(owner, person);
+  assert.equal(page.screenshotKey(A), null);
+  assert.equal(page.controlKey(A), null);
+  report({ ...owner, waitingMsLeft: 500 });
+  assert.equal(page.screenshotKey(A), null);
+  report(owner);
+  const mine = page.screenshotKey(A);
+  assert.ok(mine && mine !== standalone);
+  assert.equal(page.controlKey(A), mine);
+  page.streamEnded(A, 'Live video disabled');
+  assert.equal(page.screenshotKey(A), mine);
+  page.streamEnded(A, null);
+  const agent = { ...person, holder: { kind: 'agent' as const }, takeoverId: 'offer-a' };
+  report(agent);
+  const watching = page.screenshotKey(A);
+  assert.ok(watching && watching !== mine);
+  assert.equal(page.controlKey(A), null);
+  report({ ...agent }, { ...owner, deviceId: B });
+  assert.equal(page.screenshotKey(A), watching);
+  report({ ...agent, takeoverId: 'offer-b' });
+  assert.notEqual(page.screenshotKey(A), watching);
+  emit('disconnected');
+  assert.equal(page.screenshotKey(A), null);
+});
+
+test('Copy Screen dispatch and delivery stay with the original selection and view', async t => {
+  const { page, emit, report, detach } = control(15);
+  t.after(detach);
+  emit('devices', { devices: [{ id: A, name: 'Phone' }, { id: B, name: 'Other' }] });
+  const owner = { deviceId: A, holder: { kind: 'you' as const }, sinceMs: NOW };
+  const agent = { ...owner, holder: { kind: 'agent' as const }, takeoverId: 'offer' };
+  const answer = { type: 'screenshot' as const, png: new Uint8Array([1, 2]), orientation: 'portrait' as const };
+  for (const change of ['same', 'watch', 'selection', 'notice', 'replacement', 'takeover', 'disconnect']) {
+    let selected = A;
+    report(change === 'watch' || change === 'takeover' ? agent : owner);
+    const grant = page.screenshotKey(A);
+    assert.ok(grant);
+    const writes: Blob[] = [];
+    let requests = 0;
+    const copy = () => deliverScreenshot(
+      () => selected === A && page.screenshotKey(A) === grant,
+      async () => { requests++; return answer; },
+      async blob => { writes.push(blob); },
+    );
+    const pending = copy();
+    if (change === 'same') report({ ...owner });
+    if (change === 'selection') selected = B;
+    if (change === 'notice') emit('sessionEnded', { deviceId: A, atMs: NOW, reason: { kind: 'expired' } });
+    if (change === 'replacement') { report(); report(owner); }
+    if (change === 'takeover') report(owner);
+    if (change === 'disconnect') emit('disconnected');
+    await pending;
+    if (change === 'same' || change === 'watch') {
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].type, 'image/png');
+      assert.deepEqual(new Uint8Array(await writes[0].arrayBuffer()), answer.png);
+    } else {
+      await copy();
+      assert.equal(writes.length, 0, change);
+    }
+    assert.equal(requests, 1, change);
+  }
+});
+
+test('Send and Get Clipboard keep the original hold through browser permission, tool replies and fallback sheets', async t => {
+  const { page, emit, report, detach } = control(15);
+  t.after(detach);
+  emit('devices', { devices: [{ id: A, name: 'Phone' }] });
+  const grant = () => report({ deviceId: A, holder: { kind: 'you' }, sinceMs: NOW });
+  const end = () => emit('sessionEnded', { deviceId: A, atMs: NOW, reason: { kind: 'expired' } });
+  const calls: object[] = [], sheets: object[] = [];
+  const notices: string[] = [], writes: string[] = [];
+  let allowed = true;
+  const actions = () => {
+    const key = page.controlKey(A);
+    assert.ok(key);
+    return toolbarClipboard({
+      name: 'Phone',
+      current: () => page.controlKey(A) === key,
+      call: async (tool, args) => {
+        calls.push({ tool, args });
+        return { type: 'tool', text: '{"text":"from device"}', isError: false, images: [], truncated: false };
+      },
+      clipboard: () => allowed ? {
+        readText: async () => 'from browser',
+        writeText: async text => { writes.push(text); },
+      } : null,
+      show: sheet => sheets.push(sheet),
+      say: text => notices.push(text),
+    });
+  };
+  grant();
+  const first = actions();
+  await first.send();
+  await first.get();
+  assert.deepEqual(calls, [
+    { tool: 'paste_text', args: { text: 'from browser', insert: false } },
+    { tool: 'get_pasteboard', args: undefined },
+  ]);
+  assert.deepEqual(writes, ['from device']);
+  assert.equal(notices.length, 2);
+  allowed = false;
+  await first.send();
+  await first.get();
+  assert.deepEqual(sheets, [{ mode: 'send' }, { mode: 'get', text: 'from device' }]);
+  await first.sendText('manually entered');
+  assert.deepEqual(calls.at(-1), { tool: 'paste_text', args: { text: 'manually entered', insert: false } });
+  allowed = true;
+  assert.equal(await first.copy('from sheet'), true);
+  const updates: (string | null)[] = [];
+  t.after(page.subscribeControls(() => updates.push(page.controlKey(A))));
+  for (const permission of [false, true]) {
+    allowed = permission;
+    const before = actions();
+    const count = calls.length;
+    const send = before.send();
+    const get = before.get();
+    end(); // Both answers are in flight, and the old roster still says 'you'.
+    assert.equal(updates.at(-1), null);
+    if (permission) grant(); // Same timestamp, different hold before either answer.
+    await Promise.all([send, get]);
+    await before.sendText('previous sheet');
+    assert.equal(await before.copy('previous sheet'), false);
+    assert.deepEqual(calls.slice(count), [{ tool: 'get_pasteboard', args: undefined }]);
+    assert.deepEqual(writes, ['from device', 'from sheet']);
+    assert.equal(sheets.length, 2);
+    assert.equal(notices.length, 3);
+    if (!permission) grant();
+    assert.ok(updates.at(-1));
+  }
+  await actions().send();
+  assert.equal(notices.length, 4, 'only a new request can use the replacement hold');
 });
 
 test('Take Control requests a fresh picture only after the host confirms the new holder', async () => {

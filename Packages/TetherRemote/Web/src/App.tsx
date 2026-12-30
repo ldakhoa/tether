@@ -162,15 +162,11 @@ import { TypeTextDialog } from './components/TypeTextDialog.tsx';
 import { ClipboardDialog } from './components/ClipboardDialog.tsx';
 import type { ClipboardSheet } from './components/ClipboardDialog.tsx';
 import {
-  GET_CLIPBOARD_TOOL,
-  SEND_CLIPBOARD_TOOL,
   browserClipboard,
   canGetClipboard,
   canSendClipboard,
-  clipboardNotice,
-  pasteboardTextFrom,
-  readClipboard,
-  sendClipboardArguments,
+  deliverScreenshot,
+  toolbarClipboard,
   writeClipboard,
 } from './lib/clipboard.ts';
 import { ViewInspector } from './components/ViewInspector.tsx';
@@ -476,10 +472,9 @@ function RemoteApp() {
     touchStore.setEnabled(showTouches);
   }, [touchStore, showTouches]);
   const [capturesKeyboard, setCapturesKeyboard] = useState(false);
-  const [typeTextOpen, setTypeTextOpen] = useState(false);
-  /** The device the Open URL box is open for. */
-  const [openURLDevice, setOpenURLDevice] = useState<Device | null>(null);
-  const [clipboardSheet, setClipboardSheet] = useState<ClipboardSheet | null>(null);
+  const [typingFor, setTypingFor] = useState<string | null>(null);
+  const [openURLFor, setOpenURLFor] = useState<string | null>(null);
+  const [clipboardSheet, setClipboardSheet] = useState<{ owner: string; sheet: ClipboardSheet } | null>(null);
   // The device whose Shut Down is waiting to be confirmed.
   const [shutdownAsked, setShutdownAsked] = useState<string | null>(null);
   const [cycleAsked, setCycleAsked] = useState<{ id: string; kind: CycleKind } | null>(null);
@@ -1391,22 +1386,51 @@ function RemoteApp() {
   const ended = ending || endedHere || Boolean(selectedDevice && pageSessions.keepsSessions && endedStreams.has(selectedDevice.id));
   const controlReady = Boolean(liveDevice && control.ready && !ended);
   const canShakeSelected = controlReady && Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');
-  const clipboardTarget = useRef<{ deviceId: string } | null>(null);
-  const clipboardDeviceId = controlReady && liveDevice ? liveDevice.id : null;
+  const liveDeviceRegistration = normalizeDeviceRegistration(liveDevice?.registrationId);
+  const viewedId = liveDevice?.id ?? null;
+  const viewGrant = useSyncExternalStore(pageSessions.subscribeControls,
+    () => viewedId && pageSessions.screenshotKey(viewedId));
+  // Returning to a selection must not resume a request begun before leaving
+  // it. Watching an agent allows a screenshot but never typing or flow capture.
+  const screenTarget = useMemo(() => viewedId && viewGrant ? {
+    deviceId: viewedId, grant: viewGrant, registration: liveDeviceRegistration,
+  } : null, [viewedId, viewGrant, liveDeviceRegistration]);
+  const activeScreenTarget = useRef(screenTarget);
   useLayoutEffect(() => {
-    clipboardTarget.current = clipboardDeviceId ? { deviceId: clipboardDeviceId } : null;
+    activeScreenTarget.current = screenTarget;
+    return () => { activeScreenTarget.current = null; };
+  }, [screenTarget]);
+  const screenCurrent = () => !!screenTarget && screenTarget === activeScreenTarget.current
+    && selectedIdRef.current === screenTarget.deviceId && !gridActiveRef.current
+    && pageSessions.screenshotKey(screenTarget.deviceId) === screenTarget.grant
+    && devicesRef.current.some(device => device.id === screenTarget.deviceId && device.state === 'booted'
+      && normalizeDeviceRegistration(device.registrationId) === screenTarget.registration);
+  const controlTarget = controlReady && screenTarget && pageSessions.controlKey(screenTarget.deviceId) === screenTarget.grant
+    ? screenTarget : null;
+  const controlOwner = controlTarget && JSON.stringify(controlTarget);
+  const activeControlTarget = useRef(controlTarget);
+  useLayoutEffect(() => {
+    activeControlTarget.current = controlTarget;
     setClipboardSheet(null);
-    return () => { clipboardTarget.current = null; };
-  }, [clipboardDeviceId, holder?.sinceMs]);
-  const captureKey = liveDevice && controlReady && !canvasActive && mirrorView.deviceId === liveDevice.id
-    && mirrorView.status === 'live' && mirrorView.info
-    ? JSON.stringify([liveDevice.id, holder?.sinceMs]) : null;
+    setTypingFor(null);
+    setOpenURLFor(null);
+    return () => { activeControlTarget.current = null; };
+  }, [controlTarget]);
+  const controlCurrent = () => !!controlTarget && controlTarget === activeControlTarget.current && screenCurrent()
+    && pageSessions.controlKey(controlTarget.deviceId) === controlTarget.grant;
+  const captureKey = liveDevice && !canvasActive && mirrorView.deviceId === liveDevice.id
+    && mirrorView.status === 'live' && mirrorView.info ? controlOwner : null;
   // Keep microphone ownership tied to the stream and session, including when
   // a new session reuses the same stream ID.
-  const microphoneStream = captureKey ? mirrorView.info?.streamId : undefined;
+  const captureStream = captureKey ? mirrorView.info?.streamId : undefined;
   const microphoneStreams = useSyncExternalStore(pageMicrophone.available.subscribe, pageMicrophone.available.getSnapshot);
   const microphoneStatus = useSyncExternalStore(pageMicrophone.status.subscribe, pageMicrophone.status.getSnapshot);
-  useLayoutEffect(() => () => pageMicrophone.stop(), [microphoneStream, captureKey]);
+  const captureCurrent = () => controlCurrent() && !canvasActiveRef.current && captureStream !== undefined
+    && mirrorRef.current?.deviceId === liveDevice?.id && mirrorRef.current?.streamId === captureStream;
+  useLayoutEffect(() => {
+    if (captureStream === undefined || !controlTarget) return;
+    return pageSessions.followControl(controlTarget.deviceId, controlTarget.grant, () => pageMicrophone.stop());
+  }, [captureStream, controlTarget]);
   useLayoutEffect(() => {
     if (captureSession && captureKey !== captureSession) setCaptureSession(null);
   }, [captureKey, captureSession]);
@@ -1468,7 +1492,7 @@ function RemoteApp() {
     ? mirrorView.capabilities
     : undefined;
   // The device photos and videos go to, when the live mirror's device takes them.
-  const mediaDeviceId = mirrorView.status === 'live' && liveDevice?.id === mirrorView.deviceId
+  const mediaDeviceId = controlTarget && mirrorView.status === 'live' && liveDevice?.id === mirrorView.deviceId
     && liveDevice && acceptsMedia(liveDevice) ? liveDevice.id : null;
   const appInstall = useAppInstall(connectionRef.current, toolNameSet, fleetTarget);
   /** Installs files on a device by its ID, when that device is running. */
@@ -1798,37 +1822,48 @@ function RemoteApp() {
   }, [showToast]);
 
   const screenshotUrlRef = useRef<string[]>([]);
-  const takeScreenshot = useCallback(async () => {
-    const device = selectedDeviceRef.current;
+  const requestScreen = (accept: Parameters<typeof deliverScreenshot>[2]) => {
     const connection = connectionRef.current;
-    if (!device || !connection) return;
+    if (!screenTarget || !connection) {
+      showToast('Open this device again to take a screenshot.');
+      return;
+    }
+    return deliverScreenshot(screenCurrent, () => connection.request(requestId => ({
+      type: 'screenshot', requestId, deviceId: screenTarget.deviceId,
+    })), accept);
+  };
+  const takeScreenshot = async () => {
+    if (!liveDevice) return;
     setCapturingScreenshot(true);
     try {
-      const result = await connection.request((requestId) => ({
-        type: 'screenshot', requestId, deviceId: device.id,
-      }));
-      if (result.type !== 'screenshot') throw new Error('Tether sent no picture.');
-      for (const old of screenshotUrlRef.current) URL.revokeObjectURL(old);
-      const blob = new Blob([result.png], { type: 'image/png' });
-      const url = URL.createObjectURL(blob);
-      const frame = mirrorRef.current?.screenshotFrame(result.orientation) ?? null;
-      const framedBlob = frame ? await framedScreenshotPNG(blob, frame).catch(() => null) : null;
-      const framed = framedBlob ? { url: URL.createObjectURL(framedBlob), blob: framedBlob } : null;
-      screenshotUrlRef.current = framed ? [url, framed.url] : [url];
-      setScreenshot({ url, blob, deviceName: device.name, filename: screenshotName(device.name), framed });
+      await requestScreen(async (blob, orientation) => {
+        const frame = mirrorRef.current?.screenshotFrame(orientation) ?? null;
+        const framedBlob = frame ? await framedScreenshotPNG(blob, frame).catch(() => null) : null;
+        if (!screenCurrent()) return;
+        for (const old of screenshotUrlRef.current) URL.revokeObjectURL(old);
+        const url = URL.createObjectURL(blob);
+        const framed = framedBlob ? { url: URL.createObjectURL(framedBlob), blob: framedBlob } : null;
+        screenshotUrlRef.current = framed ? [url, framed.url] : [url];
+        setScreenshot({ url, blob, deviceName: liveDevice.name, filename: screenshotName(liveDevice.name), framed });
+      });
     } catch (error) {
-      showToast(`No screenshot. ${errorMessage(error)}`);
+      if (screenCurrent()) showToast(`No screenshot. ${errorMessage(error)}`);
     } finally {
       setCapturingScreenshot(false);
     }
-  }, [showToast]);
+  };
 
-  const closeScreenshot = useCallback(() => {
+  const clearScreenshot = useCallback(() => {
     for (const old of screenshotUrlRef.current) URL.revokeObjectURL(old);
     screenshotUrlRef.current = [];
     setScreenshot(null);
+  }, []);
+  useLayoutEffect(clearScreenshot, [clearScreenshot, screenTarget]);
+  const closeScreenshot = useCallback(() => {
+    if (!screenshotUrlRef.current.length) return;
+    clearScreenshot();
     focusStage();
-  }, [focusStage]);
+  }, [clearScreenshot, focusStage]);
 
   const recordingDevice = fleet && liveDevice
     && mayShow(sessionsSnapshot.byDevice.get(liveDevice.id)) ? liveDevice : null;
@@ -2077,7 +2112,6 @@ function RemoteApp() {
   // The same device may be handed back to this browser while the inspector is
   // open, or a booted guest may be replaced under the same ID. Never carry a
   // list, draft, recovery, ref, comment or pending request into a new guest or hold.
-  const liveDeviceRegistration = normalizeDeviceRegistration(liveDevice?.registrationId);
   const reviewOwner = liveDevice && reviewControlKey && canReview
     ? reviewOwnerKey({
         hostId,
@@ -2675,11 +2709,12 @@ function RemoteApp() {
     setDesignTools((prev) => (prev.measuring || prev.magnifying ? { ...prev, measuring: false, magnifying: false } : prev));
   }, []);
 
-  const sendText = useCallback(async (text: string) => {
-    const mirror = mirrorRef.current;
+  const sendText = async (text: string) => {
     const connection = connectionRef.current;
-    const deviceId = mirror?.deviceId;
-    if (!deviceId || !connection || !text) return { refusal: null, keep: false };
+    const deviceId = controlTarget?.deviceId;
+    if (!deviceId || !connection || !text || !controlCurrent() || mirrorRef.current?.deviceId !== deviceId) {
+      return { refusal: 'Open this device again to type.', keep: false };
+    }
     return sendTypedText(text, {
       device: devicesRef.current.find((entry) => entry.id === deviceId),
       protocolVersion: connection.protocolVersion,
@@ -2687,80 +2722,32 @@ function RemoteApp() {
       callTool: (typed) => connection.request((requestId) => callToolMessage(requestId, deviceId, 'type_text', { text: typed })),
       sendInput: (typed) => connection.send({ type: 'text', deviceId, text: typed }),
     });
-  }, []);
+  };
 
-  const copyScreen = useCallback(async () => {
-    const device = selectedDeviceRef.current;
-    const connection = connectionRef.current;
-    if (!device || !connection) return;
+  const copyScreen = async () => {
+    if (!liveDevice) return;
     if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
       showToast('This browser cannot copy images to the clipboard.');
       return;
     }
     try {
-      const result = await connection.request((requestId) => ({
-        type: 'screenshot', requestId, deviceId: device.id,
-      }));
-      if (result.type !== 'screenshot') throw new Error('Tether sent no picture.');
-      const blob = new Blob([result.png], { type: 'image/png' });
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      showToast(`Copied ${device.name}’s screen.`);
+      await requestScreen(async blob => {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        if (screenCurrent()) showToast(`Copied ${liveDevice.name}’s screen.`);
+      });
     } catch (error) {
-      showToast(`Could not copy screen. ${errorMessage(error)}`);
+      if (screenCurrent()) showToast(`Could not copy screen. ${errorMessage(error)}`);
     }
-  }, [showToast]);
+  };
 
-  // Send Clipboard: the browser's clipboard text onto the device's pasteboard, without pasting.
-  const sendTextToPasteboard = useCallback(async (text: string) => {
-    const device = selectedDeviceRef.current;
-    const connection = connectionRef.current;
-    if (!device || !connection || clipboardTarget.current?.deviceId !== device.id) return;
-    try {
-      const result = await connection.request((requestId) =>
-        callToolMessage(requestId, device.id, SEND_CLIPBOARD_TOOL, sendClipboardArguments(text)));
-      replyText(result, 'pasteboard reply');
-      showToast(clipboardNotice.sent(device.name));
-    } catch (error) {
-      showToast(`Could not send the clipboard. ${errorMessage(error)}`);
-    }
-  }, [showToast]);
-
-  const sendClipboard = useCallback(async () => {
-    const target = clipboardTarget.current;
-    if (!target) return;
-    const read = await readClipboard(browserClipboard());
-    if (target !== clipboardTarget.current) return;
-    if ('refused' in read) {
-      setClipboardSheet({ mode: 'send' });
-    } else if (!read.text) {
-      showToast(clipboardNotice.nothingToSend);
-    } else {
-      await sendTextToPasteboard(read.text);
-    }
-  }, [sendTextToPasteboard, showToast]);
-
-  // Get Clipboard: the device pasteboard's text onto the browser's clipboard.
-  const getClipboard = useCallback(async () => {
-    const device = selectedDeviceRef.current;
-    const connection = connectionRef.current;
-    const target = clipboardTarget.current;
-    if (!device || !connection || target?.deviceId !== device.id) return;
-    try {
-      const result = await connection.request((requestId) =>
-        callToolMessage(requestId, device.id, GET_CLIPBOARD_TOOL, {}));
-      if (clipboardTarget.current !== target) return;
-      const text = pasteboardTextFrom(result);
-      if (text === null) {
-        showToast(clipboardNotice.nothingToGet(device.name));
-      } else if (await writeClipboard(browserClipboard(), text)) {
-        showToast(clipboardNotice.received(device.name));
-      } else if (clipboardTarget.current === target) {
-        setClipboardSheet({ mode: 'get', text });
-      }
-    } catch (error) {
-      showToast(`Could not get the clipboard. ${errorMessage(error)}`);
-    }
-  }, [showToast]);
+  const textConnection = connectionRef.current;
+  const clipboard = controlOwner && controlTarget && liveDevice && textConnection && toolbarClipboard({
+    name: liveDevice.name,
+    current: controlCurrent,
+    call: (tool, args) => textConnection.request(requestId => callToolMessage(requestId, controlTarget.deviceId, tool, args)),
+    show: sheet => setClipboardSheet({ owner: controlOwner, sheet }),
+    say: showToast,
+  });
 
   const [unlocking, setUnlocking] = useState(false);
   const requestUnlock = useCallback(async () => {
@@ -3261,12 +3248,12 @@ function RemoteApp() {
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [gridActive, capturesKeyboard, canShakeSelected, shake]);
 
-  const showOpenURL = useCallback(() => {
-    const device = selectedDeviceRef.current;
-    const refusal = openURLRefusal(device);
+  const showOpenURL = () => {
+    const refusal = openURLRefusal(selectedDevice);
     if (refusal) showToast(refusal);
-    else if (device) setOpenURLDevice(device);
-  }, [showToast]);
+    else if (!controlCurrent()) showToast('Open this device again to send a link.');
+    else setOpenURLFor(controlOwner);
+  };
 
   // The toolbar's shortcuts. They are taken before the screen's own key handling, so they act on
   // the page while the keyboard is captured, as the Mac app's menu keys do.
@@ -3360,8 +3347,8 @@ function RemoteApp() {
     held: selectedHeld,
     openURL: canOpenURL ? showOpenURL : undefined,
     speaker,
-    shareMicrophone: microphoneStatus === 'off' && microphoneStream && microphoneStreams.has(microphoneStream)
-      ? () => void pageMicrophone.toggle(microphoneStream)
+    shareMicrophone: microphoneStatus === 'off' && captureStream && microphoneStreams.has(captureStream)
+      ? () => { if (captureCurrent()) void pageMicrophone.toggle(captureStream); }
       : undefined,
     reviewing: reviewingCurrentScreen,
     review: reviewOwner !== null ? () => (reviewActive ? endReview() : startReview()) : undefined,
@@ -3548,15 +3535,16 @@ function RemoteApp() {
             showsFrame={showsFrame}
             onToggleFrame={toggleFrame}
             showTouches={showTouches}
-            onCaptureFlow={captureKey && !captureSession && !automatic ? () => setCaptureSession(captureKey) : undefined}
+            onCaptureFlow={captureKey && !captureSession && !automatic
+              ? () => { if (captureCurrent()) setCaptureSession(captureKey); } : undefined}
             onToggleShowTouches={toggleShowTouches}
             onImportMedia={mediaDeviceId && (connectionRef.current?.protocolVersion ?? 0) >= 5
-              ? () => mediaInputRef.current?.click()
+              ? () => { if (controlCurrent()) mediaInputRef.current?.click(); }
               : undefined}
             onAddApps={liveDevice && appInstall.available && !appInstall.busy
               ? () => appInstall.choose(liveDevice)
               : undefined}
-            onOpenTypeText={() => setTypeTextOpen(true)}
+            onOpenTypeText={() => controlCurrent() ? setTypingFor(controlOwner) : showToast('Open this device again to type.')}
             canGoBack={canGoBack}
             onGoBack={() => void goBack()}
             canHideKeyboard={canHideKeyboard}
@@ -3574,8 +3562,8 @@ function RemoteApp() {
             muting={Boolean(selectedDevice && mutingIds.has(selectedDevice.id))}
             onToggleMute={() => void toggleMute()}
             onCopyScreen={() => void copyScreen()}
-            onSendClipboard={canSendClipboardNow && clipboardDeviceId ? () => void sendClipboard() : undefined}
-            onGetClipboard={canGetClipboardNow && clipboardDeviceId ? () => void getClipboard() : undefined}
+            onSendClipboard={canSendClipboardNow && clipboard ? () => void clipboard.send() : undefined}
+            onGetClipboard={canGetClipboardNow && clipboard ? () => void clipboard.get() : undefined}
             canInspectViews={canInspect}
             onInspectViews={openViewInspector}
             onPressButton={pressButton}
@@ -4020,30 +4008,37 @@ function RemoteApp() {
       />
 
       <OpenURLDialog
-        device={openURLDevice}
+        key={`open-url:${controlOwner}`}
+        device={controlOwner && openURLFor === controlOwner ? liveDevice : null}
         onClose={() => {
-          setOpenURLDevice(null);
+          if (!controlCurrent()) return;
+          setOpenURLFor(null);
           focusStage();
         }}
-        onOpen={(device, url) => openURL(callDeviceTool, device.id, url)}
-        onOpened={(device) => showToast(openedMessage(device.name))}
-        onLateFailure={showToast}
+        onOpen={(device, url) => controlCurrent() && device.id === controlTarget?.deviceId
+          ? openURL(callDeviceTool, device.id, url)
+          : Promise.resolve('Open this device again to send a link.')}
+        onOpened={device => { if (controlCurrent()) showToast(openedMessage(device.name)); }}
+        onLateFailure={message => { if (controlCurrent()) showToast(message); }}
       />
 
       <TypeTextDialog
-        open={typeTextOpen}
+        open={!!controlOwner && typingFor === controlOwner}
+        owner={controlOwner}
+        current={controlCurrent}
         deviceName={selectedDevice?.name ?? 'Device'}
-        onClose={() => setTypeTextOpen(false)}
+        onClose={() => setTypingFor(null)}
         onSend={sendText}
       />
 
-      <ClipboardDialog
-        sheet={clipboardSheet}
+      {clipboard && <ClipboardDialog
+        key={`clipboard:${controlOwner}`}
+        sheet={clipboardSheet && clipboardSheet.owner === controlOwner ? clipboardSheet.sheet : null}
         deviceName={selectedDevice?.name ?? 'Device'}
-        onClose={() => setClipboardSheet(null)}
-        onSend={(text) => void sendTextToPasteboard(text)}
-        onCopy={(text) => writeClipboard(browserClipboard(), text)}
-      />
+        onClose={() => { if (controlCurrent()) setClipboardSheet(null); }}
+        onSend={text => void clipboard.sendText(text)}
+        onCopy={clipboard.copy}
+      />}
     </RequestMarks.Provider>
     </MacTooltipProvider>
     </GlassAppearance.Provider>
