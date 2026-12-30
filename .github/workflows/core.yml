@@ -155,9 +155,14 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             Core/target
-          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          # No cache has this name, so the newest one is found.
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
+            core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-
             core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Reuse the crates this pull request did not change
+        if: github.event_name == 'pull_request'
+        run: python3 -B Scripts/ci/source_times.py restore
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: github.event_name != 'pull_request'
@@ -197,7 +202,7 @@ jobs:
           CHECKS: ${{ steps.checks.outcome }}
         run: python3 -B Scripts/ci/overlap_tests.py left
 
-  # Builds only when the dependencies changed or the cache is gone.
+  # Builds only what changed since the last one, and nothing when Core/ is as it was.
   linux-cache:
     name: Keep the pull requests' Linux cache
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -212,7 +217,10 @@ jobs:
           persist-credentials: false
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
-      - name: Look for a cache of these dependencies
+      - name: Identify the sources
+        id: core
+        run: echo "tree=$(git rev-parse HEAD:Core)" >> "$GITHUB_OUTPUT"
+      - name: Look for a cache of these sources
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -222,13 +230,26 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             Core/target
-          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-${{ steps.core.outputs.tree }}
+      # Only from the same dependencies, or the cache would gather every version there ever was.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-${{ steps.core.outputs.tree }}
+          restore-keys: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-
+      # With the same arguments, or Cargo would build again on the pull request.
       - name: Compile what Scripts/check.sh compiles
         if: steps.cache.outputs.cache-hit != 'true'
-        working-directory: Core
         run: |
-          cargo clippy --locked -j 4 --workspace --all-targets
-          cargo test --locked -j 4 --workspace --no-run
+          python3 -B Scripts/ci/source_times.py restore
+          (cd Core && cargo clippy --locked -j 4 --workspace --all-targets -- -D warnings)
+          (cd Core && cargo test --locked -j 4 --workspace --no-run)
+          python3 -B Scripts/ci/source_times.py record
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.cache.outputs.cache-hit != 'true'
         with:
@@ -237,4 +258,4 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             Core/target
-          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-${{ steps.core.outputs.tree }}
