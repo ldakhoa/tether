@@ -28,6 +28,13 @@ test('the foldable uses the layouts that Tether starts and names', () => {
   assert.equal(writeLayout(choose('tablet')), '?device=tablet&orientation=portrait');
 });
 
+test('a phone gets the whole page unless a device was chosen', () => {
+  assert.equal(writeLayout(readLayout('', 390)), '?device=window');
+  assert.equal(readLayout('', 1200).device, 'phone');
+  assert.equal(readLayout('?device=foldable', 390).device, 'foldable');
+  assert.equal(readLayout(displaySearch('?device=window'), 1200).device, 'window');
+});
+
 test('a device fits its space without growing past its real size', () => {
   assert.equal(fitScale({ width: 400, height: 800 }, { width: 2000, height: 2000 }), 1);
   assert.equal(fitScale({ width: 400, height: 800 }, { width: 400, height: 400 }), 0.5);

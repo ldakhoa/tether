@@ -45,6 +45,7 @@ as long.
 
 The viewer has an iPhone, an iPad and a foldable, which Tether shows as iPhone Duo. Changing,
 rotating or folding the device keeps the app's state. **Reload App** starts the same build over.
+**Full window** gives the app the whole page, and a phone starts with it.
 
 ## Share the page without a server
 

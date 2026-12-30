@@ -5,17 +5,19 @@ const TABLET = { width: 820, height: 1180 };
 const COVER = { width: 466, height: 678 };
 const INNER = { width: 669, height: 951 };
 
-export function readLayout(search) {
+// On a phone the app fills the page: a drawn iPhone would only make it smaller. `width` is the page's.
+export function readLayout(search, width = Infinity) {
   const params = new URLSearchParams(search);
-  const device = params.get('device');
+  const device = params.get('device') ?? (width < 500 ? 'window' : 'phone');
   return {
-    device: ['phone', 'tablet', 'foldable'].includes(device) ? device : 'phone',
+    device: ['phone', 'tablet', 'foldable', 'window'].includes(device) ? device : 'phone',
     landscape: (params.get('orientation') ?? '').startsWith('landscape'),
     folded: device === 'foldable' && params.get('fold') === 'folded',
   };
 }
 
 export function writeLayout({ device, landscape, folded }) {
+  if (device === 'window') return '?device=window';
   const params = new URLSearchParams({ device, orientation: landscape ? 'landscapeLeft' : 'portrait' });
   if (device === 'foldable') params.set('fold', folded ? 'folded' : 'open');
   return '?' + params;
@@ -41,19 +43,21 @@ export function fitScale(size, space) {
 }
 
 export function startViewer() {
-  let layout = readLayout(location.search);
+  let layout = readLayout(location.search, innerWidth);
   const find = id => document.getElementById(id);
   const stage = find('stage'), body = find('device'), screen = find('app');
 
   function draw() {
-    const size = screenSize(layout);
-    const bezel = 24;
+    const full = layout.device === 'window';
+    const size = full ? { width: stage.clientWidth, height: stage.clientHeight } : screenSize(layout);
+    const bezel = full ? -16 : 24;
     const scale = fitScale({ width: size.width + bezel, height: size.height + bezel },
       { width: stage.clientWidth - 16, height: stage.clientHeight - 16 });
     Object.assign(screen.style, { width: size.width + 'px', height: size.height + 'px' });
     body.style.transform = `translate(-50%, -50%) scale(${scale})`;
     body.dataset.device = layout.device;
     find('model').value = layout.device;
+    find('rotate').hidden = full;
     find('fold').hidden = layout.device !== 'foldable';
     find('fold').textContent = layout.folded ? 'Unfold' : 'Fold';
   }
@@ -76,4 +80,5 @@ export function startViewer() {
   find('reload').addEventListener('click', () => report(true));
   new ResizeObserver(draw).observe(stage);
   draw();
+  if (layout.device === 'window') report(false);
 }

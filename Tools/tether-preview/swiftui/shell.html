@@ -15,12 +15,14 @@ body { display: flex; flex-direction: column; font: 13px system-ui; background: 
 #device:not([data-device=phone]) { border-radius: 36px }
 #app { position: relative; overflow: hidden; border-radius: 50px; background: Canvas }
 #device:not([data-device=phone]) #app { border-radius: 24px }
+#device[data-device=window] { padding: 0; box-shadow: none }
+#device[data-device=window], #device[data-device=window] #app { border-radius: 0 }
 #status { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; padding: 24px; text-align: center; white-space: pre-wrap; pointer-events: none }
 </style>
 </head>
 <body>
 <div id="controls" role="toolbar" aria-label="Device">
-<select id="model" aria-label="Model"><option value="phone">iPhone</option><option value="tablet">iPad</option><option value="foldable">Foldable</option></select>
+<select id="model" aria-label="Model"><option value="phone">iPhone</option><option value="tablet">iPad</option><option value="foldable">Foldable</option><option value="window">Full window</option></select>
 <button id="rotate" type="button">Rotate</button>
 <button id="fold" type="button" hidden>Fold</button>
 <button id="reload" type="button">Reload App</button>
