@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { uprightToNative } from '../../Web/src/demo/geometry.ts';
 import { selectedDevice, target } from '../../Web/src/preview/agent.ts';
 import { audit, describe, type Snapshot } from '../../Web/src/preview/elements.ts';
-import { display, pointer } from '../../Web/src/preview/screen.ts';
+import { display, pointer, Screen } from '../../Web/src/preview/screen.ts';
+import { ScreenNetwork } from '../../Web/src/preview/network.ts';
 import { inspectorTabs } from '../../Web/src/lib/tools.ts';
 import { previewEvent, previewRequest, previewTabs, recentEvents } from '../../Web/src/preview/diagnostics.ts';
 import {
@@ -25,6 +26,46 @@ test('the inner screen is upright, the cover is portrait and taps round trip thr
     const native = uprightToNative(upright, orientation);
     assert.deepEqual(pointer('began', native, orientation), { action: 'pointer', phase: 'began', ...upright });
   }
+});
+
+test('a fold finishes old input before drawing the next display and refuses taps on the old layout', async (t) => {
+  const screen = new Screen({ kind: 'swift', name: 'Rounds', build: 'a', reviewToken: null }, new ScreenNetwork());
+  const inner = display('duo', true, 'portrait');
+  const cover = display('duo', false, 'portrait');
+  const events: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, request: { body: string }) => {
+    const { action, width } = JSON.parse(request.body);
+    events.push(action + ' ' + width);
+    return new Response(new Uint8Array([1, 2, 3]));
+  });
+  const input = screen.request(inner.size, { action: 'tap' });
+  const ready = screen.prepare(cover);
+  assert.equal(screen.preparing, true);
+  await assert.rejects(screen.request(inner.size, { action: 'tap' }), /changing displays/);
+  await Promise.all([input, ready]);
+  assert.deepEqual(events, ['tap 951', 'frame 466']);
+  assert.deepEqual(screen.takeFrame(cover.size), new Uint8Array([1, 2, 3]));
+  assert.equal(screen.preparing, false);
+  assert.equal(screen.takeFrame(cover.size), undefined);
+  await screen.prepare(cover);
+  assert.equal(screen.takeFrame(inner.size), undefined);
+});
+
+test('a cancelled or failed display change leaves the running screen usable', async (t) => {
+  const screen = new Screen({ kind: 'swift', name: 'Rounds', build: 'a', reviewToken: null }, new ScreenNetwork());
+  const cover = display('duo', false, 'portrait');
+  let ok = true;
+  t.mock.method(globalThis, 'fetch', async () => new Response('picture', { status: ok ? 200 : 503 }));
+  const pending = screen.prepare(cover);
+  screen.takeFrame();
+  await pending;
+  assert.equal(screen.takeFrame(cover.size), undefined);
+  ok = false;
+  await assert.rejects(screen.prepare(cover), /installed build/);
+  assert.equal(screen.preparing, false);
+  ok = true;
+  const jpeg = await screen.request(cover.size, { action: 'frame' });
+  assert.equal(await jpeg.text(), 'picture');
 });
 
 test('agents can only act on one selected, running simulator, even with duplicate names', () => {

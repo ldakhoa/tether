@@ -1,7 +1,7 @@
 import { DuoHinge } from '../demo/hinge.ts';
 import { nowUs } from '../demo/localProtocol.ts';
 import { loadDuoShells } from '../demo/shellLibrary.ts';
-import type { DuoShellAnimator } from '../demo/duoShells.ts';
+import { displayFor, type DuoShellAnimator } from '../demo/duoShells.ts';
 import type { Orientation, Size } from '../types.ts';
 import { requestedAppearance } from '../demo/storage.ts';
 import { LOG_LIMIT, type LogEntry } from '../lib/tools.ts';
@@ -38,16 +38,20 @@ export class PreviewDevice {
     this.orientation = sim.landscape ? 'landscapeRight' : 'portrait';
     this.hinge = new DuoHinge({
       transitions: animate,
-      modelComing: () => this.model?.loading ?? null,
+      modelComing: angle => this.#beforeFold(angle),
       modelPlays: () => Boolean(this.animator),
-      started: angle => this.animator?.fold(angle),
+      started: (angle, fromRest) => {
+        if (!fromRest) this.#cancelFrame();
+        this.animator?.fold(angle);
+      },
       changed: switched => {
+        const first = switched ? this.screen?.takeFrame(this.display.size) : undefined;
         if (switched) {
           this.sim.folded = !this.hinge.inner;
           persist();
         }
         for (const stream of this.streams) {
-          if (switched) stream.format();
+          if (switched) stream.format(first);
           stream.posture();
         }
       },
@@ -57,6 +61,27 @@ export class PreviewDevice {
 
   get duo() { return this.sim.model === 'duo'; }
   get display() { return display(this.sim.model, this.hinge.inner, this.orientation); }
+
+  #cancelFrame() {
+    if (this.screen?.preparing) {
+      this.screen.takeFrame();
+      this.wake();
+    }
+  }
+
+  #beforeFold(angle: number) {
+    const loading = this.model?.loading ?? null;
+    const inner = displayFor(angle, this.hinge.inner ? 'inner' : 'cover') === 'inner';
+    if (inner === this.hinge.inner || !this.screen || !this.streams.size) {
+      this.#cancelFrame();
+      return loading;
+    }
+    const frame = this.screen.prepare(display(this.sim.model, inner, this.orientation));
+    return Promise.all([loading, frame]).then(() => {}, error => {
+      this.wake();
+      throw error;
+    });
+  }
 
   log(message: string) {
     this.logs.push(previewEvent(message));
@@ -187,9 +212,18 @@ export class Stream {
     };
   }
 
-  format() {
+  format(first?: Uint8Array) {
     this.send({ type: 'streamFormat', info: this.info() });
+    if (first) this.#present(first.slice(), nowUs());
     this.wake();
+  }
+
+  #present(data: Uint8Array, captureTimeUs: number) {
+    this.send({
+      type: 'videoFrame', streamId: this.id, sequence: ++this.#sequence, captureTimeUs,
+      keyframe: true, parameterSets: [], data,
+    });
+    if (this.#sequence === 1) this.posture();
   }
 
   posture() {
@@ -212,7 +246,7 @@ export class Stream {
     const { device } = this;
     const { screen, display } = device;
     const revision = device.hinge.displayRevision;
-    if (!device.streams.has(this)) return;
+    if (!device.streams.has(this) || screen?.preparing) return;
     this.#pending = true;
     this.#again = false;
     try {
@@ -222,11 +256,7 @@ export class Stream {
       if (!device.streams.has(this) || screen !== device.screen || revision !== device.hinge.displayRevision
         || display.orientation !== device.display.orientation) return;
       this.#failures = 0;
-      this.send({
-        type: 'videoFrame', streamId: this.id, sequence: ++this.#sequence, captureTimeUs,
-        keyframe: true, parameterSets: [], data,
-      });
-      if (this.#sequence === 1) this.posture();
+      this.#present(data, captureTimeUs);
     } catch {
       if (++this.#failures >= 3) {
         const reason = 'Could not render this build. Check the Tether Preview server and restart the simulator.';

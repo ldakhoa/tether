@@ -75,7 +75,10 @@ and shell animator drive the same bottom controls as Live.
 | Partially Open | 130° | 951 × 669 |
 | Closed | 0° | 466 × 678 |
 
-A fold resizes the same app. It preserves SwiftUI state. Mirrored input passes
+A fold resizes the same app. It preserves SwiftUI state. When a fold from rest
+changes displays, Tether finishes pending input and waits for the first frame
+at the new size before turning the 3D model. This keeps a slow resize from
+showing a score left over from the previous visit to that display. Mirrored input passes
 through the current frame geometry into upright app coordinates. A touch from an
 obsolete display revision is ignored. Screenshots are lossless PNGs of the app.
 The Record button saves the mirror. To capture the conversation or toolbar,

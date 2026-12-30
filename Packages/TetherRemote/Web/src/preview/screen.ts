@@ -13,6 +13,7 @@ export function display(model: DeviceSize, inner: boolean, rotation: Orientation
 }
 
 export type Display = ReturnType<typeof display>;
+interface PreparedFrame { size: Size; data?: Uint8Array }
 
 export function pointer(phase: string, point: Point, orientation: Orientation) {
   return { action: 'pointer', phase, ...nativeToUpright(point, orientation) };
@@ -50,10 +51,42 @@ export class Screen {
   #network: ScreenNetwork;
   #tail = Promise.resolve();
   #closed = false;
+  #turn?: PreparedFrame;
 
   constructor(app: Source, network: ScreenNetwork) { this.#app = app; this.#network = network; }
 
+  get preparing() { return !!this.#turn; }
+
+  // Unlike the Live sample, a running Swift app cannot draw two layouts at once.
+  // Finish queued input, resize once and hold the first new frame for the hinge.
+  // Until it switches, an old stream or tap must not resize the viewer back.
+  async prepare(display: Display) {
+    const turn: PreparedFrame = { size: display.size };
+    this.#turn = turn;
+    try {
+      const jpeg = await this.#request(display.size, { action: 'frame' });
+      if (this.#turn !== turn) return;
+      turn.data = await nativeFrame(jpeg, display);
+      if (this.#closed) throw new Error('The app stopped during the fold.');
+    } catch (error) {
+      if (this.#turn !== turn) return;
+      this.#turn = undefined;
+      throw error;
+    }
+  }
+
+  takeFrame(size?: Size) {
+    const turn = this.#turn;
+    this.#turn = undefined;
+    return turn && turn.size.width === size?.width && turn.size.height === size.height ? turn.data : undefined;
+  }
+
   request(size: Size, command: Record<string, unknown>) {
+    if (this.preparing) return Promise.reject(new Error('Wait for the Duo to finish changing displays.'));
+    return this.#request(size, command);
+  }
+
+  #request(size: Size, command: Record<string, unknown>) {
     const run = async () => {
       if (this.#closed) throw new Error('The app is no longer running.');
       const start = performance.now();
