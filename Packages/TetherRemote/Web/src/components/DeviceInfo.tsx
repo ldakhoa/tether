@@ -1,6 +1,7 @@
 // Device Info & Session inspector tab matching Tether Mac's Info pane: hardware & OS metadata,
 // active foldable posture, screen resolution, live stream metrics, and Reconnect / Start / Shut Down.
 
+import { InfoRow } from './InspectorRows.tsx';
 import { Popover } from '@base-ui/react/popover';
 import { Check, Copy, Info, Loader2, Play, Power, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -130,27 +131,6 @@ function useDisplayPixels(
 function identifierLabel(device: Device): string {
   if (device.platform !== 'android') return 'UDID';
   return device.kind === 'emulator' ? 'AVD Name' : 'ADB Serial';
-}
-
-function InfoRow({ label, value, mono = false, action }: {
-  label: string;
-  value: string;
-  mono?: boolean;
-  action?: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-baseline justify-between gap-3 py-2 px-3">
-      <span className="text-[12px] text-primary flex-none">{label}</span>
-      <div className="flex items-center justify-end gap-1.5 min-w-0">
-        <span
-          className={`text-right text-secondary select-text ${mono ? 'break-all font-mono text-[10.5px]' : 'break-words text-[12px] tabular-nums'}`}
-        >
-          {value}
-        </span>
-        {action}
-      </div>
-    </div>
-  );
 }
 
 /**

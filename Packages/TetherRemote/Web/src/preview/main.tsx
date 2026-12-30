@@ -1,19 +1,21 @@
 // A separate entry point. This page never pairs, opens a device socket or loads a native tool.
+import '../themeBoot.ts';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CSPProvider } from '@base-ui/react/csp-provider';
-import { X } from 'lucide-react';
+import { LOG_LIMIT, type LogEntry } from '../lib/tools.ts';
+import { usePanelWidth } from '../ui/usePanelWidth.ts';
 import { DEFAULT_DESIGN_TOOLS, DesignSurface, MeasureLayer } from '../components/DesignSurface.tsx';
-import { DesignToolsPopover } from '../components/DesignToolsPopover.tsx';
+import { DesignToolsContent, DesignToolsPopover } from '../components/DesignToolsPopover.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { ZoomButtons } from '../components/ZoomButtons.tsx';
 import { zoomInScale, zoomOutScale } from '../lib/frame.ts';
 import { isEditableTarget } from '../lib/shortcuts.ts';
-import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
-import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip, MacTooltipProvider } from '../ui/MacTooltip.tsx';
 import type { DesignToolsState, Rect, Size } from '../types.ts';
-import { PreviewReview, ReviewNotes } from './PreviewReview.tsx';
+import { ReviewNotes, usePreviewReview } from './PreviewReview.tsx';
+import { PreviewInspector, PreviewSettings } from './PreviewInspector.tsx';
+import { previewEvent, type LogLevel } from './diagnostics.ts';
 import { displaySearch, layoutFor, reloadSearch, type DeviceSize, type Sheet, type Source } from './preview.ts';
 import icon from '../favicon.png';
 import './preview.css';
@@ -47,13 +49,17 @@ function Workspace({ source }: { source: Source }) {
   const [device, setDevice] = useState<DeviceSize>('phone');
   const [landscape, setLandscape] = useState(false);
   const [frame, setFrame] = useState(true);
-  const [inspector, showInspector] = useState(() => matchMedia('(min-width: 940px)').matches);
+  const [inspector, showInspector] = useState(() => matchMedia('(min-width: 700px)').matches);
+  const [activeTab, showTab] = useState('settings');
+  const [inspectorWidth, resizeInspector] = usePanelWidth('inspector', 'tether.preview.inspectorWidth');
+  const [running, setRunning] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [compact, setCompact] = useState(() => matchMedia('(max-width: 560px)').matches);
   const [zoom, setZoom] = useState<number | null>(null);
   const [locked, lockSize] = useState<Size | null>(null);
   const [tools, setTools] = useState(DEFAULT_DESIGN_TOOLS);
   const [reviewing, setReviewing] = useState(false);
-  const [editId, setEditId] = useState<string | null>(null);
   const [sheets, setSheets] = useState<Record<string, Sheet>>({});
   const [search, setSearch] = useState(() => swift ? displaySearch(location.search) : '');
   const [generation, restart] = useState(0);
@@ -91,7 +97,25 @@ function Workspace({ source }: { source: Source }) {
   const label = swift ? 'SwiftUI viewer' : device === 'phone' ? 'iPhone' : 'iPad';
   const sheetKey = [generation, label, dimensions].join('/');
   const sheet = sheets[sheetKey] ?? { layout: swift ? label + search : label, viewport, notes: [] };
-  const interacting = !reviewing && !tools.measuring;
+  const busy = reviewing || tools.measuring || loading;
+  const interacting = running && !busy;
+
+  function log(message: string, level?: LogLevel) {
+    const entry = previewEvent(message, level);
+    setLogs(previous => [...previous.slice(1 - LOG_LIMIT), entry]);
+  }
+
+  function rotate() {
+    setLandscape(!landscape);
+    resize(null);
+    log(landscape ? 'Rotated to portrait.' : 'Rotated to landscape.');
+  }
+
+  function quit() {
+    setRunning(false);
+    setError('');
+    log('Quit preview.', 'notice');
+  }
 
   function changeTools(patch: Partial<DesignToolsState>) {
     setTools(prev => ({ ...prev, ...patch }));
@@ -102,35 +126,49 @@ function Workspace({ source }: { source: Source }) {
     setZoom(next);
   }
 
-  function markUp(id: string | null) {
+  function markUp() {
     changeTools({ measuring: false });
     if (swift) lockSize(viewport);
     setZoom(null);
     stage.current?.scrollTo(0, 0);
-    setEditId(id);
+    showTab('review');
     setReviewing(true);
-    if (!matchMedia('(min-width: 940px)').matches) showInspector(false);
+    showInspector(matchMedia('(min-width: 700px)').matches);
+    log('Started markup.');
   }
 
   function finishReview() {
     setReviewing(false);
-    if (sheet.notes.length) showInspector(true);
+    if (sheet.notes.length) { showTab('review'); showInspector(true); }
     else if (swift) lockSize(null);
   }
 
+  const review = usePreviewReview({
+    sheet, reviewing, onStart: markUp, onDone: finishReview,
+    onChange: notes => setSheets(prev => ({ ...prev, [sheetKey]: { ...sheet, notes } })),
+  });
+
   async function reload(next: string) {
+    if (busy) return;
+    setLoading(true);
     try {
       const current = await readSource();
       if (current.build !== source.build || current.kind !== source.kind) {
+        log('Reload stopped because the build changed.', 'error');
         setError('A different build is available. Save your notes, then refresh this page.');
         return;
       }
       setError('');
       setSearch(next);
+      log(running ? 'Reloaded preview.' : 'Launched preview.', 'notice');
+      setRunning(true);
       restart(n => n + 1);
       if (!zoom) lockSize(null);
     } catch {
-      setError('Could not reach Tether. The current preview is still open.');
+      log('Could not reach Tether.', 'error');
+      setError(running ? 'Could not reach Tether. The current preview is still open.' : 'Could not reach Tether.');
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -146,9 +184,15 @@ function Workspace({ source }: { source: Source }) {
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (!interacting || event.defaultPrevented || isEditableTarget(event.target)) return;
+      if (event.defaultPrevented || isEditableTarget(event.target)) return;
+      if (event.code === 'KeyI' && event.altKey && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        showInspector(!inspector);
+        return;
+      }
+      if (busy) return;
       if (event.key === 'Escape' && inspector) { showInspector(false); return; }
-      if (!event.metaKey && !event.ctrlKey) return;
+      if (!running || (!event.metaKey && !event.ctrlKey)) return;
       switch (event.key) {
         case '0': resize(null); break;
         case '1': resize(1); break;
@@ -161,6 +205,14 @@ function Workspace({ source }: { source: Source }) {
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   });
+
+  const design = {
+    viewport: true, state: tools, onChange: changeTools,
+    onPickComparison: (file: File) => changeTools({
+      comparisonUrl: URL.createObjectURL(file), comparisonName: file.name, comparisonVisible: true,
+    }),
+    onClearComparison: () => changeTools({ comparisonUrl: null, comparisonName: '' }),
+  };
 
   const zoomButtons = (
     <div className="capsule titlebar-capsule" aria-label="Zoom" role="group">
@@ -183,27 +235,23 @@ function Workspace({ source }: { source: Source }) {
           {!compact && zoomButtons}
           <div className="capsule titlebar-capsule">
             {!swift && (
-              <Tool label="Rotate" disabled={!interacting} onClick={() => { setLandscape(!landscape); resize(null); }}>
+              <Tool label="Rotate" disabled={!interacting} onClick={rotate}>
                 <Icon name="rotate" />
               </Tool>
             )}
-            <Tool label="Reload App" disabled={!interacting} onClick={() => void reload(search)}>
+            <Tool label={running ? 'Reload App' : 'Launch App'} disabled={busy} onClick={() => void reload(search)}>
               <Icon name="refresh" />
             </Tool>
           </div>
           <div className="capsule titlebar-capsule">
-            <DesignToolsPopover viewport state={tools} disabled={reviewing} onChange={changeTools}
-              onPickComparison={file => changeTools({
-                comparisonUrl: URL.createObjectURL(file), comparisonName: file.name, comparisonVisible: true,
-              })}
-              onClearComparison={() => changeTools({ comparisonUrl: null, comparisonName: '' })} />
-            <Tool label="Mark Up Preview" pressed={reviewing}
-              onClick={() => reviewing ? finishReview() : markUp(null)}>
+            <DesignToolsPopover {...design} disabled={!running || reviewing} />
+            <Tool label="Mark Up Preview" pressed={reviewing} disabled={!running || loading}
+              onClick={() => reviewing ? finishReview() : review.begin()}>
               <Icon name="review" />
             </Tool>
           </div>
           <MacTooltip label={inspector ? 'Hide Inspector' : 'Show Inspector'}>
-            <button className="glass-button" type="button" aria-label="Inspector" aria-controls="preview-inspector"
+            <button className="glass-button" type="button" aria-label="Inspector" id="button-tools" aria-controls="tools"
               aria-expanded={inspector} onClick={() => showInspector(!inspector)}>
               <Icon name="inspector" />
             </button>
@@ -211,10 +259,17 @@ function Workspace({ source }: { source: Source }) {
         </header>
 
         {error && <p role="alert" className="text-center p-2 text-error">{error}</p>}
-        <div className="window min-h-0 flex-1">
+        <div className="window min-h-0 flex-1" style={{ '--inspector-width': inspectorWidth + 'px' } as CSSProperties}>
           <main className="flex flex-1 min-h-0 min-w-0 flex-col">
             <div ref={stage} className="preview-stage relative flex-1 min-h-0 min-w-0">
-              {layout && screen && (
+              {!running && (
+                <div className="grid h-full place-items-center">
+                  <button type="button" className="push-button" disabled={busy} onClick={() => void reload(search)}>
+                    Launch {source.name}
+                  </button>
+                </div>
+              )}
+              {running && layout && screen && (
                 <div className="relative" style={{
                   width: Math.max(space.width, layout.body.x * 2 + layout.body.width),
                   height: Math.max(space.height, layout.body.y * 2 + layout.body.height),
@@ -231,6 +286,7 @@ function Workspace({ source }: { source: Source }) {
                       referrerPolicy="no-referrer" src={'/simulator' + search} inert={!interacting}
                       style={{ width: viewport.width, height: viewport.height, transform: 'scale(' + scale + ')' }}
                       onLoad={event => {
+                        log(label + ' viewer loaded · ' + dimensions + ' px.');
                         if (document.activeElement === document.body) event.currentTarget.focus({ preventScroll: true });
                       }} />
                   </div>
@@ -241,11 +297,7 @@ function Workspace({ source }: { source: Source }) {
                     <MeasureLayer key={sheetKey} screenRect={screen} uprightPoints={viewport} unit="px"
                       onStop={() => changeTools({ measuring: false })} />
                   )}
-                  {reviewing && (
-                    <PreviewReview key={sheetKey} sheet={sheet} rect={screen} radius={radius}
-                      editId={editId} onDone={finishReview}
-                      onChange={notes => setSheets(prev => ({ ...prev, [sheetKey]: { ...sheet, notes } }))} />
-                  )}
+                  {reviewing && review.overlay(screen, radius)}
                 </div>
               )}
             </div>
@@ -259,45 +311,25 @@ function Workspace({ source }: { source: Source }) {
             </footer>
           </main>
 
-          <aside className="inspector" id="preview-inspector" aria-label="Preview Inspector" hidden={!inspector}>
-            <div className="flex items-center justify-between px-4 py-2">
-              <h2 className="text-[13px] font-semibold">Inspector</h2>
-              <button type="button" className="capsule-button" aria-label="Close Inspector" onClick={() => showInspector(false)}>
-                <X size={15} />
-              </button>
-            </div>
-            <div className="flex flex-col px-3 pb-4 gap-4 overflow-y-auto thin-scroll text-[12px]">
-              <MacSection title="Display">
-                <div className="px-2.5 divide-y divide-separator">
-                  {swift ? (
-                    <p className="py-2.5 text-secondary">Choose a device and orientation inside the SwiftUI viewer. Measurements include the viewer controls.</p>
-                  ) : (
-                    <>
-                      <div className="py-2">
-                        <MacSegmentedControl<DeviceSize> ariaLabel="Device" value={device} disabled={!interacting}
-                          options={[{ value: 'phone', label: 'iPhone' }, { value: 'tablet', label: 'iPad' }]}
-                          onChange={size => { setDevice(size); resize(null); }} />
-                      </div>
-                      <div className="preview-row">
-                        Device Frame
-                        <MacSwitch ariaLabel="Device Frame" checked={frame} onCheckedChange={setFrame} />
-                      </div>
-                    </>
-                  )}
-                  <div className="preview-row">Viewport <span>{dimensions} px</span></div>
-                  {compact && <div className="preview-row py-2">Zoom {zoomButtons}</div>}
-                </div>
-              </MacSection>
-              <ReviewNotes source={source} current={sheet} sheets={Object.values(sheets)} onEdit={markUp} />
-              <MacSection title="App">
-                <div className="px-2.5 divide-y divide-separator">
-                  <div className="preview-row">Source <span>{swift ? 'SwiftUI · WebAssembly' : source.kind === 'demo' ? 'WebAssembly sample' : 'Local HTML'}</span></div>
-                  <div className="preview-row">Build <code title={source.build}>{source.build.slice(0, 12)}</code></div>
-                  {swift && <a className="preview-row text-accent-text" target="_blank" rel="noreferrer" href="/licenses.txt">Preview licenses</a>}
-                </div>
-              </MacSection>
-            </div>
-          </aside>
+          <PreviewInspector shown={inspector} activeTab={activeTab} showTab={showTab} onResizeStart={resizeInspector}
+            source={source} running={running} busy={busy} launch={() => void reload(search)} quit={quit}
+            label={label} dimensions={dimensions} scale={scale} logs={logs}
+            settings={(
+              <PreviewSettings swift={swift} device={device} disabled={!interacting} landscape={landscape}
+                rotate={rotate} frame={frame} setFrame={setFrame} dimensions={dimensions} zoomButtons={compact && zoomButtons}
+                changeDevice={size => {
+                  setDevice(size);
+                  resize(null);
+                  log(size === 'phone' ? 'Switched to iPhone.' : 'Switched to iPad.');
+                }}
+                design={running && !reviewing
+                  ? <DesignToolsContent {...design} />
+                  : <p className="text-[12px] text-secondary">{reviewing ? 'Finish marking up to use design tools.' : 'Launch the app to use design tools.'}</p>} />
+            )}
+            review={(
+              <ReviewNotes source={source} current={sheet} sheets={Object.values(sheets)}
+                review={review} reviewing={reviewing} running={running && !loading} log={log} />
+            )} />
         </div>
       </div>
     </MacTooltipProvider>

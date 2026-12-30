@@ -1,10 +1,54 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { inspectorTabs } from '../../Web/src/lib/tools.ts';
+import { previewEvent, previewRequest, previewTabs, recentEvents } from '../../Web/src/preview/diagnostics.ts';
 import {
   displaySearch, layoutFor, reloadSearch, reviewDocument, type Sheet, type Source,
 } from '../../Web/src/preview/preview.ts';
 
 const stage = { width: 900, height: 740 };
+
+test('the shared inspector preserves the paired tab order and offers only browser-backed preview tools', () => {
+  assert.deepEqual(previewTabs.map(tab => tab.title), ['Device Settings', 'Info', 'Apps', 'Logs', 'Network', 'Review']);
+  const full = inspectorTabs(['apps', 'actions', 'review', 'settings', 'logs', 'webviews', 'accessibility', 'network'],
+    { hasSelection: true, hasReports: true, agentsAvailable: true, buildReview: true });
+  assert.deepEqual(full.map(tab => tab.id),
+    ['build-review', 'settings', 'info', 'apps', 'logs', 'actions', 'accessibility', 'webviews', 'network', 'agent', 'review']);
+  assert.equal(full.find(tab => tab.id === 'logs')?.title, 'Reports');
+  assert.deepEqual(inspectorTabs([], { hasSelection: false }), []);
+});
+
+test('session events respect log severity and time window', () => {
+  const earlier = previewEvent('Started.', 'notice', new Date(10_000));
+  const recent = previewEvent('Loaded.', 'info', new Date(85_000));
+  const failed = previewEvent('Reload failed.', 'error', new Date(90_000));
+  const lines = [earlier, recent, failed];
+  assert.deepEqual(recentEvents(lines, 'info', 60, 100_000), [recent, failed]);
+  assert.deepEqual(recentEvents(lines, 'notice', 60, 100_000), [failed]);
+  assert.deepEqual(recentEvents(lines, 'fault', 60, 100_000), []);
+});
+
+test('network rows show shell timings without queries, headers, bodies or other origins', () => {
+  const origin = 'https://preview.example';
+  const resource = {
+    name: origin + '/simulator?device=phone&other=private#fragment', startTime: 1, responseStart: 15,
+    duration: 23, encodedBodySize: 450, nextHopProtocol: 'h2', responseStatus: 200,
+  };
+  const row = previewRequest(resource, 7, origin, 5000)!;
+  assert.equal(row.url, origin + '/simulator');
+  assert.equal(row.timeToResponseMs, 14);
+  assert.equal(row.responseBodySize, 450);
+  assert.equal(row.status, 200);
+  assert.equal(row.method, 'GET');
+  assert.ok(!JSON.stringify(row).includes('private'));
+  const write = previewRequest({ ...resource, name: origin + '/reviews', responseStatus: 0 }, 8, origin, 5000)!;
+  assert.equal(write.method, 'POST');
+  assert.equal(write.status, null);
+  for (const name of ['bad url', 'https://elsewhere.example/simulator', origin + '/reviews/file.json',
+    origin + '/unrelated', origin + '/assets/subdir/private.txt']) {
+    assert.equal(previewRequest({ ...resource, name }, 8, origin, 5000), null);
+  }
+});
 
 test('the Swift viewer owns the whole stage and keeps its viewport at manual zoom', () => {
   const fit = layoutFor(stage, null, false, true, null, null);

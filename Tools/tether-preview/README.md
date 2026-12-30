@@ -1,6 +1,6 @@
 # Tether Preview
 
-Open a single web build in Tether's browser UI. This experiment reuses the zoom buttons,
+Open a single web build in Tether's browser UI. This experiment reuses the right inspector, zoom buttons,
 device geometry, Design Tools and Visual Review from the [paired page](../../Packages/TetherRemote/Web/README.md).
 It works without a Mac, a device server or a pairing code. It has no access to a native device,
 its UI tree or its logs.
@@ -27,6 +27,12 @@ The [Lakeside](../LakesideDemo/README.md) demo uses HTML for its controls and a 
 Swift function compiled to WebAssembly for the price. [Rates.swift](Rates.swift) shows
 how to reproduce that function. Add a night to change the total from $384 to $512.
 Use the inspector to change from iPhone to iPad. The stay survives the resize.
+
+Open the inspector with the top-right button or Option-Command-I. Drag its left edge
+to resize it. The arrow keys move between tabs when a tab has focus. Try **Apps**
+to quit and relaunch the build, **Logs** to check Tether's events and **Network**
+to inspect the page's request timings. See [the sidebar guide](ARCHITECTURE.md#the-right-sidebar)
+for the capabilities of each tab.
 
 ## Preview SwiftUI in Codex Cloud
 
@@ -77,7 +83,8 @@ origin. A site that fetches separate files or needs persistent browser storage w
 Use Design Tools for a grid, rulers, measurement and a local design overlay. Mark Up
 blocks input while the app stays live, so timers and animations can keep running. Notes
 refer to CSS pixels from the upper left of the viewer. They include the build, viewport,
-display hints, shapes and comments. Use **Download Notes** to keep them as JSON.
+display hints, shapes and comments. Select a note in **Review** to return to its region.
+Open its context menu to add another region. Use **Download Notes** to keep them as JSON.
 
 To let someone save a review for an agent, add `--reviews "$directory"` with a private
 directory owned by the current user (mode 0700). **Save for Agent** writes a new file

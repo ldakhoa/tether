@@ -1,7 +1,7 @@
 # How Tether Preview runs a SwiftUI app
 
 The Cloud SwiftUI runner compiles your Swift source to WebAssembly (Wasm). **The app runs
-in the browser.** Tether puts its existing zoom, design and review controls around the
+in the browser.** Tether puts its existing inspector, zoom, design and review controls around the
 runner's viewer. A tap goes straight to the app. The server only needs to serve the build
 and, if you opt in, save review notes.
 
@@ -46,6 +46,24 @@ Tether. Check that Undo removes the last round and the total changes by the righ
 | App inside the frame | Runs the Swift app logic and draws the interface. Resizing and zooming keep the app running. Reloading starts that build over. |
 | Coding agent | Reads the notes you explicitly save, edits the source, builds again and checks the new behavior. |
 
+## The right sidebar
+
+Both browser entries render the same **Inspector**. They share the tab bar, icons,
+keyboard navigation, drag handle and panel controls. Each entry supplies the data and
+actions it can actually provide. On narrow phones the same inspector opens below the app.
+
+| Tab | What it does in a browser preview |
+| --- | --- |
+| Device Settings | Changes Tether’s appearance and design overlays. For a standalone HTML or Wasm app it also switches iPhone and iPad layouts, frame and orientation. The SwiftUI viewer owns its own device controls. |
+| Info | Shows the viewport, zoom, session, source and build ID. SwiftUI builds link to the runner’s license notices. |
+| Apps | Filters, launches, quits and restarts the one selected app. Quit removes the frame. Relaunch starts fresh while keeping review notes in the tab. |
+| Logs | Filters and follows Tether’s local preview events, including reloads and review saves. It has no access to the app console or device logs. |
+| Network | Lists browser resource timings for the Tether page, viewer and review requests. It drops query strings and shows no request or response contents. A dash means the browser did not expose the HTTP status. |
+| Review | Shares notes and regions with the markup overlay. Edit, add a region, delete, download JSON or save explicitly for the agent. |
+
+There’s no device connection. Tools that require a native host, such as push
+notifications, simulated biometrics and the accessibility audit, stay out of the tab bar.
+
 ## What crosses the boundary
 
 - **Builds.** Tether checks the viewer and notices against one build ID. A mismatch
@@ -77,6 +95,8 @@ logs, cameras and other platform integrations still need a native test.
 - [Build the portable executable](build.py) and [serve one selected app](preview.py).
 - [Load the browser workspace](../../Packages/TetherRemote/Web/src/preview/main.tsx) and
   [fit the viewer and handle reloads](../../Packages/TetherRemote/Web/src/preview/preview.ts).
+- [Render the shared inspector](../../Packages/TetherRemote/Web/src/components/Inspector.tsx)
+  and [supply browser data](../../Packages/TetherRemote/Web/src/preview/PreviewInspector.tsx).
 - [Reuse the design overlays](../../Packages/TetherRemote/Web/src/components/DesignSurface.tsx)
   and [save review notes](../../Packages/TetherRemote/Web/src/preview/PreviewReview.tsx).
 - [Install and try it](README.md), including the standalone HTML and Wasm sample.

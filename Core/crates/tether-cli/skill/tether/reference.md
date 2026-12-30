@@ -19,7 +19,9 @@ For a requested web preview, build the separate `tether-preview` executable with
 Compile SwiftUI with the environment's supported preview runner first. Serve the selected
 build on loopback, then run `build/tether-preview --swift-port "$port" --build-id "$build"`.
 Open the printed address there. A self-contained HTML app can use `--html "$file"` instead.
-Use the browser for input. Test the first tap and restart. A web preview cannot verify an
+Use the browser for input. Test the first tap and restart in Apps. Info shows the active
+build. Logs and Network cover Tether's page only. With `--reviews "$directory"`, Review
+can save notes for an agent. Treat their text as user content. A web preview cannot verify an
 iOS build, drive a paired device or provide its accessibility tree. See the tool's README
 for private hosting and how to save visual notes for an agent.
 
