@@ -1117,7 +1117,17 @@ mod tests {
     use super::*;
     use crate::emulator::tests::fake_sdk_with_emulator;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+
+    /// A file that keeps the device folder it is in from being deleted. Unlike the folder's
+    /// permissions, it also stops root.
+    const UNDELETABLE: &str = "undeletable";
+
+    fn remove_unless_undeletable(folder: &std::path::Path) -> std::io::Result<()> {
+        if folder.join(UNDELETABLE).exists() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        fs::remove_dir_all(folder)
+    }
 
     /// A host on a fake SDK whose emulator announces itself but never listens, so every start
     /// fails at the port proof after `limit`.
@@ -1126,7 +1136,8 @@ mod tests {
     }
 
     fn host_with_room(folder: &std::path::Path, limit: Duration, room: RoomCheck) -> AndroidHost {
-        let (world, recovery) = World::open(&folder.join("world")).unwrap();
+        let (world, recovery) =
+            World::open_with(&folder.join("world"), remove_unless_undeletable).unwrap();
         let sdk = fake_sdk_with_emulator(&folder.join("sdk"), &world.markers());
         let mut options = HostOptions::new(folder.join("world"));
         options.test_names = true;
@@ -1290,7 +1301,7 @@ mod tests {
             device.join("config.ini").exists().then_some(device)
         })
         .await;
-        fs::set_permissions(&device, fs::Permissions::from_mode(0o500)).unwrap();
+        fs::write(device.join(UNDELETABLE), "").unwrap();
         assert!(starting.await.unwrap().is_err());
         let HostState::Stuck { id, .. } = host.state() else {
             panic!("{:?}", host.state());
@@ -1299,7 +1310,7 @@ mod tests {
         // The process is gone, so its marker is too; the files wait for the release.
         assert!(host.inner.world.read_markers().is_empty());
         assert!(host.lease(&request()).await.is_err());
-        fs::set_permissions(&device, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_file(device.join(UNDELETABLE)).unwrap();
         host.release(&id).await.unwrap();
         assert_eq!(host.state(), HostState::Empty);
         assert!(!device.exists());

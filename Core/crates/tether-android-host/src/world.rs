@@ -139,7 +139,12 @@ pub struct World {
     root: PathBuf,
     /// Holds the `flock`.
     lock: File,
+    /// Deletes a virtual device's folder. The tests pass one that fails: folder permissions
+    /// would not stop root, which some machines run the tests as.
+    remove_folder: RemoveFolder,
 }
+
+pub(crate) type RemoveFolder = fn(&Path) -> std::io::Result<()>;
 
 impl Drop for World {
     /// Gives the folder up at once. Closing the file is not enough: a program that is being
@@ -154,6 +159,14 @@ impl World {
     /// Opens (creating if needed) the folder at `root`, takes its lock and recovers from a
     /// worker that ended without cleaning up.
     pub fn open(root: &Path) -> Result<(Self, Recovery), HostError> {
+        Self::open_with(root, |folder| fs::remove_dir_all(folder))
+    }
+
+    /// [`World::open`] with another way to delete a virtual device's folder.
+    pub(crate) fn open_with(
+        root: &Path,
+        remove_folder: RemoveFolder,
+    ) -> Result<(Self, Recovery), HostError> {
         if !root.is_absolute() {
             return Err(HostError::Setup(
                 "The worker folder must be an absolute path.".into(),
@@ -192,6 +205,7 @@ impl World {
         let world = Self {
             root: root.to_owned(),
             lock,
+            remove_folder,
         };
         for folder in [
             world.home(),
@@ -486,7 +500,7 @@ impl World {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 fs::remove_file(&folder)?;
             }
-            Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&folder)?,
+            Ok(metadata) if metadata.is_dir() => (self.remove_folder)(&folder)?,
             Ok(_) => fs::remove_file(&folder)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -998,7 +1012,6 @@ mod tests {
         let folder = world.avd_home().join(format!("{name}.avd"));
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("userdata.img"), "data").unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
         world
             .write_marker(&Marker::new(
                 MarkerKind::Emulator,
@@ -1007,14 +1020,16 @@ mod tests {
             ))
             .unwrap();
         drop(world);
-        let (world, recovery) = World::open(&root).unwrap();
+        let refuse: RemoveFolder = |_| Err(std::io::ErrorKind::PermissionDenied.into());
+        let (world, recovery) = World::open_with(&root, refuse).unwrap();
         assert_eq!(recovery.kept, vec![name.to_owned()]);
         assert_eq!(world.read_markers().len(), 1);
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(folder.exists());
         drop(world);
         let (world, recovery) = World::open(&root).unwrap();
         assert_eq!(recovery.deleted, vec![name.to_owned()]);
         assert!(world.read_markers().is_empty());
+        assert!(!folder.exists());
     }
 
     #[test]
