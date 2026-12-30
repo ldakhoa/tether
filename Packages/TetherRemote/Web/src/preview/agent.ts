@@ -51,13 +51,38 @@ export function target(snapshot: Snapshot, previous: Snapshot | undefined, args:
   return { x: (frame.x + frame.width / 2) / width, y: (frame.y + frame.height / 2) / height };
 }
 
+const newClient = () => crypto.randomUUID().replaceAll('-', '');
+let initial: { client: string; agents: number } | undefined;
+
+async function exchange(client: string, body: Record<string, unknown>, signal?: AbortSignal) {
+  const response = await fetch('/agent', {
+    method: 'POST', signal, redirect: 'error', keepalive: body.action === 'leave',
+    headers: { 'X-Tether-Screen': source.screenToken!, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client, ...body }),
+  });
+  if (!response.ok) throw new Error('The preview agent connection ended.');
+  return response.json();
+}
+
+// While App loads, ask who owns the channel. A new client can receive status
+// but never another tab's queued call. Only show the pill on the owning tab.
+export async function prepareAgent() {
+  if (document.hidden) return;
+  const client = newClient();
+  try {
+    const reply = await exchange(client, { action: 'poll' }, AbortSignal.timeout(1000));
+    if (reply.available) initial = { client, agents: reply.agents };
+  } catch { /* The optional agent can reconnect after the app opens. */ }
+}
+
 export function listen(devices: Map<string, PreviewDevice>, send: (event: object) => void, config: NonNullable<Source['agent']>) {
-  const client = crypto.randomUUID().replaceAll('-', '');
+  const client = initial?.client ?? newClient();
   const controller = new AbortController();
   const previous = new WeakMap<PreviewDevice, Snapshot>();
-  let count = -1;
+  let count = initial?.agents ?? -1;
+  initial = undefined;
   const event = (activity?: AgentActivity, replaces = false) => send({
-    type: 'agents', server: { status: 'running', agents: count },
+    type: 'agents', server: count < 0 ? { status: 'stopped', agents: 0 } : { status: 'running', agents: count },
     activity: activity ? [activity] : [], replaces,
     driving: activity?.deviceId && activity.outcome === 'running' && mutates(activity.tool) ? [activity.deviceId] : [],
     setup: [
@@ -121,25 +146,20 @@ export function listen(devices: Map<string, PreviewDevice>, send: (event: object
     }
   }
 
-  async function exchange(body: Record<string, unknown>) {
-    const response = await fetch('/agent', {
-      method: 'POST', signal: controller.signal, redirect: 'error',
-      headers: { 'X-Tether-Screen': source.screenToken!, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client, ...body }),
-    });
-    if (!response.ok) throw new Error('The preview agent connection ended.');
-    return response.json();
-  }
-
   async function run() {
+    if (count >= 0) event(undefined, true);
     while (!controller.signal.aborted) {
       try {
         if (document.hidden) {
           await new Promise(resolve => setTimeout(resolve, 750));
           continue;
         }
-        const reply = await exchange({ action: 'poll' });
+        const reply = await exchange(client, { action: 'poll' }, controller.signal);
         if (!reply.available) {
+          if (count >= 0) {
+            count = -1;
+            event(undefined, true);
+          }
           await new Promise(resolve => setTimeout(resolve, 1500));
           continue;
         }
@@ -163,12 +183,22 @@ export function listen(devices: Map<string, PreviewDevice>, send: (event: object
           content = [text(message)];
         }
         event({ ...entry, finishedAtMs: Date.now(), outcome: message ? 'failed' : 'succeeded', message });
-        await exchange({ action: 'answer', id: request.id, result: { content, isError: Boolean(message) } });
+        await exchange(client, { action: 'answer', id: request.id, result: { content, isError: Boolean(message) } }, controller.signal);
       } catch {
         if (!controller.signal.aborted) await new Promise(resolve => setTimeout(resolve, 1500));
       }
     }
   }
+  function stop() {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    window.removeEventListener('pagehide', leave);
+    void exchange(client, { action: 'leave' }).catch(() => { /* A lost tab also expires on the server. */ });
+  }
+  function leave(event: PageTransitionEvent) {
+    if (!event.persisted) stop();
+  }
+  window.addEventListener('pagehide', leave);
   void run();
-  return () => controller.abort();
+  return stop;
 }

@@ -135,6 +135,17 @@ class AgentTests(unittest.TestCase):
             self.peer.exchange(poll)
             wait.assert_called_once_with(timeout=1)
 
+    def test_only_an_idle_owner_can_release_the_channel_for_a_reload(self):
+        self.peer.exchange({"action": "leave", "client": OTHER})
+        self.assertFalse(self.peer.exchange({"action": "poll", "client": OTHER})["available"])
+        self.peer.pending = {"client": TAB, "id": "1", "sent": True}
+        self.peer.exchange({"action": "leave", "client": TAB})
+        self.assertFalse(self.peer.exchange({"action": "poll", "client": OTHER})["available"])
+        self.peer.pending = None
+        self.peer.exchange({"action": "leave", "client": TAB})
+        self.assertTrue(self.peer.exchange({"action": "poll", "client": OTHER})["available"])
+        self.assertEqual(self.peer.client, OTHER)
+
     def test_only_the_active_tab_receives_an_action_and_answers_once(self):
         job = {"id": "1", "client": TAB, "tool": "tap", "args": {"label": "Save round"}}
         self.peer.pending = job

@@ -121,6 +121,13 @@ class Agent:
             raise ValueError("Invalid tab.")
         with self.condition:
             now = time.monotonic()
+            if request.get("action") == "leave":
+                # A reload can release an idle channel immediately. A pending
+                # call must finish or expire against its original tab.
+                if self.client == client and not self.pending:
+                    self.client = None
+                    self.condition.notify_all()
+                return {}
             if request.get("action") == "answer":
                 job = self.pending
                 if (not job or not job.get("sent") or "response" in job or job["client"] != client
@@ -140,6 +147,8 @@ class Agent:
             ready = lambda: self.pending is not None and not self.pending.get("sent")
             if not first and not ready():
                 self.condition.wait(timeout=1)
+            if self.client != client:
+                return {"available": False}
             response = {"available": True, "agents": self.connected}
             if ready() and self.pending["client"] == client:
                 self.pending["sent"] = True
