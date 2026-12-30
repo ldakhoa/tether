@@ -277,6 +277,7 @@ def page(title, script, wasm, assets, notices):
         "assets": json.dumps(assets, separators=(",", ":")).replace("<", "\\u003c"),
         "wasm": base64.b64encode(gzip.compress(wasm, 9, mtime=0)).decode(),
         "licenses": notices.replace("</script", "<\\/script").replace("<!--", "<\\!--"),
+        "elements": (HERE.parent / "accessibility.js").read_text().strip(),
         "script": script.replace("</script", "<\\/script").replace("<!--", "\\x3C!--"),
     }
     template = (HERE / "shell.html").read_text()
@@ -349,8 +350,10 @@ def export(token, output, name, device, tether):
         raise ValueError(f"{tether} is missing. Run make web-preview at the root of the checkout.")
     if output.exists():
         raise ValueError(f"{output} already exists. Choose a new folder.")
-    # Tether draws the device itself for a page of this kind. A SwiftUI runner brings its own.
-    source = {"kind": "html", "name": name, "build": token, "reviewToken": None, "device": DEVICES[device]}
+    # A screen token turns on the full interface. On a server it also guards the address that
+    # hosted.js answers here.
+    source = {"kind": "swift", "name": name, "build": token, "reviewToken": None, "device": DEVICES[device],
+              "screenToken": "page"}
     with zipfile.ZipFile(tether) as bundle:
         shell = bundle.read("preview.html").decode()
         # The first element of the head, so that it runs before the page's own script.

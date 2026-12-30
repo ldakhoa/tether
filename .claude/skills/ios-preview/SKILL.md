@@ -32,9 +32,10 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory "$folder"      # in the
 ```
 
 If the build fails, fix the Swift source and leave the last working preview alone. Open
-`http://127.0.0.1:3000` in the installed Chromium and use the app: the first tap changes the state
-exactly once, the main action works, and the state survives Tether's Rotate and, on an iPhone Duo,
-Fold. Look at a screenshot. Stop only the servers you started.
+`http://127.0.0.1:3000` in the installed Chromium and wait until the device shows the app instead of
+"Loading". Then use it through Tether's picture of the device: the first tap changes the state
+exactly once, the main action works, typing reaches a text field, and the state survives Rotate or,
+on an iPhone Duo, Closed, Partially Open and Open. Look at a screenshot. Stop only the servers you started.
 
 ## Give it to the user
 

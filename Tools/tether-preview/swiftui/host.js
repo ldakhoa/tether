@@ -1,6 +1,7 @@
 // Starts one compiled app inside a page that has everything it needs. The page runs in a sandboxed
 // frame with an opaque origin: reading localStorage throws there and every request is refused.
 import { init } from 'swiftui-app';
+import { isScreen, report, startScreen } from './screen.js';
 import { startViewer } from './viewer.js';
 
 const status = document.getElementById('status');
@@ -39,15 +40,17 @@ function fail(error) {
   console.error(error);
   status.textContent = 'The app stopped.\n' + (error?.message ?? error);
   document.getElementById('stage').append(status);
+  report({ failed: error?.message ?? String(error) });
 }
 
-document.addEventListener('swiftuiwebready', () => status.remove(), { once: true });
+document.addEventListener('swiftuiwebready', () => { status.remove(); report({}); }, { once: true });
 window.addEventListener('error', event => {
   if (event.error instanceof WebAssembly.RuntimeError) fail(event.error);
 });
 
 // The app reads its container's size as it starts.
-startViewer();
+if (isScreen(location.search)) startScreen();
+else startViewer();
 try {
   const packed = Uint8Array.from(atob(text('wasm')), c => c.charCodeAt(0));
   const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'));

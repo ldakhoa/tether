@@ -1,0 +1,182 @@
+// The app's side of a simulator screen when Tether's page runs without a server (hosted.js).
+// Tether draws the device, so the app is never seen itself: it paints out of sight, and answers with
+// pictures and visible elements to the same commands that render.py takes.
+const MEDIA = {
+  '(prefers-color-scheme: dark)': command => command.appearance === 'dark',
+  '(prefers-reduced-motion: reduce)': command => command.reduceMotion,
+  '(prefers-contrast: more)': command => command.contrast,
+};
+const MODIFIERS = { shift: 'shiftKey', ctrl: 'ctrlKey', control: 'ctrlKey', cmd: 'metaKey', command: 'metaKey', alt: 'altKey', option: 'altKey' };
+const KEYS = { return: 'Enter', enter: 'Enter', esc: 'Escape', escape: 'Escape', tab: 'Tab', space: ' ', delete: 'Backspace', backspace: 'Backspace', up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', arrowup: 'ArrowUp', arrowdown: 'ArrowDown', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight', home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown' };
+
+export function isScreen(search) {
+  return new URLSearchParams(search).has('screen');
+}
+
+// "cmd+shift+a" as the fields of a keyboard event.
+export function chord(text) {
+  const parts = text.toLowerCase().split('+');
+  const name = parts.pop();
+  const key = KEYS[name] ?? (/^[a-z0-9]$/.test(name) ? name : null);
+  if (!key || !parts.every(part => part in MODIFIERS)) throw new Error('Unsupported key sequence.');
+  const event = { key, bubbles: true, cancelable: true };
+  for (const part of parts) event[MODIFIERS[part]] = true;
+  event.code = key === ' ' ? 'Space' : /^[a-z]$/.test(key) ? 'Key' + key.toUpperCase() : /^\d$/.test(key) ? 'Digit' + key : key;
+  if (event.shiftKey && /^[a-z]$/.test(key)) event.key = key.toUpperCase();
+  return event;
+}
+
+// What an edit leaves in a text field: its text and the caret.
+export function edit(value, start, end, inserted) {
+  if (inserted === null && start === end) start = Math.max(0, start - ([...value.slice(0, start)].pop()?.length ?? 0));
+  const text = inserted ?? '';
+  return { value: value.slice(0, start) + text + value.slice(end), caret: start + text.length };
+}
+
+// Runs before the app starts, which reads all of these once.
+export function startScreen() {
+  document.body.dataset.bare = '';
+  const app = document.getElementById('app');
+  // Every frame ends up in the first canvas, where it can be read back.
+  window.__swiftuiwebGLConfig = { mode: 'blit' };
+  // The browser's focus stays in Tether, which sends the keys here. The app keeps its own.
+  let focused = null;
+  document.hasFocus = () => true;
+  Object.defineProperty(document, 'activeElement', { get: () => focused?.isConnected ? focused : document.body });
+  HTMLElement.prototype.blur = function () {
+    if (focused !== this) return;
+    focused = null;
+    this.dispatchEvent(new FocusEvent('blur'));
+    this.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  };
+  HTMLElement.prototype.focus = function () {
+    if (focused === this || !this.matches('input, textarea, select, button, a[href], [tabindex]')) return;
+    focused?.blur();
+    focused = this;
+    this.dispatchEvent(new FocusEvent('focus'));
+    this.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+  };
+  // Made-up pointers cannot be captured.
+  Element.prototype.setPointerCapture = Element.prototype.releasePointerCapture = () => {};
+
+  const native = window.matchMedia.bind(window);
+  const queries = Object.fromEntries(Object.keys(MEDIA).map(media => [media, Object.assign(new EventTarget(),
+    { media, matches: native(media).matches })]));
+  window.matchMedia = media => queries[media] ?? native(media);
+
+  let target = null;
+  const field = () => document.activeElement?.matches('input, textarea') ? document.activeElement : null;
+
+  function pointer({ phase, x, y }) {
+    const clientX = Math.min(innerWidth - 1, x * innerWidth), clientY = Math.min(innerHeight - 1, y * innerHeight);
+    if (phase === 'began') {
+      target = document.elementFromPoint(clientX, clientY) ?? app;
+      if (field() && target !== field()) field().blur();
+    }
+    if (!target) return;
+    const options = { clientX, clientY, bubbles: true, cancelable: true, view: window };
+    const send = (type, more) => target.dispatchEvent(new PointerEvent(type,
+      { ...options, pointerId: 1, isPrimary: true, pointerType: 'touch', ...more }));
+    if (phase === 'moved') return send('pointermove', { buttons: 1 });
+    if (phase === 'began') return send('pointerdown', { buttons: 1 });
+    send(phase === 'ended' ? 'pointerup' : 'pointercancel');
+    if (phase === 'ended' && target.matches('input, textarea')) target.focus();
+    if (phase === 'ended' && !target.matches('canvas') && document.elementFromPoint(clientX, clientY) === target) {
+      target.dispatchEvent(new MouseEvent('click', options));
+    }
+    target = null;
+  }
+
+  function change(input, inserted) {
+    const next = edit(input.value, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, inserted);
+    input.value = next.value;
+    input.setSelectionRange?.(next.caret, next.caret);
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, data: inserted }));
+  }
+
+  function press(event) {
+    const receiver = field() ?? document.body;
+    const handled = !receiver.dispatchEvent(new KeyboardEvent('keydown', event));
+    const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
+    if (!handled && field() && plain) {
+      const input = field();
+      const caret = { ArrowLeft: input.selectionStart - 1, ArrowRight: input.selectionEnd + 1, Home: 0, End: input.value.length }[event.key];
+      if (event.key === 'Backspace') change(input, null);
+      else if (event.key.length === 1) change(input, event.key);
+      else if (event.key === 'Enter' && input.matches('textarea')) change(input, '\n');
+      else if (caret !== undefined) input.setSelectionRange(Math.max(0, caret), Math.max(0, caret));
+    }
+    receiver.dispatchEvent(new KeyboardEvent('keyup', event));
+  }
+
+  function type(text) {
+    if (field()) return change(field(), text);
+    for (const key of text) {
+      const event = { key, bubbles: true, cancelable: true };
+      document.body.dispatchEvent(new KeyboardEvent('keydown', event));
+      document.body.dispatchEvent(new KeyboardEvent('keyup', event));
+    }
+  }
+
+  // A frame that is out of view can be given no animation frames at all.
+  const painted = () => new Promise(done => {
+    const timer = setTimeout(done, 100);
+    requestAnimationFrame(() => { clearTimeout(timer); setTimeout(done); });
+  });
+
+  async function picture({ width, height }, type) {
+    const canvas = app.querySelector('canvas');
+    for (let i = 0; i < 10 && !(innerWidth === width && innerHeight === height
+      && (!canvas || Math.round(canvas.getBoundingClientRect().width) === width)); i++) await painted();
+    await painted();
+    const copy = new OffscreenCanvas(width, height);
+    const context = copy.getContext('2d', { alpha: false });
+    context.fillStyle = getComputedStyle(app).backgroundColor;
+    context.fillRect(0, 0, width, height);
+    if (canvas) context.drawImage(canvas, 0, 0, width, height);
+    return copy.convertToBlob({ type, quality: 0.94 });
+  }
+
+  async function run(command) {
+    switch (command.action) {
+      case 'frame': return picture(command, 'image/jpeg');
+      case 'screenshot': return picture(command, 'image/png');
+      case 'elements': return new Blob([JSON.stringify(window.readElements(document.body))], { type: 'application/json' });
+      case 'pointer': pointer(command); break;
+      case 'tap':
+        pointer({ ...command, phase: 'began' });
+        await painted();
+        pointer({ ...command, phase: 'ended' });
+        break;
+      case 'type': type(command.text); break;
+      case 'key': press(chord(command.key)); break;
+      case 'keys': for (const key of command.sequence) press(chord(key)); break;
+      case 'settings':
+        document.documentElement.style.colorScheme = command.appearance;
+        for (const [media, query] of Object.entries(queries)) {
+          const matches = MEDIA[media](command);
+          if (query.matches === matches) continue;
+          query.matches = matches;
+          query.dispatchEvent(Object.assign(new Event('change'), { media, matches }));
+        }
+        break;
+      default: throw new Error('Unknown screen command.');
+    }
+    return new Blob([]);
+  }
+
+  window.addEventListener('message', async event => {
+    const [port] = event.ports;
+    if (event.source !== parent || !port || event.data?.type !== 'tether:screen') return;
+    try {
+      port.postMessage({ result: await run(event.data.command) });
+    } catch (error) {
+      port.postMessage({ error: String(error?.message ?? error) });
+    }
+  });
+}
+
+// Tether shows its own loading picture until the app says that it has started, or why it has not.
+export function report(message) {
+  if (isScreen(location.search)) parent.postMessage({ type: 'tether:app', ...message }, '*');
+}

@@ -53,7 +53,7 @@ class BuildTests(unittest.TestCase):
     def test_page_text_cannot_leave_its_element(self):
         hostile = "</script><script>alert(1)</script><!--"
         page = build.page(hostile, "'" + hostile + "'", b"\0asm", {"manifest": hostile}, hostile).decode()
-        self.assertEqual(page.count("</script>"), 4)
+        self.assertEqual(page.count("</script>"), 5)
         self.assertNotIn("<script>alert", page.replace("<\\/script><script>alert", ""))
         self.assertNotIn("{{", page)
 

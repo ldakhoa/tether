@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { displaySearch } from '../../../Packages/TetherRemote/Web/src/preview/preview.ts';
-import { choose, fitScale, isBare, readLayout, screenSize, toggleFold, writeLayout } from './viewer.js';
+import { chord, edit, isScreen } from './screen.js';
+import { choose, fitScale, readLayout, screenSize, toggleFold, writeLayout } from './viewer.js';
 
 test('a layout survives the reload that Tether performs', () => {
   for (const layout of [
@@ -35,9 +36,25 @@ test('a phone gets the whole page unless a device was chosen', () => {
   assert.equal(readLayout(displaySearch('?device=window'), 1200).device, 'window');
 });
 
-test('only a page that Tether draws the device around is bare', () => {
-  assert.equal(isBare('?bare'), true);
-  assert.equal(isBare(displaySearch('?device=phone&bare=1')), false);
+test('only the page that Tether opens for a simulator hides its own controls', () => {
+  assert.equal(isScreen('?screen'), true);
+  assert.equal(isScreen(displaySearch('?device=phone&screen=1')), false);
+});
+
+test('keys reach the app as the keyboard events they stand for', () => {
+  assert.deepEqual(chord('cmd+shift+a'),
+    { key: 'A', code: 'KeyA', bubbles: true, cancelable: true, metaKey: true, shiftKey: true });
+  assert.equal(chord('Space').key, ' ');
+  assert.equal(chord('delete').key, 'Backspace');
+  assert.throws(() => chord('hyper+a'));
+  assert.throws(() => chord('f13'));
+});
+
+test('typing replaces the selection and deletes whole characters', () => {
+  assert.deepEqual(edit('Hello', 1, 4, 'u'), { value: 'Huo', caret: 2 });
+  assert.deepEqual(edit('a👍', 3, 3, null), { value: 'a', caret: 1 });
+  assert.deepEqual(edit('abc', 0, 2, null), { value: 'c', caret: 0 });
+  assert.deepEqual(edit('abc', 0, 0, null), { value: 'abc', caret: 0 });
 });
 
 test('a device fits its space without growing past its real size', () => {
