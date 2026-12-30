@@ -1064,6 +1064,7 @@ The step reports of one run are limited to 8 MiB together (`413`).
 | steps[].reach | string? | How the target was found. |
 | steps[].reachNote | string? | A note on it. |
 | steps[].effect | string? | What the step changed on screen. |
+| steps[].stateChange | string? | For `turn_on` and `turn_off`, one of `already_satisfied`, `changed`, `refused`, `failed` or `uncertain`. See [switch outcomes](fleet-runs.md#switch-outcomes) for the required status, reach and effect. The hub drops unknown or conflicting values and those on the wrong step. |
 | steps[].selectorPath | string? | Where the selector is in the flow file; used to offer a repair. |
 | steps[].sourceSha256 | string? | Lowercase SHA-256 of the original UTF-8 file bytes, before variable expansion. Send only with a shared selector path. An invalid digest prevents a repair patch. |
 | steps[].suggestions | [object]? | Up to three repairs. |
@@ -7175,6 +7176,7 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | flows[].steps[].reach | string\|null | How the target was found. |
 | flows[].steps[].reachNote | string\|null | A note on it. |
 | flows[].steps[].effect | string\|null | What the step changed. |
+| flows[].steps[].stateChange | string? | The [reported switch outcome](fleet-runs.md#switch-outcomes), when available. An absent field says nothing about whether a press occurred. |
 | flows[].steps[].suggestions | [object] | Repairs offered, up to three. |
 | flows[].steps[].suggestions[].yaml | string | A replacement selector. |
 | flows[].steps[].suggestions[].element | object? | The element it picks, when the runner shared it. |

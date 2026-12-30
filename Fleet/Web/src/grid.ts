@@ -2,6 +2,7 @@ import type { Timeline } from './WatchActivity.tsx';
 
 const labels = {
   run_in_guest: 'Run device command', network: 'Change network',
+  turn_on: 'Turn on', turn_off: 'Turn off',
   boot: 'Start device', shutdown: 'Shut down device', install: 'Install build', screenshot: 'Take screenshot',
   query: 'Read UI tree', tap: 'Tap', double_tap: 'Double tap', long_press: 'Long press', pinch: 'Pinch',
   swipe: 'Swipe', scroll: 'Scroll', key: 'Press key', button: 'Press button', launch: 'Launch app',
@@ -35,6 +36,7 @@ export function activity(value: unknown): Step | null {
   if (!number(flow) || !flow || !number(step) || !step
     || typeof action !== 'string' || !Object.hasOwn(labels, action)
     || typeof status !== 'string' || !Object.hasOwn(outcomes, status)
+    || ((action === 'turn_on' || action === 'turn_off') && value.characters !== undefined)
     || (start !== undefined && !point(start))
     || (end !== undefined && (!point(end) || !start || !['swipe', 'scroll'].includes(action)))) return null;
   return { flow, step, label: labels[action as keyof typeof labels], status: status as keyof typeof outcomes,

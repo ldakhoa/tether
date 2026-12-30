@@ -364,6 +364,31 @@ fn remove_lines(step: &Value) -> Option<Value> {
     Some(Value::Array(result))
 }
 
+/// Keep the runner's explicit switch result only with the matching step and
+/// receipt. Never infer a press from success or a missing acknowledgement.
+fn switch_outcome(step: &Value, index: usize) -> Option<&str> {
+    let change = step["stateChange"].as_str()?;
+    if !matches!(step["name"].as_str()?, "turn_on" | "turn_off")
+        || step
+            .get("index")
+            .is_some_and(|sent| sent.as_u64() != Some(index as u64))
+    {
+        return None;
+    }
+    let reach = &step["reach"];
+    let effect = &step["effect"];
+    let consistent = match (step["status"].as_str()?, change) {
+        ("passed", "already_satisfied") | ("failed", "refused") => {
+            reach.is_null() && effect.is_null()
+        }
+        ("passed", "changed") => reach == "verified" && effect == "confirmed",
+        ("failed", "failed") => reach == "verified" && effect == "failed",
+        ("failed", "uncertain") => (reach.is_null() || reach == "verified") && effect.is_null(),
+        _ => false,
+    };
+    consistent.then_some(change)
+}
+
 fn steps(fields: &Value) -> Result<Vec<Value>> {
     let rows = fields["steps"]
         .as_array()
@@ -396,6 +421,12 @@ fn steps(fields: &Value) -> Result<Vec<Value>> {
         let mut row = json!({"index":step["index"].as_u64().unwrap_or(index as u64),"name":required(step,"name",500)?,"status":outcome(step)?,
             "durationMs":duration(step)?,"message":text(step,"message",4000),"reach":text(step,"reach",50),"reachNote":text(step,"reachNote",500),
             "effect":text(step,"effect",50),"suggestions":suggestions});
+        if (fields["status"] == "failed"
+            || (fields["status"] == "passed" && step["status"] == "passed"))
+            && let Some(change) = switch_outcome(step, index)
+        {
+            row["stateChange"] = json!(change);
+        }
         if index + 1 == rows.len()
             && fields["status"] == "failed"
             && fields["failureKind"] == "product"
@@ -921,6 +952,108 @@ pub fn detail(database: &Connection, run: &str) -> Result<Value> {
 mod reporting_tests {
     use super::*;
     use crate::{accounts::Role, history::History};
+
+    #[test]
+    fn switch_outcomes_survive_reporting_and_a_late_result_cannot_replace_them() {
+        let scratch = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        let history = History::open(scratch.path(), now).unwrap();
+        let db = history.database();
+        let owner = Actor {
+            id: "qa".into(),
+            token_id: None,
+            name: "QA".into(),
+            role: Role::Qa,
+        };
+        let cases = [
+            ("already_satisfied", "passed", None, None),
+            ("changed", "passed", Some("verified"), Some("confirmed")),
+            ("refused", "failed", None, None),
+            ("failed", "failed", Some("verified"), Some("failed")),
+            ("uncertain", "failed", None, None),
+            ("uncertain", "failed", Some("verified"), None),
+        ];
+        let flows = vec![json!({"name":"Setting"}); cases.len()];
+        let run = create(&db, &owner, &json!({"client":"test","flows":flows}), now).unwrap();
+        let id = run["id"].as_str().unwrap();
+        for (index, (change, status, reach, effect)) in cases.iter().enumerate() {
+            let name = if index % 2 == 0 {
+                "turn_off"
+            } else {
+                "turn_on"
+            };
+            let report = json!({"status":status,"durationMs":1,"steps":[
+                {"name":name,"status":status,"durationMs":1,"stateChange":change,"reach":reach,"effect":effect}
+            ]});
+            update(
+                &db,
+                &owner,
+                id,
+                &["flows", &index.to_string()],
+                &report,
+                now,
+            )
+            .unwrap();
+        }
+        update(
+            &db,
+            &owner,
+            id,
+            &["finish"],
+            &json!({"status":"aborted","exitCode":130}),
+            now,
+        )
+        .unwrap();
+        let late = json!({"status":"passed","durationMs":1,"steps":[]});
+        assert!(matches!(
+            update(&db, &owner, id, &["flows", "0"], &late, now),
+            Err(Error(StatusCode::CONFLICT, _))
+        ));
+        let run = detail(&db, id).unwrap();
+        assert_eq!(run["exitCode"], 130);
+        for (index, (change, status, _, _)) in cases.into_iter().enumerate() {
+            let step = &run["flows"][index]["steps"][0];
+            assert_eq!(step["stateChange"], change);
+            assert_eq!(step["status"], status);
+        }
+    }
+
+    #[test]
+    fn switch_outcomes_never_infer_or_coerce_missing_unrelated_or_conflicting_evidence() {
+        let old = json!({"name":"turn_off","status":"passed","durationMs":1,"reach":"verified","effect":"confirmed"});
+        let report = |step: &Value| {
+            steps(&json!({"status":"passed","steps":[step]}))
+                .unwrap()
+                .remove(0)
+        };
+        let legacy = report(&old);
+        assert!(legacy.get("stateChange").is_none());
+        for change in [
+            json!("private text"),
+            json!(" changed "),
+            json!({"changed":true}),
+            json!(true),
+            Value::Null,
+        ] {
+            let mut bad = old.clone();
+            bad["stateChange"] = change;
+            assert_eq!(report(&bad), legacy);
+        }
+        for (field, value) in [
+            ("name", json!("tap")),
+            ("index", json!(1)),
+            ("status", json!("failed")),
+            ("effect", json!("failed")),
+            ("reach", json!("unchecked")),
+            ("stateChange", json!("already_satisfied")),
+            ("stateChange", json!("uncertain")),
+        ] {
+            let mut bad = old.clone();
+            bad["stateChange"] = json!("changed");
+            bad[field] = value;
+            assert!(report(&bad).get("stateChange").is_none(), "{field}");
+        }
+    }
 
     #[test]
     fn a_failed_check_keeps_its_file_lines_within_limits_and_an_older_report_needs_none() {

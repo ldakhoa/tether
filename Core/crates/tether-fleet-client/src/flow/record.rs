@@ -673,11 +673,21 @@ impl Recording {
         let private = self.private();
         let steps: Vec<_> = case.steps.iter().enumerate().map(|(index, step)| {
             let mut entry = json!({"index":index, "name":step.name, "status":step.status, "durationMs":step.duration_ms});
+            // Even a receipt would distinguish an unchanged private switch from a press.
+            let switch = matches!(step.name.as_str(), "turn_on" | "turn_off");
+            if private && switch {
+                return entry;
+            }
             if let Some(reach) = step.evidence.reach {
                 entry["reach"] = json!(reach);
                 if reach == "unchecked" {
                     entry["reachNote"] = json!("The device did not verify which element received the touch.");
                 }
+            }
+            if switch
+                && let Some(change @ ("already_satisfied" | "changed" | "refused" | "failed" | "uncertain")) = step.evidence.state_change
+            {
+                entry["stateChange"] = json!(change);
             }
             if let Some(effect) = step.evidence.effect {
                 entry["effect"] = json!(effect);
@@ -750,9 +760,10 @@ impl Recording {
                     })
                     .collect();
             }
-            body["failureMessage"] = match case.steps.last() {
-                Some(step) => json!(format!("Step {} ({}) failed", case.steps.len(), step.name)),
-                None => json!("Device setup failed"),
+            body["failureMessage"] = match case.failed_step() {
+                Some((number, step)) => json!(format!("Step {number} ({}) failed", step.name)),
+                None if case.steps.is_empty() => json!("Device setup failed"),
+                None => json!("Flow interrupted"),
             };
         }
         let share = self.capture_screen()

@@ -2660,7 +2660,10 @@ fn runs() -> Vec<Route> {
         json!({
             "status": status, "durationMs": 1200, "sessionId": "session-a", "deviceId": "device-a",
             "deviceName": "Test iPhone", "platform": "ios",
-            "steps": [{"index": 0, "name": "tap", "status": status, "durationMs": 80, "message": "Tapped Save", "reach": "hit", "reachNote": "Found by label", "effect": "changed"}]
+            "steps": [
+                {"index": 0, "name": "tap", "status": status, "durationMs": 80, "message": "Tapped Save", "reach": "hit", "reachNote": "Found by label", "effect": "changed"},
+                {"index": 1, "name": "turn_off", "status": "passed", "durationMs": 500, "stateChange": "changed", "reach": "verified", "effect": "confirmed"}
+            ]
         })
     };
     vec![

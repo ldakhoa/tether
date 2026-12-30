@@ -21,6 +21,10 @@ impl<D: Driver> Runner<'_, D> {
         evidence.state_change = Some("refused");
         loop {
             let snapshot = self.snapshot()?;
+            // The read itself can outlive the replay, even when no press is needed.
+            if self.driver.cancelled() {
+                return Err(Problem::environment("Replay cancelled."));
+            }
             if !snapshot.checked_tap {
                 return Err(Problem::environment(
                     "This host cannot guard a switch press. Update the host before replaying.",
@@ -89,10 +93,18 @@ impl<D: Driver> Runner<'_, D> {
         // Keep the pre-press identity and deadline. No code below can send another press.
         let mut matched = false;
         while Instant::now() < deadline {
-            let snapshot = self.snapshot()?;
+            // A refusal while reading cannot prove that the earlier press was never sent.
+            let snapshot = match self.snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(problem) if problem.kind == "environment" => return Err(problem),
+                Err(_) => break,
+            };
             let item = state.read(&snapshot, &mut first)?;
+            if self.driver.cancelled() || Instant::now() >= deadline {
+                break;
+            }
             let wanted = state.test(item).is_ok();
-            if wanted && matched && Instant::now() <= deadline {
+            if wanted && matched {
                 evidence.state_change = Some("changed");
                 evidence.message = None;
                 evidence.effect = Some("confirmed");
@@ -100,7 +112,7 @@ impl<D: Driver> Runner<'_, D> {
             }
             matched = wanted;
             if !retry(deadline) {
-                if item.is_some() && !wanted {
+                if item.is_some() && !wanted && !self.driver.cancelled() {
                     evidence.state_change = Some("failed");
                     evidence.effect = Some("failed");
                     evidence.message = Some("The switch did not reach the requested state.");

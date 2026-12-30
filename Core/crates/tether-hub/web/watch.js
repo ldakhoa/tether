@@ -14,6 +14,7 @@ const connectWatchDashboard = (() => {
   const id = location.hash.slice(1);
   const actions = {
     run_in_guest: 'Run device command', network: 'Change network',
+    turn_on: 'Turn on', turn_off: 'Turn off',
     boot: 'Start device', shutdown: 'Shut down device', install: 'Install build',
     screenshot: 'Take screenshot', query: 'Read UI tree',
     tap: 'Tap', double_tap: 'Double tap', long_press: 'Long press', pinch: 'Pinch', swipe: 'Swipe',
@@ -308,6 +309,7 @@ const connectWatchDashboard = (() => {
         || !positive(event.flow) || !positive(event.step) || event.result !== undefined
         || (event.test !== undefined && !positive(event.test))
         || (event.characters !== undefined && (!Number.isSafeInteger(event.characters) || event.characters < 0))
+        || ((event.action === 'turn_on' || event.action === 'turn_off') && event.characters !== undefined)
         || (event.point !== undefined && !validPoint(event.point))
         || (event.action === 'scroll' && !!event.point !== !!event.end)
         || (event.end !== undefined && (!event.point || !['swipe', 'scroll'].includes(event.action) || !validPoint(event.end)))) return;

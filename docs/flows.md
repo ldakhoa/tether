@@ -1520,7 +1520,9 @@ steps:
   step sent no input. An older host, a missing state, an ambiguous selector or
   a covered or disabled control can block a press. A `failed` step saw the wrong
   final state. An `uncertain` result means the press may have reached the device.
-  Check the screen before continuing. Never replace a refused step with a blind tap.
+  A late, interrupted or refused read after a press leaves the result uncertain.
+  The runner skips retries in this case. Check the screen before continuing.
+  Never replace a refused step with a blind tap.
 - `--within` sets the default selector wait in seconds (10 by default, 0.001–600). A selector's
   `within` overrides it. `--timeout` remains the connection deadline for each tool call. The runner
   polls conditions, never retries a delivered action, and has no fixed-delay step.
@@ -1672,6 +1674,11 @@ The ranges include the key of a group that would be left empty, and the `expect`
 nothing else is left. A check written in one line (`expect: {appear: [...]}`) gets its line but no
 range. `--json` carries the same details (`expectations[].line`, `remove_lines`), and a recorded run
 stores them with the failed step. Runs with secret steps omit them, as they omit the rest.
+
+For a public flow, the CLI and JUnit name each failed check by its group
+and position. If the entire condition already held before the touch, the
+failure lists all its entries. If the change timed out after the touch, the
+failure lists only the entries still unmet.
 
 In **Runs**, open the failed step. **Review edit** identifies the entry in
 `appear` or `gone` and explains whether the condition was already true before
@@ -2471,6 +2478,11 @@ With `--record-hub`, frames come from `watch_frame` over the runner's existing d
 and during selector polling. An unchanged image or a blocking device call can leave the screen
 still for a while. This is not continuous video. A watch failure stops sharing for that device
 without retrying the action or changing the test result.
+
+Watch and Live Grid show a switch step as **Turn on** or **Turn off**. A passing step
+can mean the switch was already in that state. Check `state_change` in the flow's JSON
+report to see whether it needed a press. A missing reply can leave the result uncertain.
+Check the device before continuing.
 
 If Watch loses updates, **Unknown** marks steps that were running when the gap began.
 A later result replaces that label. **No result** means the session or verification ended
