@@ -2,10 +2,21 @@
 
 [Open a SwiftUI app](../README.md#run-swiftui-in-codex-cloud) · [How the preview runs](../ARCHITECTURE.md) · [Privacy](PRIVACY.md)
 
-**Tether Preview** is a skills-only plugin for Codex Cloud. It needs a Cloud
-computer with the SwiftUI preview compiler, Desktop, Python 3.10 or newer,
-Playwright and Chromium. It uses the project already open in the chat. It never
-installs a native app. The separate **Tether** plugin controls paired devices.
+**Tether Preview** runs the project's SwiftUI app on a Codex Cloud computer.
+It also offers two optional, read-only [layout tools](../layout-mcp/README.md)
+for simulator dimensions, folding, clipping, overlap and target sizes.
+The separate **Tether** plugin controls paired devices.
+
+For an app preview, choose a Cloud computer with Desktop, the SwiftUI preview
+compiler, Python 3.10+, Playwright and Chromium. On first use, the
+[setup helper](skills/preview/scripts/prepare.py) checks out a fixed GitHub
+revision and builds Tether outside the app with a frozen lockfile. This needs
+Git, Make, Node.js 22.18+, pnpm or npm and access to GitHub and the npm registry.
+With npm alone, the helper uses pnpm 10.33.0 through npm exec.
+
+A layout question using proposed numbers needs only the MCP service.
+For measurements from your own app, see [what is shared](PRIVACY.md)
+and [how to measure both displays](skills/preview/references/layout.md).
 
 ## Test in a workspace
 
@@ -14,12 +25,6 @@ Use `https://github.com/ldakhoa/tether` as the source, leave **Path** empty
 and select a reviewed commit containing the [marketplace](../../../.agents/plugins/marketplace.json).
 Review both entries and make **Tether Preview** available to the intended testers.
 Members install it in **Plugins** and use a Cloud chat in that workspace.
-
-That source installation needs access to GitHub and the npm registry on the
-first run. The [helper](skills/preview/scripts/prepare.py) uses a pinned revision,
-Git, Make, Node.js 22.18 or later, and pnpm or npm. It builds outside the app
-repository. For computers that cannot reach GitHub, use the packaged plugin
-once it is available in the workspace.
 
 For local development, run these commands at the repository root with a fresh
 Codex profile. This checks discovery and installation on this computer only.
@@ -31,29 +36,41 @@ codex plugin add tether-preview@tether
 codex plugin list --marketplace tether
 ```
 
-## Prepare a directory package
+## Package the plugin
 
-Run these commands from the Tether repository root. They create a local file
-and leave publication and account settings alone.
+Run these commands from the Tether repository root. Both leave the account
+and directory unchanged.
+
+```sh
+python3 -B Tools/tether-preview/package_codex.py
+python3 -B -m unittest discover -s Tools/tether-preview -p test_codex.py
+```
+
+`build/tether-preview-codex.zip` contains the skill, layout tools declaration,
+icon, license and metadata. It uses the same source setup as the marketplace.
+It includes no compiler, project, user credentials or session data. The
+[hosted instructions](skills/preview/references/hosted.md) cover Cloud
+computers that load skill files through a provider.
+
+For a workspace without GitHub or registry access, package the standalone
+skills-only variant on a computer that can build the preview.
 
 ```sh
 make test-web-preview
-python3 -B Tools/tether-preview/package_codex.py
+python3 -B Tools/tether-preview/package_codex.py --bundled
 ```
 
-The result is `build/tether-preview-codex.zip`. It contains the manifest, logo,
-[skill](skills/preview/SKILL.md), helper and browser runtime. It excludes the
-sample app, the user's project, the compiler and any running session. The
-[hosted resource instructions](skills/preview/references/hosted.md) cover Cloud
-computers that read installed skills through a provider.
+`build/tether-preview-codex-bundled.zip` includes the browser and Python
+server. It has no remote layout tools. Both variants need the Cloud SwiftUI
+compiler to preview a SwiftUI project. Choose one variant per workspace.
 
-Before a release, match the [plugin version](.codex-plugin/plugin.json) to the
-release and update `REVISION` to a reviewed Tether commit with the same browser
-and server. Rebuild the package. Check the publisher identity, support and privacy
-information against the [plugin guidelines](https://developers.openai.com/plugins/plugin-guidelines).
-The [public directory](https://developers.openai.com/plugins/deploy/submission)
-requires an authorized upload, automated checks, submission for review and a
-separate decision to publish after approval.
+When changing the preview revision, update the [setup pin](skills/preview/scripts/prepare.py),
+[skill](skills/preview/SKILL.md) and [display profiles](skills/preview/scripts/profiles.json)
+together. Run the [layout tests](../layout-mcp/README.md#run-the-tests) and
+rebuild the archive. Check the publisher, support and policy links against
+the [plugin guidelines](https://developers.openai.com/plugins/plugin-guidelines).
+[Directory review and publication](https://developers.openai.com/plugins/deploy/submission)
+are separate from building a ZIP.
 
 ## Check the installed skill
 

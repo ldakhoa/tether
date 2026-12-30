@@ -42,22 +42,13 @@ const put = async (name, contents) => {
 const helper = await read("scripts/prepare.py");
 await command("mkdir -m 700 " + quote(dir + "/scripts"));
 await put("scripts/prepare.py", helper);
-if (/^BUNDLE_SHA256 = "[0-9a-f]{64}"$/m.test(helper)) {
-  const index = await read("assets/runtime.json");
-  await command("mkdir -p " + quote(dir + "/assets/live/assets"));
-  await put("assets/runtime.json", index);
-  for (const file of Object.keys(JSON.parse(index))) {
-    if (!/^(assets\/)?[\w@.-]+$/.test(file) || file.includes("..")) throw Error("Invalid asset");
-    const name = "assets/live/" + file + (/\.(bin|png)$/.test(file) ? ".b64.txt" : "");
-    await put(name, await read(name));
-  }
-} else if (!/^BUNDLE_SHA256 = None$/m.test(helper)) {
-  throw Error("Unexpected Tether setup helper");
+for (const file of ["scripts/measure.py", "scripts/profiles.json"]) {
+  await put(file, await read(file));
 }
 text(dir);
 ```
 
-Read the full resources, including every page. Do not print large file contents or
-reconstruct missing files. Only images and the Duo model are Base64 text. The
-setup helper verifies the index and file digests before using an installed bundle.
-If staging fails, report the missing capability or file. Leave the existing app open.
+Read all pages of the three text resources. Keep the helper and its revision
+unchanged. If staging fails, report the missing capability or file. Leave the
+existing app open. The setup helper builds Tether from the pinned public
+source on first launch. A measurement only uses the local preview cache.
