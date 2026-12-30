@@ -8,6 +8,25 @@ leaving the app. A native iOS build still needs Xcode.
 
 [Installation and walkthrough](README.md) · [Example app](Rounds.swift)
 
+## From a Cloud chat to Tether
+
+The [preview skill](codex-plugin/skills/preview/SKILL.md) finds the SwiftUI target
+in the user's project. It asks the Cloud environment's iPhone and iPad skill to
+compile the app and serve the result on loopback. The compiler and its runner
+stay in that environment. The plugin supplies the other half of the preview.
+
+- The [packager](package_codex.py) includes the Python server, Live web files,
+  Duo model and notices in the plugin. The [setup helper](codex-plugin/skills/preview/scripts/prepare.py)
+  checks the pinned manifest and each file before creating a private cached
+  executable. A damaged package stops setup. No network fetch is needed.
+- A source-only marketplace install has no bundled runtime. The same helper
+  fetches a fixed Tether commit and runs `make web-preview` in a temporary
+  checkout outside the app. It reuses the verified cache for that commit.
+- The skill passes the runner port and build ID to Tether, then opens **Tether's**
+  loopback URL in the shared Cloud browser. The user sees the Desktop panel
+  beside chat. For edits, the previous app stays available until the new build
+  passes a check. The plugin registers no external service or device connection.
+
 ## One build, two browser roles
 
 ```mermaid

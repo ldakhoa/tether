@@ -38,6 +38,24 @@ without a compiler, simulator or paired device.
 
 ## Run SwiftUI in Codex Cloud
 
+### With the Tether Preview plugin
+
+The plugin is prepared for testing. It has no public listing yet. Once your
+workspace offers it, you can use it from your own app repository.
+
+1. In **Plugins**, install **Tether Preview** once and keep it enabled in the
+   [same workspace as your Cloud chat](https://learn.chatgpt.com/docs/plugins#check-a-plugin-in-an-existing-codex-cloud-chat).
+2. Open the project in Codex Cloud and say **“Preview my app in Tether.”**
+   Codex compiles your SwiftUI target and opens Tether beside the chat. The
+   default is iPhone Duo. You can ask for iPhone or iPad instead.
+3. Open **Desktop → Take over** to tap the app. Ask for changes in the same
+   chat, for example **“Keep a total of saved rounds and preview it again.”**
+
+Choose a Cloud computer with the SwiftUI compiler and Desktop. Installing a
+local plugin on your Mac alone does not enable it in Cloud. The packaged plugin
+includes Tether. It needs no separate Tether download or paired device.
+See [plugin setup](codex-plugin/README.md) for workspace testing and packaging.
+
 ### With an attached preview package
 
 Attach the Tether Preview ZIP to a private Cloud chat with the SwiftUI compiler.
