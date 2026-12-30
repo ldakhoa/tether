@@ -74,6 +74,21 @@ It includes the lazy YAML comparison module, license notices and compressed asse
 The hub supplies the page shell, so the dashboard distribution alone has no index page.
 Run `make test-web` to check both browser clients and the middleware together.
 
+### Check the dashboard on Linux or macOS
+
+Install `/usr/bin/zip` and put `agent-browser` on PATH with its browser
+installed. Set `AGENT_BROWSER_EXECUTABLE_PATH` to select a local Chrome.
+Run from the repository root.
+
+```sh
+make test-fleet-dashboard JOBS=4
+```
+
+Each test starts a fresh hub on loopback with synthetic accounts. The checks
+cover tablet insets, phone navigation, workspace branding, removed contributors
+and conflicting team changes at desktop and phone widths. This run serves the
+built dashboard without Web Remote, a device daemon or a connected device.
+
 ### Check browser ownership and tablet layout on a demo Mac
 
 With `agent-browser` on PATH and its browser installed, build both CLIs and the
