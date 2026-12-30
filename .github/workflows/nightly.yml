@@ -1,8 +1,7 @@
 name: Tether Nightly
 
 on:
-  schedule:
-    - cron: '47 18 * * *'
+  # Scripts/nightly-mac.sh cuts the daily build on the signing Mac. This needs a runner of its own.
   workflow_dispatch:
 
 permissions:

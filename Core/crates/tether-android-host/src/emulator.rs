@@ -700,7 +700,6 @@ pub(crate) mod tests {
     use crate::avd::{GpuMode, Profile};
     use crate::ports::{CONSOLE_PORTS, reserve};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::Path;
     use tokio::io::AsyncReadExt;
@@ -791,8 +790,7 @@ exec -a "$0" {program} "$0" "$@"
             markers = markers.display()
         );
         let path = sdk.emulator();
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::fake_program::write(&path, &script);
         sdk
     }
 

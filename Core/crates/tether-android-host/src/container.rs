@@ -1506,8 +1506,7 @@ mod tests {
             "#!/bin/sh\necho \"$*\" >> '{}'\n{script}\n",
             calls.display()
         );
-        fs::write(&program, text).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::fake_program::write(&program, &text);
         Engine::new(program, Some(folder.to_owned()))
     }
 

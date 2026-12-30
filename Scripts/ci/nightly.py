@@ -26,10 +26,9 @@ def api(path, optional=False):
 
 
 def check(sha):
-    # A delayed dispatch or a rerun of an old workflow must never roll Nightly back.
-    if api("commits/main")["sha"] != sha:
-        print("main has moved. Leave its new head for the next run.")
-        return None
+    # main may gain commits during the build. They wait for the next run.
+    if api(f"compare/{sha}...main")["status"] not in ("identical", "ahead"):
+        raise RuntimeError("Nightly builds only commits that are on main.")
     release = api("releases/tags/nightly", optional=True)
     if release is None:
         if api("git/ref/tags/nightly", optional=True):
@@ -40,6 +39,10 @@ def check(sha):
     status = api(f"compare/nightly...{sha}")["status"]
     if status == "identical":
         print(f"Nightly already published {sha}. Skipping the Mac build.")
+        return None
+    if status == "behind":
+        # A delayed dispatch or a rerun of an old workflow must never roll Nightly back.
+        print(f"Nightly is already newer than {sha}. Skipping.")
         return None
     if status != "ahead":
         raise RuntimeError("main must descend from the last Nightly commit.")

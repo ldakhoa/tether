@@ -34,7 +34,7 @@ class Nightly(unittest.TestCase):
                        {"name": "Tether-0.10.0-nightly.3.dmg"}]
         self.release = dict(prerelease=True, draft=False, assets=self.assets)
         self.responses = {
-            "commits/main": {"sha": SHA},
+            f"compare/{SHA}...main": {"status": "identical"},
             "releases/tags/nightly": self.release,
             "git/ref/tags/nightly": None,
             f"compare/nightly...{SHA}": {"status": "ahead"},
@@ -65,12 +65,29 @@ class Nightly(unittest.TestCase):
         self.assertIn(SHA, create)
 
     def test_unchanged_and_stale_runs_never_build_or_publish(self):
-        self.responses[f"compare/nightly...{SHA}"]["status"] = "identical"
-        for sha in (SHA, "b" * 40):
-            nightly.plan(sha)
-            nightly.publish(sha, "4")
+        for status in ("identical", "behind"):
+            self.responses[f"compare/nightly...{SHA}"]["status"] = status
+            nightly.plan(SHA)
+            nightly.publish(SHA, "4")
         self.assertFalse(self.output.exists())
         self.assertEqual(self.calls, [])
+
+    def test_publish_the_built_commit_when_main_moves_on(self):
+        self.responses[f"compare/{SHA}...main"]["status"] = "ahead"
+        nightly.plan(SHA)
+        self.assertEqual(self.output.read_text(), "build=4\n")
+        nightly.publish(SHA, "4")
+        self.assertIn(f"sha={SHA}", self.calls[3])
+
+    def test_refuse_a_commit_that_is_not_on_main(self):
+        for status in ("behind", "diverged"):
+            self.responses[f"compare/{SHA}...main"]["status"] = status
+            with self.assertRaises(RuntimeError):
+                nightly.plan(SHA)
+            with self.assertRaises(RuntimeError):
+                nightly.publish(SHA, "4")
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.calls)
 
     def test_publish_then_advance_tag_and_retain_previous_image(self):
         nightly.plan(SHA)

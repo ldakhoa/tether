@@ -310,14 +310,12 @@ pub fn engine_binder(about: &About) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     /// An engine whose program is this shell script.
     fn engine(folder: &Path, script: &str) -> Engine {
         let program = folder.join("docker");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::fake_program::write(&program, &format!("#!/bin/sh\n{script}\n"));
         Engine::new(program, Some(folder.to_owned()))
     }
 

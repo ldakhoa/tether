@@ -33,8 +33,8 @@ for the MCP server and agent skill. The bundled command stores its remote connec
 `~/.config/tether-nightly`. Explicit socket, bundle, and remote URL overrides still apply.
 
 For a signed image, run `make bindings generate RUST_FAST=` and `make release ARGS=--nightly`.
-The packaging script writes to `build/nightly` and never publishes. The
-[Nightly workflow](.github/workflows/nightly.yml) assigns the build number and publishes
+The packaging script writes to `build/nightly` and never publishes.
+[`Scripts/nightly-mac.sh`](Scripts/nightly-mac.sh) assigns the build number and publishes
 the image. See [Nightly publishing](#nightly-publishing) for setup and retries.
 
 `make check` and `make test` include the fleet flow suite. To run it separately on macOS,
@@ -130,10 +130,24 @@ Each check cleans up only the simulator or emulator it creates.
 
 ## Nightly publishing
 
-At 18:47 UTC each day, Tether Nightly compares the head of `main` with the `nightly` tag.
-The first run publishes the current head. Later runs start a Mac only when `main` is ahead.
-Actions → Tether Nightly → Run workflow on `main` runs the same check. A stale run skips
-publication if another commit landed during the build.
+[`Scripts/nightly-mac.sh`](Scripts/nightly-mac.sh) cuts Tether Nightly from `main` on the Mac that
+holds the signing keys. `TETHER_SIGN_IDENTITY=<SHA-1> Scripts/nightly-mac.sh install` schedules it
+for 22:00 local time each day. Set `TETHER_NOTARY_KEYCHAIN` as well, as the
+[release script](Scripts/release-mac.sh) explains, so that it can notarize while the screen is
+locked. It builds, signs, notarizes and publishes from a clone of its own,
+and does nothing when `main` has no commit since the last Nightly. Commits that land during the
+build wait for the next run. The Mac has to be on and logged in. If it is asleep at 22:00, the run
+starts when it wakes. `run --no-publish` checks the build and the signing without publishing.
+
+The Mac polls `main` instead of being a GitHub Actions runner because the repository is public:
+a pull request from a fork could otherwise ask to run on the Mac that holds the keys.
+
+After a failed upload, run it again. It chooses a build number above existing images, including
+partial publications. If history diverges or a tag exists without a published prerelease, inspect
+the release and tag before retrying.
+
+Actions → Tether Nightly → Run workflow on `main` does the same with a self-hosted runner. Set one
+up only where access to it can be restricted:
 
 1. Use a dedicated Apple silicon runner with the `tether-nightly` label. Restrict its runner
    group to `ldakhoa/tether/.github/workflows/nightly.yml@refs/heads/main` and the
@@ -147,10 +161,6 @@ publication if another commit landed during the build.
    prerelease mutable. The Linux job uploads the image before switching `appcast.xml`,
    advances the tag last and keeps the preceding image for in-flight updates. Stable
    stays latest.
-
-After a failed upload, start a fresh run on `main`. The workflow chooses a build number
-above existing images, including partial publications. If history diverges or a tag exists
-without a published prerelease, inspect the release and tag before retrying.
 
 ## Promoting Nightly to Stable
 
