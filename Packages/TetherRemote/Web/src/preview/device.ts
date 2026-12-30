@@ -9,7 +9,7 @@ import type { Snapshot } from './elements.ts';
 import { ScreenNetwork } from './network.ts';
 import { previewEvent } from './diagnostics.ts';
 import { persist, source } from './live.ts';
-import { display, nativeFrame, Screen, type Preferences } from './screen.ts';
+import { display, nativeFrame, picturesInPage, Screen, type Frame, type Preferences } from './screen.ts';
 import type { Simulator } from './simulators.ts';
 
 type Deliver = (event: object) => void;
@@ -51,7 +51,8 @@ export class PreviewDevice {
           persist();
         }
         for (const stream of this.streams) {
-          if (switched) stream.format(first);
+          // A bitmap can be shown once, so other streams of this device ask for their own.
+          if (switched) stream.format(first instanceof Uint8Array || stream === [...this.streams][0] ? first : undefined);
           stream.posture();
         }
       },
@@ -193,6 +194,7 @@ export class Stream {
   #again = false;
   #sequence = 0;
   #next?: ReturnType<typeof setTimeout>;
+  #shown?: { screen: Screen; what: string; at: number };
   #activeUntil = 0;
   #failures = 0;
 
@@ -206,22 +208,24 @@ export class Stream {
   info() {
     const { native, orientation } = this.device.display;
     return {
-      streamId: this.id, deviceId: this.device.sim.id, codec: 'mjpeg',
+      streamId: this.id, deviceId: this.device.sim.id, codec: 'mjpeg', direct: picturesInPage(),
       ...native, pointWidth: native.width, pointHeight: native.height, orientation,
       capabilities: { touch: true, multiTouch: false, keyboard: true, buttons: false, rotation: !this.device.duo },
     };
   }
 
-  format(first?: Uint8Array) {
+  format(first?: Frame) {
     this.send({ type: 'streamFormat', info: this.info() });
-    if (first) this.#present(first.slice(), nowUs());
+    this.#shown = undefined;
+    if (first) this.#present(first instanceof Uint8Array ? first.slice() : first, nowUs());
     this.wake();
   }
 
-  #present(data: Uint8Array, captureTimeUs: number) {
+  #present(frame: Frame, captureTimeUs: number) {
+    const picture = frame instanceof Uint8Array ? undefined : frame;
     this.send({
       type: 'videoFrame', streamId: this.id, sequence: ++this.#sequence, captureTimeUs,
-      keyframe: true, parameterSets: [], data,
+      keyframe: true, parameterSets: [], data: picture ? new Uint8Array() : frame, picture,
     });
     if (this.#sequence === 1) this.posture();
   }
@@ -251,12 +255,14 @@ export class Stream {
     this.#again = false;
     try {
       const captureTimeUs = nowUs();
-      const jpeg = screen ? await screen.request(display.size, { action: 'frame' }) : await idleFrame(display.size);
-      const data = await nativeFrame(jpeg, display);
+      const next = screen ? await screen.frame(display, this.#known(screen))
+        : { frame: await nativeFrame(await idleFrame(display.size), display), shown: undefined };
       if (!device.streams.has(this) || screen !== device.screen || revision !== device.hinge.displayRevision
         || display.orientation !== device.display.orientation) return;
       this.#failures = 0;
-      this.#present(data, captureTimeUs);
+      if (!next) return;
+      this.#shown = screen && next.shown ? { screen, what: next.shown, at: performance.now() } : undefined;
+      this.#present(next.frame, captureTimeUs);
     } catch {
       if (++this.#failures >= 3) {
         const reason = 'Could not render this build. Check the Tether Preview server and restart the simulator.';
@@ -267,11 +273,22 @@ export class Stream {
     } finally {
       this.#pending = false;
       if (device.streams.has(this) && (this.#again || device.screen)) {
-        const delay = this.#again ? 0 : this.#failures || document.hidden ? 1000
-          : performance.now() < this.#activeUntil ? 25 : 200;
-        this.#next = setTimeout(() => void this.#frame(), delay);
+        const rest = this.#failures || document.hidden ? 1000 : 0;
+        // An app in this page answers once it has drawn, so it is asked again at once. A server takes
+        // a screenshot for every frame, so it is asked less often while nobody touches the app.
+        if (!rest && device.screen && picturesInPage()) void this.#frame();
+        else {
+          this.#next = setTimeout(() => void this.#frame(),
+            this.#again ? 0 : rest || (performance.now() < this.#activeUntil ? 25 : 200));
+        }
       }
     }
+  }
+
+  // What this stream already shows of the app. Once a second it asks again regardless, in case the
+  // page dropped the last picture, as it does in the middle of a fold.
+  #known(screen: Screen) {
+    return this.#shown?.screen === screen && performance.now() - this.#shown.at < 1000 ? this.#shown.what : '';
   }
 }
 

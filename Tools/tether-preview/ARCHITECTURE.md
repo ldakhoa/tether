@@ -84,7 +84,10 @@ of sending touches into the viewer's controls.
 ### 3. Fold, tap and inspect
 
 [The display adapter](../../Packages/TetherRemote/Web/src/preview/device.ts)
-feeds JPEG frames into the ordinary mirror decoder. It sends the app's screen
+feeds JPEG frames into the ordinary mirror decoder. Each one is a screenshot that
+the server takes, so it asks for fewer of them while nobody touches the app. On an
+exported page the app runs in the page itself. There the adapter gets an
+`ImageBitmap`, without a codec, each time the app has drawn. It sends the app's screen
 and the 3D device model separately. The [shared hinge](../../Packages/TetherRemote/Web/src/demo/hinge.ts)
 and shell animator drive the same bottom controls as Live.
 
