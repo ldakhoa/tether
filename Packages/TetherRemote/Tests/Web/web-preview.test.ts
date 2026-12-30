@@ -115,7 +115,7 @@ test('an app in this page sends no more pixels than are shown or drawn', () => {
   assert.equal(pictureDensity(native, longSide / 4, 2), 0.25, 'small on the canvas');
   assert.equal(pictureDensity(native, longSide * 1.5, 2), 1.5);
   assert.equal(pictureDensity(native, longSide * 4, 2), 2, 'the app draws no more than that');
-  assert.equal(pictureDensity(native, Infinity, 1), 1);
+  assert.equal(pictureDensity(native, 0, 2), 2, 'a recording asks for all of them');
 });
 
 test('agents can only act on one selected, running simulator, even with duplicate names', () => {

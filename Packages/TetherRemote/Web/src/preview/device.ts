@@ -199,7 +199,7 @@ export class Stream {
   #activeUntil = 0;
   #failures = 0;
 
-  constructor(id: number, device: PreviewDevice, send: Deliver, maxLongSide = Infinity) {
+  constructor(id: number, device: PreviewDevice, send: Deliver, maxLongSide = 0) {
     this.id = id;
     this.device = device;
     this.send = send;

@@ -30,10 +30,11 @@ declare global {
 
 /**
  * Pixels for each point in the picture of an app in this page. The app draws at the density of the
- * browser's display, but pixels that are not shown cost time, most of all in Safari.
+ * browser's display, but pixels that are not shown cost time, most of all in Safari. As on a real
+ * device, a long side of 0 asks for all of them, which a recording does.
  */
 export function pictureDensity({ width, height }: Size, maxLongSide: number, pixelRatio: number): number {
-  return Math.min(pixelRatio, maxLongSide / Math.max(width, height));
+  return Math.min(pixelRatio, (maxLongSide || Infinity) / Math.max(width, height));
 }
 
 export const picturesInPage = () => typeof window === 'object' && Boolean(window.tetherPicture);
