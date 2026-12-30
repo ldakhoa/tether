@@ -1,139 +1,127 @@
 # How Tether Preview runs a SwiftUI app
 
-The Cloud SwiftUI runner compiles your Swift source to WebAssembly (Wasm). **The app runs
-in the browser.** Tether puts its existing device sidebar, inspector, zoom, design
-and review controls around the runner's viewer. A tap goes straight to the app. The server only needs to serve the build
-and, if you opt in, save review notes.
+The [Live browser](https://tethercli.space/live/) supplies the entire Tether interface.
+The Cloud compiler turns supported Swift and SwiftUI code into a browser build.
+Tether runs that build in a disposable browser and connects its display to the
+selected simulator. You can fold the Duo, take a screenshot or mark a region without
+leaving the app. A native iOS build still needs Xcode.
 
-## One build, one review, one edit
+[Installation and walkthrough](README.md) · [Example app](Rounds.swift)
+
+## One build, two browser roles
 
 ```mermaid
-sequenceDiagram
-    participant Agent as Coding agent
-    participant Runner as Cloud SwiftUI runner
-    participant Host as Tether Preview
-    participant Browser as Your browser
-    Agent->>Runner: Build the SwiftUI source
-    Runner-->>Agent: Verified build ID
-    Agent->>Runner: Serve that build on loopback
-    Agent->>Host: Start with the runner port and build ID
-    Host->>Runner: Read /simulator and /licenses.txt
-    Runner-->>Host: Viewer with Wasm and license notices
-    Host->>Host: Verify both files against the ID
-    Browser->>Host: Open preview
-    Host-->>Browser: Tether UI and sandboxed viewer
-    opt Create an additional simulator
-        Browser->>Browser: New Simulator → iPhone Duo → Start
-        Browser->>Host: Check the selected build by ID
-        Host-->>Browser: Same verified viewer and notices
-        Browser->>Browser: Launch on the open Foldable display
-    end
-    Browser->>Browser: Tap a button and update Swift state
-    opt Save for Agent
-        Browser->>Host: Submit a marked region and comment
-        Host->>Host: Write a private review file
-        Agent->>Agent: Read the local file and edit Swift
-        Agent->>Runner: Compile the next build
-    end
+flowchart TD
+    S["Rounds.swift"] --> C["Cloud SwiftUI compiler"]
+    C --> R["Runner on loopback"]
+    R -->|"Viewer and notices"| P["Tether Preview checks the build ID"]
+    P -->|"Pinned app"| D["Isolated Chromium context per simulator"]
+    P -->|"Live React app"| U["Browser beside Cloud chat"]
+    U -->|"Touch, key, size"| P
+    P -->|"Input and resize"| D
+    D -->|"App frames and visible elements"| P
+    P -->|"Display stream"| U
+    U -->|"Save review"| N["Optional private JSON file"]
+    A["Tether CLI or MCP client"] <-->|"Optional private socket"| P
 ```
 
-For example, suppose the first version of a counter has **Add** and **Reset**. Mark the
-counter and write “Show the last three rounds and let me undo one.” The agent can read
-the saved note, edit the Swift state and views, compile a second build and open it in
-Tether. Check that Undo removes the last round and the total changes by the right amount.
+The browser beside chat handles Tether's layout, input and device model. Chromium on
+the Cloud computer executes the app. A phone opening a private preview only needs
+a browser. A new tab starts its own app session. The Cloud desktop shows the session
+already running in that desktop's browser.
 
-## Where each part runs
+### 1. Verify the build
 
-| Part | Responsibility |
+[preview.py](preview.py) reads `/simulator` and `/licenses.txt` from the chosen
+runner on loopback. It computes the runner's build ID from the two SHA-256 digests
+in order and compares it with the ID from compilation. Changing either document
+invalidates the pair. The server keeps the verified bytes in memory and serves the
+original notices at the same origin. It serves no source directories.
+
+The browser client and an app can each use WebAssembly for different purposes.
+Tether's paired client normally uses a Rust WebAssembly module for its protocol.
+This preview uses the demo's in-page protocol. The SwiftUI compiler and the app's
+WebAssembly runtime are independent of that choice.
+
+### 2. Install the app on a browser simulator
+
+[main.tsx](../../Packages/TetherRemote/Web/src/preview/main.tsx) prepares the local
+host and mounts [App.tsx](../../Packages/TetherRemote/Web/src/App.tsx). The host
+implements the normal browser messages for devices, streams and tools.
+**New Simulator…** adds a profile to the tab. **Start** binds it to this build ID
+and launches an independent screen. There is no device pairing, OS image, app
+signing or installation on any physical device.
+
+[render.py](render.py) loads the original viewer in Window mode. It measures
+the app iframe and adjusts the outer viewport until the app has the exact size
+of the chosen display. Only the app rectangle is captured. Tether's toolbars
+stay outside that rectangle. If the viewer cannot fit, the display fails instead
+of sending touches into the viewer's controls.
+
+### 3. Fold, tap and inspect
+
+[The display adapter](../../Packages/TetherRemote/Web/src/preview/device.ts)
+feeds JPEG frames into the ordinary mirror decoder. It sends the app's screen
+and the 3D device model separately. The [shared hinge](../../Packages/TetherRemote/Web/src/demo/hinge.ts)
+and shell animator drive the same bottom controls as Live.
+
+| Toolbar position | Hinge | Upright app size |
+| --- | ---: | ---: |
+| Open | 180° | 951 × 669 |
+| Partially Open | 130° | 951 × 669 |
+| Closed | 0° | 466 × 678 |
+
+A fold resizes the same app. It preserves SwiftUI state. Mirrored input passes
+through the current frame geometry into upright app coordinates. A touch from an
+obsolete display revision is ignored. Screenshots are lossless PNGs of the app.
+The Record button saves the mirror. To capture the conversation or toolbar,
+record a separate isolated demo desktop with permission.
+
+## The inspector
+
+The host advertises only implemented tools. Tether's usual inspector chooses
+the tabs and their order. The same panel moves below the app on narrow screens.
+
+| Control | What it operates on |
 | --- | --- |
-| Cloud SwiftUI runner | Compiles a supported subset of SwiftUI. Serves one self-contained viewer with the Wasm, device picker and rotation controls, plus license notices. |
-| Tether Preview on the same computer | Reads the two files over loopback. Keeps the verified pair in memory and serves them with the Tether browser UI. The portable executable needs Python 3. |
-| Tether in your browser | Reuses the React controls for zoom, grid, rulers, comparison images, measurement and markup. Hosts the viewer inside a sandboxed frame. |
-| App inside the frame | Runs the Swift app logic and draws the interface. Resizing and zooming keep the app running. Reloading starts that build over. |
-| Coding agent | Reads the notes you explicitly save, edits the source, builds again and checks the new behavior. |
+| Device Settings | Fold sequences, hardware keys, browser color scheme, contrast and reduced motion. An app can ignore media preferences. |
+| Info and Apps | Build ID, runtime, notices, quit and relaunch for this install. |
+| Logs and Network | Tether session events and display request timings. No browser request bodies, app traffic interception or system logs. |
+| Inspect Views and Accessibility | Visible browser labels, roles, frames, reading order, target sizes and estimated solid-color contrast. Custom drawing and native screen reader behavior require separate checks. |
+| Review | A frozen app image, selected context, annotations and notes. |
+| Agent | Optional local MCP connection and activity for the selected simulator. |
 
-## The device sidebar and installation
+The browser runtime supports single-pointer input and keyboard events. Hardware
+sensors, push notifications and other native services are outside this experiment.
+Live uses a browser capture loop, so motion and latency can differ from a native
+stream. Passing a preview check establishes browser behavior only.
 
-Tether’s **New Simulator** dialog offers iPhone Duo, iPhone and iPad with a browser
-runtime. A new simulator starts shut down. **Start** checks the server’s current
-build ID and the viewer at `/builds/<id>/simulator` before recording that ID as the
-installed app. That path and its sibling `licenses.txt` serve the same bytes as the
-original endpoints. A different build cannot occupy the old path. Installation stores
-a reference to the build in this tab. It creates no native simulator or system app.
+## A change from review to Swift
 
-Every running simulator has its own sandboxed frame and Wasm memory. Switching devices
-hides the other frames and disables input to them. Timers may continue. **Quit** removes
-the frame but leaves the simulator on. **Shut Down** also stops the simulator. The tab
-remembers names, display choices and installed build IDs in session storage. A refresh
-can restore those choices but cannot recover live memory or unsaved reviews.
+In [Rounds](Rounds.swift), save a score, mark the rows and ask for a saved-round
+total. With `--reviews`, Tether writes a private file containing the build ID, note,
+app coordinates and chosen context. An agent can read that file, update the Swift
+logic and launch the next verified build. Confirm that Undo both restores the
+last score and removes it from the total. Save reviews before refreshing the tab.
 
-| Tether choice | Cloud SwiftUI viewer | Standalone HTML or Wasm |
-| --- | --- | --- |
-| iPhone Duo | Foldable, initially open in landscape. Use the viewer to fold and rotate. | Tether’s 951 × 669 inner display and 466 × 678 cover, with fold and rotate controls. |
-| iPhone | Phone | Tether phone frame |
-| iPad | Tablet in portrait | Tether tablet frame |
+With `--agent` a client can also ask the [private MCP peer](agent.py) for the
+selected screen's elements, a screenshot, installed apps, settings and saved
+reviews. It can tap and change supported settings. The peer routes each call to
+one visible tab. It rejects ambiguous targets and checks that the selected app
+is still running. Agent access is optional and restricted to loopback launches.
 
-The SwiftUI viewer draws its own device, so its sizes can differ from Tether’s.
-Tether passes the initial display in the viewer URL. When the active viewer sends a
-`swift-preview:device` message with `reload: false`, Tether records the display for
-reviews and the next launch. The current frame keeps its URL and Swift state. Only
-display hints are accepted. A reload request also needs a user gesture.
+## Operating boundaries
 
-## The right sidebar
-
-Both browser entries render the same **Inspector**. They share the tab bar, icons,
-keyboard navigation, drag handle and panel controls. Each entry supplies the data and
-actions it can actually provide. On narrow phones the same inspector opens below the app.
-
-| Tab | What it does in a browser preview |
-| --- | --- |
-| Device Settings | Changes Tether’s appearance and design overlays. Quick Preview can switch among standalone iPhone, Duo and iPad layouts. The SwiftUI viewer owns its own device controls. |
-| Info | Shows the viewport, zoom, session, source and build ID. Starts or shuts down the selected simulator. SwiftUI builds link to the runner’s license notices. |
-| Apps | Installs, filters, launches, quits and restarts the selected app. Quit removes the frame. Relaunch starts fresh while keeping review notes in the tab. |
-| Logs | Filters and follows Tether’s local preview events, including reloads and review saves. It has no access to the app console or device logs. |
-| Network | Lists browser resource timings for the Tether page, viewer and review requests. It drops query strings and shows no request or response contents. A dash means the browser did not expose the HTTP status. |
-| Review | Shares notes and regions with the markup overlay. Edit, add a region, delete, download JSON or save explicitly for the agent. |
-
-There’s no device connection. Tools that require a native host, such as push
-notifications, simulated biometrics and the accessibility audit, stay out of the tab bar.
-
-## What crosses the boundary
-
-- **Builds.** Tether checks the viewer and notices against one build ID. A mismatch
-  stops startup. A new build gets a new Tether session. Keep the first one open until
-  the second works. Reloading never recompiles the source.
-- **Input.** The browser sends taps to the embedded viewer. Tether blocks app input
-  during measurement and markup. Animations and timers can keep running. The viewer
-  handles device selection, so Tether leaves its own device frame off for SwiftUI.
-- **Reviews.** Marked regions use CSS pixels relative to the entire viewer, including
-  the viewer controls. The JSON contains the build ID, viewport, shapes and comments.
-  It contains no screenshot. You can download it or explicitly save it to a private
-  directory when the server was launched with `--reviews`.
-- **Access.** The server defaults to loopback. Opening it from another device requires
-  a verified private preview route. The server never exposes the workspace, compiler
-  or saved reviews.
-
-## How this fits with regular Tether
-
-The paired Tether browser uses WebAssembly for its remote protocol and video decoding.
-It displays a device stream and sends input to a host. This experiment shares that
-browser UI with a separate entry point. SwiftUI preview mode needs no paired device.
-
-Use Xcode on a Mac for native builds, signing and installation. A browser run can
-verify interactions in the supported SwiftUI subset. Native accessibility, device
-logs, cameras and other platform integrations still need a native test.
-
-## Code map
-
-- [Build the portable executable](build.py) and [serve one selected app](preview.py).
-- [Load the browser workspace](../../Packages/TetherRemote/Web/src/preview/main.tsx) and
-  [fit the viewer and handle reloads](../../Packages/TetherRemote/Web/src/preview/preview.ts).
-- [Render the shared sidebar](../../Packages/TetherRemote/Web/src/components/Sidebar.tsx),
-  [create browser simulators](../../Packages/TetherRemote/Web/src/preview/PreviewSidebar.tsx),
-  [manage their installs](../../Packages/TetherRemote/Web/src/preview/useSimulators.ts) and
-  [retain live app frames](../../Packages/TetherRemote/Web/src/preview/PreviewFrames.tsx).
-- [Render the shared inspector](../../Packages/TetherRemote/Web/src/components/Inspector.tsx)
-  and [supply browser data](../../Packages/TetherRemote/Web/src/preview/PreviewInspector.tsx).
-- [Reuse the design overlays](../../Packages/TetherRemote/Web/src/components/DesignSurface.tsx)
-  and [save review notes](../../Packages/TetherRemote/Web/src/preview/PreviewReview.tsx).
-- [Install and try it](README.md), including the standalone HTML and Wasm sample.
+- Use trusted apps on isolated computers. Each screen runs with a fresh browser
+  context. The app retains the document sandbox. External asset requests are
+  blocked. At most eight screens can be active per server. The server reclaims
+  a screen after 30 minutes without a request.
+- Each launch is pinned to one build. Restarting a simulator relaunches that
+  build. Opening a new build starts a new session. The tab saves simulator
+  metadata across refreshes, never the live Wasm heap.
+- The default listener is on loopback. A private mobile preview requires a fresh
+  owner-only portal check. Keep the runner on loopback. Review files stay off
+  HTTP. The [launch guide](README.md#open-a-private-preview-on-mobile) covers
+  access checks and the one-off server lifecycle.
+- `--direct` embeds the complete viewer in a smaller page without Playwright.
+  It is a portability option. Use the default Live mode for the 3D Duo toolbar.

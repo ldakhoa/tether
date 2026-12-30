@@ -15,16 +15,17 @@ const source = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 /**
  * The demo build (`vite build --mode demo`, see README.md): the page's two modules that reach a
  * Mac, `lib/protocol.ts` and `lib/transport.ts`, are replaced by the in-page demo host's, which
- * have the same exports. Only imports from outside `src/demo/` are redirected.
+ * have the same exports. Preview supplies its own host for the selected browser build.
+ * Only imports from outside `src/demo/` are redirected.
  */
-function demoHost(): Plugin {
+function browserHost(preview: boolean): Plugin {
   const demo = source('./src/demo/');
   const swaps = new Map([
-    [source('./src/lib/protocol.ts'), source('./src/demo/protocol.ts')],
-    [source('./src/lib/transport.ts'), source('./src/demo/transport.ts')],
+    [source('./src/lib/protocol.ts'), source(preview ? './src/lib/protocol.preview.ts' : './src/demo/protocol.ts')],
+    [source('./src/lib/transport.ts'), source(preview ? './src/preview/transport.ts' : './src/demo/transport.ts')],
   ]);
   return {
-    name: 'tether-demo-host',
+    name: 'tether-browser-host',
     enforce: 'pre',
     async resolveId(id, importer, options) {
       if (!importer || importer.startsWith(demo)) return null;
@@ -39,7 +40,7 @@ function demoHost(): Plugin {
     // The entry is demo.html, so as not to be the page's own index.html; the built folder serves
     // it as index.html.
     writeBundle(options) {
-      if (options.dir) renameSync(join(options.dir, 'demo.html'), join(options.dir, 'index.html'));
+      if (!preview && options.dir) renameSync(join(options.dir, 'demo.html'), join(options.dir, 'index.html'));
     },
   };
 }
@@ -69,7 +70,7 @@ export default defineConfig(({ command, mode }) => {
     const demo = mode === 'demo';
     return {
       resolve: { dedupe },
-      plugins: [glassAssets(), tailwindcss(), react(), demo && demoHost()],
+      plugins: [glassAssets(), tailwindcss(), react(), browserHost(!demo)],
       // Relative addresses: the folder works from any path of any static host.
       base: './',
       publicDir: false,

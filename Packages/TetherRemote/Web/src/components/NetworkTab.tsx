@@ -5,6 +5,7 @@
 // parsing and text live in lib/network.ts; what it copies (to this browser's clipboard) and saves
 // (through this browser, a HAR file and bodies) in lib/networkExport.ts.
 
+import { browserPreview } from '../lib/browserPreview.ts';
 import { AlertTriangle, ArrowLeft, Check, Copy, Download, Link, Network, Pause, Play, Share, Square, Trash2, Turtle } from 'lucide-react';
 import { RequestRow, Timing, TONE_CLASSES } from './NetworkRows.tsx';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -400,7 +401,9 @@ export function NetworkTab({ callTool, device, active, canRelaunch }: NetworkTab
       <Placeholder
         icon
         title="Network Capture"
-        text={physical
+        text={browserPreview
+          ? 'See timing and sizes for this simulator’s display requests. Captures omit input, headers and pictures.'
+          : physical
           ? `A browser can start capture only on a simulator or an emulator. Start it for ${device.name} on the host Mac, from the Network tab of Tether or with tether network start, and its requests appear here.`
           : `See the requests ${device.name} makes, with their headers, bodies and timing. Tether routes its traffic through a proxy on the Mac and reads HTTPS with a certificate of its own.`}
         notice={notice}
@@ -452,7 +455,7 @@ export function NetworkTab({ callTool, device, active, canRelaunch }: NetworkTab
         </MacTooltip>
       </div>
 
-      {showsRelaunchHint(status) && (
+      {!browserPreview && showsRelaunchHint(status) && (
         <div className="flex flex-none items-center gap-2 px-1">
           <p className="flex-1 min-w-0 text-[11px] text-secondary" role="note">
             {relaunched
@@ -478,7 +481,7 @@ export function NetworkTab({ callTool, device, active, canRelaunch }: NetworkTab
         <p className="flex-none px-1 text-[11px] text-secondary" role="note">{status.certificateStep}</p>
       )}
 
-      {capturing && status && (
+      {capturing && status && !browserPreview && (
         <ConditionsCard status={status} callTool={callTool}
           deviceName={device.name} onChanged={readStatus} />
       )}

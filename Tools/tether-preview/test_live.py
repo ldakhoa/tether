@@ -1,0 +1,92 @@
+"""Live input, resize and agent routing without a browser, port or device."""
+
+import math
+import threading
+import time
+import unittest
+from unittest.mock import Mock
+
+import agent
+import render
+
+BUILD = "a" * 64
+TAB = "1" * 32
+OTHER = "2" * 32
+FRAME = dict(action="frame", width=951, height=669, build=BUILD, screen=TAB)
+
+
+class DisplayTests(unittest.TestCase):
+    def test_app_inputs_are_tied_to_the_selected_build_and_an_upright_display(self):
+        for width, height in render.DISPLAYS:
+            render.validate(dict(FRAME, width=width, height=height), BUILD)
+        for phase in ("began", "moved", "ended", "cancelled"):
+            render.validate(dict(FRAME, action="pointer", x=0, y=1, phase=phase), BUILD)
+        render.validate(dict(action="close", screen=TAB, build=BUILD), BUILD)
+        for changes in (dict(width=4096), dict(height=True), dict(screen="another"),
+                        dict(build="c" * 64), dict(action="unknown"), dict(action="key", key="Other"),
+                        dict(action="tap", x=0, y=1.2), dict(action="tap", x=math.nan, y=0),
+                        dict(action="pointer", phase="moved", x=False, y=0),
+                        dict(action="settings", appearance="dark", contrast=True),
+                        dict(action="keys", sequence=["control+"]), dict(action="type", text="")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                render.validate(dict(FRAME, **changes), BUILD)
+
+    def test_window_mode_measures_the_app_and_never_taps_the_viewer_toolbar(self):
+        screen = object.__new__(render.Screen)
+        screen.swift, screen.pressed, screen.clip = True, False, None
+        screen.page = Mock()
+        viewer = screen.page.locator.return_value.first
+        viewer.bounding_box.side_effect = [
+            dict(x=0, y=42, width=951, height=597), dict(x=0, y=42, width=951, height=669),
+            dict(x=0, y=46, width=466, height=612), dict(x=0, y=46, width=466, height=678),
+            dict(x=0, y=0, width=1, height=1),
+        ]
+        screen.run(dict(FRAME, action="tap", x=0, y=0), "")
+        screen.page.mouse.click.assert_called_once_with(0, 42)
+        screen.run(dict(FRAME, width=466, height=678, action="tap", x=1, y=1), "")
+        screen.page.mouse.click.assert_called_with(465, 723)
+        screen.page.set_viewport_size.assert_called_with({"width": 466, "height": 744})
+        screen.page.goto.assert_not_called()
+        with self.assertRaises(RuntimeError):
+            screen.run(dict(FRAME, action="tap", x=1, y=1), "")
+        self.assertIsNone(screen.clip)
+        self.assertEqual(screen.page.mouse.click.call_count, 2)
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        self.peer = object.__new__(agent.Agent)
+        self.peer.condition = threading.Condition()
+        self.peer.connected = 1
+        self.peer.client = TAB
+        self.peer.last_poll = time.monotonic()
+        self.peer.pending = None
+
+    def test_mcp_methods_only_offer_preview_actions(self):
+        self.assertTrue(agent.valid_arguments("tap", {"device": "initial", "x": 0, "y": 15.5}))
+        self.assertTrue(agent.valid_arguments("set_device_setting", {"setting": "posture", "value": "closed"}))
+        for name, args in (("tap", {"x": True}), ("tap", {"y": math.inf}), ("tap", {"unknown": 1}),
+                           ("screenshot", {"format": "other"}), ("set_device_setting", {"value": "open"}),
+                           ("set_device_setting", {"setting": "other", "value": True}), ("run", {})):
+            with self.subTest(name=name, args=args):
+                self.assertFalse(agent.valid_arguments(name, args))
+        self.peer.last_poll -= 5
+        self.assertTrue(self.peer.call({"name": "list_devices"})["isError"])
+        self.assertIsNone(self.peer.pending)
+
+    def test_only_the_active_tab_receives_an_action_and_answers_once(self):
+        job = {"id": "1", "client": TAB, "tool": "tap", "args": {"label": "Save round"}}
+        self.peer.pending = job
+        self.assertFalse(self.peer.exchange({"action": "poll", "client": OTHER})["available"])
+        reply = self.peer.exchange({"action": "poll", "client": TAB})
+        self.assertEqual(reply["call"]["args"], job["args"])
+        self.assertTrue(job["sent"])
+        answer = {"action": "answer", "client": TAB, "id": "1", "result": {"content": []}}
+        for invalid in (dict(answer, client=OTHER), dict(answer, id="2")):
+            with self.assertRaises(ValueError):
+                self.peer.exchange(invalid)
+        self.assertNotIn("response", job)
+        self.peer.exchange(answer)
+        self.assertEqual(job["response"], answer["result"])
+        with self.assertRaises(ValueError):
+            self.peer.exchange(answer)

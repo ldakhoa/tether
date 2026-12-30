@@ -1,0 +1,86 @@
+// Screen coordinates are upright in the runner, portrait on Tether's wire.
+import { nativeToUpright, quarterTurns, uprightSize } from '../demo/geometry.ts';
+import { APPLE_FOLDABLE_COVER_SIZE, placeholderScreenSize } from '../lib/frame.ts';
+import type { Orientation, Point, Size } from '../types.ts';
+import type { ScreenNetwork } from './network.ts';
+import type { DeviceSize, Source } from './preview.ts';
+
+export function display(model: DeviceSize, inner: boolean, rotation: Orientation) {
+  const native = model === 'duo' ? (inner ? { width: 669, height: 951 } : APPLE_FOLDABLE_COVER_SIZE)
+    : placeholderScreenSize({ platform: model === 'tablet' ? 'ipadOs' : 'ios' });
+  const orientation = model === 'duo' ? (inner ? 'landscapeRight' : 'portrait') : rotation;
+  return { native, orientation, size: uprightSize(native.width, native.height, orientation) };
+}
+
+export type Display = ReturnType<typeof display>;
+
+export function pointer(phase: string, point: Point, orientation: Orientation) {
+  return { action: 'pointer', phase, ...nativeToUpright(point, orientation) };
+}
+
+// The page's normal decoder applies the orientation. Screenshots stay upright.
+export async function nativeFrame(jpeg: Blob, { native, orientation }: Display): Promise<Uint8Array> {
+  const turns = quarterTurns(orientation);
+  if (!turns) return new Uint8Array(await jpeg.arrayBuffer());
+  const image = await createImageBitmap(jpeg);
+  const canvas = document.createElement('canvas');
+  canvas.width = native.width;
+  canvas.height = native.height;
+  try {
+    const ctx = canvas.getContext('2d', { alpha: false })!;
+    ctx.translate(native.width / 2, native.height / 2);
+    ctx.rotate(-turns * Math.PI / 2);
+    ctx.drawImage(image, -image.width / 2, -image.height / 2);
+  } finally {
+    image.close();
+  }
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.96));
+  if (!blob) throw new Error('Could not turn this frame.');
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+export type Preferences = { appearance: 'light' | 'dark'; reduceMotion: boolean; contrast: boolean };
+
+// One opaque screen per running app. A session can have overlapping stream
+// subscriptions while a fold or zoom is replacing its mirror. Serialize input,
+// resize and screenshots here, never in the selected-device UI.
+export class Screen {
+  #id = crypto.randomUUID().replaceAll('-', '');
+  #app: Source;
+  #network: ScreenNetwork;
+  #tail = Promise.resolve();
+  #closed = false;
+
+  constructor(app: Source, network: ScreenNetwork) { this.#app = app; this.#network = network; }
+
+  request(size: Size, command: Record<string, unknown>) {
+    const run = async () => {
+      if (this.#closed) throw new Error('The app is no longer running.');
+      const start = performance.now();
+      const response = await fetch('/screen', {
+        method: 'POST', cache: 'no-store', redirect: 'error',
+        headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': this.#app.screenToken! },
+        body: JSON.stringify({ ...command, ...size, screen: this.#id, build: this.#app.build }),
+      });
+      if (!response.ok) throw new Error('Could not reach the installed build. Check Tether Preview.');
+      const result = await response.blob();
+      this.#network.record(start, response, result.size);
+      return result;
+    };
+    const result = this.#tail.then(run);
+    this.#tail = result.then(() => {}, () => {});
+    return result;
+  }
+
+  close() {
+    if (this.#closed) return;
+    this.#closed = true;
+    // Start the keepalive synchronously. A pagehide handler can lose any
+    // continuation waiting on an outstanding frame once the page is gone.
+    void fetch('/screen', {
+      method: 'POST', keepalive: true, redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': this.#app.screenToken! },
+      body: JSON.stringify({ action: 'close', screen: this.#id, build: this.#app.build }),
+    }).catch(() => { /* The server also expires abandoned screens. */ });
+  }
+}

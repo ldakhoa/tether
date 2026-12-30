@@ -4,6 +4,8 @@
 // JPEG frames, runs Lakeside on the devices, and has an agent at work on the iPhone.
 
 import type { Orientation, Posture } from '../types.ts';
+import { DuoHinge, POSTURE_ANGLES } from './hinge.ts';
+export { FOLD_MS, POSTURE_ANGLES } from './hinge.ts';
 import { nativeToUpright } from './geometry.ts';
 import { AgentLoop, type Activity } from './agent.ts';
 import type { ClientMessage, DemoHostLike, HostSession } from './client.ts';
@@ -37,22 +39,6 @@ export const TRANSITION_MS = 220;
  */
 export const MIRROR_FPS = 30;
 export const MIRROR_MAX_WIDTH = 1240;
-/** How long a foldable takes to go from closed to flat open, as a hand opens it. */
-export const FOLD_MS = 700;
-/** The rate of the hinge's reports while a foldable folds. */
-const FOLD_FPS = 30;
-/** The angles of the postures the page's buttons ask for. */
-export const POSTURE_ANGLES: Record<Posture, number> = { closed: 0, halfOpen: 130, open: 180 };
-/** A foldable uses its inner display from this angle up, and its cover display from the next down. */
-const INNER_FROM = 40;
-const COVER_FROM = 20;
-/**
- * While the page draws the 3D model, a fold that ends on the other display switches to it this long
- * after it begins, as a simulator does once its posture is set, and the model turns the body from
- * the fold's start, as a host's does.
- */
-const MODEL_SWITCH_MS = 50;
-
 export interface HostOptions {
   /** Draws a frame; the default draws the screenshots with a canvas. */
   render?: (view: View, orientation: Orientation, width: number, height: number) => Promise<Uint8Array>;
@@ -123,22 +109,6 @@ export interface ScreenChange {
 
 const nowUs = () => Math.round((performance.timeOrigin + performance.now()) * 1000);
 
-/** A fold under way: the hinge moving from one angle to another, as a hand moves it. */
-interface Fold {
-  from: number;
-  to: number;
-  start: number;
-  duration: number;
-  timer: ReturnType<typeof setTimeout> | undefined;
-  /**
-   * With the 3D model, the display the fold shows (inner or not) whatever the hinge's angle: its
-   * starting display, then the one it ends on from a moment after it begins.
-   */
-  inner?: boolean;
-  switchTimer?: ReturnType<typeof setTimeout>;
-  done: () => void;
-}
-
 /** One made-up device and the copy of Lakeside it runs. */
 export class DemoDevice implements ToolDevice {
   readonly spec: DeviceSpec;
@@ -155,14 +125,7 @@ export class DemoDevice implements ToolDevice {
   #orientation: Orientation = 'portrait';
   /** Goes up with every change to what the screen shows. */
   version = 0;
-  /** A foldable's hinge, in degrees from closed (0) to flat open (180). */
-  hingeAngle = POSTURE_ANGLES.open;
-  /** Whether a foldable uses its inner display. */
-  #inner = false;
-  /** Goes up with every switch between a foldable's displays, as touches name the display. */
-  displayRevision = 0;
-  /** The fold under way: from and to which angle, since when, and who waits for its end. */
-  #fold: Fold | null = null;
+  #hinge: DuoHinge;
   #host: DemoHost;
   #pid: number;
   /** What the screen showed after the last change, for the fade from it to the next screen. */
@@ -185,7 +148,13 @@ export class DemoDevice implements ToolDevice {
       log: (level, message) => this.log(level, message),
       book: (attempt) => this.network.book(attempt),
     });
-    this.#inner = Boolean(spec.inner);
+    this.#hinge = new DuoHinge({
+      transitions: () => host.transitions,
+      modelComing: () => host.modelComing(this),
+      modelPlays: () => host.modelPlays(this),
+      started: (to, fromRest) => host.foldStarted(this, to, fromRest),
+      changed: (switched) => this.#hingeChanged(switched),
+    }, Boolean(spec.inner));
     this.#look = this.#settledView();
   }
 
@@ -196,7 +165,7 @@ export class DemoDevice implements ToolDevice {
 
   /** Whether a fold is under way. */
   get folding(): boolean {
-    return this.#fold !== null;
+    return this.#hinge.folding;
   }
 
   /**
@@ -206,7 +175,7 @@ export class DemoDevice implements ToolDevice {
   otherDisplay(): { view: View; nativeSize: { width: number; height: number }; orientation: Orientation } | null {
     const inner = this.spec.inner;
     if (!inner) return null;
-    const toInner = !this.#inner;
+    const toInner = !this.#hinge.inner;
     const landscape = this.#orientation === 'landscapeLeft' || this.#orientation === 'landscapeRight';
     const layout = toInner ? inner : landscape ? this.spec.landscape ?? this.spec.portrait : this.spec.portrait;
     return {
@@ -218,7 +187,7 @@ export class DemoDevice implements ToolDevice {
 
   /** The display in use, for a foldable. */
   get display(): 'cover' | 'inner' | null {
-    return this.foldable ? (this.#inner ? 'inner' : 'cover') : null;
+    return this.foldable ? (this.#hinge.inner ? 'inner' : 'cover') : null;
   }
 
   /**
@@ -226,11 +195,11 @@ export class DemoDevice implements ToolDevice {
    * a foldable's inner display a quarter turn, as its real stream is.
    */
   get orientation(): Orientation {
-    return this.#inner ? 'landscapeRight' : this.#orientation;
+    return this.#hinge.inner ? 'landscapeRight' : this.#orientation;
   }
 
   layout(): Layout {
-    if (this.#inner && this.spec.inner) return this.spec.inner;
+    if (this.#hinge.inner && this.spec.inner) return this.spec.inner;
     return this.#orientation === 'landscapeLeft' || this.#orientation === 'landscapeRight'
       ? this.spec.landscape ?? this.spec.portrait
       : this.spec.portrait;
@@ -238,104 +207,21 @@ export class DemoDevice implements ToolDevice {
 
   /** The native display in use, in points: portrait. */
   get nativeSize(): { width: number; height: number } {
-    if (this.#inner && this.spec.inner) {
+    if (this.#hinge.inner && this.spec.inner) {
       return { width: this.spec.inner.size.height, height: this.spec.inner.size.width };
     }
     return this.spec.portrait.size;
   }
 
-  /** The posture the page's fold controls show, from the hinge's angle. */
-  get posture(): Posture {
-    return this.hingeAngle <= 5 ? 'closed' : this.hingeAngle >= 175 ? 'open' : 'halfOpen';
-  }
+  get hingeAngle() { return this.#hinge.hingeAngle; }
+  get displayRevision() { return this.#hinge.displayRevision; }
+  get posture() { return this.#hinge.posture; }
+  postureEvent(streamId: number) { return this.#hinge.postureEvent(streamId); }
+  fold(degrees: number) { return this.#hinge.fold(degrees); }
 
-  /** The `postureChanged` event for one of this foldable's streams. */
-  postureEvent(streamId: number): Record<string, unknown> {
-    return {
-      type: 'postureChanged', streamId, posture: this.posture, hingeAngle: Math.round(this.hingeAngle * 10) / 10,
-      settable: ['closed', 'halfOpen', 'open'], angleSettable: true, displayRevision: this.displayRevision,
-    };
-  }
-
-  /**
-   * Folds a foldable to an angle, moving the hinge as a hand does (at once without transitions).
-   * A newer fold takes over from one under way, which then ends where it got to. Resolves when
-   * the hinge reaches the angle or another fold takes over.
-   *
-   * A fold from rest asked for while the page's 3D model is still loading waits for it (see
-   * `DemoHost.modelComing`), so that the fold plays in 3D and not as a jump between displays.
-   */
-  fold(degrees: number): Promise<void> {
-    const coming = this.#fold === null ? this.#host.modelComing(this) : null;
-    if (!coming) {
-      this.#wantedFold = null;
-      return this.#foldNow(degrees);
-    }
-    const wanted = { degrees };
-    this.#wantedFold = wanted;
-    return coming.then(() => {
-      if (this.#wantedFold !== wanted) return;
-      this.#wantedFold = null;
-      return this.#foldNow(degrees);
-    });
-  }
-
-  /** A fold waiting for the 3D model; a newer one replaces it. */
-  #wantedFold: { degrees: number } | null = null;
-
-  #foldNow(degrees: number): Promise<void> {
-    const to = Math.min(180, Math.max(0, degrees));
-    const fromRest = this.#fold === null;
-    this.#fold?.done();
-    return new Promise((resolve) => {
-      const from = this.hingeAngle;
-      const duration = this.#host.transitions ? Math.abs(to - from) / 180 * FOLD_MS : 0;
-      const fold: Fold = {
-        from, to, start: performance.now(), duration, timer: undefined,
-        done: () => {
-          clearTimeout(fold.timer);
-          clearTimeout(fold.switchTimer);
-          if (this.#fold === fold) this.#fold = null;
-          resolve();
-        },
-      };
-      this.#fold = fold;
-      this.#host.foldStarted(this, to, fromRest);
-      if (duration > 0 && this.#host.modelPlays(this)) {
-        // The display the fold ends on, as the model decides it, is the one shown throughout: the
-        // fold's own display at once, the other one a moment after the fold begins.
-        const inner = to >= INNER_FROM ? true : to <= COVER_FROM ? false : this.#inner;
-        fold.inner = this.#inner;
-        if (inner !== this.#inner) {
-          fold.switchTimer = setTimeout(() => {
-            if (this.#fold !== fold) return;
-            fold.inner = inner;
-            this.#setHinge(this.hingeAngle);
-          }, MODEL_SWITCH_MS);
-        }
-      }
-      const step = () => {
-        if (this.#fold !== fold) return;
-        const progress = duration > 0 ? Math.min(1, (performance.now() - fold.start) / duration) : 1;
-        // Ease in and out, as a hinge starts and stops.
-        const eased = progress < 0.5 ? 2 * progress * progress : 1 - (-2 * progress + 2) ** 2 / 2;
-        this.#setHinge(from + (to - from) * eased);
-        if (progress >= 1) fold.done();
-        else fold.timer = setTimeout(step, 1000 / FOLD_FPS);
-      };
-      step();
-    });
-  }
-
-  /** Moves the hinge, switching displays past the thresholds, and tells the streams. */
-  #setHinge(angle: number): void {
-    this.hingeAngle = angle;
-    const inner = this.#fold?.inner ?? (angle >= INNER_FROM ? true : angle <= COVER_FROM ? false : this.#inner);
-    const switched = inner !== this.#inner;
+  #hingeChanged(switched: boolean): void {
     if (switched) {
       this.#hintUntil = 0;
-      this.#inner = inner;
-      this.displayRevision += 1;
       // The other display shows the same screen of Lakeside at once, with no fade across.
       this.#transition = null;
       this.#look = this.#settledView();
@@ -387,7 +273,7 @@ export class DemoDevice implements ToolDevice {
       state: this.app.state,
       busyMs: performance.now() - this.app.busySince,
       platform: this.spec.platform,
-      otherDisplay: this.spec.inner && (this.#inner ? this.spec.portrait : this.spec.inner),
+      otherDisplay: this.spec.inner && (this.#hinge.inner ? this.spec.portrait : this.spec.inner),
       prompt: this.spec.id === IPHONE_ID ? this.#host.prompt() : undefined,
     };
   }

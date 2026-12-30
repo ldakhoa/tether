@@ -129,6 +129,7 @@ function useDisplayPixels(
 }
 
 function identifierLabel(device: Device): string {
+  if (device.preview) return 'Browser ID';
   if (device.platform !== 'android') return 'UDID';
   return device.kind === 'emulator' ? 'AVD Name' : 'ADB Serial';
 }
@@ -467,10 +468,9 @@ export function DeviceInfo({
         <div className="divide-y divide-separator">
           <InfoRow label="Name" value={device.name} />
           {device.modelName && <InfoRow label="Model" value={device.modelName} />}
-          <InfoRow
-            label={PLATFORM_NAMES[device.platform] ?? device.platform}
-            value={device.osVersion || '—'}
-          />
+          {device.preview ? <InfoRow label="Runtime" value={device.preview.runtime} /> : (
+            <InfoRow label={PLATFORM_NAMES[device.platform] ?? device.platform} value={device.osVersion || '—'} />
+          )}
           {displayText && <InfoRow label="Display" value={displayText} />}
           {screenText && <InfoRow label="Screen" value={screenText} />}
           {simulator.details && connection && (
@@ -504,6 +504,20 @@ export function DeviceInfo({
           />
         </div>
       </MacSection>
+
+      {device.preview && (
+        <MacSection title="App">
+          <div className="divide-y divide-separator">
+            <InfoRow label="Name" value={device.preview.name} />
+            <InfoRow label="Build" value={device.preview.build ?? 'Not installed'} mono />
+            {device.preview.notices && (
+              <a href="/licenses.txt" target="_blank" rel="noreferrer" className="block p-2.5 text-[12px] text-accent-text">
+                Preview licenses
+              </a>
+            )}
+          </div>
+        </MacSection>
+      )}
 
       {device.state === 'unavailable' && device.unavailabilityReason && (
         <MacSection title="Status">
