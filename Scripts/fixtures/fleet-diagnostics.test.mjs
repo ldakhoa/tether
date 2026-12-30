@@ -67,6 +67,7 @@ test('only exact CLI milestones and driver stages reach job logs', () => {
     assert.equal(lastWorkerCheck('worker check: background modes secret'), 'worker check: background modes')
     assert.equal(lastWorkerCheck('worker check: runtime grant'), 'worker check: runtime grant')
     for (const stage of ['network-inherited', 'network-http', 'network-cache', 'network-route',
+        'network-listener', 'network-cache-port', 'network-cache-flush', 'network-cache-lookup', 'network-cache-task',
         'network-cache-directory', 'network-cache-open', 'network-cache-content', 'network-cache-disk',
         'network-cache-policy', 'network-cache-capacity']) {
         const line = 'worker check: ios ' + stage + ' seed'

@@ -109,7 +109,7 @@ export function lastWorkerCheck(stderr) {
         if (checks.has(stage)
             || /^ios (?:seed|resume|reinstall) (?:container|status)$/.test(stage)
             || stage === pendingSeed
-            || /^ios (?:cookie|pasteboard|network-(?:inherited|http|cache(?:-directory|-open|-content|-disk|-capacity|-policy)?|route)|unexpected status) (?:seed|resume|reinstall)$/.test(stage)
+            || /^ios (?:cookie|pasteboard|network-(?:inherited|http|listener|cache(?:-directory|-open|-content|-disk|-capacity|-policy|-port|-flush|-lookup|-task)?|route)|unexpected status) (?:seed|resume|reinstall)$/.test(stage)
             || /^ios pasteboard sync (?:unsafe|deadline)$/.test(stage)
             || /^ios (?:private )?inventory (?:timeout|failed)$/.test(stage)
             || /^ios (?:bootstatus|install|get-app-container|launch|privacy|terminate|spawn) (?:seed|resume|reinstall)(?: timeout| deadline| exit \d{1,3}| failed)?$/.test(stage)) {
