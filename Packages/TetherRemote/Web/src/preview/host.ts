@@ -77,7 +77,7 @@ export function startHost(): DemoHostLike {
             case 'startStream': {
               if (!device || device.sim.phase === 'shutdown') throw new Error('Start this simulator first.');
               if (!message.codecs.includes('mjpeg')) throw new Error('This browser needs JPEG support.');
-              const next = new Stream(++sequence, device, send);
+              const next = new Stream(++sequence, device, send, message.maxLongSide);
               streams.set(next.id, next);
               reply({ type: 'streamStarted', info: next.info() });
               next.wake();

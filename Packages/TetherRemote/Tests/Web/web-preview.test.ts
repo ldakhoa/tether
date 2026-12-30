@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { uprightToNative } from '../../Web/src/demo/geometry.ts';
 import { selectedDevice, target } from '../../Web/src/preview/agent.ts';
 import { audit, describe, type Snapshot } from '../../Web/src/preview/elements.ts';
-import { display, pointer, Screen } from '../../Web/src/preview/screen.ts';
+import { display, pictureDensity, pointer, Screen } from '../../Web/src/preview/screen.ts';
 import { ScreenNetwork } from '../../Web/src/preview/network.ts';
 import { inspectorTabs } from '../../Web/src/lib/tools.ts';
 import { previewEvent, previewRequest, previewTabs, recentEvents } from '../../Web/src/preview/diagnostics.ts';
@@ -75,18 +75,20 @@ test('an app in this page hands over its picture and says when nothing has chang
   const asked: unknown[] = [];
   const before = globalThis.window;
   t.after(() => { globalThis.window = before; });
-  globalThis.window = { tetherPicture: async (command: Record<string, unknown>) => {
-    asked.push([command.action, command.width, command.shown]);
+  globalThis.window = { devicePixelRatio: 2, tetherPicture: async (command: Record<string, unknown>) => {
+    asked.push([command.action, command.width, command.shown, command.density]);
     return command.shown === '7' ? null : { bitmap, shown: '7' };
   } } as never;
   t.mock.method(globalThis, 'fetch', () => assert.fail('A picture in the page needs no request.'));
-  assert.deepEqual(await screen.frame(cover, ''), { frame: bitmap, shown: '7' });
-  assert.equal(await screen.frame(cover, '7'), null);
+  assert.deepEqual(await screen.frame(cover, '', 0.5), { frame: bitmap, shown: '7' });
+  assert.equal(await screen.frame(cover, '7', 0.5), null);
   const ready = screen.prepare(cover);
   await assert.rejects(screen.frame(cover, ''), /changing displays/);
   await ready;
   assert.equal(screen.takeFrame(cover.size), bitmap);
-  assert.deepEqual(asked, [['picture', 466, ''], ['picture', 466, '7'], ['picture', 466, undefined]]);
+  assert.deepEqual(asked, [
+    ['picture', 466, '', 0.5], ['picture', 466, '7', 0.5], ['picture', 466, undefined, 2],
+  ]);
 });
 
 test('a turned picture keeps every pixel the app drew', async (t) => {
@@ -105,6 +107,15 @@ test('a turned picture keeps every pixel the app drew', async (t) => {
     },
   });
   assert.deepEqual((await screen.frame(inner, ''))?.frame, { width: inner.native.width * 2, height: inner.native.height * 2 });
+});
+
+test('an app in this page sends no more pixels than are shown or drawn', () => {
+  const { native } = display('tablet', true, 'portrait');
+  const longSide = Math.max(native.width, native.height);
+  assert.equal(pictureDensity(native, longSide / 4, 2), 0.25, 'small on the canvas');
+  assert.equal(pictureDensity(native, longSide * 1.5, 2), 1.5);
+  assert.equal(pictureDensity(native, longSide * 4, 2), 2, 'the app draws no more than that');
+  assert.equal(pictureDensity(native, Infinity, 1), 1);
 });
 
 test('agents can only act on one selected, running simulator, even with duplicate names', () => {

@@ -33,8 +33,32 @@ export function edit(value, start, end, inserted) {
   return { value: value.slice(0, start) + text + value.slice(end), caret: start + text.length };
 }
 
+// Safari gives a frame that nobody has clicked in fewer than 30 animation frames a second, and nobody
+// ever clicks in this one. The page around it has all of them, and passes one on for each request.
+export function framesFromPage(window) {
+  const { parent, performance } = window;
+  let waiting = new Map();
+  let last = 0;
+  window.requestAnimationFrame = callback => {
+    if (waiting.size === 0) parent.postMessage({ type: 'tether:frame' }, '*');
+    waiting.set(++last, callback);
+    return last;
+  };
+  let running = new Map();
+  window.cancelAnimationFrame = id => { waiting.delete(id); running.delete(id); };
+  window.addEventListener('message', ({ source, data }) => {
+    if (source !== parent || data?.type !== 'tether:frame') return;
+    [running, waiting] = [waiting, new Map()];
+    for (const [id, callback] of running) {
+      running.delete(id);
+      try { callback(data.time - performance.timeOrigin); } catch (error) { window.reportError(error); }
+    }
+  });
+}
+
 // Runs before the app starts, which reads all of these once.
 export function startScreen() {
+  framesFromPage(window);
   document.body.dataset.bare = '';
   const app = document.getElementById('app');
   // Every frame ends up in the first canvas, where it can be read back.
@@ -135,6 +159,17 @@ export function startScreen() {
     await painted();
   }
 
+  // A picture this much smaller than the canvas is made in steps of a half. Browsers skip pixels
+  // in a larger step, which leaves small text blocky when a device is shown small.
+  function halved(canvas, width) {
+    while (canvas.width >= width * 2) {
+      const half = new OffscreenCanvas(Math.ceil(canvas.width / 2), Math.ceil(canvas.height / 2));
+      half.getContext('2d').drawImage(canvas, 0, 0, half.width, half.height);
+      canvas = half;
+    }
+    return canvas;
+  }
+
   // The app on its background. A screenshot has one pixel for each point, as agents expect.
   function draw({ width, height }, density = 1) {
     const canvas = app.querySelector('canvas');
@@ -142,7 +177,7 @@ export function startScreen() {
     const context = copy.getContext('2d', { alpha: false });
     context.fillStyle = getComputedStyle(app).backgroundColor;
     context.fillRect(0, 0, copy.width, copy.height);
-    if (canvas) context.drawImage(canvas, 0, 0, copy.width, copy.height);
+    if (canvas) context.drawImage(halved(canvas, copy.width), 0, 0, copy.width, copy.height);
     return copy;
   }
 
@@ -170,15 +205,15 @@ export function startScreen() {
   // The app as an ImageBitmap once it shows something else than the picture that `shown` names, or
   // null if it does not draw. Tether then asks again, with the size that the display has by then.
   async function picture(command) {
-    const name = () => `${window.__swiftuiwebGL?.frames ?? performance.now()} ${command.width}x${command.height}`;
+    const name = () => `${window.__swiftuiwebGL?.frames ?? performance.now()} ${command.width}x${command.height}@${command.density}`;
     if (command.shown === undefined) await settle(command);
     // Without WebGL 2 nothing counts the frames, so every picture could be new: one a refresh is enough.
     else if (!window.__swiftuiwebGL || !fits(command) || name() === command.shown) {
       await drawn();
       if (!fits(command) || name() === command.shown) return null;
     }
-    // Every pixel the app drew, or its text would be soft on a Retina display.
-    return { shown: name(), bitmap: draw(command, devicePixelRatio).transferToImageBitmap() };
+    // As many pixels as Tether shows, or the app's text would be soft on a Retina display.
+    return { shown: name(), bitmap: draw(command, command.density).transferToImageBitmap() };
   }
 
   async function run(command) {
