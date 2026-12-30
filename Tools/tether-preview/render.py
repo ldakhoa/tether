@@ -1,0 +1,273 @@
+"""The Live browser's screen provider. Every screen is a disposable browser context.
+
+Only the pinned app is loaded, with the original sandbox. The client can request a
+display size and input on that app. It cannot navigate, evaluate code or capture
+the user's desktop. Playwright and its browser live on a single worker thread.
+"""
+
+from concurrent.futures import Future, TimeoutError
+import math
+import json
+import queue
+import re
+import shutil
+import sys
+import threading
+import time
+
+# Upright point sizes from lib/frame.ts and the Duo's inner display.
+DISPLAYS = {(402, 874), (874, 402), (820, 1180), (1180, 820), (951, 669), (466, 678)}
+KEYS = {"Backspace", "Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft",
+        "ArrowRight", "Home", "End", "PageUp", "PageDown", "Delete", "Space"}
+MAX_SCREENS = 8
+IDLE_SECONDS = 30 * 60
+
+
+def chord(value):
+    """Translate Tether key sequences into keyboard events on this app alone."""
+    if not isinstance(value, str) or len(value) > 48:
+        raise ValueError("Invalid key sequence.")
+    parts = value.lower().split("+")
+    names = {key.lower(): key for key in KEYS}
+    names.update({"return": "Enter", "esc": "Escape", "up": "ArrowUp", "down": "ArrowDown",
+                  "left": "ArrowLeft", "right": "ArrowRight", "delete": "Backspace"})
+    modifiers = {"shift": "Shift", "ctrl": "Control", "control": "Control",
+                 "cmd": "ControlOrMeta", "command": "ControlOrMeta", "alt": "Alt", "option": "Alt"}
+    key = parts.pop()
+    if not (key in names or re.fullmatch("[a-z0-9]", key)) or not all(m in modifiers for m in parts):
+        raise ValueError("Unsupported key sequence.")
+    return "+".join([modifiers[m] for m in parts] + [names.get(key, key)])
+
+
+def validate(command, build):
+    if (not isinstance(command, dict) or command.get("build") != build
+            or not isinstance(command.get("screen"), str)
+            or not re.fullmatch(r"[0-9a-f]{32}", command["screen"])):
+        raise ValueError("Unknown preview or screen.")
+    action = command.get("action")
+    if action == "close":
+        return
+    size = command.get("width"), command.get("height")
+    if not all(type(n) is int for n in size) or size not in DISPLAYS:
+        raise ValueError("Unsupported display size.")
+    if action in ("pointer", "tap"):
+        if ((action == "pointer" and command.get("phase") not in ("began", "moved", "ended", "cancelled"))
+                or not all(type(n) in (float, int) and 0 <= n <= 1 and math.isfinite(n)
+                           for n in (command.get("x"), command.get("y")))):
+            raise ValueError("Invalid touch.")
+    elif action == "type":
+        text = command.get("text")
+        if not isinstance(text, str) or not 0 < len(text.encode("utf-8")) <= 16384:
+            raise ValueError("Invalid text.")
+    elif action == "key":
+        if not isinstance(command.get("key"), str) or command["key"] not in KEYS:
+            raise ValueError("Unsupported key.")
+    elif action == "keys":
+        sequence = command.get("sequence")
+        if not isinstance(sequence, list) or not 1 <= len(sequence) <= 200:
+            raise ValueError("Invalid key sequence.")
+        for key in sequence:
+            chord(key)
+    elif action == "settings":
+        if (command.get("appearance") not in ("light", "dark")
+                or type(command.get("reduceMotion")) is not bool
+                or type(command.get("contrast")) is not bool):
+            raise ValueError("Invalid display preference.")
+    elif action not in ("frame", "screenshot", "elements"):
+        raise ValueError("Unknown screen command.")
+
+
+class Screen:
+    def __init__(self, browser, app, origin, width, height):
+        kind, _, build, page, policy, _ = app
+        self.swift = kind == "swift"
+        self.url = f"{origin}/builds/{build}/simulator" + ("?device=window" if self.swift else "")
+        self.touched = time.monotonic()
+        self.context = browser.new_context(viewport={"width": width, "height": height},
+                                           accept_downloads=False, service_workers="block")
+        try:
+            self.page = self.context.new_page()
+            self.page.set_default_timeout(8000)
+
+            def respond(route):
+                request = route.request
+                if (request.url == self.url and request.method == "GET"
+                        and request.is_navigation_request() and request.frame == self.page.main_frame):
+                    route.fulfill(status=200, body=page, content_type="text/html; charset=utf-8",
+                                  headers={"Content-Security-Policy": policy, "Referrer-Policy": "no-referrer"})
+                else:
+                    route.abort()
+
+            self.context.route("**/*", respond)
+            self.page.goto(self.url)
+            self.pressed = False
+            self.clip = None
+            self.fit(width, height)
+        except Exception:
+            self.context.close()
+            raise
+
+    def fit(self, width, height):
+        if self.clip and (self.clip["width"], self.clip["height"]) == (width, height):
+            return
+        if self.pressed:
+            self.release()
+        viewport = {"width": width, "height": height}
+        if not self.swift:
+            self.page.set_viewport_size(viewport)
+            self.clip = dict(viewport, x=0, y=0)
+            return
+        # The Swift runner's Window mode fits its app into the space left by
+        # its own controls. Measure that space on each resize. A changed viewer
+        # must fail visibly instead of forwarding taps to the runner toolbar.
+        screen = self.page.locator("iframe:visible").first
+        for _ in range(5):
+            self.page.set_viewport_size(viewport)
+            screen.wait_for(state="visible")
+            self.page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+            box = screen.bounding_box()
+            if not box:
+                break
+            dx, dy = width - round(box["width"]), height - round(box["height"])
+            if not dx and not dy and box["x"] >= 0 and box["y"] >= 0:
+                self.clip = dict(x=round(box["x"]), y=round(box["y"]), width=width, height=height)
+                if self.clip["x"] + width <= viewport["width"] and self.clip["y"] + height <= viewport["height"]:
+                    return
+                break
+            viewport = {"width": viewport["width"] + dx, "height": viewport["height"] + dy}
+            if not (width <= viewport["width"] <= width + 320 and height <= viewport["height"] <= height + 320):
+                break
+        self.clip = None
+        raise RuntimeError("The Swift viewer could not fit this display.")
+
+    def release(self):
+        # Move outside the app before cancelling a pointer to avoid clicking it.
+        self.page.mouse.move(-1, -1)
+        self.page.mouse.up()
+        self.pressed = False
+
+    def run(self, command, accessibility):
+        self.touched = time.monotonic()
+        self.fit(command["width"], command["height"])
+        action = command["action"]
+        if action in ("pointer", "tap"):
+            phase = "began" if action == "tap" else command["phase"]
+            if phase == "cancelled":
+                if self.pressed:
+                    self.release()
+            elif phase == "began" or self.pressed:
+                if self.pressed and phase == "began":
+                    self.release()
+                x = min(self.clip["width"] - 1, command["x"] * self.clip["width"])
+                y = min(self.clip["height"] - 1, command["y"] * self.clip["height"])
+                self.page.mouse.move(self.clip["x"] + x, self.clip["y"] + y)
+                if action == "tap":
+                    self.page.mouse.click(self.clip["x"] + x, self.clip["y"] + y)
+                elif phase == "began":
+                    self.page.mouse.down()
+                    self.pressed = True
+                elif phase == "ended":
+                    self.page.mouse.up()
+                    self.pressed = False
+        elif action == "type":
+            self.page.keyboard.insert_text(command["text"])
+        elif action == "key":
+            self.page.keyboard.press(command["key"])
+        elif action == "keys":
+            for key in command["sequence"]:
+                self.page.keyboard.press(chord(key))
+        elif action == "settings":
+            self.page.emulate_media(color_scheme=command["appearance"],
+                                    reduced_motion="reduce" if command["reduceMotion"] else "no-preference",
+                                    contrast="more" if command["contrast"] else "no-preference")
+        elif action == "elements":
+            app = self.page.frame_locator("iframe:visible").first if self.swift else self.page
+            result = app.locator("body").evaluate(accessibility)
+            return json.dumps(result).encode(), "application/json"
+        elif action == "frame":
+            return self.page.screenshot(type="jpeg", quality=94, clip=self.clip), "image/jpeg"
+        elif action == "screenshot":
+            return self.page.screenshot(type="png", clip=self.clip), "image/png"
+        return b"", "text/plain"
+
+
+class Screens:
+    def __init__(self, app, origin, accessibility):
+        self.app = app
+        self.origin = origin
+        self.accessibility = accessibility
+        self.tasks = queue.Queue(32)
+        self.ready = Future()
+        self.worker = threading.Thread(target=self.serve, daemon=True)
+        self.worker.start()
+        self.ready.result(timeout=30)
+
+    def serve(self):
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as playwright:
+                options = {}
+                if sys.platform == "darwin":
+                    options.update(channel="chrome", chromium_sandbox=True)
+                elif shutil.which("chromium"):
+                    options.update(executable_path=shutil.which("chromium"))
+                browser = playwright.chromium.launch(**options)
+                try:
+                    self.ready.set_result(True)
+                    self.dispatch(browser)
+                finally:
+                    browser.close()
+        except Exception as error:
+            if not self.ready.done():
+                self.ready.set_exception(ValueError(
+                    "Live needs Python Playwright and Chromium. Check the browser installation."
+                ))
+            else:
+                print(f"Screen provider stopped ({type(error).__name__}).", file=sys.stderr)
+
+    def dispatch(self, browser):
+        screens = {}
+        while True:
+            for key, screen in list(screens.items()):
+                if time.monotonic() - screen.touched > IDLE_SECONDS:
+                    screens.pop(key).context.close()
+            try:
+                item = self.tasks.get(timeout=30)
+            except queue.Empty:
+                continue
+            if item is None:
+                return
+            command, result = item
+            if not result.set_running_or_notify_cancel():
+                continue
+            key = command["screen"]
+            try:
+                if command["action"] == "close":
+                    if key in screens:
+                        screens.pop(key).context.close()
+                    result.set_result((b"", "text/plain"))
+                    continue
+                if key not in screens:
+                    if len(screens) >= MAX_SCREENS:
+                        raise RuntimeError("Close another simulator to free a display.")
+                    screens[key] = Screen(browser, self.app, self.origin, command["width"], command["height"])
+                result.set_result(screens[key].run(command, self.accessibility))
+            except Exception as error:
+                # Don't send Playwright errors (which may include app content)
+                # to the client and don't log request data.
+                print(f"Screen action failed ({type(error).__name__}).", file=sys.stderr, flush=True)
+                result.set_exception(RuntimeError("Could not render this app."))
+
+    def request(self, command):
+        validate(command, self.app[2])
+        result = Future()
+        try:
+            self.tasks.put_nowait((command, result))
+            return result.result(timeout=20)
+        except (queue.Full, TimeoutError) as error:
+            result.cancel()
+            raise RuntimeError("Screen busy.") from error
+
+    def close(self):
+        self.tasks.put(None, timeout=5)
+        self.worker.join(timeout=10)

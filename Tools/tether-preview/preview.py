@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import stat
 import sys
 import tempfile
@@ -20,8 +21,8 @@ PAGE_LIMIT = 256 << 20
 NOTICES_LIMIT = 16 << 20
 REVIEW_LIMIT = 1 << 20
 TETHER_POLICY = (
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
-    "connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'"
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
+    "connect-src 'self'; worker-src 'self'; frame-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'"
 )
 SANDBOX = "sandbox allow-scripts; connect-src 'none'; base-uri 'none'; form-action 'none'"
 HTML_POLICY = (
@@ -30,7 +31,7 @@ HTML_POLICY = (
 )
 ASSET_TYPES = {
     ".css": "text/css", ".js": "text/javascript", ".png": "image/png",
-    ".svg": "image/svg+xml", ".txt": "text/plain",
+    ".svg": "image/svg+xml", ".txt": "text/plain", ".bin": "application/octet-stream",
 }
 
 
@@ -122,9 +123,13 @@ def load_app(args, bundle):
             hashlib.sha256(page).hexdigest(), page, HTML_POLICY, None)
 
 
-def responses(bundle, app, review_token, device=None):
+def responses(bundle, app, review_token, device=None, screen_token=None, agent=None):
     kind, name, build, page, policy, notices = app
     config = {"kind": kind, "name": name, "build": build, "reviewToken": review_token}
+    if screen_token:
+        config["screenToken"] = screen_token
+    if agent:
+        config["agent"] = agent.setup()
     if device:
         config["device"] = {"iphone": "phone", "iphone-duo": "duo", "ipad": "tablet"}[device]
     files = {
@@ -178,18 +183,34 @@ class PreviewHandler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def do_POST(self):
-        if self.path != "/reviews" or not self.server.reviews:
+        live = self.path == "/screen" and getattr(self.server, "screens", None)
+        agent = self.path == "/agent" and getattr(self.server, "agent", None)
+        if not (live or agent) and (self.path != "/reviews" or not self.server.reviews):
             return self.respond(status=404)
         host = self.headers.get("Host")
+        header, token = (("X-Tether-Screen", self.server.screen_token) if live or agent
+                         else ("X-Tether-Review", self.server.review_token))
         if (host not in self.server.hosts or self.headers.get("Origin") != self.server.hosts[host]
-                or self.headers.get("X-Tether-Review") != self.server.review_token):
+                or self.headers.get(header) != token):
             return self.respond(status=403)
         length = self.headers.get("Content-Length", "")
+        limit = 65536 if live else REVIEW_LIMIT * (8 if getattr(self.server, "screens", None) else 1)
         if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
-                or not re.fullmatch("[0-9]{1,7}", length) or not 0 < int(length) <= REVIEW_LIMIT):
+                or not re.fullmatch("[0-9]{1,7}", length)
+                or not 0 < int(length) <= limit):
             return self.respond(status=400)
         try:
             review = json.loads(self.rfile.read(int(length)))
+            if agent:
+                if not isinstance(review, dict):
+                    return self.respond(status=400)
+                return self.respond(json.dumps(agent.exchange(review)).encode(), "application/json")
+            if live:
+                try:
+                    self.respond(*live.request(review))
+                except RuntimeError:
+                    self.respond(status=503)
+                return
             if (not isinstance(review, dict) or review.get("build") != self.server.build
                     or not isinstance(review.get("notes"), list) or not review["notes"]
                     or not all(isinstance(note, dict) and isinstance(note.get("text"), str)
@@ -212,7 +233,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
 def serve(args, bundle):
     app = load_app(args, bundle)
     token = secrets.token_urlsafe(32) if args.reviews else None
-    files = responses(bundle, app, token, args.device)
+    screen_token = secrets.token_urlsafe(32) if args.live else None
     portal = portal_origin(args.portal_status, args.port)
     address = "0.0.0.0" if portal else "127.0.0.1"
     with ThreadingHTTPServer((address, args.port), PreviewHandler) as server:
@@ -220,7 +241,6 @@ def serve(args, bundle):
         server.hosts = {f"{name}:{port}": f"http://{name}:{port}" for name in ("127.0.0.1", "localhost")}
         if portal:
             server.hosts[urlsplit(portal).netloc] = portal
-        server.files = files
         server.build = app[2]
         server.reviews = args.reviews
         server.review_token = token
@@ -230,11 +250,31 @@ def serve(args, bundle):
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
                 raise ValueError("Use a private review directory owned by you (mode 0700).")
         url = portal or f"http://127.0.0.1:{port}"
-        print(f"Tether Preview  {url}/", flush=True)
-        server.serve_forever()
+        server.screen_token = screen_token
+        server.screens = None
+        server.agent = None
+        if args.live:
+            from render import Screens
+            server.screens = Screens(app, url, bundle.read("accessibility.js").decode())
+        try:
+            if args.agent:
+                from agent import Agent
+                server.agent = Agent()
+                print(f"Agent socket    {server.agent.path}", flush=True)
+            server.files = responses(bundle, app, token, args.device, screen_token, server.agent)
+            print(f"Tether Preview  {url}/", flush=True)
+            server.serve_forever()
+        finally:
+            if server.agent:
+                server.agent.close()
+            if server.screens:
+                server.screens.close()
 
 
 def main():
+    if sys.argv[1:2] == ["mcp"]:
+        from agent import stdio
+        return stdio()
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--swift-port", type=int, help="port of the running local SwiftUI preview")
@@ -243,17 +283,31 @@ def main():
     parser.add_argument("--build-id", help="required with --swift-port, from the runner's build command")
     parser.add_argument("--port", type=int, default=0, help="Tether port (default: free loopback port)")
     parser.add_argument("--name", help="app name in the title bar")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true", default=True,
+                      help="use Tether Live for a trusted app (default, needs Playwright and Chromium)")
+    mode.add_argument("--direct", action="store_false", dest="live",
+                      help="embed the app directly in a smaller viewer without a screen provider")
+    parser.add_argument("--agent", action="store_true",
+                        help="let local agents read, tap and fold the selected Live app through a private socket")
     parser.add_argument("--device", choices=("iphone", "iphone-duo", "ipad"),
                         help="start the selected browser simulator with this build installed")
     parser.add_argument("--reviews", type=Path, help="allow explicit review saves to a private directory")
     parser.add_argument("--portal-status", type=Path, help="fresh private status for an owner-only HTTP preview")
     args = parser.parse_args()
+    if args.agent and not args.live:
+        parser.error("Use --agent with --live.")
+    if args.agent and args.portal_status:
+        parser.error("Agent access is loopback-only. Use the browser on the Cloud desktop.")
+    if args.live and not args.device:
+        args.device = "iphone-duo"
     if (args.swift_port is None) != (args.build_id is None):
         parser.error("Use --swift-port and --build-id together.")
     if ((args.port != 0 and not 1024 <= args.port <= 65535)
             or (args.swift_port is not None and not 1024 <= args.swift_port <= 65535)):
         parser.error("Use ports from 1024 to 65535.")
     os.umask(0o077)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         with ZipFile(sys.argv[0]) as bundle:
             serve(args, bundle)

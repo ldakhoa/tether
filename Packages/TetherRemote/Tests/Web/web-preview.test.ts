@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { uprightToNative } from '../../Web/src/demo/geometry.ts';
+import { selectedDevice, target } from '../../Web/src/preview/agent.ts';
+import { audit, describe, type Snapshot } from '../../Web/src/preview/elements.ts';
+import { display, pointer } from '../../Web/src/preview/screen.ts';
 import { inspectorTabs } from '../../Web/src/lib/tools.ts';
 import { previewEvent, previewRequest, previewTabs, recentEvents } from '../../Web/src/preview/diagnostics.ts';
 import {
@@ -10,6 +14,77 @@ import {
 } from '../../Web/src/preview/simulators.ts';
 
 const stage = { width: 900, height: 740 };
+
+test('the inner screen is upright, the cover is portrait and taps round trip through the wire', () => {
+  const inner = display('duo', true, 'portrait');
+  const cover = display('duo', false, 'landscapeRight');
+  assert.deepEqual(inner.size, { width: 951, height: 669 });
+  assert.deepEqual(cover.size, { width: 466, height: 678 });
+  for (const orientation of ['portrait', 'landscapeRight', 'portraitUpsideDown', 'landscapeLeft'] as const) {
+    const upright = { x: 0.25, y: 0.875 };
+    const native = uprightToNative(upright, orientation);
+    assert.deepEqual(pointer('began', native, orientation), { action: 'pointer', phase: 'began', ...upright });
+  }
+});
+
+test('agents can only act on one selected, running simulator, even with duplicate names', () => {
+  const one = startSimulator(simulator('initial', 'duo', 'Duo', 'swift'), 'a', '');
+  const two = { ...one, id: 'sim-11111111-1111-1111-1111-111111111111' };
+  const devices = new Map([[one.id, { sim: one }], [two.id, { sim: two }]]);
+  for (const name of [undefined, 'Duo', 'missing', two.id]) {
+    assert.throws(() => selectedDevice(devices, one.id, name), /visible running/);
+  }
+  assert.throws(() => selectedDevice(devices, null, one.id), /visible running/);
+  assert.equal(selectedDevice(devices, one.id, one.id).sim, one);
+  two.phase = 'shutdown';
+  assert.equal(selectedDevice(devices, one.id).sim, one);
+  assert.throws(() => selectedDevice(devices, two.id, two.id), /visible running/);
+  const saved = JSON.stringify({ selected: two.id, items: [two] });
+  const source: Source = { kind: 'swift', device: 'duo', name: 'Test', build: 'a', reviewToken: null };
+  assert.equal(initialSimulators(source, '', saved, true).selected, two.id);
+});
+
+function snapshot(): Snapshot {
+  const button = {
+    label: 'Add point', role: 'Button', enabled: true, frame: { x: 20, y: 30, width: 60, height: 40 },
+    traits: [], fg: [0, 0, 0], bg: [255, 255, 255], text: true, large: false,
+  };
+  return { screen: { width: 200, height: 100 }, omitted: 0,
+    elements: [{ ...button, role: 'Heading', label: 'Rounds' }, button] };
+}
+
+test('agent taps refuse stale references, ambiguous or disabled controls and out-of-bounds points', () => {
+  const current = snapshot();
+  const args = { label: 'Add point' };
+  const point = { x: 0.25, y: 0.5 };
+  assert.deepEqual(target(current, undefined, args), point);
+  assert.deepEqual(target(current, undefined, { x: 50, y: 50 }), point);
+  assert.deepEqual(target(current, snapshot(), { ref: '@e2' }), point);
+  for (const invalid of [{ ref: '@e2' }, { x: -1, y: 3 }, { x: 200, y: 0 }, { x: 1 }, { ...args, x: 1, y: 2 }]) {
+    assert.throws(() => target(current, undefined, invalid));
+  }
+  current.elements[1].enabled = false;
+  assert.throws(() => target(current, snapshot(), { ref: '@e2' }), /expired/);
+  assert.throws(() => target(current, undefined, args), /enabled/);
+  current.elements.push(snapshot().elements[1]);
+  assert.throws(() => target(current, undefined, args), /enabled/);
+});
+
+test('inspection keeps original refs, uses reading order and reports only measurable contrast', () => {
+  const view = snapshot();
+  const result = describe(view, 'Rounds', { refs: true, interactive_only: true });
+  assert.deepEqual(result.elements?.map(element => element.ref), ['@e2']);
+  const reading = describe(view, 'Rounds', { reading_order: true });
+  assert.deepEqual(reading.stops?.map(stop => stop.label), ['Rounds', 'Add point']);
+  view.elements[0].bg = null;
+  view.elements[1].fg = [238, 238, 238];
+  assert.equal(audit(view, false).issues.length, 1);
+  const report = audit(view, true);
+  assert.equal(report.contrastChecked, 1);
+  assert.equal(report.issues.length, 2);
+  view.elements[1].label = '';
+  assert.equal(audit(view, true).issues.length, 3);
+});
 
 test('the shared inspector preserves the paired tab order and offers only browser-backed preview tools', () => {
   assert.deepEqual(previewTabs.map(tab => tab.title), ['Device Settings', 'Info', 'Apps', 'Logs', 'Network', 'Review']);

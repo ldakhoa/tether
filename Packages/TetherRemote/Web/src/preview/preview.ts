@@ -7,6 +7,8 @@ export interface Source {
   name: string;
   build: string;
   reviewToken: string | null;
+  screenToken?: string;
+  agent?: { command: string; address: string };
   device?: DeviceSize;
 }
 

@@ -128,12 +128,15 @@ class AppTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fresh"):
             preview.portal_origin(path, 3000)
 
-    def request(self, path, head=False, host="localhost:3000", review=None, token="test", origin="http://localhost:3000"):
+    def request(self, path, head=False, host="localhost:3000", review=None, token="test",
+                origin="http://localhost:3000", screens=None, screen_token=""):
         server = SimpleNamespace(hosts={"localhost:3000": "http://localhost:3000"}, reviews=self.folder,
+                                 screens=screens, screen_token="screen",
                                  build=BUILD, review_token="test", files={"/simulator": (PAGE, "text/html", preview.SANDBOX)})
         method, body = ("HEAD" if head else "GET", b"") if review is None else ("POST", json.dumps(review).encode())
         raw = (f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n"
-               f"X-Tether-Review: {token}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n")
+               f"X-Tether-Review: {token}\r\nX-Tether-Screen: {screen_token}\r\n"
+               f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n")
         sock = Mock()
         sock.makefile.return_value = io.BytesIO(raw.encode() + body)
         preview.PreviewHandler(sock, ("127.0.0.1", 3000), server)
@@ -147,6 +150,22 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.request("/simulator", host="example.com")[0], 403)
         for path in ("/app.wasm", "/config.json", "/../preview.py", "/ws", "/reviews"):
             self.assertEqual(self.request(path)[0], 404)
+
+    def test_display_commands_only_reach_the_live_provider_on_the_original_page(self):
+        screen = Mock()
+        screen.request.return_value = (b"frame", "image/jpeg")
+        body = {"build": BUILD, "action": "frame"}
+        self.assertEqual(self.request("/screen", review=body)[0], 404)
+        self.assertEqual(self.request("/screen", review=body, screens=screen)[0], 403)
+        args = dict(review=body, screens=screen, screen_token="screen")
+        self.assertEqual(self.request("/agent", **args)[0], 404)
+        self.assertEqual(self.request("/screen", origin="null", **args)[0], 403)
+        self.assertEqual(self.request("/screen", host="example.com", **args)[0], 403)
+        screen.request.assert_not_called()
+        self.assertEqual(self.request("/screen", **args), (200, b"frame"))
+        screen.request.assert_called_once_with(body)
+        screen.request.side_effect = RuntimeError("app content")
+        self.assertEqual(self.request("/screen", **args), (503, b""))
 
     def test_review_needs_the_origin_token_and_build_and_stays_private(self):
         report = {"build": BUILD, "notes": [{"text": "Undo the last item", "shapes": []}]}

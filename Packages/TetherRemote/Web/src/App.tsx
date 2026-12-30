@@ -1,6 +1,7 @@
 // Top-level Tether Remote browser application: wires the WebAssembly protocol session, live
 // mirror, input controller, responsive sidebar, toolbar, debugging tools and dialogs together.
 
+import { browserPreview } from './lib/browserPreview.ts';
 import { DeviceGlyphLight } from '../../../TetherWebShared/DeviceGlyph.tsx';
 import { EMULATOR, takeOpening } from './lib/bookedScreen.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -329,11 +330,16 @@ function followVisibility(listener: () => void): () => void {
 }
 const isPageVisible = () => document.visibilityState !== 'hidden';
 
-export function App() {
-  return management ? <FleetDeviceDialog target={management} pairingCode={initialPairingCode} /> : <RemoteApp />;
+interface AppProps {
+  onFrozenReview?: (deviceId: string, image: string) => void;
+  onSelection?: (deviceId: string | null, held: boolean) => void;
 }
 
-function RemoteApp() {
+export function App(props: AppProps = {}) {
+  return management ? <FleetDeviceDialog target={management} pairingCode={initialPairingCode} /> : <RemoteApp {...props} />;
+}
+
+function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
   // DOM refs for Mirror & focus management.
   const stageRef = useRef<HTMLDivElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
@@ -525,6 +531,10 @@ function RemoteApp() {
     : stagePicker ? 'inspect'
     : designTools.measuring ? 'measure' : designTools.magnifying ? 'magnify' : null;
   const stageModeRef = useRef(stageMode);
+  useLayoutEffect(() => {
+    onSelection?.(selectedId, stageMode !== null);
+    return () => onSelection?.(null, true);
+  }, [onSelection, selectedId, stageMode]);
   stageModeRef.current = stageMode;
   useLayoutEffect(() => {
     inputRef.current?.setHeld(stageMode !== null);
@@ -1800,15 +1810,16 @@ function RemoteApp() {
     focusStage();
   }, [focusStage]);
 
-  const recordingDevice = fleet && liveDevice
+  const recordInBrowser = fleet || browserPreview;
+  const recordingDevice = recordInBrowser && liveDevice
     && mayShow(sessionsSnapshot.byDevice.get(liveDevice.id)) ? liveDevice : null;
   const browserRecording = useSessionRecording(connectionRef.current, recordingDevice, canvasActive, sharedBuild);
-  const canRecord = fleet || (toolNameSet.has('start_recording') && toolNameSet.has('stop_recording'));
+  const canRecord = recordInBrowser || (toolNameSet.has('start_recording') && toolNameSet.has('stop_recording'));
   const readyToRecord = recordingDevice && mirrorView.deviceId === recordingDevice.id && mirrorView.status === 'live'
     && (buildId === null || build || buildDetails.error);
-  const recordingBusy = fleet ? browserRecording.saving || (browserRecording.startedAt === null && !readyToRecord)
+  const recordingBusy = recordInBrowser ? browserRecording.saving || (browserRecording.startedAt === null && !readyToRecord)
     : hostRecordingBusy;
-  const isRecordingSelected = fleet ? browserRecording.startedAt !== null || Boolean(browserRecording.notice?.preparing)
+  const isRecordingSelected = recordInBrowser ? browserRecording.startedAt !== null || Boolean(browserRecording.notice?.preparing)
     : Boolean(recording && selectedId && recording.deviceId === selectedId);
   useEffect(() => {
     if (connectionState.name !== 'connected' && recording) {
@@ -1846,7 +1857,7 @@ function RemoteApp() {
     }
   }, [recording, showToast]);
 
-  const toggleRecording = fleet
+  const toggleRecording = recordInBrowser
     ? () => browserRecording.toggle(mirrorRef.current, inputRef.current)
     : toggleHostRecording;
 
@@ -2276,6 +2287,12 @@ function RemoteApp() {
       });
     return () => { cancelled = true; };
   }, [reviewActive, reviewFrozenUrl, reviewEditingReviewId, selectedId, reviewOwner, currentReviewSnapshot, showToast, endReview]);
+
+  useEffect(() => {
+    if (selectedId && reviewActive && !reviewEditingReviewId && reviewFrozenUrl) {
+      onFrozenReview?.(selectedId, reviewFrozenUrl);
+    }
+  }, [selectedId, reviewActive, reviewEditingReviewId, reviewFrozenUrl, onFrozenReview]);
 
   const startReview = useCallback((request: PendingReviewRequest | null = reviewPending) => {
     const conn = connectionRef.current;
@@ -3379,8 +3396,8 @@ function RemoteApp() {
       canGoBack={canGoBack}
       recording={isRecordingSelected}
       recordingBusy={recordingBusy}
-      recordingStartedAt={fleet ? browserRecording.startedAt : recording?.startedAt ?? null}
-      onDiscardRecording={fleet ? browserRecording.discard : undefined}
+      recordingStartedAt={recordInBrowser ? browserRecording.startedAt : recording?.startedAt ?? null}
+      onDiscardRecording={recordInBrowser ? browserRecording.discard : undefined}
       onPressButton={pressButton}
       unlocking={unlocking}
       onRequestUnlock={hasKeypad ? undefined : askAtMac}

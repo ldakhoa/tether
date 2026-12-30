@@ -4,6 +4,7 @@
 // that follows the type until the person types their own. On Android the AVD ID made from the
 // name is shown when it differs from it. The rules live in lib/newSimulator.ts.
 
+import { browserPreview } from '../lib/browserPreview.ts';
 import { Loader2 } from 'lucide-react';
 import { DialogError, DialogFooter, DialogHeader, useModal } from '../ui/MacDialog.tsx';
 import { useEffect, useMemo, useState } from 'react';
@@ -151,14 +152,14 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated, pre
       onClose={onClose}
     >
       <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
-        <DialogHeader id="new-simulator-title" title={labels.title} subtitle={previewCatalog
+        <DialogHeader id="new-simulator-title" title={labels.title} subtitle={previewCatalog || browserPreview
           ? 'Runs in this browser tab. Start it to install and launch the current build.'
           : 'Made on the Mac, shut down until you start it'} />
 
         {catalogState.name === 'loading' && (
           <p className="flex items-center gap-2 text-[12px] text-secondary">
             <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
-            Reading the device types on the Mac…
+            {browserPreview ? 'Reading device types…' : 'Reading the device types on the Mac…'}
           </p>
         )}
         {catalogState.name === 'failed' && (

@@ -89,7 +89,7 @@ export function simulatorKey(source: Source) {
   return 'tether.preview.devices.' + source.kind + '.' + source.build + '.' + (source.device ?? 'quick');
 }
 
-export function initialSimulators(source: Source, search: string, saved: string | null): Simulators {
+export function initialSimulators(source: Source, search: string, saved: string | null, live = false): Simulators {
   const model = source.device ?? 'phone';
   const first = simulator(source.device ? 'initial' : 'quick', model, source.device ? models[model] : 'Quick Preview', source.kind);
   const initial = startSimulator(first, source.build, source.kind === 'swift' && !source.device ? search : first.search);
@@ -102,7 +102,8 @@ export function initialSimulators(source: Source, search: string, saved: string 
     const items: Simulator[] = [];
     for (const record of value.items) {
       if (typeof record.id !== 'string' || seen.has(record.id)
-        || (items.length === 0 ? record.id !== first.id : !/^sim-[a-f0-9-]{36}$/.test(record.id))
+        || (!items.length && !live && record.id !== first.id)
+        || ((items.length || record.id !== first.id) && !/^sim-[a-f0-9-]{36}$/.test(record.id))
         || typeof record.name !== 'string' || !isModel(record.model)) return fallback;
       seen.add(record.id);
       if (record.id === 'initial' && record.model !== model) return fallback;

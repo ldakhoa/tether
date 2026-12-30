@@ -17,10 +17,13 @@ with tempfile.TemporaryDirectory(dir=site.parent) as directory:
     path.write_bytes(b"#!/usr/bin/env python3\n")
     with ZipFile(path, "a", compression=ZIP_DEFLATED) as bundle:
         bundle.write(here / "preview.py", "__main__.py")
+        bundle.write(here / "render.py", "render.py")
+        bundle.write(here / "agent.py", "agent.py")
+        bundle.write(here / "accessibility.js", "accessibility.js")
         bundle.write(root / "LICENSE", "LICENSE.txt")
         bundle.writestr("lakeside.html", demo)
         for file in (site / "preview.html", site / "THIRD-PARTY-LICENSES.txt", *sorted((site / "assets").iterdir())):
-            if not file.is_file() or file.is_symlink() or file.suffix not in (".css", ".html", ".js", ".png", ".svg", ".txt"):
+            if not file.is_file() or file.is_symlink() or file.suffix not in (".css", ".html", ".js", ".png", ".svg", ".txt", ".bin"):
                 raise ValueError(f"Unexpected file in the preview build: {file.name}")
             bundle.write(file, file.relative_to(site))
     path.chmod(0o755)
