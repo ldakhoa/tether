@@ -1165,3 +1165,13 @@ test('a stage focused with a pointer says so until the focus moves to something 
   f.stage.dispatchEvent(new Event('blur'));
   assert.equal(f.stage.dataset.pointerFocus, undefined);
 });
+
+test('a press on a button in the stage does not mark the stage as focused with a pointer', (t) => {
+  const f = fixture(t);
+  const press = Object.assign(new Event('pointerdown'), { pointerType: 'mouse', button: 0 });
+  Object.defineProperty(press, 'target', {
+    value: { closest: (selectors: string) => (selectors.split(', ').includes('button') ? {} : null) },
+  });
+  f.stage.dispatchEvent(press);
+  assert.equal(f.stage.dataset.pointerFocus, undefined);
+});
