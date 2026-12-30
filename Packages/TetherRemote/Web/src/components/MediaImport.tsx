@@ -2,7 +2,7 @@
 // photo library. The single view's stage and the canvas's selected device both take them. An app
 // file dropped there is handed on to be installed (see AppInstall.tsx).
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DragEvent, Ref } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import { classifyDrop, MAX_MEDIA_BYTES, MEDIA_ACCEPT, uploadMedia } from '../lib/mediaUpload.ts';
@@ -20,8 +20,10 @@ interface Notice {
  */
 export function useMediaImport(connection: Connection | null, deviceId: string | null,
   installApps: (files: File[], folders: string[]) => void) {
-  const upload = useRef<AbortController | null>(null);
+  const upload = useRef<(() => void) | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const grant = deviceId && connection?.sessionAccess?.controlKey(deviceId);
+  const current = () => !!deviceId && !!grant && connection?.sessionAccess?.controlKey(deviceId) === grant;
 
   // A finished import is news for a moment; a problem stays until it is dismissed.
   useEffect(() => {
@@ -30,13 +32,13 @@ export function useMediaImport(connection: Connection | null, deviceId: string |
     return () => clearTimeout(timer);
   }, [notice]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setNotice(null);
     return () => {
-      upload.current?.abort();
+      upload.current?.();
       upload.current = null;
     };
-  }, [connection, deviceId]);
+  }, [connection, deviceId, grant]);
 
   /** Sends dropped or chosen files to the device, or says why they cannot be. */
   async function importMedia(files: File[], entries: (FileSystemEntry | null | undefined)[] = []) {
@@ -52,6 +54,7 @@ export function useMediaImport(connection: Connection | null, deviceId: string |
       setNotice({ text: 'Open a live iPhone or iPad simulator or Android emulator mirror to import media.', error: true });
       return;
     }
+    if (!grant || !connection.sessionAccess || !current()) return;
     const media = files.flatMap((file) => {
       const classification = classifyDrop(file.name);
       return classification.kind === 'media' ? [{ file, fileExtension: classification.fileExtension }] : [];
@@ -66,7 +69,10 @@ export function useMediaImport(connection: Connection | null, deviceId: string |
     }
 
     const controller = new AbortController();
-    upload.current = controller;
+    // The host may report a new session between chunks or files, before
+    // the page redraws. Stop the whole batch on the first loss of control.
+    const stop = connection.sessionAccess.followControl(deviceId, grant, () => controller.abort());
+    upload.current = stop;
     let imported = 0;
     try {
       for (const { file, fileExtension } of media) {
@@ -75,6 +81,7 @@ export function useMediaImport(connection: Connection | null, deviceId: string |
         await uploadMedia(connection, deviceId, file, fileExtension, (percent) => {
           setNotice({ text: `${label} · ${percent}%` });
         }, controller.signal);
+        if (controller.signal.aborted) return;
         imported += 1;
       }
       setNotice({ text: `Imported ${imported} ${imported === 1 ? 'file' : 'files'}.`, done: true });
@@ -84,11 +91,13 @@ export function useMediaImport(connection: Connection | null, deviceId: string |
         setNotice({ text: prefix + errorMessage(error), error: true });
       }
     } finally {
-      if (upload.current === controller) upload.current = null;
+      stop();
+      if (upload.current === stop) upload.current = null;
     }
   }
 
   return {
+    grant, current,
     notice,
     dismiss: () => setNotice(null),
     importMedia,
@@ -112,6 +121,10 @@ export type MediaImport = ReturnType<typeof useMediaImport>;
 
 /** The hidden file input More Actions ▸ Import Media… opens. */
 export function MediaInput({ inputRef, media }: { inputRef: Ref<HTMLInputElement>; media: MediaImport }) {
+  // The native chooser can return to the same input after the page has
+  // changed device or the slot has acquired a new guest.
+  const choosing = useRef(false);
+  useLayoutEffect(() => { choosing.current = false; }, [media.grant]);
   return (
     <input
       ref={inputRef}
@@ -122,10 +135,16 @@ export function MediaInput({ inputRef, media }: { inputRef: Ref<HTMLInputElement
       aria-hidden="true"
       multiple
       accept={MEDIA_ACCEPT}
+      onClick={event => {
+        choosing.current = media.current();
+        if (!choosing.current) event.preventDefault();
+      }}
       onChange={(event) => {
+        const chosenHere = choosing.current;
+        choosing.current = false;
         const files = Array.from(event.target.files ?? []);
         event.target.value = '';
-        if (files.length) void media.importMedia(files);
+        if (files.length && chosenHere && media.current()) void media.importMedia(files);
       }}
     />
   );

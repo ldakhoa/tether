@@ -1,5 +1,6 @@
 import type { Connection } from './connection.ts';
 import { LiveStore } from './liveStore.ts';
+import { normalizeDeviceRegistration } from './review.ts';
 import {
   EXACT_TAKEOVER_VERSION,
   PREVIEW_VERSION,
@@ -26,6 +27,19 @@ interface InFlightTakeOver {
   invalidated: boolean;
 }
 
+interface Listing {
+  id: number;
+  name: string;
+  registration: string | null;
+}
+
+interface ViewGrant {
+  id: number;
+  kind: 'agent' | 'you';
+  sinceMs: number;
+  takeoverId?: string;
+}
+
 /** The page's sessions: one connection, so one copy. */
 export class PageSessions {
   readonly book = new SessionBook();
@@ -48,12 +62,19 @@ export class PageSessions {
   readonly endedStreams = new LiveStore<ReadonlyMap<string, string>>(new Map());
   #connection: SessionLink | null = null;
   #connectionGeneration = 0;
-  #nextControl = 0;
-  #controls = new Map<string, number>();
+  #nextGrant = 0;
+  // A notice can invalidate a hold without changing the displayed roster.
+  #grants = new LiveStore<ReadonlyMap<string, ViewGrant>>(new Map());
+  #devices = new LiveStore<ReadonlyMap<string, Listing> | null>(null);
+  readonly subscribeControls = (check: () => void): (() => void) => {
+    const stores = [this.#grants, this.#devices, this.ending, this.endedHere, this.endedStreams, this.takingOver];
+    const stops = stores.map(store => store.subscribe(check));
+    return () => { for (const stop of stops) stop(); };
+  };
   #inFlight = new Map<string, InFlightTakeOver>();
   #kept = false;
   #carried = new Map<string, string>();
-  #listed: Map<string, string> | null = null;
+  get #listed(): ReadonlyMap<string, Listing> | null { return this.#devices.getSnapshot(); }
   #sender: ShownDevicesSender | null = null;
   // An Add or retry can open a free device. Older hosts also need the ordinary
   // declaration while the resulting hold is shown, but never for a later hold.
@@ -88,14 +109,19 @@ export class PageSessions {
         // The host rounds the start time to milliseconds. An observed
         // release must end the old draft even if the next hold has the
         // same timestamp and both reports arrive before React renders.
-        const controls = new Map<string, number>();
-        for (const { deviceId, holder, sinceMs, waitingMsLeft } of sessions) {
-          if (holder.kind !== 'you' || waitingMsLeft !== undefined) continue;
-          const previous = this.book.session(deviceId);
-          const retained = previous?.sinceMs === sinceMs ? this.#controls.get(deviceId) : undefined;
-          controls.set(deviceId, retained ?? ++this.#nextControl);
+        const grants = new Map<string, ViewGrant>();
+        for (const { deviceId, holder, sinceMs, waitingMsLeft, takeoverId } of sessions) {
+          if ((holder.kind !== 'you' && holder.kind !== 'agent') || waitingMsLeft !== undefined) {
+            grants.delete(deviceId);
+            continue;
+          }
+          const previous = this.#grants.getSnapshot().get(deviceId);
+          const offer = holder.kind === 'agent' ? takeoverId : undefined;
+          grants.set(deviceId, previous?.kind === holder.kind && previous.sinceMs === sinceMs
+            && previous.takeoverId === offer ? previous
+            : { id: ++this.#nextGrant, kind: holder.kind, sinceMs, takeoverId: offer });
         }
-        this.#controls = controls;
+        this.#grants.set(grants);
         this.book.apply(sessions, Date.now(), connection.protocolVersion);
         for (const [id, previous] of this.#opening) {
           const current = this.book.session(id);
@@ -121,20 +147,37 @@ export class PageSessions {
         if (pending && !this.#current(pending.deviceId, pending.hold)) this.question.set(null);
       }),
       connection.on('devices', ({ devices }: { devices: Device[] }) => {
-        this.#listed = new Map(devices.map(device => [device.id, device.name]));
-        for (const id of this.#opening.keys()) if (!this.#listed.has(id)) this.#opening.delete(id);
+        // A slot can get a new guest without changing the hold or the socket.
+        // Ignore renames, but never reuse a key after even a brief disappearance.
+        const previous = this.#listed;
+        const listed = new Map<string, Listing>();
+        for (const device of devices) {
+          const old = previous?.get(device.id);
+          const registration = normalizeDeviceRegistration(device.registrationId);
+          const id = old?.registration === registration ? old.id : ++this.#nextGrant;
+          listed.set(device.id, { id, registration, name: device.name });
+        }
+        this.#devices.set(listed);
+        const gone = (id: string) => {
+          const old = previous?.get(id);
+          return !listed.has(id) || (old !== undefined && old.id !== listed.get(id)?.id);
+        };
+        for (const id of this.#opening.keys()) if (gone(id)) this.#opening.delete(id);
+        for (const id of this.#waitingCovers) if (gone(id)) this.#waitingCovers.delete(id);
         for (const deviceId of [...this.#inFlight.keys()]) {
-          if (!this.#listed.has(deviceId)) this.#invalidateTakeOver(deviceId);
+          if (gone(deviceId)) this.#invalidateTakeOver(deviceId);
         }
         const pending = this.question.getSnapshot();
-        if (pending && !this.#listed.has(pending.deviceId)) this.question.set(null);
+        if (pending && gone(pending.deviceId)) this.question.set(null);
       }),
       connection.on('sessionEnded', (ended: SessionEndedMessage) => {
         // A notice can precede the new roster. At reconnect, a queued notice
         // from an older hold can also follow the current one.
         const current = this.book.session(ended.deviceId);
         if (current?.holder.kind === 'you' && ended.atMs >= current.sinceMs) {
-          this.#controls.delete(ended.deviceId);
+          const grants = new Map(this.#grants.getSnapshot());
+          grants.delete(ended.deviceId);
+          this.#grants.set(grants);
         }
         this.#opening.delete(ended.deviceId);
         this.#invalidateTakeOver(ended.deviceId);
@@ -156,15 +199,40 @@ export class PageSessions {
 
   /** A control response can be used only by the same connection and active holder. */
   controlKey(deviceId: string): string | null {
+    return this.#grantKey(deviceId, 'control');
+  }
+
+  /** A screenshot needs a view grant, even when the host has disabled live
+   * video. Watching an agent does not give the viewer control. */
+  screenshotKey(deviceId: string): string | null {
+    return this.#grantKey(deviceId, 'screenshot');
+  }
+
+  #grantKey(deviceId: string, action: 'control' | 'screenshot'): string | null {
     const link = this.#connection;
-    if (!link?.isConnected || !this.#listed?.has(deviceId) || this.isTakingOver(deviceId)
+    const listing = this.#listed?.get(deviceId);
+    if (!link?.isConnected || !listing || this.isTakingOver(deviceId)
         || this.ending.getSnapshot().has(deviceId) || this.endedHere.getSnapshot().has(deviceId)) return null;
-    if (!this.#kept && !link.config?.fleetHub) return `${this.#connectionGeneration}:direct:${deviceId}`;
-    const current = this.book.session(deviceId);
-    if (current?.holder.kind !== 'you' || current.waitingUntilMs !== undefined
-        || this.endedStreams.getSnapshot().has(deviceId)) return null;
-    const control = this.#controls.get(deviceId);
-    return control === undefined ? null : `${this.#connectionGeneration}:you:${control}`;
+    if (!this.#kept && !link.config?.fleetHub) return `${this.#connectionGeneration}:direct:${listing.id}`;
+    const grant = this.#grants.getSnapshot().get(deviceId);
+    if (!grant || (action === 'control' && (grant.kind !== 'you' || this.endedStreams.getSnapshot().has(deviceId)))) return null;
+    return `${this.#connectionGeneration}:${grant.kind}:${grant.id}:${listing.id}`;
+  }
+
+  /** Stop pending permissions, uploads or microphone sharing at the first
+   * loss of control, even between renders. Also stop on unmount. */
+  followControl(deviceId: string, key: string, stop: () => void): () => void {
+    let watching = true;
+    const finish = () => {
+      if (!watching) return;
+      watching = false;
+      unsubscribe();
+      stop();
+    };
+    const check = () => { if (this.controlKey(deviceId) !== key) finish(); };
+    const unsubscribe = this.subscribeControls(check);
+    check();
+    return finish;
   }
 
   /** A spectator's input could arrive after release and take a free device.
@@ -172,7 +240,7 @@ export class PageSessions {
   maySendInput(deviceId: string, continuation: boolean): boolean {
     if (this.controlKey(deviceId)) return true;
     if (!continuation && !this.isTakingOver(deviceId) && !this.endedStreams.getSnapshot().has(deviceId)) {
-      const reason = heldReason(this.#listed?.get(deviceId) ?? 'this device', this.book.session(deviceId));
+      const reason = heldReason(this.#listed?.get(deviceId)?.name ?? 'this device', this.book.session(deviceId));
       if (reason) this.#toast(reason);
     }
     return false;
@@ -351,10 +419,10 @@ export class PageSessions {
   /** What the page knows of who holds the devices, which a lost or new connection makes stale. */
   #clear(): void {
     this.#connectionGeneration++;
-    this.#controls.clear();
+    this.#grants.set(new Map());
     if (this.ending.getSnapshot().size) this.ending.set(new Set());
     this.leave();
-    this.#listed = null;
+    this.#devices.set(null);
     this.#invalidateTakeOver();
     this.question.set(null);
     this.book.clear();

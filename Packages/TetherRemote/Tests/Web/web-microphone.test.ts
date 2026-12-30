@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { PageSessions } from '../../Web/src/lib/pageSessions.ts';
 import { BrowserMicrophone } from '../../Web/src/lib/microphone.ts';
 
 const processor = readFileSync(new URL('../../Web/src/lib/microphone.worklet.js', import.meta.url), 'utf8');
@@ -145,6 +146,43 @@ test('a permission prompt resolving after cancellation releases every track', as
   assert.equal(contexts[0].state, 'closed');
   assert.equal(messages.length, 0);
 });
+
+for (const state of ['prompt', 'live']) {
+  test(`same-millisecond replacement retires microphone sharing during ${state}`, async context => {
+    const { microphone, connection, devices, tracks, media, messages, nodes, ack, offer } = setup(context);
+    const sessions = new PageSessions();
+    const events = new Map();
+    context.after(sessions.attach({
+      ...connection,
+      on(name, handle) { events.set(name, handle); return () => events.delete(name); },
+    }, assert.fail));
+    events.get('established')();
+    events.get('devices')({ devices: [{ id: 'phone', name: 'Phone' }] });
+    const grant = { deviceId: 'phone', holder: { kind: 'you' }, sinceMs: 10 };
+    const report = (...sessions) => events.get('deviceSessions')({ sessions });
+    report(grant);
+    const original = sessions.controlKey('phone');
+    assert.ok(original);
+    context.after(sessions.followControl('phone', original, () => microphone.stop()));
+    const permission = Promise.withResolvers();
+    if (state === 'prompt') devices.getUserMedia = () => permission.promise;
+    offer();
+    const start = microphone.toggle(7);
+    if (state === 'live') { await start; ack(); }
+    report({ ...grant });
+    assert.equal(microphone.status.getSnapshot(), state === 'live' ? 'live' : 'waiting');
+    const queued = nodes[0]?.port.onmessage;
+    report();
+    report(grant);
+    assert.notEqual(sessions.controlKey('phone'), original);
+    assert.equal(microphone.status.getSnapshot(), 'off');
+    if (state === 'prompt') permission.resolve(media());
+    await start;
+    queued?.({ data: { time: 10, data: new ArrayBuffer(1920) } });
+    assert.equal(tracks[0].readyState, 'ended');
+    assert.deepEqual(messages.map(message => message.active), state === 'live' ? [true, false] : []);
+  });
+}
 
 test('permission refusal does not open the device microphone', async (context) => {
   const { devices, offer, microphone, warnings, contexts, messages } = setup(context);

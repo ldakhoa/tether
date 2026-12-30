@@ -3,11 +3,13 @@
 
 import { browserClipboard, readClipboard } from '../lib/clipboard.ts';
 import { DialogError, DialogFooter, DialogHeader, useModal } from '../ui/MacDialog.tsx';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
 interface TypeTextDialogProps {
   open: boolean;
+  owner: string | null;
+  current: () => boolean;
   deviceName: string;
   onClose: () => void;
   /**
@@ -17,7 +19,7 @@ interface TypeTextDialogProps {
   onSend: (text: string) => Promise<{ refusal: string | null; keep: boolean }>;
 }
 
-export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDialogProps) {
+export function TypeTextDialog({ open, owner, current, deviceName, onClose, onSend }: TypeTextDialogProps) {
   const dialogRef = useModal(open);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const pasteRequest = useRef(0);
@@ -27,10 +29,17 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
   // Each opening of the sheet: an answer that arrives after it closed changes nothing.
   const openingRef = useRef(0);
 
-  useEffect(() => {
-    openingRef.current += 1;
+  // A refused draft can be retried only on the original device and hold.
+  useLayoutEffect(() => {
+    setText('');
+    setRefusal(null);
+  }, [owner]);
+  useLayoutEffect(() => {
+    openingRef.current++;
     pasteRequest.current++;
     setSending(false);
+  }, [open, owner]);
+  useEffect(() => {
     if (open) {
       inputRef.current?.focus();
     } else {
@@ -39,10 +48,11 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
   }, [open]);
 
   async function paste() {
+    if (!current()) return;
     // Clipboard permission may finish after the user has edited the text or reopened the sheet.
     const request = ++pasteRequest.current;
     const result = await readClipboard(browserClipboard());
-    if (!dialogRef.current?.open || request !== pasteRequest.current) return;
+    if (!current() || !dialogRef.current?.open || request !== pasteRequest.current) return;
     if ('refused' in result) {
       setRefusal('The browser couldn’t read the clipboard. Paste the text into the field.');
     } else if (!result.text) {
@@ -55,13 +65,13 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
   }
 
   async function submit() {
-    if (!text || sending) return;
+    if (!current() || !text || sending) return;
     pasteRequest.current++;
     const opening = openingRef.current;
     setSending(true);
     setRefusal(null);
     const { refusal: reason, keep } = await onSend(text);
-    if (opening !== openingRef.current) return;
+    if (!current() || opening !== openingRef.current) return;
     setSending(false);
     setRefusal(reason);
     if (reason) return;

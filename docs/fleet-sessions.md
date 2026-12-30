@@ -160,7 +160,16 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   If a boot is in progress, cleanup must finish before another lease can start.
 - **Copy and paste.** You can copy between two devices you hold. If either session
   changes while a paste waits for text, Web Remote cancels the paste. It also drops
-  late copy replies from an ended session. Check the clipboard before pasting again.
+  late copy replies from an ended session. Text already sent to a device or the
+  browser’s clipboard cannot be recalled. Check the clipboard before pasting again.
+- **Text, links and media.** Switching devices, losing control or getting a new guest
+  in the same slot clears **Type Text**, **Open URL** and the clipboard sheets. It
+  also cancels a pending **Import Media** selection and stops sending files. Check
+  which files arrived on the original device before trying again.
+- **Screenshots.** You can take a screenshot or use **Copy Screen** while watching
+  an agent. Switching devices or losing that view discards a pending picture and
+  closes its preview. Images already copied stay on your clipboard. Sharing your
+  microphone and capturing a flow require control again in each new session.
 - **Live Grid** shows [agent sessions explicitly shared with the team](fleet-device-control.md#share-with-everyone-on-the-team).
   Previews use the device name, platform and screen proportions to draw a frame like the one in Web Remote.
   Choose **Watch** to inspect the activity without taking control. Return to **List** for
