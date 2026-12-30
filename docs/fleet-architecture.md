@@ -570,8 +570,11 @@ TETHER_TEST_NODE="$(command -v node)" Scripts/heavy.sh cargo test --manifest-pat
 
 The driver confirms the winner of each booking, the independent job on the
 second host, and a live Watch frame. It loses a booking response, interrupts
-a tap and waits for cleanup and recovery. The report includes counts and
-elapsed milliseconds. The test uses its own directory and endpoints. It
+a tap and waits for cleanup and recovery. It checks that the original Watch
+booking ended by cancellation and reports queue, attach, readiness, first
+reply, first frame and granted time in milliseconds. A zero is a valid
+measurement. A missing value fails this scenario. The Core workflow requires
+the Node driver. The test uses its own directory and endpoints. It
 cannot verify a physical host's cleanup or the latency of a real network.
 
 ## Failure diagnosis

@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import test from 'node:test'
-import { checkSetup, exercise, nextGuest, reached, readyAgain, targets } from './fleet-two-host.mjs'
+import { checkSetup, exercise, measuredCancellation, nextGuest, reached, readyAgain, targets } from './fleet-two-host.mjs'
 
 const fixture = {
     mode: 'simulation', origin: 'http://127.0.0.1:4000',
@@ -101,5 +101,19 @@ test('provider cleanup does not let the driver reserve an old inventory row', ()
         { capabilities: ['ui_tree'] },
         { busy: true }, { state: 'shutdown' }]) {
         assert.throws(() => nextGuest([{ ...current, ...changed }], old))
+    }
+})
+
+test('the synthetic Watch cancellation has a ready grant and all six timings, including real zeroes', () => {
+    const timing = { queueMs: 0, attachMs: 1, readyMs: 0, firstReplyMs: 4, firstFrameMs: 3, grantedMs: 8 }
+    const receipt = { status: 'cancelled', code: 'cancelled', grant: 'ready', ...timing, label: 'omitted' }
+    assert.deepEqual(measuredCancellation(receipt), timing)
+    for (const key of Object.keys(timing)) {
+        for (const value of [undefined, null, -1, 0.5, '4', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+            assert.throws(() => measuredCancellation({ ...receipt, [key]: value }), /timing/, key)
+        }
+    }
+    for (const patch of [{ status: 'ended' }, { status: 'cancelling' }, { grant: null }, { code: 'ended_by_operator' }]) {
+        assert.throws(() => measuredCancellation({ ...receipt, ...patch }), /cancellation/)
     }
 })

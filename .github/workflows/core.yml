@@ -141,6 +141,11 @@ jobs:
           package-manager-cache: false
           node-version: 26
 
+      - name: Check the two-host simulation and require Node for the client exercises
+        run: |
+          node --test Scripts/fixtures/fleet-two-host.test.mjs
+          echo "TETHER_TEST_NODE=$(command -v node)" >> "$GITHUB_ENV"
+
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
 
