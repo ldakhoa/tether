@@ -83,6 +83,31 @@ async fn a_place_in_the_part_cut_off_by_a_list_is_refused_without_a_touch() {
 }
 
 #[tokio::test]
+async fn clipped_right_and_bottom_edges_are_outside_the_touch_area() {
+    let host = Harness::new(vec![]);
+    host.phone().set_ui_tree(screen(vec![
+        UiElement::new("ScrollArea", Rect::new(0.0, 0.0, 120.0, 120.0)).children(vec![slider()]),
+    ]));
+    for at in [[0.5, 0.25], [0.25, 0.5]] {
+        let result = host
+            .call("tap", json!({"identifier":"volume","at":at}))
+            .await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("outside the visible part")
+        );
+    }
+    assert!(begins(&host).is_empty());
+    host.text("tap", json!({"identifier":"volume","at":[0.49,0.49]}))
+        .await;
+    let points = begins(&host);
+    assert_eq!(points.len(), 1);
+    assert!(close(points[0], Point::new(118.0, 119.6)));
+}
+
+#[tokio::test]
 async fn a_covered_place_is_refused_as_a_covered_centre_is() {
     let host = Harness::new(vec![]);
     let phone = host.phone();

@@ -1058,6 +1058,54 @@ mod tests {
     }
 
     #[test]
+    fn connected_replay_checks_gesture_types_before_the_first_request() {
+        for invalid in [
+            "{longPressOn: {on: Save, durationMs: 875.0}}",
+            "{pinch: {target: Save, scale: 1.25, duration_ms: '875'}}",
+            "{pinch: {target: Save, scale: '1.25'}}",
+            "{pinch: {target: Save, scale: 1.0}}",
+            "{swipe: {from: [0,0], to: [1,1], duration_ms: 875.0}}",
+        ] {
+            let mut requests = 0;
+            let result = connected(
+                Source::Inline(format!("steps: [back, {invalid}]")),
+                &CancellationToken::new(),
+                None,
+                FleetPolicy::default(),
+                |_| {
+                    requests += 1;
+                    Err("unexpected request")
+                },
+            );
+            assert!(result.is_err(), "{invalid}");
+            assert_eq!(requests, 0, "{invalid}");
+        }
+
+        // Connected replay accepts the full tool range. The browser has a
+        // shorter limit for its individual steps.
+        let mut calls = Vec::new();
+        let result = connected_online(
+            Source::Inline("steps: [{longPressOn: {on: Save, durationMs: 30001}}, {pinch: {target: Save, scale: 1.5, duration_ms: 875}}]".into()),
+            &CancellationToken::new(),
+            None,
+            FleetPolicy::default(),
+            |request| {
+                let (tool, args) = request.operation().unwrap();
+                if tool == "describe_ui" {
+                    return Ok(json!({"screen":{"width":400,"height":800},"elements":[{
+                        "ref":"@e1","enabled":true,"center":{"x":80,"y":100},"role":"button","label":"Save"
+                    }]}).to_string());
+                }
+                calls.push((tool, args["duration_ms"].clone()));
+                if tool == "pinch" { assert_eq!(args["scale"], 1.5); }
+                Ok("Done".into())
+            },
+        ).unwrap();
+        assert_ne!(result.is_error, Some(true));
+        assert_eq!(calls, [("long_press", json!(30001)), ("pinch", json!(875))]);
+    }
+
+    #[test]
     fn connected_replay_checks_the_whole_plan_before_acting() {
         for action in [
             "{type: {secret: TEST_PASSWORD}}",

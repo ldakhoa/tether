@@ -1377,6 +1377,8 @@ about ten seconds for the mirror to show that side. Neither pass turns the devic
   size, the page looks for a unique enabled control ID. The original position is used for this
   pass. Review each proposed ID and position, select the ones you want and choose **Apply and Edit**.
   A matched off-center touch keeps its place inside the element when you edit the ID.
+  If an unnamed control overlaps the touch or its rounded replay point, Match skips
+  the proposal. Move the other control out of the way before recording again.
   Unmatched touches keep their position and screen-size check. No ID is substituted silently.
   With **Suggest expected changes** enabled, Match can also suggest replacing a vertical swipe
   with a scroll to the next tap's ID. It looks for rows moving together in the same list and a
@@ -1755,6 +1757,11 @@ steps:
   - open_url: "https://example.com"
   - terminate: com.example.Notes
 ```
+
+Write `duration_ms` as an unquoted integer from 1 to 60000 for a long press,
+swipe or pinch. For example, write `875`. Quoted values and decimals such as
+`875.0` are invalid in a flow file. Browser replay limits each gesture to
+30000 ms. A pinch needs a numeric `scale` from 0.1 to 10, excluding 1.
 
 A bare `scroll` reveals the next half screen below. For a single shorter drag, try
 `scroll: {direction: down, distance: 0.3, stop_before_lift: true}`. The pause before lifting
@@ -2286,10 +2293,17 @@ the iOS keychain, reset permissions or erase other apps. `resetNote` describes t
    If the reply is lost, check the hold and app state before deciding what to do next.
    Never repeat the reset automatically.
 3. Exercise the feature. Successful taps, holds, swipes, typing, keys and buttons are recorded.
-   A tap or hold with `at` needs a unique visible element. The recorder keeps the fractions in
-   the flow. For a centered tap on a switch or checkbox, a verified delivery and two matching
+   An omitted swipe duration records the 300 ms default. The recorder keeps the actual
+   duration of a swipe that supplies one.
+   A tap or hold with `at` needs a unique visible element. The recorder keeps the fractions
+   in the flow. A position on the clipped right or bottom edge is outside the visible part.
+   If rounding a point to an offset would change the control, cross a clipped edge or
+   turn an off-center tap into a center tap, review the original point and its screen-size
+   check. For a centered tap on a fully visible switch or checkbox, a verified delivery and two matching
    observations of a changed state on the same control can produce `turn_on` or `turn_off`.
    A separate `visible` check still runs even if the control was already in that state.
+   If verification warns that a switch may have been pressed, check the control before
+   retrying. A lost reply or an unreadable confirmation stops the replay without YAML.
    For replacement use `type_text` with `clear: true`. Use `press_key` with `key: ime_action`
    only when it is safe to submit. Verification and YAML keep these actions distinct.
    Reads and installs are not steps. A `run_flow` block keeps its written selectors. A failed

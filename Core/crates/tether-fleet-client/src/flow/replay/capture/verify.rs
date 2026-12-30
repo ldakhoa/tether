@@ -633,6 +633,12 @@ impl Capture {
                 self.failures.insert(number);
                 let reason = if index == 0 {
                     "App reset failed. Check Mac approval and the installed app."
+                } else if case
+                    .steps
+                    .get(index)
+                    .is_some_and(|step| step.evidence.state_change == Some("uncertain"))
+                {
+                    "The switch may have been pressed. Check its state before trying again."
                 } else if problem.kind == "product" {
                     "The target or expected screen state did not match."
                 } else {

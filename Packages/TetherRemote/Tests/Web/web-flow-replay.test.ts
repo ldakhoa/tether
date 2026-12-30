@@ -812,6 +812,45 @@ test('only a unique, enabled, non-private control on the recorded viewport can b
   assert.equal(matchPress({ tap: { id: 'other' } }, tree(button), screen), undefined);
 });
 
+test('an overlapping sibling action without a unique ID cannot redirect capture or Match', async () => {
+  const overlay: TreeElement = { role: 'Switch', path: '0.2', frame: { x: 20, y: 15, width: 10, height: 10 }, children: [] };
+  const other = { ...overlay, path: '0.3', identifier: 'repeat', frame: { x: 20, y: 100, width: 10, height: 10 } };
+  function tap(source: ElementTree, positions: boolean) {
+    const capture = new FlowCapture(positions);
+    capture.matchNext(matchTargets(source, screen, true), 0);
+    for (const phase of ['began', 'ended'] as const) {
+      const touch = { phase, finger: 0, x: 0.25, y: 0.1 };
+      capture.receive({ deviceId: screen.deviceId, touches: [touch] }, screen, phase === 'began' ? 10 : 50);
+    }
+    return capture.getSnapshot();
+  }
+
+  // The original tap at y=20 misses this one, but rounding its offset to 0.3333 lands just inside.
+  const edge = { ...overlay, role: 'Button', frame: { x: 20, y: 10, width: 10, height: 10 } };
+  for (const source of [tree(button, overlay), tree({ ...overlay, identifier: 'repeat' }, button, other), tree(button, edge)]) {
+    const allowed = tap(source, true);
+    assert.deepEqual(allowed.steps, [press]);
+    assert.equal(allowed.omitted, 0);
+    const withheld = tap(source, false);
+    assert.deepEqual(withheld.steps, []);
+    assert.equal(withheld.omitted, 1);
+    assert.equal(matchPress(press, source, screen), undefined);
+    const replay = run([press], call => call.tool === 'describe_ui' ? reply(source) : reply(call.requestId === 1 ? ready : passed));
+    assert.equal(await replayFlow({ ...replay.options, mode: 'match' }), 'passed');
+    assert.deepEqual(replay.messages()[2], { mode: 'match', step: press });
+    assert.equal(replay.events.at(-1)?.result?.id, undefined);
+  }
+
+  const beside = { ...overlay, frame: other.frame };
+  const caption = { ...overlay, path: '0.1.0', role: 'StaticText', label: 'Save' };
+  const clipped = { role: 'ScrollView', path: '0.4', frame: other.frame, children: [overlay] };
+  for (const source of [tree(button, beside), tree(button, clipped), tree({ ...button, children: [caption] })]) {
+    assert.equal(matchPress(press, source, screen), 'save');
+    assert.deepEqual(tap(source, true).steps, [{ tap: { id: 'save', at: [0.5, 0.3333] } }]);
+    assert.deepEqual(tap(source, false).steps, [{ tap: { id: 'save' } }]);
+  }
+});
+
 test('Match sends the original position, proposes an ID and only suggests effects repeated on Verify', async () => {
   const after = { ...button, identifier: 'saved' };
   const samples = [tree(button), tree(after), tree(after)];
@@ -1197,6 +1236,85 @@ for (const example of examples) {
     }
   });
 }
+
+test('unrepresentable contact times cannot leave a tap or an invalid swipe in the draft', () => {
+  for (const endX of [0.2, 0.8]) {
+    for (const [start, end] of [[NaN, 760], [10, NaN], [10, 9], [10, Infinity], [10, 60011]]) {
+      const capture = new FlowCapture(true);
+      const touch = (phase: 'began' | 'ended', x: number) => ({
+        deviceId: screen.deviceId, touches: [{ finger: 0, phase, x, y: 0.125 }],
+      });
+      capture.receive(touch('began', 0.2), screen, start);
+      capture.receive(touch('ended', endX), screen, end);
+      assert.deepEqual(capture.getSnapshot().steps, [], [start, end, endX].join(', '));
+      assert.equal(capture.getSnapshot().omitted, 1);
+      capture.receive(touch('began', 0.2), screen, 70000);
+      capture.receive(touch('ended', 0.2), screen, 70750);
+      assert.deepEqual(capture.getSnapshot().steps, [
+        { long_press: { target: [0.2, 0.125], duration_ms: 750 }, viewport: [100, 200] },
+      ]);
+    }
+  }
+});
+
+test('a near-center point never becomes a checked action through rounding or Match', async () => {
+  const exact = await recorded(examples[0]);
+  assert.equal((await matchRecorded(exact)).result?.checked, true);
+  const near = await recorded({ ...examples[0], point: [80.001, 100] });
+  const original: Press = { tap: [80.001 / 400, 0.125], viewport: [400, 800] };
+  assert.equal(matchPress(original, near.first, near.display), undefined);
+  assert.deepEqual(near.press, original);
+  assert.equal(near.capture.reviewPress(near.press), true);
+  assert.equal((await matchRecorded(near)).result?.checked, undefined);
+  near.capture.applySwitch(0, near.press, true);
+  assert.deepEqual(near.capture.selection().steps[0], original);
+});
+
+test('a held point at a scroll clip keeps its original position and duration', async () => {
+  const parent = { role: 'ScrollView', frame: { x: 0, y: 0, width: 100, height: 200 } };
+  const rows = [parent, { ...examples[0].before[0], parent: 0 }];
+  for (const [width, height] of [[400, 800], [393, 852], [852, 393], [874, 402]]) {
+    const sample = { ...examples[0], screen: { width, height }, before: rows, after: rows, holdMs: 750 };
+    const inside = await recorded({ ...sample, point: [90, 100] });
+    assert.deepEqual(inside.press, { long_press: { target: { id: 'sound' }, duration_ms: 750, at: [0.625, 0.5] } });
+    for (const x of [99.999, 100, 100.001]) {
+      const edge = await recorded({ ...sample, point: [x, 100] });
+      const y = width > height ? 1 - (1 - 100 / height) : 100 / height;
+      const original: Press = { long_press: { target: [x / width, y], duration_ms: 750 }, viewport: [width, height] };
+      assert.deepEqual(edge.press, original, 'clip at ' + x + ' on width ' + width);
+      assert.equal(edge.capture.reviewPress(edge.press), true);
+      assert.equal(matchPress(original, edge.first, edge.display), undefined);
+    }
+  }
+});
+
+test('a control with its center clipped cannot be matched to an unpublished reference', async () => {
+  for (const width of [81, 80, 79]) {
+    const parent = { role: 'ScrollView', frame: { x: 0, y: 0, width, height: 200 } };
+    const rows = [parent, { ...examples[0].before[0], parent: 0 }];
+    const draft = await recorded({ ...examples[0], before: rows, after: rows, point: [60, 100] });
+    const point: Press = { tap: [0.15, 0.125], viewport: [400, 800] };
+    assert.deepEqual(draft.press, width > 80 ? { tap: { id: 'sound', at: [0.25, 0.5] } } : point);
+    assert.equal(matchPress(point, draft.first, draft.display), width > 80 ? 'sound' : undefined);
+  }
+});
+
+test('an unsafe match counts as omitted when the person has not allowed positions', () => {
+  const display = { ...screen, pointWidth: 400, pointHeight: 800 };
+  const parent = { role: 'ScrollView', frame: { x: 0, y: 0, width: 100, height: 200 } };
+  const rows = [parent, { ...examples[0].before[0], parent: 0 }];
+  const capture = new FlowCapture(false);
+  let omitted = 0;
+  for (const x of [80.001, 99.999, 100]) {
+    capture.matchNext(matchTargets(fixtureTree(examples[0], rows), display, true), 0);
+    for (const phase of ['began', 'ended'] as const) {
+      const touch = { phase, finger: 0, x: x / 400, y: 0.125 };
+      capture.receive({ deviceId: display.deviceId, touches: [touch] }, display, phase === 'began' ? 10 : 50);
+    }
+    assert.deepEqual(capture.getSnapshot().steps, []);
+    assert.equal(capture.getSnapshot().omitted, ++omitted);
+  }
+});
 
 test('withholding positions does not turn an off-center touch into a switch command', async () => {
   const exact = await recorded(examples[0], { positions: false });

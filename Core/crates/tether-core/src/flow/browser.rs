@@ -80,7 +80,9 @@ fn parse(arguments: &str) -> Result<(Mode, Step, Option<String>), ToolFailure> {
                     Target::Point(_) => parsed.viewport.is_some(),
                     Target::Element(selector) => selector.timeout(max_wait) <= max_wait,
                 }
-                && args["duration_ms"].as_u64().unwrap_or_default() <= 30_000
+                && args
+                    .get("duration_ms")
+                    .is_none_or(|ms| matches!(ms.as_u64(), Some(1..=30_000)))
         }
         Action::Swipe(swipe) => parsed.viewport.is_some() && swipe.duration_ms <= 30_000,
         Action::Assert(condition) => condition.timeout(max_wait) <= max_wait,

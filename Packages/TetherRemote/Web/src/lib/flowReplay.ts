@@ -1,5 +1,5 @@
 import type { Connection } from './connection.ts';
-import { STEP_LIMIT, isPress, matchTargets, pressHit, relativePlace, rotations, viewport } from './flowCapture.ts';
+import { STEP_LIMIT, isPress, matchTargets, pressTarget, rotations, viewport } from './flowCapture.ts';
 import type { CaptureScreen, FlowCapture, ListScroll, Press, ReplayStep } from './flowCapture.ts';
 import type { ObservedChecks } from './flowChecks.ts';
 import { changes, effectSample, readChanges, transition } from './flowEffects.ts';
@@ -134,9 +134,10 @@ function matchedTarget(press: Press, tree: ElementTree, screen: CaptureScreen) {
   const [width, height] = viewport(screen);
   if (width !== press.viewport[0] || height !== press.viewport[1]
     || tree.screen.width !== width || tree.screen.height !== height || tree.omitted) return;
-  const hit = pressHit(matchTargets(tree, screen), point);
-  if (!hit?.id || hit.frame.width * hit.frame.height > 0.5) return;
-  const at = relativePlace(hit.frame, point);
+  const match = pressTarget(matchTargets(tree, screen), point, [width, height]);
+  if (!match) return;
+  const { hit, at } = match;
+  if (!hit.id || hit.frame.width * hit.frame.height > 0.5) return;
   return { id: hit.id, ...(at && { at }) };
 }
 

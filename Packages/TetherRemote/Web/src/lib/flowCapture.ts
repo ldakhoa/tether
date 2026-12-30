@@ -1,6 +1,6 @@
 import { roleKey } from '../../../../TetherWebShared/flowChecks.ts';
 import { LiveStore } from './liveStore.ts';
-import { expectation, inputControl, privateControl, safeIdentifier, stableLabel } from './flowEffects.ts';
+import { expectation, inputControl, intersect, privateControl, safeIdentifier, scrollControl, stableLabel } from './flowEffects.ts';
 import { FieldInputs, protectedField, validFieldTree } from './flowFields.ts';
 import type { Change, Expectation, Transition } from './flowEffects.ts';
 import { ReplayChecks, withChecks } from './flowChecks.ts';
@@ -118,30 +118,59 @@ function distance(first: Position, second: Position): number {
 
 interface Candidate {
   frame: Rect;
+  // Keep the original point geometry as well. Dividing a frame and its
+  // clipping edge separately can put an edge press on the wrong side.
+  bounds?: Rect;
+  clip?: Rect;
   id: string | null;
   label?: string;
   focused?: true;
-  // An ambiguous child action can use an opted-in point, but never its enclosing row.
+  // An ambiguous action may use an opted-in point, never a nearby control’s selector.
   positionOnly?: true;
 }
 
 const owners = new WeakMap<Candidate, Candidate>();
 const switches = new WeakSet<Candidate>();
 
+function boundsOf({ bounds, frame }: Candidate, [width, height]: Position): Rect {
+  return bounds ?? { x: frame.x * width, y: frame.y * height, width: frame.width * width, height: frame.height * height };
+}
+
+function containsPoint(frame: Rect, [x, y]: Position) {
+  return x >= frame.x && x < frame.x + frame.width && y >= frame.y && y < frame.y + frame.height;
+}
+
 /** Only ancestry explains why two controls contain the same point. */
-export function pressHit(candidates: Candidate[], point: Position): Candidate | undefined {
-  const hits = candidates.filter(({ frame }) => point[0] >= frame.x && point[0] < frame.x + frame.width
-    && point[1] >= frame.y && point[1] < frame.y + frame.height);
+function pressHit(candidates: Candidate[], point: Position, size: Position): Candidate | undefined {
+  const hits = candidates.filter(candidate => containsPoint(boundsOf(candidate, size), point)
+    && (!candidate.positionOnly || !candidate.clip || containsPoint(candidate.clip, point)));
   const hit = hits.shift();
   if (!hit) return;
+  // The host publishes a reference only while its center is visible.
+  const frame = boundsOf(hit, size);
+  const screen = { x: 0, y: 0, width: size[0], height: size[1] };
+  const clip = hit.clip ? intersect(screen, hit.clip) : screen;
+  if (!containsPoint(clip, point) || !containsPoint(clip, [frame.x + frame.width / 2, frame.y + frame.height / 2])) return;
   const ancestors = new Set<Candidate>();
   for (let parent = owners.get(hit); parent; parent = owners.get(parent)) ancestors.add(parent);
   if (hits.every(other => ancestors.has(other))) return hit;
 }
 
-export function relativePlace(frame: Rect, point: Position): Position | undefined {
-  const at: Position = [round((point[0] - frame.x) / frame.width), round((point[1] - frame.y) / frame.height)];
-  if (at[0] !== 0.5 || at[1] !== 0.5) return at;
+// Capture and Match must agree on the control at the replayed point. The host
+// measures offsets in the full frame and keeps the last half point inside it.
+export function pressTarget(candidates: Candidate[], point: Position, size: Position) {
+  const position: Position = [point[0] * size[0], point[1] * size[1]];
+  const hit = pressHit(candidates, position, size);
+  if (!hit) return;
+  const frame = boundsOf(hit, size);
+  const at: Position = [round((position[0] - frame.x) / frame.width), round((position[1] - frame.y) / frame.height)];
+  const along = (start: number, length: number, fraction: number) =>
+    Math.min(start + length * fraction, start + length - Math.min(length / 2, 0.5));
+  const landed: Position = [along(frame.x, frame.width, at[0]), along(frame.y, frame.height, at[1])];
+  if (pressHit(candidates, landed, size) !== hit) return;
+  if (at[0] !== 0.5 || at[1] !== 0.5) return { hit, at };
+  // A rounded offset must never turn a near miss into a checked command.
+  if (distance(landed, position) <= Number.EPSILON * Math.max(...size) * 4) return { hit };
 }
 
 export function pressPlace(press: Press): Position | undefined {
@@ -166,7 +195,8 @@ export function matchTargets(tree: ElementTree, screen: CaptureScreen, allowLabe
   const candidates: Candidate[] = [];
   let focusedCount = 0;
   let focused: Candidate | undefined;
-  const visit = (element: TreeElement, sensitive: boolean, protectedParent: boolean, owner?: Candidate) => {
+  const boundsOfFrame = (frame: Rect) => elementRect(frame, tree.screen, { x: 0, y: 0, width, height }, turns);
+  const visit = (element: TreeElement, sensitive: boolean, protectedParent: boolean, owner?: Candidate, clip?: Rect) => {
     const { frame, identifier, traits = [] } = element;
     const hasFocus = traits.includes('focused');
     if (hasFocus) focusedCount++;
@@ -185,14 +215,15 @@ export function matchTargets(tree: ElementTree, screen: CaptureScreen, allowLabe
       const label = allowLabels && !id && enabled && !caption && !protectedContext && !inputControl(element)
         && element !== tree.root && stableLabel(element.label) && labels.get(labelKey(element.label)) === 1
         ? element.label : undefined;
-      const positionOnly = owner && !blocked && !id && !label && !caption
-        && (action || !!identifier || (allowLabels && !!element.label));
+      // An unnamed sibling can cover a named control just as a child action can cover its row.
+      const positionOnly = !blocked && !id && !label && !caption
+        && (owner ? action || !!identifier || (allowLabels && !!element.label) : enabled && action);
       if (blocked || id || label || positionOnly) {
-        const uprightFrame = elementRect(frame, tree.screen, { x: 0, y: 0, width, height }, turns);
-        candidate = { id, ...(label && { label }), ...(positionOnly && { positionOnly: true }), frame: {
-          x: uprightFrame.x / width, y: uprightFrame.y / height,
-          width: uprightFrame.width / width, height: uprightFrame.height / height,
+        const bounds = boundsOfFrame(frame);
+        candidate = { id, ...(label && { label }), ...(positionOnly && { positionOnly: true }), bounds, frame: {
+          x: bounds.x / width, y: bounds.y / height, width: bounds.width / width, height: bounds.height / height,
         } };
+        if (clip) candidate.clip = clip;
         if (owner) owners.set(candidate, owner);
         if (/^(switch|toggle|checkbox)$/.test(roleKey(element.role) ?? '')) switches.add(candidate);
         if (field && id && element.enabled === true && frame.x >= 0 && frame.y >= 0
@@ -200,12 +231,18 @@ export function matchTargets(tree: ElementTree, screen: CaptureScreen, allowLabe
       }
     }
     const parent = element === tree.root ? undefined : candidate ?? owner;
-    for (const child of element.children) visit(child, blocked, protectedContext, parent);
+    if (frame && scrollControl(element)) {
+      const bounds = boundsOfFrame(frame);
+      clip = clip ? intersect(clip, bounds) : bounds;
+    }
+    for (const child of element.children) visit(child, blocked, protectedContext, parent, clip);
     // A nested action wins when it has exactly the same frame as its parent.
     if (candidate) candidates.push(candidate);
   };
   visit(tree.root, false, false);
   if (focused && focusedCount === 1) focused.focused = true;
+  // Without a selector to disambiguate, keep only the private regions that prohibit saving a point.
+  if (!candidates.some(candidate => candidate.id || candidate.label)) return candidates.filter(candidate => !candidate.positionOnly);
   return candidates.sort((first, second) => first.frame.width * first.frame.height - second.frame.width * second.frame.height);
 }
 
@@ -783,8 +820,9 @@ export class FlowCapture extends LiveStore<CaptureState> {
     const moved = distance(from, to) > 0.012;
     gesture.moved ||= moved;
     if (phase !== 'ended') return;
-    const duration = Math.max(1, Math.round(now - gesture.start));
-    if (duration > 60000) return this.#finish(null);
+    const elapsed = now - gesture.start;
+    if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > 60000) return this.#finish(null);
+    const duration = Math.max(1, Math.round(elapsed));
     const inside = (point: Position, frame: Rect) => point[0] >= frame.x && point[0] <= frame.x + frame.width
       && point[1] >= frame.y && point[1] <= frame.y + frame.height;
     const contacts = [from, to, ...gesture.points, ...points];
@@ -794,16 +832,18 @@ export class FlowCapture extends LiveStore<CaptureState> {
     if (points.length === 1 && gesture.moved) {
       return this.#finish(allowPoints && moved ? { swipe: { from, to, duration_ms: duration }, viewport: size } : null, screen.orientation, gesture.picture, from, to, now);
     }
-    const hit = pressHit(this.#targets, from);
+    const origin = points.length === 1 ? gesture.points[0] : from;
+    const matched = points.length === 1 ? pressTarget(this.#targets, origin, size) : undefined;
+    const hit = points.length === 1 ? matched?.hit : pressHit(this.#targets, [from[0] * size[0], from[1] * size[1]], size);
     const target: Target | null = hit?.id ? { id: hit.id }
-      : hit?.label && this.canObserve ? { label: hit.label, exact: true } : allowPoints ? from : null;
+      : hit?.label && this.canObserve ? { label: hit.label, exact: true } : allowPoints ? origin : null;
     if (!target) return this.#finish(null);
     const guard = Array.isArray(target) ? { viewport: size } : {};
     if (points.length === 2) {
       const scale = round(distance(points[0], points[1]) / distance(gesture.points[0], gesture.points[1]));
       return this.#finish(scale >= 0.1 && scale <= 10 && scale !== 1 ? { pinch: { target, scale }, ...guard } : null, screen.orientation, gesture.picture, from);
     }
-    const place = hit && !Array.isArray(target) ? relativePlace(hit.frame, from) : undefined;
+    const place = Array.isArray(target) ? undefined : matched?.at;
     const at = allowPoints ? place : undefined;
     const press: Press = duration >= 500
       ? { long_press: { target, duration_ms: duration, ...(at && { at }) }, ...guard }
@@ -811,7 +851,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
     if (Array.isArray(target) || (hit && switches.has(hit))) this.#review.add(press);
     // Omitted coordinates do not prove the user touched the center.
     if (hit && switches.has(hit) && !place && 'tap' in press && 'id' in press.tap) this.#centeredSwitches.add(press);
-    this.#finish(press, screen.orientation, gesture.picture, from, undefined, now);
+    this.#finish(press, screen.orientation, gesture.picture, origin, undefined, now);
   }
 }
 

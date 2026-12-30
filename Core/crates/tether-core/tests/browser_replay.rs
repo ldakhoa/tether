@@ -88,6 +88,36 @@ async fn preflight_accepts_capture_actions_without_reading_or_acting() {
 }
 
 #[tokio::test]
+async fn gesture_preflight_requires_integer_milliseconds_and_a_numeric_zoom() {
+    let harness = setup();
+    for step in [
+        json!({"longPressOn":{"on":"go","durationMs":30000}}),
+        json!({"pinch":{"target":"go","duration_ms":30000,"scale":1.25}}),
+        json!({"swipe":{"from":[0,0],"to":[1,1],"duration_ms":875},"viewport":[402,874]}),
+    ] {
+        let ready = report(&harness, json!({"mode":"check","step":step})).await;
+        assert_eq!(ready["status"], "ready", "{step}");
+    }
+    for step in [
+        json!({"long_press":{"target":"go","duration_ms":"30001"}}),
+        json!({"longPressOn":{"on":"go","durationMs":30001.0}}),
+        json!({"long_press":{"target":"go","duration_ms":875.0}}),
+        json!({"pinch":{"target":"go","scale":1.5,"duration_ms":30001.0}}),
+        json!({"pinch":{"target":"go","scale":1.5,"duration_ms":null}}),
+        json!({"pinch":{"target":"go","scale":"1.5"}}),
+        json!({"pinch":{"target":"go","scale":"1"}}),
+        json!({"pinch":{"target":"go","scale":1.0}}),
+        json!({"swipe":{"from":[0,0],"to":[1,1],"duration_ms":"875"},"viewport":[402,874]}),
+    ] {
+        let result = send(&harness, DEVICE, json!({"mode":"check","step":step})).await;
+        assert!(matches!(result, Err(ToolFailure::Invalid(_))), "{step}");
+    }
+    assert!(harness.feed.finished().is_empty());
+    assert!(harness.approvals.asked_titles().is_empty());
+    assert!(harness.phone().events().is_empty());
+}
+
+#[tokio::test]
 async fn malformed_and_non_capture_steps_never_reach_a_tool_or_approval() {
     let harness = setup();
     for step in [
