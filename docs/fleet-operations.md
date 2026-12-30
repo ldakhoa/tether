@@ -861,6 +861,10 @@ rehearse resume --json < "$work/paused.json" > "$work/result.json"
 
 A pilot needs ten minutes of fresh health observations and a successful
 operation on a newly held target. Pausing resets the observation time.
+Resuming keeps the original deadline. A sample from the pause cannot count
+toward the new observation period. The pilot must still have a matching
+updater receipt from before its first health sample and a usable backup.
+An independent drain or a lost rollback approval stops expansion.
 The `success` scenario then updates two workers together, followed by a
 machine that runs both the hub and workers. The latter drains its workers
 before the hub and brings the hub back first. A return to service requires

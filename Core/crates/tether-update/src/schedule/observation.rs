@@ -145,16 +145,20 @@ impl Schedule {
             self.frozen = Some(Reason::Unhealthy);
             return;
         }
-        if self.paused
-            || now < active.floor
+        if now < active.floor
             || (active.batch.pilot && self.last_tick.is_some_and(|last| now < last))
         {
             return;
         }
-        let useful = matches!(sample.result, ResultKind::Healthy { useful: true, .. });
         // Independent machines in the same batch may report in either order.
         let checked_at = self.last_tick.unwrap_or_default().max(now);
         self.last_tick = Some(checked_at);
+        // Remember the time of a matching sample even during a pause. Otherwise a resume
+        // in the same second could replay it as evidence of fresh work.
+        if self.paused {
+            return;
+        }
+        let useful = matches!(sample.result, ResultKind::Healthy { useful: true, .. });
         if active.ready(now, useful) {
             active.ready.insert(sample.machine.clone());
         }

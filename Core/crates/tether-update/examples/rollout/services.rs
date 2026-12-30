@@ -228,8 +228,21 @@ impl Host {
         Ok(())
     }
 
-    fn has_backup(&self, cmd: &Command) -> bool {
-        let prior = Image::original(cmd.prior);
+    /// Only a confirmed Waiting operation may take credit for draining the worker.
+    /// Starting it again after somebody else drained it would undo their stop.
+    pub fn check_drain(&self, stage: Stage) -> Result<(), Incident> {
+        if self.drained && matches!(stage, Stage::Checking | Stage::Copying | Stage::Waiting) {
+            return Err(if self.desired {
+                Incident::Changed
+            } else {
+                Incident::OperatorStop
+            });
+        }
+        Ok(())
+    }
+
+    pub fn has_backup(&self, prior: Version) -> bool {
+        let prior = Image::original(prior);
         self.compatible
             && self.backup_ready
             && self.saved.as_ref() == Some(&prior)
@@ -255,7 +268,7 @@ impl Host {
     /// Its updater must still identify this decision and the exact installed image.
     pub fn pre_switch(&self, cmd: &Command, package: &Package) -> Result<(), Incident> {
         self.check(cmd.generation)?;
-        if !self.has_backup(cmd)
+        if !self.has_backup(cmd.prior)
             || self.rollback != Rollback::Eligible
             || cmd.request.now
             || cmd.request.version != package.release.version
@@ -289,7 +302,7 @@ impl Host {
     /// prior schema. No other mixture of saved and target state is safe to replace.
     fn can_return(&self, cmd: &Command, case: Case) -> bool {
         let release = Package::approved().release;
-        if !self.has_backup(cmd)
+        if !self.has_backup(cmd.prior)
             || self.rollback != Rollback::Eligible
             || cmd.request.version != release.version
             || cmd.request.now
@@ -345,7 +358,7 @@ impl Host {
         self.check(cmd.generation)?;
         if cmd.stage != Stage::Returning
             || !self.observable()
-            || !self.has_backup(cmd)
+            || !self.has_backup(cmd.prior)
             || self.installed != Image::original(cmd.prior)
             || self.migration != Migration::Restored
             || self.rollback != Rollback::Returned
@@ -371,6 +384,7 @@ impl Host {
         now: u64,
     ) -> Result<(), Incident> {
         self.check(cmd.generation)?;
+        self.check_drain(cmd.stage)?;
         if cmd.stage == Stage::Returning {
             return self.restore(cmd, case);
         }
@@ -505,7 +519,7 @@ impl Host {
     /// answering a version query cannot produce this sample.
     pub fn probe(&mut self, cmd: &Command, release: &Release, case: Case) -> Result<(), Incident> {
         self.check(cmd.generation)?;
-        if !self.has_backup(cmd) || self.rollback != Rollback::Eligible {
+        if !self.has_backup(cmd.prior) || self.rollback != Rollback::Eligible {
             return Err(Incident::Compatibility);
         }
         if !self.observable()

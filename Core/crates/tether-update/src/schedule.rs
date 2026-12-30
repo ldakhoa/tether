@@ -220,6 +220,14 @@ impl Schedule {
         self.checked.keys().map(String::as_str)
     }
 
+    /// Return the batch start and completion times for an accepted machine.
+    /// An updater receipt must belong to this interval even after another batch starts.
+    pub fn verification_times(&self, machine: &str) -> Option<(u64, u64)> {
+        self.checked
+            .get(machine)
+            .map(|receipt| (receipt.started_at, receipt.checked_at))
+    }
+
     pub fn active(&self) -> Option<&Batch> {
         self.active.as_ref().map(|active| &active.batch)
     }
@@ -235,6 +243,10 @@ impl Schedule {
     }
 
     /// Resuming cannot clear a failed pilot or a failure in a later batch.
+    /// With an active batch, resume in a later second than the last tick or observation.
+    /// The same second returns [`Reason::DuplicateTick`] and leaves the batch paused
+    /// so a replay cannot count as fresh work. Independent machines may still report
+    /// together in the new second. The deadline stays fixed.
     pub fn resume(&mut self, now: u64) -> Result<(), Reason> {
         if let Some(reason) = self.frozen {
             return Err(reason);
@@ -246,6 +258,9 @@ impl Schedule {
             return Err(Reason::InvalidClock);
         }
         if let Some(active) = &mut self.active {
+            if self.last_tick == Some(now) {
+                return Err(Reason::DuplicateTick);
+            }
             if now > active.batch.deadline {
                 self.frozen = Some(Reason::TimedOut);
                 return Err(Reason::TimedOut);

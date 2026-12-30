@@ -78,6 +78,19 @@ const UNAVAILABLE: &[fn(&mut Host)] = &[
 ];
 
 #[test]
+fn the_adapter_refuses_a_drain_that_started_after_the_decision() {
+    let (mut host, mut cmd, package) = fixture(Stage::Copying);
+    cmd.stage = Stage::Waiting;
+    host.drained = true;
+    let before = host.clone();
+    assert_eq!(
+        host.apply(&cmd, &package, Case::Pilot, 100_000),
+        Err(Incident::Changed)
+    );
+    assert_eq!(host, before);
+}
+
+#[test]
 fn siblings_on_either_side_of_install_need_a_current_decision_and_backup() {
     for stage in [Stage::Waiting, Stage::Installing] {
         let (host, mut cmd, package) = fixture(stage);
