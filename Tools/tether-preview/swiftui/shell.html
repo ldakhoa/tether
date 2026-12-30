@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{title}}</title>
+<style>
+:root { color-scheme: light dark }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none }
+body { display: flex; flex-direction: column; font: 13px system-ui; background: light-dark(#f2f2f4, #1e1e20) }
+#controls { display: flex; gap: 6px; justify-content: center; padding: 8px }
+#controls :is(button, select) { font: inherit; min-height: 28px; padding: 0 10px; border: 0; border-radius: 7px; color: CanvasText; background: light-dark(#0000000f, #ffffff1f) }
+#stage { position: relative; flex: 1; min-height: 0 }
+#device { position: absolute; left: 50%; top: 50%; padding: 12px; border-radius: 62px; background: #111; box-shadow: 0 0 0 1px #0004, 0 12px 40px #0004 }
+#device:not([data-device=phone]) { border-radius: 36px }
+#app { position: relative; overflow: hidden; border-radius: 50px; background: Canvas }
+#device:not([data-device=phone]) #app { border-radius: 24px }
+#status { position: absolute; inset: 0; z-index: 1; display: grid; place-items: center; padding: 24px; text-align: center; white-space: pre-wrap; pointer-events: none }
+</style>
+</head>
+<body>
+<div id="controls" role="toolbar" aria-label="Device">
+<select id="model" aria-label="Model"><option value="phone">iPhone</option><option value="tablet">iPad</option><option value="foldable">Foldable</option></select>
+<button id="rotate" type="button">Rotate</button>
+<button id="fold" type="button" hidden>Fold</button>
+<button id="reload" type="button">Reload App</button>
+</div>
+<div id="stage">
+<div id="device"><div id="app" data-platform="ios"></div></div>
+<div id="status" role="status">Loading…</div>
+</div>
+<script type="application/json" id="assets">{{assets}}</script>
+<script type="text/plain" id="wasm">{{wasm}}</script>
+<script type="text/plain" id="licenses">{{licenses}}</script>
+<script type="module">{{script}}</script>
+</body>
+</html>

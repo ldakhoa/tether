@@ -1,0 +1,66 @@
+# Preview a SwiftUI app without a Mac
+
+Compile an app's Swift source to WebAssembly on Linux and use it in [Tether Preview](../README.md).
+Swift's own WebAssembly SDK compiles the source. [SwiftUIWeb](https://github.com/iamcgn/swiftui-web),
+an independent open-source implementation of SwiftUI's API, draws it in the browser. It is not
+Apple's SwiftUI, so check the result in a simulator before you ship.
+
+## Set up once
+
+You need Ubuntu 24.04 with curl, gpg, git, Python 3.9 or later, Node.js 22.18 or later and npm.
+Allow about 4 GB of disk and 8 GB of memory. On another system, install the pinned Swift version
+from swift.org first.
+
+```sh
+Tools/tether-preview/swiftui/setup-linux.sh
+make web-preview
+```
+
+The first build also downloads the WebAssembly SDK and SwiftUIWeb. Each download is pinned to a
+checksum or a commit, and Swift's archive is checked against its signing keys. They stay with the
+builds in `~/.cache/tether/swiftui-web`, or in the folder named by `TETHER_SWIFTUI_CACHE`.
+
+## Build and open an app
+
+```sh
+cd Tools/tether-preview/swiftui
+build=$(./build.py build sample/Stay.swift)
+./build.py serve "$build" --port 3211
+```
+
+In a second terminal at the root of the checkout, set `build` to the ID that the first command
+printed:
+
+```sh
+build/tether-preview --swift-port 3211 --build-id "$build" --name Stay
+```
+
+Pass one Swift file, or the source folder of one app target. Its asset catalogs and fonts come
+along. After an edit, build again and serve the new ID on another port. A failed build leaves the
+earlier ones as they were.
+
+The first build of an app takes a few minutes, later ones only compile the edit. Add `--release`
+for a page that is about half the size and starts sooner; its first build takes about three times
+as long.
+
+The viewer has an iPhone, an iPad and a foldable, which Tether shows as iPhone Duo. Changing,
+rotating or folding the device keeps the app's state. **Reload App** starts the same build over.
+
+## Limits
+
+- Package dependencies, Xcode build settings and more than one target are not read.
+- `#if os(iOS)` is false, because the app is compiled for WebAssembly.
+- The page has no network access. UserDefaults and files last until the app is reloaded.
+- SF Symbols are drawn with Lucide icons and Apple's fonts are never included.
+- SwiftUIWeb's [support table](https://iamcgn.github.io/swiftui-web/progress/) lists what it covers.
+
+## Check a change
+
+```sh
+cd Tools/tether-preview/swiftui
+python3 -B -m unittest test_build
+node --test viewer.test.mjs
+```
+
+[build.py](build.py) answers at `/simulator` and `/licenses.txt` and derives the build ID from the
+two files, which is what Tether Preview verifies for every SwiftUI build.
