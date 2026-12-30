@@ -15,17 +15,16 @@ in the user's project. It asks the Cloud environment's iPhone and iPad skill to
 compile the app and serve the result on loopback. The compiler and its runner
 stay in that environment. The plugin supplies the other half of the preview.
 
-- The [packager](package_codex.py) includes the Python server, Live web files,
-  Duo model and notices in the plugin. The [setup helper](codex-plugin/skills/preview/scripts/prepare.py)
-  checks the pinned manifest and each file before creating a private cached
-  executable. A damaged package stops setup. No network fetch is needed.
-- A source-only marketplace install has no bundled runtime. The same helper
-  fetches a fixed Tether commit and runs `make web-preview` in a temporary
-  checkout outside the app. It reuses the verified cache for that commit.
+- The [setup helper](codex-plugin/skills/preview/scripts/prepare.py) fetches a
+  fixed Tether commit and runs `make web-preview` in a temporary checkout
+  outside the app. It reuses a private cache and checks the program's digest.
+- The [packager](package_codex.py) also has a `--bundled` mode for isolated
+  environments. Its separate skill restores the server, browser files, model
+  and notices from the ZIP. It checks each file and stops on damage.
 - The skill passes the runner port and build ID to Tether, then opens **Tether's**
   loopback URL in the shared Cloud browser. The user sees the Desktop panel
   beside chat. For edits, the previous app stays available until the new build
-  passes a check. The plugin registers no external service or device connection.
+  passes a check. Launching a preview does not require a layout tool call.
 
 ## One build, two browser roles
 
@@ -138,6 +137,24 @@ selected screen's elements, a screenshot, installed apps, settings and saved
 reviews. It can tap and change supported settings. The peer routes each call to
 one visible tab. It rejects ambiguous targets and checks that the selected app
 is still running. Agent access is optional and restricted to loopback launches.
+
+## Checking a layout
+
+The [hosted layout server](layout-mcp/README.md) is separate from the private
+MCP peer above. It cannot reach the browser or operate a device.
+`get_tether_viewports` uses the same logical dimensions and hinge thresholds
+as the preview. `check_tether_layout` compares supplied rectangles with the
+viewport and with each other. A fixed-position prediction and measurements
+after the app has rearranged its controls answer different questions.
+
+For an observed layout, the user first enables local inspection. The
+[reader](codex-plugin/skills/preview/scripts/measure.py) checks that the same
+browser simulator remains selected, matches controls by role and label on the
+preview computer and emits numeric bounds in a consistent order. The user can
+keep those measurements local. Only with permission may the agent call the
+hosted tool with those bounds. The request has no screenshot, control label,
+project path or socket address. Results describe visible browser frames.
+Controls outside the visible tree and native hit areas require other checks.
 
 ## Operating boundaries
 

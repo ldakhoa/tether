@@ -40,21 +40,25 @@ without a compiler, simulator or paired device.
 
 ### With the Tether Preview plugin
 
-The plugin is prepared for testing. It has no public listing yet. Once your
-workspace offers it, you can use it from your own app repository.
+If your workspace offers **Tether Preview**, connect it in
+[Plugins](https://chatgpt.com/plugins) in the same workspace as your Cloud chat.
+Installing it locally only makes it available on that computer.
 
-1. In **Plugins**, install **Tether Preview** once and keep it enabled in the
-   [same workspace as your Cloud chat](https://learn.chatgpt.com/docs/plugins#check-a-plugin-in-an-existing-codex-cloud-chat).
-2. Open the project in Codex Cloud and say **“Preview my app in Tether.”**
-   Codex compiles your SwiftUI target and opens Tether beside the chat. The
-   default is iPhone Duo. You can ask for iPhone or iPad instead.
-3. Open **Desktop → Take over** to tap the app. Ask for changes in the same
-   chat, for example **“Keep a total of saved rounds and preview it again.”**
+1. Open the project in a new Cloud chat and select **+ → Tether Preview**.
+2. Ask **“Preview my app in Tether on iPhone Duo.”** You can also start from
+   an empty project with **“Build me a tip calculator and launch on Tether.”**
+3. Choose **Desktop → Take over**. Tap the app and use **Partially Open**,
+   **Closed** and **Open** on the bottom toolbar. Ask for changes in the same chat.
 
-Choose a Cloud computer with the SwiftUI compiler and Desktop. Installing a
-local plugin on your Mac alone does not enable it in Cloud. The packaged plugin
-includes Tether. It needs no separate Tether download or paired device.
-See [plugin setup](codex-plugin/README.md) for workspace testing and packaging.
+For an app preview, the Cloud computer needs Desktop and the SwiftUI preview
+compiler. The plugin builds Tether from a pinned GitHub revision on first use,
+with dependencies from npm. See [setup and packaging](codex-plugin/README.md)
+for prerequisites and the separate package with an included runtime.
+
+You can also ask **“In Tether, will a fixed 80 × 44 button at x 420, y 14 fit
+both iPhone Duo displays?”** The [layout tools](layout-mcp/README.md) can
+answer from the numbers alone. Measuring a running app requires your permission
+for local inspection and a separate choice about sending its bounds.
 
 ### With an attached preview package
 

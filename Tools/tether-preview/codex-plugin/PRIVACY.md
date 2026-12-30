@@ -1,10 +1,20 @@
-# Tether Preview for Codex privacy policy
+# Tether Preview for Codex and your data
 
-This policy covers the Tether Preview plugin in Codex Cloud. The plugin runs
-on your Cloud computer. Tether has no server that receives your app, prompts,
-screen images, keystrokes or review notes. It has no account system, analytics
-or advertising. The Tether developer receives and retains none of this data
-through the plugin.
+Read the [privacy policy](https://tethercli.space/preview/privacy.html) and
+[terms of service](https://tethercli.space/preview/terms.html) for the
+plugin with hosted layout tools.
+
+The preview runs on your Cloud computer. Opening an app does not send its
+layout to the hosted service. The optional layout tools receive the display
+choice, hinge angles or numeric control bounds and an optional minimum size.
+Those numbers can reveal how your app is arranged. The service also receives
+normal HTTPS and protocol information. It needs no project, screenshots,
+messages, labels, device identifiers or Tether account.
+
+The plugin asks before reading the selected browser simulator and before
+sharing measurements. You can decline, keep measurements on the preview
+computer or supply hypothetical numbers instead. The separate bundled
+skills-only package has no hosted layout tools.
 
 ## What the preview uses
 
@@ -36,11 +46,10 @@ the files or the Cloud environment removes them. The runtime cache contains
 Tether code and browser assets. It does not contain the app project. Ask Codex
 to identify the files created for the preview before removing them.
 
-The directory package includes the Tether runtime. If you use the source
-marketplace instead, setup downloads Tether and build dependencies from GitHub
+The source marketplace and default ZIP download Tether and dependencies from GitHub
 and the npm registry. Those services can receive ordinary download information
 such as the computer's network address and the requested package versions.
-Setup does not send them your app.
+Setup does not send them your app. The bundled ZIP includes its runtime.
 
 OpenAI operates the Cloud computer, compiler, chat and Desktop. Their processing
 and retention of project files, messages and images are governed by your account

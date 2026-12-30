@@ -1,0 +1,26 @@
+{
+  "name": "tether-preview-layout",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "description": "Read-only layout checks for Tether Preview browser simulators",
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "dev:local": "wrangler dev --local --ip 127.0.0.1 --port 8794 --inspector-port 0",
+    "check:worker": "wrangler deploy --dry-run --outdir .worker-build",
+    "test:mcp": "node test/roundtrip.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "agents": "0.39.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "wrangler": "4.172.1"
+  }
+}
