@@ -11,6 +11,15 @@ const phone = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
 const requested = ['26.3.1', '27.0']
 const bundle = 'dev.tether.a11yfixture'
 
+// Select once before checkout and verify the installed source again before building.
+function releaseRevision(suite, revision) {
+    assert.ok(typeof revision === 'string' && revision.length === 40 && /^[0-9a-f]+$/.test(revision),
+        'Expected the full workflow commit')
+    if (suite === 'installed') return '473c632b9b60fe5fab95f54ce30f1bbf5029f916'
+    assert.equal(suite, 'installed-current')
+    return revision
+}
+
 export function selectRuntimes({ runtimes }) {
     const available = runtimes.filter(row => row.isAvailable === true &&
         row.supportedDeviceTypes?.some(type => type.identifier === phone) &&
@@ -183,7 +192,9 @@ async function exercise(work, name, runtime) {
 
 if (import.meta.main) {
     const [, , action, ...args] = process.argv
-    if (action === 'select') {
+    if (action === 'revision') {
+        console.log(releaseRevision(...args))
+    } else if (action === 'select') {
         const selection = selectRuntimes(JSON.parse(readFileSync(0)))
         for (const version of requested) {
             if (!selection.some(row => row.version === version)) {
