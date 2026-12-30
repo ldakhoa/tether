@@ -391,23 +391,27 @@ async fn confirm_point(
     }
 }
 
-/// Where `at` puts a touch on `element`: fractions of its frame, where 1 is the last point inside
+/// Where `at` puts a touch on an element. Fractions use its full frame and 1 is the last point inside
 /// the frame (the frame itself does not contain its far edge). The place has to be in the part of
 /// the element the screen shows.
-fn place(element: &UiElement, clip: Rect, at: [f64; 2]) -> Result<Point, ToolFailure> {
-    let visible = intersection(clip, element.frame);
+pub fn visible_touch_point(frame: Rect, clip: Rect, at: [f64; 2]) -> Option<Point> {
+    if !at.iter().all(|axis| (0.0..=1.0).contains(axis)) {
+        return None;
+    }
+    let visible = intersection(clip, frame);
     let along = |start: f64, size: f64, fraction: f64| {
         let inset = (size / 2.0).min(0.5);
         (start + size * fraction).min(start + size - inset)
     };
     let point = Point::new(
-        along(element.frame.x, element.frame.width, at[0]),
-        along(element.frame.y, element.frame.height, at[1]),
+        along(frame.x, frame.width, at[0]),
+        along(frame.y, frame.height, at[1]),
     );
-    if visible.width <= 0.0 || visible.height <= 0.0 || !visible.contains(point) {
-        return Err(ToolFailure::Failed(OUTSIDE.into()));
-    }
-    Ok(point)
+    (visible.width > 0.0 && visible.height > 0.0 && visible.contains(point)).then_some(point)
+}
+
+fn place(element: &UiElement, clip: Rect, at: [f64; 2]) -> Result<Point, ToolFailure> {
+    visible_touch_point(element.frame, clip, at).ok_or_else(|| ToolFailure::Failed(OUTSIDE.into()))
 }
 
 /// Whether a touch at `point` reaches `element`: `None` on a device without hit tests.

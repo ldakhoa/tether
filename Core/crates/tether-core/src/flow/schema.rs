@@ -134,8 +134,14 @@ fn touch_options(tool: Tool) -> Map<String, Value> {
                 "oneOf": [place()]
             }),
         ),
-        ("duration_ms", json!({"type": "integer", "minimum": 1})),
-        ("scale", json!({"type": "number"})),
+        (
+            "duration_ms",
+            json!({"type": "integer", "minimum": 1, "maximum": 60000}),
+        ),
+        (
+            "scale",
+            json!({"type": "number", "minimum": 0.1, "maximum": 10, "not":{"const":1}}),
+        ),
     ] {
         if schema["properties"].get(name).is_some() {
             options.insert(name.into(), shape.clone());
@@ -185,7 +191,10 @@ fn touch_object(tool: Tool, point: bool) -> Value {
         }),
         &[("target", "on"), ("duration_ms", "durationMs")],
     );
-    if point {
+    if tool == Tool::Pinch {
+        // A pinch always needs a scale alongside its target.
+        with(beside_target, "required", json!(["scale"]))
+    } else if point {
         beside_target
     } else {
         json!({"oneOf": [placed_selector(tool), beside_target]})
@@ -540,14 +549,17 @@ fn variants(entry: &Entry, spelling: &str) -> Vec<Value> {
     let mut found = Vec::new();
     if let Some(tool) = touch_tool(entry.name) {
         // A point has no element to ask the screen about, so only it may carry a viewport.
-        found.push(variant(spelling, place(), true, true));
+        if tool != Tool::Pinch {
+            found.push(variant(spelling, place(), true, true));
+        }
         found.push(variant(spelling, touch_object(tool, true), true, true));
-        found.push(variant(
-            spelling,
-            json!({"oneOf": [{"type": "string"}, touch_object(tool, false)]}),
-            true,
-            false,
-        ));
+        let element = touch_object(tool, false);
+        let value = if tool == Tool::Pinch {
+            element
+        } else {
+            word_or(element)
+        };
+        found.push(variant(spelling, value, true, false));
     } else if entry.form != Form::Word {
         found.push(variant(
             spelling,
@@ -881,6 +893,15 @@ mod tests {
             json!({"tap": {"target": [0.5, 0.5], "at": [0.1, 0.1]}}),
             json!({"tap": {"target": "a", "on": "b"}}),
             json!({"long_press": {"target": "a", "duration_ms": 9, "durationMs": 9}}),
+            json!({"long_press": {"target": "a", "durationMs": 60001}}),
+            json!({"pinch": "Map"}),
+            json!({"pinch": [0.25, 0.5]}),
+            json!({"pinch": {"target": [0.25, 0.5]}}),
+            json!({"pinch": {"target": {"id": "map"}}}),
+            json!({"pinch": {"on": "Map", "durationMs": 800}}),
+            json!({"pinch": {"target": "a", "scale": "1.5"}}),
+            json!({"pinch": {"target": "a", "scale": 1}}),
+            json!({"pinch": {"target": "a", "scale": 10.1}}),
             json!({"visible": {"label": "a", "text": "b"}}),
             json!({"visible": {"id": "a", "within": 1, "timeout": 1}}),
             json!({"type": {"text": "a", "clear": true, "replace": true}}),
@@ -952,6 +973,7 @@ mod tests {
             json!({"rotate": {"orientation": "landscape"}}),
             json!({"long_press": {"on": {"label": "Photo"}, "durationMs": 900, "at": [1, 1]}}),
             json!({"pinch": {"target": {"label": "Map"}, "scale": 2}}),
+            json!({"pinch": {"on": [0.25, 0.5], "scale": 0.1, "durationMs": 60000}, "viewport": [390, 844]}),
             json!({"tap": {"label": "Map", "at": [0.2, 0.8]}}),
             json!({"tap": {"target": {"label": "Map", "at": [0.2, 0.8]}}}),
             json!("back"),
