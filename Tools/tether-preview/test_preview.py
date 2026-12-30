@@ -143,6 +143,21 @@ class AppTests(unittest.TestCase):
         reply = b"".join(c.args[0] for c in sock.sendall.call_args_list)
         return int(reply.split()[1]), reply.partition(b"\r\n\r\n")[2]
 
+    def test_cancelled_display_response_is_not_retried(self):
+        screen = Mock()
+        screen.request.return_value = (b"frame", "image/jpeg")
+        raw = (b"POST /screen HTTP/1.1\r\nHost: localhost:3000\r\nOrigin: http://localhost:3000\r\n"
+               b"X-Tether-Screen: screen\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+        server = SimpleNamespace(hosts={"localhost:3000": "http://localhost:3000"},
+                                 files={}, screens=screen, screen_token="screen")
+        for failure in ([BrokenPipeError()], [None, ConnectionResetError()]):
+            with self.subTest(failure=failure):
+                sock = Mock()
+                sock.makefile.return_value = io.BytesIO(raw)
+                sock.sendall.side_effect = failure
+                preview.PreviewHandler(sock, ("127.0.0.1", 3000), server)
+                self.assertEqual(sock.sendall.call_count, len(failure))
+
     def test_only_selected_content_is_available(self):
         self.assertEqual(self.request("/simulator?device=tablet"), (200, PAGE))
         self.assertEqual(self.request("/simulator", head=True), (200, b""))

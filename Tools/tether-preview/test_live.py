@@ -125,6 +125,16 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(self.peer.call({"name": "list_devices"})["isError"])
         self.assertIsNone(self.peer.pending)
 
+    def test_new_tab_gets_toolbar_status_before_long_polling(self):
+        self.peer.client = None
+        with patch.object(self.peer.condition, "wait") as wait:
+            poll = {"action": "poll", "client": TAB}
+            self.assertEqual(self.peer.exchange(poll), {"available": True, "agents": 1})
+            wait.assert_not_called()
+            self.assertFalse(self.peer.exchange(dict(poll, client=OTHER))["available"])
+            self.peer.exchange(poll)
+            wait.assert_called_once_with(timeout=1)
+
     def test_only_the_active_tab_receives_an_action_and_answers_once(self):
         job = {"id": "1", "client": TAB, "tool": "tap", "args": {"label": "Save round"}}
         self.peer.pending = job

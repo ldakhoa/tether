@@ -133,10 +133,12 @@ class Agent:
                 raise ValueError("Unknown request.")
             if self.client and client != self.client and (now - self.last_poll < 4 or self.pending):
                 return {"available": False}
+            # Report ownership on the first poll so the toolbar can settle immediately.
+            first = self.client != client
             self.client = client
             self.last_poll = now
             ready = lambda: self.pending is not None and not self.pending.get("sent")
-            if not ready():
+            if not first and not ready():
                 self.condition.wait(timeout=1)
             response = {"available": True, "agents": self.connected}
             if ready() and self.pending["client"] == client:
