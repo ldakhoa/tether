@@ -1,0 +1,55 @@
+#!/bin/bash
+# Installs what build.py needs on Linux: the pinned Swift toolchain, whose archive is
+# checked against Swift's signing keys, and the two npm packages from package-lock.json.
+# build.py fetches the WebAssembly SDK and the SwiftUI implementation itself, also pinned.
+#
+#   Tools/tether-preview/swiftui/setup-linux.sh
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+version="$(sed -n 's/^SWIFT_VERSION = "\(.*\)"$/\1/p' "$here/build.py")"
+[ "$(uname -s)" = Linux ] || { echo "setup-linux.sh is for Linux" >&2; exit 1; }
+for tool in curl gpg git python3 npm; do
+    command -v "$tool" >/dev/null || { echo "error: install $tool first" >&2; exit 1; }
+done
+
+home="${TETHER_SWIFT_HOME:-$HOME/.local/share/tether/swift-$version}"
+export PATH="$home/usr/bin:$PATH"
+if ! swift --version 2>/dev/null | grep -qF "Swift version $version "; then
+    # shellcheck disable=SC1091
+    if [ "$(. /etc/os-release && echo "$ID$VERSION_ID")" != ubuntu24.04 ]; then
+        echo "error: this script knows Ubuntu 24.04. Install Swift $version from swift.org, then run it again." >&2
+        exit 1
+    fi
+    as_root=()
+    [ "$(id -u)" = 0 ] || as_root=(sudo)
+    ${as_root[@]+"${as_root[@]}"} apt-get update -qq || echo "warning: some package lists were not updated" >&2
+    ${as_root[@]+"${as_root[@]}"} apt-get install -y -qq --no-install-recommends \
+        binutils libc6-dev libcurl4-openssl-dev libgcc-13-dev libncurses-dev libpython3-dev \
+        libsqlite3-0 libstdc++-13-dev libxml2-dev libz3-dev pkg-config tzdata zlib1g-dev
+    platform=ubuntu24.04
+    [ "$(uname -m)" = x86_64 ] || platform="$platform-$(uname -m)"
+    archive="swift-$version-RELEASE-$platform.tar.gz"
+    url="https://download.swift.org/swift-$version-release/${platform/24.04/2404}/swift-$version-RELEASE/$archive"
+    mkdir -p "$(dirname "$home")"
+    work="$(mktemp -d "$home.XXXXXX")"
+    trap 'rm -rf "$work"' EXIT
+    curl -fsSL --retry 3 -o "$work/$archive" "$url" || {
+        echo "error: could not download $url. If the network is restricted, allow download.swift.org." >&2
+        exit 1
+    }
+    curl -fsSL --retry 3 -o "$work/$archive.sig" "$url.sig"
+    # The server can send the keys compressed whether or not the client asked for that.
+    curl -fsSL --retry 3 -o "$work/keys" https://www.swift.org/keys/all-keys.asc
+    if gzip -t "$work/keys" 2>/dev/null; then gzip -dc "$work/keys"; else cat "$work/keys"; fi >"$work/keys.asc"
+    mkdir -m 700 "$work/gnupg"
+    gpg --homedir "$work/gnupg" --quiet --import "$work/keys.asc"
+    gpg --homedir "$work/gnupg" --verify "$work/$archive.sig" "$work/$archive"
+    mkdir "$work/swift"
+    tar -xzf "$work/$archive" -C "$work/swift" --strip-components 1
+    rm -rf "$home"
+    mv "$work/swift" "$home"
+    hash -r
+fi
+swift --version
+npm ci --ignore-scripts --prefix "$here"
+echo "Ready. In a new shell, run: export PATH=\"$(dirname "$(command -v swift)"):\$PATH\""

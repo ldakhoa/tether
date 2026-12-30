@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "moduleSuffixes": [".preview", ""] },
+  "include": ["src/preview/main.tsx"]
+}

@@ -2,6 +2,7 @@
 // command or configuration (Settings ▸ Agents on the Mac has the same), with its own helper and,
 // for a standalone host on its own socket, that socket. The agent runs on the host Mac.
 
+import { browserPreview } from '../lib/browserPreview.ts';
 import { Check, Copy } from 'lucide-react';
 import { DialogHeader, useModal } from '../ui/MacDialog.tsx';
 import { useEffect, useState, useSyncExternalStore } from 'react';
@@ -42,7 +43,9 @@ export function AgentSetupDialog({ store }: { store: AgentStore }) {
     >
       <div className="flex flex-col gap-3">
         <DialogHeader id="agent-setup-title" title="Connect an Agent"
-          subtitle="Set up the agent on the Mac this page is connected to so it can use that Mac’s devices." />
+          subtitle={browserPreview
+            ? 'Connect a local agent to the simulator you select in this tab.'
+            : 'Set up the agent on the Mac this page is connected to so it can use that Mac’s devices.'} />
 
         {chosen ? (
           <>

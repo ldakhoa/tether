@@ -1,6 +1,7 @@
 // Device Info & Session inspector tab matching Tether Mac's Info pane: hardware & OS metadata,
 // active foldable posture, screen resolution, live stream metrics, and Reconnect / Start / Shut Down.
 
+import { InfoRow } from './InspectorRows.tsx';
 import { Popover } from '@base-ui/react/popover';
 import { Check, Copy, Info, Loader2, Play, Power, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -128,29 +129,9 @@ function useDisplayPixels(
 }
 
 function identifierLabel(device: Device): string {
+  if (device.preview) return 'Browser ID';
   if (device.platform !== 'android') return 'UDID';
   return device.kind === 'emulator' ? 'AVD Name' : 'ADB Serial';
-}
-
-function InfoRow({ label, value, mono = false, action }: {
-  label: string;
-  value: string;
-  mono?: boolean;
-  action?: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-baseline justify-between gap-3 py-2 px-3">
-      <span className="text-[12px] text-primary flex-none">{label}</span>
-      <div className="flex items-center justify-end gap-1.5 min-w-0">
-        <span
-          className={`text-right text-secondary select-text ${mono ? 'break-all font-mono text-[10.5px]' : 'break-words text-[12px] tabular-nums'}`}
-        >
-          {value}
-        </span>
-        {action}
-      </div>
-    </div>
-  );
 }
 
 /**
@@ -487,10 +468,9 @@ export function DeviceInfo({
         <div className="divide-y divide-separator">
           <InfoRow label="Name" value={device.name} />
           {device.modelName && <InfoRow label="Model" value={device.modelName} />}
-          <InfoRow
-            label={PLATFORM_NAMES[device.platform] ?? device.platform}
-            value={device.osVersion || '—'}
-          />
+          {device.preview ? <InfoRow label="Runtime" value={device.preview.runtime} /> : (
+            <InfoRow label={PLATFORM_NAMES[device.platform] ?? device.platform} value={device.osVersion || '—'} />
+          )}
           {displayText && <InfoRow label="Display" value={displayText} />}
           {screenText && <InfoRow label="Screen" value={screenText} />}
           {simulator.details && connection && (
@@ -524,6 +504,20 @@ export function DeviceInfo({
           />
         </div>
       </MacSection>
+
+      {device.preview && (
+        <MacSection title="App">
+          <div className="divide-y divide-separator">
+            <InfoRow label="Name" value={device.preview.name} />
+            <InfoRow label="Build" value={device.preview.build ?? 'Not installed'} mono />
+            {device.preview.notices && (
+              <a href="/licenses.txt" target="_blank" rel="noreferrer" className="block p-2.5 text-[12px] text-accent-text">
+                Preview licenses
+              </a>
+            )}
+          </div>
+        </MacSection>
+      )}
 
       {device.state === 'unavailable' && device.unavailabilityReason && (
         <MacSection title="Status">

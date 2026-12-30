@@ -25,6 +25,7 @@ globals.__stubs = { React, copied };
 const source = (path: string) => new URL(`../../Web/src/${path}`, import.meta.url);
 const component = source('components/NetworkTab.tsx');
 const menu = source('ui/MacMenu.tsx');
+const modules = [component.href, menu.href, source('components/NetworkRows.tsx').href];
 const symbols = /import \{([^}]*)\} from 'lucide-react'/.exec(readFileSync(component, 'utf8'))![1].split(',').map((name) => name.trim());
 
 const PRELUDE = 'const { React, copied } = globalThis.__stubs; const h = React.createElement; const Pass = ({ children }) => children ?? null;\n';
@@ -55,13 +56,13 @@ const STUBS: Record<string, string> = {
 
 const hooks = registerHooks({
   resolve(specifier, context, next) {
-    const ours = context.parentURL === component.href || context.parentURL === menu.href;
+    const ours = modules.includes(context.parentURL ?? '');
     if (ours && specifier in STUBS) return { url: `stub:${specifier}`, shortCircuit: true };
     return next(specifier, context);
   },
   load(url, context, next) {
     if (url.startsWith('stub:')) return { format: 'module', source: PRELUDE + STUBS[url.slice(5)], shortCircuit: true };
-    if (url !== component.href && url !== menu.href) return next(url, context);
+    if (!modules.includes(url)) return next(url, context);
     const { outputText } = ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), {
       compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
     });

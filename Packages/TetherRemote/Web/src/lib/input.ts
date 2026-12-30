@@ -7,7 +7,8 @@ import {
 import { crownTurnForKey, crownTurnForWheel, type CrownTurn } from './crown.ts';
 import { clipboardChord, hasCommandKey, type PendingCopy } from './clipboard.ts';
 import { elementRect } from './tools.ts';
-import { hasOpenDialog } from './shortcuts.ts';
+import { isEditableTarget } from './shortcuts.ts';
+export { isEditableTarget } from './shortcuts.ts';
 import type { Connection } from './connection.ts';
 import type { Mirror, TouchTarget } from './mirror.ts';
 import type { Orientation, Point, Protocol, Rect, Size, TouchIndicator } from '../types.ts';
@@ -1065,16 +1066,4 @@ function sameTarget(a: TouchTarget, b: TouchTarget | null): boolean {
 /** A control or message over the picture owns gestures at that point. */
 function onStageControl(target: EventTarget | null): boolean {
   return Boolean((target as Element | null)?.closest?.('button, a[href], .side-button, [data-unlock-screen], #stage-message'));
-}
-
-/** Whether what has the focus takes typing of its own, so the device must not have it. */
-export function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  // Disabling a dialog's submit button can move focus to the body. Escape
-  // and paste still belong to the open dialog until it closes.
-  if (hasOpenDialog(target.ownerDocument)) return true;
-  return target.isContentEditable || !!target.closest(
-    'input, textarea, select, dialog[open], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], ' +
-    '[role="combobox"], [role="listbox"], [role="menu"], button[aria-expanded]',
-  );
 }
