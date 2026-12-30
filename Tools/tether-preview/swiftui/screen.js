@@ -172,7 +172,8 @@ export function startScreen() {
   async function picture(command) {
     const name = () => `${window.__swiftuiwebGL?.frames ?? performance.now()} ${command.width}x${command.height}`;
     if (command.shown === undefined) await settle(command);
-    else if (!fits(command) || name() === command.shown) {
+    // Without WebGL 2 nothing counts the frames, so every picture could be new: one a refresh is enough.
+    else if (!window.__swiftuiwebGL || !fits(command) || name() === command.shown) {
       await drawn();
       if (!fits(command) || name() === command.shown) return null;
     }
