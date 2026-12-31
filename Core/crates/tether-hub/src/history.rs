@@ -12,15 +12,15 @@
 //! shrink the file.
 //!
 //! The schema's version is SQLite's `user_version`; [`MIGRATIONS`] takes a database of any
-//! earlier version to the current one, in order, each step in one transaction.
+//! earlier version to the current one, in order, all pending steps in one transaction.
 //!
 //! Every function takes the time as seconds since 1970, so that tests can set the clock.
 
 use std::collections::{HashMap, HashSet};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -368,11 +368,14 @@ impl History {
     /// so a longer history has to be named before the first look.
     pub fn open_keeping(folder: &Path, now: i64, keep_days: u64) -> rusqlite::Result<Self> {
         let path = folder.join(DATABASE_FILE);
+        database_files(&path)?;
         let mut connection = Connection::open(&path)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        // Check this connection before changing any file permissions or journal settings.
+        schema_version(&connection)?;
         // Only the owner may read the hub's records, like the rest of the state folder.
         // SQLite gives its journal files the database's permissions.
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        connection.busy_timeout(Duration::from_secs(5))?;
         // Write-ahead logging: readers (`status`) never wait for the writer. NORMAL syncs at
         // checkpoints, not at every minute's write: a power cut can lose the last minutes, never
         // the database.
@@ -400,17 +403,13 @@ impl History {
     /// there is no database.
     pub fn open_to_read(folder: &Path) -> rusqlite::Result<Option<Self>> {
         let path = folder.join(DATABASE_FILE);
-        if !path.exists() {
+        if database_files(&path)?.main.is_none() {
             return Ok(None);
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let read = |connection: Connection| -> rusqlite::Result<_> {
             connection.busy_timeout(Duration::from_secs(5))?;
-            let version: i64 =
-                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            if version > MIGRATIONS.len() as i64 {
-                return Err(newer(version));
-            }
+            let version = schema_version(&connection)?;
             let last_seen = if version == 0 {
                 HashMap::new()
             } else {
@@ -828,7 +827,7 @@ fn is_newer(error: &rusqlite::Error) -> bool {
 }
 
 /// What a hub says about a database that a later version has already changed.
-fn newer(version: i64) -> rusqlite::Error {
+fn newer(version: u32) -> rusqlite::Error {
     let latest = MIGRATIONS.len();
     rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISMATCH),
@@ -838,21 +837,342 @@ fn newer(version: i64) -> rusqlite::Error {
     )
 }
 
+/// Inserts that omit a column rely on its nullability and default as well as its type.
+#[derive(PartialEq, Eq)]
+struct Column {
+    declared_type: String,
+    primary_key: i64,
+    hidden: i64,
+    not_null: bool,
+    default: Option<String>,
+}
+
+impl Column {
+    fn needs_value(&self) -> bool {
+        self.hidden == 0
+            && self.not_null
+            && self.default.as_deref().is_none_or(|value| {
+                value
+                    .trim_matches(['(', ')', ' ', '\t', '\n', '\r'])
+                    .eq_ignore_ascii_case("NULL")
+            })
+    }
+}
+
+/// SQLite shares a case-insensitive namespace between tables, views and indexes.
+/// A generated column occupies a name but cannot take the place of a writable one.
+struct Schema {
+    objects: HashSet<String>,
+    columns: HashMap<(String, String), Column>,
+    // Ordered writable columns of tables that still take INSERTs without a column list.
+    positional: Vec<(String, String)>,
+    // Triggers have their own namespace. A migration can also replace an older trigger.
+    triggers: HashMap<String, String>,
+    // Table, explicit name, partial flag and ordered key columns with their collations.
+    unique: HashSet<(String, String, bool, String)>,
+    // Prepared only, never executed. Derived exclusively from shipped migrations.
+    conflicts: Vec<String>,
+}
+
+fn inspect_schema(connection: &Connection) -> rusqlite::Result<Schema> {
+    let objects = connection
+        .prepare(
+            "SELECT lower(name) FROM main.sqlite_schema
+             WHERE type IN ('table', 'view', 'index') AND name NOT GLOB 'sqlite_*'",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut positional = Vec::new();
+    let columns = connection
+        .prepare(
+            "SELECT lower(t.name), lower(c.name), c.type, c.pk, c.hidden, c.[notnull], c.dflt_value
+             FROM main.sqlite_schema AS t CROSS JOIN pragma_table_xinfo(t.name, 'main') AS c
+             WHERE t.type='table' AND t.name NOT GLOB 'sqlite_*'
+             ORDER BY lower(t.name), c.cid",
+        )?
+        .query_map([], |row| {
+            let table: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let column = Column {
+                declared_type: row.get(2)?,
+                primary_key: row.get(3)?,
+                hidden: row.get(4)?,
+                not_null: row.get(5)?,
+                default: row.get(6)?,
+            };
+            // The library triggers and the token-use writer supply values by position.
+            // Generated columns do not take a value, even between two writable columns.
+            if column.hidden == 0 && matches!(table.as_str(), "discarded_files" | "token_uses") {
+                positional.push((table.clone(), name.clone()));
+            }
+            Ok(((table, name), column))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let triggers = connection
+        .prepare(
+            "SELECT lower(name), lower(tbl_name) FROM main.sqlite_schema WHERE type='trigger'",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    // Include UNIQUE constraints without depending on SQLite's generated index names.
+    // The other columns of a WITHOUT ROWID index are not part of its unique key.
+    let unique = connection
+        .prepare(
+            "SELECT lower(t.name), CASE WHEN i.origin='u' THEN '' ELSE lower(i.name) END,
+                    i.partial, json_group_array(json_array(lower(k.name), lower(k.coll)) ORDER BY k.seqno)
+             FROM main.sqlite_schema AS t
+             CROSS JOIN pragma_index_list(t.name, 'main') AS i
+             CROSS JOIN pragma_index_xinfo(i.name, 'main') AS k
+             WHERE t.type='table' AND t.name NOT GLOB 'sqlite_*'
+               AND i.[unique] AND i.origin <> 'pk' AND k.[key]
+             GROUP BY t.name, i.name",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Schema {
+        objects,
+        columns,
+        positional,
+        triggers,
+        unique,
+        conflicts: Vec::new(),
+    })
+}
+
+/// Derive each version's schema from shipped SQL alone. Cache only those
+/// descriptions, never a connection or any operator data.
+fn required_schema(version: usize) -> rusqlite::Result<&'static Schema> {
+    static REQUIRED: [OnceLock<Schema>; MIGRATIONS.len()] =
+        [const { OnceLock::new() }; MIGRATIONS.len()];
+    let slot = &REQUIRED[version - 1];
+    if let Some(schema) = slot.get() {
+        return Ok(schema);
+    }
+    let db = Connection::open_in_memory()?;
+    for step in &MIGRATIONS[..version] {
+        db.execute_batch(step)?;
+    }
+    let mut schema = inspect_schema(&db)?;
+    // The index pragmas say whether an index is partial, but omit its predicate.
+    // Have SQLite match the conflict target, including WHERE, without comparing SQL text.
+    // Only the in-memory schema supplies the table, column and parenthesized key here.
+    schema.conflicts = db
+        .prepare(
+            "SELECT d.tbl_name, k.name, substr(d.sql, instr(d.sql, '('))
+             FROM main.sqlite_schema AS d
+             CROSS JOIN pragma_index_list(d.tbl_name, 'main') AS i
+             CROSS JOIN pragma_index_info(d.name, 'main') AS k
+             WHERE d.type='index' AND d.name=i.name AND i.[unique] AND i.partial AND k.seqno=0",
+        )?
+        .query_map([], |row| {
+            let table: String = row.get(0)?;
+            let column: String = row.get(1)?;
+            let target: String = row.get(2)?;
+            Ok(format!(
+                "INSERT INTO main.{table} ({column}) VALUES (NULL) ON CONFLICT {target} DO NOTHING"
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(slot.get_or_init(|| schema))
+}
+
+fn schema_fits(version: usize, connection: &Connection) -> rusqlite::Result<bool> {
+    let actual = inspect_schema(connection)?;
+    let required = required_schema(version)?;
+    if required
+        .columns
+        .iter()
+        .any(|(key, column)| actual.columns.get(key) != Some(column))
+        || actual.positional != required.positional
+        || actual.columns.iter().any(|(key, column)| {
+            !required.columns.contains_key(key)
+                && column.needs_value()
+                && required.columns.keys().any(|(table, _)| table == &key.0)
+        })
+        || !required.unique.is_subset(&actual.unique)
+        || required
+            .conflicts
+            .iter()
+            .any(|statement| connection.prepare(statement).is_err())
+    {
+        return Ok(false);
+    }
+    // Allow extensions unless a pending migration will need to create the same name.
+    let latest = required_schema(MIGRATIONS.len())?;
+    let object_conflict = latest
+        .objects
+        .difference(&required.objects)
+        .any(|name| actual.objects.contains(name));
+    let column_conflict = latest
+        .columns
+        .keys()
+        .any(|name| !required.columns.contains_key(name) && actual.columns.contains_key(name));
+    let trigger_conflict = latest
+        .triggers
+        .keys()
+        .any(|name| required.triggers.get(name) != actual.triggers.get(name));
+    Ok(!object_conflict && !column_conflict && !trigger_conflict)
+}
+
+/// A negative user_version is invalid too. Never cast it to a huge migration index.
+fn schema_version(connection: &Connection) -> rusqlite::Result<u32> {
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version as usize > MIGRATIONS.len() {
+        return Err(newer(version));
+    }
+    // SQLite gives every new database version zero. Only an empty one can start
+    // there. For an older hub require its own columns, including those startup
+    // reads or prunes, without requiring additions from later migrations.
+    let recognized = if version == 0 {
+        connection.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)",
+            [],
+            |row| row.get(0),
+        )?
+    } else {
+        schema_fits(version as usize, connection)?
+    };
+    if !recognized {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+            Some("this is not a recognizable hub database. Check the state folder or restore a verified backup".into()),
+        ));
+    }
+    Ok(version)
+}
+
+#[derive(PartialEq, Eq)]
+struct DatabaseFile {
+    device: u64,
+    inode: u64,
+    size: u64,
+    changed: (i64, i64),
+}
+
+#[derive(PartialEq, Eq)]
+struct DatabaseFiles {
+    main: Option<DatabaseFile>,
+    wal: Option<DatabaseFile>,
+}
+
+/// SQLite may change its journals or shared memory as soon as it opens a database.
+/// A hard link into a backup shares those writes despite a lock on a different folder.
+fn database_files(path: &Path) -> rusqlite::Result<DatabaseFiles> {
+    let present = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let file = Path::new(&name);
+        let reason = match file.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() && metadata.nlink() == 1 => {
+                return Ok(Some(DatabaseFile {
+                    device: metadata.dev(),
+                    inode: metadata.ino(),
+                    size: metadata.len(),
+                    changed: (metadata.ctime(), metadata.ctime_nsec()),
+                }));
+            }
+            Ok(_) => "expected a regular file without links. Restore an independent copy of the stopped hub".to_owned(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => error.to_string(),
+        };
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(format!("{}: {reason}", file.display())),
+        ))
+    };
+    let main = present("")?;
+    let mut wal = None;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let Some(file) = present(suffix)? else {
+            continue;
+        };
+        if main.is_none() {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+                Some(format!(
+                    "found {DATABASE_FILE}{suffix} without {DATABASE_FILE}. Restore a complete copy of the stopped hub"
+                )),
+            ));
+        }
+        if suffix == "-wal" {
+            wal = Some(file);
+        }
+    }
+    Ok(DatabaseFiles { main, wal })
+}
+
+/// Even a read-only connection can create or change the WAL index (-shm).
+/// Let SQLite rebuild that index in private from the two files that hold the data.
+fn copy_for_check(path: &Path) -> std::io::Result<tempfile::TempDir> {
+    let folder = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let copy = folder.path().join(DATABASE_FILE);
+    std::fs::copy(path, &copy)?;
+    std::fs::copy(write_ahead_file(path), write_ahead_file(&copy))?;
+    Ok(folder)
+}
+
+/// Check an existing database before setup or service changes. Do not create, migrate or prune it.
+pub(crate) fn check_schema(folder: &Path) -> Result<(), String> {
+    let path = folder.join(DATABASE_FILE);
+    let files = || database_files(&path).map_err(|error| unopenable(&path, &error, false));
+    let inspect = |before: &DatabaseFiles| {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let scratch;
+        let connection = if before.wal.as_ref().is_some_and(|wal| wal.size > 0) {
+            // An immutable read of the main file alone would miss committed schema changes.
+            scratch = copy_for_check(&path).map_err(|error| {
+                format!(
+                    "Could not make a temporary copy of {} to check its write-ahead log: {error}",
+                    path.display()
+                )
+            })?;
+            Connection::open_with_flags(scratch.path().join(DATABASE_FILE), flags)
+        } else {
+            Connection::open_with_flags(immutable_uri(&path), flags | OpenFlags::SQLITE_OPEN_URI)
+        };
+        connection
+            .and_then(|connection| schema_version(&connection))
+            .map(|_| ())
+            .map_err(|error| unopenable(&path, &error, false))
+    };
+    // A service can still be running during preflight. Retry if a write or
+    // checkpoint overlapped the copy, so we never rely on a mixed pair of files.
+    for _ in 0..2 {
+        let before = files()?;
+        if before.main.is_none() {
+            return Ok(());
+        }
+        let checked = inspect(&before);
+        if files()? == before {
+            return checked;
+        }
+    }
+    Err(format!(
+        "{} changed during the check. Retry when the hub is idle or stopped.",
+        path.display()
+    ))
+}
+
 /// Brings the schema to the latest version. A database from a newer hub is refused rather than
 /// changed.
 pub(crate) fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {
-    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let latest = MIGRATIONS.len() as i64;
-    if version > latest {
-        return Err(newer(version));
+    let version = schema_version(connection)?;
+    apply_migrations(connection, version)
+}
+
+fn apply_migrations(connection: &mut Connection, version: u32) -> rusqlite::Result<()> {
+    if version as usize == MIGRATIONS.len() {
+        return Ok(());
     }
-    for (index, step) in MIGRATIONS.iter().enumerate().skip(version as usize) {
-        let transaction = connection.transaction()?;
+    // A later failure must leave all earlier steps of this upgrade retryable too.
+    let transaction = connection.transaction()?;
+    for step in &MIGRATIONS[version as usize..] {
         transaction.execute_batch(step)?;
-        transaction.pragma_update(None, "user_version", index as i64 + 1)?;
-        transaction.commit()?;
     }
-    Ok(())
+    transaction.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
+    transaction.commit()
 }
 
 #[cfg(test)]
@@ -907,6 +1227,469 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_older_schema_migrates_only_at_start_and_keeps_its_records() {
+        let folder = tempfile::tempdir().unwrap();
+        check_schema(folder.path()).unwrap();
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+        let path = folder.path().join(DATABASE_FILE);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.execute("INSERT INTO hosts_seen VALUES ('studio', ?1)", [T0])
+            .unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        drop(db);
+        let saved = std::fs::read(&path).unwrap();
+        check_schema(folder.path()).unwrap();
+        assert!(std::fs::read(&path).unwrap() == saved);
+        for _ in 0..2 {
+            let history = History::open(folder.path(), T0).unwrap();
+            assert_eq!(history.last_seen()["studio"], T0);
+            assert_eq!(
+                schema_version(&history.database()).unwrap() as usize,
+                MIGRATIONS.len()
+            );
+        }
+    }
+
+    #[test]
+    fn restore_preflight_accepts_copies_of_every_hub_version() {
+        let snapshot = tempfile::tempdir().unwrap();
+        let original = snapshot.path().join(DATABASE_FILE);
+        for (index, migration) in MIGRATIONS.iter().enumerate() {
+            let db = Connection::open(&original).unwrap();
+            db.execute_batch(migration).unwrap();
+            db.pragma_update(None, "user_version", index as i64 + 1)
+                .unwrap();
+            if index == 0 {
+                db.execute(
+                    "INSERT INTO hosts_seen (host_id, last_seen) VALUES ('studio', ?1)",
+                    [T0],
+                )
+                .unwrap();
+            }
+            drop(db);
+
+            let saved = std::fs::read(&original).unwrap();
+            let restored = tempfile::tempdir().unwrap();
+            let path = restored.path().join(DATABASE_FILE);
+            std::fs::copy(&original, &path).unwrap();
+            check_schema(restored.path()).unwrap();
+            assert!(std::fs::read(&path).unwrap() == saved);
+            let history = History::open(restored.path(), T0).unwrap();
+            assert_eq!(history.last_seen()["studio"], T0);
+            assert_eq!(
+                schema_version(&history.database()).unwrap() as usize,
+                MIGRATIONS.len()
+            );
+            assert!(std::fs::read(&original).unwrap() == saved);
+        }
+    }
+
+    #[test]
+    fn restore_preflight_reserves_trigger_names_in_their_own_namespace() {
+        // Migration 4 installs queue_reviews and migration 16 replaces it.
+        for (version, change) in [
+            (
+                3,
+                "CREATE TRIGGER Queue_Reviews AFTER INSERT ON hosts_seen BEGIN SELECT 1; END;",
+            ),
+            (15, "DROP TRIGGER queue_reviews"),
+            (
+                15,
+                "DROP TRIGGER queue_reviews;
+                 CREATE TRIGGER queue_reviews AFTER INSERT ON hosts_seen BEGIN SELECT 1; END;",
+            ),
+            (MIGRATIONS.len(), "DROP TRIGGER cancel_reviews"),
+        ] {
+            refused_restore(version, change);
+        }
+    }
+
+    #[test]
+    fn restore_preflight_requires_the_unique_keys_used_by_the_hub() {
+        for change in [
+            "",
+            "CREATE INDEX ops_events_by_origin ON ops_events(origin) WHERE origin IS NOT NULL",
+            "CREATE UNIQUE INDEX ops_events_by_origin ON ops_events(device) WHERE device IS NOT NULL",
+            "CREATE UNIQUE INDEX ops_events_by_origin ON ops_events(origin, id) WHERE origin IS NOT NULL",
+            "CREATE UNIQUE INDEX ops_events_by_origin ON ops_events(origin COLLATE NOCASE) WHERE origin IS NOT NULL",
+            "CREATE UNIQUE INDEX ops_events_by_origin ON ops_events(origin) WHERE origin IS NULL",
+        ] {
+            refused_restore(21, &format!("DROP INDEX ops_events_by_origin; {change}"));
+        }
+        refused_restore(
+            MIGRATIONS.len(),
+            "ALTER TABLE usage_ungranted RENAME COLUMN request_hash TO previous_hash;
+             ALTER TABLE usage_ungranted ADD COLUMN request_hash TEXT",
+        );
+    }
+
+    fn refused_restore(version: usize, change: &str) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(DATABASE_FILE);
+        let db = Connection::open(&path).unwrap();
+        for step in &MIGRATIONS[..version] {
+            db.execute_batch(step).unwrap();
+        }
+        db.pragma_update(None, "user_version", version as i64)
+            .unwrap();
+        db.execute_batch(change).unwrap();
+        drop(db);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        let why = check_schema(folder.path()).err().unwrap_or_default();
+        assert!(why.contains("recognizable hub database"), "{change}: {why}");
+        assert!(History::open_to_read(folder.path()).is_err(), "{change}");
+        assert!(History::open(folder.path(), T0).is_err(), "{change}");
+        assert!(std::fs::read(&path).unwrap() == saved, "{change}");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn restore_preflight_requires_the_column_defaults_and_nullability_of_that_version() {
+        // The first observation inserts just host_id and last_seen, then updates holding.
+        for holding in [
+            "INTEGER NOT NULL",
+            "INTEGER NOT NULL DEFAULT 1",
+            "INTEGER DEFAULT 0",
+        ] {
+            refused_restore(
+                MIGRATIONS.len(),
+                &format!(
+                    "DROP TABLE hosts_seen;
+                     CREATE TABLE hosts_seen (host_id TEXT PRIMARY KEY, last_seen INTEGER NOT NULL,
+                         holding {holding}) WITHOUT ROWID"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn restore_preflight_refuses_an_extension_that_requires_an_extra_value() {
+        for extra in ["TEXT NOT NULL", "TEXT NOT NULL DEFAULT NULL"] {
+            refused_restore(
+                1,
+                &format!(
+                    "DROP TABLE hosts_seen;
+                     CREATE TABLE hosts_seen (host_id TEXT PRIMARY KEY, last_seen INTEGER NOT NULL,
+                         extra {extra}) WITHOUT ROWID"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn restore_preflight_keeps_the_column_order_of_positional_writes() {
+        for (version, change) in [
+            (2, "ALTER TABLE discarded_files ADD COLUMN extra TEXT"),
+            (19, "ALTER TABLE token_uses ADD COLUMN extra TEXT DEFAULT 'unused'"),
+            (
+                19,
+                "DROP TABLE token_uses;
+                 CREATE TABLE token_uses (used INTEGER NOT NULL, token TEXT PRIMARY KEY) WITHOUT ROWID",
+            ),
+        ] {
+            refused_restore(version, change);
+        }
+    }
+
+    #[test]
+    fn restore_preflight_ignores_generated_columns_in_positional_writes() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(DATABASE_FILE);
+        let mut db = Connection::open(&path).unwrap();
+        migrate(&mut db).unwrap();
+        db.execute_batch(
+            "DROP TABLE token_uses;
+             CREATE TABLE token_uses (token TEXT PRIMARY KEY, extra INTEGER AS (length(token)),
+                 used INTEGER NOT NULL) WITHOUT ROWID",
+        )
+        .unwrap();
+        drop(db);
+        check_schema(folder.path()).unwrap();
+        let history = History::open(folder.path(), T0).unwrap();
+        let db = history.database();
+        db.execute("INSERT INTO token_uses VALUES ('example', ?1)", [T0])
+            .unwrap();
+        let used: i64 = db
+            .query_row(
+                "SELECT used FROM token_uses WHERE token='example'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(used, T0);
+    }
+
+    #[test]
+    fn restore_preflight_accepts_extensions_but_reserves_pending_migration_names() {
+        for (change, valid) in [
+            (
+                "ALTER TABLE recordings ADD COLUMN extra TEXT;
+                 CREATE TRIGGER booking_requests AFTER INSERT ON hosts_seen BEGIN SELECT 1; END;
+                 CREATE INDEX queue_reviews ON builds(id);
+                 DROP INDEX flow_screenshots;
+                 CREATE UNIQUE INDEX Flow_Screenshots ON flow_cases(\"screenshot\")
+                    WHERE (\"screenshot\" IS NOT NULL)",
+                true,
+            ),
+            ("ALTER TABLE recordings ADD COLUMN extra TEXT", true),
+            (
+                "ALTER TABLE recordings ADD COLUMN extra TEXT NOT NULL DEFAULT 'older'",
+                true,
+            ),
+            ("ALTER TABLE recordings ADD COLUMN author_id TEXT", false),
+            ("ALTER TABLE recordings ADD COLUMN AUTHOR_ID INTEGER", false),
+            ("CREATE TABLE Booking_Requests (extra TEXT)", false),
+            (
+                "CREATE VIEW Booking_Requests AS SELECT id FROM recordings",
+                false,
+            ),
+            (
+                "CREATE INDEX Booking_Requests_by_time ON recordings(id)",
+                false,
+            ),
+            ("CREATE TABLE Booking_Requests_by_time (extra TEXT)", false),
+            (
+                "ALTER TABLE recordings ADD COLUMN author_id TEXT GENERATED ALWAYS AS (author) VIRTUAL",
+                false,
+            ),
+            (
+                "ALTER TABLE recordings ADD COLUMN extra TEXT; CREATE INDEX extra ON recordings(id)",
+                true,
+            ),
+            (
+                "ALTER TABLE recordings ADD COLUMN extra TEXT GENERATED ALWAYS AS (author) VIRTUAL",
+                true,
+            ),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(DATABASE_FILE);
+            let db = Connection::open(&path).unwrap();
+            for step in &MIGRATIONS[..10] {
+                db.execute_batch(step).unwrap();
+            }
+            db.pragma_update(None, "user_version", 10).unwrap();
+            db.execute_batch(change).unwrap();
+            drop(db);
+            let before = std::fs::read(&path).unwrap();
+            assert_eq!(check_schema(folder.path()).is_ok(), valid, "{change}");
+            assert!(std::fs::read(&path).unwrap() == before);
+            if valid {
+                let history = History::open(folder.path(), T0).unwrap();
+                let db = history.database();
+                assert!(
+                    db.prepare("SELECT extra, author_id FROM recordings")
+                        .is_ok()
+                );
+            } else {
+                assert!(History::open(folder.path(), T0).is_err());
+                assert!(std::fs::read(&path).unwrap() == before);
+            }
+        }
+    }
+
+    #[test]
+    fn restore_preflight_refuses_a_missing_column_before_migration_or_pruning() {
+        for (version, change) in [
+            (2, "ALTER TABLE builds RENAME COLUMN delete_after TO lost"),
+            (
+                MIGRATIONS.len(),
+                "ALTER TABLE hosts_seen RENAME COLUMN holding TO lost",
+            ),
+            (
+                MIGRATIONS.len(),
+                "ALTER TABLE booking_requests RENAME COLUMN selection_hash TO lost",
+            ),
+            (MIGRATIONS.len(), "DROP TABLE token_uses"),
+            (
+                MIGRATIONS.len(),
+                "ALTER TABLE recordings DROP COLUMN author_id;
+             ALTER TABLE recordings ADD COLUMN author_id TEXT GENERATED ALWAYS AS (author) VIRTUAL",
+            ),
+        ] {
+            refused_restore(version, change);
+        }
+    }
+
+    #[test]
+    fn restore_preflight_keeps_orphaned_sqlite_files_without_creating_a_database() {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let folder = tempfile::tempdir().unwrap();
+            let name = format!("{DATABASE_FILE}{suffix}");
+            let file = folder.path().join(&name);
+            std::fs::write(&file, b"keep").unwrap();
+            let why = check_schema(folder.path()).unwrap_err();
+            assert!(why.contains(&name), "{why}");
+            assert!(History::open_to_read(folder.path()).is_err());
+            assert!(History::open(folder.path(), T0).is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+            assert!(!folder.path().join(DATABASE_FILE).exists());
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_foreign_database_is_refused_before_any_hub_writes() {
+        for version in [0, 1] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(DATABASE_FILE);
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE other_app(data TEXT); INSERT INTO other_app VALUES('keep');",
+            )
+            .unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            drop(db);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+            let saved = std::fs::read(&path).unwrap();
+            let why = check_schema(folder.path()).unwrap_err();
+            assert!(why.contains("hub.sqlite3"), "{why}");
+            assert!(History::open(folder.path(), T0).is_err());
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
+            assert!(std::fs::read(&path).unwrap() == saved);
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_hard_link_is_not_a_restored_database() {
+        let snapshot = tempfile::tempdir().unwrap();
+        let original = snapshot.path().join(DATABASE_FILE);
+        let db = Connection::open(&original).unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.execute("INSERT INTO hosts_seen VALUES ('studio', ?1)", [T0])
+            .unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        drop(db);
+        std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let saved = std::fs::read(&original).unwrap();
+
+        let restored = tempfile::tempdir().unwrap();
+        let path = restored.path().join(DATABASE_FILE);
+        std::fs::hard_link(&original, &path).unwrap();
+        assert!(check_schema(restored.path()).is_err());
+        assert!(History::open(restored.path(), T0).is_err());
+        assert_eq!(std::fs::read_dir(restored.path()).unwrap().count(), 1);
+        assert!(std::fs::read(&path).unwrap() == saved);
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::copy(&original, &path).unwrap();
+        check_schema(restored.path()).unwrap();
+        let history = History::open(restored.path(), T0).unwrap();
+        assert_eq!(history.last_seen()["studio"], T0);
+        assert_eq!(
+            schema_version(&history.database()).unwrap() as usize,
+            MIGRATIONS.len()
+        );
+        assert!(std::fs::read(&original).unwrap() == saved);
+        assert_eq!(
+            std::fs::metadata(&original).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    #[test]
+    fn a_linked_journal_is_refused_before_sqlite_opens_it() {
+        let snapshot = tempfile::tempdir().unwrap();
+        let original = snapshot.path().join("keep");
+        std::fs::write(&original, b"keep").unwrap();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            for symbolic in [false, true] {
+                let folder = tempfile::tempdir().unwrap();
+                let path = folder.path().join(DATABASE_FILE);
+                Connection::open(&path)
+                    .unwrap()
+                    .execute_batch("PRAGMA user_version=0")
+                    .unwrap();
+                let saved = std::fs::read(&path).unwrap();
+                let sidecar = folder.path().join(format!("{DATABASE_FILE}{suffix}"));
+                if symbolic {
+                    std::os::unix::fs::symlink(&original, &sidecar).unwrap();
+                } else {
+                    std::fs::hard_link(&original, &sidecar).unwrap();
+                }
+                let why = check_schema(folder.path()).unwrap_err();
+                assert!(why.contains(suffix), "{why}");
+                assert!(History::open_to_read(folder.path()).is_err());
+                assert!(History::open(folder.path(), T0).is_err());
+                assert!(std::fs::read(&path).unwrap() == saved);
+                assert_eq!(std::fs::read(&sidecar).unwrap(), b"keep");
+                assert_eq!(std::fs::read(&original).unwrap(), b"keep");
+                assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn matching_table_names_do_not_identify_a_hub_database() {
+        for change in [
+            "ALTER TABLE hosts_seen RENAME COLUMN last_seen TO other",
+            "ALTER TABLE load_samples RENAME COLUMN reports TO other",
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(DATABASE_FILE);
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(MIGRATIONS[0]).unwrap();
+            db.execute_batch(change).unwrap();
+            db.pragma_update(None, "user_version", 1).unwrap();
+            drop(db);
+            let saved = std::fs::read(&path).unwrap();
+            assert!(
+                check_schema(folder.path())
+                    .unwrap_err()
+                    .contains("recognizable hub database")
+            );
+            assert!(History::open(folder.path(), T0).is_err());
+            assert!(std::fs::read(&path).unwrap() == saved);
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn an_empty_database_can_still_be_initialized() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(DATABASE_FILE);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=0")
+            .unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        check_schema(folder.path()).unwrap();
+        assert!(std::fs::read(&path).unwrap() == saved);
+        let history = History::open(folder.path(), T0).unwrap();
+        assert_eq!(
+            schema_version(&history.database()).unwrap() as usize,
+            MIGRATIONS.len()
+        );
+    }
+
+    #[test]
+    fn an_unsupported_schema_is_refused_before_changing_the_journal() {
+        for version in [9999, -1] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(DATABASE_FILE);
+            let mut db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "journal_mode", "DELETE").unwrap();
+            migrate(&mut db).unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            drop(db);
+            let saved = std::fs::read(&path).unwrap();
+            assert!(History::open(folder.path(), T0).is_err());
+            assert!(History::open_to_read(folder.path()).is_err());
+            assert!(std::fs::read(&path).unwrap() == saved);
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
     fn says_the_same_about_a_newer_database_when_serving_and_reading() {
         let path = Path::new("/Users/someone/hub/hub.sqlite3");
         let serving = unopenable(path, &newer(99), true);
@@ -947,6 +1730,31 @@ mod tests {
     }
 
     #[test]
+    fn a_later_migration_failure_rolls_back_the_whole_upgrade() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for step in &MIGRATIONS[..10] {
+            db.execute_batch(step).unwrap();
+        }
+        db.execute_batch(
+            "PRAGMA user_version = 10;
+             CREATE INDEX booking_requests_by_time ON recordings(id);",
+        )
+        .unwrap();
+        // Bypass preflight to exercise a failure after the contributor columns were added.
+        assert!(apply_migrations(&mut db, 10).is_err());
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 10);
+        assert!(db.prepare("SELECT uploader_id FROM builds").is_err());
+        assert!(db.prepare("SELECT author_id FROM recordings").is_err());
+        db.execute_batch("DROP INDEX booking_requests_by_time;")
+            .unwrap();
+        migrate(&mut db).unwrap();
+        assert_eq!(schema_version(&db).unwrap() as usize, MIGRATIONS.len());
+    }
+
+    #[test]
     fn contributor_migration_is_atomic_and_never_infers_identity_from_a_label() {
         let mut db = Connection::open_in_memory().unwrap();
         for migration in &MIGRATIONS[..10] {
@@ -964,8 +1772,10 @@ mod tests {
              ALTER TABLE recordings ADD COLUMN author_id TEXT;",
         )
         .unwrap();
-        // Simulate the second ALTER failing after the first one succeeded.
+        // Preflight catches the collision before opening a migration transaction.
         assert!(migrate(&mut db).is_err());
+        // Exercise the transaction itself too. The second ALTER fails after the first succeeds.
+        assert!(apply_migrations(&mut db, 10).is_err());
         let version = |db: &Connection| {
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap()

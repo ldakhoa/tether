@@ -161,6 +161,11 @@ Every row of the hub table with an option can also be kept in `settings.json` in
 a change survives a restart without editing a service definition. The precedence is: option, then
 variable, then file, then default. The state folder itself is never read from the file.
 
+`init --service` saves the proposed settings in the file. If a shell variable would make
+the installer or the service use a different value, setup stops before writing and names
+the variable. Unset it or make it match the proposed setting. If someone changes the file
+while you review the plan, even `--force` stops. Review the new file and run `init` again.
+
 The file is a JSON object with a version and the settings by key, for example:
 
 ```json
@@ -213,7 +218,7 @@ same, and take `--state-dir`:
 | `config get <key>` | Prints the effective value of one setting. |
 | `config set <key> <value>` | Checks the value as the option does and writes it. An invalid value is refused with the option's own message and the file is left alone. |
 | `config unset <key>` | Removes the setting from the file. |
-| `config check` | Checks what the hub checks before it starts: every value, how the values go together, and the tunnel and certificate files they name. Prints the first fault. Also names each row of [`device-pools.json`](#device-pools) whose Mac is not in the fleet, and each pool name with no Mac left; these stop nothing. |
+| `config check` | Checks the settings together, the database schema, a specified or bundled browser page, tunnel and certificate files and any SMTP configuration in this environment. It checks mail files and TLS settings offline, without connecting or sending. Prints the first fault. Also warns about rows in [`device-pools.json`](#device-pools) whose Mac has left the fleet and pools with no Macs. |
 | `config path` | Prints the file's path. |
 
 `set` and `unset` work while the hub runs, and two of them at once never lose a change. A running
@@ -649,6 +654,47 @@ A service never runs as root: `install` refuses under `sudo`. `--http-port`, `--
 `--url` and `--save-script` are refused, since they put a secret or a one-off file in the unit.
 
 ### Variables a service keeps
+
+For a hub, `init --service`, `service install` and `service print` check the SMTP configuration
+that the new unit would keep. Starting or restarting an installed service checks its saved
+variables. Ordinary `init` checks the current environment. These checks validate local files and
+settings without attempting delivery. Local service checks also verify the imported certificate
+and tunnel settings when configured, without binding a listener or starting SSH.
+When the HTTP and HTTPS listeners use the same address, choose different ports.
+A tunnel needs room for its entire socket path, including its private folder under
+the state directory.
+`service print hub --system` describes another machine and skips these local checks.
+
+Setup, `admin init`, `config check` and local service checks read the roster, sessions,
+sign-in proxy settings, launch defaults, review hooks, device pools and database schema before
+making changes. Restore `hub.json` and `sessions.json` as regular files. A dangling link
+could otherwise make a restored hub appear to have no administrator.
+The hub resolves `environment_from` variables when it starts. Check them separately
+with `launch-defaults check` in the environment the service will use. Before upgrading
+history, the hub also takes the roster lock and checks any initial administrator
+against the current team. A missing launch variable, an unusable lock or an address
+already on the team stops startup before the upgrade.
+
+If the service requires `device-pools.json`, restore it before starting the hub.
+The presence of `TETHER_HUB_REQUIRE_DEVICE_POOLS` matters even if it is empty.
+A restart checks the installed unit. If an older installation omitted an empty
+setting, reinstall the unit with the setting present.
+
+The check accepts earlier hub schemas that can be upgraded. It stops on missing
+columns and on names needed by a pending migration, including names used by
+views, indexes or generated columns. Startup applies the pending migrations in
+one transaction. If a migration fails, the schema stays at its previous version.
+The roster is a separate file. A later disk error while saving it can leave an upgraded
+database. Keep the original backup. Use a clean copy to roll back or if a restored
+copy contains only part of a migration.
+
+If the database has a nonempty write-ahead log, the check reads both files in a private
+temporary directory. Allow enough free space there for the database and log. If the files
+keep changing during the check, retry when the hub is idle or stopped.
+
+For local service activation, give the HTTP listener a fixed port. An automatically
+assigned port (`0`) works for foreground use, but the service manager needs the address
+in advance to check that the hub started.
 
 The unit gets only these variables, from the environment of the command that installs it. `PATH`
 keeps its absolute folders and is left out when none is left. `install` names each other `TETHER_…`

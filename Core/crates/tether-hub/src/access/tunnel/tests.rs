@@ -129,6 +129,28 @@ impl Files {
 }
 
 #[test]
+fn preflight_measures_the_tunnel_socket_in_bytes_without_creating_state() {
+    let files = Files::new();
+    let config = files.settings(json!({}));
+    let check = |folder: &Path| {
+        check_files(
+            &Settings::for_folder(folder)
+                .with_option("public-origin", PUBLIC)
+                .with_option("tunnel", config.to_str().unwrap()),
+        )
+    };
+    // Include both separators, the six random characters and the socket name.
+    let parent = files.dir.path();
+    let room = MAX_SOCKET_PATH - parent.join("x/tunnel-XXXXXX/hub.sock").as_os_str().len();
+    let short = parent.join(format!("{}x", "s".repeat(room)));
+    let long = parent.join(format!("{}é", "s".repeat(room)));
+    check(&short).unwrap();
+    check_files(&Settings::for_folder(&long)).unwrap();
+    assert_eq!(check(&long).unwrap_err(), SOCKET_PATH);
+    assert!(!short.exists() && !long.exists());
+}
+
+#[test]
 fn refuses_settings_ssh_could_read_as_options_or_tokens() {
     let files = Files::new();
     assert!(files.read(json!({})).is_ok());
@@ -517,6 +539,7 @@ impl Running {
             None,
             None,
             Some(tunnel),
+            None,
         )
         .await
         .unwrap();
@@ -910,6 +933,18 @@ async fn starts_ssh_again_when_waiting_for_it_fails() {
     running.hub.shutdown().await;
 }
 
+#[tokio::test]
+async fn setup_preflight_shutdown_keeps_a_different_listener_at_the_tunnel_path() {
+    let files = Files::new();
+    let state = folder();
+    let bound = files.read(json!({})).unwrap().bind(state.path()).unwrap();
+    let path = bound.folder.0.join(SOCKET);
+    fs::rename(&path, state.path().join("first")).unwrap();
+    let _replacement = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    drop(bound);
+    std::os::unix::net::UnixStream::connect(&path).unwrap();
+}
+
 /// Only what an earlier run left goes when a hub starts, never an operator's own files.
 #[tokio::test]
 async fn removes_only_the_folders_a_run_left() {
@@ -921,10 +956,24 @@ async fn removes_only_the_folders_a_run_left() {
     let own = state.path().join("tunnel-keys");
     fs::create_dir(&own).unwrap();
     write(&own, "id_tunnel", "key", 0o600);
+    write(&own, SOCKET, "keep", 0o600);
+    let link = state.path().join("tunnel-linked");
+    fs::create_dir(&link).unwrap();
+    std::os::unix::fs::symlink(own.join(SOCKET), link.join(SOCKET)).unwrap();
+    let other = state.path().join("tunnel-def456");
+    fs::create_dir(&other).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(other.join(SOCKET)).unwrap();
     let bound = files.read(json!({})).unwrap().bind(state.path()).unwrap();
     assert!(!left.exists());
+    assert!(other.join(SOCKET).exists());
     assert_eq!(fs::read(own.join("id_tunnel")).unwrap(), b"key");
+    assert_eq!(fs::read(own.join(SOCKET)).unwrap(), b"keep");
+    assert_eq!(fs::read_link(link.join(SOCKET)).unwrap(), own.join(SOCKET));
+    write(&bound.folder.0, "keep", "mine", 0o600);
+    let saved = bound.folder.0.clone();
     drop(bound);
+    assert_eq!(fs::read(saved.join("keep")).unwrap(), b"mine");
+    assert!(!saved.join(SOCKET).exists());
 }
 
 #[test]

@@ -181,12 +181,15 @@ export async function rehearse({ directory, hub, address, origin, serve, listeni
     // A previous binary must refuse a newer schema without downgrading it in place.
     restore(snapshot)
     database(state, true, db => db.exec('PRAGMA user_version=9999'))
-    hub = serve(address)
+    const roster = readFileSync(join(state, 'hub.json'))
+    // A different advertised address makes an early roster write visible even on port reuse.
+    hub = serve('127.0.0.1:0', { TETHER_HUB_PUBLIC_ORIGIN: 'https://restore.example.test' })
     await hub.done
     assert.notEqual(hub.exitCode, 0)
     assert.ok(hub.errors.includes('newer version'))
     assert.ok(!hub.errors.includes('the hub listens on'))
     assert.equal(inventory(state).version, 9999)
+    assert.ok(roster.equals(readFileSync(join(state, 'hub.json'))), 'refused restart rewrote the roster')
     renameSync(state, join(directory, 'incompatible'))
 
     const recovering = performance.now()

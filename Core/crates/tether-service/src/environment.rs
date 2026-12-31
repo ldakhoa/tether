@@ -7,6 +7,9 @@ use std::path::Path;
 
 use crate::Kind;
 
+/// Its presence requires device-pools.json, whatever the value.
+pub const REQUIRE_DEVICE_POOLS: &str = "TETHER_HUB_REQUIRE_DEVICE_POOLS";
+
 /// Names copied into the unit when the installing command has them. Each holds a location or a
 /// setting, never a secret.
 pub const KEPT: &[&str] = &[
@@ -96,7 +99,7 @@ pub const KEPT: &[&str] = &[
     "TETHER_HUB_SESSION_GRACE",
     "TETHER_HUB_LOAD_LIMIT",
     "TETHER_HUB_AGENT_DEVICES",
-    "TETHER_HUB_REQUIRE_DEVICE_POOLS",
+    REQUIRE_DEVICE_POOLS,
     "TETHER_HUB_EVENT_DAYS",
     "TETHER_HUB_USAGE_DAYS",
     "TETHER_HUB_LOG_LEVEL",
@@ -298,7 +301,16 @@ pub fn for_unit(
     }
     let mut environment = Environment::default();
     for name in KEPT {
-        let Some(value) = variable(name) else {
+        let value = variable(name);
+        // This flag depends only on presence. Keep it even when the shell value is
+        // empty or cannot be written to a unit. Only the name needs to survive.
+        if kind == Kind::Hub && *name == REQUIRE_DEVICE_POOLS {
+            if value.is_some() || names.iter().any(|key| key == REQUIRE_DEVICE_POOLS) {
+                environment.kept.push(((*name).to_owned(), "1".to_owned()));
+            }
+            continue;
+        }
+        let Some(value) = value else {
             continue;
         };
         if value.is_empty() || value.contains(['\0', '\n', '\r']) {
@@ -408,6 +420,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pool_preflight_keeps_the_requirement_even_without_a_value() {
+        let flag = "TETHER_HUB_REQUIRE_DEVICE_POOLS";
+        for value in ["", "0", "1", "ignored\ntext"] {
+            let (names, variable) = lookup(&[(flag, value), ("TETHER_HUB_LISTEN", "")]);
+            let unit = for_unit(Kind::Hub, &names, variable, Path::new("/")).unwrap();
+            assert_eq!(unit.kept, [(flag.to_owned(), "1".to_owned())]);
+        }
+        let absent = for_unit(Kind::Hub, &[], |_| None, Path::new("/")).unwrap();
+        assert!(absent.kept.is_empty());
+        // A non-Unicode value can supply a name without a readable value.
+        let names = [flag.to_owned()];
+        let unreadable = for_unit(Kind::Hub, &names, |_| None, Path::new("/")).unwrap();
+        assert_eq!(unreadable.kept, [(flag.to_owned(), "1".to_owned())]);
     }
 
     #[test]

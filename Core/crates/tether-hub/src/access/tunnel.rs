@@ -43,6 +43,7 @@ mod tests;
 const SOCKET: &str = "hub.sock";
 /// Prefix of the private folder each run of the hub makes for its tunnel.
 const FOLDER: &str = "tunnel-";
+const RANDOM_CHARS: usize = 6;
 const DEFAULT_SSH: &str = "/usr/bin/ssh";
 const MAX_SETTINGS: u64 = 16 * 1024;
 const MAX_KEY: u64 = 64 * 1024;
@@ -386,31 +387,37 @@ impl Tunnel {
     /// earlier run left are removed first: the status socket already keeps a second hub off
     /// this state folder.
     pub(crate) fn bind(self, state: &Path) -> Result<Bound, String> {
+        check_socket_path(state)?;
         if let Ok(entries) = fs::read_dir(state) {
             for entry in entries.flatten() {
                 if entry.file_name().to_string_lossy().starts_with(FOLDER)
                     && entry.file_type().is_ok_and(|kind| kind.is_dir())
                 {
-                    // Only the socket and the then empty folder: a folder of the operator's with
-                    // such a name keeps its files.
-                    let _ = fs::remove_file(entry.path().join(SOCKET));
-                    let _ = fs::remove_dir(entry.path());
+                    let socket = entry.path().join(SOCKET);
+                    if let Ok(Some(stale)) = crate::status::stale_socket(&socket)
+                        && stale.remove().is_ok()
+                    {
+                        let _ = fs::remove_dir(entry.path());
+                    }
                 }
             }
         }
-        let folder = Folder(
+        let mut folder = Folder(
             tempfile::Builder::new()
                 .prefix(FOLDER)
+                .rand_bytes(RANDOM_CHARS)
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir_in(state)
                 .map_err(|_| STATE)?
                 .keep(),
+            None,
         );
         let socket = folder.0.join(SOCKET);
         if socket.as_os_str().len() > MAX_SOCKET_PATH {
             return Err(SOCKET_PATH.into());
         }
         let listener = UnixListener::bind(&socket).map_err(|_| STATE)?;
+        folder.1 = Some(crate::SocketFile::bound(&socket).map_err(|_| STATE)?);
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(|_| STATE)?;
         let status = watch::channel(json!({
             "server": self.server(),
@@ -442,6 +449,29 @@ fn origin(settings: &Settings) -> Result<Origin, &'static str> {
     public(settings).map_err(|_| ORIGIN)
 }
 
+/// The temporary folder uses an absolute path even for a relative --state-dir.
+/// Include its random suffix without creating a folder or binding a socket.
+fn check_socket_path(state: &Path) -> Result<(), &'static str> {
+    let folder = format!("{FOLDER}{}", "x".repeat(RANDOM_CHARS));
+    let mut socket = state.join(folder).join(SOCKET);
+    if !socket.is_absolute() {
+        socket = std::env::current_dir().map_err(|_| STATE)?.join(socket);
+    }
+    if socket.as_os_str().len() > MAX_SOCKET_PATH {
+        return Err(SOCKET_PATH);
+    }
+    Ok(())
+}
+
+fn checked_tunnel(file: &Path, settings: &Settings) -> Result<Tunnel, &'static str> {
+    let tunnel = Tunnel::read(file, origin(settings)?)?;
+    // The setup prompt can check the file before a state folder is chosen.
+    if let Some(state) = settings.state_dir.as_deref() {
+        check_socket_path(state)?;
+    }
+    Ok(tunnel)
+}
+
 /// `access tunnel-check`: the settings, the files and the programs, checked without connecting.
 pub(crate) async fn check(
     file: &Path,
@@ -449,7 +479,7 @@ pub(crate) async fn check(
     json: bool,
     out: &mut impl Write,
 ) -> Result<(), String> {
-    let tunnel = Tunnel::read(file, origin(settings)?)?;
+    let tunnel = checked_tunnel(file, settings)?;
     let work = private_work()?;
     tunnel.verify(work.path()).await?;
     if json {
@@ -473,7 +503,7 @@ pub(crate) async fn check(
 /// The files that `--tunnel` names, read as `serve` reads them; no program runs. For `config check`.
 pub(crate) fn check_files(settings: &Settings) -> Result<(), String> {
     if let Some(file) = settings.get("tunnel") {
-        Tunnel::read(Path::new(file), origin(settings)?)?;
+        checked_tunnel(Path::new(file), settings)?;
     }
     Ok(())
 }
@@ -483,18 +513,20 @@ pub(crate) async fn prepare(settings: &Settings) -> Result<Option<Tunnel>, Strin
     let Some(file) = settings.get("tunnel") else {
         return Ok(None);
     };
-    let tunnel = Tunnel::read(Path::new(file), origin(settings)?)?;
+    let tunnel = checked_tunnel(Path::new(file), settings)?;
     let work = private_work()?;
     tunnel.verify(work.path()).await?;
     Ok(Some(tunnel))
 }
 
 /// This run's private folder, removed when the tunnel stops.
-struct Folder(PathBuf);
+struct Folder(PathBuf, Option<crate::SocketFile>);
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // Only the socket belongs to this run. Preserve any other contents.
+        drop(self.1.take());
+        let _ = fs::remove_dir(&self.0);
     }
 }
 

@@ -475,6 +475,458 @@ async fn the_first_administrator_comes_from_two_variables_and_is_never_replaced_
 }
 
 #[test]
+fn a_refused_restart_cannot_claim_the_administrator_or_rewrite_the_roster() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().to_str().unwrap();
+    let args = ["serve", "--listen", "0", "--state-dir", state];
+    let roster = folder.path().join("hub.json");
+    let hooks = folder.path().join("review-hooks.json");
+    std::fs::write(&hooks, b"invalid").unwrap();
+    let mut invalid = administrator();
+    invalid.push(("TETHER_HUB_ADMIN_PASSWORD", "short"));
+    let failed = Running::start(&args, &invalid).err().unwrap();
+    assert!(
+        failed.stderr.contains("at least 8 characters"),
+        "{failed:?}"
+    );
+    assert!(!folder.path().join("hub.sqlite3").exists());
+    let failed = Running::start(&args, &administrator()).err().unwrap();
+    assert!(failed.stderr.contains("review-hooks.json"), "{failed:?}");
+    assert!(!roster.exists());
+    assert!(!folder.path().join("hub.sqlite3").exists());
+
+    std::fs::remove_file(hooks).unwrap();
+    let first = Running::start(&args, &[]).unwrap();
+    let previous = std::fs::read(&roster).unwrap();
+    let failed = Running::start(&args, &administrator()).err().unwrap();
+    assert!(
+        failed.stderr.contains("Another hub is running"),
+        "{failed:?}"
+    );
+    assert!(std::fs::read(&roster).unwrap() == previous);
+    assert_eq!(first.stop().code, Some(0));
+
+    let database = folder.path().join("hub.sqlite3");
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch("PRAGMA user_version=9999")
+        .unwrap();
+    let saved = std::fs::read(&database).unwrap();
+    let failed = Running::start(&args, &administrator()).err().unwrap();
+    assert!(failed.stderr.contains("newer version"), "{failed:?}");
+    let failed = finish(program(
+        Some(folder.path()),
+        &["admin", "init", "--state-dir", state],
+        &[],
+    ));
+    assert!(failed.stderr.contains("newer version"), "{failed:?}");
+    assert!(std::fs::read(&roster).unwrap() == previous);
+    assert!(std::fs::read(&database).unwrap() == saved);
+}
+
+#[test]
+fn setup_preflight_checks_review_hooks_before_writing_state() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let password = home.path().join("password");
+    std::fs::write(&password, PASSWORD).unwrap();
+    std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let url = "https://hooks.example.test/reviews";
+    let private = json!({"url": url, "private": true});
+    for (contents, mode, valid) in [
+        (None, 0o600, true),
+        (Some(json!([private]).to_string()), 0o600, true),
+        (Some("invalid".to_owned()), 0o600, false),
+        (
+            Some(json!(["http://hooks.example.test/reviews"]).to_string()),
+            0o600,
+            false,
+        ),
+        (Some(json!([url, private]).to_string()), 0o600, false),
+        (Some(json!([private]).to_string()), 0o644, false),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let state = folder.path().to_str().unwrap();
+        let hooks = folder.path().join("review-hooks.json");
+        if let Some(text) = &contents {
+            std::fs::write(&hooks, text).unwrap();
+            std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let check = ["config", "check", "--state-dir", state];
+        let init = [
+            "init",
+            "--yes",
+            "--admin-email",
+            "owner@example.test",
+            "--admin-password-file",
+            password.to_str().unwrap(),
+            "--state-dir",
+            state,
+        ];
+        for args in [check.as_slice(), init.as_slice()] {
+            let result = finish(program(Some(home.path()), args, &[]));
+            if valid {
+                assert_eq!(result.code, Some(0), "{result:?}");
+            } else {
+                assert_ne!(result.code, Some(0), "{result:?}");
+                assert!(result.stderr.contains("review-hooks.json"), "{result:?}");
+                assert!(!result.stderr.contains(url));
+                assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+            }
+            assert!(!folder.path().join("hub.sqlite3").exists());
+            assert_eq!(std::fs::read_to_string(&hooks).ok(), contents);
+        }
+        assert_eq!(folder.path().join("hub.json").exists(), valid);
+    }
+}
+
+#[test]
+fn restore_preflight_prevents_setup_or_serve_claiming_an_incomplete_copy() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for missing_main in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("hub");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let state = folder.to_str().unwrap();
+        let main = folder.join("hub.sqlite3");
+        let evidence = if missing_main {
+            let sidecar = folder.join("hub.sqlite3-shm");
+            std::fs::write(&sidecar, b"keep").unwrap();
+            sidecar
+        } else {
+            drop(tether_hub::history::History::open(&folder, 1_800_000_000).unwrap());
+            rusqlite::Connection::open(&main)
+                .unwrap()
+                .execute_batch("ALTER TABLE hosts_seen RENAME COLUMN holding TO lost")
+                .unwrap();
+            main.clone()
+        };
+        let saved = std::fs::read(&evidence).unwrap();
+        let password = home.path().join("password");
+        std::fs::write(&password, PASSWORD).unwrap();
+        std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let setup = finish(program(
+            Some(home.path()),
+            &[
+                "init",
+                "--yes",
+                "--admin-email",
+                "owner@example.test",
+                "--admin-password-file",
+                password.to_str().unwrap(),
+                "--state-dir",
+                state,
+            ],
+            &[],
+        ));
+        assert_eq!(setup.code, Some(1), "{setup:?}");
+        assert!(setup.stderr.contains("hub.sqlite3"), "{setup:?}");
+        let refused = Running::start(
+            &["serve", "--listen", "0", "--state-dir", state],
+            &administrator(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(refused.code, Some(1), "{refused:?}");
+        assert!(refused.stderr.contains("hub.sqlite3"), "{refused:?}");
+        assert!(std::fs::read(&evidence).unwrap() == saved);
+        assert_eq!(main.exists(), !missing_main);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    }
+}
+
+fn refused_state_file(name: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    for existing in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path().to_str().unwrap();
+        let args = ["serve", "--listen", "0", "--state-dir", state];
+        let roster = folder.path().join("hub.json");
+        let previous = existing.then(|| {
+            assert_eq!(Running::start(&args, &[]).unwrap().stop().code, Some(0));
+            std::fs::read(&roster).unwrap()
+        });
+        let bad = folder.path().join(name);
+        std::fs::write(&bad, b"invalid").unwrap();
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let database = folder.path().join("hub.sqlite3");
+        let saved = std::fs::read(&database).ok();
+        let check = finish(program(
+            Some(folder.path()),
+            &["config", "check", "--state-dir", state],
+            &[],
+        ));
+        assert_ne!(check.code, Some(0));
+        assert!(check.stderr.contains(name), "{check:?}");
+        for mut variables in [administrator(), Vec::new()] {
+            // Even without administrator credentials, a start would advertise a new origin.
+            variables.push(("TETHER_HUB_PUBLIC_ORIGIN", "https://fleet.example.test"));
+            let failed = Running::start(&args, &variables).err().unwrap();
+            assert_eq!(failed.code, Some(1));
+            assert!(failed.stderr.contains(name), "{failed:?}");
+            assert!(!failed.stderr.contains(PASSWORD));
+            assert!(std::fs::read(&database).ok() == saved);
+            match &previous {
+                Some(bytes) => assert!(&std::fs::read(&roster).unwrap() == bytes),
+                None => assert!(!roster.exists()),
+            }
+        }
+        std::fs::remove_file(bad).unwrap();
+        let retry = Running::start(&args, &administrator()).unwrap();
+        assert_eq!(retry.stop().code, Some(0));
+        assert!(roster.is_file());
+    }
+}
+
+#[test]
+fn pool_preflight_checks_the_current_requirement_before_serving() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().to_str().unwrap();
+    let check = ["config", "check", "--state-dir", state];
+    let serve = ["serve", "--listen", "127.0.0.1:0", "--state-dir", state];
+    assert_eq!(
+        finish(program(Some(folder.path()), &check, &[])).code,
+        Some(0)
+    );
+    let required = [("TETHER_HUB_REQUIRE_DEVICE_POOLS", "")];
+    let stopped = Running::start(&serve, &required).err().unwrap();
+    assert!(stopped.stderr.contains("device-pools.json"), "{stopped:?}");
+    let checked = finish(program(Some(folder.path()), &check, &required));
+    assert_ne!(checked.code, Some(0));
+    assert!(checked.stderr.contains("device-pools.json"), "{checked:?}");
+    assert!(!folder.path().join("hub.sqlite3").exists());
+    assert!(!folder.path().join("hub.json").exists());
+    std::fs::write(folder.path().join("device-pools.json"), "[]").unwrap();
+    assert_eq!(
+        finish(program(Some(folder.path()), &check, &required)).code,
+        Some(0)
+    );
+    assert_eq!(
+        Running::start(&serve, &required).unwrap().stop().code,
+        Some(0)
+    );
+}
+
+#[test]
+fn invalid_sessions_leave_the_roster_untouched() {
+    refused_state_file("sessions.json");
+}
+
+#[test]
+fn invalid_launch_defaults_leave_the_roster_untouched() {
+    refused_state_file("launch-defaults.json");
+}
+
+#[test]
+fn invalid_proxy_settings_leave_the_roster_untouched() {
+    refused_state_file("sign-in-proxy.json");
+}
+
+#[tokio::test]
+async fn a_long_state_path_still_belongs_to_one_hub_until_shutdown() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().join("long".repeat(30));
+    let args = [
+        "serve",
+        "--listen",
+        "0",
+        "--state-dir",
+        state.to_str().unwrap(),
+    ];
+    let first = Running::start(&args, &[]).unwrap();
+    assert!(
+        first
+            .log
+            .iter()
+            .any(|line| line.contains("too long for the status socket"))
+    );
+    let roster = state.join("hub.json");
+    let previous = std::fs::read(&roster).unwrap();
+    let failed = Running::start(&args, &administrator()).err().unwrap();
+    assert_eq!(failed.code, Some(1));
+    assert!(
+        failed.stderr.contains("Another hub is running"),
+        "{failed:?}"
+    );
+    assert!(std::fs::read(&roster).unwrap() == previous);
+    let account = first.view().get("/api/account", "").await.json();
+    assert_eq!(account["initialized"], false);
+    assert_eq!(first.stop().code, Some(0));
+
+    let retry = Running::start(&args, &administrator()).unwrap();
+    retry.sign_in().await;
+    assert_eq!(retry.stop().code, Some(0));
+}
+
+#[test]
+fn setup_preflight_uses_the_page_beside_the_installed_program() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    let web = home.path().join("web");
+    let custom = home.path().join("custom");
+    let state = home.path().join("hub");
+    let password = home.path().join("password");
+    std::fs::create_dir(&bin).unwrap();
+    let executable = bin.join("tether-hub");
+    std::fs::copy(env!("CARGO_BIN_EXE_tether-hub"), &executable).unwrap();
+    std::fs::write(&password, PASSWORD).unwrap();
+    std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let run = |args: &[&str], page: Option<&Path>| {
+        let mut command = Command::new(&executable);
+        command
+            .env_clear()
+            .env("HOME", home.path())
+            .args(args)
+            .arg("--state-dir")
+            .arg(&state);
+        if let Some(page) = page {
+            command.env("TETHER_HUB_WEB_ROOT", page);
+        }
+        finish(command)
+    };
+    let check = ["config", "check"];
+    let init = [
+        "init",
+        "--yes",
+        "--admin-email",
+        "owner@example.test",
+        "--admin-password-file",
+        password.to_str().unwrap(),
+    ];
+
+    // A hub can run without a page. Once discovered, its index must belong to that page.
+    assert_eq!(run(&check, None).code, Some(0));
+    std::fs::create_dir(&custom).unwrap();
+    std::fs::write(custom.join("index.html"), b"custom page").unwrap();
+    std::fs::create_dir(&web).unwrap();
+    let index = web.join("index.html");
+    symlink(custom.join("index.html"), &index).unwrap();
+    for (args, code) in [(check.as_slice(), 1), (init.as_slice(), 2)] {
+        let failed = run(args, None);
+        assert_eq!(failed.code, Some(code), "{failed:?}");
+        assert!(failed.stderr.contains("index.html"), "{failed:?}");
+        assert!(!state.exists());
+    }
+    // A chosen root takes precedence over the unusable bundled page.
+    assert_eq!(run(&check, Some(&custom)).code, Some(0));
+    assert_eq!(run(&init, Some(&custom)).code, Some(0));
+    assert!(state.join("hub.json").is_file());
+    std::fs::remove_file(index).unwrap();
+    std::fs::write(web.join("index.html"), b"bundled page").unwrap();
+    assert_eq!(run(&check, None).code, Some(0));
+}
+
+#[test]
+fn config_check_validates_the_mail_configuration_without_sending() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().join("hub");
+    let args = ["config", "check", "--state-dir", state.to_str().unwrap()];
+    let mut env = vec![
+        ("TETHER_HUB_PUBLIC_ORIGIN", "https://fleet.example.com"),
+        ("TETHER_HUB_SMTP_HOST", "relay.example.test"),
+    ];
+    let invalid = finish(program(Some(folder.path()), &args, &env));
+    assert!(invalid.stderr.contains("SMTP"), "{invalid:?}");
+    env.push(("TETHER_HUB_SMTP_FROM", "hub@example.test"));
+    let valid = finish(program(Some(folder.path()), &args, &env));
+    assert_eq!(valid.code, Some(0), "{valid:?}");
+    assert!(!state.exists());
+}
+
+#[test]
+fn admin_init_preflight_leaves_a_missing_folder_absent() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("hub");
+    let state = folder.to_str().unwrap();
+    let args = ["admin", "init", "--state-dir", state];
+    let required = [("TETHER_HUB_REQUIRE_DEVICE_POOLS", "")];
+    let refused = finish(program(Some(home.path()), &args, &required));
+    assert_eq!(refused.code, Some(1), "{refused:?}");
+    assert!(refused.stderr.contains("device-pools.json"), "{refused:?}");
+    assert!(!folder.exists());
+
+    // Even when no policy is required, the terminal check precedes folder creation.
+    let stopped = finish(program(Some(home.path()), &args, &[]));
+    assert_eq!(stopped.code, Some(1), "{stopped:?}");
+    assert!(
+        stopped.stderr.contains("interactive terminal"),
+        "{stopped:?}"
+    );
+    assert!(!folder.exists());
+
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("device-pools.json"), "[]").unwrap();
+    let retry = finish(program(Some(home.path()), &args, &required));
+    assert_eq!(retry.code, Some(1), "{retry:?}");
+    assert!(retry.stderr.contains("interactive terminal"), "{retry:?}");
+    assert_eq!(files_in(&folder), ["device-pools.json"]);
+
+    // Use the unattended setup command to create the first administrator on the repaired folder.
+    let password = home.path().join("password");
+    std::fs::write(&password, PASSWORD).unwrap();
+    std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let setup = finish(program(
+        Some(home.path()),
+        &[
+            "init",
+            "--yes",
+            "--admin-email",
+            "owner@example.test",
+            "--admin-password-file",
+            password.to_str().unwrap(),
+            "--state-dir",
+            state,
+        ],
+        &required,
+    ));
+    assert_eq!(setup.code, Some(0), "{setup:?}");
+    assert!(folder.join("hub.json").is_file());
+}
+
+#[test]
+fn admin_init_preflight_preserves_restored_folder_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("hub");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let mode = || std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+    let args = ["admin", "init", "--state-dir", folder.to_str().unwrap()];
+    let database = folder.join("hub.sqlite3");
+    drop(tether_hub::history::History::open(&folder, 1_800_000_000).unwrap());
+    let compatible = std::fs::read(&database).unwrap();
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch("PRAGMA user_version=9999")
+        .unwrap();
+    let newer = std::fs::read(&database).unwrap();
+    let refused = finish(program(Some(home.path()), &args, &[]));
+    assert_eq!(refused.code, Some(1), "{refused:?}");
+    assert!(refused.stderr.contains("newer version"), "{refused:?}");
+    assert_eq!(mode(), 0o750);
+    assert_eq!(files_in(&folder), ["hub.sqlite3"]);
+    assert!(std::fs::read(&database).unwrap() == newer);
+
+    std::fs::write(&database, &compatible).unwrap();
+    let retry = finish(program(Some(home.path()), &args, &[]));
+    assert_eq!(retry.code, Some(1), "{retry:?}");
+    assert!(retry.stderr.contains("interactive terminal"), "{retry:?}");
+    assert_eq!(mode(), 0o750);
+    assert_eq!(files_in(&folder), ["hub.sqlite3"]);
+    assert!(std::fs::read(&database).unwrap() == compatible);
+}
+
+#[test]
 fn admin_init_needs_a_terminal_and_changes_nothing_without_one() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let state = state_folder("admin-init");

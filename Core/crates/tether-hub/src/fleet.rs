@@ -24,6 +24,7 @@ use tether_hub_link::protocol::{
     LoadReport, MemberRef, WorkerBackend, WorkerPreparation,
 };
 use tether_hub_link::refusal::Code;
+use tether_service::environment::REQUIRE_DEVICE_POOLS;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_util::sync::CancellationToken;
@@ -1447,6 +1448,26 @@ pub(crate) fn environment_value(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+pub(crate) fn pools_required() -> bool {
+    std::env::var_os(REQUIRE_DEVICE_POOLS).is_some()
+}
+
+/// Use the same parser as the running hub before setup or a database upgrade.
+pub(crate) fn check_pools(folder: &std::path::Path, required: bool) -> Result<(), String> {
+    use std::io::ErrorKind;
+
+    pools::Pools::load(folder, required)
+        .map(|_| ())
+        .map_err(|error| match error.kind() {
+            ErrorKind::NotFound if required => format!(
+                "{REQUIRE_DEVICE_POOLS} is set. Restore {} in the hub's state folder.",
+                pools::FILE
+            ),
+            ErrorKind::InvalidData => error.to_string(),
+            _ => crate::store::failed("read", &folder.join(pools::FILE), error).to_string(),
+        })
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -1525,10 +1546,7 @@ impl Shared {
             updates: Default::default(),
             build_reads: crate::shares::Shares::new(BUILD_READS_EACH, BUILD_READS),
             inspections: crate::inspections::Inspections::new(INSPECTIONS_EACH_MAC, INSPECTIONS),
-            pools: Mutex::new(pools::live::Live::start(
-                state.path(),
-                std::env::var_os("TETHER_HUB_REQUIRE_DEVICE_POOLS").is_some(),
-            )?),
+            pools: Mutex::new(pools::live::Live::start(state.path(), pools_required())?),
             looks: Mutex::new(retiring::Looks::starting(
                 history.last_seen().into_values(),
                 now(),
@@ -1698,13 +1716,6 @@ impl Shared {
         }
     }
 
-    /// Reads `launch-defaults.json` as the hub starts.
-    pub(crate) fn start_launch_defaults(&self) -> Result<(), String> {
-        *lock(&self.launch_defaults) =
-            crate::launch_defaults::Live::start(self.state.path(), environment_value)?;
-        Ok(())
-    }
-
     /// The launch defaults in force.
     pub(crate) fn launch_defaults(&self) -> Arc<crate::launch_defaults::Defaults> {
         lock(&self.launch_defaults).current()
@@ -1746,6 +1757,33 @@ impl Shared {
     }
 
     // MARK: The fleet file
+
+    /// The last step before serving. Publish the origin and, if requested, the first
+    /// administrator together under the lock held since startup checked the roster.
+    pub(crate) fn publish_startup(
+        &mut self,
+        guard: crate::store::Lock,
+        fleet: Fleet,
+        defaults: crate::launch_defaults::Live,
+    ) -> std::io::Result<()> {
+        self.state.save_locked(&guard, &fleet)?;
+        let fingerprint = self.state.fingerprint();
+        drop(guard);
+        self.launch_defaults = Mutex::new(defaults);
+
+        // No connections yet. Keep only sessions the final roster permits: assigning the
+        // first administrator disables the old invite links.
+        let invites: Vec<&str> = fleet.identities().map(|(key, _)| key).collect();
+        lock(&self.sessions).retain(|_, session| invites.contains(&session.invite.as_str()));
+        self.disconnect_grace
+            .send_replace(fleet.team.disconnect_grace());
+        *lock(&self.registry) = Registry {
+            fleet,
+            fingerprint,
+            refused: false,
+        };
+        Ok(())
+    }
 
     /// Reads `hub.json` again if it changed, then ends what it no longer allows: Macs removed or
     /// given a new token, and sessions whose invite was removed.

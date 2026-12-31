@@ -132,6 +132,9 @@ pub(crate) fn place(
     }
     let origin = public(settings)?;
     let address = SocketAddr::new(bind_address(input)?, origin.port);
+    if address == config.listen {
+        return Err("Give --listen and --https different addresses or ports. The HTTPS port comes from --public-origin.".into());
+    }
     Ok(Some((origin, address)))
 }
 
@@ -232,6 +235,32 @@ impl Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_keeps_http_and_https_on_distinct_sockets() {
+        let settings = Settings::for_folder("state")
+            .with_option("public-origin", "https://fleet.example.test:48640")
+            .with_option("listen", "127.0.0.1:48640");
+        let check = |settings: Settings| {
+            let config = settings.hub_config(None).unwrap();
+            place(&settings, &config)
+        };
+        assert!(check(settings.clone()).unwrap().is_none());
+        assert!(
+            check(settings.clone().with_option("https", "10.0.0.12"))
+                .unwrap()
+                .is_some()
+        );
+        let same_ip = settings.with_option("https", "127.0.0.1");
+        assert!(
+            check(same_ip.clone().with_option("listen", "127.0.0.1:48641"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            matches!(check(same_ip), Err(error) if error.contains("--listen") && error.contains("--https"))
+        );
+    }
 
     #[test]
     fn explicitly_selected_interfaces_only() {

@@ -79,9 +79,24 @@ With `--https`, the hub cannot start before it has a certificate. `init` then of
 refuses `--service`; its next steps are the [certificate](fleet-access.md) and the command that
 installs the service.
 
-**When it stops halfway.** Until you agree to the plan, stopping leaves nothing behind. After that, run the same
-command again: it says that an earlier setup did not finish, and continues. The administrator is
-created first, so no state in between lets somebody else claim the hub.
+**When it stops halfway.** Until you agree to the plan, stopping leaves nothing behind.
+After that, run `init` again to continue the unfinished setup. The administrator is created
+first, so no state in between lets somebody else claim the hub.
+
+When completing a hub made by `tether lend`, leave off `--force` on both the first attempt
+and any retry. Once the administrator is assigned, `--force` can replace the existing
+settings. Without it, a retry keeps those settings. Give the same options again for any
+changes you intended.
+
+If `settings.json` is a symbolic link or belongs to someone else, even `--force` stops
+before creating the administrator. Check the folder and its owner before retrying.
+The hub checks the restored roster, sessions, sign-in proxy and launch defaults
+before it opens or upgrades the database. If a file is invalid, check that the
+backup is complete and belongs to this hub before trying setup again.
+Setup checks the limits it will save independently of the current shell. For example,
+if the default booking is two hours, give `--lease-default 2h --lease-max 3h` together.
+An environment variable that raises the maximum for one shell leaves the saved
+default too long for other starts. If you give `--web-root`, build the page first.
 
 **A hub that is set up already** is refused and left as it is. `--force` replaces its settings file
 alone, with the settings you give now and no others. The old file stays beside the new one as
@@ -139,6 +154,10 @@ Run `install` again with other options to update the unit; it waits for the runn
 finish its cleanup, then starts the new one. When the update does not come up, the old unit is put
 back and started again, or left stopped if you had stopped it. `start` and `restart` wait for the
 same answer, and a `restart` that finds the options no longer work leaves the service running.
+
+A hub service needs a fixed HTTP port for its health check, including when it also serves
+HTTPS. Leave `--listen` at its default or choose a port from 1 to 65535. For a temporary
+port, run `tether hub serve --listen 127.0.0.1:0` in a terminal and use the address it prints.
 
 For a Mac that only serves devices, [`tether join`](fleet-macs.md#join-with-one-command) asks what to
 offer and installs the service itself. With options of your own:
@@ -202,6 +221,16 @@ A second hub or Mac on the same account needs its own state folder; `--state-dir
 services apart, and the commands that act on one take the same `--state-dir`. For a hub installed
 with `--join`, only the hub's `--state-dir` counts: `--mac-state-dir` moves the Mac's own state but
 does not make it another service.
+
+The hub holds a lock on its state folder until shutdown. A second `serve` on that folder
+stops even if it uses a different port or the path is too long for the local status socket.
+First setup with `init --service` checks the same lock before creating the administrator.
+Stop an older hub before upgrading. Earlier versions may hold only a status socket.
+If `hub.sock` exists and its path is too long to check, startup stops. Use a shorter
+path to the same folder. Without that socket, a long path still works but local
+`status` cannot reach the running hub. Roster commands use their own short lock.
+At shutdown the hub leaves a replacement status or tunnel socket in place.
+Check which process owns an unexpected listener before removing anything.
 
 On macOS the program writes its own log, `~/Library/Logs/Tether/hub.log` (and `mac.log`,
 `workers.log`), keeping 10 MiB and one older file. On Linux the journal keeps it
@@ -427,13 +456,75 @@ next one passes a restore rehearsal. A backup taken during an upgrade alone give
 
 Before starting a restored hub, compare file counts, sizes and checksums with the stopped source.
 A readable database alone can still be missing builds. If the copy is incomplete, keep it aside
-and use the previous verified snapshot. For a rehearsal, work on a fresh copy with outbound
-traffic blocked and a loopback listener. Never point two hubs at the same folder.
+and use the previous verified snapshot. A newer or unrecognized database schema stops setup
+and startup. Check the state folder, use a compatible hub version or restore a complete snapshot
+from before the upgrade.
+
+Restore `hub.sqlite3` and any accompanying `-wal`, `-shm` and `-journal` files together as
+independent copies. The hub refuses symbolic links and hard links to these files. A hard
+link would let a database upgrade change the backup even in a separate folder. If any of these
+side files exist without `hub.sqlite3`, setup and startup stop before creating a database.
+For the recorded schema version, the hub checks required columns, types, defaults,
+whether values may be null, primary and unique keys, and the names and tables of
+required triggers. It checks column order where a write supplies values by position.
+An extra column that needs a value the hub cannot supply can prevent a restore.
+The checks do not verify trigger bodies or detect missing individual records and files.
+A folder with no database or side files still works for a new hub.
+
+The hub checks `sessions.json`, `launch-defaults.json` and the required launch variables
+before upgrading the database. A refusal during these checks leaves `hub.json` and
+`hub.sqlite3` unchanged. Correct the problem in the restored copy or its environment and retry.
+
+After these checks, the hub can upgrade the database, remove expired builds and recordings,
+and disable unapproved review hooks before saving the public origin and any first administrator
+supplied through the environment. If the disk fills or startup stops during that save, the
+database upgrade can remain in place. The roster in `hub.json` may be the old or the new one.
+
+Keep the hub isolated. Check the roster, resolve the disk problem and retry with the same hub
+version. Verify the administrator and public origin before reconnecting. To roll back or if
+the copy is in doubt, set it aside and restore the entire verified pre-upgrade snapshot into
+an empty folder with its matching hub version. Keep the original snapshot untouched.
+
+For a rehearsal use a disposable account on an isolated machine with only loopback networking.
+Block inbound and outbound traffic before making the copy. Never point two hubs at the same
+folder. On macOS, start with a fresh private folder and the verified binary for this snapshot.
 
 ```sh
-ditto /Volumes/Backup/tether-hub-2026-01-31 ~/restore-test
-tether hub serve --listen 48641 --state-dir ~/restore-test
+umask 077
+drill=$(mktemp -d "$HOME/restore-test.XXXXXXXX") &&
+state="$drill/hub" &&
+ditto /Volumes/Backup/tether-hub-2026-01-31 "$state"
 ```
+
+Stop on any error. Verify the copy against the snapshot before changing it. Check ownership and
+reject unexpected links or special files. A loopback HTTP listener alone still allows a separate
+HTTPS listener or SSH tunnel. In the same shell, remove those settings from the **copy** and set
+aside integrations. The rehearsal uses a clean environment without the original mail,
+proxy or administrator variables. Set aside launch defaults too, since they can depend on
+variables supplied by the original service. Removing an optional setting that was never set is safe.
+
+```sh
+(
+  set -eu
+  program=$(command -v tether)
+  case "$program" in /*) ;; *) exit 1 ;; esac
+  rehearsal_hub() {
+    env -i HOME="$drill" PATH=/usr/bin:/bin "$program" hub "$@" --state-dir "$state"
+  }
+  for file in alerts.json review-hooks.json sign-in-proxy.json launch-defaults.json; do
+    if [ -f "$state/$file" ]; then mv "$state/$file" "$drill/"; fi
+  done
+  rehearsal_hub config set listen 127.0.0.1:48641
+  for key in admission-command web-root https tunnel trusted-proxies public-origin; do
+    rehearsal_hub config unset "$key"
+  done
+  rehearsal_hub config check
+  rehearsal_hub serve --listen 127.0.0.1:48641
+)
+```
+
+Keep the rehearsal offline throughout. Stop it with Control-C and discard the private copy and
+its set-aside files when done. Use the original verified snapshot for an actual restore.
 
 To restore, stop the hub, move its state folder aside, copy the backup to the same place and start
 it. Changes made since the backup are gone, and whatever was revoked since then works again.
@@ -463,8 +554,8 @@ Scripts/heavy.sh node --test --test-name-pattern='offline snapshot' Scripts/test
 ```
 
 The rehearsal compares the files of a stopped hub with the snapshot and rejects an incomplete
-copy. It also checks that a newer synthetic schema prevents startup. After restoring to an empty
-folder, it checks SQLite integrity, app and build counts, downloaded build bytes and two members'
+copy. A newer synthetic schema must stop startup and leave the roster unchanged. After restoring
+to an empty folder, it checks SQLite integrity, app and build counts, downloaded build bytes and two members'
 access. The earlier role, token, invitation and password reset return with the snapshot. The
 test reconciles them and checks them again after a restart. It scans the small fixture for literal
 test credentials.

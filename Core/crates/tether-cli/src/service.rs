@@ -682,6 +682,72 @@ mod tests {
         assert!(!problem.message().is_empty());
     }
 
+    #[test]
+    fn service_preflight_uses_the_page_beside_the_installed_hub() {
+        use tether_service::manager::fake::Fake;
+        use tether_service::ops::Context;
+        use tether_service::unit::Installed;
+        use tether_service::{Home, Identity, Platform};
+
+        let bench = Bench::new();
+        let root = bench.folder.path();
+        let fake = Fake::new();
+        let context = Context {
+            platform: Platform::Launchd,
+            home: Home {
+                home: root.to_owned(),
+                config_home: None,
+                state_home: None,
+            },
+            identity: Identity::release(),
+            system: &fake,
+            user: "someone".into(),
+            command: "tether service".into(),
+        };
+        let good = root.join("bin/tether");
+        let bad = root.join("other/bin/tether-hub");
+        for program in [&good, &bad] {
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(program, "").unwrap();
+        }
+        // The other installation has an index, but it points outside its page folder.
+        std::fs::create_dir(root.join("other/web")).unwrap();
+        std::os::unix::fs::symlink("../../web/index.html", root.join("other/web/index.html"))
+            .unwrap();
+        let state = root.join("hub");
+        let mut installed = Installed {
+            program: bad.clone(),
+            arguments: strings(&["serve", "--state-dir", &bench.path("hub")]),
+            ..Installed::default()
+        };
+        let Err(denied) = service::sign(&context, Kind::Hub, &installed, &prepare_here) else {
+            panic!("the installed hub would reject its bundled page at startup");
+        };
+        assert!(denied.contains("index.html"), "{denied}");
+        assert!(!state.exists());
+
+        installed
+            .arguments
+            .extend(strings(&["--web-root", &bench.path("web")]));
+        service::sign(&context, Kind::Hub, &installed, &prepare_here).unwrap();
+
+        // In the other direction a broken page beside the controlling command is immaterial.
+        installed.program = good;
+        installed.arguments = strings(&["hub", "serve", "--state-dir", &bench.path("hub")]);
+        service::sign(
+            &context,
+            Kind::Hub,
+            &installed,
+            &|kind, options, situation| {
+                let settings = tether_hub::command::Settings::for_folder(&state);
+                tether_hub::service::check(settings, &bad, situation)?;
+                prepare_here(kind, options, situation)
+            },
+        )
+        .unwrap();
+        assert!(fake.calls().is_empty());
+    }
+
     /// A folder with a stand-in daemon, a web root and room for the hub's state.
     struct Bench {
         folder: tempfile::TempDir,
@@ -714,7 +780,11 @@ mod tests {
             }
         }
 
-        fn joined_hub(&self, situation: &Situation) -> Result<Prepared<'static>, Problem> {
+        fn joined_hub(
+            &self,
+            situation: &Situation,
+            listen: &str,
+        ) -> Result<Prepared<'static>, Problem> {
             let options = strings(&[
                 "--join",
                 "--state-dir",
@@ -724,7 +794,7 @@ mod tests {
                 "--web-root",
                 &self.path("web"),
                 "--listen",
-                "127.0.0.1:0",
+                listen,
             ]);
             prepare(Kind::Hub, &options, situation, &self.variable())
         }
@@ -736,7 +806,9 @@ mod tests {
     #[test]
     fn a_joined_hub_is_planned_as_its_mac_would_start() {
         let bench = Bench::new();
-        let prepared = bench.joined_hub(&Situation::default()).unwrap();
+        let prepared = bench
+            .joined_hub(&Situation::default(), "127.0.0.1:48640")
+            .unwrap();
         let expected = strings(&[
             "hub",
             "serve",
@@ -748,7 +820,7 @@ mod tests {
             "--web-root",
             &bench.path("web"),
             "--listen",
-            "127.0.0.1:0",
+            "127.0.0.1:48640",
             "--detached",
         ]);
         assert_eq!(prepared.arguments, expected);
@@ -764,7 +836,7 @@ mod tests {
             system: true,
             ..Situation::default()
         };
-        let problem = failure(bench.joined_hub(&system));
+        let problem = failure(bench.joined_hub(&system, "127.0.0.1:48640"));
         assert!(matches!(problem, Problem::Usage(_)), "{problem:?}");
         assert!(problem.message().contains("without --join"), "{problem:?}");
     }
@@ -898,9 +970,14 @@ mod tests {
             print_only: true,
             ..Situation::default()
         };
-        bench.joined_hub(&print).unwrap();
+        bench.joined_hub(&print, "127.0.0.1:0").unwrap();
         assert!(!bench.folder.path().join("hub").exists());
-        bench.joined_hub(&Situation::default()).unwrap();
+        // Only activation needs the fixed port that the service manager checks.
+        let local = Situation::default();
+        let problem = failure(bench.joined_hub(&local, "127.0.0.1:0"));
+        assert!(problem.message().contains("--listen"), "{problem:?}");
+        assert!(!bench.folder.path().join("hub").exists());
+        bench.joined_hub(&local, "127.0.0.1:48640").unwrap();
         assert!(bench.folder.path().join("hub").is_dir());
     }
 

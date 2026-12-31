@@ -608,13 +608,16 @@ impl Settings {
         listen_address(self.get("listen"))
     }
 
+    /// The state folder's path, without creating it or making it private.
+    fn state_folder(&self) -> Result<&Path, String> {
+        self.state_dir.as_deref().ok_or_else(|| {
+            format!("Give a folder for the hub's state with --state-dir or {STATE_DIR_VARIABLE}.")
+        })
+    }
+
     /// The state folder, opened.
     pub fn open_state(&self) -> Result<StateDir, String> {
-        let Some(folder) = &self.state_dir else {
-            return Err(format!(
-                "Give a folder for the hub's state with --state-dir or {STATE_DIR_VARIABLE}."
-            ));
-        };
+        let folder = self.state_folder()?;
         StateDir::open(folder).map_err(|error| {
             format!(
                 "Could not open the state folder {}: {error}. The hub needs a folder it can write to; choose one with --state-dir.",
@@ -626,11 +629,7 @@ impl Settings {
     /// The configuration `serve` starts a hub with. `executable` is the running program, beside
     /// whose `bin/` folder the browser page is looked for when no folder is given.
     pub fn hub_config(&self, executable: Option<&Path>) -> Result<HubConfig, String> {
-        let Some(state_dir) = self.state_dir.clone() else {
-            return Err(format!(
-                "Give a folder for the hub's state with --state-dir or {STATE_DIR_VARIABLE}."
-            ));
-        };
+        let state_dir = self.state_folder()?.to_path_buf();
         // Every value is checked the way the option checks it, wherever it came from.
         for setting in TABLE {
             if let Some((value, label)) = self.text_and_label(setting.key) {
@@ -720,12 +719,13 @@ pub async fn start(settings: &Settings, executable: Option<&Path>) -> Result<Hub
     let config = settings.hub_config(executable)?;
     let public = crate::check_config(&config).map_err(|error| error.to_string())?;
     let mailer = crate::mail::configured(public.as_ref())?;
-    let https = crate::access::listener::prepare(settings, &config).await?;
+    let mut administrator = None;
     let email = std::env::var_os("TETHER_HUB_ADMIN_EMAIL");
     let password = std::env::var_os("TETHER_HUB_ADMIN_PASSWORD");
     if email.is_some() || password.is_some() {
-        let state = settings.open_state()?;
-        let fleet = state.load().map_err(|error| error.to_string())?;
+        // Only the roster decides whether these variables apply. Check all saved
+        // files once the hub has claimed its folder, as for a start without them.
+        let fleet = StateDir::load_at(&config.state_dir).map_err(|error| error.to_string())?;
         if open_owner::awaits_administrator(&fleet) {
             let (Some(email), Some(password)) = (
                 email.as_deref().and_then(|value| value.to_str()),
@@ -736,21 +736,34 @@ pub async fn start(settings: &Settings, executable: Option<&Path>) -> Result<Hub
                         .into(),
                 );
             };
-            open_owner::set_up(&state, email, password).map_err(for_the_operator)?;
+            // Refuse bad credentials before starting any listener. Only the hub that
+            // actually takes this folder may assign its first administrator.
+            crate::accounts::address(email).map_err(for_the_operator)?;
+            crate::accounts::check_password(password).map_err(for_the_operator)?;
+            administrator = Some((email, password));
         }
     }
+    let https = crate::access::listener::prepare(settings, &config).await?;
     let tunnel = crate::access::tunnel::prepare(settings).await?;
-    Hub::start_with_services(config, crate::MAX_CONNECTIONS, mailer, https, tunnel)
-        .await
-        .map_err(|error| error.to_string())
+    Hub::start_with_services(
+        config,
+        crate::MAX_CONNECTIONS,
+        mailer,
+        https,
+        tunnel,
+        administrator,
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
-fn initialize_admin(state: &StateDir) -> Result<(), String> {
+fn initialize_admin(settings: &Settings) -> Result<(), String> {
     use crate::prompt::Ask;
+    let folder = settings.state_folder()?;
+    let fleet = crate::check_saved_state(folder)?;
     let Some(mut terminal) = crate::prompt::Terminal::open() else {
         return Err("Run admin init in an interactive terminal on the hub machine.".into());
     };
-    let fleet = state.load().map_err(|error| error.to_string())?;
     if !open_owner::awaits_administrator(&fleet) {
         return Err(crate::accounts::Error::Initialized.to_string());
     }
@@ -761,7 +774,15 @@ fn initialize_admin(state: &StateDir) -> Result<(), String> {
     }
     let email = terminal.line("Administrator email: ")?;
     let password = terminal.hidden("Password (at least 8 characters): ")?;
-    open_owner::set_up(state, &email, &password).map_err(for_the_operator)
+    // The operator could have spent some time at either prompt. Check again before
+    // open_state creates the folder or changes its permissions.
+    let current = crate::check_saved_state(folder)?;
+    if !open_owner::awaits_administrator(&current) {
+        return Err(crate::accounts::Error::Initialized.to_string());
+    }
+    crate::accounts::address(&email).map_err(for_the_operator)?;
+    crate::accounts::check_password(&password).map_err(for_the_operator)?;
+    open_owner::set_up(&settings.open_state()?, &email, &password).map_err(for_the_operator)
 }
 
 /// An account error as the hub machine's operator reads it: a failure to save names the file
@@ -811,7 +832,7 @@ pub async fn run(
         // It may install a service, which only the program itself knows how to describe.
         Command::Init(_) => Err(format!("Run {program} init as a command of its own.")),
         Command::AdminInit => {
-            initialize_admin(&settings.open_state()?)?;
+            initialize_admin(settings)?;
             writeln!(out, "Administrator created. Sign in on the fleet page.")
                 .map_err(|error| error.to_string())
         }
@@ -1056,15 +1077,15 @@ fn config_command(
         // What `serve` checks before it takes an address: each value, how they go together, and
         // the files they name.
         let settings = settings.clone().with_file()?;
-        let hub = settings.hub_config(None)?;
-        crate::check_config(&hub).map_err(|error| error.to_string())?;
+        let hub = settings.hub_config(std::env::current_exe().ok().as_deref())?;
+        let public = crate::check_setup(&hub)?;
+        let fleet = crate::check_saved_state(folder)?;
+        crate::mail::configured(public.as_ref())?;
         crate::access::listener::ready(&settings, &hub)?;
         crate::access::tunnel::check_files(&settings)?;
         // The pools name Macs by ID, and nothing else says when such a Mac has left the fleet.
         let rows = if folder.join("device-pools.json").exists() {
-            let fleet = settings.open_state()?.load();
-            fleet
-                .and_then(|fleet| crate::fleet::retiring::rows_without_a_mac(folder, &fleet))
+            crate::fleet::retiring::rows_without_a_mac(folder, &fleet)
                 .map_err(|error| error.to_string())?
         } else {
             Vec::new()
@@ -1744,6 +1765,30 @@ mod tests {
         }
         let wrong = folder.settings().with_file().map(|_| ());
         assert!(wrong.unwrap_err().contains("settings.json"));
+    }
+
+    #[test]
+    fn setup_preflight_checks_the_configured_page_and_the_database() {
+        let folder = Folder::new("setup-preflight");
+        let page = tempfile::tempdir().unwrap();
+        folder
+            .set("web-root", page.path().to_str().unwrap())
+            .unwrap();
+        let error = folder.config(Config::Check).unwrap_err();
+        assert!(error.contains("index.html"), "{error}");
+        std::fs::write(page.path().join("index.html"), "device page").unwrap();
+        folder.config(Config::Check).unwrap();
+
+        let database = folder.0.join(crate::history::DATABASE_FILE);
+        assert!(!database.exists());
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=9999")
+            .unwrap();
+        let before = std::fs::read(&database).unwrap();
+        let error = folder.config(Config::Check).unwrap_err();
+        assert!(error.contains("newer version"), "{error}");
+        assert!(std::fs::read(database).unwrap() == before);
     }
 
     #[test]

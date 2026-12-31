@@ -27,6 +27,9 @@ a path beginning with `/`. Paths may contain letters and numbers from ASCII, `/`
 fragments and IP literals aren't accepted. Don't put secrets in paths: the team can see the URL.
 An invalid list prevents startup. Removing a URL and restarting disables its registration and
 cancels pending deliveries. Restoring approval doesn't re-enable a disabled registration.
+Removing the whole file disables every registration on restart. If the file is a link,
+restore its target before starting the hub. A broken link stops setup and startup so
+the hub can keep the registrations and pending deliveries.
 
 The hub resolves the name for each attempt. It rejects nonpublic addresses, connects directly
 to a checked address on port 443, verifies the server certificate for the approved name and

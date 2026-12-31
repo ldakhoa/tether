@@ -42,6 +42,32 @@ async fn admin(fleet: &Fleet) -> String {
 }
 
 #[tokio::test]
+async fn a_missing_link_target_is_not_a_request_to_disable_review_hooks() {
+    let mut fleet = Fleet::start("review-restore").await;
+    let config = fleet.state_dir.join("review-hooks.json");
+    let target = fleet.state_dir.join("approved.json");
+    std::fs::write(&target, json!([URL]).to_string()).unwrap();
+    std::os::unix::fs::symlink("approved.json", &config).unwrap();
+    fleet.restart().await;
+    let admin = admin(&fleet).await;
+    let created = send(&fleet, &admin, "POST", HOOKS, json!({"url":URL})).await;
+    assert_eq!(created.status, StatusCode::CREATED);
+
+    std::fs::remove_file(&target).unwrap();
+    let error = fleet.try_restart_with(|_| {}).await.unwrap_err();
+    assert!(error.contains("review-hooks.json"), "{error}");
+    std::fs::write(&target, json!([URL]).to_string()).unwrap();
+    fleet.restart().await;
+    assert_eq!(ok(fleet.get(HOOKS, &admin).await)[0]["enabled"], true);
+
+    // Deliberately removing the approval list still disables the registration.
+    std::fs::remove_file(&config).unwrap();
+    fleet.restart().await;
+    assert_eq!(ok(fleet.get(HOOKS, &admin).await)[0]["enabled"], false);
+    fleet.stop().await;
+}
+
+#[tokio::test]
 async fn exact_approval_is_required_and_secrets_stay_private() {
     let mut fleet = Fleet::start("review-hooks").await;
     let admin = admin(&fleet).await;
