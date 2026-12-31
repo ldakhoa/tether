@@ -34,7 +34,7 @@ function Appearance() {
 }
 
 interface SettingsProps {
-  swift: boolean;
+  runnerFrame: boolean;
   target: Simulator;
   onFold: () => void;
   changeDevice: (device: DeviceSize) => void;
@@ -49,13 +49,13 @@ interface SettingsProps {
 }
 
 export function PreviewSettings({
-  swift, target, onFold, changeDevice, landscape, rotate, frame, setFrame, disabled, dimensions, zoomButtons, design,
+  runnerFrame, target, onFold, changeDevice, landscape, rotate, frame, setFrame, disabled, dimensions, zoomButtons, design,
 }: SettingsProps) {
   const device = target.model;
   return (
     <div className="flex flex-1 flex-col gap-2.5 min-h-0 overflow-y-auto thin-scroll pb-2">
       <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Display">
-        {swift ? (
+        {runnerFrame ? (
           <>
             <InfoRow label="Display" value={swiftDisplay(target.search)} />
             <p className="py-2.5 text-[12px] text-secondary">

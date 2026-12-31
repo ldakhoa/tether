@@ -40,7 +40,7 @@ export function startHost(): DemoHostLike {
         })) });
       };
       function add(model: string, name: string) {
-        const sim = simulator('sim-' + crypto.randomUUID(), model, name, source.kind);
+        const sim = simulator('sim-' + crypto.randomUUID(), model, name, source);
         simulators.items.push(sim);
         devices.set(sim.id, new PreviewDevice(sim));
         list();

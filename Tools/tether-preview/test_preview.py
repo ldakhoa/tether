@@ -64,6 +64,33 @@ class SwiftRunnerTests(unittest.TestCase):
                 preview.swift_snapshot(3211, BUILD)
 
 
+class LaunchTests(unittest.TestCase):
+    def test_portal_uses_browser_and_loopback_keeps_live(self):
+        for options, mode, device in (
+            ([], "live", "iphone-duo"),
+            (["--portal-status", "status"], "browser", "iphone-duo"),
+            (["--browser", "--device", "ipad"], "browser", "ipad"),
+            (["--live", "--portal-status", "status"], "live", "iphone-duo"),
+            (["--direct"], "direct", None),
+        ):
+            with self.subTest(options=options):
+                args = preview.parse_args(["--demo", *options])
+                self.assertEqual((args.mode, args.device), (mode, device))
+
+    def test_agent_stays_on_loopback_live_and_only_one_mode_can_run(self):
+        for options, reason in (
+            (["--browser", "--agent"], "Use --agent with --live"),
+            (["--portal-status", "status", "--agent"], "loopback-only"),
+            (["--live", "--portal-status", "status", "--agent"], "loopback-only"),
+            (["--browser", "--live"], "not allowed with argument"),
+        ):
+            with self.subTest(options=options), patch("sys.stderr", new_callable=io.StringIO) as error:
+                with self.assertRaises(SystemExit) as stopped:
+                    preview.parse_args(["--demo", *options])
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn(reason, error.getvalue())
+
+
 class AppTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -87,6 +114,42 @@ class AppTests(unittest.TestCase):
         other = ("demo", "Lakeside", BUILD, PAGE, preview.HTML_POLICY, None)
         files = preview.responses(bundle, other, None, "iphone-duo")
         self.assertNotIn(f"/builds/{BUILD}/licenses.txt", files)
+
+    def test_browser_window_keeps_the_original_build_and_notices(self):
+        bundle = Mock()
+        bundle.namelist.return_value = []
+        bundle.read.return_value = b"preview"
+        page = b'<!doctype html><head></head><body><iframe scrolling="no" title="App"></iframe></body>'
+        app = ("swift", "Rounds", BUILD, page, preview.SANDBOX, NOTICES)
+        path = f"/builds/{BUILD}/window"
+        files = preview.responses(bundle, app, None, "iphone-duo", browser=True)
+        self.assertEqual(json.loads(files["/preview.json"][0]), {
+            "kind": "swift", "build": BUILD, "name": "Rounds", "device": "duo",
+            "reviewToken": None, "swiftWindow": True,
+        })
+        self.assertEqual(files["/simulator"], (page, "text/html", preview.SANDBOX))
+        self.assertEqual(files[f"/builds/{BUILD}/simulator"], files["/simulator"])
+        self.assertEqual(files["/licenses.txt"], (NOTICES, "text/plain", preview.SANDBOX))
+        self.assertEqual(files[path][1:], ("text/html", preview.SANDBOX))
+        self.assertEqual(files[path][0].replace(preview.WINDOW_STYLE, b""), page)
+        self.assertNotIn("/window", files)
+        self.assertNotIn(path, preview.responses(bundle, app, None, "iphone-duo", "live"))
+        self.assertNotIn(path, preview.responses(bundle, app, None, "iphone-duo"))
+
+    def test_browser_window_accepts_implicit_html_head(self):
+        bundle = Mock()
+        bundle.namelist.return_value = []
+        bundle.read.return_value = b"preview"
+        for prefix in (b"<!doctype html>", b"\xef\xbb\xbf\n<!DOCTYPE HTML>", b""):
+            with self.subTest(prefix=prefix):
+                page = prefix + b'<meta charset="utf-8"><title>Viewer</title><iframe></iframe>'
+                app = ("swift", "Rounds", BUILD, page, preview.SANDBOX, NOTICES)
+                files = preview.responses(bundle, app, None, "iphone-duo", browser=True)
+                window = files[f"/builds/{BUILD}/window"][0]
+                self.assertTrue(window.startswith(prefix))
+                self.assertEqual(window.replace(preview.WINDOW_STYLE, b""), page)
+                self.assertEqual(window.count(preview.WINDOW_STYLE), 1)
+                self.assertEqual(files["/simulator"][0], page)
 
     def test_portal_hashes_only_packaged_viewer_code(self):
         bundle = Mock()

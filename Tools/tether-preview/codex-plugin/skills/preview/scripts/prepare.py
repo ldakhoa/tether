@@ -14,12 +14,12 @@ import tempfile
 from zipfile import BadZipFile, ZipFile
 
 REPOSITORY = "https://github.com/ldakhoa/tether.git"
-REVISION = "1486e8d21eb1feff8e958e8bd8ab94387b2f09bd"
+REVISION = "e1adf480323188246080583ada3d65e60a24c353"
 
 
-# Remove this backport when REVISION includes Cloud portal routing.
+# Remove this backport when REVISION includes the in-browser SwiftUI window.
 PORTAL_PATCH = Path(__file__).with_name("portal.patch")
-PATCH_SHA256 = "0fee4afd9b84b8ca0f90894d459b2105e510214523ab117d6f9fa7996432b707"
+PATCH_SHA256 = "6de6175f4a0d9966f4ca9f015e13d6e1d78d7a0d78b9d5d9382126cae74e2078"
 
 
 def digest(data):

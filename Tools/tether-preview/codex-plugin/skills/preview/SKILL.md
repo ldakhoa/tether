@@ -35,8 +35,9 @@ Use the [setup helper](scripts/prepare.py) in **this installed skill**. When the
 skill is only available through a provider, [load its files](references/hosted.md)
 on the Cloud computer first. Explain the first build before running it.
 The helper fetches the public ldakhoa/tether source from GitHub at commit
-`1486e8d21eb1feff8e958e8bd8ab94387b2f09bd`, verifies the revision, applies the
-packaged Cloud routing patch after checking its digest, and runs `make web-preview` with locked dependencies from npm. It needs Git,
+`e1adf480323188246080583ada3d65e60a24c353`, verifies the revision and the
+included browser mode patch, applies the patch and runs `make web-preview`
+with locked dependencies from npm. It needs Git,
 Make, Node.js 22.18+ and pnpm or npm. If pnpm is absent it uses npm to
 run pnpm 10.33.0. These services see ordinary package download requests.
 Never send the user's app to them. Respect the computer's network settings
@@ -45,7 +46,7 @@ and permissions. If setup is blocked, report the missing access or tool.
 Use a fresh private writable cache outside the app for this Cloud task.
 Reuse the same absolute cache path in additional terminals and for edits.
 
-Use a Python 3.10+ interpreter with Playwright and Chromium on this computer.
+Use Python 3.10+ on this computer. Only Tether Live needs Playwright and Chromium.
 Set `skill` to the skill directory, `port` and `build` to the runner's values,
 `name` to the app name, and `device` to `iphone-duo`, `iphone` or `ipad`.
 Prepare Tether before checking the portal. Keep the printed executable path
@@ -63,8 +64,10 @@ printf '%s\n' "$preview"
 ## Choose the viewer address
 
 Prefer an owner-only HTTP preview for **Tether**, separate from the runner.
-Use loopback for a Desktop or local-only request, for reviews or local agent
-access, or when no suitable portal is available. Never change access settings.
+Use `--browser` so the signed-in browser runs the app inside Tether's device
+frame. Taps and animation stay in the tab. Use loopback for a Desktop or
+local-only request, recording, 3D folding, review handoff, local agent access
+or when no suitable portal is available. Never change access settings.
 
 1. Follow Cloud runtime's service preview checks. Get fresh `environment_status`.
    Choose a free, configured owner-only HTTP port (prefer 3000). For edits,
@@ -78,20 +81,26 @@ access, or when no suitable portal is available. Never change access settings.
    from another terminal once the server prints its URL or fails.
 
 ```sh
-exec python3 -I "$preview" --live --swift-port "$port" --build-id "$build" \
+exec python3 -I "$preview" --browser --swift-port "$port" --build-id "$build" \
   --name "$name" --device "$device" --port "$preview_port" --portal-status "$status"
 ```
 
-For loopback, run the command above without `--port` or `--portal-status`.
-Only for loopback launches, add
-`--agent` for requested local agent access or `--reviews` with a fresh private
-directory for review handoff. Keep the terminal ID, viewer port and build ID.
+For Desktop, start Live on a free loopback port. Add `--agent` only for
+requested local agent access or `--reviews` with a fresh private directory
+for review handoff. Keep the terminal ID, viewer port and build ID.
+
+```sh
+exec python3 -I "$preview" --live --swift-port "$port" --build-id "$build" \
+  --name "$name" --device "$device"
+```
 
 ## Show the result
 
-- Check Tether on the viewer port, including the sidebar, inspector and bottom
-  toolbar. Allow two minutes for the app. Test a reversible action and on Duo
-  try **Partially Open**, **Closed**, then **Open**. Verify state survives.
+- Open Tether's root on the viewer port. Check the device frame, sidebar and
+  inspector. Allow two minutes for the app. Try a reversible action and check
+  the resulting state. On Duo choose **Fold**, then **Unfold**. In Live use
+  **Partially Open**, **Closed**, then **Open** on the bottom toolbar.
+  Verify the same app state survives.
 - Recheck portal access before linking. Stop the hosted listener if access
   changes. After wake, check again before relaunching. For a current owner-only
   portal, lead with **Open in Tether** using the exact HTTPS URL from status.

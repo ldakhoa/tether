@@ -24,8 +24,10 @@ builds in `~/.cache/tether/swiftui-web`, or in the folder named by `TETHER_SWIFT
 
 In Codex Cloud with the built-in SwiftUI runner, prefer the
 [private Tether viewer](../README.md#open-a-private-preview-on-mobile).
-Give the owner an **Open in Tether** link after checking the portal. Keep
-the runner on loopback. Use Desktop if no owner-only link is available.
+Keep the runner on loopback. Use `--browser` on Tether's separate owner-only
+port so taps and animation run in the user's tab. Check the app inside
+Tether, then give the owner an **Open in Tether** link. Use Live on Desktop
+if no owner-only link is available or the user needs recording or 3D folding.
 For other Linux environments, follow the steps below.
 
 These steps are for a coding agent on Linux that was asked to build an app and launch it on Tether.

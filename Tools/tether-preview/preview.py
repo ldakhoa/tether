@@ -26,6 +26,15 @@ TETHER_POLICY = (
     "connect-src 'self'; worker-src 'self'; frame-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'"
 )
 SANDBOX = "sandbox allow-scripts; connect-src 'none'; base-uri 'none'; form-action 'none'"
+# Window mode has a toolbar outside the app. Give its space to the app at every
+# display size. Only the sandboxed window gets this stylesheet, never Tether.
+WINDOW_STYLE = b"""<style>
+body.simulator.fluid > .preview-toolbar, body > #controls { display:none !important }
+body.simulator.fluid > .preview-stage {
+  position:fixed !important; inset:0 !important; width:100% !important; height:100% !important;
+  padding:0 !important; margin:0 !important;
+}
+</style>"""
 HTML_POLICY = (
     SANDBOX + "; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; "
     "style-src 'unsafe-inline'; font-src data:; img-src data: blob:; media-src data: blob:"
@@ -140,7 +149,7 @@ def viewer_page(bundle, portal):
     return page, "text/html", policy
 
 
-def responses(bundle, app, review_token, device=None, screen_token=None, agent=None, *, portal=False):
+def responses(bundle, app, review_token, device=None, screen_token=None, agent=None, *, portal=False, browser=False):
     kind, name, build, page, policy, notices = app
     config = {"kind": kind, "name": name, "build": build, "reviewToken": review_token}
     if screen_token:
@@ -151,9 +160,19 @@ def responses(bundle, app, review_token, device=None, screen_token=None, agent=N
         config["device"] = {"iphone": "phone", "iphone-duo": "duo", "ipad": "tablet"}[device]
     files = {
         "/": viewer_page(bundle, portal),
-        "/preview.json": (json.dumps(config).encode(), "application/json", TETHER_POLICY),
         "/simulator": (page, "text/html", policy),
     }
+    if browser and kind == "swift":
+        # Preserve the original snapshot and its notices at their verified URLs.
+        # The extra stylesheet stays in the same opaque sandbox as the runner.
+        # The Cloud runner omits both head tags. Keep standards mode and apply
+        # the style before the viewer measures the available height.
+        doctype = re.match(br"(?:\xef\xbb\xbf)?\s*<!doctype\s+html\s*>", page, re.IGNORECASE)
+        start = doctype.end() if doctype else 0
+        window = b"".join((page[:start], WINDOW_STYLE, memoryview(page)[start:]))
+        files[f"/builds/{build}/window"] = (window, "text/html", policy)
+        config["swiftWindow"] = True
+    files["/preview.json"] = (json.dumps(config).encode(), "application/json", TETHER_POLICY)
     if notices:
         files["/licenses.txt"] = (notices, "text/plain", SANDBOX)
     # A simulator installs a reference to this immutable build. Serving it by
@@ -273,7 +292,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
 def serve(args, bundle):
     app = load_app(args, bundle)
     token = secrets.token_urlsafe(32) if args.reviews else None
-    screen_token = secrets.token_urlsafe(32) if args.live else None
+    screen_token = secrets.token_urlsafe(32) if args.mode == "live" else None
     portal = portal_origin(args.portal_status, args.port)
     address = "0.0.0.0" if portal else "127.0.0.1"
     with ThreadingHTTPServer((address, args.port), PreviewHandler) as server:
@@ -293,7 +312,7 @@ def serve(args, bundle):
         server.screen_token = screen_token
         server.screens = None
         server.agent = None
-        if args.live:
+        if screen_token:
             from render import Screens
             # The renderer always uses our own listener, even for an owner portal.
             server.screens = Screens(app[0], server.build, port, bundle.read("accessibility.js").decode())
@@ -303,7 +322,7 @@ def serve(args, bundle):
                 server.agent = Agent()
                 print(f"Agent socket    {server.agent.path}", flush=True)
             server.files = responses(bundle, app, token, args.device, screen_token, server.agent,
-                                     portal=bool(portal))
+                                     portal=bool(portal), browser=args.mode == "browser")
             print(f"Tether Preview  {url}/", flush=True)
             server.serve_forever()
         finally:
@@ -313,10 +332,7 @@ def serve(args, bundle):
                 server.screens.close()
 
 
-def main():
-    if sys.argv[1:2] == ["mcp"]:
-        from agent import stdio
-        return stdio()
+def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--swift-port", type=int, help="port of the running local SwiftUI preview")
@@ -326,9 +342,11 @@ def main():
     parser.add_argument("--port", type=int, default=0, help="Tether port (default: free loopback port)")
     parser.add_argument("--name", help="app name in the title bar")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--live", action="store_true", default=True,
-                      help="use Tether Live for a trusted app (default, needs Playwright and Chromium)")
-    mode.add_argument("--direct", action="store_false", dest="live",
+    mode.add_argument("--live", dest="mode", action="store_const", const="live",
+                      help="use the Live renderer for recording and local tools (needs Playwright and Chromium)")
+    mode.add_argument("--browser", dest="mode", action="store_const", const="browser",
+                      help="run the app inside Tether's device frame in your browser (default for owner previews)")
+    mode.add_argument("--direct", dest="mode", action="store_const", const="direct",
                       help="embed the app directly in a smaller viewer without a screen provider")
     parser.add_argument("--agent", action="store_true",
                         help="let local agents read, tap and fold the selected Live app through a private socket")
@@ -336,25 +354,35 @@ def main():
                         help="start the selected browser simulator with this build installed")
     parser.add_argument("--reviews", type=Path, help="allow explicit review saves to a private directory")
     parser.add_argument("--portal-status", type=Path, help="fresh private status for an owner-only HTTP preview")
-    args = parser.parse_args()
-    if args.agent and not args.live:
-        parser.error("Use --agent with --live.")
+    args = parser.parse_args(argv)
+    if args.mode is None:
+        args.mode = "browser" if args.portal_status else "live"
     if args.agent and args.portal_status:
         parser.error("Agent access is loopback-only. Use the browser on the Cloud desktop.")
-    if args.live and not args.device:
+    if args.agent and args.mode != "live":
+        parser.error("Use --agent with --live.")
+    if args.mode != "direct" and not args.device:
         args.device = "iphone-duo"
     if (args.swift_port is None) != (args.build_id is None):
         parser.error("Use --swift-port and --build-id together.")
     if ((args.port != 0 and not 1024 <= args.port <= 65535)
             or (args.swift_port is not None and not 1024 <= args.swift_port <= 65535)):
         parser.error("Use ports from 1024 to 65535.")
+    return args
+
+
+def main():
+    if sys.argv[1:2] == ["mcp"]:
+        from agent import stdio
+        return stdio()
+    args = parse_args(sys.argv[1:])
     os.umask(0o077)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         with ZipFile(sys.argv[0]) as bundle:
             serve(args, bundle)
     except (ValueError, OSError, http.client.HTTPException, RecursionError) as error:
-        parser.exit(1, f"Tether Preview: {error}\n")
+        sys.exit(f"Tether Preview: {error}")
     except KeyboardInterrupt:
         pass
 
