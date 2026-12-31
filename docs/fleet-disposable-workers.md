@@ -546,18 +546,39 @@ new preview to finish cleanup.
 
 The supervisor, `worker recover` and `worker empty` have no link to the hub of their own. What they
 find goes into a private file in the pool folder (`.tether-events`), and a worker of the pool that
-is connected takes it to the hub within seconds, whichever slot it runs on. So a failure on a
-parked slot is known when it happens, not when the slot runs a worker again. The file holds at most
-256 events and 256 KiB; the oldest give way, and `worker.events-dropped` says how many. An event
-keeps the time it happened and leaves the file only once it was sent. While no worker of the pool
-is connected, such as after `worker empty`, the events wait there.
+is connected sends the reports, whichever slot it runs on. This lets a worker
+report a failure on a parked slot. The file holds up to 256 events and 256 KiB.
+Save results have reserved space once queued. The oldest ordinary events give
+way first, and `worker.events-dropped` says how many. While no worker of the
+pool is connected, such as after `worker empty`, the events wait there.
+
+If the event file cannot take a save result, the supervisor and recovery commands
+try a second private folder in the same pool, `.tether-save-ends`. It can hold up to
+256 results and 256 KiB. The supervisor retries on its next pass, including after
+a restart. It sends the same result with the same event ID, without saving the
+device again or delaying the release of its slot.
+
+If a worker cannot read the private event file, it leaves that file in place.
+Check the owner and permissions of both folders and their files. Restore private
+access for the worker before retrying. The worker can then send the earlier
+answers and drain the retry file.
+
+Keep the folder with the pool. A full or damaged retry file can prevent a new result
+from reaching disk. If neither write succeeds, a running supervisor can retry from
+memory. That queue holds 256 events and gives save results priority over ordinary
+events. If all 256 entries are save results, it drops the new event and counts
+the loss. Stopping the supervisor or ending a recovery command can lose any
+result that never reached disk. When a worker frees space, the next retry
+moves as many waiting results as fit.
+After a disconnect, check the booking receipt and the version in the pool.
+An empty queue alone does not confirm a save.
 
 [The hub's list of events](fleet-hub.md#recent-hub-events) has them: `device.purged`, `device.purge_failed`,
 `device.recovered`, `device.recovery_failed`, `worker.reconciled`, `cleanup.finished`,
 `warm-pool.target_missed`, `warm-pool.target_met`, `device.foreign`, `device.foreign_state`,
 `device.foreign_ended`, `host.refused` and `host.refusal_ended`. They name the pool by a random ID, the slot by its number, the device by the
 ID the supervisor's records use and the baseline by its name and version, never a folder. Telling
-never holds up a start, a retirement or a clean-up: what cannot be written now is written later.
+does not hold up a start, a retirement or a cleanup.
 
 A worker from before this version leaves the file as it is. A device that was slow to start in a
 worker that ended before its link was up (`device.boot_stalled`) is still told by the next worker on

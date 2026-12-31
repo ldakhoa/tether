@@ -10,9 +10,10 @@
 //! workers never send the same event; a process that ends between sending and removing leaves the
 //! event for the next one, and the hub keeps an id once.
 //!
-//! The file holds at most [`EVENTS`] events and [`BYTES`] bytes. The oldest make room and are
-//! counted, and the count goes to the hub. Nothing here waits longer than [`PATIENCE`] for
-//! another process: a caller that gets [`Busy`] keeps its events and tries again.
+//! The file holds at most [`EVENTS`] events and [`BYTES`] bytes. The oldest ordinary events
+//! make room and are counted. A pool keeps its save answers until the link sends them.
+//! A caller waits at most [`PATIENCE`] for another process. On [`Busy`] it keeps the
+//! events and tries again.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -20,15 +21,16 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use ring::digest::{SHA256, digest};
 use rustix::fs::{
-    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, flock, fstat, mkdirat, openat, renameat,
-    statat,
+    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, flock, fstat, fsync, mkdirat, openat,
+    renameat, statat, unlinkat,
 };
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use crate::baseline::{nonce, private_dir};
-use crate::protocol::{HostEvent, event_word};
+use crate::protocol::{HostEvent, HostEventKind, event_word};
 
 /// The most events a spool holds.
 pub const EVENTS: usize = 256;
@@ -38,6 +40,8 @@ pub const BYTES: usize = 256 << 10;
 pub const PATIENCE: Duration = Duration::from_millis(100);
 /// The folder in a worker pool. Tether's own names there begin with `.tether-`.
 const IN_POOL: &str = ".tether-events";
+/// A private retry file for completed saves only, made when the normal spool is busy.
+const SAVE_ENDS: &str = ".tether-save-ends";
 const FILE: &str = "events.json";
 const NEXT: &str = "events.new";
 /// Locked for the moment of a change.
@@ -48,6 +52,32 @@ const TURN: &str = "turn";
 /// Another process changes the spool, or it cannot be written now.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Busy;
+
+fn checksum(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A supervisor can stop after writing an answer but before removing the request.
+/// Use the same journal id on every delivery without exposing the booking's save id.
+pub fn save_event_id(save: &str) -> String {
+    checksum(format!("baseline.save_ended:{save}").as_bytes())
+}
+
+fn save_end(event: &HostEvent) -> bool {
+    let Some(more) = event.more.as_deref() else {
+        return false;
+    };
+    event.event == HostEventKind::BaselineSaveEnded
+        && more.pool.is_none()
+        && more
+            .save
+            .as_deref()
+            .is_some_and(|save| event_word(save) && more.id.as_ref() == Some(&save_event_id(save)))
+}
 
 /// A private folder of events that wait for a link.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,7 +98,7 @@ impl Drop for Turn {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Stored {
     version: u32,
     /// Names the pool in its events: a random word, as its folder's name says too much.
@@ -79,6 +109,48 @@ struct Stored {
 }
 
 impl Stored {
+    /// The first answer for each save wins, including its original timestamp.
+    fn merge_saves(&mut self, events: &[HostEvent]) {
+        for event in events {
+            if !self.events.iter().any(|old| id(old) == id(event)) {
+                self.events.push(event.clone());
+            }
+        }
+    }
+
+    /// Move as many answers as fit in the pool. A worker may have removed
+    /// only part of the previous batch. Leave the rest in the retry file.
+    fn publish(&mut self, answers: &[HostEvent]) -> Result<Vec<HostEvent>, Busy> {
+        // Compute the room left if every ordinary event had to give way.
+        let mut kept = self.clone();
+        kept.drop_ordinary(kept.events.len());
+        let mut count = kept.events.len();
+        let mut used = serde_json::to_vec(&kept).map_err(|_| Busy)?.len();
+        let mut retry = Vec::new();
+        for answer in answers {
+            if self.events.iter().any(|old| id(old) == id(answer)) {
+                continue;
+            }
+            if count >= EVENTS {
+                retry.push(answer.clone());
+                continue;
+            }
+            let mut event = answer.clone();
+            event.more.get_or_insert_default().pool = Some(self.pool.clone());
+            // Include the pool id and the comma between events in the JSON array.
+            let size =
+                serde_json::to_vec(&event).map_err(|_| Busy)?.len() + usize::from(count != 0);
+            if used + size > BYTES {
+                retry.push(answer.clone());
+            } else {
+                used += size;
+                count += 1;
+                self.events.push(event);
+            }
+        }
+        Ok(retry)
+    }
+
     /// Nothing kept yet, under a new random name (so this is not `default()`).
     fn renamed() -> Self {
         Self {
@@ -88,27 +160,46 @@ impl Stored {
         }
     }
 
-    /// The file's bytes, after the oldest events made room within both bounds.
+    /// The file's bytes, after ordinary events made room within both bounds.
     fn bounded(&mut self) -> Option<Vec<u8>> {
         let over = self.events.len().saturating_sub(EVENTS);
-        self.drop_oldest(over);
+        if self.drop_ordinary(over) < over {
+            return None;
+        }
         loop {
             let bytes = serde_json::to_vec(self).ok()?;
             if bytes.len() <= BYTES {
                 return Some(bytes);
             }
-            if self.events.is_empty() {
+            // An eighth at a time. Stop if only save answers remain.
+            if self.drop_ordinary(self.events.len().div_ceil(8)) == 0 {
                 return None;
             }
-            // An eighth at a time, so that this ends after a few rounds.
-            self.drop_oldest(self.events.len().div_ceil(8));
         }
     }
 
-    fn drop_oldest(&mut self, count: usize) {
-        self.events.drain(..count);
-        let count = u32::try_from(count).unwrap_or(u32::MAX);
-        self.dropped = self.dropped.saturating_add(count);
+    fn drop_ordinary(&mut self, limit: usize) -> usize {
+        // Include older pool answers whose ids were assigned at random.
+        let answer = |event: &HostEvent| {
+            event.event == HostEventKind::BaselineSaveEnded
+                && event.more.as_ref().is_some_and(|more| {
+                    more.pool.as_ref() == Some(&self.pool)
+                        && more.save.as_deref().is_some_and(event_word)
+                        && more.id.as_deref().is_some_and(event_word)
+                })
+        };
+        let mut removed = 0;
+        self.events.retain(|event| {
+            if removed == limit || answer(event) {
+                return true;
+            }
+            removed += 1;
+            false
+        });
+        self.dropped = self
+            .dropped
+            .saturating_add(u32::try_from(removed).unwrap_or(u32::MAX));
+        removed
     }
 }
 
@@ -156,12 +247,92 @@ impl Spool {
         })
     }
 
+    /// Try the pool spool first. If it cannot take a save's answer, keep the answer
+    /// apart from the slot that is about to be reused. No release waits for a lock.
+    /// Passing an empty slice retries only the answers already on disk.
+    pub fn save_ends(&self, events: &[HostEvent]) -> Result<(), Busy> {
+        if !self.pool || !events.iter().all(save_end) {
+            return Err(Busy);
+        }
+        let pool = private_dir(CWD, self.folder.parent().ok_or(Busy)?).map_err(|_| Busy)?;
+        let publish = |answers: &mut Stored| {
+            if answers.events.is_empty() {
+                return Ok(());
+            }
+            let folder = subfolder(&pool, IN_POOL)?;
+            let mut retry = Vec::new();
+            self.change_in(&folder, Duration::ZERO, |stored| {
+                retry = stored.publish(&answers.events)?;
+                if retry.len() == answers.events.len() {
+                    return Err(Busy);
+                }
+                Ok(())
+            })?;
+            fsync(&folder).map_err(|_| Busy)?;
+            answers.events = retry;
+            if answers.events.is_empty() {
+                Ok(())
+            } else {
+                Err(Busy)
+            }
+        };
+        let mut fresh = Stored::default();
+        fresh.merge_saves(events);
+        let folder = match private_dir(&pool, Path::new(SAVE_ENDS)) {
+            Ok(folder) => folder,
+            Err(Errno::NOENT) => {
+                if publish(&mut fresh).is_ok() {
+                    return Ok(());
+                }
+                subfolder(&pool, SAVE_ENDS)?
+            }
+            Err(_) => return publish(&mut fresh),
+        };
+        // All writers and retries take this same short turn. A different or damaged
+        // file must neither block the normal route nor be overwritten or forwarded.
+        let Ok(mut pending) = pending_saves(&pool, &folder) else {
+            return publish(&mut fresh);
+        };
+        let before = pending.events.clone();
+        pending.merge_saves(&fresh.events);
+        // Only a synced write takes answers out of this batch.
+        let _ = publish(&mut pending);
+        if pending.events == before {
+            return Ok(());
+        }
+        // If the new answers cannot all fit, still retire the retries that
+        // made it onto the durable pool spool. The caller keeps the new ones.
+        let encode = |pending: &mut Stored| {
+            pending.pool = save_check(&pool, &pending.events)?;
+            serde_json::to_vec(&pending).map_err(|_| Busy)
+        };
+        let mut bytes = encode(&mut pending)?;
+        let full = pending.events.len() > EVENTS || bytes.len() > BYTES;
+        if full {
+            pending
+                .events
+                .retain(|answer| before.iter().any(|old| id(old) == id(answer)));
+            if pending.events == before {
+                return Err(Busy);
+            }
+            bytes = encode(&mut pending)?;
+        }
+        if pending.events.is_empty() {
+            let _ = unlinkat(&folder, FILE, AtFlags::empty());
+            let _ = fsync(&folder);
+        } else {
+            write_file(&folder, NEXT, FILE, &bytes, OFlags::EXCL).ok_or(Busy)?;
+            fsync(&folder).map_err(|_| Busy)?;
+        }
+        if full { Err(Busy) } else { Ok(()) }
+    }
+
     /// The oldest events, at most `most`, and how many made room since the last report.
     pub(crate) fn oldest(&self, most: usize) -> (Vec<HostEvent>, u32) {
         let Ok(folder) = private_dir(CWD, &self.folder) else {
             return Default::default();
         };
-        let mut stored = read(&folder);
+        let mut stored = read(&folder).unwrap_or_default();
         stored.events.truncate(most);
         (stored.events, stored.dropped)
     }
@@ -200,36 +371,129 @@ impl Spool {
 
     fn change(&self, change: impl FnOnce(&mut Stored)) -> Result<(), Busy> {
         let folder = private_dir(CWD, &self.folder).map_err(|_| Busy)?;
-        let lock = lock_file(&folder, LOCK).ok_or(Busy)?;
+        self.change_in(&folder, PATIENCE, |stored| {
+            change(stored);
+            Ok(())
+        })
+    }
+
+    fn change_in(
+        &self,
+        folder: &OwnedFd,
+        patience: Duration,
+        change: impl FnOnce(&mut Stored) -> Result<(), Busy>,
+    ) -> Result<(), Busy> {
+        let lock = lock_file(folder, LOCK).ok_or(Busy)?;
         let began = Instant::now();
         // Released with the descriptor, at the end of this function.
         while flock(&lock, FlockOperation::NonBlockingLockExclusive).is_err() {
-            if began.elapsed() >= PATIENCE {
+            if began.elapsed() >= patience {
                 return Err(Busy);
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let mut stored = read(&folder);
-        change(&mut stored);
+        // An unreadable pool file may hold answers the hub has yet to receive.
+        // Only a missing file lets us start a fresh spool after a failed read.
+        let mut stored = match read(folder) {
+            Some(stored) => stored,
+            None if !self.pool
+                || matches!(
+                    statat(folder, FILE, AtFlags::SYMLINK_NOFOLLOW),
+                    Err(Errno::NOENT)
+                ) =>
+            {
+                Stored::renamed()
+            }
+            None => return Err(Busy),
+        };
+        change(&mut stored)?;
         let bytes = stored.bounded().ok_or(Busy)?;
         // The lock is held, so nobody else writes this name; what a crash left there goes.
-        replace(&folder, NEXT, FILE, &bytes).ok_or(Busy)
+        replace(folder, NEXT, FILE, &bytes).ok_or(Busy)
     }
+}
+
+fn subfolder(pool: &OwnedFd, name: &str) -> Result<OwnedFd, Busy> {
+    match mkdirat(pool, name, Mode::RWXU) {
+        Ok(()) => fsync(pool).map_err(|_| Busy)?,
+        Err(Errno::EXIST) => {}
+        Err(_) => return Err(Busy),
+    }
+    private_dir(pool, Path::new(name)).map_err(|_| Busy)
+}
+
+/// The private retry file uses the spool format. Its pool field detects an edit or
+/// a copy into another pool. Only the normal spool's own random id goes to the hub.
+fn save_check(pool: &OwnedFd, events: &[HostEvent]) -> Result<String, Busy> {
+    let stat = fstat(pool).map_err(|_| Busy)?;
+    let body = serde_json::to_vec(&(stat.st_dev, stat.st_ino, events)).map_err(|_| Busy)?;
+    Ok(checksum(&body))
+}
+
+fn pending_saves(pool: &OwnedFd, folder: &OwnedFd) -> Result<Stored, Busy> {
+    flock(folder, FlockOperation::NonBlockingLockExclusive).map_err(|_| Busy)?;
+    match statat(folder, FILE, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => {
+            return Ok(Stored {
+                version: 1,
+                ..Stored::default()
+            });
+        }
+        Ok(info) if info.st_nlink == 1 => {}
+        _ => return Err(Busy),
+    }
+    let bytes = private_bytes(folder, FILE, BYTES).ok_or(Busy)?;
+    let stored: Stored = serde_json::from_slice(&bytes).map_err(|_| Busy)?;
+    if stored.version != 1
+        || stored.dropped != 0
+        || stored.events.len() > EVENTS
+        || !stored.events.iter().all(save_end)
+        || stored.pool != save_check(pool, &stored.events)?
+        || serde_json::to_vec(&stored).map_err(|_| Busy)? != bytes
+    {
+        return Err(Busy);
+    }
+    Ok(stored)
 }
 
 /// Writes `bytes` as the private file `name` in `folder`, whole or not at all, by way of `next`.
 /// One caller at a time uses that name.
 pub(crate) fn replace(folder: &OwnedFd, next: &str, name: &str, bytes: &[u8]) -> Option<()> {
+    write_file(folder, next, name, bytes, OFlags::TRUNC)
+}
+
+fn write_file(
+    folder: &OwnedFd,
+    next: &str,
+    name: &str,
+    bytes: &[u8],
+    creation: OFlags,
+) -> Option<()> {
     let file = openat(
         folder,
         next,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::WRONLY
+            | OFlags::CREATE
+            | creation
+            | OFlags::NOFOLLOW
+            | OFlags::CLOEXEC
+            | OFlags::NONBLOCK,
         Mode::RUSR | Mode::WUSR,
     )
     .ok()?;
     let mut file = File::from(file);
-    file.write_all(bytes).and_then(|()| file.sync_data()).ok()?;
-    renameat(folder, next, folder, name).ok()
+    if file
+        .write_all(bytes)
+        .and_then(|()| file.sync_data())
+        .is_ok()
+        && renameat(folder, next, folder, name).is_ok()
+    {
+        return Some(());
+    }
+    if creation == OFlags::EXCL {
+        let _ = unlinkat(folder, next, AtFlags::empty());
+    }
+    None
 }
 
 /// The first `most` bytes of the file `name` in `folder` and one more, if it is a private file of
@@ -272,13 +536,17 @@ fn lock_file(folder: &OwnedFd, name: &str) -> Option<OwnedFd> {
     .ok()
 }
 
-/// What the file holds. One that is missing, damaged or not private counts as empty: it is
-/// replaced at the next change, and no clean-up or hold waits for its repair.
-fn read(folder: &OwnedFd) -> Stored {
-    private_bytes(folder, FILE, BYTES)
-        .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+fn decode(bytes: &[u8]) -> Option<Stored> {
+    serde_json::from_slice::<Stored>(bytes)
+        .ok()
         .filter(|stored| stored.version == 1 && event_word(&stored.pool))
-        .unwrap_or_else(Stored::renamed)
+}
+
+/// A damaged file we could read starts again. None means the file was missing
+/// or we could not read it privately and do not know what it held.
+fn read(folder: &OwnedFd) -> Option<Stored> {
+    let bytes = private_bytes(folder, FILE, BYTES)?;
+    Some(decode(&bytes).unwrap_or_else(Stored::renamed))
 }
 
 #[cfg(test)]
@@ -306,6 +574,248 @@ mod tests {
 
     fn counts(events: &[HostEvent]) -> Vec<u32> {
         events.iter().map(|event| event.count.unwrap()).collect()
+    }
+
+    fn save(n: usize) -> HostEvent {
+        let save = n.to_string();
+        HostEvent {
+            reason: Some("saved".into()),
+            more: Some(Box::new(More {
+                id: Some(save_event_id(&save)),
+                save: Some(save),
+                baseline: Some(format!("shop@{n}")),
+                digest: Some("ab".repeat(32)),
+                ..More::default()
+            })),
+            ..HostEvent::new(HostEventKind::BaselineSaveEnded, 1_700_000_000)
+        }
+    }
+
+    #[test]
+    fn save_delivery_unreadable_pool_refuses_ordinary_writes_and_removals() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        spool.add_after(1, &[event(1)]).unwrap();
+        spool.save_ends(&[save(1)]).unwrap();
+        let original = spool.oldest(EVENTS);
+        let received = [id(&original.0[0]).unwrap().clone()];
+        let primary = spool.folder.join(FILE);
+        let bytes = std::fs::read(&primary).unwrap();
+
+        std::fs::set_permissions(&primary, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(spool.oldest(EVENTS), (vec![], 0));
+        assert_eq!(spool.add_after(2, &[event(2)]), Err(Busy));
+        assert_eq!(spool.remove(&received, 1), Err(Busy));
+        assert_eq!(std::fs::read(&primary).unwrap(), bytes);
+
+        std::fs::set_permissions(&primary, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(spool.oldest(EVENTS), original);
+        spool.remove(&received, 1).unwrap();
+        assert_eq!(spool.oldest(EVENTS), (vec![original.0[1].clone()], 0));
+    }
+
+    #[test]
+    fn save_delivery_unreadable_pool_uses_the_retry_file_without_replacing_either_answer() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        spool.save_ends(&[save(1)]).unwrap();
+        let original = spool.oldest(1).0;
+        let primary = spool.folder.join(FILE);
+        let retry = root.path().join(SAVE_ENDS).join(FILE);
+        let set_mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let first = std::fs::read(&primary).unwrap();
+        set_mode(&primary, 0o640);
+        spool.save_ends(&[save(2)]).unwrap();
+        let second = std::fs::read(&retry).unwrap();
+        set_mode(&retry, 0o640);
+        assert_eq!(spool.save_ends(&[save(3)]), Err(Busy));
+        assert_eq!(std::fs::read(&primary).unwrap(), first);
+        assert_eq!(std::fs::read(&retry).unwrap(), second);
+
+        let restarted = Spool::of_pool(root.path());
+        set_mode(&primary, 0o600);
+        restarted.save_ends(&[]).unwrap();
+        assert_eq!(restarted.oldest(EVENTS).0, original);
+        assert_eq!(std::fs::read(&retry).unwrap(), second);
+        set_mode(&retry, 0o600);
+        restarted.save_ends(&[save(3)]).unwrap();
+        restarted.save_ends(&[]).unwrap();
+        assert!(!retry.exists());
+        let (events, lost) = restarted.oldest(EVENTS);
+        assert_eq!((events.len(), lost), (3, 0));
+        assert_eq!(events[0], original[0]);
+        assert_eq!(id(&events[1]), id(&save(2)));
+        assert_eq!(id(&events[2]), id(&save(3)));
+    }
+
+    #[test]
+    fn save_delivery_waits_on_disk_for_a_locked_pool_and_refuses_to_displace_answers() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        spool.add(&[event(1)]).unwrap();
+        let pool = spool.oldest(1).0[0].more.clone().unwrap().pool;
+        let folder = private_dir(CWD, &spool.folder).unwrap();
+        let lock = lock_file(&folder, LOCK).unwrap();
+        flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let saves: Vec<_> = (1..=EVENTS).map(save).collect();
+        spool.save_ends(&saves).unwrap();
+        spool.save_ends(&saves).unwrap();
+        assert_eq!(spool.save_ends(&[save(EVENTS + 1)]), Err(Busy));
+        let file = root.path().join(SAVE_ENDS).join(FILE);
+        let meta = std::fs::metadata(&file).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert!(meta.len() <= BYTES as u64);
+        drop(lock);
+        spool.save_ends(&[]).unwrap();
+        assert!(!file.exists());
+        let (sent, lost) = spool.oldest(EVENTS);
+        assert_eq!(lost, 1);
+        assert_eq!(sent.len(), saves.len());
+        for (event, expected) in sent.iter().zip(&saves) {
+            assert_eq!(id(event), id(expected));
+            assert_eq!(event.more.as_ref().unwrap().pool, pool);
+        }
+    }
+
+    #[test]
+    fn save_delivery_ignores_other_events_a_moved_file_and_an_edited_answer() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        assert_eq!(spool.save_ends(&[event(1)]), Err(Busy));
+        std::fs::write(&spool.folder, b"busy").unwrap();
+        spool.save_ends(&[save(1)]).unwrap();
+        std::fs::remove_file(&spool.folder).unwrap();
+        let folder = root.path().join(SAVE_ENDS);
+        let file = folder.join(FILE);
+        let other = a_pool();
+        let moved = other.path().join(SAVE_ENDS);
+        std::fs::rename(&folder, &moved).unwrap();
+        let elsewhere = Spool::of_pool(other.path());
+        elsewhere.save_ends(&[]).unwrap();
+        assert!(elsewhere.oldest(1).0.is_empty());
+        std::fs::rename(&moved, folder).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let changed = text.replace("shop@1", "shop@2");
+        assert_ne!(text, changed);
+        std::fs::write(&file, &changed).unwrap();
+        spool.save_ends(&[]).unwrap();
+        assert!(spool.oldest(1).0.is_empty());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), changed);
+    }
+
+    #[test]
+    fn save_delivery_keeps_pool_answers_when_routine_events_reach_either_bound() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        let mut legacy = save(1);
+        legacy.more.as_mut().unwrap().id = None;
+        spool.add(&[legacy, event(0)]).unwrap();
+        spool.save_ends(&[save(2)]).unwrap();
+        let originals = spool.oldest(3).0;
+        let routine: Vec<_> = (1..=EVENTS as u32).map(event).collect();
+        spool.add_after(3, &routine).unwrap();
+        let (events, dropped) = spool.oldest(EVENTS);
+        assert_eq!((events.len(), dropped), (EVENTS, 6));
+        assert_eq!(events[0], originals[0]);
+        assert_eq!(events[1], originals[2]);
+        assert_eq!(events[2].count, Some(3));
+
+        let large = HostEvent {
+            reason: Some("x".repeat(4096)),
+            ..event(901)
+        };
+        spool.add(&vec![large; 100]).unwrap();
+        let (events, dropped) = spool.oldest(EVENTS);
+        assert_eq!(events[0], originals[0]);
+        assert_eq!(events[1], originals[2]);
+        assert_eq!(events.last().unwrap().count, Some(901));
+        assert_eq!(events.len() + dropped as usize, EVENTS + 106);
+        assert!(std::fs::metadata(spool.folder.join(FILE)).unwrap().len() <= BYTES as u64);
+
+        // A Mac's own queue still gives way in order, independent of the worker pool.
+        let mac = Spool::of_mac(root.path().join("mac"));
+        mac.add(&[save(3)]).unwrap();
+        mac.add(&routine).unwrap();
+        let (events, dropped) = mac.oldest(EVENTS);
+        assert_eq!(dropped, 1);
+        assert_eq!(counts(&events), counts(&routine));
+    }
+
+    #[test]
+    fn save_delivery_moves_the_oldest_retry_into_each_available_place() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        let first: Vec<_> = (1..=EVENTS).map(save).collect();
+        let next: Vec<_> = (EVENTS + 1..=2 * EVENTS).map(save).collect();
+        spool.save_ends(&first).unwrap();
+        let original = spool.oldest(EVENTS).0;
+        spool.save_ends(&next).unwrap();
+        spool.add_after(4, &[event(1), event(2)]).unwrap();
+        assert_eq!(spool.oldest(EVENTS), (original.clone(), 6));
+        let retry = root.path().join(SAVE_ENDS).join(FILE);
+        let waiting = || {
+            serde_json::from_slice::<Stored>(&std::fs::read(&retry).unwrap())
+                .unwrap()
+                .events
+        };
+        assert_eq!(waiting(), next);
+
+        let last = save(2 * EVENTS + 1);
+        assert_eq!(spool.save_ends(std::slice::from_ref(&last)), Err(Busy));
+        assert_eq!(waiting(), next);
+        assert_eq!(spool.oldest(EVENTS), (original.clone(), 6));
+        let ack = |events: &[HostEvent]| {
+            let ids: Vec<_> = events.iter().filter_map(id).cloned().collect();
+            spool.remove(&ids, 0).unwrap();
+        };
+        ack(&original[..1]);
+        spool.save_ends(std::slice::from_ref(&last)).unwrap();
+        let restarted = Spool::of_pool(root.path());
+        restarted.save_ends(&[]).unwrap();
+        let (current, dropped) = restarted.oldest(EVENTS);
+        assert_eq!((current.len(), dropped), (EVENTS, 6));
+        assert_eq!(current[..EVENTS - 1], original[1..]);
+        assert_eq!(id(&current[EVENTS - 1]), id(&next[0]));
+        let mut remaining = next[1..].to_vec();
+        remaining.push(last);
+        assert_eq!(waiting(), remaining);
+        ack(&current);
+        restarted.save_ends(&[]).unwrap();
+        assert!(!retry.exists());
+        let (sent, lost) = restarted.oldest(EVENTS);
+        assert_eq!((sent.len(), lost), (EVENTS, 6));
+        for (event, expected) in sent.iter().zip(&remaining) {
+            assert_eq!(id(event), id(expected));
+            assert_eq!(
+                event.more.as_ref().unwrap().pool,
+                original[0].more.as_ref().unwrap().pool
+            );
+        }
+    }
+
+    #[test]
+    fn save_delivery_refuses_byte_overflow_without_evicting_an_earlier_answer() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        let large = |n| HostEvent {
+            device: Some("x".repeat(BYTES / 2)),
+            ..save(n)
+        };
+        spool.save_ends(&[large(1)]).unwrap();
+        let original = spool.oldest(EVENTS);
+        spool.save_ends(&[large(2)]).unwrap();
+        assert_eq!(spool.save_ends(&[large(3)]), Err(Busy));
+        assert_eq!(spool.oldest(EVENTS), original);
+        let file = root.path().join(SAVE_ENDS).join(FILE);
+        assert!(std::fs::metadata(&file).unwrap().len() <= BYTES as u64);
+        spool.remove(&[save_event_id("1")], 0).unwrap();
+        spool.save_ends(&[]).unwrap();
+        assert!(!file.exists());
+        let (events, dropped) = spool.oldest(EVENTS);
+        assert_eq!((events.len(), dropped), (1, 0));
+        assert_eq!(id(&events[0]), id(&save(2)));
     }
 
     #[test]
