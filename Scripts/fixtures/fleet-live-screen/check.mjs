@@ -24,7 +24,7 @@ import { checkCodec, checkDisplay, decodeMotion, describeChanges, scrollReport }
 import { attach } from '../../../Fleet/Client/device.ts'
 import { bookingId, fleetClient } from '../../../Fleet/Client/fleet.ts'
 import { compare, jpegSize, pause, picture, readAndroid, Screen, units } from './screen.mjs'
-import { dashboard } from './browser.mjs'
+import { dashboard, pinEmulator } from './browser.mjs'
 import { compareClients } from '../fleet-linux-worker/clients.mjs'
 
 const run = promisify(execFile)
@@ -107,8 +107,9 @@ function emulator() {
     }
     throw new Error('no emulator of this check runs')
 }
+let guest = emulator
 const adb = (...args) => {
-    const { port } = emulator()
+    const { port } = guest()
     return [join(sdk, 'platform-tools/adb'), '-L', `localfilesystem:${join(state, 'slots/1/daemon/FleetWorld/adb.sock')}`,
         '-s', `emulator-${port}`, ...args]
 }
@@ -472,16 +473,19 @@ try {
         await assert.rejects(Screen.open(origin, token, id))
         await until('the old emulator to end', 60, () => !existsSync(`/proc/${before}`))
         await until('the next device', 600, async () => (await client.devices({ platform: 'android', capabilities: 'screen' })).length)
-        assert.notEqual(emulator().pid, before)
+        const next = emulator()
+        assert.notEqual(next.pid, before)
+        guest = pinEmulator(next, emulator)
     })
     await step('the signed-in dashboard holds the new emulator and swipes on its screen', async () => {
         const account = await fetch(origin + '/api/account', { headers: { cookie } })
         assert.equal(account.status, 200)
         const tokenId = (await account.json()).tokens.find(one => one.name === 'Watcher').id
         const web = process.env.CHECK_WEB
-        const id = web ? await dashboard({ origin, password, until, captureAndroid, decode, resumed }) : bookingId()
+        const id = web ? await dashboard({ origin, password, until, captureAndroid, decode, resumed, guest }) : bookingId()
         const booking = new URL('/api/account/bookings/' + id, origin)
         if (!web) {
+            guest()
             const response = await fetch(booking, {
                 method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
                 body: JSON.stringify({ platform: 'android', baseline: 'pixel@1', tokenId, capabilities: 'screen',
@@ -549,8 +553,12 @@ try {
 } catch (error) {
     failure = error
     say(`FAIL  ${error.stack}${error.cause ? `\n${error.cause}` : ''}`)
-    say(`      in front: ${await front().catch(({ message }) => message)}`)
-    say(`      messages: ${JSON.stringify(screen?.messages.filter(one => one.type !== 'accepted').slice(-8))}`)
+    // The original socket belongs to the first hold. After Chrome closes,
+    // Android may already be retiring the second device.
+    if (guest === emulator) {
+        say(`      in front: ${await front().catch(({ message }) => message)}`)
+        say(`      messages: ${JSON.stringify(screen?.messages.filter(one => one.type !== 'accepted').slice(-8))}`)
+    }
 }
 screen?.close()
 await device?.close().catch(() => undefined)
