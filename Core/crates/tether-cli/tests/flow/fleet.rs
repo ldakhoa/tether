@@ -62,6 +62,8 @@ struct Hub {
     /// The hub's answer to a booking when no device is left; the token names no feature when null.
     /// A device is held once and is busy from then on.
     booking_refusal: Value,
+    /// A reserved replacement disappears from this caller's list before attach.
+    withdraw_reserved: bool,
     log: Mutex<Vec<(String, Value)>>,
 }
 
@@ -92,6 +94,7 @@ impl Default for Hub {
             gate_tool: "type_text",
             waits: Mutex::default(),
             booking_refusal: Value::Null,
+            withdraw_reserved: false,
             log: Mutex::default(),
         }
     }
@@ -497,6 +500,16 @@ impl Hub {
                         return;
                     }
                     let mut items = initial.unwrap_or(&self.devices).clone();
+                    if self.withdraw_reserved
+                        && self
+                            .log
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|(path, _)| path.starts_with("/api/v1/bookings/"))
+                    {
+                        items.retain(|item| item["sessionId"] != "B".repeat(43));
+                    }
                     if !self.booking_refusal.is_null() {
                         for row in &mut items {
                             row["busy"] = json!(self.used(row));
@@ -3829,6 +3842,224 @@ fn a_device_reset_gives_each_flow_a_new_device_before_the_last_one_goes() {
         );
         assert_eq!(asked["waitSeconds"], 0);
     }
+}
+
+#[test]
+fn runner_filters_refuse_to_reset_an_unversioned_pin_before_the_first_flow() {
+    let world = allow();
+    file(&world, "one.yml", "steps: [back]");
+    let mut hub = disposables(&["A", "B"]);
+    hub.devices[0]["revision"] = Value::Null;
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "one.yml",
+            "--device",
+            "Test A",
+            "--reset",
+            "device",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_ne!(ran.code, 0, "{trace:?}");
+    assert!(trace.actions().is_empty(), "{trace:?}");
+    assert!(
+        !trace
+            .paths()
+            .iter()
+            .any(|path| path.starts_with("/api/v1/bookings/"))
+    );
+}
+
+#[test]
+fn runner_filters_keep_the_requested_pool_across_device_resets() {
+    let world = allow();
+    for name in ["one.yml", "two.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    // The first group in the listing is not the one the caller chose.
+    for (other, available) in [("mobile", false), ("nightly", true)] {
+        let mut hub = disposables(&["A", "B"]);
+        hub.devices[0]["pools"] = json!(["mobile", "nightly"]);
+        hub.devices[1]["pools"] = json!([other]);
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "one.yml",
+                "two.yml",
+                "--device",
+                "Test A",
+                "--pool",
+                "nightly",
+                "--reset",
+                "device",
+                "--admission-timeout",
+                "0",
+                "--no-record",
+            ],
+            &[],
+        );
+        let bookings: Vec<_> = trace
+            .0
+            .iter()
+            .filter(|(path, _)| path.starts_with("/api/v1/bookings/"))
+            .collect();
+        if available {
+            assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+            assert_eq!(bookings.len(), 1, "{trace:?}");
+            assert_eq!(bookings[0].1["match"]["pool"], "nightly");
+            assert!(trace.actions().contains(&"B:go_back"));
+        } else {
+            assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+            assert!(bookings.is_empty(), "{trace:?}");
+            assert!(ran.stderr.contains("No other disposable device"));
+            assert!(!trace.actions().iter().any(|a| a.starts_with("B:")));
+            assert_eq!(
+                trace
+                    .actions()
+                    .into_iter()
+                    .filter(|a| *a == "A:go_back")
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn runner_filters_reject_a_booking_for_a_different_pool_before_attach() {
+    let world = allow();
+    for name in ["one.yml", "two.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    // This hub hands out the first free device (B), ignoring the request for C's group.
+    let mut hub = disposables(&["A", "B", "C"]);
+    for (row, pool) in hub.devices.iter_mut().zip(["nightly", "mobile", "nightly"]) {
+        row["pools"] = json!([pool]);
+    }
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "one.yml",
+            "two.yml",
+            "--device",
+            "Test A",
+            "--pool",
+            "nightly",
+            "--reset",
+            "device",
+            "--admission-timeout",
+            "0",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+    assert_eq!(
+        trace
+            .0
+            .iter()
+            .filter(|(path, _)| path.ends_with("/cancel"))
+            .count(),
+        1
+    );
+    assert!(
+        !trace
+            .actions()
+            .iter()
+            .any(|a| a.starts_with("B:") || a.starts_with("C:"))
+    );
+    assert_eq!(
+        trace
+            .actions()
+            .into_iter()
+            .filter(|a| *a == "A:go_back")
+            .count(),
+        1
+    );
+    assert!(trace.actions().contains(&"A:disconnect_device"));
+}
+
+#[test]
+fn runner_filters_stop_if_a_reserved_replacement_disappears() {
+    let world = allow();
+    for name in ["one.yml", "two.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    let mut hub = disposables(&["A", "B", "C"]);
+    hub.withdraw_reserved = true;
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "one.yml",
+            "two.yml",
+            "--device",
+            "Test A",
+            "--reset",
+            "device",
+            "--admission-timeout",
+            "6",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+    let paths: Vec<_> = trace
+        .paths()
+        .into_iter()
+        .filter(|path| path.starts_with("/api/v1/bookings/"))
+        .collect();
+    assert_eq!(paths.len(), 2, "{trace:?}");
+    assert_eq!(paths[1], format!("{}/cancel", paths[0]));
+    assert!(
+        ran.stderr.contains("No replacement was attached"),
+        "{} {trace:?}",
+        ran.stderr
+    );
+    assert!(
+        !trace
+            .actions()
+            .iter()
+            .any(|a| a.starts_with("B:") || a.starts_with("C:"))
+    );
+    assert!(trace.actions().contains(&"A:disconnect_device"));
+}
+
+#[test]
+fn runner_filters_use_the_listed_form_for_the_first_device_and_its_replacement() {
+    let world = allow();
+    for name in ["one.yml", "two.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    let mut hub = disposables(&["A", "B"]);
+    hub.devices[0]["traits"] = json!({"form":"tablet"});
+    hub.devices[1]["declared"] = json!({"form":"tablet"});
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "one.yml",
+            "two.yml",
+            "--device",
+            "Test A",
+            "--form",
+            "tablet",
+            "--reset",
+            "device",
+            "--admission-timeout",
+            "0",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert!(trace.actions().contains(&"B:go_back"));
+    let (_, asked) = trace
+        .0
+        .iter()
+        .find(|(path, _)| path.starts_with("/api/v1/bookings/"))
+        .unwrap();
+    assert_eq!(asked["match"]["form"], "tablet");
 }
 
 #[test]

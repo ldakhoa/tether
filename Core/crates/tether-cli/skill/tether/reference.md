@@ -1024,6 +1024,9 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   `waitSeconds` (as long as the hub allows) and up to 15 `alternatives` containing sessionId and revision.
   Optional `routing: "warm"` prefers booted devices across that list, `"list"` keeps your order. It makes no
   guarantee of a clean device. Use the returned sessionId for all actions.
+  A named booking checks the session and revision again before attaching. With
+  alternatives, only a listed session can be attached. A queued device can return
+  with a new revision. On a mismatch, read the booking before retrying.
   Use `list_bookings` to inspect unfinished bookings owned by the configured token.
   Supply `runId` to limit the list to one run. Only attach your assigned request.
   Read `get_booking` with the original `bookingId` after a lost reply. Optional
@@ -1193,7 +1196,9 @@ Only with permission and `--allow-clear-state`, use `capture_flow` with `session
 `name`, `from`, `to`, `drop` (step numbers), `expect` (`step` and `candidate`) and `secrets`
 (`step` and `name`, never values). Each replay clears the app's data after Mac approval.
 On a device with capability "single_use", `reset: "device"` runs each replay on another new device
-of the same pool, with one more install approval; `waitSeconds` (up to 120) looks for a free one.
+of the same pool, with one more install approval. `waitSeconds` (up to 120) looks for a free one.
+Connect with `match` or with the session ID and revision. An existing `bookingId` cannot authorize
+a replacement. Each new device must meet the original filters, service and retention requirements.
 Use the returned `sessionId` afterwards. `flow run --hub <origin> --reset device` does the same for
 each flow file. If no device is free, say so; do not fall back to the app reset without asking.
 Both clean replays must pass. Review inferred tap effects and warnings before saving the

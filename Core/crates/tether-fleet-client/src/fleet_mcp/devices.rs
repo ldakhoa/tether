@@ -29,6 +29,7 @@ use crate::caller::Run;
 use crate::flow::replay;
 use crate::flow::replay::CONNECTION_LOST as LOST;
 use crate::flow::replay::capture::{Capture, Selection, screen};
+use crate::fresh::Original;
 use crate::http_client::HttpClient;
 use crate::problem::describe;
 use crate::spec::FleetDeviceAccess;
@@ -294,7 +295,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
         if renewal::offered(&access) {
             fields["reset"] = json!({"type":"string","enum":["app","device"],"description":"app (default) clears the app's data on the held device. device replays each pass on another disposable device of the same pool, with the build installed after Mac approval."});
             fields["waitSeconds"] = json!({"type":"integer","minimum":0,"maximum":120,"description":"With reset device: how long to look for a free one before each pass. Default 0."});
-            description.push_str(" reset device needs a held device with capability single_use and moves the hold: use the returned sessionId afterwards.");
+            description.push_str(" reset device needs a held device with capability single_use and a known selection. A bookingId from another caller cannot supply the selection. Use the returned sessionId after the hold moves.");
         }
         add("capture_flow", &description, fields, &[]);
     }
@@ -542,6 +543,8 @@ pub(crate) struct Connection {
     tier: Option<ServiceTier>,
     /// Whether it was booked with retention `none`.
     keep_nothing: bool,
+    /// The criteria for every device reset. Unknown when attaching somebody else's booking.
+    original: Option<Arc<Original>>,
     /// For a device that was one of several: the rule the hub chose it by, `list` or `warm`.
     routing: Option<String>,
     /// The booking this connection attached, where a caller named one.
@@ -1033,6 +1036,7 @@ struct ConnectOptions {
     tier: Option<ServiceTier>,
     /// Whether the booking asked for retention `none`.
     keep_nothing: bool,
+    original: Option<Arc<Original>>,
 }
 
 impl ConnectOptions {
@@ -1324,9 +1328,22 @@ impl Devices {
     /// for a caller that downloaded it before it claimed anything.
     pub(crate) async fn call_installing(
         &self,
+        name: &str,
+        arguments: Map<String, Value>,
+        install: Option<Install>,
+        cancel: &CancellationToken,
+    ) -> Result<CallToolResult, McpError> {
+        self.call_matching(name, arguments, install, None, cancel)
+            .await
+    }
+
+    /// Only the call that made a booking can say what its replacements must match.
+    pub(super) async fn call_matching(
+        &self,
         mut name: &str,
         mut arguments: Map<String, Value>,
         install: Option<Install>,
+        original: Option<Arc<Original>>,
         cancel: &CancellationToken,
     ) -> Result<CallToolResult, McpError> {
         if !self.tools.iter().any(|tool| tool.name == name) {
@@ -1466,13 +1483,9 @@ impl Devices {
             if state.capture.is_none() {
                 return Ok(failure("No capture is open."));
             }
-            if state
-                .current
-                .as_ref()
-                .is_none_or(|connection| connection.id != id)
-            {
+            let Some(held) = state.current.as_ref().filter(|held| held.id == id) else {
                 return Ok(failure(NOT_CONNECTED));
-            }
+            };
             let renewal = match selection.new_device() {
                 None => None,
                 Some(wait) => {
@@ -1480,16 +1493,26 @@ impl Devices {
                         tool.name == "capture_flow"
                             && tool.input_schema["properties"].get("reset").is_some()
                     });
-                    match self.booking.clone().filter(|_| offered) {
-                        None => return Ok(failure(renewal::NOT_OFFERED)),
-                        Some((client, run)) => Some(Box::new(renewal::Renewal::new(
-                            client,
-                            self.dialer.clone(),
-                            self.token.clone(),
-                            wait,
-                            run,
-                        ))),
+                    let Some((client, run)) = self.booking.clone().filter(|_| offered) else {
+                        return Ok(failure(renewal::NOT_OFFERED));
+                    };
+                    let Some(original) = &held.original else {
+                        return Ok(coded(renewal::ADOPTED, &Code::Requirements.into()));
+                    };
+                    if held.revision.is_none() {
+                        return Ok(coded(
+                            "A device reset needs a known revision. The device stays held. Use the app reset, or connect with a sessionId and revision from list_devices.",
+                            &Code::Requirements.into(),
+                        ));
                     }
+                    Some(Box::new(renewal::Renewal::new(
+                        client,
+                        self.dialer.clone(),
+                        self.token.clone(),
+                        wait,
+                        run,
+                        original.clone(),
+                    )))
                 }
             };
             let result = play(&mut state, Job::Verify(selection, renewal), cancel).await;
@@ -1697,6 +1720,7 @@ impl Devices {
             install,
             tier,
             keep_nothing,
+            original,
             ..options
         };
         // An APK can be installed before Watch starts. Keep its acknowledgement even
@@ -1789,6 +1813,7 @@ impl Devices {
             metadata: pairs,
             tier,
             keep_nothing,
+            original,
         } = options;
         if request.tool == "connect_device" {
             let revision = request.arguments.get("revision").and_then(Value::as_str);
@@ -1888,6 +1913,14 @@ impl Devices {
             connection.typing = typing.flatten();
             connection.tier = tier;
             connection.keep_nothing = keep_nothing;
+            connection.original = original.or_else(|| {
+                booking.is_none().then(|| {
+                    Arc::new(Original {
+                        metadata: pairs,
+                        ..Original::default()
+                    })
+                })
+            });
             connection.booking = booking.map(str::to_owned);
             state.current = Some(connection);
             ready["capture"] = json!(state.attached());
@@ -2207,6 +2240,7 @@ impl Connection {
                         typing: None,
                         tier: None,
                         keep_nothing: false,
+                        original: None,
                         routing: routing.filter(|rule| matches!(rule.as_str(), "list" | "warm")),
                         booking: None,
                         adb_opened: false,
@@ -2283,6 +2317,7 @@ impl Connection {
                 typing: None,
                 tier: None,
                 keep_nothing: false,
+                original: None,
                 routing: None,
                 booking: None,
                 adb_opened: false,
@@ -2357,6 +2392,11 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
     let Some(mut connection) = state.current.take() else {
         return failure(LOST);
     };
+    // Keep this hold's channel here so cancellation or a deadline closes it
+    // even if the worker is still blocked.
+    let mut channel = state.channel.take();
+    let handed_over = CancellationToken::new();
+    let retire = handed_over.clone();
     let renews = matches!(job, Job::Verify(_, Some(_)));
     let cancelled = parent.child_token();
     let _stop = cancelled.clone().drop_guard();
@@ -2418,8 +2458,9 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
             )),
             // A device that is watched stays the one that was shared, so there is no group here.
             (Job::Verify(selection, Some(renewal)), Some(capture)) => {
-                let mut renew =
-                    |build, app: &str| renewal.renew(&runtime, &held, build, app, &cancelled);
+                let mut renew = |build, app: &str| {
+                    renewal.renew(&runtime, &held, build, app, &cancelled, || retire.cancel())
+                };
                 let mut data =
                     capture.verify_on(selection, &cancelled, || None, Some(&mut renew), &mut call);
                 // The draft goes with the hold, so that its next verification finds it.
@@ -2439,18 +2480,33 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
         }
         ((!lost.get()).then_some(connection), capture, result)
     });
-    tokio::select! {
-        _ = parent.cancelled() => failure(FLOW_CANCELLED),
-        result = with_deadline(if renews { RENEWED_PLAY_LIMIT } else { PLAY_LIMIT }, work) => match result {
-            Ok(Ok((connection, capture, result))) => {
-                state.current = connection;
-                if renews { state.channel = None; }
-                if capture.is_some() { state.capture = capture; }
-                result.unwrap_or_else(|message| failure(&message))
-            }
-            _ => failure(FLOW_STOPPED),
+    let limit = if renews {
+        RENEWED_PLAY_LIMIT
+    } else {
+        PLAY_LIMIT
+    };
+    let mut work = std::pin::pin!(with_deadline(limit, work));
+    let answer = loop {
+        tokio::select! {
+            biased;
+            _ = parent.cancelled() => return failure(FLOW_CANCELLED),
+            // Retire the old routes at the first handover, even if the second
+            // replay later returns to a device with the same ID and revision.
+            _ = handed_over.cancelled(), if channel.is_some() => channel = None,
+            answer = &mut work => break answer,
         }
+    };
+    let Ok(Ok((connection, capture, result))) = answer else {
+        return failure(FLOW_STOPPED);
+    };
+    if connection.is_some() && !handed_over.is_cancelled() {
+        state.channel = channel;
     }
+    state.current = connection;
+    if capture.is_some() {
+        state.capture = capture;
+    }
+    result.unwrap_or_else(|message| failure(&message))
 }
 
 #[cfg(test)]

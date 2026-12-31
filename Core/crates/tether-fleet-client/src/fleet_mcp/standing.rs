@@ -177,7 +177,7 @@ struct Work {
     selection: Value,
     /// 0 takes what is there or can be made now.
     wait: Option<u64>,
-    rest: Map<String, Value>,
+    how: How,
     run: Option<Run>,
 }
 
@@ -195,7 +195,7 @@ impl Work {
             devices,
             selection,
             wait,
-            rest,
+            how,
             run,
         } = self;
         let cancel = standing.cancel.clone();
@@ -226,11 +226,6 @@ impl Work {
         match got {
             Ok((receipt, _)) => {
                 standing.state().step = json!({"stage": "connecting", "device": receipt["device"]});
-                let how = How {
-                    rest,
-                    install: None,
-                    made_here: true,
-                };
                 let answer = attach(&client, &devices, booking, &receipt, how, &cancel).await;
                 start(answer, &devices, &cancel).await
             }
@@ -314,7 +309,7 @@ impl Fleet {
         short: Short,
         booking: String,
         selection: Value,
-        rest: Map<String, Value>,
+        how: How,
         cancel: &CancellationToken,
     ) -> Answer {
         let standing = Arc::new(Standing::new(short.asked, booking));
@@ -325,7 +320,7 @@ impl Fleet {
             devices: devices.clone(),
             selection,
             wait: (short.look == 0).then_some(0),
-            rest,
+            how,
             run: self.run.clone(),
         };
         tokio::spawn(work.run());
