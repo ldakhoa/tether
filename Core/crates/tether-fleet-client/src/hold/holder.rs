@@ -72,6 +72,9 @@ pub(super) struct Config {
     /// What the device must be, for the hub to choose it: the `match` of the booking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub criteria: Option<Value>,
+    /// The group or channel features of a pinned device can change without a new revision.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub pinned_filters: Map<String, Value>,
     /// The `serviceTier` of the booking. The device is started in it once it is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<Value>,
@@ -1427,7 +1430,28 @@ fn note_device(record: &mut Record, config: &Config) {
 
 /// Takes over the device a booking got, where the command named none.
 fn take_device(config: &mut Config, receipt: &Value) -> Result<(), Problem> {
+    if config.keeps_nothing && receipt["retention"] != tether_hub_link::choice::KEEP_NOTHING {
+        return Err(Problem::new(
+            Code::Changed,
+            "The booking did not confirm retention none. No device was attached.",
+        ));
+    }
     if !config.session_id.is_empty() {
+        // Older hubs omit one or both fields. Always attach with the original
+        // pin, and never consume a supplied booking if it contradicts that pin.
+        if config.existing_booking
+            && (receipt
+                .get("sessionId")
+                .is_some_and(|id| id != config.session_id.as_str())
+                || receipt
+                    .get("revision")
+                    .is_some_and(|rev| rev != config.revision.as_str()))
+        {
+            return Err(Problem::new(
+                Code::Changed,
+                "The booking does not match the supplied session and revision. No device was attached.",
+            ));
+        }
         return Ok(());
     }
     let id = |key: &str| {
@@ -1507,6 +1531,9 @@ pub(super) fn selection(config: &Config) -> Value {
         Some(criteria) => json!({"match":criteria}),
         None => json!({"sessionId":config.session_id,"revision":config.revision}),
     };
+    if !config.pinned_filters.is_empty() {
+        selection["filters"] = Value::Object(config.pinned_filters.clone());
+    }
     if let Some(tier) = &config.service_tier {
         selection["serviceTier"] = tier.clone();
     }

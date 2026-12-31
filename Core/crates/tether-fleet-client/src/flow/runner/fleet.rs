@@ -145,6 +145,8 @@ impl Alternates {
         expires: Instant,
         label: &str,
     ) -> Result<Connection, &'static str> {
+        let filters = fleet.grant_fields(selection)?;
+        let baseline = filters.get("baseline").and_then(Value::as_str);
         let mut retired = HashMap::<String, HashSet<String>>::new();
         loop {
             let mut others = std::mem::take(&mut selection.alternatives);
@@ -154,11 +156,11 @@ impl Alternates {
                 .collect::<Result<Vec<_>, &'static str>>()?;
             let mut additions = Vec::new();
             let grant = Connection::open_any(
-                &fleet.dialer, &fleet.token, &choices, QueueWait::Automatic(expires),
+                &fleet.dialer, &fleet.token, &choices, QueueWait::Automatic(expires), &filters,
                 async || {
                     let excluded = self.assigned.lock().unwrap().clone();
                     let idle_only = choices.len() + additions.len() >= 4;
-                    let rows = fleet.refresh_candidates(1, &excluded, idle_only).await.ok()?;
+                    let rows = fleet.refresh_candidates(1, &excluded, idle_only, baseline).await.ok()?;
                     let mut assigned = self.assigned.lock().unwrap();
                     let fresh = rows.into_iter().find(|s| assigned.insert(s.row.id.clone()))?;
                     let pair = (fresh.row.id.clone(), fresh.revision.clone()?);
@@ -203,9 +205,10 @@ impl Alternates {
             diagnostic!(
                 "{label}: queue targets changed before dispatch, looking for a fresh match"
             );
-            *selection = tokio::time::timeout_at(expires, self.replacement(fleet, &retired))
-                .await
-                .map_err(|_| EXPIRED)??;
+            *selection =
+                tokio::time::timeout_at(expires, self.replacement(fleet, &retired, baseline))
+                    .await
+                    .map_err(|_| EXPIRED)??;
         }
     }
 
@@ -213,13 +216,14 @@ impl Alternates {
         &self,
         fleet: &Fleet,
         retired: &HashMap<String, HashSet<String>>,
+        baseline: Option<&str>,
     ) -> Result<Selection, &'static str> {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let mut excluded = self.assigned.lock().unwrap().clone();
             excluded.retain(|id| !retired.contains_key(id));
             let rows = fleet
-                .refresh(1, &excluded)
+                .refresh_candidates(1, &excluded, false, baseline)
                 .await
                 .map_err(|_| "Cannot refresh the Fleet inventory.")?;
             // A sibling may have selected a new arrival during the request.
@@ -244,9 +248,16 @@ impl Alternates {
         deadline: Instant,
         drained: &CancellationToken,
         refreshed: &mut bool,
+        baseline: Option<&str>,
     ) -> Option<Selection> {
-        if let Some(next) = self.initial.lock().unwrap().pop_front() {
-            return Some(next);
+        {
+            let mut initial = self.initial.lock().unwrap();
+            if let Some(index) = initial
+                .iter()
+                .position(|next| next.baseline.as_deref() == baseline)
+            {
+                return initial.remove(index);
+            }
         }
         if fleet.parallel.is_none() || std::mem::replace(refreshed, true) {
             return None;
@@ -259,7 +270,7 @@ impl Alternates {
                 _ = fleet.stop.cancelled() => None,
                 _ = drained.cancelled() => None,
                 _ = sleep_until(deadline) => None,
-                result = fleet.refresh(1, &excluded) => result.ok(),
+                result = fleet.refresh_candidates(1, &excluded, false, baseline) => result.ok(),
             }
         })?;
         let mut assigned = self.assigned.lock().unwrap();
@@ -382,11 +393,13 @@ impl Device {
                         if timed && Instant::now() >= deadline {
                             return Err(EXPIRED);
                         }
+                        let filters = fleet.grant_fields(selection)?;
                         let open = Connection::open_selected(
                             &fleet.dialer,
                             &fleet.token,
                             &row.id,
                             selection.revision.as_deref(),
+                            &filters,
                         );
                         timeout(CLAIM, open).await.map(Some).map_err(|_| REFUSED)
                     };
@@ -416,7 +429,14 @@ impl Device {
                 && Instant::now() < deadline
                 && let Some(pool) = alternates
             {
-                let next = pool.next(fleet, &device.runtime, deadline, drained, &mut refreshed);
+                let next = pool.next(
+                    fleet,
+                    &device.runtime,
+                    deadline,
+                    drained,
+                    &mut refreshed,
+                    selection.baseline.as_deref(),
+                );
                 if fleet.stop.is_cancelled() {
                     return Err(CANCELLED);
                 }

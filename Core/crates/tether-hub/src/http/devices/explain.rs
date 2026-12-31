@@ -343,12 +343,15 @@ pub(super) async fn report(
             .filter(|(_, check)| !check.matches(&row))
             .map(|(key, _)| key.clone())
             .collect();
+        // Only a device that could have set the newest version can miss out on
+        // it. Keep an unreported trait distinct from a baseline mismatch.
+        let mut found = evaluate(&row, &requested);
         if missing.is_empty()
+            && found.unmet().next().is_none()
             && newest.is_some_and(|newest| row["baseline"]["version"].as_u64() != Some(newest))
         {
             missing.push("baseline".to_owned());
         }
-        let mut found = evaluate(&row, &requested);
         for key in std::mem::take(&mut found.missing) {
             if !missing.contains(&key) {
                 missing.push(key);

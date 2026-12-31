@@ -1032,6 +1032,12 @@ fn devices() -> Vec<Route> {
             .upgrade()
             .call(
                 DeviceToken,
+                "/api/v1/devices/{sim}?revision={sim_rev}&filters=1&tag=ci&pool=mobile&form=phone&imageTag=google_apis&capabilities=screen&model=apple/iphone-17-pro&baseline=shop@3",
+                404,
+            )
+            .upgrade()
+            .call(
+                DeviceToken,
                 "/api/v1/devices/{sim}?revision={sim_rev}&wait=1",
                 101,
             )
@@ -1051,6 +1057,12 @@ fn devices() -> Vec<Route> {
             )
             .upgrade()
             .loose()
+            .call(
+                DeviceToken,
+                "/api/v1/devices/any?wait=1&candidate={sim}.{sim_rev}&filters=1&tag=ci&pool=mobile&form=phone&imageTag=google_apis&capabilities=screen&model=apple/iphone-17-pro&baseline=shop@3",
+                409,
+            )
+            .upgrade()
             .call(
                 DeviceToken,
                 "/api/v1/devices/any?wait=1&candidate={sim}.{sim_rev}",
@@ -1073,6 +1085,12 @@ fn devices() -> Vec<Route> {
             )
             .upgrade()
             .loose()
+            .call(
+                DeviceToken,
+                &format!("/api/v1/devices/pool?wait=1&{both}&filters=1&tag=ci&pool=mobile&form=phone&imageTag=google_apis&capabilities=screen&model=apple/iphone-17-pro&baseline=shop@3"),
+                409,
+            )
+            .upgrade()
             .call(
                 DeviceToken,
                 &format!("/api/v1/devices/pool?wait=1&routing=warm&{both}"),
@@ -1170,6 +1188,9 @@ fn bookings() -> Vec<Route> {
         body
     };
     let route = post(route, &unfit, "", 409, requiring("tag=nightly"));
+    let mut filtered = choose(600);
+    filtered["filters"] = json!({"tag":"ci","pool":"mobile","form":"phone","imageTag":"google_apis","capabilities":"screen","model":"apple/iphone-17-pro","baseline":"shop@3"});
+    let route = post(route, &id(41), "", 409, filtered);
     let route = post(route, &unread, "", 400, requiring("tag=Not a tag"));
     let job = |name: &str| {
         let mut body = choose(600);

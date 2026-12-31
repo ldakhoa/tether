@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::agent_label;
+use tether_hub_link::baseline::report::Summary as BaselineSummary;
 use tether_hub_link::choice::{self, Candidate, Match};
 use tether_hub_link::dial::CI_RUN_STAMP;
 use tokio::sync::{oneshot, watch};
@@ -56,6 +57,9 @@ struct Selection {
     #[serde(default, deserialize_with = "build_id")]
     preload_build_id: Option<i64>,
     candidates: Option<Vec<Candidate>>,
+    /// Filters from the device list that must still hold for a named device at grant.
+    #[serde(default, deserialize_with = "read_filters")]
+    filters: serde_json::Map<String, Value>,
     #[serde(rename = "match")]
     criteria: Option<Match>,
     /// The services the device has to run with, as [`ServiceTier::asked`] reads them.
@@ -104,6 +108,34 @@ struct Selection {
     /// sent again after a default changed is still the same request.
     #[serde(skip)]
     resolved: Resolved,
+}
+
+/// Check names before a JSON map can replace an earlier condition.
+fn read_filters<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<serde_json::Map<String, Value>, D::Error> {
+    struct Filters;
+    impl<'de> serde::de::Visitor<'de> for Filters {
+        type Value = serde_json::Map<String, serde_json::Value>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a device filter object")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut filters = serde_json::Map::new();
+            while let Some((name, value)) = map.next_entry()? {
+                if filters.insert(name, value).is_some() {
+                    return Err(serde::de::Error::custom("Repeated device filter."));
+                }
+            }
+            Ok(filters)
+        }
+    }
+    d.deserialize_map(Filters)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -565,6 +597,14 @@ impl Selection {
                 "Use a positive preloadBuildId from the library with sessionId and revision.",
             );
         }
+        if !self.filters.is_empty() {
+            if self.criteria.is_some() {
+                return Err(
+                    "Use filters with sessionId and revision or candidates, without match.",
+                );
+            }
+            DeviceFilter::parse_grant(&self.filters)?;
+        }
         if let Some(tier) = &self.service_tier {
             ServiceTier::asked(tier)?;
         }
@@ -616,10 +656,14 @@ impl Selection {
         shared.missing_kind(hash, self.criteria.as_ref()?)
     }
 
-    /// Why the device `summary` describes is not what `require` and `serviceTier` ask for, if it
-    /// is not: the code `devices explain` gives for the same. Both were read when the request came
-    /// in; what cannot be read now is met by nothing.
+    /// Why the current device summary fails the booking's conditions, if it does.
+    /// The request was validated on arrival. If it cannot be read now, nothing matches.
     fn unmet_by(&self, summary: &Value) -> Option<Code> {
+        if !self.filters.is_empty()
+            && !DeviceFilter::parse_grant(&self.filters).is_ok_and(|filter| filter.matches(summary))
+        {
+            return Some(Code::Requirements);
+        }
         if self.service_tier.is_some()
             && !self
                 .tier()
@@ -642,6 +686,96 @@ impl Selection {
         }
     }
 
+    /// Commit the reservation against the same statement and lease limit. A later change
+    /// leaves the grant intact, including while the client is attaching.
+    fn grant(
+        &self,
+        hash: &str,
+        target: &Target,
+        lease: &crate::fleet::AgentLease<'_>,
+        holding: &crate::fleet::holders::Holding,
+        preload: Option<&LibraryFile>,
+    ) -> Result<(u64, Option<String>), Code> {
+        if preload.is_some() != self.preload_build_id.is_some() {
+            return Err(Code::Requirements);
+        }
+        let name = target.summary["name"].as_str();
+        // A revision pins the model label and OS, but the model key that the chooser
+        // resolved for a device name can disappear or change at that same revision.
+        let named_model = self
+            .criteria
+            .as_ref()
+            .is_some_and(|asked| asked.device.is_some());
+        let conditions = self
+            .criteria
+            .as_ref()
+            .map(|asked| Match {
+                pool: asked.pool.clone(),
+                capabilities: asked.capabilities.clone(),
+                model: asked.model.clone(),
+                baseline: asked.baseline.clone(),
+                image_tag: asked.image_tag.clone(),
+                image: asked.image.clone(),
+                form: asked.form.clone(),
+                require: asked.require.clone(),
+                ..Match::default()
+            })
+            .unwrap_or_default();
+        // Even a booking without filters must take its lease duration and channel
+        // permissions from one policy. The earlier reservation was provisional.
+        let wanted = conditions.read().map_err(|_| Code::Requirements)?;
+        let mut row = target.summary.clone();
+        lease.commit_grant(hash, |statement, limit| {
+            // Replace absent measurements too. The statement and the holder's leaf lock
+            // are all we use here, without another lookup in the fleet.
+            for field in [
+                "tags",
+                "lab",
+                "declared",
+                "traits",
+                "pools",
+                "workerImage",
+                "state",
+                "serviceTier",
+                "keepsNothing",
+                "baseline",
+                "capabilities",
+                "revision",
+            ] {
+                row[field] = statement[field].clone();
+            }
+            // A name without a version was resolved against the full inventory.
+            // A new report cannot substitute another version after that choice.
+            let changed_baseline =
+                conditions.baseline.is_some() && row["baseline"] != target.summary["baseline"];
+            let changed_model =
+                named_model && row["traits"]["modelKey"] != target.summary["traits"]["modelKey"];
+            let unmet = (changed_baseline
+                || changed_model
+                || preload.is_some_and(|build| preload_fits(build, &row).is_err())
+                || !wanted.matches(&row))
+            .then_some(Code::Requirements)
+            .or_else(|| explain::evaluate(&row, &wanted.requirements).unmet().next())
+            .or_else(|| self.unmet_by(&row));
+            if let Some(code) = unmet {
+                return Err(code);
+            }
+            // The worker's bounded report was checked above under the grant locks.
+            // A later report can change at the same revision. Keep only its ID,
+            // and only for an owner who selected by baseline.
+            let baseline_id =
+                if conditions.baseline.is_some() || self.filters.contains_key("baseline") {
+                    let measured = BaselineSummary::deserialize(&row["baseline"])
+                        .map_err(|_| Code::Requirements)?;
+                    Some(measured.id())
+                } else {
+                    None
+                };
+            holding.granted(name);
+            Ok((self.cap(limit), baseline_id))
+        })
+    }
+
     /// What the operator's program is told was asked for, without the label. `queue_wait` is the
     /// hub's own wait, for a request that named none.
     fn told(&self, queue_wait: Option<u64>) -> Value {
@@ -660,6 +794,9 @@ impl Selection {
         }
         if let Some(list) = &self.candidates {
             told["candidates"] = json!(list);
+        }
+        if !self.filters.is_empty() {
+            told["filters"] = json!(self.filters);
         }
         if let Some(criteria) = &self.criteria {
             told["match"] = json!(criteria);
@@ -712,6 +849,10 @@ impl Selection {
         // Only what was given, so that a booking from before these fields keeps its fingerprint.
         let more = [
             ("candidates", self.candidates.as_ref().map(|it| json!(it))),
+            (
+                "filters",
+                (!self.filters.is_empty()).then(|| json!(self.filters)),
+            ),
             ("match", self.criteria.as_ref().map(|it| json!(it))),
             ("serviceTier", self.tier().map(|it| json!(it))),
             ("label", self.label.as_ref().map(|it| json!(it))),
@@ -1000,6 +1141,7 @@ impl Entry {
             none: None,
             chosen: None,
             about: None,
+            baseline_id: None,
             handover: None,
             log: Default::default(),
             selection,
@@ -1092,6 +1234,8 @@ struct Entry {
     chosen: Option<(String, String)>,
     /// What the device is, once the booking has one.
     about: Option<Value>,
+    /// Starting version for the owner's receipt only. Guests can read `about` in events.
+    baseline_id: Option<String>,
     handover: Option<handover::Handover>,
     log: events::Log,
     /// Whether the booking waits for a Mac or a platform to come back.
@@ -1318,10 +1462,15 @@ impl Entry {
         receipt
     }
 
-    /// The receipt for whoever asks: somebody a booking was handed to does not get the owner's
-    /// `meta` or the label of the owner's agent.
+    /// The receipt for the owner or a guest. The starting version is private to the
+    /// owner, separate from the result of any save made during the booking.
     fn receipt_for(&self, shared: &Shared, guest: Option<&Guest>) -> Value {
         let mut receipt = self.receipt(shared);
+        if guest.is_none()
+            && let Some(id) = &self.baseline_id
+        {
+            receipt["device"]["baselineId"] = json!(id);
+        }
         if let Some(guest) = guest
             && let Some(fields) = receipt.as_object_mut()
         {
@@ -1501,7 +1650,7 @@ pub(super) fn active_rows(
         {
             continue;
         }
-        let mut item = entry.receipt(shared);
+        let mut item = entry.receipt_for(shared, None);
         item["requestId"] = json!(id);
         item["runId"] = json!(entry.selection.run_id);
         items.insert(id.clone(), item);
@@ -1554,7 +1703,7 @@ pub(super) fn receipt(shared: &Shared, hash: String, id: &str) -> Response<Body>
     let Some(entry) = entries.get(&key) else {
         return no_such_booking(shared);
     };
-    json_response(shared, StatusCode::OK, entry.receipt(shared))
+    json_response(shared, StatusCode::OK, entry.receipt_for(shared, None))
 }
 
 /// The member's page can hand over this booking, without extra lease channel permissions.
@@ -1580,7 +1729,7 @@ pub(super) fn cancel(shared: &Shared, hash: &str, id: &str) -> Response<Body> {
         return no_such_booking(shared);
     };
     entry.cancel(shared);
-    json_response(shared, StatusCode::OK, entry.receipt(shared))
+    json_response(shared, StatusCode::OK, entry.receipt_for(shared, None))
 }
 
 /// A device held without a booking, with the fields of a booking's receipt it can have.
@@ -2438,7 +2587,7 @@ fn checked(
             return Err(Box::new(changed(shared)));
         }
         entry.seen();
-        return booked(entry.receipt(shared));
+        return booked(entry.receipt_for(shared, None));
     }
     match shared.bookings.denial(key, &selection) {
         Some(Some(sentence)) => {
@@ -2705,7 +2854,7 @@ fn checked(
     entry.turn = turn;
     entry.facts = Some(facts.clone());
     entry.note(shared);
-    let receipt = entry.receipt(shared);
+    let receipt = entry.receipt_for(shared, None);
     entries.insert(key.clone(), entry);
     drop(entries);
     crate::operations::bookings::requested(shared, &facts);
@@ -3015,7 +3164,7 @@ async fn fulfil(
                     }
                 }
             };
-            return hold(shared, key, selection, &target, lease, holding).await;
+            return hold(shared, key, selection, &target, lease, holding, None).await;
         }
     };
     let lease = match reserve(shared, key, principal, &selection, &target, deadline).await {
@@ -3039,25 +3188,32 @@ async fn fulfil(
     // While waiting, the device or the pool's port list can change without a new revision.
     // Describe the actual grant, including the route the booking may use.
     let current;
-    let granted =
-        if selection.wait() > 0 || preload.is_some() || target.rules != shared.pool_rules() {
-            current = match still(shared, &key.0, &selection, &target) {
-                Ok(row) => row,
-                Err(code) => return ("unavailable", code),
-            };
-            &current
-        } else {
-            &target
-        };
-    if let Some(build) = preload
-        && preload_fits(&build, &granted.summary).is_err()
+    let granted = if selection.wait() > 0
+        || !selection.filters.is_empty()
+        || preload.is_some()
+        || target.rules != shared.pool_rules()
     {
-        return ("unavailable", Code::Requirements);
-    }
-    hold(shared, key, selection, granted, lease, holding).await
+        current = match still(shared, &key.0, &selection, &target) {
+            Ok(row) => row,
+            Err(code) => return ("unavailable", code),
+        };
+        &current
+    } else {
+        &target
+    };
+    hold(
+        shared,
+        key,
+        selection,
+        granted,
+        lease,
+        holding,
+        preload.as_ref(),
+    )
+    .await
 }
 
-/// Whether `target`, which was waited for, is still what the booking asks for.
+/// Whether `target` is still what the booking asks for at grant.
 fn still(
     shared: &Shared,
     hash: &str,
@@ -3311,13 +3467,16 @@ async fn hold(
     target: &Target,
     mut lease: crate::fleet::AgentLease<'_>,
     holding: &crate::fleet::holders::Holding,
+    preload: Option<&LibraryFile>,
 ) -> End {
     let host = target.host.as_str();
     let hash = &key.0;
     let mut facts = selection.facts(shared, key, (host, &target.device, &target.summary));
-    holding.granted(target.summary["name"].as_str());
-    // The pools may have changed while the booking waited. From here on it keeps this one.
-    let cap = selection.cap(shared.pool_limit(host));
+    let (cap, baseline_id) = match selection.grant(hash, target, &lease, holding, preload) {
+        Ok(grant) => grant,
+        Err(Code::HostPressure) => return ("busy", Code::HostPressure),
+        Err(code) => return ("unavailable", code),
+    };
     let device = about(&target.summary, &lease);
     let (sender, receiver) = oneshot::channel();
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -3338,6 +3497,7 @@ async fn hold(
         entry.attach_by = Some(now() + 15);
         entry.attach = Some(sender);
         entry.about = Some(device);
+        entry.baseline_id = baseline_id;
         entry.browser &= browser::offered(shared, target);
         if entry.choosing {
             entry.choosing = false;
@@ -3439,7 +3599,6 @@ async fn hold(
         .unwrap_or_else(|e| e.into_inner())
         .get(key)
         .map(|entry| entry.release.clone());
-    lease.opening();
     let attached = async {
         let circuit = tokio::select! {
             biased;
@@ -3565,6 +3724,165 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn booking_grant_uses_one_pool_for_the_limit_and_channels_even_without_filters() {
+        use crate::fleet::lab_tests::{connect, lab_features, lab_hub, row};
+
+        let hub = lab_hub(Some(
+            &|mac, token| json!([{"mac":mac,"mode":"agents_only","tokens":[token],"limits":{"ports":[3000]}}]),
+        ));
+        let shared = &hub.shared;
+        let mut features = lab_features();
+        features.lease_ports = true;
+        features.lease_port_list = true;
+        features.lease_metro = true;
+        let mut mac = connect(&hub, features, vec![row("SIM", "simulator", None)]);
+        let token = shared.device_token(&hub.hash).unwrap();
+        let principal = shared.device_principal(&hub.hash).unwrap();
+        let path = shared.state.path().join(crate::fleet::pools::FILE);
+        let mut policy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+
+        for (port, seconds) in [(8081, 30), (3000, 40)] {
+            let target = visible(shared, &hub.hash, false).unwrap().remove(0);
+            let mut pin = asked(json!({"sessionId":target.session(),"revision":target.revision}));
+            pin.check().unwrap();
+            resolve(&mut pin, &shared.limits()).unwrap();
+            let lease = shared
+                .reserve_agent_for(
+                    &target.host,
+                    &target.device,
+                    &target.revision,
+                    Some(&principal),
+                )
+                .unwrap();
+            let holding = shared
+                .holders
+                .claim(
+                    crate::fleet::holders::NewClaim {
+                        token: token.clone(),
+                        principal: principal.clone(),
+                        id: "booking".into(),
+                        device: None,
+                        run: None,
+                        booking: true,
+                        flow: false,
+                        agent: None,
+                    },
+                    None,
+                )
+                .unwrap();
+            assert_eq!(lease.reserved_metro(), port != 8081);
+            policy[0]["limits"]["ports"] = json!([port]);
+            policy[0]["max_lease_seconds"] = json!(seconds);
+            let new = path.with_extension("new");
+            std::fs::write(&new, policy.to_string()).unwrap();
+            std::fs::rename(new, &path).unwrap();
+            shared.follow_pools();
+            assert_eq!(
+                pin.grant(&hub.hash, &target, &lease, &holding, None),
+                Ok((seconds, None))
+            );
+            assert_eq!(lease.reserved_metro(), port == 8081);
+            assert_eq!(
+                about(&target.summary, &lease)["metro"]["mechanism"] == "reverse",
+                port == 8081
+            );
+            assert!(mac.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn booking_grant_rechecks_pressure_after_reserving_before_marking_a_hold() {
+        use crate::fleet::lab_tests::{connect_with_id, lab_features, lab_hub, row};
+        use futures_util::FutureExt;
+        use tether_hub_link::protocol::LoadReport;
+
+        let hub = lab_hub(None);
+        let shared = &hub.shared;
+        let (mut mac, connection) =
+            connect_with_id(&hub, lab_features(), vec![row("SIM", "simulator", None)]);
+        let report = |memory_percent| {
+            shared.set_load(
+                &hub.mac,
+                connection,
+                LoadReport {
+                    cpu_percent: 20.0,
+                    memory_percent,
+                    memory_total_bytes: 1024,
+                    starting_device: false,
+                },
+            );
+        };
+        report(20.0);
+        let target = visible(shared, &hub.hash, false).unwrap().remove(0);
+        let mut pin = asked(json!({"sessionId":target.session(),"revision":target.revision}));
+        pin.check().unwrap();
+        resolve(&mut pin, &shared.limits()).unwrap();
+        let token = shared.device_token(&hub.hash).unwrap();
+        let principal = shared.device_principal(&hub.hash).unwrap();
+        let key = (hub.hash.clone(), "booking".to_owned());
+        let holding = shared
+            .holders
+            .claim(
+                crate::fleet::holders::NewClaim {
+                    token: token.clone(),
+                    principal: principal.clone(),
+                    id: key.1.clone(),
+                    device: None,
+                    run: None,
+                    booking: true,
+                    flow: false,
+                    agent: None,
+                },
+                None,
+            )
+            .unwrap();
+        let pending = Entry::new(
+            pin.clone(),
+            principal.clone(),
+            now(),
+            CancellationToken::new(),
+            target.host.clone(),
+            target.device.clone(),
+            60,
+        );
+        shared
+            .bookings
+            .live
+            .lock()
+            .unwrap()
+            .insert(key.clone(), pending);
+        let reserve = || {
+            shared
+                .reserve_agent_for(
+                    &target.host,
+                    &target.device,
+                    &target.revision,
+                    Some(&principal),
+                )
+                .unwrap()
+        };
+        let lease = reserve();
+        report(100.0);
+        let refused = hold(shared, &key, pin.clone(), &target, lease, &holding, None);
+        assert_eq!(refused.now_or_never(), Some(("busy", Code::HostPressure)));
+        assert_eq!(shared.holders.holding(&token, &principal), (0, 0));
+        assert_eq!(shared.bookings.live.lock().unwrap()[&key].status, "pending");
+
+        // The refusal returned the slot. Once granted, new pressure leaves the reservation intact.
+        report(20.0);
+        let mut held = Box::pin(hold(shared, &key, pin, &target, reserve(), &holding, None));
+        assert!(held.as_mut().now_or_never().is_none());
+        report(100.0);
+        assert!(held.as_mut().now_or_never().is_none());
+        assert_eq!(shared.holders.holding(&token, &principal), (1, 1));
+        assert_eq!(
+            shared.bookings.live.lock().unwrap()[&key].status,
+            "reserved"
+        );
+        assert!(mac.try_recv().is_err());
+    }
+
     #[test]
     fn warm_routing_ignores_sparse_history_and_uses_waits_only_to_break_ties() {
         let mut waits =
@@ -3624,6 +3942,613 @@ mod tests {
     fn asked(mut value: Value) -> Selection {
         value["leaseSeconds"] = json!(60);
         serde_json::from_value(value).unwrap()
+    }
+
+    #[tokio::test]
+    async fn booking_grant_checks_the_current_location_with_or_without_a_profile() {
+        use crate::fleet::lab_tests::{connect, lab_features, lab_hub, row};
+
+        let hub = lab_hub(Some(
+            &|mac, token| json!([{"mac":mac,"mode":"agents_only","tokens":[token],"device_location":"eu"}]),
+        ));
+        let shared = &hub.shared;
+        let mut mac = connect(&hub, lab_features(), vec![row("sim-1", "simulator", None)]);
+        let current = || visible(shared, &hub.hash, false).unwrap().pop().unwrap();
+        let token = shared.device_token(&hub.hash).unwrap();
+        let principal = shared.device_principal(&hub.hash).unwrap();
+        let check = |target: &Target, require: &str, expected: Result<u64, Code>| {
+            assert_eq!(current().identity(), target.identity());
+            for request in [
+                json!({"sessionId":target.session(),"revision":target.revision,"require":require}),
+                json!({"match":{"require":require}}),
+            ] {
+                let mut selection = asked(request.clone());
+                selection.check().unwrap();
+                resolve(&mut selection, &shared.limits()).unwrap();
+                let lease = shared
+                    .reserve_agent_for(
+                        &target.host,
+                        &target.device,
+                        &target.revision,
+                        Some(&principal),
+                    )
+                    .unwrap();
+                let holding = shared
+                    .holders
+                    .claim(
+                        crate::fleet::holders::NewClaim {
+                            token: token.clone(),
+                            principal: principal.clone(),
+                            id: "booking".into(),
+                            device: None,
+                            run: None,
+                            booking: true,
+                            flow: false,
+                            agent: None,
+                        },
+                        None,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    selection.grant(&hub.hash, target, &lease, &holding, None),
+                    expected.map(|cap| (cap, None)),
+                    "{request}"
+                );
+                let held = usize::from(expected.is_ok());
+                assert_eq!(shared.holders.holding(&token, &principal), (held, held));
+            }
+        };
+
+        let first = current();
+        assert_eq!(first.summary["declared"], json!({"device_location":"eu"}));
+        check(&first, "device_location=eu", Ok(60));
+
+        let path = shared.state.path().join(crate::fleet::pools::FILE);
+        let mut rules: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let apply = |rules: &Value| {
+            let new = path.with_extension("new");
+            std::fs::write(&new, rules.to_string()).unwrap();
+            std::fs::rename(new, &path).unwrap();
+            shared.follow_pools();
+        };
+        rules[0]["profiles"] = json!([{
+            "session_id":first.session(),"model":first.summary["model"],
+            "os_version":first.summary["osVersion"],"traits":"network=private"
+        }]);
+        apply(&rules);
+        let target = current();
+        assert_eq!(
+            target.summary["declared"],
+            json!({"device_location":"eu","network":"private"})
+        );
+        let require = "device_location=eu,network=private";
+        check(&target, require, Ok(60));
+
+        // The last list read is still the EU offer. Only the live pool changes.
+        rules[0]["device_location"] = json!("us");
+        apply(&rules);
+        check(&target, require, Err(Code::Requirements));
+        check(&current(), "device_location=us,network=private", Ok(60));
+        rules[0].as_object_mut().unwrap().remove("device_location");
+        apply(&rules);
+        check(&target, require, Err(Code::Unreported));
+        check(&current(), "network=private", Ok(60));
+        assert!(mac.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn booking_grant_requires_the_same_retention_promise() {
+        verify_worker_grant(json!({"retention":"none"}), Code::Unreported);
+    }
+
+    #[tokio::test]
+    async fn booking_grant_requires_a_booted_preload_target() {
+        verify_worker_grant(json!({"preloadBuildId":1}), Code::Requirements);
+    }
+
+    #[tokio::test]
+    async fn booking_grant_checks_the_saved_service_tier() {
+        verify_worker_grant(json!({"serviceTier":{"name":"stock"}}), Code::Requirements);
+    }
+
+    #[tokio::test]
+    async fn booking_grant_checks_the_current_worker_baseline() {
+        verify_worker_grant(json!({"match":{"baseline":"empty"}}), Code::Requirements);
+        verify_worker_grant(json!({"match":{"baseline":"empty@1"}}), Code::Requirements);
+        verify_worker_grant(
+            json!({"filters":{"baseline":"empty@1"}}),
+            Code::Requirements,
+        );
+    }
+
+    // These promises can disappear without a change of device revision. An unchanged
+    // statement must grant the same request, so a broken fixture cannot pass on refusal.
+    fn verify_worker_grant(terms: Value, refusal: Code) {
+        use crate::fleet::lab_tests::{connect_with_id, lab_features, lab_hub, row};
+        use tether_hub_link::baseline::report::{Report, Summary};
+
+        let hub = lab_hub(Some(
+            &|mac, token| json!([{"mac":mac,"mode":"single_use","tokens":[token]}]),
+        ));
+        let shared = &hub.shared;
+        let mut features = lab_features();
+        features.traits = true;
+        features.lab_devices = false;
+        features.single_use = true;
+        features.baselines = true;
+        features.events = true;
+        features.keeps_nothing = true;
+        let mut listed = row("sim-1", "simulator", None);
+        listed.traits.retention = Some("discarded".into());
+        let (mut mac, connection) = connect_with_id(&hub, features, vec![listed.clone()]);
+        shared.set_baselines(
+            &hub.mac,
+            connection,
+            Report {
+                device: Some(Summary {
+                    name: "empty".into(),
+                    version: 1,
+                    kind: "image".into(),
+                    platform: "ios".into(),
+                    digest: "a".repeat(64),
+                    stale: None,
+                }),
+                ..Report::default()
+            },
+        );
+        let current = || visible(shared, &hub.hash, false).unwrap().pop().unwrap();
+        let target = current();
+        assert_eq!(target.summary["baseline"]["name"], "empty");
+        let mut request = terms;
+        let baseline = (request["match"]["baseline"].is_string()
+            || request["filters"]["baseline"].is_string())
+        .then(|| "empty@1".to_owned());
+        if request.get("match").is_none() {
+            request["sessionId"] = json!(target.session());
+            request["revision"] = json!(target.revision);
+        }
+        let mut selection = asked(request);
+        selection.check().unwrap();
+        resolve(&mut selection, &shared.limits()).unwrap();
+        assert_eq!(selection.unmet_by(&target.summary), None);
+        if let Some(criteria) = &selection.criteria {
+            assert!(criteria.read().unwrap().matches(&target.summary));
+        }
+        let build = selection.preload_build_id.map(|_| LibraryFile {
+            name: "test.zip".into(),
+            bytes: 1,
+            bundle: None,
+            digest: None,
+            abis: None,
+            platform: Platform::Ios,
+            for_devices: false,
+            minimum_os: None,
+        });
+        let token = shared.device_token(&hub.hash).unwrap();
+        let principal = shared.device_principal(&hub.hash).unwrap();
+        let mut reserved = Entry::new(
+            selection.clone(),
+            principal.clone(),
+            now(),
+            CancellationToken::new(),
+            target.host.clone(),
+            target.device.clone(),
+            60,
+        );
+        for changed in [false, true] {
+            let lease = shared
+                .reserve_agent_for(
+                    &target.host,
+                    &target.device,
+                    &target.revision,
+                    Some(&principal),
+                )
+                .unwrap();
+            let holding = shared
+                .holders
+                .claim(
+                    crate::fleet::holders::NewClaim {
+                        token: token.clone(),
+                        principal: principal.clone(),
+                        id: "booking".into(),
+                        device: None,
+                        run: None,
+                        booking: true,
+                        flow: false,
+                        agent: None,
+                    },
+                    None,
+                )
+                .unwrap();
+            if changed {
+                if selection.keeps_nothing() {
+                    listed.traits.retention = None;
+                } else if build.is_some() {
+                    listed.state = "shutdown".into();
+                } else if selection.service_tier.is_some() {
+                    listed.service_tier = Some("lean".into());
+                } else {
+                    shared.set_baselines(&hub.mac, connection, Report::default());
+                }
+                shared.set_devices(&hub.mac, connection, vec![listed.clone()]);
+                assert_eq!(current().identity(), target.identity());
+            }
+            if let Some(build) = &build {
+                preload_fits(build, &target.summary).unwrap();
+            }
+            let grant = selection.grant(&hub.hash, &target, &lease, &holding, build.as_ref());
+            if changed {
+                assert_eq!(grant, Err(refusal));
+                // The earlier grant keeps its original evidence even if a worker's
+                // new report would prevent another grant at the same revision.
+                let receipt = reserved.receipt_for(shared, None);
+                assert_eq!(
+                    receipt["device"]["baselineId"].as_str(),
+                    baseline.as_deref()
+                );
+                assert!(
+                    reserved.receipt(shared)["device"]
+                        .get("baselineId")
+                        .is_none()
+                );
+            } else {
+                assert_eq!(grant, Ok((60, baseline.clone())));
+                reserved.status = "reserved";
+                reserved.about = Some(about(&target.summary, &lease));
+                reserved.baseline_id = grant.unwrap().1;
+            }
+            assert_eq!(
+                shared.holders.holding(&token, &principal),
+                if changed { (0, 0) } else { (1, 1) }
+            );
+            assert!(mac.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn booking_grant_and_routing_require_the_measured_model_key() {
+        use crate::fleet::lab_tests::{connect_with_id, lab_features, lab_hub, row};
+
+        let hub = lab_hub(Some(
+            &|mac, token| json!([{"mac":mac,"mode":"agents_only","tokens":[token]}]),
+        ));
+        let shared = &hub.shared;
+        let mut features = lab_features();
+        features.traits = true;
+        let key = "apple/iphone-18";
+        let mut matching = row("sim-1", "simulator", None);
+        matching.traits.model_key = Some(key.into());
+        let mut listed = row("sim-2", "simulator", None);
+        listed.model = Some(key.into());
+        listed.traits.model_key = Some(key.into());
+        let rows = |listed| vec![matching.clone(), listed];
+        let (mut mac, connection) = connect_with_id(&hub, features, rows(listed.clone()));
+        let current = || {
+            visible(shared, &hub.hash, false)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.summary["model"] == key)
+                .unwrap()
+        };
+        let target = current();
+        let path = shared.state.path().join(crate::fleet::pools::FILE);
+        let mut rules: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        rules[0]["profiles"] = json!([{
+            "session_id":target.session(),"model":key,"os_version":target.summary["osVersion"],
+            "traits":format!("modelKey={key}")
+        }]);
+        std::fs::write(path, rules.to_string()).unwrap();
+        shared.follow_pools();
+        let token = shared.device_token(&hub.hash).unwrap();
+        let principal = shared.device_principal(&hub.hash).unwrap();
+        let mut selection = asked(json!({"match":{"model":key}}));
+        selection.check().unwrap();
+        resolve(&mut selection, &shared.limits()).unwrap();
+        let asking = Arc::new(Asking {
+            owner: None,
+            requirements: selection.told(shared.limits().queue_wait),
+            metadata: None,
+        });
+        // A withdrawal followed by a correction keeps the same device revision.
+        for measured in [Some(key), None, Some("apple/iphone-18-pro")] {
+            listed.traits.model_key = measured.map(str::to_owned);
+            shared.set_devices(&hub.mac, connection, rows(listed.clone()));
+            let now = current();
+            assert_eq!(now.identity(), target.identity());
+            assert_eq!(now.summary["declared"]["modelKey"], key);
+            let accepted = measured == Some(key);
+            let choice = choosing::Choice::new(shared, &hub.hash, &selection, asking.clone());
+            assert_eq!(choice.targets().len(), 1 + usize::from(accepted));
+            assert_eq!(
+                choice
+                    .targets()
+                    .iter()
+                    .any(|row| row.identity() == target.identity()),
+                accepted
+            );
+
+            // The chooser saw the original measurement. A change before commit must
+            // refuse this reservation even though another eligible device is free.
+            let lease = shared
+                .reserve_agent_for(
+                    &target.host,
+                    &target.device,
+                    &target.revision,
+                    Some(&principal),
+                )
+                .unwrap();
+            let holding = shared
+                .holders
+                .claim(
+                    crate::fleet::holders::NewClaim {
+                        token: token.clone(),
+                        principal: principal.clone(),
+                        id: "booking".into(),
+                        device: None,
+                        run: None,
+                        booking: true,
+                        flow: false,
+                        agent: None,
+                    },
+                    None,
+                )
+                .unwrap();
+            assert_eq!(
+                selection.grant(&hub.hash, &target, &lease, &holding, None),
+                if accepted {
+                    Ok((60, None))
+                } else {
+                    Err(Code::Requirements)
+                },
+            );
+            let held = usize::from(accepted);
+            assert_eq!(shared.holders.holding(&token, &principal), (held, held));
+            assert!(mac.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn booking_grant_keeps_the_model_resolved_by_the_chooser() {
+        use crate::fleet::lab_tests::{connect_with_id, lab_features, lab_hub, row};
+        use tether_hub_link::names::Model;
+
+        let hub = lab_hub(None);
+        let shared = &hub.shared;
+        let mut features = lab_features();
+        features.traits = true;
+        let mut listed = row("sim-1", "simulator", None);
+        let key = "apple/iphone-18";
+        listed.traits.model_key = Some(key.into());
+        let (mut mac, connection) = connect_with_id(&hub, features, vec![listed.clone()]);
+        let current = || visible(shared, &hub.hash, false).unwrap().pop().unwrap();
+        let token = shared.device_token(&hub.hash).unwrap();
+        let principal = shared.device_principal(&hub.hash).unwrap();
+        let check = |target: &Target, criteria: Value, expected: Result<u64, Code>| {
+            let mut selection = asked(json!({"match":criteria}));
+            selection.check().unwrap();
+            resolve(&mut selection, &shared.limits()).unwrap();
+            let mut wanted = selection.criteria.as_ref().unwrap().read().unwrap();
+            let model = Model::of(&target.summary).unwrap();
+            wanted.names.as_mut().unwrap().find(&[model], None).unwrap();
+            assert!(wanted.matches(&target.summary));
+            let now = current();
+            assert_eq!(now.identity(), target.identity());
+            assert_eq!(wanted.matches(&now.summary), expected.is_ok());
+            let lease = shared
+                .reserve_agent_for(
+                    &target.host,
+                    &target.device,
+                    &target.revision,
+                    Some(&principal),
+                )
+                .unwrap();
+            let holding = shared
+                .holders
+                .claim(
+                    crate::fleet::holders::NewClaim {
+                        token: token.clone(),
+                        principal: principal.clone(),
+                        id: "booking".into(),
+                        device: None,
+                        run: None,
+                        booking: true,
+                        flow: false,
+                        agent: None,
+                    },
+                    None,
+                )
+                .unwrap();
+            assert_eq!(
+                selection.grant(&hub.hash, target, &lease, &holding, None),
+                expected.map(|cap| (cap, None)),
+                "{criteria}"
+            );
+            let held = usize::from(expected.is_ok());
+            assert_eq!(shared.holders.holding(&token, &principal), (held, held));
+        };
+
+        let target = current();
+        let exact = json!({"device":key});
+        let family = json!({"device":"iPhone","capabilities":"agents_only"});
+        check(&target, exact.clone(), Ok(60));
+        check(&target, family.clone(), Ok(60));
+        // A missing measurement preserves the revision. The next report can then
+        // supply a different key while the display label and revision stay the same.
+        listed.traits.model_key = None;
+        shared.set_devices(&hub.mac, connection, vec![listed.clone()]);
+        let older = current();
+        check(&older, json!({"device":"iPhone 18"}), Ok(60));
+        check(&target, exact.clone(), Err(Code::Requirements));
+        check(&target, family.clone(), Err(Code::Requirements));
+        listed.traits.model_key = Some("apple/iphone-18-pro".into());
+        shared.set_devices(&hub.mac, connection, vec![listed]);
+        check(&target, exact, Err(Code::Requirements));
+        check(&target, family, Err(Code::Requirements));
+        assert!(mac.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn booking_grant_checks_the_current_statement_and_keeps_its_commitment() {
+        use crate::fleet::lab_tests::{connect_with_id, lab_features, lab_hub, row};
+        use futures_util::FutureExt;
+
+        let hub = lab_hub(Some(&|mac, token| {
+            json!({"pools":[{"mac":mac,"mode":"agents_only","tokens":[token]}],
+                   "names":{"mobile":[mac]}})
+        }));
+        let shared = &hub.shared;
+        let mut features = lab_features();
+        features.traits = true;
+        features.lease_screen = true;
+        let mut listed = row("sim-1", "simulator", None);
+        listed.tags = vec!["ci".into(), "common".into()];
+        listed.traits.form = Some("phone".into());
+        listed.traits.model_key = Some("apple/iphone-17-pro".into());
+        let (mut mac, connection) = connect_with_id(&hub, features, vec![listed.clone()]);
+        let current = || visible(shared, &hub.hash, false).unwrap().pop().unwrap();
+        let target = current();
+        assert_eq!(target.summary["pools"], json!(["mobile"]));
+        let screen = |row: &Target| {
+            row.summary["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("screen"))
+        };
+        assert!(screen(&target));
+        assert_eq!(target.summary["traits"]["modelKey"], "apple/iphone-17-pro");
+        let pin = json!({"sessionId":target.session(),"revision":target.revision});
+        let named = |filters: Value| {
+            let mut request = pin.clone();
+            request["filters"] = filters;
+            request
+        };
+        let token = shared.device_token(&hub.hash).unwrap();
+        let principal = shared.device_principal(&hub.hash).unwrap();
+        let key = (hub.hash.clone(), "booking".to_owned());
+
+        // After the final list read, the operator removes a group and lowers the limit.
+        // The Mac also withdraws a tag and a measurement without changing the revision.
+        let path = shared.state.path().join(crate::fleet::pools::FILE);
+        let mut rules: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        rules["names"] = json!({});
+        rules["pools"][0]["max_lease_seconds"] = json!(30);
+        rules["pools"][0]["allow"] = json!([]);
+        std::fs::write(path, rules.to_string()).unwrap();
+        shared.follow_pools();
+        assert!(!screen(&current()));
+        let mut changed = listed;
+        changed.tags = vec!["common".into()];
+        changed.traits.form = None;
+        changed.traits.model_key = None;
+        for (request, refusal) in [
+            (pin.clone(), None),
+            (named(json!({"tag":"common"})), None),
+            (json!({"match":{"require":"tag=common"}}), None),
+            (json!({"match":{"capabilities":"agents_only"}}), None),
+            (
+                json!({"match":{"capabilities":"screen"}}),
+                Some(Code::Requirements),
+            ),
+            (
+                named(json!({"capabilities":"screen"})),
+                Some(Code::Requirements),
+            ),
+            (named(json!({"tag":"ci"})), Some(Code::Requirements)),
+            (named(json!({"form":"phone"})), Some(Code::Requirements)),
+            (
+                json!({"match":{"model":"apple/iphone-17-pro"}}),
+                Some(Code::Requirements),
+            ),
+            (json!({"match":{"model":"iPhone 18"}}), None),
+            (
+                named(json!({"model":"apple/iphone-17-pro"})),
+                Some(Code::Requirements),
+            ),
+            (
+                json!({"candidates":[pin],"filters":{"pool":"mobile"}}),
+                Some(Code::Requirements),
+            ),
+            (json!({"match":{"pool":"mobile"}}), Some(Code::Requirements)),
+            (
+                json!({"match":{"require":"tag=ci"}}),
+                Some(Code::Requirements),
+            ),
+            (json!({"match":{"form":"phone"}}), Some(Code::Unreported)),
+            (
+                json!({"candidates":[pin],"require":"tag=ci"}),
+                Some(Code::Requirements),
+            ),
+        ] {
+            let mut selection = asked(request.clone());
+            selection.check().unwrap();
+            resolve(&mut selection, &shared.limits()).unwrap();
+            assert_eq!(selection.unmet_by(&target.summary), None);
+            let lease = shared
+                .reserve_agent_for(
+                    &target.host,
+                    &target.device,
+                    &target.revision,
+                    Some(&principal),
+                )
+                .unwrap();
+            let holding = shared
+                .holders
+                .claim(
+                    crate::fleet::holders::NewClaim {
+                        token: token.clone(),
+                        principal: principal.clone(),
+                        id: key.1.clone(),
+                        device: None,
+                        run: None,
+                        booking: true,
+                        flow: false,
+                        agent: None,
+                    },
+                    None,
+                )
+                .unwrap();
+            let pending = Entry::new(
+                selection.clone(),
+                principal.clone(),
+                now(),
+                CancellationToken::new(),
+                target.host.clone(),
+                target.device.clone(),
+                60,
+            );
+            shared
+                .bookings
+                .live
+                .lock()
+                .unwrap()
+                .insert(key.clone(), pending);
+            shared.set_devices(&hub.mac, connection, vec![changed.clone()]);
+            assert_eq!(current().identity(), target.identity());
+            let mut reservation = Box::pin(hold(
+                shared, &key, selection, &target, lease, &holding, None,
+            ));
+            assert_eq!(
+                reservation.as_mut().now_or_never(),
+                refusal.map(|code| ("unavailable", code)),
+                "{request}"
+            );
+            let held = shared.holders.holding(&token, &principal);
+            if refusal.is_some() {
+                assert_eq!(held, (0, 0));
+                assert_eq!(shared.bookings.live.lock().unwrap()[&key].status, "pending");
+            } else {
+                assert_eq!(held, (1, 1));
+                // Once granted, a later inventory change does not revoke the hold.
+                let mut later = changed.clone();
+                later.tags.clear();
+                shared.set_devices(&hub.mac, connection, vec![later]);
+                assert!(reservation.as_mut().now_or_never().is_none());
+                let entries = shared.bookings.live.lock().unwrap();
+                assert_eq!(entries[&key].status, "reserved");
+                assert_eq!(entries[&key].cap, 30);
+            }
+            assert!(mac.try_recv().is_err());
+        }
     }
 
     #[test]
@@ -3709,6 +4634,8 @@ mod tests {
             json!({"match": {}, "serviceTier": {"name": "lean", "except": ["push"]}}),
             json!({"candidates": [{"sessionId": id, "revision": id}]}),
             json!({"sessionId": id, "revision": id}),
+            json!({"sessionId": id, "revision": id, "filters": {"pool": "mobile"}}),
+            json!({"sessionId": id, "revision": id, "filters": {"pool": "nightly"}}),
             json!({"match": {"device": "iPhone 17 Pro"}}),
             json!({"match": {"device": "iPhone 17 Pro", "os": "newest"}}),
             json!({"match": {}, "untilMyTurn": true}),
@@ -3720,6 +4647,8 @@ mod tests {
             .collect();
         assert_eq!(prints.len(), requests.len());
         // One from before these fields keeps the fingerprint it was stored with.
+        let empty = asked(json!({"sessionId": "a", "revision": "r", "filters": {}}));
+        assert_eq!(empty.fingerprint(), selection(Some(60), None).fingerprint());
         assert_eq!(
             selection(Some(60), None).fingerprint(),
             secrets::hash("selection:a:r:60:0")
@@ -3738,6 +4667,10 @@ mod tests {
         assert_eq!(told["waitSeconds"], 5);
         assert_eq!(told["retention"], "none");
         assert!(!told.to_string().contains("Nightly"), "{told}");
+        assert!(told.get("filters").is_none());
+        let filters = json!({"pool": "mobile", "form": "phone"});
+        let named = asked(json!({"sessionId": "a", "revision": "r", "filters": filters}));
+        assert_eq!(named.told(None)["filters"], filters);
         // One that named no wait has the hub's.
         let told = asked(json!({"match": {"platform": "ios"}})).told(Some(120));
         assert_eq!(told["waitSeconds"], 120);
