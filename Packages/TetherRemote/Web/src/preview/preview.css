@@ -1,0 +1,61 @@
+/* Tether's normal page supplies the title bar, inspector, device and tool surfaces. */
+.preview-workspace {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.preview-bar {
+  min-height: var(--titlebar-height);
+  border-bottom: 1px solid var(--separator);
+  background: var(--window-background);
+}
+
+.preview-bar .glass-button[aria-expanded=true] {
+  color: var(--accent-text);
+}
+
+.preview-stage {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: var(--canvas-background);
+}
+
+.preview-stage iframe {
+  display: block;
+  border: 0;
+  transform-origin: top left;
+  background: white;
+}
+
+.preview-stage #measure-layer {
+  touch-action: none;
+}
+
+.preview-footer {
+  color: var(--secondary-text);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  min-height: 36px;
+  padding-bottom: 4px;
+}
+
+.preview-footer span + span::before {
+  content: '·';
+  margin-right: 8px;
+}
+
+.preview-workspace #review-overlay > div:nth-child(2) > div {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+@media (max-width: 560px) {
+  .preview-bar {
+    padding-inline: 8px;
+    gap: 5px;
+  }
+  .preview-bar .titlebar-capsule .capsule-button {
+    width: 32px;
+    height: 32px;
+  }
+}

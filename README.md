@@ -35,6 +35,8 @@
 
 Invited to a fleet? [Join in your browser](docs/team-simulators.md#join-your-team). You can skip the installation.
 
+**No Mac?** Ask Codex or Claude Code in the cloud to build a SwiftUI app or game and launch it on Tether. It runs in the browser, with no Mac, connected device, download or fleet. [Steps for the agent](Tools/tether-preview/swiftui/README.md#from-a-cloud-session)
+
 Tether for Mac requires an **Apple silicon Mac with macOS 26 or later**. [Download Tether](https://github.com/ldakhoa/tether/releases/latest) and drag it to Applications, or use Homebrew.
 
 ```sh
@@ -142,6 +144,7 @@ Ask your agent to reproduce a checkout bug. Watch each tap in the mirror and fol
 - **Test different layouts.** Change text size, fold an iPhone Duo simulator or inspect a view in 3D.
 - **Repeat a test.** Use the `tether` CLI to build your app, tap by label and save a screenshot in CI.
 - **Check a remote build.** Control devices on a cloud Mac from your browser without rebuilding the app locally.
+- **Preview SwiftUI without a Mac.** Ask Claude Code or Codex in the cloud to open your app in Tether, then tap, type and fold it in a browser. [Set it up once](Tools/tether-preview/README.md)
 
 <details open>
 <summary>How fast is a confirmed tap?</summary>

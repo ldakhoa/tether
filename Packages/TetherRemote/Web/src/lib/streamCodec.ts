@@ -71,11 +71,14 @@ export interface DecodedPicture {
   close: () => void;
 }
 
+export function bitmapPicture(bitmap: ImageBitmap): DecodedPicture {
+  return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
+}
+
 export async function decodeJpeg(data: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<DecodedPicture> {
   const blob = new Blob([data], { type: 'image/jpeg' });
   if (typeof globalThis.createImageBitmap === 'function') {
-    const bitmap = await createImageBitmap(blob);
-    return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
+    return bitmapPicture(await createImageBitmap(blob));
   }
 
   const image = new Image();

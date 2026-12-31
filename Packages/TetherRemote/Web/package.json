@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "build": "pnpm run build:remote && pnpm --dir ../../../Fleet/Web run build --outDir ../../Packages/TetherRemote/Sources/TetherRemoteHost/Web/dashboard && node scripts/compress.ts ../Sources/TetherRemoteHost/Web",
+    "build:preview": "tsc -p tsconfig.preview.json && vite build --mode preview && python3 ../../../Tools/tether-preview/build.py",
     "build:demo": "pnpm run typecheck && vite build --mode demo && node scripts/sizes.ts ../../../build/web-demo",
     "screens": "node scripts/screens.ts",
     "typecheck": "tsc --noEmit",

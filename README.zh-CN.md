@@ -35,6 +35,8 @@
 
 收到 Fleet 邀请后，可以直接[在浏览器里加入团队](docs/team-simulators.md#join-your-team)，无需安装。
 
+**没有 Mac？** 让云端的 Codex 或 Claude Code 构建一个 SwiftUI 应用或游戏，并在 Tether 中打开。它在浏览器里运行，不需要 Mac、连接设备、下载或 Fleet。[给智能体的步骤](Tools/tether-preview/swiftui/README.md#from-a-cloud-session)
+
 安装 Tether for Mac 需要搭载 **Apple 芯片、运行 macOS 26 或更高版本的 Mac**。[下载 Tether](https://github.com/ldakhoa/tether/releases/latest) 并拖到「应用程序」文件夹，或用 Homebrew 安装。
 
 ```sh
@@ -142,6 +144,7 @@ Fleet 默认在 Mac 上运行 iOS 模拟器。单独安装启动器后，智能�
 - **测试不同布局。** 更改文字大小、折叠 iPhone Duo 模拟器，或在三维视图中检查界面层级。
 - **重复执行测试。** 在 CI 中用 `tether` CLI 构建应用、按标签点击并保存截图。
 - **查看远程构建。** 在浏览器中操作云端 Mac 上的设备，无需在本地重新构建应用。
+- **没有 Mac 也能预览 SwiftUI。** 让云端的 Claude Code 或 Codex 在 Tether 中打开你的应用，然后在浏览器里点击、输入和折叠。[只需设置一次](Tools/tether-preview/README.md)
 
 <details open>
 <summary>确认一次点击需要多长时间？</summary>

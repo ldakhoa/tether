@@ -62,7 +62,7 @@ export function keyboardSummary(keys: boolean, device: string): string {
 }
 
 export interface Decoding {
-  label: 'Smooth' | 'Standard' | 'H.264' | 'H.264 SW' | 'HEVC' | 'JPEG' | '–';
+  label: 'Smooth' | 'Standard' | 'H.264' | 'H.264 SW' | 'HEVC' | 'JPEG' | 'Direct' | '–';
   /** What the label means, in a sentence. */
   summary: string;
   advice: string | null;
@@ -70,6 +70,8 @@ export interface Decoding {
 
 export interface DecodingState {
   codec: string | null;
+  /** The app runs in this page and hands over its pictures without encoding them. */
+  direct?: boolean;
   preference: StreamCodecPreference;
   /** `window.isSecureContext`: browsers offer WebCodecs to secure origins only. */
   secure: boolean;
@@ -80,7 +82,14 @@ export interface DecodingState {
   fleet?: boolean;
 }
 
-export function decoding({ codec, preference, secure, webCodecs, decoderFailed, software, fleet }: DecodingState): Decoding {
+export function decoding({ codec, direct, preference, secure, webCodecs, decoderFailed, software, fleet }: DecodingState): Decoding {
+  if (direct) {
+    return {
+      label: 'Direct',
+      summary: 'The app runs in this page, so its pictures are shown as they are drawn, without a video codec.',
+      advice: null,
+    };
+  }
   if (codec === 'h264' && software) {
     const advice = !secure
       ? 'Open the page over HTTPS or on localhost to let the browser use its video decoder.'

@@ -1,0 +1,103 @@
+{
+  "name": "tether-preview",
+  "version": "0.10.0",
+  "description": "Preview a SwiftUI app on the Codex Cloud desktop and check how its controls fit Tether's folding iPhone Duo.",
+  "author": {
+    "name": "Tether contributors",
+    "url": "https://github.com/ldakhoa/tether"
+  },
+  "homepage": "https://tethercli.space/",
+  "repository": "https://github.com/ldakhoa/tether",
+  "license": "GPL-3.0-only",
+  "keywords": [
+    "swiftui",
+    "ios",
+    "iphone",
+    "ipad",
+    "simulator",
+    "preview",
+    "webassembly"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Tether Preview",
+    "shortDescription": "Preview SwiftUI and check fit",
+    "longDescription": "Build and try a SwiftUI app in Tether on iPhone, iPad or a folding iPhone Duo. With the layout tools, check which controls overlap, which would move offscreen and how far to move them. You can check proposed bounds without a project. For measurements from a running app, allow local agent access and choose whether to send numeric geometry to the layout service. The service cannot operate a device. Running an app requires a Codex Cloud computer with Desktop, the SwiftUI preview compiler, Python Playwright and Chromium. Browser previews support a subset of SwiftUI. Native builds and signing require Xcode. The first app preview builds a fixed public Tether revision from GitHub with locked dependencies from npm. It requires network access, Git, Make, Node.js 22.18+ and pnpm or npm.",
+    "developerName": "Tether contributors",
+    "category": "Developer Tools",
+    "capabilities": [
+      "SwiftUI preview",
+      "Browser simulators",
+      "Layout checks"
+    ],
+    "websiteURL": "https://tethercli.space/",
+    "supportURL": "https://github.com/ldakhoa/tether/issues",
+    "defaultPrompt": [
+      "Preview my app in Tether on iPhone Duo.",
+      "Which display does Tether use if I fold iPhone Duo from 180° to 20° and back to 30°?",
+      "In Tether, will a fixed 80 by 44 button at x 420 and y 14 fit both iPhone Duo displays?"
+    ],
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "privacyPolicyURL": "https://tethercli.space/preview/privacy.html",
+    "termsOfServiceURL": "https://tethercli.space/preview/terms.html"
+  },
+  "mcpServers": "./.mcp.json",
+  "extensions": {
+    "com.openai": {
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Follow the active Duo display through closing and opening.",
+              "prompt": "Use Tether to trace the iPhone Duo display starting on the inside, moving through 180, 30, 20, 30 and 40 degrees. What size is each screen?",
+              "tools_triggered": "get_tether_viewports",
+              "expected_behavior": "Returns inner 951 × 669 and cover 466 × 678 in app units. The active displays in order are inner, inner, cover, cover, inner."
+            },
+            {
+              "description": "Estimate how far a fixed control extends past the cover.",
+              "prompt": "In Tether, will a fixed button at x 420, y 14, width 80 and height 44 fit both iPhone Duo displays? Give the smallest fix.",
+              "tools_triggered": "check_tether_layout",
+              "expected_behavior": "It fits inside. The cover clips 34 units on the right and shows 57.5 percent of the area. At equal size the smallest horizontal correction moves it left to x 386. This is a fixed-coordinate prediction."
+            },
+            {
+              "description": "Use different cover bounds to check an adaptive layout.",
+              "prompt": "Check these proposed Tether Duo positions. An 80 by 44 button is at (420, 14) inside and (386, 14) on the cover. Will either position clip?",
+              "tools_triggered": "check_tether_layout",
+              "expected_behavior": "Matches the two positions of one control, detects no clipping, and explains that the right edge touches x 466 on the cover."
+            },
+            {
+              "description": "Measure visible intersections independently from size.",
+              "prompt": "Check my Tether Duo cover controls (10, 10, 44, 44) and (44, 32, 36, 36) given as x, y, width and height. Do they overlap or fall below my 44 by 44 minimum?",
+              "tools_triggered": "check_tether_layout",
+              "expected_behavior": "Reports one 10 by 22 overlap. The second control alone misses the specified size. Neither control extends outside the cover."
+            },
+            {
+              "description": "Check orientation sizes without a project or device.",
+              "prompt": "What logical viewport sizes does Tether Preview use for an iPad in portrait and landscape?",
+              "tools_triggered": "get_tether_viewports",
+              "expected_behavior": "Returns 820 by 1180 in portrait and 1180 by 820 in landscape in Tether app units."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Ordinary arithmetic does not require a simulator or a geometry service.",
+              "prompt": "What is a 20 percent tip on a bill of 48 dollars?"
+            },
+            {
+              "description": "A physical device connection question has no Tether Preview geometry to check.",
+              "prompt": "Can you explain how pairing a physical iPhone with Xcode works?"
+            },
+            {
+              "description": "Generic SwiftUI assistance without a Tether layout request does not call a layout tool.",
+              "prompt": "Explain the difference between SwiftUI State and Binding in two sentences."
+            }
+          ]
+        }
+      },
+      "publication": {
+        "release_notes": "Adds Tether simulator dimensions, Duo hinge transitions and read-only checks for clipping, overlap and caller-selected minimum control sizes. Includes optional measurement of visible browser controls for comparing both displays."
+      }
+    }
+  }
+}
