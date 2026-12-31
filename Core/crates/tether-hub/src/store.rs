@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -226,7 +226,12 @@ impl StateDir {
 
     /// The fleet as `hub.json` holds it now (empty when there is no file yet).
     pub fn load(&self) -> io::Result<Fleet> {
-        read_json(&self.path.join(FLEET_FILE))
+        Self::load_at(&self.path)
+    }
+
+    /// Read the roster for a startup check without creating a new state folder.
+    pub(crate) fn load_at(folder: &Path) -> io::Result<Fleet> {
+        read_json(&folder.join(FLEET_FILE))
     }
 
     /// The fleet and the fingerprint of the file it was read from.
@@ -253,11 +258,17 @@ impl StateDir {
         &self,
         change: impl FnOnce(&mut Fleet) -> Result<T, E>,
     ) -> Result<T, E> {
-        let _lock = Lock::take(&self.path.join(LOCK_FILE))?;
+        let guard = self.lock()?;
         let mut fleet = self.load()?;
         let result = change(&mut fleet)?;
-        write_json(&self.path.join(FLEET_FILE), &fleet)?;
+        self.save_locked(&guard, &fleet)?;
         Ok(result)
+    }
+
+    /// Publish the roster read and edited under this lock. Startup keeps the lock
+    /// until it has also taken the fingerprint of the file it wrote.
+    pub(crate) fn save_locked(&self, _guard: &Lock, fleet: &Fleet) -> io::Result<()> {
+        write_json(&self.path.join(FLEET_FILE), fleet)
     }
 
     /// The folder's lock, held until the value drops: whoever changes a file of the folder that
@@ -276,16 +287,28 @@ impl StateDir {
 }
 
 fn read_json<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
-    match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{} is not valid: {error}", path.display()),
-            )
-        }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
-        Err(error) => Err(failed("read", path, error)),
+    // A dangling link in a restored copy must never count as a missing roster.
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(error) => return Err(failed("read", path, error)),
+    };
+    let unreadable = |error| failed("read", path, error);
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err(unreadable(io::Error::other("expected a regular file")));
     }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(unreadable)?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is not valid: {error}", path.display()),
+        )
+    })
 }
 
 /// `error`, met when doing `what` (read or write) to `file` in the state folder, as a sentence

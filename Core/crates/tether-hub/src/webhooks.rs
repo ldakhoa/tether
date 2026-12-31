@@ -1,4 +1,7 @@
+use std::collections::HashSet;
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 use http::StatusCode;
 use rusqlite::{Connection, Row, params};
@@ -32,20 +35,34 @@ struct Receiver {
     private: bool,
 }
 
-pub(crate) fn configure(
-    history: &History,
-) -> std::result::Result<Option<TlsConnector>, StartError> {
-    let invalid_config = || {
-        StartError::Config(format!(
-            "Use a JSON array of up to {MAX_WEBHOOKS} distinct HTTPS destinations in {CONFIG}. See docs/review-hooks.md."
-        ))
-    };
-    let path = history.path().with_file_name(CONFIG);
-    let entries: Vec<Entry> = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| invalid_config())?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(_) => return Err(StartError::Config(format!("Could not read {CONFIG}."))),
-    };
+fn invalid_config() -> String {
+    format!(
+        "Use a JSON array of up to {MAX_WEBHOOKS} distinct HTTPS destinations in {CONFIG}. See docs/review-hooks.md."
+    )
+}
+
+/// Validate the operator's choices before opening or upgrading the database.
+pub(super) fn read(folder: &Path) -> std::result::Result<Vec<(String, bool)>, String> {
+    let path = folder.join(CONFIG);
+    // Removing the list disables hooks and cancels their queued deliveries.
+    // An unavailable link target after a restore is not an empty approval list.
+    let unreadable = |_| format!("Could not read {CONFIG}.");
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(unreadable(error)),
+        Ok(_) => {}
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .map_err(unreadable)?;
+    let metadata = file.metadata().map_err(unreadable)?;
+    if !metadata.is_file() {
+        return Err(format!("{CONFIG} must be a regular file."));
+    }
+    let entries: Vec<Entry> =
+        serde_json::from_reader(io::BufReader::new(file)).map_err(|_| invalid_config())?;
     let urls: Vec<(String, bool)> = entries
         .into_iter()
         .map(|entry| match entry {
@@ -53,19 +70,37 @@ pub(crate) fn configure(
             Entry::Receiver(receiver) => (receiver.url, receiver.private),
         })
         .collect();
-    if urls.len() > MAX_WEBHOOKS || urls.iter().any(|(url, _)| destination(url).is_none()) {
+    let mut seen = HashSet::new();
+    if urls.len() > MAX_WEBHOOKS
+        || urls
+            .iter()
+            .any(|(url, _)| destination(url).is_none() || !seen.insert(url))
+    {
         return Err(invalid_config());
     }
     // Reaching into the network is new power, so the file that grants it must be the
     // operator's own, as `alerts.json` must be.
     if urls.iter().any(|(_, private)| *private) {
-        crate::alerts::private_file(&path, CONFIG).map_err(StartError::Config)?;
+        crate::alerts::check_private_file(&metadata, CONFIG)?;
     }
+    Ok(urls)
+}
+
+pub(super) fn configure(
+    history: &History,
+    urls: &[(String, bool)],
+) -> std::result::Result<Option<TlsConnector>, StartError> {
     let connector = (!urls.is_empty())
         .then(crate::public_https::connector)
         .transpose()
         .map_err(|_| StartError::Config("Could not set up TLS for review webhooks.".into()))?;
-    approve(&mut history.database(), &urls).map_err(|_| invalid_config())?;
+    approve(&mut history.database(), urls).map_err(|_| {
+        StartError::Config(
+            "Could not apply the review webhook settings to the hub database. \
+             Check that the database and its folder are writable and the disk has free space."
+                .into(),
+        )
+    })?;
     Ok(connector)
 }
 
@@ -221,4 +256,52 @@ pub(crate) fn remove(database: &Connection, id: i64) -> Result<Value> {
         return Err(missing());
     }
     Ok(json!({"ok":true}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_preflight_reports_a_database_write_failure_after_reading_valid_hooks() {
+        let folder = tempfile::tempdir().unwrap();
+        let history = History::open(folder.path(), 1_800_000_000).unwrap();
+        let url = "https://hooks.example.test/reviews";
+        history
+            .database()
+            .execute(
+                "INSERT INTO webhooks(url, enabled, created_at) VALUES (?1, 1, 123)",
+                [url],
+            )
+            .unwrap();
+        // An empty approval list disables the existing hook without needing a TLS connector.
+        let file = folder.path().join(CONFIG);
+        std::fs::write(&file, b"invalid").unwrap();
+        assert_eq!(read(folder.path()).unwrap_err(), invalid_config());
+        std::fs::write(&file, b"[]").unwrap();
+        let hooks = read(folder.path()).unwrap();
+        let enabled = || {
+            list(&history.database()).unwrap()[0]["enabled"]
+                .as_bool()
+                .unwrap()
+        };
+
+        history
+            .database()
+            .pragma_update(None, "query_only", "ON")
+            .unwrap();
+        let error = configure(&history, &hooks).err().unwrap().to_string();
+        assert!(error.contains("database"), "{error}");
+        assert!(error.contains("writable"), "{error}");
+        assert!(error.contains("free space"), "{error}");
+        assert!(!error.contains(CONFIG) && !error.contains(url));
+        assert!(enabled());
+
+        history
+            .database()
+            .pragma_update(None, "query_only", "OFF")
+            .unwrap();
+        assert!(configure(&history, &hooks).unwrap().is_none());
+        assert!(!enabled());
+    }
 }

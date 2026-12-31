@@ -112,9 +112,17 @@ pub(crate) struct Delivery {
 }
 
 pub(crate) fn configured(public: Option<&Origin>) -> Result<Option<Mailer>, String> {
-    let config =
-        settings(|name| std::env::var_os(name).map(|s| s.into_string().unwrap_or_default()))?;
-    config
+    from_environment(public, |name| {
+        std::env::var_os(name).map(|s| s.into_string().unwrap_or_default())
+    })
+}
+
+/// Validate the actual relay settings, files and TLS setup. Only a send connects to the relay.
+pub(crate) fn from_environment(
+    public: Option<&Origin>,
+    variable: impl FnMut(&str) -> Option<String>,
+) -> Result<Option<Mailer>, String> {
+    settings(variable)?
         .map(|config| Mailer::new(config, public).map_err(String::from))
         .transpose()
 }

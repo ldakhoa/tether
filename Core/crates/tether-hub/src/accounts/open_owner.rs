@@ -93,15 +93,35 @@ pub(crate) fn awaits_administrator(fleet: &Fleet) -> bool {
 }
 
 /// Sets up the administrator who can sign in, for a command on the hub's own computer: the owner
-/// without a password gets this address and password and keeps its tokens. Without one it is
-/// [`super::initialize`].
+/// without a password gets this address and password and keeps its tokens.
 pub(crate) fn set_up(state: &StateDir, email: &str, password: &str) -> Result<(), Error> {
-    if !state.load()?.team.has_open_owner() {
-        return super::initialize(state, NAME, email, password).map(|_| ());
+    state.update(prepare(state, email, password)?)
+}
+
+/// Derive the password before taking the roster lock. The caller may also publish the hub's
+/// origin in this same update. Recheck under the lock that the owner can still be assigned.
+pub(crate) fn prepare(
+    state: &StateDir,
+    email: &str,
+    password: &str,
+) -> Result<impl FnOnce(&mut Fleet) -> Result<(), Error>, Error> {
+    let current = state.load()?;
+    if !awaits_administrator(&current) {
+        return Err(Error::Initialized);
     }
+    let existing = current.team.has_open_owner();
     let email = address(email)?;
     let digest = Password::new(password)?;
-    state.update(|fleet| {
+    Ok(move |fleet: &mut Fleet| {
+        if !existing {
+            if fleet.has_accounts() {
+                return Err(Error::Initialized);
+            }
+            return fleet
+                .team
+                .add(NAME.into(), email, Role::Admin, digest)
+                .map(|_| ());
+        }
         let team = &mut fleet.team;
         if (team.people.iter()).any(|person| person.email == email) {
             return Err(Error::Invalid(

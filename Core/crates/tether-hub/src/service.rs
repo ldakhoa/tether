@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use tether_service::command::{Prepared, Problem, Situation};
+use tether_service::environment::REQUIRE_DEVICE_POOLS;
 
 use crate::command::{self, Settings};
 
@@ -30,12 +31,69 @@ pub fn check(
         return Ok(settings);
     }
     let settings = settings.with_file()?;
+    if !situation.print_only {
+        check_health_port(&settings)?;
+    }
+    let program = situation.installed_program.as_deref().unwrap_or(program);
     let config = settings.hub_config(Some(program))?;
-    crate::check_config(&config).map_err(|error| error.to_string())?;
+    let public = crate::check_setup(&config)?;
+    // On restart the installed unit decides, even if the shell now says otherwise.
+    let require_pools = situation
+        .environment
+        .as_ref()
+        .map_or_else(crate::fleet::pools_required, |saved| {
+            saved.iter().any(|(key, _)| key == REQUIRE_DEVICE_POOLS)
+        });
+    crate::check_saved_state_for(&config.state_dir, require_pools)?;
+    crate::access::listener::ready(&settings, &config)?;
+    crate::access::tunnel::check_files(&settings)?;
+    check_mail(public.as_ref(), situation.environment.as_deref(), &|name| {
+        std::env::var(name).ok()
+    })?;
     if !situation.print_only {
         settings.open_state()?;
     }
     Ok(settings)
+}
+
+/// The installer must know where to ask for health before it starts the hub. A port
+/// selected by the OS is fine for a foreground hub, which reports its actual address.
+pub(crate) fn check_health_port(settings: &Settings) -> Result<(), String> {
+    if settings.listen_address()?.port() == 0 {
+        return Err("A hub service needs a fixed --listen port for its health check. Choose a port from 1 to 65535, or run the hub with serve instead.".into());
+    }
+    Ok(())
+}
+
+/// What a new hub service would keep, including paths resolved at installation.
+pub(crate) fn new_environment(
+    variable: &dyn Fn(&str) -> Option<String>,
+) -> Result<tether_service::environment::Environment, String> {
+    let current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    tether_service::environment::for_unit(tether_service::Kind::Hub, &[], variable, &current)
+}
+
+/// Use the installed unit on restart. During setup and install check exactly the variables
+/// that will survive in a new unit, with relative file paths resolved at installation.
+pub(crate) fn check_mail(
+    public: Option<&crate::Origin>,
+    installed: Option<&[(String, String)]>,
+    variable: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    let unit;
+    let kept = match installed {
+        Some(saved) => saved,
+        None => {
+            unit = new_environment(variable)?;
+            &unit.kept
+        }
+    };
+    crate::mail::from_environment(public, |name| {
+        kept.iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    })?;
+    Ok(())
 }
 
 /// What the service runs and how `install` tells it is up: the hub's own health check, on a
@@ -92,17 +150,32 @@ fn health(settings: &Settings) -> Result<(), String> {
     })
 }
 
+/// A new installation may replace an older hub that used just the status socket.
+/// Keep the folder claim through first setup so another hub cannot take it meanwhile.
+pub(crate) fn claim_folder(state: &Path) -> Result<std::fs::File, String> {
+    let claim = crate::status::claim(state).map_err(|error| error.to_string())?;
+    let path = crate::status::socket_path(state);
+    if let Err(error) = crate::status::stale_socket(&path) {
+        if error.kind() != std::io::ErrorKind::AddrInUse {
+            return Err(error.to_string());
+        }
+        return Err(format!(
+            "another hub is running with the state folder {}. Stop it first (a hub in a terminal stops with Control-C), or give this one a folder of its own.",
+            state.display()
+        ));
+    }
+    Ok(claim)
+}
+
 /// What already answers where the hub will, asked before its unit loads: a hub on the same
 /// state folder (which would refuse the new one), or anything at the listen address (whose
 /// answers would pass for the new hub's).
 pub fn occupied(settings: &Settings) -> Option<String> {
     if let Some(state) = &settings.state_dir
-        && std::os::unix::net::UnixStream::connect(crate::status::socket_path(state)).is_ok()
+        && state.exists()
+        && let Err(why) = claim_folder(state)
     {
-        return Some(format!(
-            "another hub is running with the state folder {}. Stop it first (a hub in a terminal stops with Control-C), or give this one a folder of its own.",
-            state.display()
-        ));
+        return Some(why);
     }
     let address = command::local_address(settings.listen_address().ok()?);
     std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(1))
@@ -178,6 +251,87 @@ mod tests {
         Settings::for_folder(state).with_option("listen", listen)
     }
 
+    #[test]
+    fn setup_preflight_checks_the_local_service_page_but_prints_foreign_paths() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path().join("hub");
+        let options = settings(&state, "127.0.0.1:48640")
+            .with_option("web-root", folder.path().to_str().unwrap());
+        let program = Path::new("tether-hub");
+        let system = Situation {
+            print_only: true,
+            system: true,
+            ..Situation::default()
+        };
+        check(options.clone(), program, &system).unwrap();
+        let error = check(options.clone(), program, &Situation::default())
+            .err()
+            .unwrap();
+        assert!(error.contains("index.html"), "{error}");
+        assert!(!state.exists());
+        std::fs::write(folder.path().join("index.html"), "device page").unwrap();
+        check(options, program, &Situation::default()).unwrap();
+        assert!(state.is_dir());
+    }
+
+    #[test]
+    fn service_activation_needs_a_fixed_health_port_before_creating_state() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path().join("hub");
+        let program = Path::new("/usr/local/bin/tether-hub");
+        for listen in ["0", "localhost:0", "127.0.0.1:0", "[::1]:0"] {
+            let options = settings(&state, listen);
+            // Direct serve can bind an ephemeral port. Printing a unit starts no service.
+            assert_eq!(options.hub_config(None).unwrap().listen.port(), 0);
+            for system in [false, true] {
+                let print = Situation {
+                    print_only: true,
+                    system,
+                    ..Situation::default()
+                };
+                check(options.clone(), program, &print).unwrap();
+            }
+            for environment in [None, Some(Vec::new())] {
+                let local = Situation {
+                    environment,
+                    ..Situation::default()
+                };
+                let why = check(options.clone(), program, &local).err().unwrap();
+                assert!(why.contains("--listen") && why.contains("port"), "{why}");
+                assert!(!state.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn service_activation_checks_the_effective_port_and_preserves_saved_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path().join("hub");
+        let program = Path::new("/usr/local/bin/tether-hub");
+        let directory = crate::store::StateDir::open(&state).unwrap();
+        crate::settings::update(&directory, |file| {
+            file.insert("listen".into(), "127.0.0.1:0".into());
+            Ok(())
+        })
+        .unwrap();
+        let file = crate::settings::path(&state);
+        let before = std::fs::read(&file).unwrap();
+        let local = Situation {
+            environment: Some(Vec::new()),
+            ..Situation::default()
+        };
+        let saved = Settings::for_folder(&state);
+        let why = check(saved.clone(), program, &local).err().unwrap();
+        assert!(why.contains("--listen"), "{why}");
+        check(
+            saved.with_option("listen", "127.0.0.1:48641"),
+            program,
+            &local,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), before);
+    }
+
     /// `print` creates and changes nothing: the state folder `install` would make stays absent.
     #[test]
     fn print_creates_no_state_folder() {
@@ -218,6 +372,217 @@ mod tests {
         assert!(check(wrong, program, &system).is_err());
     }
 
+    #[test]
+    fn pool_preflight_uses_the_installed_requirement_on_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("hub");
+        let options = settings(&state, "127.0.0.1:48640");
+        let program = Path::new("tether-hub");
+        let mut local = Situation {
+            environment: Some(vec![(
+                "TETHER_HUB_REQUIRE_DEVICE_POOLS".into(),
+                String::new(),
+            )]),
+            ..Situation::default()
+        };
+        for print_only in [true, false] {
+            local.print_only = print_only;
+            let error = check(options.clone(), program, &local).unwrap_err();
+            assert!(error.contains("device-pools.json"), "{error}");
+            assert!(!state.exists());
+        }
+        local.environment = Some(Vec::new());
+        check(options.clone(), program, &local).unwrap();
+        let file = state.join("device-pools.json");
+        std::fs::write(&file, b"invalid").unwrap();
+        let error = check(options.clone(), program, &local).unwrap_err();
+        assert!(error.contains("device-pools.json"), "{error}");
+        std::fs::write(&file, b"[]").unwrap();
+        check(options, program, &local).unwrap();
+    }
+
+    #[test]
+    fn restore_preflight_refuses_to_replace_a_service_with_unreadable_sessions() {
+        let state = tempfile::tempdir().unwrap();
+        let program = Path::new("tether-hub");
+        let settings = settings(state.path(), "127.0.0.1:48640");
+        let sessions = state.path().join("sessions.json");
+        std::fs::write(&sessions, b"invalid").unwrap();
+        for print_only in [false, true] {
+            let local = Situation {
+                print_only,
+                environment: Some(Vec::new()),
+                ..Situation::default()
+            };
+            let error = check(settings.clone(), program, &local).err().unwrap();
+            assert!(error.contains("sessions.json"), "{error}");
+        }
+        let system = Situation {
+            print_only: true,
+            system: true,
+            ..Situation::default()
+        };
+        check(settings, program, &system).unwrap();
+        assert_eq!(std::fs::read(&sessions).unwrap(), b"invalid");
+        assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn local_service_preflight_checks_https_and_tunnel_files_without_binding() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path().join("hub");
+        let program = Path::new("/usr/local/bin/tether-hub");
+        let plain =
+            Settings::for_folder(&state).with_option("public-origin", "https://fleet.example.test");
+        let system = Situation {
+            print_only: true,
+            system: true,
+            ..Situation::default()
+        };
+        let local = Situation {
+            print_only: true,
+            environment: Some(Vec::new()),
+            ..Situation::default()
+        };
+        check(plain.clone(), program, &local).unwrap();
+        for invalid in [
+            plain.clone().with_option("https", "127.0.0.1"),
+            plain.with_option(
+                "tunnel",
+                folder.path().join("missing.json").to_string_lossy(),
+            ),
+        ] {
+            check(invalid.clone(), program, &system).unwrap();
+            assert!(check(invalid.clone(), program, &local).is_err());
+            assert!(
+                check(
+                    invalid,
+                    program,
+                    &Situation {
+                        print_only: false,
+                        ..local.clone()
+                    }
+                )
+                .is_err()
+            );
+            assert!(!state.exists());
+        }
+    }
+
+    #[test]
+    fn a_new_service_checks_only_the_mail_variables_the_unit_keeps() {
+        let shell = |name: &str| (name == "TETHER_HUB_SMTP_HOST").then(String::new);
+        assert!(crate::mail::from_environment(None, shell).is_err());
+        check_mail(None, None, &shell).unwrap();
+        let incomplete =
+            |name: &str| (name == "TETHER_HUB_SMTP_HOST").then(|| "relay.example.test".to_owned());
+        assert!(check_mail(None, None, &incomplete).is_err());
+        check_mail(None, Some(&[]), &incomplete).unwrap();
+    }
+
+    #[test]
+    fn restore_preflight_service_print_reads_the_wal_without_changing_the_copy() {
+        use crate::history::{DATABASE_FILE, MIGRATIONS};
+
+        let source = tempfile::tempdir().unwrap();
+        let db = rusqlite::Connection::open(source.path().join(DATABASE_FILE)).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        db.execute_batch(MIGRATIONS[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        let print = Situation {
+            print_only: true,
+            environment: Some(Vec::new()),
+            ..Situation::default()
+        };
+        for version in [9999, 1] {
+            // Each main file has the opposite answer. Only its WAL has the current version.
+            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            for shared_memory in [false, true] {
+                let state = tempfile::tempdir().unwrap();
+                let mut files = Vec::new();
+                for suffix in ["", "-wal", "-shm"] {
+                    if suffix == "-shm" && !shared_memory {
+                        continue;
+                    }
+                    let name = format!("{DATABASE_FILE}{suffix}");
+                    let copied = state.path().join(&name);
+                    let bytes = std::fs::read(source.path().join(&name)).unwrap();
+                    std::fs::write(&copied, &bytes).unwrap();
+                    files.push((copied, bytes));
+                }
+                let options = settings(state.path(), "127.0.0.1:48640");
+                let result = check(options, Path::new("tether-hub"), &print);
+                if version == 9999 {
+                    let why = result.err().unwrap();
+                    assert!(why.contains("newer version"), "{why}");
+                } else {
+                    result.unwrap();
+                }
+                assert_eq!(
+                    std::fs::read_dir(state.path()).unwrap().count(),
+                    files.len()
+                );
+                for (name, bytes) in files {
+                    assert!(
+                        std::fs::read(&name).unwrap() == bytes,
+                        "{} changed",
+                        name.display()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn service_checks_the_installed_mail_environment_and_current_schema_offline() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path().join("hub");
+        let program = Path::new("/usr/local/bin/tether-hub");
+        let settings =
+            Settings::for_folder(&state).with_option("public-origin", "https://fleet.example.com");
+        let mut unit = Situation {
+            print_only: true,
+            environment: Some(vec![(
+                "TETHER_HUB_SMTP_HOST".into(),
+                "relay.example.test".into(),
+            )]),
+            ..Situation::default()
+        };
+        let refusal = check(settings.clone(), program, &unit).err().unwrap();
+        assert!(refusal.contains("SMTP"), "{refusal}");
+        unit.environment
+            .as_mut()
+            .unwrap()
+            .push(("TETHER_HUB_SMTP_FROM".into(), "hub@example.test".into()));
+        check(settings.clone(), program, &unit).unwrap();
+        assert!(!state.exists());
+
+        std::fs::create_dir(&state).unwrap();
+        crate::store::StateDir::open(&state).unwrap();
+        let path = state.join(crate::history::DATABASE_FILE);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        // The newer schema is still only in the WAL. Reading just the main file misses it.
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA user_version=9999")
+            .unwrap();
+        for print_only in [true, false] {
+            unit.print_only = print_only;
+            let refusal = check(settings.clone(), program, &unit).err().unwrap();
+            assert!(refusal.contains("newer version"), "{refusal}");
+        }
+        drop(db);
+        let saved = std::fs::read(&path).unwrap();
+        unit.print_only = true;
+        assert!(check(settings.clone(), program, &unit).is_err());
+        assert!(std::fs::read(&path).unwrap() == saved);
+        assert_eq!(std::fs::read_dir(&state).unwrap().count(), 1);
+        unit.system = true;
+        unit.environment.as_mut().unwrap().pop();
+        check(settings, program, &unit).unwrap();
+    }
+
     /// The address in `settings.json` is the one `install` asks and names, and a file the hub
     /// would refuse is refused before the unit loads.
     #[test]
@@ -238,6 +603,19 @@ mod tests {
         assert_eq!(prepared.what, "the hub on 127.0.0.1:48699");
         write(r#"{"version":1,"settings":{"listen":"nowhere"}}"#);
         assert!(check(Settings::for_folder(&state), program, &Situation::default()).is_err());
+    }
+
+    #[test]
+    fn a_folder_claim_blocks_installation_without_a_status_socket() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = folder.path().join("long".repeat(30));
+        std::fs::create_dir(&state).unwrap();
+        let settings = settings(&state, "127.0.0.1:0");
+        let claim = crate::status::claim(&state).unwrap();
+        assert!(occupied(&settings).unwrap().contains("state folder"));
+        drop(claim);
+        assert_eq!(occupied(&settings), None);
+        assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0);
     }
 
     /// A hub started in a terminal answers at the address, or holds the state folder: either

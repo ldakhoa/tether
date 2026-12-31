@@ -195,6 +195,9 @@ pub struct Situation {
     /// The processes of the installed services of this kind that run now: an update finds them
     /// (or the daemon one of them started) on the socket it checks, and that is no conflict.
     pub running: Vec<u32>,
+    /// The program an installed service will run. Its bundled files can differ from
+    /// those beside the command asking to start or restart it.
+    pub installed_program: Option<PathBuf>,
     /// `start` and `restart`: the environment in the installed unit, which the service runs
     /// with, whatever the person's shell says today.
     pub environment: Option<Vec<(String, String)>>,
@@ -269,6 +272,7 @@ pub fn sign(
     let options = own_options(kind, &installed.arguments);
     let situation = Situation {
         running: running(context, kind),
+        installed_program: Some(installed.program.clone()),
         environment: Some(installed.environment.clone()),
         ..Situation::default()
     };
@@ -488,6 +492,7 @@ fn install_or_print(
         } else {
             Vec::new()
         },
+        installed_program: None,
         environment: None,
     };
     let mut prepared = prepare(kind, &request.options, &situation)?;

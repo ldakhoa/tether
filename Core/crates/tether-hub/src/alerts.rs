@@ -357,6 +357,12 @@ impl Config {
 /// Refuses a file that someone other than the hub's user may read.
 pub(crate) fn private_file(path: &Path, what: &str) -> Result<std::fs::Metadata, String> {
     let metadata = std::fs::metadata(path).map_err(|_| format!("Could not read {what}."))?;
+    check_private_file(&metadata, what)?;
+    Ok(metadata)
+}
+
+/// Check the metadata of an already open configuration file.
+pub(crate) fn check_private_file(metadata: &std::fs::Metadata, what: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -369,7 +375,7 @@ pub(crate) fn private_file(path: &Path, what: &str) -> Result<std::fs::Metadata,
     if !metadata.is_file() || metadata.len() > MAX_FILE {
         return Err(format!("{what} must be a file of at most 64 KiB."));
     }
-    Ok(metadata)
+    Ok(())
 }
 
 /// Reads `alerts.json` in `folder`: no file is no alerts. The errors name the file and the

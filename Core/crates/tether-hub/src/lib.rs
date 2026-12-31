@@ -251,6 +251,47 @@ pub enum StartError {
     Io(#[from] io::Error),
 }
 
+/// Check the built page before setup or local service changes. Startup loads its own copy.
+fn check_setup(config: &HubConfig) -> Result<Option<Origin>, String> {
+    let public = check_config(config).map_err(|error| error.to_string())?;
+    if let Some(folder) = &config.web_root {
+        webpage::WebPage::load(folder)?;
+    }
+    Ok(public)
+}
+
+/// Reject an incomplete restore before setup, a service change or a database upgrade.
+/// A service manager can supply launch variables separately, so check the file here
+/// and resolve its variables again in the running hub.
+fn check_saved_state(folder: &std::path::Path) -> Result<store::Fleet, String> {
+    check_saved_state_for(folder, fleet::pools_required())
+}
+
+fn check_saved_state_for(
+    folder: &std::path::Path,
+    require_pools: bool,
+) -> Result<store::Fleet, String> {
+    // A missing folder also means a missing policy when the service requires one.
+    fleet::check_pools(folder, require_pools)?;
+    let state = match StateDir::open_to_read(folder) {
+        Ok(state) => state,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(store::Fleet::default()),
+        Err(error) => {
+            return Err(format!(
+                "Could not read the state folder {}: {error}",
+                folder.display()
+            ));
+        }
+    };
+    let fleet = state.load().map_err(|error| error.to_string())?;
+    state.load_sessions().map_err(|error| error.to_string())?;
+    sign_in_proxy::config::read(folder)?;
+    launch_defaults::load(folder, |_| None)?;
+    webhooks::read(folder)?;
+    history::check_schema(folder)?;
+    Ok(fleet)
+}
+
 /// Checks a configuration and returns the public origin it names.
 pub fn check_config(config: &HubConfig) -> Result<Option<Origin>, StartError> {
     let public = match &config.public_origin {
@@ -286,18 +327,24 @@ pub struct Hub {
     maintenance: JoinHandle<()>,
     webhooks: Option<JoinHandle<()>>,
     status: Option<JoinHandle<()>>,
-    socket: SocketFile,
+    socket: Option<SocketFile>,
+    _folder: Arc<std::fs::File>,
 }
 
-/// The status socket's file, removed when dropped: when the hub stops, or fails to start after
-/// binding it.
-struct SocketFile(Option<PathBuf>);
+/// Remove only the socket this run bound, including on a failed start.
+struct SocketFile(status::SocketNode);
+
+impl SocketFile {
+    fn bound(path: &std::path::Path) -> io::Result<Self> {
+        status::socket_at(path)?
+            .map(Self)
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+}
 
 impl Drop for SocketFile {
     fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = std::fs::remove_file(path);
-        }
+        let _ = self.0.remove();
     }
 }
 
@@ -313,7 +360,7 @@ impl Hub {
         config: HubConfig,
         limit: usize,
     ) -> Result<Self, StartError> {
-        Self::start_with_services(config, limit, None, None, None).await
+        Self::start_with_services(config, limit, None, None, None, None).await
     }
 
     async fn start_with_services(
@@ -322,6 +369,7 @@ impl Hub {
         mailer: Option<mail::Mailer>,
         https: Option<access::listener::Listener>,
         tunnel: Option<access::tunnel::Tunnel>,
+        administrator: Option<(&str, &str)>,
     ) -> Result<Self, StartError> {
         let public = check_config(&config)?;
         let page = match &config.web_root {
@@ -335,17 +383,21 @@ impl Hub {
             ))
         };
         let state = StateDir::open(&config.state_dir).map_err(unusable)?;
-        let status_listener = status::bind(state.path()).map_err(|error| match error {
+        let folder_error = |error| match error {
             StartError::Io(error) => unusable(error),
             other => other,
-        })?;
-        let socket = SocketFile(
-            status_listener
-                .as_ref()
-                .map(|_| status::socket_path(state.path())),
-        );
-        // After the status socket, which refuses a second hub on this folder: binding the tunnel
-        // removes the folders an earlier run of this hub left.
+        };
+        let folder = Arc::new(status::claim(state.path()).map_err(folder_error)?);
+        // Refuse incompatible state before removing any socket left by a previous run.
+        check_saved_state(state.path()).map_err(StartError::Config)?;
+        let status_listener = status::bind(state.path()).map_err(folder_error)?;
+        let socket = status_listener
+            .as_ref()
+            .map(|_| SocketFile::bound(&status::socket_path(state.path())))
+            .transpose()
+            .map_err(unusable)?;
+        // Only after claiming the folder and checking for an older hub's status socket:
+        // binding the tunnel removes the folders an earlier run of this hub left.
         let tunnel = match tunnel {
             Some(tunnel) => Some(tunnel.bind(state.path()).map_err(StartError::Config)?),
             None => None,
@@ -363,17 +415,6 @@ impl Hub {
             StartError::Config(format!("Cannot listen on {}: {error}.{remedy}", config.listen))
         })?;
         let local = listener.local_addr()?;
-        // Remembered for the links `host add` and `invite add` print.
-        let opened = match &public {
-            Some(public) => public.serialized(),
-            None => format!("http://localhost:{}", local.port()),
-        };
-        state
-            .update(|fleet| {
-                fleet.public_origin = Some(opened);
-                Ok::<_, io::Error>(())
-            })
-            .map_err(unusable)?;
         match &page {
             Some(page) => log(&format!(
                 "serving the browser page from {} ({} files, {} KiB)",
@@ -385,6 +426,29 @@ impl Hub {
                 "started without the browser page, so members cannot open a Mac: build it with `make standalone-web` in a Tether checkout and start the hub with --web-root build/standalone/web",
             ),
         }
+        // A service manager may have supplied variables that were unavailable to
+        // the offline checks. Resolve them now, before changing restored history.
+        let defaults = launch_defaults::Live::start(state.path(), fleet::environment_value)
+            .map_err(StartError::Config)?;
+        let hooks = webhooks::read(state.path()).map_err(StartError::Config)?;
+        // Validate the owner against the current roster before any upgrade or
+        // pruning. Keep the lock through publication so no command's edits are lost.
+        let (guard, mut roster) = {
+            let rejected = |error| match error {
+                accounts::Error::Store(error) => unusable(error),
+                other => StartError::Config(command::for_the_operator(other)),
+            };
+            let assign = administrator
+                .map(|(email, password)| accounts::open_owner::prepare(&state, email, password))
+                .transpose()
+                .map_err(rejected)?;
+            let guard = state.lock().map_err(unusable)?;
+            let mut roster = state.load().map_err(unusable)?;
+            if let Some(assign) = assign {
+                assign(&mut roster).map_err(rejected)?;
+            }
+            (guard, roster)
+        };
         let history = history::History::open_keeping(
             state.path(),
             fleet::now(),
@@ -398,7 +462,12 @@ impl Hub {
             ))
         })?;
         set_log_level(config.operations.log_level);
-        let connector = webhooks::configure(&history)?;
+        let connector = webhooks::configure(&history, &hooks)?;
+        // Remembered for the links `host add` and `invite add` print.
+        roster.public_origin = Some(match &public {
+            Some(public) => public.serialized(),
+            None => format!("http://localhost:{}", local.port()),
+        });
         let mut shared = fleet::Shared::new(
             state,
             history,
@@ -414,7 +483,9 @@ impl Hub {
         shared.mailer = mailer;
         shared.uploads = uploads::Uploads::with_window(config.upload_window);
         shared.apply_settings(config.settings.clone());
-        shared.start_launch_defaults().map_err(StartError::Config)?;
+        shared
+            .publish_startup(guard, roster, defaults)
+            .map_err(unusable)?;
         shared.operations = operations::Operations::new(config.operations.clone());
         let known = operations::events::origins(&shared.history.database(), journal::ORIGIN_LIMIT)
             .unwrap_or_default();
@@ -438,7 +509,10 @@ impl Hub {
         let _ = shared.hub_info.set(info.clone());
         let accept = tokio::spawn({
             let shared = shared.clone();
+            let claim = folder.clone();
             async move {
+                // Dropping a JoinHandle does not stop a listener.
+                let _claim = claim;
                 let slots = Arc::new(Semaphore::new(limit));
                 let plain = accept_loop(shared.clone(), listener, slots.clone(), None);
                 // The tunnel's connections use the same slots too.
@@ -570,6 +644,7 @@ impl Hub {
             webhooks,
             status,
             socket,
+            _folder: folder,
         })
     }
 
@@ -717,6 +792,219 @@ mod tests {
             settings: Default::default(),
             operations: Default::default(),
         }
+    }
+
+    #[test]
+    fn shutdown_preserves_a_replacement_at_the_socket_path() {
+        let folder = tempfile::tempdir_in("/tmp").unwrap();
+        let path = status::socket_path(folder.path());
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let socket = SocketFile::bound(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"keep").unwrap();
+        drop(socket);
+        assert_eq!(std::fs::read(path).unwrap(), b"keep");
+    }
+
+    #[tokio::test]
+    async fn setup_preflight_shutdown_keeps_a_different_listener_at_the_status_path() {
+        let folder = tempfile::tempdir_in("/tmp").unwrap();
+        let mut config = config("127.0.0.1:0", None);
+        config.state_dir = folder.path().to_owned();
+        let hub = Hub::start(config).await.unwrap();
+        let path = status::socket_path(folder.path());
+        std::fs::rename(&path, folder.path().join("first")).unwrap();
+        let _replacement = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        hub.shutdown().await;
+        std::os::unix::net::UnixStream::connect(&path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pool_preflight_refuses_a_bad_file_before_migrating_a_restored_hub() {
+        let folder = tempfile::tempdir().unwrap();
+        let database = folder.path().join(history::DATABASE_FILE);
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch(history::MIGRATIONS[0]).unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        drop(db);
+        let saved = std::fs::read(&database).unwrap();
+        let mut hub = config("127.0.0.1:0", None);
+        hub.state_dir = folder.path().to_owned();
+        let pools = folder.path().join("device-pools.json");
+        std::fs::write(&pools, b"invalid").unwrap();
+        let error = Hub::start(hub.clone()).await.err().unwrap().to_string();
+        assert!(error.contains("device-pools.json"), "{error}");
+        assert!(std::fs::read(&database).unwrap() == saved);
+        assert!(!folder.path().join("hub.json").exists());
+        std::fs::write(&pools, b"[]").unwrap();
+        Hub::start(hub).await.unwrap().shutdown().await;
+        assert!(folder.path().join("hub.json").is_file());
+    }
+
+    fn restored_hub() -> (tempfile::TempDir, HubConfig) {
+        let folder = tempfile::tempdir().unwrap();
+        let mut hub = config("127.0.0.1:0", Some("https://restored.example.test"));
+        hub.state_dir = folder.path().to_owned();
+        let db = rusqlite::Connection::open(folder.path().join(history::DATABASE_FILE)).unwrap();
+        db.execute_batch(history::MIGRATIONS[0]).unwrap();
+        db.execute_batch("INSERT INTO hosts_seen VALUES ('studio', 123); PRAGMA user_version=1;")
+            .unwrap();
+        let fleet = store::Fleet {
+            public_origin: Some("https://previous.example.test".into()),
+            ..Default::default()
+        };
+        store::write_json(&folder.path().join("hub.json"), &fleet).unwrap();
+        (folder, hub)
+    }
+
+    async fn refused_restore(hub: &HubConfig, owner: Option<(&str, &str)>, reason: &str) {
+        let roster = hub.state_dir.join("hub.json");
+        let database = hub.state_dir.join(history::DATABASE_FILE);
+        let before = std::fs::read(&roster).unwrap();
+        let saved = std::fs::read(&database).unwrap();
+        let error = Hub::start_with_services(hub.clone(), MAX_CONNECTIONS, None, None, None, owner)
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(reason), "{error}");
+        assert!(std::fs::read(roster).unwrap() == before);
+        assert!(std::fs::read(database).unwrap() == saved);
+    }
+
+    fn assert_upgraded(history: &history::History) {
+        assert_eq!(history.last_seen()["studio"], 123);
+        let schema: u32 = history
+            .database()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(schema as usize, history::MIGRATIONS.len());
+    }
+
+    async fn retry_restore(config: HubConfig, owner: Option<(&str, &str)>) -> Hub {
+        let state = StateDir::open_to_read(&config.state_dir).unwrap();
+        let hub = Hub::start_with_services(config, MAX_CONNECTIONS, None, None, None, owner)
+            .await
+            .unwrap();
+        assert_upgraded(&hub.shared.history);
+        let fleet = state.load().unwrap();
+        assert_eq!(
+            fleet.public_origin.as_deref(),
+            Some("https://restored.example.test")
+        );
+        assert!(fleet == hub.shared.fleet());
+        hub
+    }
+
+    #[tokio::test]
+    async fn restore_preflight_needs_the_roster_lock_before_upgrading() {
+        let (folder, hub) = restored_hub();
+        let lock = folder.path().join("hub.lock");
+        std::fs::create_dir(&lock).unwrap();
+        refused_restore(&hub, None, "hub.lock").await;
+        std::fs::remove_dir(lock).unwrap();
+        retry_restore(hub, None).await.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn restore_preflight_can_pass_before_a_full_disk_stops_the_roster_write() {
+        let (folder, hub) = restored_hub();
+        let roster = folder.path().join("hub.json");
+        let before = std::fs::read(&roster).unwrap();
+        let owner = Some(("ana@example.com", "a password of tests"));
+        {
+            // Fail the JSON write before the rename. SQLite can still commit its upgrade.
+            let _full = store::fail_writes(libc::ENOSPC);
+            let error =
+                Hub::start_with_services(hub.clone(), MAX_CONNECTIONS, None, None, None, owner)
+                    .await
+                    .err()
+                    .unwrap()
+                    .to_string();
+            assert!(error.contains("Could not write hub.json"), "{error}");
+            assert!(error.contains("is full"), "{error}");
+        }
+        assert!(std::fs::read(roster).unwrap() == before);
+        // A writable open here would itself upgrade the database and mask the ordering.
+        assert_upgraded(
+            &history::History::open_to_read(folder.path())
+                .unwrap()
+                .unwrap(),
+        );
+
+        let running = retry_restore(hub, owner).await;
+        assert!(!accounts::open_owner::awaits_administrator(
+            &running.shared.fleet()
+        ));
+        running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn restore_preflight_checks_the_owner_against_the_roster_before_upgrading() {
+        let (folder, hub) = restored_hub();
+        let state = StateDir::open(folder.path()).unwrap();
+        accounts::open_owner::hold(&state).unwrap();
+        state
+            .update(|fleet| {
+                fleet.team = fleet.team.clone().with_a_second_administrator();
+                Ok::<_, io::Error>(())
+            })
+            .unwrap();
+        let password = "a password of tests";
+        refused_restore(
+            &hub,
+            Some(("ben@example.com", password)),
+            "already on the team",
+        )
+        .await;
+        let running = retry_restore(hub, Some(("ana@example.com", password))).await;
+        assert!(!accounts::open_owner::awaits_administrator(
+            &state.load().unwrap()
+        ));
+        running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn restore_preflight_resolves_launch_variables_only_at_start_before_upgrading() {
+        use serde_json::json;
+        let (folder, hub) = restored_hub();
+        let path = folder.path().join("launch-defaults.json");
+        let missing = (0..)
+            .map(|n| format!("RESTORE_FIXTURE_MISSING_STAGE_{n}"))
+            .find(|name| std::env::var_os(name).is_none())
+            .unwrap();
+        store::write_json(
+            &path,
+            &json!({"com.example.notes": {"environment_from": {"APP_STAGE": missing}}}),
+        )
+        .unwrap();
+        check_saved_state(folder.path()).unwrap();
+        refused_restore(&hub, None, &missing).await;
+        store::write_json(
+            &path,
+            &json!({"com.example.notes": {"environment": {"APP_STAGE": "test"}}}),
+        )
+        .unwrap();
+        let running = retry_restore(hub, None).await;
+        assert!(running.shared.launch_defaults().lists("com.example.notes"));
+        running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_database_preserves_the_old_status_socket() {
+        let folder = tempfile::tempdir_in("/tmp").unwrap();
+        let path = status::socket_path(folder.path());
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let database = folder.path().join(history::DATABASE_FILE);
+        rusqlite::Connection::open(database)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=9999")
+            .unwrap();
+        let mut hub = config("127.0.0.1:0", None);
+        hub.state_dir = folder.path().to_owned();
+        let error = Hub::start(hub).await.err().unwrap().to_string();
+        assert!(error.contains("newer version"), "{error}");
+        assert!(path.exists());
     }
 
     #[test]
