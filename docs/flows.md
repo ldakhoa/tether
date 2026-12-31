@@ -886,9 +886,14 @@ An older checkpoint that lacks a required checking step needs a fresh import in 
 | `deferred` | Not worked on in this run, for example because of `--limit`. | Takes it up. |
 
 `--limit` counts the tests given to the agent. A changed source starts over. A flow you edited
-is never replaced: move it, then run the command again. The command takes the device options of
-[`flow run`](#run-on-a-fleet), except `--session`, `--platform` and
-`--no-install`, because every test needs a second device with the build.
+is never replaced: move it, then run the command again.
+
+To select a device with `--finish-with`, use `--device` or `--parallel 1` as above.
+The available [Fleet filters](#run-on-a-fleet) are `--kind`, `--model`, `--min-os`,
+`--max-os`, `--capabilities` and `--tag`. Each test needs a second device with the build.
+If you need another restriction, such as `--pool` or `--baseline`, stop and review
+the import manually.
+
 When the agent wants to type a private value you did not pass, the test becomes `captured` or
 `stopped` and `next` names the `--secret` to add. A Maestro flow that clears the app's data
 needs `--allow-clear-state`. A test ends after 120 answers. A source over 128 KiB has to be

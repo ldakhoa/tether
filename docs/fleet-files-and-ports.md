@@ -119,10 +119,15 @@ to install an `.apk` on the emulator it holds. The computer that runs Fleet MCP 
 `tether-fleet`) downloads the file and then sends it the way a local file goes. The hub and the
 Mac never fetch anything.
 
+Use the approved APK address and set `APK_SHA256` to its expected SHA-256 digest.
+The second command needs file access. Use an existing, empty folder for this test.
+If you only need to install the APK, omit `--allow-files ./device-files`.
+
 ```sh
 tether-fleet device connect phone --platform android --allow-installs \
-  --install-url https://example.com/builds/app.apk --sha256 <digest>
-tether-fleet device files put --url https://example.com/seed/cabins.json
+  --install-url https://example.com/builds/app.apk --sha256 "$APK_SHA256" \
+  --allow-files ./device-files
+tether-fleet device files put --url https://example.com/seed/cabins.json --name phone
 ```
 
 ```json
