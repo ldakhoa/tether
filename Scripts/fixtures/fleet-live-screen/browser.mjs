@@ -1,10 +1,46 @@
 // The manual hosted check uses the ChromeDriver on the runner and the web root
 // from the hub build. Use a fresh profile and sign in as the fixture's only member.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { compare, pause } from './screen.mjs'
 
-export async function dashboard({ origin, password, until, captureAndroid, decode, resumed }) {
+const run = promisify(execFile)
+
+// A new emulator can reuse the console port of a guest that just retired.
+// Never resume the comparison on another boot, even if the old port returns.
+export function pinEmulator({ pid, port }, find) {
+    let lost
+    return () => {
+        if (!lost) {
+            let current
+            try { current = find() } catch { /* No longer observable. */ }
+            if (current && current.pid === pid && current.port === port) return current
+            lost = current ? 'replaced' : 'missing'
+        }
+        throw Error('dashboard emulator ' + lost)
+    }
+}
+
+// Let both reads finish even when one fails. A driver error can contain
+// private output, so keep counts and durations only.
+async function sample(reads, remaining, name, work) {
+    try { remaining() } catch { return }
+    const record = reads.get(name) ?? { failed: 0, longest: 0 }
+    reads.set(name, record)
+    const start = performance.now()
+    try {
+        const result = await work()
+        remaining()
+        return result
+    } catch {
+        record.failed++
+    } finally {
+        record.longest = Math.max(record.longest, Math.ceil(performance.now() - start))
+    }
+}
+
+export async function dashboard({ origin, password, until, captureAndroid, decode, resumed, guest }) {
     let path = ''
     const request = async (route, body, method = body ? 'POST' : 'GET', timeout = 50_000) => {
         const transfer = Math.min(timeout, 45_000)
@@ -14,9 +50,11 @@ export async function dashboard({ origin, password, until, captureAndroid, decod
             const args = ['-q', '--noproxy', '*', '-sS', '--max-time', String(transfer / 1000), '-X', method,
                 '-H', 'content-type: application/json', 'http://127.0.0.1:48642' + path + route]
             if (body) args.push('--data-binary', '@-')
-            const json = execFileSync('/mnt/c/Windows/System32/curl.exe', args, {
-                encoding: 'utf8', timeout: Math.min(timeout, 50_000), input: body ? JSON.stringify(body) : '', maxBuffer: 1 << 24,
-            })
+            const curl = '/mnt/c/Windows/System32/curl.exe'
+            const options = { encoding: 'utf8', timeout: Math.min(timeout, 50_000), maxBuffer: 1 << 24 }
+            // Keep draining the Android capture while Chrome sends its PNG.
+            const json = body ? execFileSync(curl, args, { ...options, input: JSON.stringify(body) })
+                : (await run(curl, args, options)).stdout
             const { value } = JSON.parse(json)
             if (value?.error) throw Error(`Browser ${route}: ${value.error}`)
             return value
@@ -47,6 +85,7 @@ export async function dashboard({ origin, password, until, captureAndroid, decod
             return ms
         }
         return until(label, seconds, async () => {
+            remaining()
             const answer = await read(remaining)
             remaining()
             return answer
@@ -54,11 +93,13 @@ export async function dashboard({ origin, password, until, captureAndroid, decod
     }
     const wait = (label, expression, seconds = 15) =>
         observe(label, seconds, remaining => script('return ' + expression, [], remaining()))
-    const click = async label => {
+    const click = async (label, check) => {
         const button = await wait(label,
             `[...document.querySelectorAll('button, a, summary')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && b.offsetWidth && !b.disabled)`)
+        check?.()
         await request('/element/' + button[element] + '/click', {})
     }
+    let failure
     try {
         await request('/url', { url: origin + '/account' })
         await wait('sign in', 'document.querySelector("#entry input[name=email]")?.offsetWidth')
@@ -93,11 +134,11 @@ export async function dashboard({ origin, password, until, captureAndroid, decod
             form.elements.capabilities.value = 'screen'
         `)
         await click('Review booking…')
-        await click('Reserve device')
+        await click('Reserve device', guest)
         const booking = await wait('the accepted reservation',
             `[...document.querySelectorAll('h3')].find(h => h.textContent.startsWith('Last booking · '))?.textContent.split(' · ')[1]`)
         assert.match(booking, /^\d{10}-[0-9a-f-]{36}$/)
-        await click('Open emulator')
+        await click('Open emulator', guest)
         await wait('the device page', 'location.pathname === "/booked/" && !location.hash')
         const canvas = await wait('the first portrait picture',
             'document.querySelector("#screen:not([hidden])")?.offsetHeight && document.querySelector("#screen:not([hidden])")', 150)
@@ -107,29 +148,43 @@ export async function dashboard({ origin, password, until, captureAndroid, decod
         const settled = async (label, seconds, home, moved) => {
             const values = pair => pair ? pair.map(n => n.toFixed(1)).join(', ') : 'n/a'
             let previous, complete = 0, matching = 0, last = 'no pair'
+            const reads = new Map()
             try {
                 return await observe(label, seconds, async remaining => {
+                    const read = (name, work) => sample(reads, remaining, name, work)
                     const before = previous
                     previous = undefined
-                    const device = await captureAndroid(remaining)
-                    const png = await request('/element/' + canvas[element] + '/screenshot', undefined, 'GET', remaining())
-                    const shown = await decode(Buffer.from(png, 'base64'), 'png', remaining)
+                    const [device, png] = await Promise.all([
+                        read('android', () => captureAndroid(remaining)),
+                        read('browser', () => request('/element/' + canvas[element] + '/screenshot', undefined, 'GET', remaining())),
+                    ])
+                    if (!device || !png) return
+                    const shown = await read('decode', () => decode(Buffer.from(png, 'base64'), 'png', remaining))
+                    if (!shown) return
                     const { apart, spread } = compare(shown, device)
                     const contrast = Math.min(spread, compare(device, shown).spread)
                     const changes = from => [compare(device, from.device).apart, compare(shown, from.shown).apart]
                     const movement = home && changes(home)
                     const delta = before && changes(before)
+                    remaining()
                     complete++
                     last = `gap ${apart.toFixed(1)}, spread ${contrast.toFixed(1)}, ` +
                         `movement ${values(movement)}, previous ${values(delta)}`
                     if (contrast <= 3 || apart >= 10 || (home && !movement.every(moved))) return
-                    if (!/launcher/i.test(await resumed(remaining))) return
+                    const activity = await read('activity', () => resumed(remaining))
+                    if (!activity || !/launcher/i.test(activity)) return
+                    remaining()
                     matching++
                     previous = { device, shown }
                     if (delta?.every(change => change < 1)) return previous
                 })
             } catch {
-                throw Error(`${label} took more than ${seconds} s (${complete} complete, ${matching} matching, last ${last})`)
+                // Closing Chrome can itself retire the device.
+                let target = 'guest present'
+                try { guest() } catch { target = 'guest lost' }
+                const detail = [...reads].map(([name, r]) => `${name} ${r.failed} failed, longest ${r.longest} ms`)
+                throw Error(`${label} took more than ${seconds} s (${complete} complete, ${matching} matching, ` +
+                    `last ${last}, ${target}, ${detail.join(', ')})`)
             }
         }
         const home = await settled('the same launcher in the browser and Android', 25)
@@ -137,6 +192,7 @@ export async function dashboard({ origin, password, until, captureAndroid, decod
         const move = (y, duration) => ({
             type: 'pointerMove', origin: canvas, x: 0, y: Math.round(size.height * y), duration,
         })
+        guest()
         await request('/actions', { actions: [{
             type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' },
             actions: [move(0.35, 0), { type: 'pointerDown', button: 0 }, move(-0.35, 350), { type: 'pointerUp', button: 0 }],
@@ -146,12 +202,20 @@ export async function dashboard({ origin, password, until, captureAndroid, decod
         const back = await wait('the Back button',
             `[...document.querySelectorAll('#toolbar button[aria-label=Back]:enabled')].find(b =>
                 b.offsetWidth && b.offsetHeight && !b.closest('[inert]') && getComputedStyle(b).visibility === 'visible')`)
+        guest()
         await request('/element/' + back[element] + '/click', {})
         await settled('Back returns to the launcher', 20, home, change => change < 4)
-        await click('End booking')
+        await click('End booking', guest)
         assert.ok(await wait('Sessions again', 'location.pathname === "/" && location.hash === "#sessions"'))
         return booking
+    } catch (error) {
+        failure = error
+        throw error
     } finally {
-        await request('', undefined, 'DELETE')
+        try {
+            await request('', undefined, 'DELETE')
+        } catch {
+            throw Error((failure ? failure.message + '. ' : '') + 'Browser cleanup failed')
+        }
     }
 }
