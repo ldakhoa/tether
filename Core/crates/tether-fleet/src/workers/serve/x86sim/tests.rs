@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use super::*;
@@ -17,8 +16,10 @@ fn setup() -> (tempfile::TempDir, Arc<Simulator>) {
         include_str!("../../../../tests/fixtures/simulator.py"),
     )
     .unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-    let config = Config::new(program, "iPhone 17 Pro", Some("27.2")).unwrap();
+    // Use the fixture's interpreter directly. On Linux a concurrent fork can
+    // keep the script open for writing and prevent executing the script itself.
+    let mut config = Config::new("/usr/bin/env".into(), "iPhone 17 Pro", Some("27.2")).unwrap();
+    config.fixture = Some(program);
     let sim = Simulator::new(config, &state).unwrap();
     (root, Arc::new(sim))
 }
@@ -175,6 +176,18 @@ async fn duplicate_inventory_is_never_resolved_by_choosing_the_first() {
 }
 
 #[tokio::test]
+async fn the_launcher_fixture_can_still_be_open_for_writing_during_provisioning() {
+    let (root, sim) = setup();
+    let _writer = fs::OpenOptions::new()
+        .write(true)
+        .open(root.path().join("launcher"))
+        .unwrap();
+    sim.create().await.unwrap();
+    sim.retire().await.unwrap();
+    assert!(!sim.state.join(RECORD).exists());
+}
+
+#[tokio::test]
 async fn ambiguous_create_failures_keep_the_record_without_deleting() {
     for fault in [
         "create-error",
@@ -191,9 +204,12 @@ async fn ambiguous_create_failures_keep_the_record_without_deleting() {
     ] {
         let (root, sim) = setup();
         fs::write(root.path().join("fault"), fault).unwrap();
-        assert!(sim.create().await.is_err());
+        let error = sim.create().await.unwrap_err();
+        assert!(error.contains("create failed"), "{fault}: {error}");
         let record = sim.state.join(RECORD);
+        assert_eq!(fs::read_to_string(&record).unwrap(), sim.name, "{fault}");
         if fault == "reject" {
+            assert!(sim.create_rejected.load(Ordering::Acquire));
             store::write_private(&record, b"Other").unwrap();
         }
         let before = fs::read(&record).unwrap();

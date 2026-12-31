@@ -27,6 +27,10 @@ impl Simulator {
             .then(capture)
             .transpose()?;
         let mut command = Command::new(&self.config.program);
+        #[cfg(test)]
+        if let Some(script) = &self.config.fixture {
+            command.arg("python3").arg(script);
+        }
         // Never pass hub credentials, device overrides or an agent's environment through.
         command.env_clear();
         for key in [
