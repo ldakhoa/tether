@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkCodec, checkDisplay, describeChanges, intervals, motion, scrollReport } from './timing.mjs'
+import { checkCodec, checkDisplay, decodeMotion, describeChanges, intervals, motion, scrollReport } from './timing.mjs'
 import { compare, jpegSize, picture, rawAndroid, readAndroid, Screen, units } from './screen.mjs'
 
 test('a raw Android capture has its own size and one complete array of pixels', () => {
@@ -199,6 +199,14 @@ test('a fallback stream cannot stand in for either codec in the comparison', () 
         assert.throws(() => checkCodec(query, { hello: { codec: other }, pictures: [{ codec: other }] }), /codec/)
         assert.throws(() => checkCodec(query, { hello, pictures: [{ codec }, { codec: other }] }), /codec/)
         assert.throws(() => checkCodec(query, { hello, pictures: [] }), /codec/)
+    }
+})
+
+test('cold and repeated scrolls reject a late codec mismatch before decoding any bytes', () => {
+    for (const [query, codec, other] of [['', 'h264', 'jpeg'], ['?codec=jpeg&fps=15', 'jpeg', 'h264']]) {
+        const pictures = [{ key: true, codec }, { codec }, { codec: other }]
+        const batch = { query, hello: { codec }, pictures }
+        assert.throws(() => decodeMotion(batch, 1, [], 16, 16), /requested codec/)
     }
 })
 

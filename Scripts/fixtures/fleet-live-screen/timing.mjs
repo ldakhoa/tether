@@ -43,7 +43,9 @@ export function intervals(pictures, seconds) {
 }
 
 // Decode after timing, without inventing frames to match a fixed playback rate.
-export function decodeMotion(pictures, from, swipes, width, height) {
+export function decodeMotion({ query, hello, pictures }, from, swipes, width, height) {
+    // The decoder only sees bytes. A late codec mismatch can still decode successfully.
+    checkCodec(query, { hello, pictures })
     const index = pictures.slice(0, from).findLastIndex(one => one.key || one.codec === 'jpeg')
     assert.ok(index >= 0, 'no preceding key picture for the scroll')
     const data = pictures.slice(index)

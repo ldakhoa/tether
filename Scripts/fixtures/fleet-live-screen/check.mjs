@@ -286,7 +286,7 @@ try {
         const display = await command(...adb('exec-out', 'wm size; wm density'))
         checkDisplay(profile, display, emulator().gpu)
     }
-    const scroll = async sample => {
+    const scroll = async (sample, query = '') => {
         const { pid, gpu } = emulator()
         if (measure) await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings reset'))
         const [began, used, from] = [performance.now(), processor(pid), screen.pictures.length]
@@ -313,7 +313,8 @@ try {
         let changes = ''
         if (measure) {
             const stats = await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings'))
-            const visible = decodeMotion(screen.pictures.slice(0, from + during.length), from, swipes, WIDE, HIGH)
+            const pictures = screen.pictures.slice(0, from + during.length)
+            const visible = decodeMotion({ query, hello: screen.hello, pictures }, from, swipes, WIDE, HIGH)
             const report = scrollReport({
                 sample, codec: screen.hello.codec, profile, gpu, seconds, emulatorCpu, stats,
                 pictures: during, swipes, visible,
@@ -452,7 +453,7 @@ try {
             await reopen(query)
             await still(screen)
             for (let i = 1; i <= 3; i++) {
-                await step('repeat the scroll with ' + screen.hello.codec, () => scroll(`warm-${i}`))
+                await step('repeat the scroll with ' + screen.hello.codec, () => scroll(`warm-${i}`, query))
             }
             checkCodec(query, screen)
         }
