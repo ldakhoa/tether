@@ -1023,8 +1023,11 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   An empty list cannot confirm cleanup. Check final status with the original ID.
   If CI grouped bookings with `--run`, leave `bookings close-run` to the
   coordinator. It cancels every matching booking for the token.
-  For a reserved Fleet booking, pass its `bookingId` once, alone; an older hub also needs its
-  `sessionId` and `revision`.
+  For a reserved Fleet booking, pass its `bookingId` once. Check the device kind on the
+  receipt. For a plain attach to an older hub, Fleet can also confirm it in the current device
+  list using the exact session and revision from the receipt. A lab phone needs explicit permission and a server started with `--physical`.
+  For a plain attachment to an older hub that omits both pins, supply the exact `sessionId`
+  and `revision` together. Do not change server modes to work around a refusal.
   Omit alternatives and waiting. If the reply is lost, check booking status before proceeding.
   Only when explicitly asked to install a compatible library build on attach,
   add its numeric `preloadBuildId` on a booted device. Requires `--allow-installs`,
