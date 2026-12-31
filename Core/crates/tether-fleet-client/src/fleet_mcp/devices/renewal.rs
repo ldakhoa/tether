@@ -594,6 +594,7 @@ mod tests {
             devices: Some(devices.clone()),
             permits: Arc::new(tokio::sync::Semaphore::new(2)),
             screenshots: false,
+            connecting: Default::default(),
             standing: Default::default(),
             save_flows: false,
             physical: false,
