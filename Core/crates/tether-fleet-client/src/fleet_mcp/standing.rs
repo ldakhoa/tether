@@ -47,6 +47,8 @@ struct State {
     /// Every booking the request had. The hub ends them when it restarts; the last one counts.
     bookings: Vec<String>,
     step: Value,
+    /// Stays true after a waiting call takes the answer.
+    finished: bool,
     answer: Option<Answer>,
     /// How many calls wait for it now, and when the last one left.
     calls: usize,
@@ -71,6 +73,7 @@ impl Standing {
             state: Mutex::new(State {
                 bookings: vec![booking],
                 step: json!({"stage": "waiting"}),
+                finished: false,
                 answer: None,
                 calls: 0,
                 left: Instant::now(),
@@ -89,7 +92,11 @@ impl Standing {
     }
 
     fn end(&self, answer: Answer) {
-        self.state().answer = Some(answer);
+        {
+            let mut state = self.state();
+            state.answer = Some(answer);
+            state.finished = true;
+        }
         self.changed.notify_waiters();
     }
 
@@ -99,7 +106,7 @@ impl Standing {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.state().answer.is_some() {
+            if self.state().finished {
                 return;
             }
             changed.await;
@@ -294,29 +301,41 @@ impl Fleet {
             return Ok(None);
         };
         let what = asked(arguments);
-        let named = (what["bookingId"].as_str())
-            .is_some_and(|id| standing.state().bookings.iter().any(|known| known == id));
-        if !named && standing.asked != what {
+        if let Some(booking) = what.get("bookingId") {
+            let state = standing.state();
+            if !booking
+                .as_str()
+                .is_some_and(|id| state.bookings.iter().any(|known| known == id))
+            {
+                // A late poll and a request to adopt another booking look alike. Keep the
+                // current request, including a grant nobody has collected yet. An abandoned
+                // wait that ended without a device no longer blocks a handover.
+                if state.finished && state.answer.as_ref().and_then(held).is_none() {
+                    return Ok(None);
+                }
+                return Err(
+                    "Another device request is pending. Resume it with its bookingId or cancel it before attaching a different booking.",
+                );
+            }
+            if what.as_object().is_some_and(|fields| fields.len() > 1) {
+                return Err("A bookingId fixes the device and how it is held. Leave out the rest.");
+            }
+        } else if standing.cancel.is_cancelled() || standing.asked != what {
             return Ok(None);
-        }
-        // Refused here, so that a slip does not cost the place in line.
-        if named && what.as_object().is_some_and(|fields| fields.len() > 1) {
-            return Err("A bookingId fixes the device and how it is held. Leave out the rest.");
         }
         let look = look(arguments.get("waitSeconds"))?;
         Ok(Some((standing, if look == 0 { LOOK } else { look })))
     }
 
-    /// Books what `selection` says and waits for it.
-    pub(super) async fn stand_in_line(
+    /// Register the request before letting another call join or replace it.
+    pub(super) fn stand_in_line(
         &self,
         devices: &Arc<Devices>,
         short: Short,
         booking: String,
         selection: Value,
         rest: Map<String, Value>,
-        cancel: &CancellationToken,
-    ) -> Answer {
+    ) -> (Arc<Standing>, u64) {
         let standing = Arc::new(Standing::new(short.asked, booking));
         *self.standing() = Some(standing.clone());
         let work = Work {
@@ -330,7 +349,7 @@ impl Fleet {
         };
         tokio::spawn(work.run());
         let look = if short.look == 0 { LOOK } else { short.look };
-        self.join_line(devices, &standing, look, cancel).await
+        (standing, look)
     }
 
     /// Waits for the device for one call.
@@ -343,17 +362,38 @@ impl Fleet {
     ) -> Answer {
         standing.state().calls += 1;
         let call = Call(standing);
+        let cancelled = || coded("Cancelled. No device was held.", &Code::Cancelled.into());
         tokio::select! {
             () = standing.over() => {}
+            () = standing.cancel.cancelled() => return Ok(cancelled()),
             () = sleep(Duration::from_secs(look)) => return Ok(standing.place()),
             () = cancel.cancelled() => {
                 drop(call);
-                self.leave_line(devices).await;
-                let code = Code::Cancelled;
-                return Ok(coded("Cancelled. No device was held.", &code.into()));
+                // A retired poll must not wait on the next connection. Check
+                // again under the lock in case a replacement has just started.
+                if self.standing().as_ref().is_some_and(|it| Arc::ptr_eq(it, standing)) {
+                    let _connecting = self.connecting.lock().await;
+                    self.leave_matching(devices, Some(standing)).await;
+                }
+                return Ok(cancelled());
             }
         }
-        let answer = standing.state().answer.take();
+        let answer = {
+            let mut state = standing.state();
+            // The call that left the line takes and releases any unclaimed grant.
+            if standing.cancel.is_cancelled() {
+                return Ok(cancelled());
+            }
+            // Share a refusal with the other waiting calls. Only one call may
+            // receive a success, which can include the private Watch link.
+            let success =
+                matches!(&state.answer, Some(Ok(result)) if result.is_error != Some(true));
+            if success || state.calls == 1 {
+                state.answer.take()
+            } else {
+                state.answer.clone()
+            }
+        };
         {
             let mut place = self.standing();
             if place.as_ref().is_some_and(|it| Arc::ptr_eq(it, standing)) {
@@ -377,12 +417,26 @@ impl Fleet {
     }
 
     /// Gives up the request that waits, if there is one: the agent wants something else.
-    pub(super) async fn leave_line(&self, devices: &Devices) {
-        let Some(standing) = self.standing().take() else {
-            return;
+    pub(super) async fn leave_line(&self, devices: &Devices) -> bool {
+        self.leave_matching(devices, None).await
+    }
+
+    /// A poll can outlive its request. Check and remove it under the same lock.
+    /// The request can have several booking IDs if the hub restarted.
+    async fn leave_matching(&self, devices: &Devices, poll: Option<&Arc<Standing>>) -> bool {
+        let Some(standing) = self
+            .standing()
+            .take_if(|current| poll.is_none_or(|joined| Arc::ptr_eq(current, joined)))
+        else {
+            return true;
         };
         standing.cancel.cancel();
-        let _ = timeout(LEAVE, standing.over()).await;
+        if timeout(LEAVE, standing.over()).await.is_err() {
+            // The connection lock still excludes replacements. A later call
+            // can finish leaving, including releasing a late unclaimed grant.
+            self.standing().get_or_insert(standing);
+            return false;
+        }
         let answer = standing.state().answer.take();
         if let Some(session) = answer.as_ref().and_then(held) {
             let arguments = Map::from_iter([("sessionId".into(), json!(session))]);
@@ -390,6 +444,7 @@ impl Fleet {
                 .call("disconnect_device", arguments, &CancellationToken::new())
                 .await;
         }
+        true
     }
 
     /// What a progress message says while `connect_device` waits.
@@ -428,7 +483,386 @@ pub(super) fn asked(arguments: &Map<String, Value>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::FutureExt;
+
     use super::*;
+
+    /// The tests drive completion directly. No listener or booking worker is needed.
+    fn with_queue(test: impl AsyncFnOnce(&Fleet, &Devices)) {
+        let origin = "http://127.0.0.1:1";
+        let devices = Arc::new(Devices::new(origin, "test", false, Default::default()).unwrap());
+        let fleet = Fleet {
+            client: Arc::new(HttpClient::hub(origin, "--hub", Some("test")).unwrap()),
+            devices: Some(devices.clone()),
+            permits: Arc::new(tokio::sync::Semaphore::new(2)),
+            connecting: Default::default(),
+            standing: Default::default(),
+            agent: crate::caller::shared(None),
+            suffix: "test".into(),
+            physical: false,
+            screenshots: false,
+            save_flows: false,
+            run: None,
+            baseline: None,
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(test(&fleet, &devices));
+    }
+
+    #[test]
+    fn a_second_poll_returns_promptly_after_the_first_takes_the_answer() {
+        for outcome in [
+            None,
+            Some(Code::Cancelled),
+            Some(Code::QueueExpired),
+            Some(Code::PoolRefused),
+        ] {
+            with_queue(async |fleet, devices| {
+                let standing = Arc::new(Standing::new(json!({}), "first".into()));
+                *fleet.standing() = Some(standing.clone());
+                let cancel = CancellationToken::new();
+                let mut second = std::pin::pin!(fleet.join_line(devices, &standing, LOOK, &cancel));
+                assert!(second.as_mut().now_or_never().is_none());
+                // As in the restart test, drive success without a live device connection.
+                let answer = match outcome {
+                    Some(code) => coded(code.meaning(), &code.into()),
+                    None => CallToolResult::success(vec![ContentBlock::text("private grant")]),
+                };
+                standing.end(Ok(answer));
+                let first = fleet
+                    .join_line(devices, &standing, LOOK, &cancel)
+                    .await
+                    .unwrap();
+                let reply = second
+                    .now_or_never()
+                    .expect("completion survives delivery")
+                    .unwrap();
+                assert_eq!(reply.is_error, Some(true));
+                match outcome {
+                    Some(code) => {
+                        let content = first.structured_content.unwrap();
+                        assert_eq!(content["code"], code.word());
+                        assert_eq!(content["retryable"], code.retryable());
+                        assert_eq!(reply.structured_content.unwrap(), content);
+                    }
+                    None => {
+                        assert_eq!(first.content[0].as_text().unwrap().text, "private grant");
+                        assert!(!json!(reply).to_string().contains("private grant"));
+                        assert_eq!(
+                            reply.structured_content.unwrap()["code"],
+                            "already_attached"
+                        );
+                    }
+                }
+                assert!(standing.state().answer.is_none());
+                assert_eq!(standing.state().calls, 0);
+                assert!(fleet.standing().is_none());
+            });
+        }
+    }
+
+    #[test]
+    fn a_cancelled_poll_leaves_the_other_waiter_its_failure() {
+        with_queue(async |fleet, devices| {
+            let standing = Arc::new(Standing::new(json!({}), "first".into()));
+            *fleet.standing() = Some(standing.clone());
+            let cancel = CancellationToken::new();
+            let keep = CancellationToken::new();
+            let mut poll = std::pin::pin!(fleet.join_line(devices, &standing, LOOK, &cancel));
+            let mut peer = std::pin::pin!(fleet.join_line(devices, &standing, LOOK, &keep));
+            assert!(poll.as_mut().now_or_never().is_none());
+            assert!(peer.as_mut().now_or_never().is_none());
+            cancel.cancel();
+            assert!(poll.as_mut().now_or_never().is_none());
+            assert!(standing.cancel.is_cancelled());
+            let next = Arc::new(Standing::new(json!({}), "second".into()));
+            *fleet.standing() = Some(next.clone());
+            standing.end(Ok(coded("Cancelled.", &Code::Cancelled.into())));
+            for reply in [poll.now_or_never(), peer.now_or_never()] {
+                let reply = reply.expect("both callers finish promptly").unwrap();
+                assert_eq!(reply.structured_content.unwrap()["code"], "cancelled");
+            }
+            assert!(standing.state().answer.is_none());
+            assert_eq!(standing.state().calls, 0);
+            assert!(
+                fleet
+                    .standing()
+                    .as_ref()
+                    .is_some_and(|it| Arc::ptr_eq(it, &next))
+            );
+            assert!(!next.cancel.is_cancelled());
+        });
+    }
+
+    #[test]
+    fn cancelling_a_poll_only_leaves_the_request_it_joined() {
+        for replaced in [true, false] {
+            with_queue(async |fleet, devices| {
+                let standing = Arc::new(Standing::new(json!({}), "first".into()));
+                *fleet.standing() = Some(standing.clone());
+                let cancel = CancellationToken::new();
+                let mut poll = std::pin::pin!(fleet.join_line(devices, &standing, LOOK, &cancel));
+                assert!(poll.as_mut().now_or_never().is_none());
+                if replaced {
+                    // The next call can even ask for the same model.
+                    let next = Arc::new(Standing::new(standing.asked.clone(), "second".into()));
+                    *fleet.standing() = Some(next.clone());
+                    cancel.cancel();
+                    let reply = poll
+                        .now_or_never()
+                        .expect("no wait on the new booking")
+                        .unwrap();
+                    assert_eq!(reply.structured_content.unwrap()["code"], "cancelled");
+                    assert!(
+                        fleet
+                            .standing()
+                            .as_ref()
+                            .is_some_and(|it| Arc::ptr_eq(it, &next))
+                    );
+                    assert!(!next.cancel.is_cancelled());
+                } else {
+                    // The same request can get another booking ID after a hub restart.
+                    standing.state().bookings.push("recovered".into());
+                    cancel.cancel();
+                    assert!(poll.as_mut().now_or_never().is_none());
+                    assert!(standing.cancel.is_cancelled());
+                    assert!(fleet.standing().is_none());
+                    standing.end(Ok(coded("Cancelled.", &Code::Cancelled.into())));
+                    let reply = poll.now_or_never().expect("the request ended").unwrap();
+                    assert_eq!(reply.structured_content.unwrap()["code"], "cancelled");
+                    assert!(standing.state().answer.is_none());
+                }
+                assert_eq!(standing.state().calls, 0);
+            });
+        }
+    }
+
+    #[test]
+    fn a_cancelled_replacement_never_starts_a_new_wait() {
+        use rmcp::model::CallToolResponse;
+
+        for before in [true, false] {
+            with_queue(async |fleet, _| {
+                let current =
+                    Arc::new(Standing::new(json!({"device":"iPhone 17"}), "first".into()));
+                *fleet.standing() = Some(current.clone());
+                let call = serde_json::from_value(json!({
+                    "name":"connect_device","arguments":{"device":"Pixel 9"}
+                }))
+                .unwrap();
+                let cancel = CancellationToken::new();
+                let mut replace = std::pin::pin!(fleet.execute(call, cancel.clone()));
+                if !before {
+                    assert!(replace.as_mut().now_or_never().is_none());
+                    assert!(current.cancel.is_cancelled());
+                    current.end(Ok(coded("Cancelled.", &Code::Cancelled.into())));
+                }
+                cancel.cancel();
+                let Some(Ok(CallToolResponse::Complete(reply))) = replace.now_or_never() else {
+                    panic!("cancellation must not start another request")
+                };
+                assert_eq!(reply.structured_content.unwrap()["code"], "cancelled");
+                if before {
+                    assert!(!current.cancel.is_cancelled());
+                    assert!(Arc::ptr_eq(fleet.standing().as_ref().unwrap(), &current));
+                } else {
+                    assert!(fleet.standing().is_none());
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_slow_departure_does_not_leave_room_for_a_second_request() {
+        use rmcp::model::CallToolResponse;
+
+        with_queue(async |fleet, _| {
+            tokio::time::pause();
+            let current = Arc::new(Standing::new(json!({"device":"iPhone 17"}), "first".into()));
+            *fleet.standing() = Some(current.clone());
+            let replace = || {
+                let call = serde_json::from_value(json!({
+                    "name":"connect_device","arguments":{"device":"Pixel 9"}
+                }))
+                .unwrap();
+                fleet.execute(call, CancellationToken::new())
+            };
+            for _ in 0..2 {
+                let mut attempt = std::pin::pin!(replace());
+                assert!(attempt.as_mut().now_or_never().is_none());
+                tokio::time::advance(LEAVE + Duration::from_millis(1)).await;
+                let Some(Ok(CallToolResponse::Complete(reply))) = attempt.now_or_never() else {
+                    panic!("the server must wait for the first request to end")
+                };
+                assert_eq!(reply.structured_content.unwrap()["code"], "session_busy");
+                assert!(current.cancel.is_cancelled());
+                assert!(Arc::ptr_eq(fleet.standing().as_ref().unwrap(), &current));
+            }
+            current.end(Ok(coded("Cancelled.", &Code::Cancelled.into())));
+            let mut retry = std::pin::pin!(replace());
+            assert!(retry.as_mut().now_or_never().is_none());
+            let next = fleet.standing().clone().unwrap();
+            assert_eq!(next.asked, json!({"device":"Pixel 9"}));
+            next.end(Ok(coded("Gone.", &Code::ClientGone.into())));
+            assert!(retry.now_or_never().unwrap().is_ok());
+            assert!(fleet.standing().is_none());
+        });
+    }
+
+    #[test]
+    fn replacing_a_wait_finishes_leaving_before_the_next_connect_can_book() {
+        use rmcp::model::CallToolResponse;
+
+        with_queue(async |fleet, _| {
+            let first = Arc::new(Standing::new(json!({"device":"iPhone 17"}), "first".into()));
+            *fleet.standing() = Some(first.clone());
+            let connect = |arguments| {
+                let call = serde_json::from_value(json!({
+                    "name":"connect_device","arguments": arguments
+                }))
+                .unwrap();
+                fleet.execute(call, CancellationToken::new())
+            };
+            // Do not yield to the booking worker. Drive the old request to completion
+            // ourselves so each call sees a known point in the handover.
+            let mut replace = std::pin::pin!(connect(json!({"device":"Pixel 9"})));
+            assert!(replace.as_mut().now_or_never().is_none());
+            assert!(first.cancel.is_cancelled());
+            assert!(fleet.standing().is_none());
+            for other in [
+                json!({"device":"iPhone 16"}),
+                json!({"match":{"platform":"ios"}}),
+                json!({"bookingId":crate::library::booking_id()}),
+            ] {
+                let Some(Ok(CallToolResponse::Complete(reply))) = connect(other).now_or_never()
+                else {
+                    panic!("a second replacement must not start another booking")
+                };
+                assert_eq!(reply.is_error, Some(true));
+                let result = reply.structured_content.unwrap();
+                assert_eq!(result["code"], "session_busy");
+                assert_eq!(result["retryable"], true);
+                assert!(fleet.standing().is_none());
+            }
+            first.end(Ok(coded("Cancelled.", &Code::Cancelled.into())));
+            assert!(replace.as_mut().now_or_never().is_none());
+            let next = fleet.standing().clone().unwrap();
+            assert_eq!(next.asked, json!({"device":"Pixel 9"}));
+            let mut poll = std::pin::pin!(connect(json!({"bookingId":next.booking()})));
+            assert!(poll.as_mut().now_or_never().is_none());
+            assert_eq!(next.state().calls, 2);
+            assert!(!next.cancel.is_cancelled());
+            next.end(Ok(coded("Gone.", &Code::ClientGone.into())));
+            for reply in [replace.now_or_never(), poll.now_or_never()] {
+                let Some(Ok(CallToolResponse::Complete(reply))) = reply else {
+                    panic!("both calls must receive the refusal")
+                };
+                assert_eq!(reply.structured_content.unwrap()["code"], "client_gone");
+            }
+            assert!(fleet.standing().is_none());
+        });
+    }
+
+    #[test]
+    fn a_late_booking_id_cannot_evict_the_next_wait_or_its_restart_aliases() {
+        with_queue(async |fleet, devices| {
+            let asked = json!({"device":"iPhone 17"});
+            let first = crate::library::booking_id();
+            let previous = Arc::new(Standing::new(asked.clone(), first.clone()));
+            *fleet.standing() = Some(previous.clone());
+            previous.end(Ok(coded("Cancelled.", &Code::Cancelled.into())));
+            fleet.leave_line(devices).await;
+
+            let second = crate::library::booking_id();
+            let recovered = crate::library::booking_id();
+            let next = Arc::new(Standing::new(asked, second.clone()));
+            next.state().bookings.push(recovered.clone());
+            next.state().step = json!({"stage":"waiting","place":3});
+            *fleet.standing() = Some(next.clone());
+            for arguments in [
+                json!({"bookingId":first}),
+                json!({"bookingId":first,"sessionId":"A".repeat(43),"revision":"R".repeat(43)}),
+            ] {
+                let call =
+                    serde_json::from_value(json!({"name":"connect_device","arguments":arguments}))
+                        .unwrap();
+                let refusal = fleet.execute(call, CancellationToken::new()).now_or_never();
+                assert!(!next.cancel.is_cancelled());
+                let Some(Err(problem)) = refusal else {
+                    panic!("a different booking must be refused before leaving the queue")
+                };
+                assert!(problem.message.contains("bookingId"));
+                assert_eq!(next.state().step["place"], 3);
+                assert_eq!(next.booking(), recovered);
+            }
+            for id in [&second, &recovered] {
+                let args = json!({"bookingId":id,"waitSeconds":3});
+                let (joined, look) = fleet.waits_for(args.as_object().unwrap()).unwrap().unwrap();
+                assert!(Arc::ptr_eq(&joined, &next));
+                assert_eq!(look, 3);
+            }
+            let another = json!({"device":"Pixel 9"});
+            assert!(
+                fleet
+                    .waits_for(another.as_object().unwrap())
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(super::super::booked::reads(
+                another.as_object().unwrap(),
+                false
+            ));
+
+            // Drive delivery without a device connection. The original poll receives B's success.
+            let cancel = CancellationToken::new();
+            let mut poll = std::pin::pin!(fleet.join_line(devices, &next, LOOK, &cancel));
+            assert!(poll.as_mut().now_or_never().is_none());
+            next.end(Ok(CallToolResult::success(vec![ContentBlock::text(
+                recovered.clone(),
+            )])));
+            let reply = poll
+                .now_or_never()
+                .expect("completion of the next wait")
+                .unwrap();
+            assert_eq!(reply.content[0].as_text().unwrap().text, recovered);
+            assert!(fleet.standing().is_none());
+        });
+    }
+
+    #[test]
+    fn an_external_booking_can_be_adopted_when_no_request_still_waits() {
+        with_queue(async |fleet, _| {
+            let adoption = json!({"bookingId":crate::library::booking_id()});
+            let fields = adoption.as_object().unwrap();
+            assert!(fleet.waits_for(fields).unwrap().is_none());
+            assert!(super::super::booked::needed(fields));
+            let old = Arc::new(Standing::new(
+                json!({"device":"Pixel 9"}),
+                crate::library::booking_id(),
+            ));
+            *fleet.standing() = Some(old.clone());
+            // An unanswered five-minute timeout must not block a later handover forever.
+            old.end(Ok(coded("Gone.", &Code::ClientGone.into())));
+            assert!(fleet.waits_for(fields).unwrap().is_none());
+
+            // A grant waiting for its original caller to collect it still belongs to that caller.
+            let granted = Arc::new(Standing::new(
+                json!({"device":"iPhone 17"}),
+                crate::library::booking_id(),
+            ));
+            let result = json!({"sessionId":"A".repeat(43),"held":true});
+            granted.end(Ok(CallToolResult::success(vec![ContentBlock::text(
+                result.to_string(),
+            )])));
+            *fleet.standing() = Some(granted.clone());
+            assert!(fleet.waits_for(fields).is_err());
+            assert!(granted.state().answer.is_some());
+            assert!(!granted.cancel.is_cancelled());
+        });
+    }
 
     #[test]
     fn a_call_without_a_device_says_where_it_stands_and_how_to_go_on() {

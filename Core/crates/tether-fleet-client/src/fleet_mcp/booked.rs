@@ -305,6 +305,7 @@ impl Fleet {
         devices: &Arc<Devices>,
         mut arguments: Map<String, Value>,
         cancel: &CancellationToken,
+        connecting: tokio::sync::MutexGuard<'_, ()>,
     ) -> Result<CallToolResult, McpError> {
         let short = if self.physical {
             None
@@ -331,9 +332,9 @@ impl Fleet {
         }
         if let (Some(short), Some(selection)) = (short, &selection) {
             let selection = selection.clone();
-            return self
-                .stand_in_line(devices, short, booking, selection, rest, cancel)
-                .await;
+            let (standing, look) = self.stand_in_line(devices, short, booking, selection, rest);
+            drop(connecting);
+            return self.join_line(devices, &standing, look, cancel).await;
         }
         // Downloaded before the booking is made: a download that fails books nothing.
         let mut rest = rest;
