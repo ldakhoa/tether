@@ -306,6 +306,20 @@ fn a_late_wrong_read_cannot_authorize_a_retry() {
 }
 
 #[test]
+fn a_late_read_after_a_timely_wrong_value_still_blocks_a_retry() {
+    let mut reads = 0;
+    let case = after_press(|count, _| {
+        reads = count;
+        if count == 2 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        Ok(false)
+    });
+    assert_eq!(reads, 2);
+    assert_uncertain(case);
+}
+
+#[test]
 fn cancellation_during_the_confirming_read_cannot_claim_success() {
     assert_uncertain(after_press(|read, cancel| {
         if read == 2 {
