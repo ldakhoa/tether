@@ -26,6 +26,56 @@ struct Document {
     steps: Vec<Value>,
 }
 
+/// Keep only the source spelling and placement of touch options. Parsing a
+/// step normalizes aliases and moves every offset into the gesture arguments.
+pub(super) struct SelectorSource {
+    pub action: String,
+    target: Option<&'static str>,
+    include_at: bool,
+    timeout: bool,
+}
+
+impl SelectorSource {
+    fn read(step: &Value) -> Option<Self> {
+        let (action, args) = step
+            .as_object()?
+            .iter()
+            .find(|(field, _)| tether_hub_link::selector_patch::touch(field).is_some())?;
+        let target = ["target", "on"]
+            .into_iter()
+            .find(|key| args.get(*key).is_some());
+        let selector = target.map_or(args, |key| &args[key]);
+        Some(Self {
+            action: action.clone(),
+            target,
+            include_at: selector.get("at").is_some(),
+            timeout: selector.get("timeout").is_some(),
+        })
+    }
+
+    pub fn path(&self, index: usize) -> String {
+        let mut path = format!("/steps/{index}/{}", self.action);
+        if let Some(key) = self.target {
+            path.push('/');
+            path.push_str(key);
+        }
+        path
+    }
+
+    pub fn keep_options(&self, replacement: &mut Value, args: &Value) {
+        if self.include_at {
+            replacement["at"] = args["at"].clone();
+        }
+        if self.timeout
+            && let Some(wait) = replacement
+                .as_object_mut()
+                .and_then(|map| map.remove("within"))
+        {
+            replacement["timeout"] = wait;
+        }
+    }
+}
+
 pub struct Flow {
     pub file: String,
     /// The exact file before parsing and variable expansion. Only shared with selector patches.
@@ -35,6 +85,7 @@ pub struct Flow {
     pub tags: Vec<String>,
     pub viewport: Option<[f64; 2]>,
     pub steps: Vec<Step>,
+    pub(super) selector_sources: Vec<Option<SelectorSource>>,
     pub skip: bool,
     /// Where each step's `expect` entries sit in the file, one item per step. Empty when the
     /// source is not available line by line.
@@ -212,7 +263,9 @@ impl Flow {
             .transpose()?;
         let lines = super::import::step_lines(source).unwrap_or_default();
         let mut steps = Vec::new();
+        let mut selector_sources = Vec::with_capacity(doc.steps.len());
         for (index, mut value) in doc.steps.into_iter().enumerate() {
+            selector_sources.push(SelectorSource::read(&value));
             let variable_action = value.as_str().is_some_and(|word| word.contains("${"));
             let step = expand(&mut value, &doc.variables)
                 .and_then(|()| {
@@ -239,6 +292,7 @@ impl Flow {
                 .filter(|lines| lines.len() == steps.len())
                 .unwrap_or_default(),
             steps,
+            selector_sources,
             skip: false,
             launch_defaults: None,
         })

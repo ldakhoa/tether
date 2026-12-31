@@ -47,6 +47,7 @@ pub mod preview;
 pub mod protocol;
 pub mod reader_gone;
 pub mod refusal;
+pub mod selector_patch;
 pub mod service_headers;
 pub mod sessions;
 pub mod settings;

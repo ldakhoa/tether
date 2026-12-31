@@ -202,7 +202,11 @@ pub(crate) fn step_range(
     } else {
         step
     };
-    let target = if nested { args.get("target")? } else { args };
+    let target = if nested {
+        args.get("target").or_else(|| args.get("on"))?
+    } else {
+        args
+    };
     let start = target.range.start;
     let end = target.range.end;
     let mut offsets = source

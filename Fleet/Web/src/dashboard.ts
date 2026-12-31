@@ -291,7 +291,7 @@ export interface RunSummary extends Outcome {
 
 export interface SelectorSuggestion {
   yaml: string;
-  patch?: [{ op: 'replace'; path: string; sourceSha256?: string; value: Record<string, string | boolean | number> }];
+  patch?: [{ op: 'replace'; path: string; sourceSha256?: string; value: Record<string, string | boolean | number | readonly [number, number]> }];
 }
 
 export interface FailedExpectation {
@@ -299,12 +299,32 @@ export interface FailedExpectation {
   entry: number;
   before: boolean;
   numeric: boolean;
+  expected?: { id?: string; text?: string; role?: string };
+}
+
+function validName(field: unknown, shared: boolean) {
+  return typeof field === 'string' && field.trim() !== '' &&
+    !/[\p{Cc}\p{Cs}\u2028\u2029\ufffe\uffff]/u.test(field) &&
+    (!shared || (!field.includes('${') && new TextEncoder().encode(field).length <= 128));
+}
+
+export function validFailedExpectation(check: FailedExpectation) {
+  if (!check || !Number.isSafeInteger(check.entry) || check.entry < 1 || check.entry > 64 ||
+      (check.group !== 'appear' && check.group !== 'gone') ||
+      typeof check.before !== 'boolean' || typeof check.numeric !== 'boolean') return false;
+  // The hub omits expected when it cannot share any names. A partial set
+  // (even just a role) still identifies fields the reviewer can check.
+  if (!Object.hasOwn(check, 'expected')) return true;
+  const { expected } = check;
+  if (!expected || typeof expected !== 'object' || Array.isArray(expected) ||
+      (Object.hasOwn(expected, 'id') && (Object.hasOwn(expected, 'text') || check.numeric))) return false;
+  const fields = Object.entries(expected);
+  return fields.length > 0 && fields.every(([key, field]) =>
+    (key === 'id' || key === 'text' || key === 'role') && validName(field, true));
 }
 
 export function expectationEdit(step: number, check: FailedExpectation, edit: 'remove' | 'ignore-numbers') {
-  if (!Number.isSafeInteger(step) || step < 1 || step > 10000 ||
-      !Number.isSafeInteger(check.entry) || check.entry < 1 || check.entry > 64 ||
-      (check.group !== 'appear' && check.group !== 'gone') ||
+  if (!Number.isSafeInteger(step) || step < 1 || step > 10000 || !validFailedExpectation(check) ||
       (edit !== 'remove' && (edit !== 'ignore-numbers' || check.numeric !== true))) return null;
   return `tether-fleet flow check original.yaml --edit-expect ${step}:${check.group}:${check.entry}:${edit} --write-copy review.yaml`;
 }
@@ -417,16 +437,80 @@ export function previewStep(flow: RunFlow) {
   return active === -1 ? undefined : active;
 }
 
+// Runs report the native action name. A JSON Pointer uses the spelling in the file.
+const actionAliases = new Map([
+  ['tapOn', 'tap'], ['doubleTapOn', 'double_tap'], ['longPressOn', 'long_press'],
+  ['turnOn', 'turn_on'], ['turnOff', 'turn_off'], ['assertVisible', 'visible'], ['assertNotVisible', 'absent'],
+  ['inputText', 'type'], ['pressKey', 'key'], ['imeAction', 'ime_action'], ['pressButton', 'button'],
+  ['openUrl', 'open_url'], ['setOrientation', 'rotate'], ['setPosture', 'fold'],
+  ['clearState', 'clear_state'], ['launchApp', 'launch'],
+]);
+
+export function nativeAction(name: string) {
+  return actionAliases.get(name) ?? name;
+}
+
+export function validPlace(at: unknown) {
+  return Array.isArray(at) && at.length === 2 &&
+    [at[0], at[1]].every(axis => typeof axis === 'number' && axis >= 0 && axis <= 1);
+}
+
+export function validSelector(value: Record<string, unknown>, replacement: boolean, action: string) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (value.label !== undefined && value.text !== undefined || value.within !== undefined && value.timeout !== undefined) return false;
+  if (replacement && !((value.id !== undefined && value.label === undefined && value.exact === undefined) ||
+      (value.label !== undefined && value.id === undefined && value.exact === true))) return false;
+  return (value.id ?? value.label ?? value.text ?? value.role) !== undefined && Object.entries(value).every(([key, field]) => {
+    switch (key) {
+      case 'id': case 'label': case 'role': case 'text':
+        return (!replacement || key !== 'text') && validName(field, replacement);
+      case 'exact': return typeof field === 'boolean' && (value.label !== undefined || value.text !== undefined);
+      case 'index': return !replacement && Number.isSafeInteger(field) && Number(field) >= 0;
+      case 'within': case 'timeout': return typeof field === 'number' && Math.round(field * 1000) >= 1 && Math.round(field * 1000) <= 600000;
+      case 'at': return action !== 'pinch' && validPlace(field);
+      default: return false;
+    }
+  });
+}
+
+export function selectorPath(index: number, action: string, edit: NonNullable<SelectorSuggestion['patch']>[0]) {
+  if (!Number.isSafeInteger(index) || index < 0 || index >= 10000 || edit?.op !== 'replace' ||
+      typeof edit.path !== 'string' || !['tap', 'double_tap', 'long_press', 'pinch'].includes(action)) return;
+  if (!validSelector(edit.value, true, action) ||
+      Object.keys(edit).some(key => !['op', 'path', 'value', 'sourceSha256'].includes(key))) return;
+  const prefix = '/steps/' + index + '/';
+  if (!edit.path.startsWith(prefix) || edit.path.length > 40) return;
+  const keys = edit.path.slice(prefix.length).split('/');
+  const [name, target] = keys;
+  if (nativeAction(name) !== action || keys.length > 2 ||
+      (keys.length === 2 ? target !== 'target' && target !== 'on' : action === 'pinch')) return;
+  if (Object.hasOwn(edit, 'sourceSha256')) {
+    if (typeof edit.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(edit.sourceSha256)) return;
+  } else if (name !== action || target === 'on' || edit.value.at !== undefined || edit.value.timeout !== undefined) return;
+  return ['steps', index, ...keys];
+}
+
+// Older runs can contain JSON that was decoded before duplicate keys were refused.
+// A selector has no nested objects. Every colon outside a string names one field.
+function matchesSuggestion(yaml: string, value: NonNullable<SelectorSuggestion['patch']>[0]['value']) {
+  try {
+    const shown: Record<string, unknown> | null = JSON.parse(yaml);
+    const fields = Object.keys(value);
+    return shown !== null && typeof shown === 'object' && !Array.isArray(shown) &&
+      yaml.replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length === fields.length + 1 &&
+      fields.every(key => Object.hasOwn(shown, key) && JSON.stringify(shown[key]) === JSON.stringify(value[key]));
+  } catch {
+    return false;
+  }
+}
+
 // A selector patch refers to the original step position, even in a filtered preview.
 export function selectorReviews(steps: NonNullable<RunFlow['steps']>, index: number) {
   const step = steps[index];
-  if (step?.status !== 'failed' || !step.suggestions?.length) return [];
-  const direct = `/steps/${index}/${step.name}`;
-  return step.suggestions.map(({ yaml, patch }) => {
-    const path = patch?.[0]?.path;
-    if (index !== steps.length - 1 || patch?.length !== 1 || patch[0]?.op !== 'replace' ||
-        !['tap', 'double_tap', 'long_press', 'pinch'].includes(step.name) ||
-        (path !== `${direct}/target` && (step.name === 'pinch' || path !== direct))) return { yaml };
+  if (step?.status !== 'failed' || !Array.isArray(step.suggestions)) return [];
+  return step.suggestions.filter(item => typeof item?.yaml === 'string').map(({ yaml, patch }) => {
+    if (index !== steps.length - 1 || !Array.isArray(patch) || patch.length !== 1 ||
+        !selectorPath(index, step.name, patch[0]) || !matchesSuggestion(yaml, patch[0].value)) return { yaml };
     return { yaml, patch };
   });
 }
