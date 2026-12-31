@@ -42,7 +42,18 @@ struct PasteField: Equatable, Sendable {
         throw DeviceError.operationFailed(warning)
     }
 
-    struct Scan {
+    /// The bridge deadline includes time queued behind other accessibility reads.
+    /// Give an incomplete tree one longer read. A complete tree with no verified
+    /// field is conclusive for this check, even when focus has gone elsewhere.
+    static func read(_ snapshot: @Sendable (TimeInterval) async -> Scan?) async -> PasteField? {
+        for timeout in [0.25, 1.0] {
+            guard !Task.isCancelled else { return nil }
+            if let scan = await snapshot(timeout) { return scan.field }
+        }
+        return nil
+    }
+
+    struct Scan: Sendable {
         private var focusedCount = 0
         private var candidate: PasteField?
 

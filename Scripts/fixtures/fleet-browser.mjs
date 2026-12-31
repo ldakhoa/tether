@@ -37,10 +37,10 @@ export function browser({ measureWire = false } = {}) {
 
 // Direct Fleet links hide the device list. Only the person controlling the
 // selected device sees End Session in the bar above its screen.
-export function showsOwnedScreen(doc) {
-    const screen = doc.querySelector('canvas#screen')
+export function showsOwnedScreen(doc, selector = 'canvas#screen') {
+    const target = doc.querySelector(selector)
     const action = doc.querySelector('#session-bar')?.querySelector('button')
-    return Boolean(screen?.offsetWidth && screen.offsetHeight && action?.offsetWidth && action.offsetHeight
+    return Boolean(target?.offsetWidth && target.offsetHeight && !target.disabled && action?.offsetWidth && action.offsetHeight
         && !action.disabled && action.innerText.trim() === 'End Session')
 }
 
@@ -300,13 +300,11 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
                     parseFleetDeviceRoute(href, { origin: expectedOrigin, hostId, deviceId, requireSession: false })
                     return qa.evaluate('!!document.querySelector(' + JSON.stringify(start) + ')') ? true : undefined
                 }
-                // During navigation the button can already exist while the
-                // tablet page is still loading. Wait for its visible control.
-                return qa.evaluate(`(() => {
-                    const button = document.querySelector(${JSON.stringify(start)})
-                    return location.pathname.startsWith('/h/') && document.readyState === 'complete'
-                        && !!(button?.offsetWidth && button.offsetHeight && !button.disabled)
-                })()`)
+                // Opening a stopped tablet claims it. The session bar shifts
+                // Start when it appears. Wait for both before the single click.
+                return qa.evaluate(`location.pathname === '/h/demo/' && document.readyState === 'complete'
+                    && new URL(location.href).searchParams.has('session')
+                    && (${showsOwnedScreen.toString()})(document, ${JSON.stringify(start)})`)
             })
         } catch (error) {
             if (interrupt && /^(unexpected|ambiguous|invalid) browser boot/.test(error?.message ?? '')) throw error
@@ -339,9 +337,8 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
                 throw new Error('unexpected browser boot device')
             }
         } else {
-            // Fleet can grant this browser the stopped tablet before Start.
-            // Keep that session pinned through boot and reload if present.
             startingSession = demoSession()
+            assert.ok(startingSession, 'Lost the demo tablet session before Start')
         }
         qa.run(['click', start])
         if (interrupt) {
@@ -373,7 +370,7 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
         }
         await until('active marker and hold', active)
         const session = demoSession()
-        assert.ok(session && (!startingSession || startingSession === session), 'Lost the demo tablet session during boot')
+        assert.ok(session === startingSession, 'Lost the demo tablet session during boot')
         qa.run(['reload'])
         await until('resumed tablet picture', picture)
         assert.ok(demoSession() === session, 'Lost the demo tablet session on reload')
