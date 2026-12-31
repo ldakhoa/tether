@@ -86,8 +86,9 @@ Both suites check tablet and phone layouts in Chrome. With `installed-current`,
 three more checks use local demo hosts. They cover a Mac going offline, starting
 and releasing a stopped device, and two browser accounts competing with an MCP
 client and a queued CI job. Both suites also exercise keyboard input on disposable
-iOS simulators. The first edit waits for three readings of the same focused,
-nonsecure field. The test checks each result before typing again and stops if
+iOS simulators. The approved profile taps the code field by identifier, as in
+the native delegate test. Both profiles wait for three readings of the same
+focused, nonsecure field. The test checks each result before typing again and stops if
 an edit cannot be verified. Check the job log for the runtimes exercised.
 The job does not publish a release.
 

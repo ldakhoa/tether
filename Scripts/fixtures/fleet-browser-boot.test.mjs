@@ -255,6 +255,7 @@ function createFixtureDocument(nodes = [], bodyText = '') {
         return el
     })
     return {
+        readyState: 'complete',
         querySelectorAll(sel) { return elements.filter(el => matchesSelectorList(el, sel)) },
         querySelector(sel) { return elements.find(el => matchesSelectorList(el, sel)) ?? null },
         body: { innerText: bodyText },
@@ -328,7 +329,8 @@ function fallbackOpenNode({
 }
 
 function startButtonNode(name = AVD) {
-    return { tag: 'button', attrs: { id: 'stage-button', title: `Start ${name}` }, text: 'Start' }
+    return { tag: 'button', attrs: { id: 'stage-button', title: `Start ${name}` },
+        text: 'Start', offsetWidth: 80, offsetHeight: 28 }
 }
 
 function makeBrowserStub(t, sandbox, stateFile) {
@@ -850,7 +852,8 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
     resetLogs()
     writeState({
         memberId: MEMBER_ID,
-        href: `${ORIGIN}/h/demo/?device=FAKE-IPAD&session=${BROWSER_SESSION}`,
+        href: `${ORIGIN}/h/demo/?device=FAKE-IPAD`,
+        startHref: `${ORIGIN}/h/demo/?device=FAKE-IPAD&session=${BROWSER_SESSION}`,
         bodyText: 'Fake iPad is yours since 10 AM. End Session',
         dom: [
             startButtonNode('Fake iPad'),
@@ -870,6 +873,36 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
     const demoCalls = readCalls()
     assert.ok(demoCalls.some(args => args.includes('find') && args.includes('Open Fake iPad on Demo') && args.includes('--exact')))
     assert.ok(demoCalls.some(args => args.includes('find') && args.includes('End Session')))
+
+    // A matching title can be present before the demo button is usable. A
+    // different link or an existing session must never receive this cold boot.
+    for (const [search, width] of [['?device=FAKE-IPAD', 0], ['?device=other', 80],
+        [`?device=FAKE-IPAD&session=${BROWSER_SESSION}`, 80]]) {
+        resetLogs()
+        writeState({
+            href: `${ORIGIN}/h/demo/${search}`,
+            dom: [{ ...startButtonNode('Fake iPad'), offsetWidth: width }],
+        })
+        await assert.rejects(checkBrowserBoot({
+            origin: ORIGIN, invite: 'synthetic-invite', until: strictUntil,
+        }))
+        assert.equal(readClicks().length, 0)
+    }
+
+    resetLogs()
+    writeState({
+        href: `${ORIGIN}/h/demo/?device=FAKE-IPAD`,
+        startHref: `${ORIGIN}/h/demo/?device=FAKE-IPAD&session=${BROWSER_SESSION}`,
+        bodyText: 'private page',
+        dom: [startButtonNode('Fake iPad')],
+    })
+    await assert.rejects(checkBrowserBoot({
+        origin: ORIGIN, invite: 'synthetic-invite', until: strictUntil,
+    }), error => {
+        assert.doesNotMatch(error.message, /private page|device=|session=/)
+        return error.message.includes('"session":true') && error.message.includes('"canvas":false')
+    })
+    assert.equal(readClicks().length, 1)
 
     // 6. Disabled Open controls (native disabled, aria-disabled="true", <fieldset disabled>, disabled fallback)
     //    never click and fail closed even if a caller's until does not throw on undefined.

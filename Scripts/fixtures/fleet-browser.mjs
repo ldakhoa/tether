@@ -300,7 +300,13 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
                     parseFleetDeviceRoute(href, { origin: expectedOrigin, hostId, deviceId, requireSession: false })
                     return qa.evaluate('!!document.querySelector(' + JSON.stringify(start) + ')') ? true : undefined
                 }
-                return qa.evaluate('location.pathname.startsWith("/h/") && !!document.querySelector(' + JSON.stringify(start) + ')')
+                // During navigation the button can already exist while the
+                // tablet page is still loading. Wait for its visible control.
+                return qa.evaluate(`(() => {
+                    const button = document.querySelector(${JSON.stringify(start)})
+                    return location.pathname.startsWith('/h/') && document.readyState === 'complete'
+                        && !!(button?.offsetWidth && button.offsetHeight && !button.disabled)
+                })()`)
             })
         } catch (error) {
             if (interrupt && /^(unexpected|ambiguous|invalid) browser boot/.test(error?.message ?? '')) throw error
@@ -329,6 +335,11 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             if (!qa.evaluate('!!document.querySelector(' + JSON.stringify(start) + ')')) {
                 throw new Error('unexpected browser boot device')
             }
+        } else {
+            const route = parseFleetDeviceRoute(readLocation(), {
+                origin, hostId: 'demo', deviceId: 'FAKE-IPAD',
+            })
+            assert.ok(!route.sessionId, 'The demo tablet already has a session')
         }
         qa.run(['click', start])
         if (interrupt) {
@@ -345,7 +356,19 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             return await interrupt({ hostId, deviceId, memberId, sessionId, readSessionId })
         }
         const picture = () => qa.evaluate(ownedScreen)
-        await until('QA boot and picture', picture)
+        try {
+            await until('QA boot and picture', picture)
+        } catch (cause) {
+            // Do not retry Start. Record only fixed flags, never the URL, the
+            // session identifier or page text.
+            const flags = qa.evaluate(`({
+                session: new URL(location.href).searchParams.has('session'),
+                canvas: !!document.querySelector('canvas#screen')?.offsetWidth,
+                bar: !!document.querySelector('#session-bar')?.offsetWidth,
+                start: !!document.querySelector(${JSON.stringify(start)}),
+            })`)
+            throw new Error('Tablet picture state ' + JSON.stringify(flags), { cause })
+        }
         await until('active marker and hold', active)
         const session = qa.evaluate('new URL(location.href).searchParams.get("session")')
         assert.ok(session)

@@ -70,9 +70,14 @@ function parse(text) {
     }
 }
 
+class UnexpectedTypingSuccess extends Error {}
+
 // A failed spawn, declined permission or unrelated tool failure is not
 // evidence that a particular edit was refused.
 export function receipt(tool, { status, stdout }, refusal) {
+    if (tool === 'type_text' && refusal && status === 0) {
+        throw new UnexpectedTypingSuccess('The installed CLI reported success for a refused edit.')
+    }
     assert.equal(status, refusal ? 1 : 0, `unexpected ${tool} exit`)
     const result = parse(stdout)
     assert.equal(result.isError ?? false, Boolean(refusal), `unexpected ${tool} result`)
@@ -81,21 +86,21 @@ export function receipt(tool, { status, stdout }, refusal) {
     return text
 }
 
-export function fieldVisible({ root, omitted }, expected, { marker, preserved, focus } = {}) {
+export function fieldVisible({ root, omitted }, expected, { marker, preserved, focus, beforeTap } = {}) {
     assert.ok(root && !omitted, 'incomplete accessibility tree')
     const nodes = [root]
     for (const node of nodes) nodes.push(...(node.children ?? []))
     assert.ok(!nodes.some(node => node.identifier === 'unexpectedPaste'), 'paste attempted')
     const fields = nodes.filter(node => node.identifier === 'codeField')
     assert.ok(fields.length <= 1, 'ambiguous code field')
-    if (focus) {
-        // Match the simulator's field check. The code field can appear before
-        // UIKit has given it focus and verified its text for the keyboard.
+    if (focus || beforeTap) {
         const focused = nodes.filter(node => Array.isArray(node.traits) && node.traits.includes('focused'))
         const [field] = fields
-        if (!field || focused.length !== 1 || focused[0] !== field || field.enabled !== true ||
-            !field.traits.includes('nonSecure') || field.traits.includes('secure') ||
+        if (!field || field.enabled !== true || field.traits?.includes('secure') ||
             !(field.frame?.width > 0 && field.frame?.height > 0)) return false
+        if (beforeTap && focused.length !== 0) return false
+        // UIKit can expose the field before it verifies the focused text.
+        if (focus && (focused.length !== 1 || focused[0] !== field || !field.traits.includes('nonSecure'))) return false
     }
     if (preserved && fields.length) assert.ok(fields[0].value === expected, 'refusal changed the original field')
     return fields.length === 1 && (fields[0].value ?? '') === expected &&
@@ -106,12 +111,32 @@ const unchanged = 'The focused field did not change after typing. Check the fiel
 const focus = 'Focus a field in an app enabled for direct typing on this Mac.'
 export async function exerciseTyping(approved, call, observe) {
     const type = (text, typing, clear, refusal) => call('type_text', { text, typing, clear }, refusal)
-    call('launch_app', { bundle_id: bundle, arguments: ['--check-typing', '--open-keyboard'], terminate_running: true })
+    const args = ['--check-typing']
+    if (!approved) args.push('--open-keyboard')
+    call('launch_app', { bundle_id: bundle, arguments: args, terminate_running: true })
+    if (approved) {
+        // Follow the native delegate test. Let the app finish presenting the
+        // field, then bring up the keyboard with one targeted user action.
+        await observe('', { beforeTap: true })
+        call('tap', { identifier: 'codeField' })
+    }
     await observe('', { focus: true })
     if (approved) {
         // The delegate marks refusedReplacement only after rejecting all four
         // zeros and then seeing a single edit over the original four digits.
-        type('0000', 'keys', false, unchanged)
+        try {
+            type('0000', 'keys', false, unchanged)
+        } catch (error) {
+            if (!(error instanceof UnexpectedTypingSuccess)) throw error
+            // Distinguish an incorrect success receipt from missing key
+            // delivery without printing text or attempting the edit again.
+            try {
+                await observe('', { marker: 'rejectedZeros4' })
+            } catch {
+                throw new Error('Typing reported success. The check could not confirm all four rejected keys.')
+            }
+            throw new Error('Typing reported success but the delegate rejected all four keys.')
+        }
         await observe('', { marker: 'rejectedZeros4' })
     }
     type('1234', 'keys', false)
@@ -154,7 +179,7 @@ async function profile(work, id, name, approved) {
     const daemon = launchSimulatorHost(() => spawn(bin + '/tether-daemon', [
         '--socket', socket, '--state-dir', dir, '--platforms', 'ios', '--no-real-devices',
         '--no-device-sound', '--detached', '--offer', id,
-        '--allow', 'list_devices,launch_app,describe_ui,type_text,fill',
+        '--allow', 'list_devices,launch_app,describe_ui,type_text,fill' + (approved ? ',tap' : ''),
     ], {
         cwd: dir, stdio: 'ignore',
         env: {
