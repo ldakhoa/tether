@@ -18,6 +18,9 @@ with the ones the app runs. [engine.py](engine.py) then compiles as little as it
 A patch that does not compile is tried as a whole module, whose errors are the ones that are shown.
 The app that runs is not touched until there is code for it.
 
+An app that stopped is opened again with the next edit. If it stops as it starts, no code can be
+loaded into it. Tether Preview then asks for a new build, and the app restarts with the edit.
+
 ## How code gets into a running app
 
 1. The first build has `-enable-implicit-dynamic` and `-enable-private-imports`, so a function can be

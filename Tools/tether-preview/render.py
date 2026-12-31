@@ -174,7 +174,9 @@ class Screen:
     def load(self, modules, keep):
         """Put edited code into the app that runs here, with its state if `keep` is set."""
         for module in modules:
-            self.page.evaluate("change => window.tetherHot(change)", dict(module, keep=keep))
+            self.page.evaluate("""([change, limit]) => Promise.race([window.tetherHot(change), new Promise(
+                (_, reject) => setTimeout(reject, limit, new Error("The app did not start.")))])""",
+                               [dict(module, keep=keep), FIRST_DISPLAY_MS])
 
     def run(self, command, accessibility):
         self.touched = time.monotonic()
@@ -354,7 +356,13 @@ class Screens:
                         raise RuntimeError("Close another simulator to free a display.")
                     screens[key] = Screen(browser, self.kind, self.build, self.port,
                                           command["width"], command["height"], tab)
-                    screens[key].load(self.modules, keep=False)
+                    try:
+                        screens[key].load(self.modules, keep=False)
+                    except Exception as error:
+                        # The first build stops before it can take code, or its latest code does. The
+                        # page says so until the runner has built the app again.
+                        print(f"The app stopped ({type(error).__name__}).", file=sys.stderr, flush=True)
+                        self.follower.stopped()
                     if key in self.settings and command["action"] != "settings":
                         screens[key].run(dict(command, **self.settings[key]), self.accessibility)
                 if self.follower and command["action"] == "settings":

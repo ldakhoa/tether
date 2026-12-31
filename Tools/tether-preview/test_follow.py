@@ -57,6 +57,13 @@ class FollowerTests(unittest.TestCase):
         self.step(answer(3, (2, False), build=NEXT))
         self.assertEqual(len(self.screens.change.call_args.args[1]), 1)
 
+    def test_a_stopped_app_names_the_build_it_ran(self):
+        asked = threading.Event()
+        self.follower.read = Mock(side_effect=lambda *_: asked.set())
+        self.follower.stopped()
+        self.assertTrue(asked.wait(5))
+        self.follower.read.assert_called_once_with(f"/stopped?build={BUILD}", "application/json")
+
     def test_an_answer_that_is_not_the_runners_changes_nothing(self):
         for changes in (dict(status="other"), dict(version="1"), dict(message=1),
                         dict(modules=[dict(path="/simulator", isWhole=True, forget=[])]),
@@ -98,6 +105,27 @@ class ScreensTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in made[0].load.call_args_list], [[], [first], [second]])
         self.assertEqual([call.kwargs["keep"] for call in made[0].load.call_args_list], [False, True, True])
         made[1].load.assert_called_once_with([first, second], keep=False)
+
+    @patch("render.Screen")
+    def test_an_app_that_cannot_take_code_stays_in_view_and_asks_for_a_new_build(self, screen):
+        def make(*_):
+            made = Mock(tab=TAB, touched=time.monotonic())
+            made.load.side_effect = lambda modules, keep: modules and Mock(side_effect=render.TimeoutError)()
+            return made
+
+        screen.side_effect = make
+        reply = render.Future()
+        for item in ((dict(FRAME), render.Future()), None, (dict(FRAME), reply), None):
+            if item is None:
+                self.host.change([dict(code="1")], [dict(code="1")])
+            else:
+                self.host.tasks.put(item)
+        self.host.tasks.put(None)
+        with patch("builtins.print"):
+            self.host.dispatch(Mock())
+        self.assertEqual(screen.call_count, 2)
+        self.assertIsNone(reply.exception())
+        self.host.follower.stopped.assert_called_once_with()
 
     @patch("render.Screen")
     def test_a_restart_opens_the_app_again_with_its_settings(self, screen):

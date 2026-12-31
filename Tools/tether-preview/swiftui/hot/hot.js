@@ -4,7 +4,11 @@
 // The same numbers as in engine.py.
 const ROOM_PAGES = 4096, ROOM_TABLE = 200_000;
 
-export function startHotReload() {
+/** `fail` shows that the app stopped. Returns what to call when it stops by itself. */
+export function startHotReload(fail) {
+  let stop;
+  const stopped = new Promise((_, reject) => { stop = reject; });
+  stopped.catch(() => {});
   const instantiate = WebAssembly.instantiate;
   const ready = new Promise(resolve => {
     WebAssembly.instantiate = async (source, imports) => {
@@ -58,7 +62,7 @@ export function startHotReload() {
   // One module after the other. `keep` carries the app's state over; a page that has only just
   // loaded the first build starts the latest version afresh instead.
   let last = Promise.resolve();
-  window.tetherHot = ({ code, isWhole, forget, keep }) => last = last.catch(() => {}).then(async () => {
+  async function load({ code, isWhole, forget, keep }) {
     if (!app) {
       app = await ready;
       const allocate = app.__indirect_function_table.grow(1);
@@ -79,5 +83,10 @@ export function startHotReload() {
     await frame();
     await frame();
     app.tether_hot_end();
-  });
+  }
+
+  // An app that stopped, also before it was ready, takes no code. The caller opens it again then.
+  window.tetherHot = change => last = last.catch(() => {}).then(() => Promise.race([stopped, load(change)]))
+    .catch(error => { fail(error); throw error; });
+  return stop;
 }

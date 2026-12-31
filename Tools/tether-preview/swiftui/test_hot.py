@@ -3,11 +3,13 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -76,6 +78,22 @@ class PlanTests(unittest.TestCase):
         self.assertIn('hot.type("Home.Kind"', text)
         self.assertNotIn("Home.Kind.x", text)
 
+    def test_spaces_and_slashes_in_a_string_count(self):
+        for before, now in (('Text("a b")', 'Text("a  b")'), ('Text("x // one")', 'Text("x // two")'),
+                            ('Text("""\n a\n """)', 'Text("""\n  a\n """)'), ("x = /a b/", "x = /a  b/")):
+            with self.subTest(now=now):
+                files, _ = plan.patch(app(("body", "body", f"var body: some View {{ {before} }}")),
+                                      app(("body", "body", f"var body: some View {{ {now} }}")), set())
+                self.assertEqual(len(files), 1)
+        self.assertEqual(plan.code("var a: Int {\n  // one\n\n    b   + c // two\n}"), "var a: Int {\nb + c\n}")
+
+    def test_an_edit_that_no_declaration_shows_is_not_dropped(self):
+        before, now = app(STATE, BODY), app(BODY, STATE)
+        self.assertTrue(plan.unseen(before, now, {FILE: "a b"}, {FILE: "b a"}))
+        self.assertFalse(plan.unseen(before, now, {FILE: "a"}, {FILE: "a"}))
+        edited = app(STATE, ("body", "body", "var body: some View { Text(name) }"))
+        self.assertFalse(plan.unseen(before, edited, {FILE: "a"}, {FILE: "b"}))
+
     def test_argument_labels(self):
         for text, expected in (("f()", "()"), ("f(a b: Int, _ c: [Int: X])", "(a:_:)"),
                                ("f(run: (Int, Int) -> Void, b: Int) -> Bool", "(run:b:)")):
@@ -116,6 +134,15 @@ class EngineTests(unittest.TestCase):
                   "/w/source/A.swift:3:4: error: cannot find 'b'\n 3 | b\n/w/source/A.swift:3:4: note: here\n")
         self.assertEqual(engine.readable(output, "/w/source"), "A.swift:3:4: error: cannot find 'b'\n 3 | b")
 
+    def test_only_the_folders_of_earlier_modules_are_removed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            made = object.__new__(engine.Engine)
+            made.work, made.count = Path(folder), 1
+            (made.work / "PreviewApp1").mkdir()
+            (made.work / "PreviewApp1.swiftmodule").write_text("")
+            self.assertEqual(made.next_folder()[1], "PreviewApp2")
+            self.assertEqual(sorted(path.name for path in made.work.iterdir()), ["PreviewApp1.swiftmodule", "PreviewApp2"])
+
     def test_every_change_to_the_runtime_names_one_place(self):
         for name, old, new, count in engine.RUNTIME_CHANGES:
             self.assertGreaterEqual(count, 1)
@@ -146,6 +173,33 @@ class WatchTests(unittest.TestCase):
         self.assertEqual((now["status"], now["modules"]), ("failed", before["modules"]))
         self.assertGreater(now["version"], before["version"])
 
+    def follow(self, seen, source=Path("App.swift")):
+        """Follow the source until something is done about it. Returns whether that was a new build."""
+        class Done(Exception):
+            pass
+
+        self.engine.source, self.engine.next = source, []
+        done = unittest.mock.Mock(side_effect=Done)
+        with unittest.mock.patch.object(watch, "update", done), unittest.mock.patch.object(watch, "POLL_SECONDS", 0), \
+                self.assertRaises(Done):
+            watch.follow(self.engine, self.state, seen)
+        return self.engine.running is None
+
+    def test_a_save_during_the_first_build_is_an_edit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "App.swift"
+            source.write_text("1")
+            seen = watch.stamps(source)
+            os.utime(source, ns=(1, 1))
+            self.assertFalse(self.follow(seen, source))
+
+    def test_an_app_that_stops_as_it_opens_is_built_again_once(self):
+        self.state.stopped = "another build"
+        self.assertFalse(self.state.take_stopped())
+        self.state.stopped = self.first["build"]
+        self.assertTrue(self.follow(None))
+        self.assertFalse(self.state.take_stopped())
+
     def test_a_restart_is_another_build_without_modules(self):
         self.update([engine.Module(4, b"wasm", True)])
         now = self.update(engine.Restart("an asset or resource changed"))
@@ -154,6 +208,11 @@ class WatchTests(unittest.TestCase):
 
 
 class FakeEngine:
+    running = "an app"
+
+    def reset(self, reason):
+        self.running = None
+
     def update(self):
         if isinstance(self.next, Exception):
             raise self.next

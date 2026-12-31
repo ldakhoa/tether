@@ -37,20 +37,29 @@ window.fetch = (input, options) => {
   return body === undefined ? request(input, options) : Promise.resolve(new Response(body));
 };
 
+let stopHotReload, stopped = false;
+
 function fail(error) {
+  stopped = true;
   console.error(error);
+  stopHotReload?.(error);
   status.textContent = 'The app stopped.\n' + (error?.message ?? error);
   document.getElementById('stage').append(status);
   report({ failed: error?.message ?? String(error) });
 }
 
-document.addEventListener('swiftuiwebready', () => { status.remove(); report({}); }, { once: true });
+document.addEventListener('swiftuiwebready', () => {
+  // An app that stops as it starts can still draw its empty first picture.
+  if (stopped) return;
+  status.remove();
+  report({});
+}, { once: true });
 window.addEventListener('error', event => {
   if (event.error instanceof WebAssembly.RuntimeError) fail(event.error);
 });
 
 // Set by build.py: whether edits are loaded into this page while the app runs.
-if (HOT) startHotReload();
+if (HOT) stopHotReload = startHotReload(fail);
 // The app reads its container's size as it starts.
 if (isScreen(location.search)) startScreen();
 else startViewer();

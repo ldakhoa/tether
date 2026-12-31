@@ -66,6 +66,15 @@ class Follower:
         code = base64.b64encode(self.read(path, "application/wasm")).decode()
         return dict(code=code, isWhole=item["isWhole"] is True, forget=forget)
 
+    def stopped(self):
+        """Ask for a new build, because the code there is stops as it starts. Does not wait."""
+        def ask(build):
+            try:
+                self.read(f"/stopped?build={build}", "application/json")
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                print(f"Could not ask for a new build ({type(error).__name__}).", file=sys.stderr, flush=True)
+        threading.Thread(target=ask, args=(self.build,), daemon=True).start()
+
     def tell(self, status, message):
         with self.changed:
             self.version += 1

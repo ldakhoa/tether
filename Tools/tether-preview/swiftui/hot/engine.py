@@ -200,9 +200,10 @@ class Engine:
         # Whether shared values and types are registered. Not if the lines for it do not compile.
         self.registers = True
 
-    def reset(self):
-        """After a failed build: the next edit starts from scratch."""
+    def reset(self, reason="the last build failed"):
+        """The next edit starts from scratch."""
         self.latest = self.running = None
+        self.reason = reason
 
     def explain(self):
         """Why the source does not compile, or None if it does."""
@@ -233,6 +234,8 @@ class Engine:
         files = build.swift_sources(self.source)
         build.check_entry(files)
         build.check_tools()
+        # Before anything is read, so that a change during the build counts as one after it.
+        others = self.other_files()
         self.parsed = {}
         now = self.parse(files)
         self.runtime = runtime(build.cache_folder())
@@ -259,7 +262,7 @@ class Engine:
         page = build.page(self.name, build.bundle_script(output, hot=True), wasm, assets, notices, level=1)
         _, self.symbols, self.memory, self.table = read_module(wasm)
         self.room = self.memory + ROOM_PAGES * PAGE, self.table + ROOM_TABLE
-        self.others = self.other_files()
+        self.others = others
         self.arguments = self.compiler_arguments()
         self.whole = self.patch = None
         self.runs(now, "PreviewApp", set())
@@ -268,7 +271,7 @@ class Engine:
     def runs(self, source, module, symbols):
         """`source` is what the app runs from now on, as `module`."""
         self.running, self.module, self.module_symbols = source, module, symbols
-        self.latest, self.touched = source, set()
+        self.latest, self.latest_texts, self.touched = source, self.texts(), set()
 
     def compiler_arguments(self):
         out = self.project / ".build/wasm/out"
@@ -314,7 +317,12 @@ class Engine:
                     raise CompileError(readable(str(error), path.parent)) from None
                 self.parsed[name] = kept
             result[name] = kept[1]
+        self.parsed = {name: self.parsed[name] for name in result}
         return result
+
+    def texts(self):
+        """What counts in each file that was parsed last."""
+        return {name: plan.code(data.decode()) for name, (data, _) in self.parsed.items()}
 
     def write(self, files, now, folder):
         """The source with what each version adds to it, at the end so that lines keep their numbers."""
@@ -330,20 +338,23 @@ class Engine:
     def update(self):
         """Compile what changed. Returns the module for a page that has the version before, or None."""
         if self.running is None:
-            raise Restart("the last build failed")
+            raise Restart(self.reason)
         files = build.swift_sources(self.source)
         now = self.parse(files)
         if self.other_files() != self.others:
             raise Restart("an asset or resource changed")
-        if now == self.latest:
-            return None
         try:
+            texts = self.texts()
+            if plan.unseen(self.latest, now, self.latest_texts, texts):
+                raise plan.Whole("something other than a declaration changed")
+            if now == self.latest:
+                return None
             changes, replaced = plan.patch(self.running, now, self.touched)
             made = self.compile_patch(changes, now) if changes else None
             # A module can hold code that is no longer in the source, so nothing to change is a change.
             self.touched |= replaced
             self.patch = Module(self.count, made, False) if made else self.patch
-            self.latest = now
+            self.latest, self.latest_texts = now, texts
             return self.patch if made else None
         except (plan.Whole, CompileError):
             # A whole version also has the last word on whether the source compiles.
@@ -407,8 +418,9 @@ class Engine:
         return folder, module
 
     def next_folder(self):
-        for used in self.work.glob("PreviewApp*/"):
-            shutil.rmtree(used)
+        for used in self.work.glob("PreviewApp*"):
+            if used.is_dir():
+                shutil.rmtree(used)
         self.count += 1
         module = f"PreviewApp{self.count}"
         folder = self.work / module

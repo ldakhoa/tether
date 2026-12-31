@@ -42,6 +42,22 @@ def squeeze(text):
     return re.sub(r"\s+", " ", re.sub(r"(?<!:)//.*", "", text)).strip()
 
 
+def code(text):
+    """The text without what never changes the program: comments, indentation and empty lines.
+
+    Leaves a line as it is when a string or a regular expression may be in it, or around it. At worst
+    an edited comment then counts as an edit.
+    """
+    if '"""' in text or "#/" in text:
+        return text
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r'^([^"/]*)//.*', r"\1", line).strip()
+        if line:
+            lines.append(line if re.search(r'["/]', line) else re.sub(r"\s+", " ", line))
+    return "\n".join(lines)
+
+
 def name_of(node):
     name = node.get("name")
     return name.get("base_name", {}).get("name", "") if isinstance(name, dict) else ""
@@ -116,6 +132,15 @@ def flat(items):
         yield from flat(item.members)
 
 
+def unseen(before, now, texts, texts_now):
+    """Whether a file changed where its declarations do not show it, or only in their order."""
+    def shown(items):
+        return sorted((item.key, item.head if item.kind == "type" else code(item.text)) for item in flat(items))
+
+    return any(text != texts.get(file, "") and shown(before.get(file, [])) == shown(now[file])
+               for file, text in texts_now.items())
+
+
 def conformances(files, name):
     found = set()
     for items in files.values():
@@ -187,7 +212,7 @@ def patch(running, now, touched):
                     else:
                         visit(item.members, False)
                     continue
-                if was and squeeze(was.text) == squeeze(item.text) and (file, item.key) not in touched:
+                if was and code(was.text) == code(item.text) and (file, item.key) not in touched:
                     continue
                 if item.kind != "body" or not replaceable(item):
                     raise Whole(f"{item.key} changed")
@@ -232,7 +257,7 @@ def forgotten(running, now):
     for file, items in now.items():
         for item in flat(items):
             was = before.get((file, item.key))
-            edited = was is not None and squeeze(was.text) != squeeze(item.text)
+            edited = was is not None and code(was.text) != code(item.text)
             if item.kind == "stored":
                 stored[path_of(item)] = item
                 if edited:
