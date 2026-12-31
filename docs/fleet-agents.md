@@ -181,12 +181,16 @@ A step limit is an unfinished goal.
 
 To repeat the [loopback exercises](../Scripts/fixtures/fleet-client-exercises.mjs) from the
 repository root, use Node 22.18 or newer. They create private temporary homes and use a synthetic
-device. They check command dispatch and permission handling. They cannot establish how an actual
-app renders, or whether a person will approve a request.
+device. The Rust tests start both `tether mcp fleet` and `tether-fleet mcp` over stdio.
+Each program runs the three permission profiles and four individual opt-ins.
+Each MCP process must exit cleanly when input closes. The checks also inspect
+output written during shutdown for the synthetic private values. The
+standalone client also runs device commands. These checks cannot establish how an
+actual app renders, or whether a person will approve a request.
 
 ```sh
-Scripts/heavy.sh node --test --test-concurrency=4 Fleet/Tests/node-fleet-exercises.test.ts
-TETHER_TEST_NODE="$(command -v node)" Scripts/heavy.sh cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-fleet --test client_exercises
+Scripts/heavy.sh node --test --test-concurrency=4 Fleet/Tests/node-fleet-exercises.test.ts Scripts/fixtures/fleet-client-exit.test.mjs
+TETHER_TEST_NODE="$(command -v node)" Scripts/heavy.sh cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-cli -p tether-fleet --test client_exercises -- --nocapture
 ```
 
 ## 4. Run flows from CI
