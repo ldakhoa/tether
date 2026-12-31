@@ -3192,6 +3192,7 @@ fn empty_or_malformed_pins_cannot_turn_into_a_booking_by_id_alone() {
     ] {
         for install in [false, true] {
             let said = connect(session, revision, install, 2);
+            assert!(!said.contains("leave both out"), "{said}");
             assert!(
                 said.contains("--session") && said.contains("--revision"),
                 "{said}"

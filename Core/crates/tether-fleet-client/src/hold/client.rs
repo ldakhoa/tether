@@ -1886,7 +1886,7 @@ fn connect(
             (Some(session), Some(revision)) if valid(session) && valid(revision) => {}
             _ => {
                 return Err(usage(
-                    "With --booking, pass --session and --revision together using the values from the booking, or leave both out.",
+                    "With --booking, pass --session and --revision together using the values from the booking.",
                 ));
             }
         }
