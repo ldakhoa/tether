@@ -1,0 +1,12 @@
+app_id: "com.example.LakesideDemo"
+steps:
+- launch:
+    bundle_id: com.example.LakesideDemo
+- visible:
+    id: sign_in_title
+    within: 30.0
+- tap:
+    id: sign_in
+- visible:
+    id: sign_in_error
+    within: 10.0
