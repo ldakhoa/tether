@@ -213,6 +213,14 @@ the token's pool names, never simulators or emulators. Without it they see only 
 One answer never mixes the two. `connect_device` takes a `match`, and the hub books a phone that
 fits. Warm routing offers virtual devices only.
 
+The same mode applies when someone gives you a `bookingId`. Before attaching,
+Fleet MCP checks the device kind on the receipt. If the mode does not match,
+it leaves the reservation alone. Check `get_booking` and confirm the requested
+device with its owner. Older receipts may include a session and revision without
+a device summary. For a plain attach, Fleet MCP then checks both fields against
+the current device list. If it cannot confirm the kind, update the hub. An
+install always needs confirmation from the booking itself.
+
 From a shell or a CI job, one command per action:
 
 ```sh

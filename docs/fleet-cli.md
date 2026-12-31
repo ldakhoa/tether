@@ -946,8 +946,13 @@ per ticket and 128 across the hub can be active. On HTTP 429, omit the wait
 to read status immediately. Waiting never extends the queue or attach deadline.
 
 Once `reserved`, attach within 15 seconds using Fleet MCP `connect_device`
-with `bookingId` set to the request ID; an older hub also needs its `sessionId` and `revision`. Use
-`disconnect_device` to finish. Cancellation also closes an attached connection.
+with `bookingId` set to the request ID. Fleet checks the device kind, even if you also
+give a session and revision. If an older receipt has both fields but no device summary,
+a plain attach requires an exact match for both fields in the current device list. Only a server started with `--physical` can attach a lab phone.
+It cannot attach a simulator or emulator. A mismatch leaves the reservation with its owner.
+For a plain attachment to an older hub that omits both `sessionId` and `revision`, supply both
+from the original reservation. An install needs the hub to confirm them.
+Use `disconnect_device` to finish. Cancellation also closes an attached connection.
 A booking cannot be attached twice. If an attach or action reply goes missing,
 inspect status and the device before proceeding. Never replay an uncertain action.
 
