@@ -235,8 +235,10 @@ async function cleanGuest(fleet, name, receipt, released) {
     const after = await current()
     assert.ok(after.slot === guest.slot && after.device === guest.device &&
         after.generation === guest.generation, 'the guest changed during the package check')
-    const { status } = await fleet.device(name, ['launch', APP], { status: null })
-    assert.equal(status, 1, 'expected the missing app to fail to launch')
+    const { status, stderr } = await fleet.device(name, ['launch', APP], { status: null, logOutput: false })
+    const missing = 'tether-fleet: This app is not installed on the device, so nothing was launched. ' +
+        'Install it first, or check the app ID.'
+    assert.ok(status === 1 && stderr?.trim() === missing, 'expected the launch to report a missing app')
 }
 
 /// A lease by hand: what the device holds, what it takes, and what it refuses.

@@ -243,10 +243,15 @@ function guests() {
             return status(name)
         },
         record: () => records[fleet.name],
-        device(name, args) {
+        device(name, args, options) {
             assert.deepEqual(args, ['launch', APP])
+            assert.equal(options.logOutput, false)
             calls.push(['launch', name])
-            return { status: 1 }
+            return {
+                status: 1,
+                stderr: 'tether-fleet: This app is not installed on the device, so nothing was launched. ' +
+                    'Install it first, or check the app ID.\n',
+            }
         },
         serial(slot, device) {
             assert.equal(slot, 2)
@@ -298,6 +303,20 @@ test('a failed launch cannot stand in for a working package manager or an absent
             const fleet = guests()
             fleet.device = () => ({ status })
             await assert.rejects(check(fleet), /launch/)
+        }
+    }
+})
+
+test('an unrelated launch error cannot prove the missing app refusal', async () => {
+    for (const check of [clean, serve]) {
+        for (const stderr of [undefined, '', 'tether-fleet: MARKER unavailable', 'tether-fleet: This app is not installed']) {
+            const fleet = guests()
+            fleet.device = () => ({ status: 1, stderr })
+            await assert.rejects(check(fleet), error => {
+                assert.match(error.message, /launch/)
+                assert.doesNotMatch(error.message, /MARKER/)
+                return true
+            })
         }
     }
 })
