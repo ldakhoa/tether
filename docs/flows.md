@@ -336,6 +336,9 @@ its Mac deletes. Without the option, or with `--reset app`, the device stays.
 - When no other device is free, the run looks for one until `--admission-timeout` has passed. Then
   that file and the ones that waited for this worker fail with an environment error, and no step
   runs on the used device.
+- If the previous hold ends during setup or its Mac does not confirm release, the worker
+  asks to release the replacement without running a step on it. The completed flow keeps its
+  result. The run reports `release_unconfirmed`. Check the Mac before using it again.
 - `--retries` cannot be combined with it, since a retry runs on the device the flow failed on.
 - What is part of a baseline, such as its apps and accounts, is on every new device.
 - With `--retention none`, each new device is

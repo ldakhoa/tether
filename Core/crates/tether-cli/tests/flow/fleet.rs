@@ -21,6 +21,7 @@ const REPORT: &str = "test-fleet-report-token";
 const RUN: &str = "00000000-0000-4000-8000-00000000a001";
 const WATCH: &str = "00000000-0000-4000-8000-00000000a002";
 const PRIVATE: &str = "private-input-never-echo";
+const BUSY_RESPONSE: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nX-Tether-Hub: busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const MOVIE: &[u8] = b"\x00\x00\x00\x0cftypisom";
 
 fn row(letter: &str) -> Value {
@@ -41,6 +42,8 @@ struct Hub {
     fails_with_variables: bool,
     /// Those launches wait for another device's first `back`, which waits for their release.
     beside_another: bool,
+    /// The hub adds variables while the other device's result awaits acknowledgement.
+    expose_during_result: bool,
     elements: Vec<Value>,
     switch: Option<bool>,
     edit_on_release: Option<PathBuf>,
@@ -80,6 +83,7 @@ impl Default for Hub {
             variables_from: None,
             fails_with_variables: false,
             beside_another: false,
+            expose_during_result: false,
             refuse: "",
             refuse_status: 403,
             refusal: PRIVATE,
@@ -240,6 +244,9 @@ impl Hub {
                         if self.beside_another {
                             self.seen(":go_back").await;
                         }
+                        if self.expose_during_result {
+                            self.seen("/flows/1").await;
+                        }
                         if self.fails_with_variables {
                             Reply::Failed {
                                 message: format!("{PRIVATE}\n{HUB_ADDED_TO_FAILED}"),
@@ -255,6 +262,10 @@ impl Hub {
                         Reply::Done {
                             text: PRIVATE.into(),
                         }
+                    }
+                    "go_back" if self.expose_during_result => {
+                        self.seen(":launch_app").await;
+                        Reply::Done { text: PRIVATE.into() }
                     }
                     agent::PREPARE_NETWORK => {
                         assert!(request.arguments.is_empty());
@@ -276,6 +287,12 @@ impl Hub {
                             text: agent::CAPTURE_READY.into(),
                         }
                     }
+                    agent::VIDEO_START if self.refuse == "next-video"
+                        && self.count(":start_flow_video") == 2 => {
+                        // Keep the previous clip in flight until the runner sees this reply.
+                        self.seen("/flows/0/video/open").await;
+                        denial()
+                    }
                     agent::VIDEO_START => {
                         assert!(request.arguments.is_empty());
                         Reply::Done {
@@ -287,6 +304,7 @@ impl Hub {
                             .into(),
                         }
                     }
+                    agent::VIDEO_STOP if self.refuse == "wrong-stop" => Reply::Released,
                     agent::VIDEO_STOP => {
                         assert!(request.arguments.is_empty());
                         Reply::FlowVideo {
@@ -361,6 +379,20 @@ impl Hub {
             agent::send(&mut stream, &reply, agent::MAX_REPLY)
                 .await
                 .unwrap();
+            if letter == "A" && tool == "go_back" && self.close == "after-first-flow" {
+                return;
+            }
+            if tool == "screenshot" && matches!(self.close, "during-result" | "during-screenshot") {
+                let path = if self.close == "during-result" {
+                    "/flows/0"
+                } else {
+                    "/flows/0/screenshot"
+                };
+                self.seen(path).await;
+                drop(stream);
+                self.log("hold ended", Value::Null);
+                return;
+            }
             if request.disconnect() {
                 return;
             }
@@ -437,6 +469,46 @@ impl Hub {
             serde_json::from_slice(body).unwrap()
         };
         self.log(path, payload);
+        if self.close == "during-result" && path.ends_with("/flows/0") {
+            self.seen("hold ended").await;
+        }
+        if self.refuse == "busy-screenshot"
+            && path.ends_with("/flows/0/screenshot")
+            && self.count(path) == 1
+        {
+            // Let the client see the end of the hold before it can retry the refused bytes.
+            if self.close == "during-screenshot" {
+                self.seen("hold ended").await;
+            }
+            socket.write_all(BUSY_RESPONSE).await.unwrap();
+            return;
+        }
+        if self.refuse == "next-video" {
+            if path.ends_with("/flows/0/video/open") {
+                self.seen("/flows/1").await;
+            } else if path.ends_with("/finish") {
+                self.seen("/flows/0/video/end").await;
+            }
+        }
+        if self.expose_during_result && path.ends_with("/flows/1") {
+            self.seen(":disconnect_device").await;
+        }
+        if let Some((at, _, _)) = self.interrupt.filter(|(at, _, _)| at.starts_with('/')) {
+            if path.ends_with(at) && self.count(at) == 1 {
+                // Answer the request only after the CLI has handled its signal.
+                self.seen("signal handled").await;
+                if at.ends_with("/screenshot")
+                    || at.ends_with("/chunks/0")
+                    || self.refuse == "busy-result"
+                {
+                    socket.write_all(BUSY_RESPONSE).await.unwrap();
+                    return;
+                }
+            } else if at.contains("/video/") && path.ends_with("/flows/1") {
+                // Keep /finish from ending the upload thread before it can close the first clip.
+                self.seen("/flows/0/video/end").await;
+            }
+        }
         if let Some(barrier) = &self.delay_video_until_finish
             && (path.ends_with("/flows/0/video/chunks/0") || path.ends_with("/finish"))
         {
@@ -573,13 +645,24 @@ impl Hub {
                 .spawn()
                 .unwrap();
             let until = Instant::now() + Duration::from_secs(6);
+            let diagnostics = tool.starts_with('/').then(|| {
+                let mut reader = BufReader::new(child.stderr.take().unwrap());
+                let server = hub.clone();
+                std::thread::spawn(move || {
+                    let mut text = String::new();
+                    while reader.read_line(&mut text).unwrap() > 0 {
+                        if text.contains("cancelling the run") {
+                            server.log("signal handled", Value::Null);
+                            break;
+                        }
+                    }
+                    reader.read_to_string(&mut text).unwrap();
+                    text
+                })
+            });
             let mut interrupt_after = |suffix: &str, number| {
-                while !hub
-                    .log
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(path, _)| path.ends_with(suffix))
+                while hub.count(suffix) == 0
+                    || (suffix.contains("/video/") && hub.count("/flows/1") == 0)
                 {
                     assert!(child.try_wait().unwrap().is_none());
                     assert!(Instant::now() < until, "missing {suffix}");
@@ -603,7 +686,10 @@ impl Hub {
             Ran {
                 code: result.status.code().expect("signal was not handled"),
                 stdout: String::from_utf8(result.stdout).unwrap(),
-                stderr: String::from_utf8(result.stderr).unwrap(),
+                stderr: match diagnostics {
+                    Some(reader) => reader.join().unwrap(),
+                    None => String::from_utf8(result.stderr).unwrap(),
+                },
             }
         } else {
             run(&world.socket, &words, &vars)
@@ -2507,6 +2593,373 @@ fn screenshot_disconnect_stops_retries_but_a_refusal_keeps_the_hold() {
 }
 
 #[test]
+fn lost_video_stop_withholds_only_the_unsent_screenshot() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for (close, refuse, refusal, lost) in [
+        ("", "", PRIVATE, false),
+        ("", agent::VIDEO_STOP, PRIVATE, false),
+        (agent::VIDEO_READ, "", PRIVATE, true),
+        (agent::VIDEO_STOP, "", PRIVATE, true),
+        ("", "wrong-stop", PRIVATE, true),
+        ("", agent::VIDEO_STOP, agent::DEVICE_STOPPED, true),
+        (
+            "",
+            agent::VIDEO_STOP,
+            "An administrator ended this hold.",
+            true,
+        ),
+        (
+            "",
+            agent::VIDEO_STOP,
+            "An administrator ended this hold: private-input-never-echo",
+            true,
+        ),
+    ] {
+        let hub = Hub {
+            close,
+            refuse,
+            refusal,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-screenshots",
+                "--share-video",
+                "--retries",
+                "2",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        let report = ran.json();
+        assert_eq!(ran.code, if lost { 2 } else { 0 }, "{trace:?}");
+        assert_eq!(report["release_unconfirmed"] == true, lost);
+        assert_eq!(report["flows"][0]["status"], "passed");
+        assert_eq!(
+            trace
+                .actions()
+                .iter()
+                .filter(|action| **action == "A:go_back")
+                .count(),
+            1
+        );
+        let sent = |suffix: &str| trace.paths().iter().any(|path| path.ends_with(suffix));
+        // The result and screen precede VIDEO_READ. A later loss cannot undo that upload.
+        let withheld = lost && close != agent::VIDEO_READ;
+        assert_eq!(sent("/flows/0/screenshot"), !withheld, "{trace:?}");
+        assert_eq!(sent("/video/open"), close.is_empty() && refuse.is_empty());
+        if withheld {
+            assert_eq!(
+                trace.payload("/flows/0")["screenshotMissed"],
+                "connection-lost"
+            );
+            assert_eq!(report["flows"][0]["screenshot_missed"], "connection-lost");
+            assert_eq!(trace.actions().last(), Some(&"A:stop_flow_video"));
+        } else {
+            assert!(trace.payload("/flows/0").get("screenshotMissed").is_none());
+        }
+    }
+}
+
+#[test]
+fn lost_hold_during_result_withholds_the_staged_screenshot() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let (ran, trace) = Hub {
+        close: "during-result",
+        ..Hub::default()
+    }
+    .run(
+        &world,
+        &[
+            "run.yml",
+            "--session",
+            &"A".repeat(43),
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{trace:?}");
+    assert_eq!(ran.json()["release_unconfirmed"], true);
+    assert_eq!(
+        ran.json()["flows"][0]["screenshot_missed"],
+        "connection-lost"
+    );
+    assert_eq!(trace.payload("/flows/0")["status"], "passed");
+    assert_eq!(trace.payload("/finish")["status"], "aborted");
+    assert!(trace.actions().contains(&"A:screenshot"));
+    assert!(
+        !trace
+            .paths()
+            .iter()
+            .any(|path| path.ends_with("/screenshot")),
+        "{trace:?}"
+    );
+}
+
+#[test]
+fn a_busy_screenshot_upload_retries_only_while_the_original_hold_is_live() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for (close, uploads, code, status) in
+        [("", 2, 0, "passed"), ("during-screenshot", 1, 2, "aborted")]
+    {
+        let (ran, trace) = Hub {
+            refuse: "busy-screenshot",
+            close,
+            ..Hub::default()
+        }
+        .run(
+            &world,
+            &[
+                "run.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-screenshots",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        let count = |suffix: &str| {
+            trace
+                .paths()
+                .into_iter()
+                .filter(|path| path.ends_with(suffix))
+                .count()
+        };
+        assert_eq!(count("/flows/0/screenshot"), uploads, "{trace:?}");
+        assert_eq!(count("/flows/0"), 1);
+        assert_eq!(count("A:hold"), 1);
+        assert_eq!(count("A:go_back"), 1);
+        assert_eq!(count("A:screenshot"), 1);
+        assert_eq!(ran.code, code, "{trace:?}");
+        assert_eq!(trace.payload("/flows/0")["status"], "passed");
+        assert_eq!(trace.payload("/finish")["status"], status);
+        let report = ran.json();
+        assert_eq!(report["release_unconfirmed"] == true, !close.is_empty());
+        if close.is_empty() {
+            assert_eq!(count("A:disconnect_device"), 1);
+            assert!(report["flows"][0].get("screenshot_missed").is_none());
+        } else {
+            assert_eq!(count("hold ended"), 1);
+            assert_eq!(report["flows"][0]["screenshot_missed"], "connection-lost");
+        }
+    }
+}
+
+#[test]
+fn ended_hold_cancels_the_previous_flows_open_clip() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let (ran, trace) = Hub {
+        refuse: "next-video",
+        refusal: agent::DEVICE_STOPPED,
+        ..Hub::default()
+    }
+    .run(
+        &world,
+        &[
+            "run.yml",
+            "run.yml",
+            "--session",
+            &"A".repeat(43),
+            "--share-video",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{trace:?}");
+    assert_eq!(ran.json()["release_unconfirmed"], true);
+    assert_eq!(trace.payload("/flows/0")["status"], "passed");
+    assert_eq!(trace.payload("/finish")["status"], "aborted");
+    assert!(trace.actions().contains(&"A:read_flow_video"));
+    assert!(
+        !trace
+            .paths()
+            .iter()
+            .any(|path| path.contains("/video/chunks/")),
+        "{trace:?}"
+    );
+    assert_eq!(
+        trace.payload("/flows/0/video/end"),
+        &json!({"reason":"cancelled","lastSeq":-1})
+    );
+    assert!(
+        !trace
+            .paths()
+            .iter()
+            .any(|path| path.contains("/flows/1/video/"))
+    );
+}
+
+#[test]
+fn ended_video_holds_do_not_run_another_step_or_send_a_clip() {
+    let world = allow();
+    file(&world, "one.yml", "steps: [back]");
+    file(&world, "two.yml", "steps: [back]");
+    for (refuse, refusal, dispatched) in [
+        (agent::VIDEO_START, agent::DEVICE_STOPPED, 0),
+        ("go_back", agent::DEVICE_STOPPED, 1),
+        (
+            agent::VIDEO_READ,
+            "An administrator ended this hold: private-input-never-echo",
+            1,
+        ),
+    ] {
+        let (ran, trace) = Hub {
+            refuse,
+            refusal,
+            ..Hub::default()
+        }
+        .run(
+            &world,
+            &[
+                "one.yml",
+                "two.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-video",
+                "--retries",
+                "2",
+                "--junit",
+                "stopped.xml",
+                "--summary",
+                "stopped.md",
+                "--dashboard-origin",
+                "https://dashboard.example.com",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 2, "{trace:?}");
+        let report = ran.json();
+        assert_eq!(report["release_unconfirmed"], true);
+        assert_eq!(trace.payload("/finish")["status"], "aborted");
+        let result = trace.payload("/flows/0");
+        assert_eq!(result["steps"].as_array().unwrap().len(), dispatched);
+        assert_eq!(
+            report["flows"][0]["steps"].as_array().unwrap().len(),
+            dispatched
+        );
+        let failed = match refuse {
+            agent::VIDEO_START => {
+                assert_eq!(result["failureKind"], "environment");
+                assert_eq!(result["failureMessage"], "Device setup failed");
+                let xml = std::fs::read_to_string(world.folder().join("stopped.xml")).unwrap();
+                assert!(xml.contains("Fleet connection lost."));
+                assert!(xml.contains("Fleet device release"));
+                assert!(!xml.contains("step 1"));
+                "case=1"
+            }
+            "go_back" => "case=1&step=1",
+            _ => "case=2",
+        };
+        assert_eq!(
+            report["first_failure_url"],
+            format!("https://dashboard.example.com/?run={RUN}&{failed}#runs")
+        );
+        let actions = trace.actions();
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| **action == "A:go_back")
+                .count(),
+            dispatched
+        );
+        assert_eq!(
+            actions.last().copied(),
+            Some(format!("A:{refuse}").as_str())
+        );
+        assert!(!trace.paths().iter().any(|path| path.contains("/video/")));
+    }
+}
+
+#[test]
+fn a_refused_flow_result_does_not_start_a_video_upload() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let (ran, trace) = Hub {
+        refuse: "/api/v1/runs/00000000-0000-4000-8000-00000000a001/flows/0",
+        ..Hub::default()
+    }
+    .run(
+        &world,
+        &[
+            "run.yml",
+            "--session",
+            &"A".repeat(43),
+            "--share-video",
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 0, "{trace:?}");
+    assert_eq!(ran.json()["reporting"], "incomplete");
+    assert_eq!(trace.payload("/flows/0")["videoPending"], true);
+    assert!(!trace.actions().contains(&"A:read_flow_video"));
+    assert!(
+        !trace
+            .paths()
+            .iter()
+            .any(|path| path.contains("/video/") || path.ends_with("/screenshot"))
+    );
+}
+
+#[test]
+fn lost_video_stop_keeps_the_other_slots_uploads() {
+    let world = allow();
+    file(&world, "first.yml", "steps: [back]");
+    file(&world, "second.yml", "steps: [back]");
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        close: agent::VIDEO_STOP,
+        gate: Some(Barrier::new(2)),
+        gate_tool: agent::VIDEO_STOP,
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "first.yml",
+            "second.yml",
+            "--parallel",
+            "2",
+            "--platform",
+            "ios",
+            "--share-screenshots",
+            "--share-video",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{trace:?}");
+    assert_eq!(trace.payload("/finish")["status"], "aborted");
+    assert_eq!(
+        trace
+            .actions()
+            .iter()
+            .filter(|action| action.ends_with(":go_back"))
+            .count(),
+        2
+    );
+    for index in 0..2 {
+        let base = format!("/flows/{index}");
+        let result = trace.payload(&base);
+        let healthy = result["deviceId"] == "B".repeat(43);
+        assert_eq!(result["status"], "passed");
+        assert_eq!(result["screenshotMissed"] == "connection-lost", !healthy);
+        for part in ["screenshot", "video/open"] {
+            let suffix = format!("{base}/{part}");
+            assert_eq!(
+                trace.paths().iter().any(|path| path.ends_with(&suffix)),
+                healthy,
+                "{trace:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn unchanged_paste_is_actionable_without_leaking_or_retrying_private_input() {
     check_unchanged_field(
         "The focused field did not change after Paste. Check the field before trying again.",
@@ -2986,6 +3439,130 @@ fn unavailable_or_refused_video_warns_once_without_changing_results() {
 }
 
 #[test]
+fn withholding_during_the_result_acknowledgement_drops_the_other_devices_staged_image() {
+    let world = allow();
+    file(&world, "launch.yml", "steps: [launchApp]");
+    file(&world, "other.yml", "steps: [back]");
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        variables_from: Some(1),
+        expose_during_result: true,
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "launch.yml",
+            "other.yml",
+            "--parallel",
+            "2",
+            "--build",
+            "7",
+            "--share-screenshots",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{}", ran.stderr);
+    assert_eq!(trace.payload("/flows/1")["status"], "passed");
+    assert!(trace.actions().iter().any(|p| p.ends_with(":screenshot")));
+    assert!(!trace.paths().iter().any(|p| p.ends_with("/screenshot")));
+    assert_eq!(trace.payload("/finish")["status"], "aborted");
+    assert_eq!(trace.payload("/finish")["exitCode"], 2);
+}
+
+#[test]
+fn cancellation_while_reporting_skips_staged_screenshots_and_their_retries() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for (at, expected, refuse) in [
+        ("/flows/0", 0, ""),
+        ("/flows/0", 0, "busy-result"),
+        ("/flows/0/screenshot", 1, ""),
+    ] {
+        let hub = Hub {
+            refuse,
+            interrupt: Some((at, libc::SIGINT, false)),
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-screenshots",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 130, "{}", ran.stderr);
+        assert_eq!(
+            trace
+                .paths()
+                .iter()
+                .filter(|path| path.ends_with("/flows/0"))
+                .count(),
+            1
+        );
+        assert_eq!(trace.payload("/flows/0")["status"], "passed");
+        assert!(trace.actions().contains(&"A:screenshot"));
+        assert!(trace.actions().contains(&"A:disconnect_device"));
+        assert_eq!(trace.payload("/finish")["status"], "aborted");
+        assert_eq!(trace.payload("/finish")["exitCode"], 130);
+        assert_eq!(
+            trace
+                .paths()
+                .iter()
+                .filter(|p| p.ends_with("/screenshot"))
+                .count(),
+            expected,
+            "{trace:?}"
+        );
+    }
+}
+
+#[test]
+fn cancellation_while_reporting_closes_open_video_without_new_or_retried_chunks() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    for (at, expected) in [("/flows/0/video/open", 0), ("/flows/0/video/chunks/0", 1)] {
+        let hub = Hub {
+            interrupt: Some((at, libc::SIGTERM, false)),
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "run.yml",
+                "run.yml",
+                "--session",
+                &"A".repeat(43),
+                "--share-video",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 143, "{}", ran.stderr);
+        assert_eq!(trace.payload("/flows/1")["status"], "passed");
+        assert_eq!(trace.payload("/finish")["status"], "aborted");
+        assert_eq!(trace.payload("/finish")["exitCode"], 143);
+        assert!(trace.actions().contains(&"A:disconnect_device"));
+        assert_eq!(
+            trace
+                .paths()
+                .iter()
+                .filter(|p| p.contains("/video/chunks/"))
+                .count(),
+            expected,
+            "{trace:?}"
+        );
+        assert_eq!(
+            trace.payload("/flows/0/video/end"),
+            &json!({"reason":"cancelled","lastSeq":-1})
+        );
+        assert!(!trace.paths().iter().any(|p| p.contains("/flows/1/video/")));
+    }
+}
+
+#[test]
 fn cancelled_video_read_releases_device_and_leaves_no_upload() {
     let world = allow();
     file(&world, "run.yml", "steps: [back]");
@@ -3440,6 +4017,9 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
     ];
     for (scenario, result) in [
         ("passed", 0),
+        ("recorded", 0),
+        ("interrupt", 130),
+        ("terminate", 143),
         ("release", 2),
         ("during", 2),
         ("changed", 2),
@@ -3476,6 +4056,8 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
             "edited" => file(&world, FLOW, "steps: [back]"),
             "during" => hub.edit_on_release = Some(world.folder().join("main.yml")),
             "release" => hub.close = "disconnect_device",
+            "interrupt" => hub.interrupt = Some(("/finish", libc::SIGINT, false)),
+            "terminate" => hub.interrupt = Some(("/finish", libc::SIGTERM, false)),
             "exists" => {
                 std::fs::create_dir_all(target.parent().unwrap()).unwrap();
                 file(&world, VERIFIED, "existing");
@@ -3483,14 +4065,36 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
             "shared" => hub.devices[0]["capabilities"] = json!(["agents_only"]),
             _ => {}
         }
-        let (ran, trace) = hub.run(&world, &flags, &[]);
+        let record = matches!(scenario, "recorded" | "interrupt" | "terminate");
+        let tokens = [("TETHER_HUB_RUN_TOKEN", REPORT)];
+        let (ran, trace) = hub.run(&world, &flags, if record { &tokens } else { &[] });
         assert_eq!(
             ran.code, result,
             "{scenario} {} {} {trace:?}",
             ran.stdout, ran.stderr
         );
+        if record {
+            // The CLI has already sent a passing result when the signal arrives.
+            // Do not send a second finish or repeat the action to change that record.
+            assert_eq!(ran.json()["exit_code"], result);
+            assert_eq!(ran.json()["flows"][0]["status"], "passed");
+            assert_eq!(ran.json().get("promoted").is_some(), result == 0);
+            assert_eq!(trace.payload("/finish")["status"], "passed");
+            assert_eq!(trace.payload("/finish")["exitCode"], 0);
+            for suffix in [":launch_app", ":disconnect_device", "/finish"] {
+                assert_eq!(
+                    trace
+                        .paths()
+                        .iter()
+                        .filter(|path| path.ends_with(suffix))
+                        .count(),
+                    1,
+                    "{trace:?}"
+                );
+            }
+        }
         match scenario {
-            "passed" => {
+            "passed" | "recorded" => {
                 assert_eq!(ran.json()["promoted"], VERIFIED);
                 assert_eq!(
                     std::fs::read(&target).unwrap(),
@@ -3501,7 +4105,7 @@ fn promotion_requires_an_unchanged_import_a_fresh_grant_and_confirmed_release() 
             "exists" => assert_eq!(std::fs::read_to_string(&target).unwrap(), "existing"),
             _ => assert!(!target.exists()),
         }
-        if !matches!(scenario, "passed" | "missing" | "release" | "during") {
+        if !record && !matches!(scenario, "passed" | "missing" | "release" | "during") {
             assert!(trace.actions().is_empty(), "{scenario}");
         }
     }
@@ -3761,6 +4365,73 @@ fn a_device_reset_gives_each_flow_a_new_device_before_the_last_one_goes() {
         );
         assert_eq!(asked["waitSeconds"], 0);
     }
+}
+
+#[test]
+fn a_device_reset_stops_if_the_old_connection_ended_during_setup() {
+    unconfirmed_reset("after-first-flow", "");
+}
+
+#[test]
+fn a_device_reset_stops_if_the_previous_release_is_not_acknowledged() {
+    unconfirmed_reset("disconnect_device", "");
+    unconfirmed_reset("", "disconnect_device");
+}
+
+fn unconfirmed_reset(close: &'static str, refuse: &'static str) {
+    let world = allow();
+    for name in ["one.yml", "two.yml", "three.yml"] {
+        file(&world, name, "steps: [back]");
+    }
+    let hub = Hub {
+        close,
+        refuse,
+        ..disposables(&["A", "B", "C"])
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "one.yml",
+            "two.yml",
+            "three.yml",
+            "--device",
+            "Test A",
+            "--reset",
+            "device",
+        ],
+        &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+    );
+    assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+    let report = ran.json();
+    assert_eq!(report["release_unconfirmed"], true);
+    assert_eq!(report["flows"][0]["status"], "passed");
+    assert_eq!(trace.payload("/flows/0")["status"], "passed");
+    for index in [1, 2] {
+        assert_eq!(report["flows"][index]["problem"]["kind"], "environment");
+        assert_eq!(report["flows"][index]["steps"], json!([]));
+        assert_eq!(
+            trace.payload(&format!("/flows/{index}"))["status"],
+            "failed"
+        );
+    }
+    let finish = trace.payload("/finish");
+    assert_eq!(finish["status"], "aborted");
+    assert_eq!(finish["exitCode"], 2);
+    assert!(finish["errorMessage"].as_str().unwrap().contains("release"));
+
+    // The replacement was prepared, but must be released without running any step.
+    let mut expected = vec![
+        "A:hold",
+        "A:check_flow",
+        "A:go_back",
+        "B:hold",
+        "B:check_flow",
+    ];
+    if close != "after-first-flow" {
+        expected.push("A:disconnect_device");
+    }
+    expected.push("B:disconnect_device");
+    assert_eq!(trace.actions(), expected);
 }
 
 #[test]

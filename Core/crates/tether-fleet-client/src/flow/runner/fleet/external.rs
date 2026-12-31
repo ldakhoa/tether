@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use serde_json::json;
-use tether_hub_link::agent::{Reply, VIDEO_START, VIDEO_STOP, local};
+use tether_hub_link::agent::{Reply, VIDEO_START, local};
 use tokio_util::sync::CancellationToken;
 
 use tether_hub_link::refusal::Code;
@@ -90,7 +90,12 @@ impl Device {
         timing.elapsed = start.elapsed();
         match result {
             Ok(Reply::Done { text }) => Ok(text),
-            Ok(_) => Err(MISMATCH),
+            Ok(reply) => {
+                if !Self::still_held(&check.tool, &reply) {
+                    self.connection = None;
+                }
+                Err(MISMATCH)
+            }
             Err(message) => {
                 self.connection = None;
                 Err(message)
@@ -109,12 +114,7 @@ impl Device {
     }
 
     fn collect_command(&mut self) -> Option<Clip> {
-        let clip = self.video.take()?;
-        let Reply::FlowVideo { bytes, limited } =
-            self.exchange(&request(VIDEO_STOP, json!({}))).ok()?
-        else {
-            return None;
-        };
+        let (clip, bytes, limited) = self.stop_video(None)?;
         clip.stage(0, bytes, limited, |seq| self.video_chunk(seq))
     }
 }
@@ -533,6 +533,9 @@ pub fn external(
         } else {
             Err("Device connection lost. Release was not confirmed.")
         };
+        // The staged clip has not been offered to the hub. An unconfirmed release
+        // must not advertise a pending recording or start an upload.
+        let video = video.filter(|_| release.is_ok());
         drop(device);
         // Never block child termination or release on timing output. A completed
         // send is a local observation, not evidence that the Mac received it.
@@ -576,6 +579,7 @@ pub fn external(
                 run,
                 parsed,
                 CommandResult {
+                    signals: &signals,
                     row,
                     code,
                     duration,
@@ -608,12 +612,14 @@ pub fn external(
         }
     };
     let result = execute();
-    let result = signals.code().map(Ok).unwrap_or(result);
-    let code = result
-        .as_ref()
-        .map_or_else(Problem::exit_status, |code| *code);
+    let code = signals.code().unwrap_or_else(|| {
+        result
+            .as_ref()
+            .map_or_else(Problem::exit_status, |code| *code)
+    });
     report.abort_pending(code, reason);
-    result
+    // The acknowledgement can arrive after a signal, even before dispatch.
+    signals.code().map(Ok).unwrap_or(result)
 }
 
 #[cfg(test)]

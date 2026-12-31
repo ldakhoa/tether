@@ -474,6 +474,12 @@ impl DeviceAgent for TestMac {
                     };
                     Reply::Image { mime: format!("image/{format}"), data: STANDARD.encode(bytes) }
                 }
+                "read_logs" | "list_crash_reports" | "read_crash_report" => Reply::Done {
+                    text: format!("private {}", request.tool),
+                },
+                agent::VIDEO_READ => Reply::VideoChunk {
+                    data: STANDARD.encode(b"private clip"),
+                },
                 "query_ui_tree" if request.arguments.is_empty() => Reply::Done {
                     text: json!({"screen":{"width":320,"height":640},"elements":[{"label":"Example"}]}).to_string()
                 },

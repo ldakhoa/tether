@@ -13,7 +13,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tether_core::tools::{Tool, reach};
-use tether_hub_link::agent::{ACTIVITY, Reply, Request, VIDEO_READ, VIDEO_START, VIDEO_STOP};
+use tether_hub_link::administration::ended_message;
+use tether_hub_link::agent::{
+    ACTIVITY, DEVICE_STOPPED, Reply, Request, VIDEO_READ, VIDEO_START, VIDEO_STOP,
+};
 use tether_hub_link::{launch_defaults, metadata};
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::{Instant, sleep_until, timeout};
@@ -48,7 +51,7 @@ const CLAIM: Duration = Duration::from_secs(25).saturating_add(metadata::LONGEST
 /// How long a booked device may take to answer once it is attached.
 const ATTACH: Duration = Duration::from_secs(25);
 const NOT_ATTACHED: &str = "The new device for the next flow did not answer.";
-const NO_NEW_DEVICE: &str = "The run got no new device for a flow (--reset device), so the flows after it did not run. See the message above.";
+const NO_NEW_DEVICE: &str = "The worker could not switch devices (--reset device), so it ran no more flows. See the message above.";
 const REFUSED: &str = "Cannot hold this device. Check availability and the device control token.";
 const INSTALL_NEEDS_APPROVAL: &str = "Build installation needs approval on the Mac, and nobody there could give it. Start that Mac's host with --allow install_app (for example tether serve --hub <origin> --fleet-agent-access --detached --allow install_app, or the same options on tether hub serve --join), or have someone at the Mac approve the install in Tether and choose Always.";
 const INSTALL_DECLINED: &str = "The Mac declined the build installation, or the device hold ended. Ask the person at the Mac, or start its host with --allow install_app.";
@@ -278,6 +281,8 @@ struct AdmissionTiming {
 struct Device {
     timing: AdmissionTiming,
     release_unconfirmed: Arc<AtomicBool>,
+    /// Unlike release_unconfirmed, this belongs to one hold, including its queued clips.
+    lost_hold: CancellationToken,
     runtime: Runtime,
     stop: CancellationToken,
     connection: Option<Connection>,
@@ -313,6 +318,7 @@ impl Device {
             release_unconfirmed: alternates
                 .map(|pool| pool.release_unconfirmed.clone())
                 .unwrap_or_default(),
+            lost_hold: CancellationToken::new(),
             runtime,
             stop: fleet.stop.clone(),
             connection: None,
@@ -579,6 +585,7 @@ impl Device {
         let mut next = Self {
             timing: AdmissionTiming::default(),
             release_unconfirmed: self.release_unconfirmed.clone(),
+            lost_hold: CancellationToken::new(),
             runtime,
             stop: fleet.stop.clone(),
             connection: None,
@@ -598,14 +605,17 @@ impl Device {
                 return Err(message.into());
             }
         };
-        // The old device waited meanwhile. When its Mac ended that hold for being idle, there is
-        // nothing left to release.
+        // The previous hold may have gone idle during setup. A closed stream
+        // cannot confirm release. On either error, dropping next releases the
+        // prepared replacement without running a step on it.
         if let Some(connection) = &mut self.connection {
             let ended = connection.end_within(Duration::from_millis(100));
             if self.runtime.block_on(ended).is_some() {
-                self.connection = None;
+                self.lose_hold();
+                return Err(LOST.into());
             }
         }
+        self.release()?;
         *self = next;
         Ok((selection, url))
     }
@@ -676,6 +686,45 @@ impl Device {
         }
     }
 
+    // A recorder can refuse a clip without affecting the hold. An explicit
+    // end or an out-of-sequence video reply makes this connection unusable,
+    // even when the peer has not yet closed it.
+    fn still_held(tool: &str, reply: &Reply) -> bool {
+        match (tool, reply) {
+            (_, Reply::Failed { message }) => {
+                message != DEVICE_STOPPED
+                    && message.as_str() != ended_message(None)
+                    && !message.starts_with(&ended_message(Some("")))
+            }
+            (VIDEO_START, Reply::Done { text }) => {
+                matches!(text.as_str(), "video-started" | "video-no-keyframe")
+            }
+            (VIDEO_STOP, Reply::FlowVideo { .. }) | (VIDEO_READ, Reply::VideoChunk { .. }) => true,
+            (VIDEO_START | VIDEO_STOP | VIDEO_READ, _) => false,
+            _ => true,
+        }
+    }
+
+    fn lose_hold(&mut self) {
+        self.lost_hold.cancel();
+        self.release_unconfirmed.store(true, Ordering::Relaxed);
+        self.connection = None;
+    }
+
+    /// Reporting a result can take long enough for the hub to end the idle hold.
+    /// Poll the control stream before sending the staged screenshot, without a device request.
+    fn can_share_screen(&mut self) -> bool {
+        let Some(connection) = &mut self.connection else {
+            return false;
+        };
+        let ended = connection.end_within(Duration::from_millis(5));
+        if self.runtime.block_on(ended).is_some() {
+            self.lose_hold();
+            return false;
+        }
+        !self.stop.is_cancelled() && !self.withheld
+    }
+
     fn exchange(&mut self, request: &Request) -> Result<Reply, &'static str> {
         let connection = self.connection.as_mut().ok_or(LOST)?;
         let seconds = match request.tool.as_str() {
@@ -695,9 +744,11 @@ impl Device {
                 }
             }),
         );
-        if result.is_err() {
-            self.release_unconfirmed.store(true, Ordering::Relaxed);
-            self.connection = None;
+        if !result
+            .as_ref()
+            .is_ok_and(|reply| Self::still_held(&request.tool, reply))
+        {
+            self.lose_hold();
         }
         result
     }
@@ -717,17 +768,19 @@ impl Device {
         }
     }
 
-    fn stop_video(&mut self, publisher: &Publisher) -> Option<(Capture, u64, bool)> {
+    fn stop_video(&mut self, publisher: Option<&Publisher>) -> Option<(Capture, u64, bool)> {
         let clip = self.video.take()?;
-        match self.exchange(&request(VIDEO_STOP, json!({}))) {
-            Ok(Reply::FlowVideo { bytes, limited }) => Some((clip, bytes, limited)),
-            _ => {
-                if !self.stop.is_cancelled() {
-                    publisher.failed()
-                }
-                None
-            }
+        if let Ok(Reply::FlowVideo { bytes, limited }) =
+            self.exchange(&request(VIDEO_STOP, json!({})))
+        {
+            return Some((clip, bytes, limited));
         }
+        if let Some(publisher) = publisher
+            && !self.stop.is_cancelled()
+        {
+            publisher.failed();
+        }
+        None
     }
 
     fn video_chunk(&mut self, seq: u64) -> Option<String> {
@@ -814,8 +867,7 @@ impl Device {
             connection.share(&fleet.dialer, false),
         )
         .map_err(|_| {
-            self.release_unconfirmed.store(true, Ordering::Relaxed);
-            self.connection = None;
+            self.lose_hold();
             "Live sharing failed. Check the hub and Mac watch limits."
         })?;
         self.watch_id = Some(id);
@@ -835,7 +887,7 @@ impl Device {
                 ),
                 Ok(Reply::Released)
             ) {
-                self.release_unconfirmed.store(true, Ordering::Relaxed);
+                self.lose_hold();
                 return Err("The Mac did not confirm device release; closing the connection.");
             }
         }
@@ -1172,11 +1224,14 @@ pub(in crate::flow) fn run_fleet(
                     let (share, video) = {
                         let mut report = recording.lock().unwrap();
                         report.start(index, slot, row);
-                        (report.capture_screen(), report.video())
+                        (
+                            report.capture_screen(),
+                            report.video(&runner.driver.lost_hold),
+                        )
                     };
                     let clean = flow.clear_targets().next().is_some();
-                    if (row.is_emulator() || clean)
-                        && let Err(reason) = replay::prepare_device(
+                    let prepared = if row.is_emulator() || clean {
+                        replay::prepare_device(
                             &fleet.stop,
                             &mut |request| match runner.driver.exchange(&request)? {
                                 Reply::Done { text } => Ok(text),
@@ -1184,8 +1239,22 @@ pub(in crate::flow) fn run_fleet(
                             },
                             clean,
                         )
+                    } else {
+                        Ok(())
+                    };
+                    if prepared.is_ok()
+                        && let Some(publisher) = &video
                     {
-                        let reason = runner.driver.connection_loss().unwrap_or(reason);
+                        runner.driver.start_video(publisher, index);
+                    }
+                    // A refused recording is optional. Losing the hold during setup
+                    // ends this flow before there is a first step to report.
+                    if let Some(reason) = runner
+                        .driver
+                        .connection_loss()
+                        .or(prepared.err())
+                        .or_else(|| fleet.stop.is_cancelled().then_some(CANCELLED))
+                    {
                         case.fail(Problem::environment(reason));
                         recording
                             .lock()
@@ -1194,19 +1263,33 @@ pub(in crate::flow) fn run_fleet(
                         *failure.lock().unwrap() = reason;
                         break;
                     }
-                    if let Some(publisher) = &video {
-                        runner.driver.start_video(publisher, index);
+                    let mut screenshot = runner.run_flow(index, flow, case, options, share);
+                    let stopped = runner.driver.stop_video(video.as_ref());
+                    // Stopping the video can lose this hold after the screen was captured.
+                    // Other slots still have their own holds.
+                    if share && screenshot.is_some() && runner.driver.connection_loss().is_some() {
+                        screenshot = None;
+                        case.screenshot_missed = Some("connection-lost");
                     }
-                    let screenshot = runner.run_flow(index, flow, case, options, share);
-                    let stopped = video
-                        .as_ref()
-                        .and_then(|publisher| runner.driver.stop_video(publisher));
                     let publisher = {
                         let mut report = recording.lock().unwrap();
-                        let publisher = report.video();
-                        case.video_pending = stopped.is_some() && publisher.is_some();
-                        report.result(index, case, Some(row), screenshot.as_ref());
-                        publisher
+                        case.video_pending =
+                            stopped.is_some() && report.video(&runner.driver.lost_hold).is_some();
+                        report.result_while_held(
+                            index,
+                            case,
+                            Some(row),
+                            screenshot.as_ref(),
+                            || runner.driver.can_share_screen(),
+                        );
+                        if share
+                            && screenshot.is_some()
+                            && runner.driver.connection_loss().is_some()
+                        {
+                            case.screenshot_missed = Some("connection-lost");
+                        }
+                        // An unacknowledged result cannot own a new recording.
+                        report.video(&runner.driver.lost_hold)
                     };
                     if exposed.is_cancelled() {
                         // The other devices stop too, also one that still waits for its turn.

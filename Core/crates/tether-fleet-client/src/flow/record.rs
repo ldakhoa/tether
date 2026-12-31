@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Case, Flow};
 use crate::devices::Row;
-use crate::http_client::{HttpClient, SCREENSHOT_LIMIT};
+use crate::http_client::{HttpClient, SCREENSHOT_LIMIT, UploadGuard};
 use crate::problem::Problem;
 use crate::remote_connect::RemoteUrl;
 use crate::render;
@@ -41,6 +41,7 @@ pub struct Recording {
     share_selectors: bool,
     share_screenshots: bool,
     videos: Option<super::video::Uploads>,
+    upload_stop: CancellationToken,
     /// Cancelled when an app got variables of the hub in a run that did not begin private. What
     /// is reported from then on is what a private run reports.
     pub(super) exposed: CancellationToken,
@@ -301,6 +302,17 @@ fn valid_id(id: &str) -> bool {
         })
 }
 
+fn incomplete_report(code: i32, interruption: Option<&str>) -> Value {
+    const INCOMPLETE: &str = "The Fleet report is incomplete.";
+    let message = match interruption {
+        Some(reason) => format!("{reason} {INCOMPLETE}"),
+        None => INCOMPLETE.to_owned(),
+    };
+    json!({
+        "status":"aborted","exitCode":code,"failureKind":"environment","errorMessage":message
+    })
+}
+
 impl Run {
     /// Creates the run on the hub, or says why it could not, with the hub's refusal when it
     /// refused the token.
@@ -338,11 +350,12 @@ impl Run {
         if body["deferredCases"] == true && response["deferredCases"] != true {
             return Err(failed(&run.abort(
                 "Update the Fleet hub to report test cases from a running command.",
+                None,
             )));
         }
         if response["heartbeat"] == true {
             run.start_heartbeat(Duration::from_secs(30))
-                .map_err(|_| failed(&run.abort("Could not start Fleet run reporting.")))?;
+                .map_err(|_| failed(&run.abort("Could not start Fleet run reporting.", None)))?;
         }
         Ok(run)
     }
@@ -364,12 +377,13 @@ impl Run {
         Ok(())
     }
 
-    fn abort(&self, message: &str) -> String {
+    fn abort(&self, message: &str, command: Option<&junit::CommandResult<'_>>) -> String {
+        // Only the runner's fixed interruption and cleanup details belong in Runs.
+        // Keep the publication error local, even when a case has a shared message.
+        let code = command.map_or(exit::USAGE, junit::CommandResult::abort_code);
+        let interruption = command.and_then(|cmd| cmd.interruption.as_deref());
         let closed = self
-            .post(
-                "finish",
-                json!({"status":"aborted","exitCode":2,"failureKind":"environment"}),
-            )
+            .post("finish", incomplete_report(code, interruption))
             .is_ok();
         let state = if closed {
             "aborted"
@@ -380,21 +394,42 @@ impl Run {
     }
 
     /// Replaces the external command with its test cases and, if the hub takes them, results.
-    fn cases(&mut self, flows: Value) -> Result<(), String> {
-        let response = self.post("cases", fitted(json!({"flows": flows})))?;
+    fn cases(&mut self, flows: Value, guard: &UploadGuard) -> Result<(), String> {
+        let response = self.post_until("cases", fitted(json!({"flows": flows})), Some(guard))?;
         self.results_stored = response["resultsStored"] == true;
         Ok(())
     }
 
     fn post(&self, suffix: &str, body: Value) -> Result<Value, String> {
+        self.post_until(suffix, body, None)
+    }
+
+    fn post_until(
+        &self,
+        suffix: &str,
+        body: Value,
+        guard: Option<&UploadGuard>,
+    ) -> Result<Value, String> {
         let path = format!("{RUNS}/{}/{suffix}", self.id);
-        let bytes = self
-            .client
-            .post_hub(&path, body.to_string().into_bytes(), StatusCode::OK)?;
+        let bytes = self.client.post_hub_until(
+            &path,
+            body.to_string().into_bytes(),
+            StatusCode::OK,
+            guard,
+        )?;
         Self::acknowledge(&bytes)
     }
 
     fn result(&self, index: usize, body: Value) -> Result<(), String> {
+        self.result_until(index, body, None)
+    }
+
+    fn result_until(
+        &self,
+        index: usize,
+        body: Value,
+        guard: Option<&UploadGuard>,
+    ) -> Result<(), String> {
         let path = format!("{RUNS}/{}/flows/{index}", self.id);
         let bytes = body.to_string().into_bytes();
         if bytes.len() > 4 * 1024 * 1024 {
@@ -402,15 +437,27 @@ impl Run {
         }
         let response =
             self.client
-                .post_hub_bytes(&path, bytes, "application/json", StatusCode::OK)?;
+                .post_hub_bytes(&path, bytes, "application/json", StatusCode::OK, guard)?;
         Self::acknowledge(&response).map(drop)
     }
 
-    fn upload(&self, index: usize, image: Vec<u8>, mime: &'static str) -> Result<(), String> {
+    fn upload(
+        &self,
+        index: usize,
+        image: Vec<u8>,
+        mime: &'static str,
+        guard: &UploadGuard,
+        still_held: impl FnMut() -> bool,
+    ) -> Result<(), String> {
         let path = format!("{RUNS}/{}/flows/{index}/screenshot", self.id);
-        let bytes = self
-            .client
-            .post_hub_bytes(&path, image, mime, StatusCode::OK)?;
+        let bytes = self.client.post_hub_bytes_while(
+            &path,
+            image,
+            mime,
+            StatusCode::OK,
+            Some(guard),
+            still_held,
+        )?;
         Self::acknowledge(&bytes).map(drop)
     }
 
@@ -446,6 +493,7 @@ impl Recording {
         token: Option<&str>,
         private: bool,
         tier: Option<&tether_hub_link::agent::services::ServiceTier>,
+        upload_stop: Option<&CancellationToken>,
     ) -> Result<Self, String> {
         let fleet = parsed.value("hub");
         let ci = parsed.value("summary").is_some()
@@ -531,6 +579,9 @@ impl Recording {
             share_live: fleet.is_some() && parsed.has("share-live") && !private,
             share_selectors: parsed.has("share-selectors") && !private,
             share_screenshots: parsed.has("share-screenshots") && !private,
+            upload_stop: upload_stop
+                .map(CancellationToken::child_token)
+                .unwrap_or_default(),
             ..Self::default()
         };
         match Run::create(client, body, private) {
@@ -543,7 +594,7 @@ impl Recording {
                             raw,
                             token,
                             run.id.clone(),
-                            recording.exposed.clone(),
+                            recording.upload_guard(),
                         );
                         if recording.videos.is_none() {
                             diagnostic!("could not start flow video uploads");
@@ -589,21 +640,28 @@ impl Recording {
         self.automatic
     }
 
+    fn signal_code(&self) -> Option<i32> {
+        self.signals.as_ref().and_then(super::fleet::Signals::code)
+    }
+
     fn active(&self) -> Option<&Run> {
-        self.run.as_ref().filter(|_| {
-            !self.failed
-                && self
-                    .signals
-                    .as_ref()
-                    .and_then(|signals| signals.code())
-                    .is_none()
-        })
+        self.run
+            .as_ref()
+            .filter(|_| !self.failed && self.signal_code().is_none())
     }
 
     /// Whether the hub gets the outcome of this run only, without names of devices, selectors,
     /// expectations, pictures or videos.
     fn private(&self) -> bool {
         self.exposed.is_cancelled() || self.run.as_ref().is_none_or(|run| run.private)
+    }
+
+    fn upload_guard(&self) -> UploadGuard {
+        UploadGuard {
+            run: self.upload_stop.clone(),
+            withheld: self.exposed.clone(),
+            ..Default::default()
+        }
     }
 
     pub fn device(&mut self, slot: usize, device: &Row, watch_id: Option<&str>) {
@@ -643,9 +701,12 @@ impl Recording {
         }
     }
 
-    pub(super) fn video(&self) -> Option<super::video::Publisher> {
-        self.active().filter(|_| !self.private())?;
-        self.videos.as_ref().map(|videos| videos.publisher.clone())
+    pub(super) fn video(&self, lost_hold: &CancellationToken) -> Option<super::video::Publisher> {
+        self.active()
+            .filter(|_| !self.private() && !lost_hold.is_cancelled())?;
+        self.videos
+            .as_ref()
+            .map(|videos| videos.publisher.for_hold(lost_hold))
     }
 
     pub fn capture_screen(&self) -> bool {
@@ -658,6 +719,17 @@ impl Recording {
         case: &Case,
         device: Option<&Row>,
         screenshot: Option<&Value>,
+    ) {
+        self.result_while_held(index, case, device, screenshot, || true);
+    }
+
+    pub(super) fn result_while_held(
+        &mut self,
+        index: usize,
+        case: &Case,
+        device: Option<&Row>,
+        screenshot: Option<&Value>,
+        still_held: impl FnMut() -> bool,
     ) {
         let Some(run) = self.active() else {
             return;
@@ -772,10 +844,16 @@ impl Recording {
         } else {
             None
         };
-        if let Err(message) = run.result(index, body) {
+        // A busy hub may ask us to send the result again. Do not resubmit
+        // details such as shared selectors once the run becomes private.
+        let guard = self.upload_guard();
+        if let Err(message) = run.result_until(index, body, (!private).then_some(&guard)) {
             self.error("report flow", message);
         } else if let Some((bytes, mime)) = image
-            && let Err(message) = run.upload(index, bytes, mime)
+            // Sharing can end while the hub acknowledges the result.
+            && self.capture_screen()
+            && let Err(message) = run.upload(index, bytes, mime, &guard, still_held)
+            && !guard.stopped()
         {
             diagnostic!("screenshot not shared for flow {}: {message}", index + 1);
         }
@@ -785,11 +863,7 @@ impl Recording {
     /// the record: a last report that does not reach the hub leaves it incomplete.
     pub fn finish(mut self, code: i32) -> (i32, Option<Reporting>) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let code = self
-            .signals
-            .as_ref()
-            .and_then(|signals| signals.code())
-            .unwrap_or(code);
+        let code = self.signal_code().unwrap_or(code);
         let exit_code = |failed| {
             if failed && code == exit::OK {
                 exit::USAGE
@@ -828,7 +902,7 @@ impl Recording {
                 matches!(code, 130 | 143) || self.exposed.is_cancelled(),
             );
         }
-        if self.automatic {
+        let result = if self.automatic {
             // Reporting is optional here: say so plainly, and leave the flows' result alone.
             if let Some(reporting) = self.reporting.filter(|r| *r != Reporting::Recorded) {
                 diagnostic!(
@@ -837,10 +911,13 @@ impl Recording {
                     super::report::outcome(code).to_lowercase()
                 );
             }
-            (code, self.reporting)
+            code
         } else {
-            (exit_code(self.failed), self.reporting)
-        }
+            exit_code(self.failed)
+        };
+        // A signal can arrive while waiting for /finish or the remaining uploads.
+        // Recheck before local promotion without resending the final result.
+        (self.signal_code().unwrap_or(result), self.reporting)
     }
 }
 
@@ -851,6 +928,24 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn incomplete_reports_keep_the_command_interruption_and_release_warning() {
+        let reason = "Device ownership check timed out. Device release was not confirmed.";
+        for code in [12, 17, 143] {
+            assert_eq!(
+                incomplete_report(code, Some(reason)),
+                json!({
+                    "status":"aborted", "exitCode":code, "failureKind":"environment",
+                    "errorMessage":format!("{reason} The Fleet report is incomplete.")
+                })
+            );
+        }
+        assert_eq!(
+            incomplete_report(2, None)["errorMessage"],
+            "The Fleet report is incomplete."
+        );
+    }
 
     #[test]
     fn reporting_recovers_from_a_missed_tick_and_stops_with_its_run() {

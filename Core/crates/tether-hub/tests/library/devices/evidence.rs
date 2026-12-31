@@ -1,6 +1,6 @@
 //! Behavior the device and booking routes already had, with the success and the refusal shown
 //! through the real routes: what a viewer leaving does, what a hub restart does to a watch, how a
-//! booking is bounded, and how the device list and explain filter by what a script asks for.
+//! booking is bounded, how device filtering works and when a held read must stop.
 use super::*;
 
 async fn device_token(fleet: &Fleet, cookie: &str, name: &str) -> String {
@@ -22,6 +22,117 @@ fn empty(tool: &str) -> Request {
         tool: tool.into(),
         arguments: Default::default(),
     }
+}
+
+#[tokio::test]
+async fn revoking_device_access_withholds_pending_logs_crashes_pictures_and_video() {
+    let mut fleet = Fleet::start("revoked-reads").await;
+    let cookie = admin(&fleet).await;
+    let page = PageServer::start("mac").await;
+    let probe = Arc::new(Inspection::default());
+    let actions = Arc::new(TestMac {
+        inspection: Some(probe.clone()),
+        ..Default::default()
+    });
+    let mac = fleet
+        .connect_actions(&fleet.add_mac("Inspector"), &page, actions.clone(), true)
+        .await;
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    for (tool, arguments) in [
+        ("read_logs", json!({})),
+        ("list_crash_reports", json!({})),
+        ("read_crash_report", json!({"latest":true})),
+        ("screenshot", json!({"format":"jpeg"})),
+        (agent::VIDEO_READ, json!({"seq":0})),
+    ] {
+        let key = device_token(&fleet, &cookie, tool).await;
+        let auth = format!("Bearer {key}");
+        let list = async || {
+            ok(fleet
+                .send(
+                    "GET",
+                    "/api/v1/devices?platform=ios",
+                    &[("authorization", &auth)],
+                    "",
+                )
+                .await)
+        };
+        eventually("device available", async || {
+            list().await["items"][0]["busy"] == false
+        })
+        .await;
+        let route = format!(
+            "/api/v1/devices/{}",
+            list().await["items"][0]["sessionId"].as_str().unwrap()
+        );
+        let mut stream = WsByteStream::new(dial.open(&route, &key).await.unwrap());
+        assert!(matches!(
+            agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
+            Reply::Ready
+        ));
+        let request = Request {
+            tool: tool.into(),
+            arguments: arguments.as_object().unwrap().clone(),
+        };
+
+        // The same read must succeed on the same hold before revocation.
+        agent::send(&mut stream, &request, MAX_REQUEST)
+            .await
+            .unwrap();
+        let reply = agent::receive(&mut stream, MAX_REPLY).await.unwrap();
+        assert!(
+            match reply {
+                Reply::Image { mime, data } =>
+                    tool == "screenshot" && mime == "image/jpeg" && !data.is_empty(),
+                Reply::VideoChunk { data } =>
+                    tool == agent::VIDEO_READ && data == STANDARD.encode(b"private clip"),
+                Reply::Done { text } => text == format!("private {tool}"),
+                _ => false,
+            },
+            "{tool}"
+        );
+
+        probe.reading.store(false, Ordering::SeqCst);
+        probe.stall.store(true, Ordering::SeqCst);
+        agent::send(&mut stream, &request, MAX_REQUEST)
+            .await
+            .unwrap();
+        eventually("waiting for the held read", async || {
+            probe.reading.load(Ordering::SeqCst)
+        })
+        .await;
+        let account = ok(fleet.get("/api/account", &cookie).await);
+        let id = &account["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == tool)
+            .unwrap()["id"];
+        ok(send(
+            &fleet,
+            &cookie,
+            "POST",
+            "/api/account",
+            json!({"action":"revoke","id":id}),
+        )
+        .await);
+        probe.stall.store(false, Ordering::SeqCst);
+        probe.resume_read.notify_waiters();
+        let late = timeout(
+            Duration::from_secs(4),
+            agent::receive::<Reply>(&mut stream, MAX_REPLY),
+        )
+        .await
+        .unwrap();
+        assert!(late.is_err(), "received a late reply for {tool}");
+        assert!(dial.open(&route, &key).await.is_err());
+        eventually("device released", async || {
+            !actions.held.load(Ordering::SeqCst)
+        })
+        .await;
+    }
+    mac.stop().await;
+    fleet.stop().await;
 }
 
 /// Closes a viewer and waits for the hub's own close, so the hub has seen it leave.

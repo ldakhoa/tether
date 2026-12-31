@@ -199,6 +199,7 @@ fn apps_with_variables(bytes: &[u8]) -> Option<Vec<String>> {
 }
 
 pub(super) struct Signals {
+    pub(super) stop: CancellationToken,
     _listener: tokio::runtime::Runtime,
     exit: Arc<AtomicI32>,
 }
@@ -222,6 +223,7 @@ impl Signals {
         };
         let exit = Arc::new(AtomicI32::new(0));
         let code = exit.clone();
+        let interrupted = stop.clone();
         runtime.spawn(async move {
             loop {
                 let received = tokio::select! {
@@ -232,11 +234,12 @@ impl Signals {
                 if code.swap(received, Ordering::SeqCst) != 0 {
                     std::process::exit(received);
                 }
-                stop.cancel();
+                interrupted.cancel();
                 diagnostic!("cancelling the run; signal again to exit immediately");
             }
         });
         Ok(Self {
+            stop,
             _listener: runtime,
             exit,
         })
