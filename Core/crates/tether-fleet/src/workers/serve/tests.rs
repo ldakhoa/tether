@@ -34,6 +34,7 @@ use super::*;
 use crate::workers::marker;
 use crate::workers::paths::POOL_DRAIN;
 use crate::workers::plan::Readings;
+use crate::workers::slots::{Outcome, SlotRecord, State};
 
 const DEVICE: &str = "Fleet-CI-1";
 /// Long enough for the busiest machine: a test that waits this long has failed.
@@ -49,7 +50,7 @@ struct FakeMachine {
     offline: AtomicBool,
     /// The one private copy made when the baseline carries saved data.
     copy: Mutex<Option<tempfile::TempDir>>,
-    /// A start waits here until a test lets it go on.
+    /// A start or a failed creation waits here until a test lets it go on.
     gate: Option<Notify>,
     cannot_make: bool,
     cannot_retire: bool,
@@ -117,6 +118,9 @@ impl Machine for FakeMachine {
     async fn make(&self, request: &LeaseRequest, fill: Option<Fill>) -> Result<Made, String> {
         self.offline.store(request.block_network, SeqCst);
         if self.cannot_make {
+            if let Some(gate) = &self.gate {
+                gate.notified().await;
+            }
             return Err("The image is damaged.".into());
         }
         if let Some(fill) = fill {
@@ -796,8 +800,35 @@ async fn a_place_is_given_back_only_when_its_device_is_gone() {
         &[],
     );
     assert_eq!(ended(life).await.unwrap_err(), "The image is damaged.");
-    assert_eq!(bench.events(), ["pool_reserved"]);
+    assert_eq!(bench.events(), ["pool_reserved", "slot_closed"]);
     assert!(!bench.occupied());
+    {
+        let lines = bench.lines.lock().unwrap();
+        assert_eq!(lines[1]["worker_generation"], lines[0]["worker_generation"]);
+        assert_eq!(lines[1]["pool_slot"], "1");
+        assert!(lines[1].get("device").is_none());
+        let mut slot = SlotRecord::default();
+        for line in lines.iter() {
+            slot.apply(line.to_string().as_bytes(), 1);
+        }
+        // The supervisor cools the target on failure, even when a restarted
+        // supervisor only followed the worker and cannot see its exit status.
+        let saved = serde_json::to_vec(&slot).unwrap();
+        for exit in [Some(1), None] {
+            let mut slot: SlotRecord = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(
+                slot.finish(exit, false, false, 2),
+                Outcome::Freed {
+                    used: false,
+                    failed: true,
+                    crashed: false,
+                    idle: false
+                }
+            );
+            assert_eq!(slot.state, State::Free);
+            assert_eq!(slot.reason.as_deref(), Some("worker_failed"));
+        }
+    }
 
     let (bench, life) = Bench::start(
         FakeMachine {
@@ -811,6 +842,34 @@ async fn a_place_is_given_back_only_when_its_device_is_gone() {
     assert_eq!(bench.events().last().unwrap(), "cleanup_unconfirmed");
     assert!(!bench.events().contains(&"claimed".to_owned()));
     assert!(bench.occupied(), "recovery has to look at it");
+}
+
+#[tokio::test]
+async fn a_failed_creation_that_cannot_release_its_place_stays_parked() {
+    let (bench, life) = Bench::start(
+        FakeMachine {
+            cannot_make: true,
+            gate: Some(Notify::new()),
+            ..FakeMachine::default()
+        },
+        &[],
+        &[],
+    );
+    bench.until("pool_reserved").await;
+    let occupied = bench.pool().join("1").join(marker::OCCUPIED);
+    std::fs::write(occupied.join("left"), b"keep").unwrap();
+    bench.machine.gate.as_ref().unwrap().notify_one();
+    assert_eq!(ended(life).await.unwrap_err(), "The image is damaged.");
+    assert_eq!(bench.events(), ["pool_reserved", "cleanup_unconfirmed"]);
+    assert!(bench.occupied());
+    let mut slot = SlotRecord::default();
+    for line in bench.lines.lock().unwrap().iter() {
+        slot.apply(line.to_string().as_bytes(), 1);
+    }
+    assert_eq!(
+        slot.finish(Some(1), true, false, 2),
+        Outcome::Parked("cleanup_unconfirmed")
+    );
 }
 
 #[tokio::test]

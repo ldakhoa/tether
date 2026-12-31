@@ -743,7 +743,7 @@ impl Supervisor {
             self.watch_updates();
             self.reclaim(now);
             for index in 0..self.slots.len() {
-                self.read(index, now);
+                self.read(index, now, false);
                 self.reap(index, now);
                 self.finish_save(index, now);
             }
@@ -1123,7 +1123,7 @@ impl Supervisor {
         }
     }
 
-    fn read(&mut self, index: usize, now: u64) {
+    fn read(&mut self, index: usize, now: u64, stopped: bool) {
         if matches!(self.processes[index], Process::None) {
             return;
         }
@@ -1132,10 +1132,13 @@ impl Supervisor {
         let path = child::current_log(&self.file, slot);
         let mut lines = Vec::new();
         let reader = &mut self.readers[index];
-        if reader
-            .read(&path, |line| lines.push(line.map(<[u8]>::to_vec)))
-            .is_err()
-        {
+        let collect = |line: Option<&[u8]>| lines.push(line.map(<[u8]>::to_vec));
+        let result = if stopped {
+            reader.scan(&path, collect).map(drop)
+        } else {
+            reader.read(&path, collect)
+        };
+        if result.is_err() {
             return;
         }
         self.slots[index].offset = self.readers[index].offset;
@@ -1250,14 +1253,14 @@ impl Supervisor {
             Process::Followed => {
                 if child::worker(&self.slots[index]).is_none() {
                     // Read what the worker wrote last before deciding.
-                    self.read(index, now);
+                    self.read(index, now, true);
                     self.settle(index, now);
                 }
                 return;
             }
         };
         // Read what the worker wrote last before deciding.
-        self.read(index, now);
+        self.read(index, now, true);
         self.end(index, exit, now);
     }
 
@@ -1268,7 +1271,9 @@ impl Supervisor {
         // Catch up on a log the worker kept writing while nobody read it.
         let path = child::current_log(&self.file, slot);
         let mut lines = Vec::new();
-        let _ = self.readers[index].read(&path, |line| lines.push(line.map(<[u8]>::to_vec)));
+        let inspected = self.readers[index]
+            .scan(&path, |line| lines.push(line.map(<[u8]>::to_vec)))
+            .unwrap_or(false);
         for line in lines.into_iter().flatten() {
             if let Some(Note::SandboxChecked(at)) = self.slots[index].apply(&line, now) {
                 self.report_sandbox(index, now, at);
@@ -1284,6 +1289,12 @@ impl Supervisor {
             return;
         }
         let record = &mut self.slots[index];
+        // A clean exit or a stopped event alone can only free a slot if we
+        // could check that no reservation was logged. Preserve a retirement
+        // already read from a trusted log, subject to the normal marker check.
+        if !inspected && !record.seen.retired && !marker_left {
+            record.seen.unconfirmed = true;
+        }
         let stop_requested = record.release_at.is_some() || record.term_at.is_some();
         let warm = record.warm;
         let was_ready = record.seen.started;
@@ -1867,5 +1878,135 @@ pub fn phase_of(record: &SlotRecord) -> Option<(Phase, u64)> {
         State::Retiring if record.reason.as_deref() == Some(SAVING) => None,
         State::Retiring => Some((Phase::Retiring, record.retiring_at?)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // No process, signal handlers or host discovery. Exercise the supervisor's
+    // normal final read and slot decision against a private, empty test pool.
+    fn worker(root: &Path) -> Supervisor {
+        let file: WorkersFile = serde_json::from_value(json!({
+            "version":1, "hub":"http://127.0.0.1:9", "pool":root.join("pool"),
+            "state":root.join("state"), "tokens":root.join("tokens"),
+            "limits":{"total":1}, "targets":[]
+        }))
+        .unwrap();
+        for dir in [
+            &file.pool,
+            &file.state,
+            &file.state.join("slots"),
+            &file.slot_dir(1),
+            &file.daemon_state(1),
+        ] {
+            store::ensure_dir(dir).unwrap();
+        }
+        let locks = take_locks(&file).unwrap().unwrap();
+        let mut record = SlotRecord::default();
+        record.set(State::Provisioning, 1, None);
+        Supervisor {
+            path: root.join("workers.json"),
+            stamp: None,
+            file_problem: None,
+            file_read: 0,
+            timing: file.timing().unwrap(),
+            platforms: Vec::new(),
+            baselines: Vec::new(),
+            stale: BTreeMap::new(),
+            stale_read: 0,
+            asking: None,
+            slots: vec![record],
+            saved: vec![Vec::new()],
+            slot_locks: vec![DirLock::try_take(&file.slot_dir(1)).unwrap()],
+            processes: vec![Process::None],
+            readers: vec![Reader::top()],
+            abandoned: vec![false],
+            saves: vec![None],
+            removing: Removing::default(),
+            updating: Updating::new(&file),
+            learning: Learning::load(paths::kinds(&file), &file),
+            targets: BTreeMap::new(),
+            learned: Learned::load(&paths::learned(&file)),
+            learned_dirty: false,
+            last_spawn: None,
+            normal_since: Some(0),
+            readings: Readings::default(),
+            draining_since: None,
+            at_once: false,
+            emptying: None,
+            signals_seen: 0,
+            last_decision: ("starting", None),
+            boot: None,
+            status_written: (Vec::new(), 0),
+            teller: tell::Teller::new(&file),
+            told: Told::load(&paths::told(&file)),
+            shortfalls: Shortfalls::default(),
+            watch: foreign::Watch::default(),
+            looking: None,
+            looked: 0,
+            settled: Settled::default(),
+            json: false,
+            file,
+            _locks: locks,
+        }
+    }
+
+    #[test]
+    fn an_unreadable_final_log_does_not_prove_the_worker_exited_before_reserving() {
+        for (case, expected) in [
+            ("empty", State::Free),
+            ("retired", State::Free),
+            ("known", State::Free),
+            ("linked", State::Parked),
+            ("stopped", State::Parked),
+            ("missing", State::Parked),
+            ("oversized", State::Parked),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut supervisor = worker(root.path());
+            let path = child::current_log(&supervisor.file, 1);
+            let events = b"{\"event\":\"pool_reserved\"}\n{\"event\":\"retired\"}\n";
+            if case != "missing" {
+                store::write_private(&path, if case == "empty" { b"" } else { events }).unwrap();
+            }
+            match case {
+                "linked" | "known" | "stopped" => {
+                    if case == "known" {
+                        let record = &mut supervisor.slots[0];
+                        record.apply(br#"{"event":"pool_reserved"}"#, 2);
+                        record.apply(br#"{"event":"retired"}"#, 3);
+                        record.offset = events.len() as u64;
+                        supervisor.readers[0].offset = record.offset;
+                    }
+                    supervisor.slots[0].seen.stopped = case == "stopped";
+                    std::fs::hard_link(&path, root.path().join("other")).unwrap();
+                }
+                "oversized" => {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_len(child::LOG_LIMIT + 1)
+                        .unwrap();
+                }
+                _ => {}
+            }
+            let exit = (case != "stopped").then_some(0);
+            supervisor.end(0, exit, 4);
+            assert_eq!(supervisor.slots[0].state, expected, "{case}");
+            if expected == State::Parked {
+                assert_eq!(
+                    load_slot(&supervisor.file, 1).state,
+                    State::Parked,
+                    "{case}"
+                );
+                assert!(supervisor.slot_locks[0].is_none(), "{case}");
+            }
+            if case == "oversized" {
+                assert_eq!(std::fs::metadata(path).unwrap().len(), child::LOG_LIMIT + 1);
+            }
+        }
     }
 }

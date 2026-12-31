@@ -1018,38 +1018,67 @@ fn read_events(
     record: &mut SlotRecord,
     now: u64,
 ) -> Result<(), String> {
-    let Some(bytes) = store::read_private(&child::current_log(file, slot), child::LOG_LIMIT)?
-    else {
-        return Ok(());
+    let mut reader = child::Reader {
+        offset: record.offset,
+        ..child::Reader::top()
     };
-    if record.offset > bytes.len() as u64 {
-        record.offset = 0;
-    }
-    for line in bytes[record.offset as usize..].split_inclusive(|byte| *byte == b'\n') {
-        let Some(event) = line.strip_suffix(b"\n") else {
-            break;
-        };
-        record.offset += line.len() as u64;
-        if !event.is_empty() && event.len() <= child::LINE_LIMIT {
+    reader.scan(&child::current_log(file, slot), |line| {
+        if let Some(event) = line {
             record.apply(event, now);
         }
-    }
+    })?;
+    record.offset = reader.offset;
     Ok(())
 }
 
-/// The record with the generation and device its worker logged, when the record lacks them: it
-/// was damaged, or the supervisor or the Mac stopped before it read that far. Every identity
-/// check still applies to what the log says.
+/// Fill missing identities from the worker's log. Even a complete record can
+/// predate a conflicting event the supervisor did not read before a restart.
 fn completed(file: &WorkersFile, slot: u8, record: &SlotRecord) -> SlotRecord {
     let mut record = record.clone();
-    if record.generation.is_some() && record.device.is_some() {
+    if record.conflicting_provisioning() {
         return record;
     }
-    let mut logged = SlotRecord::default();
+    // A log may start after the reservation. Check any explicit fields against
+    // the saved place, but only a logged reservation can supply a missing device.
+    let mut logged = SlotRecord {
+        platform: record.platform,
+        generation: record.generation.clone(),
+        pool_slot: record.pool_slot.clone(),
+        ..SlotRecord::default()
+    };
+    // If the worker had yet to choose a platform, it may have returned
+    // an unused place and taken another before the supervisor read either.
+    if record.platform.is_none() {
+        logged.creates = record.creates;
+        logged.baseline = record.baseline.clone();
+        logged.recipe = record.recipe.clone();
+    }
     if read_events(file, slot, &mut logged, 0).is_err() {
         return record;
     }
-    if logged.generation.is_none()
+    if logged.conflicting_provisioning()
+        || record
+            .device
+            .as_deref()
+            .zip(logged.device.as_deref())
+            .is_some_and(|(known, read)| !record.same_device(known, read))
+        || record
+            .generation
+            .as_deref()
+            .zip(logged.generation.as_deref())
+            .is_some_and(|(known, read)| !known.eq_ignore_ascii_case(read))
+        || record
+            .pool_slot
+            .as_ref()
+            .zip(logged.pool_slot.as_ref())
+            .is_some_and(|(known, read)| known != read)
+    {
+        record.device = None;
+        return record;
+    }
+    if (record.generation.is_some() && record.device.is_some())
+        || !logged.seen.reserved
+        || logged.generation.is_none()
         || (record.device.is_some() && record.device != logged.device)
         || (record.pool_slot.is_some() && record.pool_slot != logged.pool_slot)
     {
@@ -1222,6 +1251,16 @@ fn slot_lock(file: &WorkersFile, slot: u8) -> Result<DirLock, String> {
     })
 }
 
+/// Under the slot lock, queue the save answer before publishing a free slot.
+/// After a stop the next worker can reuse a free slot and clear its old request.
+/// A parked slot keeps its request until recovery succeeds.
+fn finish_recovery(file: &WorkersFile, slot: u8, record: &SlotRecord) -> Result<(), String> {
+    if record.state == State::Free {
+        saving::drop_request(file, slot, record);
+    }
+    save_slot(file, slot, record)
+}
+
 /// Recovers one parked slot whose lock the caller holds.
 fn recover_held(
     file: &WorkersFile,
@@ -1279,8 +1318,7 @@ fn recover_held(
             record.note(PastEvent::Purged, now, removed, None);
         }
     }
-    save_slot(file, slot, &record)?;
-    saving::drop_request(file, slot, &record);
+    finish_recovery(file, slot, &record)?;
     report
         .lines
         .push(format!("Recovered slot {slot}. It is free."));
@@ -1798,10 +1836,7 @@ fn stop_unsupervised(file: &WorkersFile, busy: &[u8]) -> Result<bool, String> {
                 record.pool_slot.as_deref(),
             );
         record.finish(None, left, true, now);
-        save_slot(file, slot, &record)?;
-        if record.state == State::Free {
-            saving::drop_request(file, slot, &record);
-        }
+        finish_recovery(file, slot, &record)?;
     }
     Ok(finished)
 }
@@ -1940,6 +1975,152 @@ pub(super) mod tests {
         record.set(State::Parked, 2, Some("exited_without_retirement"));
         save_slot(&file, 1, &record).unwrap();
         World { _root: root, file }
+    }
+
+    impl crate::baseline::seal::Machine for Fake {
+        fn simulator_runs(&self, _: &Path, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+
+        fn shut_down_simulator(&self, _: &Path, _: &str) -> Result<(), String> {
+            panic!("the fixture is already shut down");
+        }
+
+        fn build_of(&self, _: &tether_fleet_client::worker::Baseline) -> Option<String> {
+            Some("24A434".into())
+        }
+    }
+
+    // Fail the atomic slot record write at the boundary where the next supervisor
+    // could see Free. Directory permissions alone would not stop a privileged test.
+    fn block_slot_write(file: &WorkersFile) -> PathBuf {
+        let temp = file
+            .slot_dir(1)
+            .join(format!(".slot.json.{}", std::process::id()));
+        private(&temp);
+        temp
+    }
+
+    fn save_answers(file: &WorkersFile) -> Vec<serde_json::Value> {
+        tell::waiting(file)
+            .into_iter()
+            .filter(|e| e["event"] == "baseline_save_ended")
+            .collect()
+    }
+
+    fn save_request() -> tether_hub_link::baseline::save::Request {
+        use tether_hub_link::baseline::save::{Request, Stage};
+        Request {
+            version: 1,
+            name: "shop@1".into(),
+            save: "5f2a".into(),
+            device: UDID.into(),
+            generation: GENERATION.into(),
+            stage: Stage::Ready,
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn save_answer_before_reuse_in_manual_recovery_belongs_to_the_original_booking() {
+        use tether_fleet_client::worker::Baseline;
+        use tether_hub_link::baseline::save::{TAKEN, reason};
+
+        for substituted in [false, true] {
+            let mut w = world();
+            let file = &mut w.file;
+            let fake = Fake::default();
+            file.save = vec!["shop".into()];
+            file.limits.free_disk_gb = 0.0;
+            let spec = "com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-27-0";
+            Baseline::create(&file.pool, "phone@1", Platform::Ios, spec).unwrap();
+            let state = file.daemon_state(1);
+            let data = state.join(SIMULATORS).join(UDID).join("data");
+            private(&data);
+            std::fs::write(data.join("note"), "fixture").unwrap();
+            let mut request = save_request();
+            request.write(&state).unwrap();
+            // Stop after a real claim, seal and cleanup, before telling the hub.
+            let done = saving::Job {
+                file: file.clone(),
+                slot: 1,
+                record: load_slot(file, 1),
+                request: request.clone(),
+                verdict: saving::Verdict::Seal,
+            }
+            .run(&fake);
+            done.removed.unwrap();
+            let digest = done.outcome.unwrap();
+            assert!(state.join(TAKEN).is_file());
+            if substituted {
+                request.save = "other".into();
+                store::write_private(&state.join(TAKEN), &serde_json::to_vec(&request).unwrap())
+                    .unwrap();
+            }
+
+            // Neither preview nor a refused recovery consumes the original claim.
+            recover(file, 1, false, &fake).unwrap();
+            assert!(review(file, 1, true, Some("stale"), &fake).is_err());
+            assert_eq!(saving::left(file, 1).unwrap().0.save, "5f2a");
+            assert!(save_answers(file).is_empty());
+
+            let blocked = block_slot_write(file);
+            assert!(recover(file, 1, true, &fake).is_err());
+            assert_eq!(load_slot(file, 1).state, State::Parked);
+            let told = save_answers(file);
+            assert_eq!(told.len(), 1);
+            assert_eq!(told[0]["more"]["save"], "5f2a");
+            if substituted {
+                assert_eq!(told[0]["reason"], reason::MISMATCH);
+                assert!(told[0]["more"]["digest"].is_null());
+            } else {
+                assert_eq!(told[0]["reason"], saving::SAVED);
+                assert_eq!(told[0]["more"]["digest"], digest);
+            }
+            assert!(saving::left(file, 1).is_none());
+            std::fs::remove_dir(blocked).unwrap();
+            recover(file, 1, true, &fake).unwrap();
+            assert_eq!(load_slot(file, 1).state, State::Free);
+            assert_eq!(save_answers(file), told);
+            assert_eq!(*fake.deleted.borrow(), [UDID]);
+        }
+    }
+
+    #[test]
+    fn save_answer_before_reuse_in_unsupervised_empty_keeps_the_workers_failure() {
+        use tether_hub_link::baseline::save::{Stage, reason};
+
+        let w = world();
+        let file = &w.file;
+        let fake = Fake::default();
+        let mut record = load_slot(file, 1);
+        record.set(State::Retiring, 3, Some("retiring"));
+        save_slot(file, 1, &record).unwrap();
+        let mut request = save_request();
+        request.stage = Stage::Failed;
+        request.reason = Some(reason::NOT_QUIET.into());
+        request.write(&file.daemon_state(1)).unwrap();
+        // A worker that gave up retired its device before the supervisor read its log.
+        after_restart(file, 1, &record, &fake).unwrap();
+        let retired = json!({"event":"retired", "device":UDID, "worker_generation":GENERATION});
+        store::write_private(
+            &child::current_log(file, 1),
+            format!("{retired}\n").as_bytes(),
+        )
+        .unwrap();
+        let blocked = block_slot_write(file);
+        assert!(empty(file, None, true, &fake).is_err());
+        assert_eq!(load_slot(file, 1).state, State::Retiring);
+        let told = save_answers(file);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0]["reason"], reason::NOT_QUIET);
+        assert_eq!(told[0]["more"]["save"], "5f2a");
+        assert!(saving::left(file, 1).is_none());
+        std::fs::remove_dir(blocked).unwrap();
+        assert!(empty(file, None, true, &fake).unwrap().1);
+        assert_eq!(load_slot(file, 1).state, State::Free);
+        assert_eq!(save_answers(file), told);
+        assert_eq!(*fake.deleted.borrow(), [UDID]);
     }
 
     #[test]
@@ -2732,6 +2913,166 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn resuming_a_worker_log_never_credits_a_retired_suffix() {
+        use std::io::Write;
+
+        let w = world();
+        let path = child::current_log(&w.file, 1);
+        store::write_private(&path, &vec![b'x'; child::LINE_LIMIT + 1]).unwrap();
+        let mut live = child::Reader::top();
+        live.read(&path, |line| assert!(line.is_none())).unwrap();
+        assert!(live.skipping);
+        let mut record = load_slot(&w.file, 1);
+        record.seen.reserved = true;
+        record.offset = live.offset;
+        save_slot(&w.file, 1, &record).unwrap();
+
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        log.write_all(b"{\"event\":\"retired\"}\n{\"event\":\"supervision\"}\n{\"event\":\"ret")
+            .unwrap();
+        let mut record = load_slot(&w.file, 1);
+        read_events(&w.file, 1, &mut record, 1).unwrap();
+        assert!(!record.seen.retired);
+        assert!(record.seen.supervision);
+        let mut stopped = record.clone();
+        stopped.finish(None, false, true, 2);
+        assert_eq!(stopped.state, State::Parked);
+
+        log.write_all(b"ired\"}\n").unwrap();
+        read_events(&w.file, 1, &mut record, 3).unwrap();
+        assert!(record.seen.retired);
+        record.finish(None, false, true, 4);
+        assert_eq!(record.state, State::Free);
+    }
+
+    #[test]
+    fn a_flexible_worker_can_change_platform_before_its_log_is_read() {
+        let w = world();
+        let fake = Fake::default();
+        let mut record = SlotRecord::default();
+        record.spawn(
+            crate::workers::slots::Start {
+                id: "create-any-0a1b2c3d",
+                recipe: "create-any-0a1b2c3d",
+                creates: true,
+                platform: None,
+                warm: false,
+                boot: None,
+            },
+            1,
+        );
+        let first = json!({"event":"pool_reserved","platform":"android","pool_slot":"1",
+            "worker_generation":"00000000-0000-4000-8000-00000000B003"});
+        let last = json!({"event":"pool_reserved","platform":"ios","pool_slot":"2",
+            "worker_generation":GENERATION});
+        let made = json!({"event":"provisioned","platform":"ios","pool_slot":"2",
+            "worker_generation":GENERATION,"device":UDID});
+        store::write_private(
+            &child::current_log(&w.file, 1),
+            format!("{first}\n{last}\n{made}\n").as_bytes(),
+        )
+        .unwrap();
+        after_restart(&w.file, 1, &record, &fake).unwrap();
+        assert_eq!(*fake.deleted.borrow(), [UDID]);
+    }
+
+    #[test]
+    fn first_provisioning_must_agree_with_the_saved_reservation() {
+        let w = world();
+        let fake = Fake::default();
+        let mut record = load_slot(&w.file, 1);
+        record.pool_slot = Some("2".into());
+        save_slot(&w.file, 1, &record).unwrap();
+        let path = child::current_log(&w.file, 1);
+        let reserved =
+            json!({"event":"pool_reserved","worker_generation":GENERATION,"pool_slot":"2"});
+        let made = json!({"event":"provisioned","device":UDID,"worker_generation":GENERATION,
+            "pool_slot":"2","platform":"ios"});
+        for prefix in [format!("{reserved}\n"), String::new()] {
+            store::write_private(&path, format!("{prefix}{made}\n").as_bytes()).unwrap();
+            let pin = review(&w.file, 1, false, None, &fake)
+                .unwrap()
+                .expect
+                .unwrap();
+            for (key, value) in [
+                ("worker_generation", "00000000-0000-0000-0000-00000000B003"),
+                ("pool_slot", "1"),
+                ("platform", "android"),
+            ] {
+                let mut conflict = made.clone();
+                conflict[key] = json!(value);
+                std::fs::write(&path, format!("{prefix}{conflict}\n")).unwrap();
+                let preview = review(&w.file, 1, false, None, &fake).unwrap();
+                assert!(
+                    !preview.clean && preview.expect.is_none(),
+                    "{prefix}{conflict}"
+                );
+                assert!(review(&w.file, 1, true, Some(&pin), &fake).is_err());
+                assert!(after_restart(&w.file, 1, &record, &fake).is_err());
+                assert!(fake.deleted.borrow().is_empty());
+                assert!(w.file.pool.join("2").join(marker::OCCUPIED).exists());
+                assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+            }
+        }
+        // A matching event alone cannot supply a missing device.
+        record.device = None;
+        store::write_private(&path, format!("{made}\n").as_bytes()).unwrap();
+        assert!(after_restart(&w.file, 1, &record, &fake).is_err());
+        assert!(fake.deleted.borrow().is_empty());
+        log(&w.file, GENERATION, UDID);
+        after_restart(&w.file, 1, &record, &fake).unwrap();
+        assert_eq!(*fake.deleted.borrow(), [UDID]);
+    }
+
+    #[test]
+    fn repeated_provisioning_cannot_authorize_a_different_device_for_recovery() {
+        let reserved =
+            json!({"event":"pool_reserved","worker_generation":GENERATION,"pool_slot":"2"});
+        let made = json!({"event":"provisioned","device":UDID});
+        let other = json!({"event":"provisioned","device":"00000000-0000-0000-0000-00000000A003"});
+        let another = json!({"event":"pool_reserved","worker_generation":"00000000-0000-0000-0000-00000000B003","pool_slot":"2"});
+        let valid = format!("{reserved}\n{made}\n{made}\n");
+        for known in [false, true] {
+            let w = world();
+            let fake = Fake::default();
+            let mut record = load_slot(&w.file, 1);
+            if !known {
+                record.device = None;
+            }
+            save_slot(&w.file, 1, &record).unwrap();
+            let path = child::current_log(&w.file, 1);
+            store::write_private(&path, valid.as_bytes()).unwrap();
+            let pin = review(&w.file, 1, false, None, &fake)
+                .unwrap()
+                .expect
+                .unwrap();
+            for conflict in [
+                format!("{reserved}\n{other}\n{made}\n"),
+                format!("{another}\n{made}\n"),
+                format!("{reserved}\n{made}\n{reserved}\n{made}\n"),
+                format!("{reserved}\n{made}\n{other}\n{made}\n"),
+            ] {
+                // Change the contents without replacing the directory entry.
+                std::fs::write(&path, conflict.as_bytes()).unwrap();
+                let preview = review(&w.file, 1, false, None, &fake).unwrap();
+                assert!(!preview.clean && preview.expect.is_none(), "{conflict}");
+                assert!(review(&w.file, 1, true, Some(&pin), &fake).is_err());
+                assert!(after_restart(&w.file, 1, &record, &fake).is_err());
+                assert!(fake.deleted.borrow().is_empty());
+                assert!(w.file.pool.join("2").join(marker::OCCUPIED).exists());
+                assert_eq!(load_slot(&w.file, 1).state, State::Parked);
+            }
+            store::write_private(&path, valid.as_bytes()).unwrap();
+            let checked = review(&w.file, 1, false, None, &fake).unwrap();
+            review(&w.file, 1, true, Some(&checked.expect.unwrap()), &fake).unwrap();
+            assert_eq!(*fake.deleted.borrow(), [UDID]);
+        }
+    }
+
+    #[test]
     fn a_device_from_an_earlier_reservation_does_not_belong_to_the_next_one() {
         let w = world();
         let fake = Fake::default();
@@ -2815,6 +3156,9 @@ pub(super) mod tests {
             assert!(fake.deleted.borrow().is_empty());
             assert_eq!(load_slot(&w.file, 1).state, State::Parked);
         };
+        blocked();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::hard_link(&other, &path).unwrap();
         blocked();
         std::fs::remove_file(&path).unwrap();
         private(&path);

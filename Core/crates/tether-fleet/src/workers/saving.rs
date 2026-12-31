@@ -9,15 +9,17 @@
 use std::path::Path;
 use std::thread::JoinHandle;
 
-use rustix::fs::{AtFlags, unlinkat};
-use tether_fleet_client::worker::{Baseline, image};
+use rustix::fs::{AtFlags, CWD, RenameFlags, renameat_with, unlinkat};
+use tether_fleet_client::worker::{Baseline, MISSING, image, private_dir};
 use tether_hub_link::baseline::save::{self, FILE, LIMIT, Request, Stage, TAKEN, reason};
 use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
 
 use super::config::WorkersFile;
 use super::slots::SlotRecord;
-use super::{host, recover, sandbox, store, tell};
+use super::{child, host, recover, sandbox, store, tell};
 use crate::baseline::seal::{self, Machine, Stopped};
+
+mod receipt;
 
 /// The reason of a slot whose device is being sealed.
 pub const SAVING: &str = "saving";
@@ -40,18 +42,30 @@ pub type Outcome = Result<String, String>;
 
 fn read(state: &Path, name: &str) -> Option<Request> {
     let path = state.join(name);
-    let bytes = store::read_private(&path, LIMIT).ok().flatten()?;
-    Request::parse(&bytes)
+    let file = store::WorkerFile::open(&path, false).ok()??;
+    Request::parse(&file.snapshot(LIMIT).ok()?)
 }
 
 /// The request a worker left on this slot. Nothing for every other hold, and for a file that is
 /// not a request: such a slot ends as it always did.
 pub fn left(file: &WorkersFile, slot: u8) -> Option<(Request, Verdict)> {
+    // Only the supervisor's original request may name the booking after a claim.
+    // A missing or substituted worker file must not start another copy.
+    private_dir(CWD, &file.slot_dir(slot)).ok()?;
+    let path = file.slot_dir(slot).join(receipt::NAME);
+    let damaged = match receipt::load(&path, file, slot) {
+        Ok(Some(proof)) => return Some((proof.request(), Verdict::Began)),
+        Ok(None) => false,
+        Err(_) => true,
+    };
     let state = file.daemon_state(slot);
     if let Some(request) = read(&state, TAKEN) {
         return Some((request, Verdict::Began));
     }
     let request = read(&state, FILE)?;
+    if damaged {
+        return Some((request, Verdict::Over(reason::MISMATCH.into())));
+    }
     let verdict = match (request.stage, &request.reason) {
         (Stage::Ready, _) => Verdict::Seal,
         // Only the supervisor can say that a sealed version exists.
@@ -66,29 +80,137 @@ pub fn left(file: &WorkersFile, slot: u8) -> Option<(Request, Verdict)> {
 /// Marks the request as begun. False when that cannot be written: then nothing is sealed.
 fn take(file: &WorkersFile, slot: u8) -> bool {
     let state = file.daemon_state(slot);
-    std::fs::rename(state.join(FILE), state.join(TAKEN)).is_ok()
-        && std::fs::File::open(&state).is_ok_and(|dir| dir.sync_all().is_ok())
+    let Ok(dir) = private_dir(CWD, &state) else {
+        return false;
+    };
+    renameat_with(&dir, FILE, &dir, TAKEN, RenameFlags::NOREPLACE).is_ok()
+        && std::fs::File::from(dir).sync_all().is_ok()
+}
+
+/// Require the same complete request on exactly one side of the claim. A failed
+/// read, another link or a second request cannot stand in for absence.
+fn matching_request<'a>(
+    path: &'a Path,
+    other: &str,
+    record: &SlotRecord,
+    request: &Request,
+) -> Option<store::WorkerFile<'a>> {
+    let file = store::WorkerFile::open(path, false).ok()??;
+    let actual = Request::parse(&file.snapshot(LIMIT).ok()?)?;
+    (request.stage == Stage::Ready
+        && request.reason.is_none()
+        && !record.seen.unconfirmed
+        && recover::is_uuid(&request.generation)
+        && record
+            .generation
+            .as_deref()?
+            .eq_ignore_ascii_case(&request.generation)
+        && record.same_device(record.device.as_deref()?, &request.device)
+        && actual == *request
+        && file.missing(other)
+        && file.unchanged())
+    .then_some(file)
 }
 
 /// Removes the request once its end is told, and before another worker uses the slot.
 pub fn forget(file: &WorkersFile, slot: u8) {
-    let state = file.daemon_state(slot);
+    let Ok(owner) = private_dir(CWD, &file.slot_dir(slot)) else {
+        return;
+    };
+    let Ok(dir) = private_dir(&owner, Path::new("daemon")) else {
+        return;
+    };
     for name in [FILE, TAKEN] {
-        let _ = unlinkat(rustix::fs::CWD, state.join(name), AtFlags::empty());
+        if !matches!(
+            unlinkat(&dir, name, AtFlags::empty()),
+            Ok(()) | Err(rustix::io::Errno::NOENT)
+        ) {
+            return;
+        }
     }
+    receipt::forget(file, slot, &owner, &dir);
+}
+
+/// The last provisioning event may have reached the log before it reached the
+/// slot record. Only fill a missing device for an already known reservation.
+/// Keep the descriptor until the saved version has been checked.
+fn logged_source<'a>(path: &'a Path, record: &SlotRecord) -> Option<store::WorkerFile<'a>> {
+    let pool = record.pool_slot.as_deref()?;
+    if !(1..=super::marker::POOL_SLOTS).any(|id| id.to_string() == pool) {
+        return None;
+    }
+    let log = store::WorkerFile::open(path, false).ok()??;
+    let bytes = log.snapshot(child::LOG_LIMIT).ok()?;
+    let mut reserved = false;
+    let mut made = false;
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\n")?;
+        if line.len() > child::LINE_LIMIT {
+            return None;
+        }
+        let fields =
+            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(line).ok()?;
+        match fields.get("event")?.as_str()? {
+            "pool_reserved"
+                if !reserved
+                    && fields.contains_key("worker_generation")
+                    && fields.contains_key("pool_slot") =>
+            {
+                reserved = true
+            }
+            // Every repeat must still match the original request and place below.
+            "provisioned" if reserved && fields.contains_key("device") => made = true,
+            "pool_reserved" | "provisioned" | "retired" | "slot_closed" | "cleanup_unconfirmed" => {
+                return None;
+            }
+            "save_ready" if !made => return None,
+            _ => {}
+        }
+        if reserved && !record.matches_identity(&fields) {
+            return None;
+        }
+    }
+    (made && log.unchanged()).then_some(log)
 }
 
 /// How a save ended that began before this supervisor, or before the machine restarted. The
 /// version is there whole or not at all, and only the device of this request can be its source.
-fn began(file: &WorkersFile, request: &Request) -> Outcome {
-    let sealed = Baseline::load(&file.pool, &request.name)
-        .ok()
-        .filter(|one| {
-            one.image()
-                .is_some_and(|image| image.source.eq_ignore_ascii_case(&request.device))
-        });
+fn began(file: &WorkersFile, slot: u8, record: &SlotRecord, request: &Request) -> Outcome {
+    let mut record = record.clone();
+    let path = child::current_log(file, slot);
+    let evidence = if record.device.is_none() {
+        record.device = Some(request.device.clone());
+        Some(logged_source(&path, &record).ok_or(reason::MISMATCH)?)
+    } else {
+        None
+    };
+    let taken = file.daemon_state(slot).join(TAKEN);
+    let claim = matching_request(&taken, FILE, &record, request).ok_or(reason::MISMATCH)?;
+    let path = file.slot_dir(slot).join(receipt::NAME);
+    let proof = receipt::load(&path, file, slot)?;
+    let sealed = Baseline::load(&file.pool, &request.name).ok();
+    if !claim.missing(FILE)
+        || !claim.unchanged()
+        || evidence.is_some_and(|log| !log.unchanged())
+        || proof.as_ref().is_some_and(|proof| {
+            !proof.matches(&record, request, &claim) || !proof.unchanged(file, slot)
+        })
+    {
+        return Err(reason::MISMATCH.into());
+    }
+    if let Some(one) = &sealed
+        && (record.platform != Some(one.platform())
+            || !one
+                .image()
+                .is_some_and(|image| record.same_device(&image.source, &request.device)))
+    {
+        return Err(reason::MISMATCH.into());
+    }
     match sealed {
-        Some(one) => Ok(one.digest()),
+        Some(one) if proof.is_some() => Ok(one.digest()),
+        // A lone TAKEN can be from an older supervisor, or a stop before the
+        // receipt reached disk. It cannot establish who asked for an existing version.
+        Some(_) => Err(reason::MISMATCH.into()),
         None => {
             // What was copied so far belongs to nobody.
             image::sweep_unfinished(&file.pool);
@@ -103,7 +225,7 @@ fn began(file: &WorkersFile, request: &Request) -> Outcome {
 pub fn without_sealing(file: &WorkersFile, slot: u8) -> Option<(Request, Outcome)> {
     let (request, verdict) = left(file, slot)?;
     let outcome = match verdict {
-        Verdict::Began => began(file, &request),
+        Verdict::Began => began(file, slot, &super::run::load_slot(file, slot), &request),
         Verdict::Seal => Err(reason::INTERRUPTED.into()),
         Verdict::Over(reason) => Err(reason),
     };
@@ -193,7 +315,7 @@ impl Job {
     pub fn run(self, machine: &dyn Machine) -> Done {
         let outcome = match &self.verdict {
             Verdict::Over(reason) => Err(reason.clone()),
-            Verdict::Began => began(&self.file, &self.request),
+            Verdict::Began => began(&self.file, self.slot, &self.record, &self.request),
             Verdict::Seal => self.seal(machine).map_err(str::to_owned),
         };
         let removed = recover::after_restart(&self.file, self.slot, &self.record, machine);
@@ -206,22 +328,27 @@ impl Job {
 
     fn seal(&self, machine: &dyn Machine) -> Result<String, &'static str> {
         let (file, request) = (&self.file, &self.request);
-        if !take(file, self.slot) {
-            return Err(reason::NOT_SEALED);
-        }
         // The file as it is now, not as the worker was started with.
         if !save::allows(&file.save, &request.name) {
             return Err(reason::NOT_ALLOWED);
         }
         let (record, storage, _locks) = recover::at_rest(file, self.slot, &self.record, machine)
             .map_err(|_| reason::MISMATCH)?;
-        let same = |known: &Option<String>, asked: &str| {
-            known
-                .as_deref()
-                .is_some_and(|known| known.eq_ignore_ascii_case(asked))
-        };
-        if !same(&record.generation, &request.generation) || !same(&record.device, &request.device)
-        {
+        let state = file.daemon_state(self.slot);
+        matching_request(&state.join(FILE), TAKEN, &record, request).ok_or(reason::MISMATCH)?;
+        if !take(file, self.slot) {
+            return Err(reason::NOT_SEALED);
+        }
+        let taken = state.join(TAKEN);
+        let claim = matching_request(&taken, FILE, &record, request).ok_or(reason::MISMATCH)?;
+        // Never associate a pre-existing image of this device with a new claim.
+        if Baseline::load(&file.pool, &request.name).err() != Some(MISSING) {
+            return Err(reason::NAME_TAKEN);
+        }
+        let path = file.slot_dir(self.slot).join(receipt::NAME);
+        let proof =
+            receipt::create(&path, file, self.slot, request, &claim).ok_or(reason::NOT_SEALED)?;
+        if !proof.matches(&record, request, &claim) || !claim.unchanged() || !claim.missing(FILE) {
             return Err(reason::MISMATCH);
         }
         let like = record
@@ -238,14 +365,22 @@ impl Job {
             return Err(reason::NO_ROOM);
         }
         let stopped = Stopped {
-            state: &file.daemon_state(self.slot),
+            state: &state,
             storage: &storage,
             expected_build: None,
             // A worker says that a device is ready only after both.
             whole: true,
             quiet: true,
         };
-        let mut step = |_: image::Step| if room() { Ok(()) } else { Err(image::NO_ROOM) };
+        let mut step = |_: image::Step| {
+            if !room() {
+                return Err(image::NO_ROOM);
+            }
+            if !claim.missing(FILE) || !claim.unchanged() || !proof.unchanged(file, self.slot) {
+                return Err("The worker's request changed during the save.");
+            }
+            Ok(())
+        };
         seal::seal(
             &file.pool,
             &request.name,
@@ -263,7 +398,6 @@ impl Job {
 mod tests {
     use super::*;
     use std::cell::RefCell;
-
     use tether_fleet_client::worker::Platform;
 
     use crate::workers::recover::tests::{GENERATION, UDID, World, replace_marker, world};
@@ -277,6 +411,8 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         deleted: RefCell<Vec<String>>,
+        builds: std::cell::Cell<usize>,
+        replace_after_copy: Option<std::path::PathBuf>,
         /// The place in the pool that must remain locked through sealing.
         reserved: Option<std::path::PathBuf>,
         /// Goes on running whatever it is told.
@@ -310,6 +446,13 @@ mod tests {
         fn build_of(&self, _: &Baseline) -> Option<String> {
             if let Some(pool_slot) = &self.reserved {
                 assert!(store::DirLock::held_by_writer(pool_slot).unwrap());
+            }
+            self.builds.set(self.builds.get() + 1);
+            if self.builds.get() == 2
+                && let Some(path) = &self.replace_after_copy
+            {
+                // Even an identical replacement is not the request that was taken.
+                store::write_private(path, &std::fs::read(path).unwrap()).unwrap();
             }
             (!self.gone).then(|| "24A434".into())
         }
@@ -638,6 +781,445 @@ mod tests {
             assert_eq!(told[0]["reason"], reason::NOT_ALLOWED);
             assert_eq!(std::fs::read(&pending).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn the_original_ready_request_must_still_be_the_only_one() {
+        for change in ["replaced", "both", "unfinished", "reason", "alias"] {
+            let ready = request(Stage::Ready);
+            let world = held(&ready);
+            let state = world.file.daemon_state(1);
+            let mut job = Job {
+                file: world.file.clone(),
+                slot: 1,
+                record: load_slot(&world.file, 1),
+                request: ready.clone(),
+                verdict: Verdict::Seal,
+            };
+            match change {
+                "replaced" => Request {
+                    save: "another".into(),
+                    ..ready
+                }
+                .write(&state)
+                .unwrap(),
+                "both" => store::write_private(&state.join(TAKEN), b"older").unwrap(),
+                "unfinished" => request(Stage::Accepted).write(&state).unwrap(),
+                "reason" => {
+                    job.request.reason = Some(reason::NOT_QUIET.into());
+                    job.request.write(&state).unwrap();
+                }
+                "alias" => std::fs::hard_link(state.join(FILE), state.join("other")).unwrap(),
+                _ => unreachable!(),
+            }
+            let result = job.run(&Fake::default());
+            assert_eq!(result.outcome, Err(reason::MISMATCH.into()), "{change}");
+            assert_eq!(images(&world), 0, "{change}");
+            if change == "both" {
+                assert_eq!(std::fs::read(state.join(TAKEN)).unwrap(), b"older");
+            }
+        }
+    }
+
+    #[test]
+    fn a_claim_replaced_after_the_copy_cannot_publish() {
+        let world = held(&request(Stage::Ready));
+        let machine = Fake {
+            replace_after_copy: Some(world.file.daemon_state(1).join(TAKEN)),
+            ..Fake::default()
+        };
+        let result = run(&world, &machine);
+        assert_eq!(machine.builds.get(), 2);
+        assert_eq!(result.outcome, Err(reason::NOT_SEALED.into()));
+        assert_eq!(images(&world), 0);
+        assert!(Baseline::load(&world.file.pool, "shop@1").is_err());
+    }
+
+    fn proof(file: &WorkersFile) -> std::path::PathBuf {
+        file.slot_dir(1).join("save-claim.json")
+    }
+
+    #[test]
+    fn replacing_the_supervisors_receipt_before_publication_refuses_the_copy() {
+        let world = held(&request(Stage::Ready));
+        let machine = Fake {
+            replace_after_copy: Some(proof(&world.file)),
+            ..Fake::default()
+        };
+        let result = run(&world, &machine);
+        assert_eq!(machine.builds.get(), 2);
+        assert_eq!(result.outcome, Err(reason::NOT_SEALED.into()));
+        assert_eq!(images(&world), 0);
+        clean(&world);
+    }
+
+    #[test]
+    fn a_changed_save_id_cannot_receive_the_original_bookings_result() {
+        let original = request(Stage::Ready);
+        let world = held(&original);
+        let file = &world.file;
+        let machine = Fake::default();
+        let digest = run(&world, &machine).outcome.unwrap();
+        let state = file.daemon_state(1);
+        // Change only the booking's save id in place. There is still just one claim.
+        let mut changed = original.clone();
+        changed.save = "5f2b".into();
+        std::fs::write(state.join(TAKEN), serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(!state.join(FILE).exists());
+        let refused = Err(reason::MISMATCH.to_owned());
+        assert_eq!(
+            without_sealing(file, 1),
+            Some((original.clone(), refused.clone()))
+        );
+        let done = run(&world, &machine);
+        assert_eq!(done.request, original);
+        assert_eq!(done.outcome, refused);
+        assert_eq!(machine.builds.get(), 2);
+        let record = load_slot(file, 1);
+        drop_request(file, 1, &record);
+        drop_request(file, 1, &record);
+        let events = tell::waiting(file);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["more"]["save"], original.save);
+        assert_eq!(events[0]["reason"], reason::MISMATCH);
+        assert!(events[0]["more"]["digest"].is_null());
+        assert!(!proof(file).exists());
+        assert_eq!(left(file, 1), None);
+        assert_eq!(
+            Baseline::load(&file.pool, &original.name).unwrap().digest(),
+            digest
+        );
+        assert_eq!(images(&world), 1);
+        clean(&world);
+    }
+
+    #[test]
+    fn an_unproven_claim_cannot_recover_a_digest_or_repeat_the_save() {
+        for change in [
+            "missing",
+            "damaged",
+            "edited",
+            "replaced",
+            "linked",
+            "other_pool",
+        ] {
+            let ready = request(Stage::Ready);
+            let mut world = held(&ready);
+            let machine = Fake::default();
+            let digest = run(&world, &machine).outcome.unwrap();
+            let file = &mut world.file;
+            let path = proof(file);
+            match change {
+                "missing" => {
+                    if path.exists() {
+                        std::fs::remove_file(&path).unwrap();
+                    }
+                }
+                "damaged" => store::write_private(&path, b"{}").unwrap(),
+                "edited" => {
+                    let bytes = std::fs::read_to_string(&path).unwrap();
+                    let edited = bytes.replace(&ready.save, "5f2b");
+                    assert_ne!(edited, bytes);
+                    std::fs::write(&path, edited).unwrap();
+                }
+                "replaced" => store::write_private(&path, &std::fs::read(&path).unwrap()).unwrap(),
+                "linked" => std::fs::hard_link(&path, path.with_extension("other")).unwrap(),
+                "other_pool" => {
+                    // The same saved image, moved into a different private pool.
+                    let other = file.state.join("other-pool");
+                    store::ensure_dir(&other).unwrap();
+                    store::ensure_dir(&other.join("1")).unwrap();
+                    std::fs::rename(
+                        file.pool.join(".tether-images"),
+                        other.join(".tether-images"),
+                    )
+                    .unwrap();
+                    file.pool = other;
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                without_sealing(file, 1),
+                Some((ready.clone(), Err(reason::MISMATCH.into()))),
+                "{change}"
+            );
+            assert_eq!(
+                Baseline::load(&file.pool, &ready.name).unwrap().digest(),
+                digest
+            );
+            assert_eq!(
+                run(&world, &machine).outcome,
+                Err(reason::MISMATCH.into()),
+                "{change}"
+            );
+            assert_eq!(machine.builds.get(), 2, "{change}");
+            assert_eq!(images(&world), 1);
+        }
+    }
+
+    #[test]
+    fn a_receipt_requires_the_original_pool_place_and_taken_request() {
+        let original = request(Stage::Ready);
+        let world = held(&original);
+        let file = &world.file;
+        let digest = run(&world, &Fake::default()).outcome.unwrap();
+        let mut record = load_slot(file, 1);
+        let refuse = || {
+            assert_eq!(
+                without_sealing(file, 1),
+                Some((original.clone(), Err(reason::MISMATCH.into())))
+            );
+        };
+        record.pool_slot = Some("1".into());
+        crate::workers::run::save_slot(file, 1, &record).unwrap();
+        refuse();
+        record.pool_slot = Some("2".into());
+        crate::workers::run::save_slot(file, 1, &record).unwrap();
+        assert_eq!(
+            without_sealing(file, 1),
+            Some((original.clone(), Ok(digest)))
+        );
+        let taken = file.daemon_state(1).join(TAKEN);
+        store::write_private(&taken, &std::fs::read(&taken).unwrap()).unwrap();
+        refuse();
+        std::fs::remove_file(&taken).unwrap();
+        refuse();
+        forget(file, 1);
+        assert!(!proof(file).exists());
+        assert_eq!(left(file, 1), None);
+    }
+
+    #[test]
+    fn a_version_already_in_the_pool_cannot_become_a_new_bookings_receipt() {
+        let ready = request(Stage::Ready);
+        let previous = held(&ready);
+        let digest = run(&previous, &Fake::default()).outcome.unwrap();
+        let fresh = Request {
+            save: "5f2b".into(),
+            ..ready
+        };
+        let world = held(&fresh);
+        let file = &world.file;
+        std::fs::rename(
+            previous.file.pool.join(".tether-images"),
+            file.pool.join(".tether-images"),
+        )
+        .unwrap();
+        let machine = Fake::default();
+        assert_eq!(
+            run(&world, &machine).outcome,
+            Err(reason::NAME_TAKEN.into())
+        );
+        assert_eq!(machine.builds.get(), 0);
+        assert!(!proof(file).exists());
+        assert_eq!(
+            without_sealing(file, 1),
+            Some((fresh, Err(reason::MISMATCH.into())))
+        );
+        assert_eq!(
+            Baseline::load(&file.pool, "shop@1").unwrap().digest(),
+            digest
+        );
+        clean(&world);
+    }
+
+    #[test]
+    fn a_stale_supervisor_receipt_is_never_reused_or_overwritten() {
+        let world = held(&request(Stage::Ready));
+        let path = proof(&world.file);
+        store::write_private(&path, b"earlier").unwrap();
+        let machine = Fake::default();
+        let done = run(&world, &machine);
+        assert_eq!(done.outcome, Err(reason::MISMATCH.into()));
+        assert_eq!(machine.builds.get(), 0);
+        forget(&world.file, 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"earlier");
+        assert_eq!(images(&world), 0);
+        clean(&world);
+    }
+
+    #[test]
+    fn a_missing_claim_cannot_turn_an_interrupted_save_back_into_a_ready_one() {
+        let original = request(Stage::Ready);
+        let world = held(&original);
+        let file = &world.file;
+        let machine = Fake {
+            gone: true,
+            stays: true,
+            ..Fake::default()
+        };
+        assert_eq!(
+            run(&world, &machine).outcome,
+            Err(reason::RUNTIME_GONE.into())
+        );
+        assert_eq!(
+            without_sealing(file, 1),
+            Some((original.clone(), Err(reason::INTERRUPTED.into())))
+        );
+        let state = file.daemon_state(1);
+        std::fs::rename(state.join(TAKEN), state.join(FILE)).unwrap();
+        let next = Fake::default();
+        assert_eq!(run(&world, &next).outcome, Err(reason::MISMATCH.into()));
+        assert_eq!(next.builds.get(), 0);
+        assert_eq!(images(&world), 0);
+        clean(&world);
+    }
+
+    #[test]
+    fn a_begun_save_never_reports_an_older_success_for_a_new_request_or_slot() {
+        for change in [
+            "generation",
+            "malformed",
+            "device",
+            "platform",
+            "new",
+            "stage",
+            "reason",
+        ] {
+            let ready = request(Stage::Ready);
+            let world = held(&ready);
+            let state = world.file.daemon_state(1);
+            let machine = Fake::default();
+            let digest = run(&world, &machine).outcome.unwrap();
+            assert_eq!(
+                without_sealing(&world.file, 1).unwrap().1,
+                Ok(digest.clone())
+            );
+            let mut record = load_slot(&world.file, 1);
+            let mut taken = ready.clone();
+            match change {
+                "generation" => record.generation = Some(OTHER.into()),
+                "malformed" => {
+                    taken.generation = "ab".into();
+                    record.generation = Some(taken.generation.clone());
+                }
+                "device" => record.device = None,
+                "platform" => record.platform = Some(Platform::Android),
+                "new" => Request {
+                    save: "another".into(),
+                    ..ready
+                }
+                .write(&state)
+                .unwrap(),
+                "stage" => taken.stage = Stage::Accepted,
+                "reason" => taken.reason = Some(reason::NOT_QUIET.into()),
+                _ => unreachable!(),
+            }
+            crate::workers::run::save_slot(&world.file, 1, &record).unwrap();
+            store::write_private(&state.join(TAKEN), &serde_json::to_vec(&taken).unwrap()).unwrap();
+            assert_eq!(
+                without_sealing(&world.file, 1).unwrap().1,
+                Err(reason::MISMATCH.into()),
+                "{change}"
+            );
+            assert_eq!(
+                run(&world, &machine).outcome,
+                Err(reason::MISMATCH.into()),
+                "{change}"
+            );
+            assert_eq!(
+                Baseline::load(&world.file.pool, "shop@1").unwrap().digest(),
+                digest
+            );
+            assert_eq!(images(&world), 1);
+        }
+    }
+
+    #[test]
+    fn a_begun_save_requires_a_consistent_log_to_fill_a_missing_device() {
+        use crate::workers::run::save_slot;
+        let ready = request(Stage::Ready);
+        let world = held(&ready);
+        let file = &world.file;
+        let digest = run(&world, &Fake::default()).outcome.unwrap();
+        let mut record = load_slot(file, 1);
+        record.generation = Some(GENERATION.to_ascii_lowercase());
+        record.device = None;
+        record.pool_slot = Some("2".into());
+        save_slot(file, 1, &record).unwrap();
+        let path = child::current_log(file, 1);
+        let reserved = serde_json::json!({"event":"pool_reserved", "worker_generation":GENERATION, "pool_slot":"2"});
+        let made = serde_json::json!({"event":"provisioned", "device":UDID.to_ascii_lowercase()});
+        let conflict = serde_json::json!({"event":"save_ready", "device":OTHER});
+        let valid = format!("{reserved}\n{made}\n");
+        let outcome = || without_sealing(file, 1).unwrap().1;
+        for log in [
+            format!("{reserved}\n{made}"),
+            format!("{made}\n{reserved}\n"),
+            format!("{valid}{conflict}\n"),
+            format!("{valid}{reserved}\n{made}\n"),
+            format!("{valid}{{\"event\":\"retired\"}}\n"),
+            valid.replace(GENERATION, OTHER),
+            valid.replace("\"pool_slot\":\"2\"", "\"pool_slot\":\"1\""),
+            valid.replace(&UDID.to_ascii_lowercase(), OTHER),
+        ] {
+            store::write_private(&path, log.as_bytes()).unwrap();
+            assert_eq!(outcome(), Err(reason::MISMATCH.into()), "{log}");
+        }
+        for conflict in [
+            serde_json::json!({"event":"provisioned"}),
+            serde_json::json!({"event":"provisioned","device":OTHER}),
+            serde_json::json!({"event":"provisioned","device":UDID,"worker_generation":OTHER}),
+            serde_json::json!({"event":"provisioned","device":UDID,"pool_slot":"1"}),
+            serde_json::json!({"event":"provisioned","device":UDID,"platform":"android"}),
+        ] {
+            let log = format!("{valid}{conflict}\n{made}\n");
+            store::write_private(&path, log.as_bytes()).unwrap();
+            assert_eq!(outcome(), Err(reason::MISMATCH.into()), "{log}");
+        }
+        let same = serde_json::json!({"event":"provisioned","device":UDID,
+            "worker_generation":GENERATION,"pool_slot":"2","platform":"ios"});
+        for log in [
+            format!("{valid}{made}\n"),
+            format!("{valid}{same}\n"),
+            valid,
+        ] {
+            store::write_private(&path, log.as_bytes()).unwrap();
+            assert_eq!(outcome(), Ok(digest.clone()), "{log}");
+        }
+        record.pool_slot = None;
+        save_slot(file, 1, &record).unwrap();
+        assert_eq!(outcome(), Err(reason::MISMATCH.into()));
+        record.pool_slot = Some("2".into());
+        save_slot(file, 1, &record).unwrap();
+        std::fs::hard_link(&path, path.with_extension("alias")).unwrap();
+        assert_eq!(outcome(), Err(reason::MISMATCH.into()));
+        assert_eq!(
+            Baseline::load(&file.pool, "shop@1").unwrap().digest(),
+            digest
+        );
+        assert_eq!(images(&world), 1);
+    }
+
+    #[test]
+    fn a_linked_state_cannot_confirm_or_forget_another_slots_request() {
+        let world = held(&request(Stage::Ready));
+        let file = &world.file;
+        run(&world, &Fake::default()).outcome.unwrap();
+        let state = file.daemon_state(1);
+        let other = state.with_file_name("other-state");
+        std::fs::rename(&state, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &state).unwrap();
+        assert_eq!(without_sealing(file, 1), None);
+        forget(file, 1);
+        assert!(other.join(TAKEN).is_file());
+    }
+
+    #[test]
+    fn a_different_save_cannot_replace_the_one_already_begun() {
+        let ready = request(Stage::Ready);
+        let world = held(&ready);
+        let state = world.file.daemon_state(1);
+        assert!(take(&world.file, 1));
+        Request {
+            save: "another".into(),
+            ..ready.clone()
+        }
+        .write(&state)
+        .unwrap();
+        assert!(!take(&world.file, 1));
+        assert_eq!(read(&state, TAKEN).unwrap(), ready);
+        assert_eq!(read(&state, FILE).unwrap().save, "another");
     }
 
     #[test]

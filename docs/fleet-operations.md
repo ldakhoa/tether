@@ -573,7 +573,43 @@ inspect the slot again to finish the cleanup.
 The worker's logs, including `current.err` and the preceding worker's `previous.log` and
 `previous.err`, stay on the host. The hub receives
 [cleanup events](fleet-disposable-workers.md#what-the-hub-learns-from-the-supervisor) from a
-connected worker. A full or unavailable event file does not keep the slot occupied.
+connected worker. A full or unavailable queue for those events does not keep the slot occupied.
+
+The local `current.log` serves a different purpose. If the supervisor cannot read the
+final log, it cannot assume the worker stopped before reserving a device. A confirmed
+retirement still counts, subject to the usual checks for other users of the slot.
+Keep the log folder private to the worker account. A linked, shared or changing log cannot
+supply missing ownership evidence for recovery. Inspection leaves oversized logs alone.
+The running supervisor limits each poll and trims only the same private file it opened.
+If the saved log position falls inside a line after a restart, the supervisor and recovery
+skip through the next newline. Only a complete event can confirm retirement.
+
+If an Android worker fails before it creates a device, it can return the unused
+place only after cleanup succeeds and the pool releases that reservation. The
+supervisor checks the slot and generation, and the failure counts toward retry
+backoff even after a supervisor restart. An unused-place notice cannot retire a
+device the worker already created or claimed.
+
+A save that has already begun is never started a second time. To report a saved version
+after a restart the supervisor checks the claimed request against the recorded worker
+generation and device, then checks the platform and source of the saved version. If a
+known reservation lacks a device, matching reservation and provisioning events in a
+stable log can supply it. A repeated provisioning event for the same device
+does not restart its timer. A conflicting device or a new reservation after
+provisioning makes the record ambiguous. The worker leaves the slot parked.
+Inspect the record, current log and pool before attempting recovery.
+
+Before copying, the supervisor also writes a private `save-claim.json` in its slot.
+This records the original request and pool reservation independently of the worker.
+Keep both files private. A changed request or a missing record, including a claim
+from an older supervisor, cannot confirm a saved version after restart. If a slot
+already has an unrecognized record the supervisor leaves it in place and refuses
+another save. Check the slot, the saved version and the booking before retrying.
+
+`worker recover` and an unsupervised `worker empty --apply` try to queue the
+save result before they mark the slot free. If either stops while writing the
+slot record, inspect the slot and retry cleanup. Check an unconfirmed version
+in the pool before attempting a new save.
 
 A worker making a [saved simulator](fleet-disposable-workers.md#save-a-device-you-set-up)
 keeps an offline copy in `FleetSeed` while cloning and, if it contains apps, until the first
