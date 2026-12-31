@@ -82,8 +82,11 @@ Choose `installed` to repeat the original check at `473c632b9` with the
 selected branch’s checks. The job prints both commit IDs before it builds.
 
 The hosted Mac stages the CLI, daemon and dashboard in a temporary directory.
-It checks tablet and phone layouts in Chrome, then exercises keyboard input on
-disposable iOS simulators. Check the job log for the runtimes exercised.
+Both suites check tablet and phone layouts in Chrome. With `installed-current`,
+three more checks use local demo hosts. They cover a Mac going offline, starting
+and releasing a stopped device, and two browser accounts competing with an MCP
+client and a queued CI job. Both suites also exercise keyboard input on disposable
+iOS simulators. Check the job log for the runtimes exercised.
 The job does not publish a release.
 
 ### Check browser ownership and tablet layout on a demo Mac

@@ -59,7 +59,7 @@ diff -qr build/standalone/web "$installed/web"
 (cd "$installed" && shasum -a 256 bin/{tether,tether-fleet,tether-daemon,TetherViewProbe.dylib} web/dashboard/{ui.css,ui.js})
 
 # The loopback fixture resolves both binary roots against its working directory.
-# Require two actual passes, even if an opt-in or the test names change.
+# Require an actual pass for each selected test, even if an opt-in or name changes.
 ln -s "$installed" "$work/check/build/standalone"
 ln -s "$installed" "$work/check/build/fleet"
 # Keep a dashboard failure while still exercising the native input checks.
@@ -69,12 +69,16 @@ set +e
     cd "$work/check"
     test -x "$AGENT_BROWSER_EXECUTABLE_PATH"
     HOME="$work/home" agent-browser --version
+    checks=$(node "$helper" browser "$FLEET_INSTALL_SUITE")
+    test -n "$checks"
     "$source_dir/Scripts/heavy.sh" env HOME="$work/home" TMPDIR="$work" TETHER_TEST_FLEET_BROWSER=1 \
-        node --test --test-name-pattern='^tablet workspace|^phone tabs' \
+        node --test --test-name-pattern="^($checks)$" \
         --test-reporter=spec --test-reporter-destination=stdout \
         --test-reporter=junit --test-reporter-destination="$work/browser.xml" "$source_dir/Scripts/test-flow-fleet.mjs"
-    for check in 'tablet workspace' 'phone tabs'; do
-        test "$(xmllint --xpath "count(//testcase[starts-with(@name,'$check') and not(skipped or failure or error)])" "$work/browser.xml")" = 1
+    IFS='|' read -r -a names <<< "$checks"
+    for check in "${names[@]}"; do
+        path="//testcase[@name='$check']"
+        test "$(xmllint --xpath "count($path) = 1 and not($path[skipped or failure or error])" "$work/browser.xml")" = true
     done
 )
 failed=$?
