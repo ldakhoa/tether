@@ -221,9 +221,11 @@ fn switch_outcomes_distinguish_a_wrong_value_from_lost_verification_without_repe
     ] {
         let world = allow();
         let phone = switch_fixture(&world, after);
+        // After the guarded tap, keep the deadline between 200 ms polls.
+        // A socket read that finishes late would make the wrong state uncertain.
         std::fs::write(
             world.folder().join("switch.yml"),
-            "steps: [{turn_on: {id: private_toggle, within: 2}}, back]",
+            "steps: [{turn_on: {id: private_toggle, within: 1.5}}, back]",
         )
         .unwrap();
         let retries = if expected == "uncertain" { "1" } else { "0" };
