@@ -327,7 +327,11 @@ The first file runs on the device the run chose. Before each next file the run b
 disposable device of the same pool: the same model, system, and
 [baseline](fleet-disposable-workers.md) or image, on the same group of Macs. It starts that device if needed,
 installs the build with the usual approval on the Mac, and only then lets the last one go, which
-its Mac deletes. Without the option, or with `--reset app`, the device stays.
+its Mac deletes. If a Mac belongs to several groups, `--pool` picks the group for every file.
+Replacements must also match the original filters, including `--tag`, `--form` and `--image-tag`.
+The runner checks the reservation against the device list before connecting. If the device disappeared, changed
+or no longer matches, the runner cancels the reservation and stops that worker.
+Without the option, or with `--reset app`, the device stays.
 
 - Only devices with the capability `single_use` can be reset this way. The run leaves other
   devices out, and says so when no disposable one matches.
@@ -1054,9 +1058,22 @@ left them, so a flow can pass only because of them. On a disposable simulator or
 {"sessionId": "<sessionId>", "name": "sign-in", "reset": "device", "waitSeconds": 60}
 ```
 
+Use `connect_device` with `match` or with a session ID and its revision. A connection
+made with an existing `bookingId` lacks the original selection, so device reset is
+unavailable even if you pin that session. Each replacement must meet the original
+pool, filter, service and retention requirements. When you select a baseline
+by name, the booking receipt supplies the version for both replays. On an
+older hub that omits the version, the first replacement confirms it for the
+next replay. To require the version from the start on an older hub, use
+`name@version`. A change to the required model key or baseline stops the
+handoff and leaves the current device held.
+
 Before each of the two replays the server books another device of the same pool, starts it if
 needed and installs the build, which needs one more approval on the Mac. Only then does it let the
 held device go, which its Mac deletes. Then the app's data is cleared with approval as usual.
+A refused replacement keeps the existing port forwards on the original hold.
+The first handover closes them, even if the next replay returns to the same
+device. Open new forwards on the replacement as needed.
 
 - `waitSeconds` (0 to 120, 0 when left out) is how long to look for a free device before each
   replay. Without a free one the answer says so, and you keep the device you hold.

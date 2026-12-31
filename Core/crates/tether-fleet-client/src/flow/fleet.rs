@@ -434,13 +434,18 @@ impl Fleet {
             Some("device") if parsed.value("retries").is_some_and(|count| count != "0") => {
                 return Err("--reset device cannot be combined with --retries: a retry runs on the device the flow failed on".into());
             }
-            Some("device") => Some(fresh::Asked {
-                capabilities: parsed.value(super::CAPABILITIES.long).map(str::to_owned),
-                tags: parsed.value(super::TAG.long).map(str::to_owned),
-                metadata: metadata.clone(),
-                wait: admission_timeout.min(Duration::from_secs(LONGEST_WAIT_SECONDS)),
-                ..fresh::Asked::default()
-            }),
+            Some("device") => {
+                // A list of tags can fit discovery but exceed a booking's combined requirements.
+                crate::choosing::criteria(parsed, false).map_err(|reason| {
+                    format!("--reset device needs filters that fit a booking. {reason}")
+                })?;
+                Some(fresh::Asked {
+                    filters: fields,
+                    metadata: metadata.clone(),
+                    wait: admission_timeout.min(Duration::from_secs(LONGEST_WAIT_SECONDS)),
+                    ..fresh::Asked::default()
+                })
+            }
             Some(_) => return Err("--reset needs app or device".into()),
         };
         let service_tier = crate::choosing::tier(parsed, "keep", "except")?;
@@ -746,9 +751,11 @@ impl Fleet {
         };
         platform.is_none_or(|expected| expected == family)
             && matches!(entry.state.as_str(), "booted" | "shutdown")
-            && self
-                .constraints
-                .matches_statement(&json!({"tags": entry.tags, "pools": entry.pools}))
+            && self.constraints.matches_statement(&json!({
+                "tags": entry.tags, "pools": entry.pools,
+                "traits": entry.traits, "declared": entry.declared,
+                "workerImage": entry.worker_image,
+            }))
             && self
                 .baseline
                 .as_deref()
@@ -842,7 +849,9 @@ impl Fleet {
             }
             // Resolve pins and duplicate names against the full inventory first.
             // A filter may reject a pin but must never redirect it to another target.
-            if (self.queue_seconds.is_some() || self.constraints.requires_revision())
+            if (self.queue_seconds.is_some()
+                || self.reset_device.is_some()
+                || self.constraints.requires_revision())
                 && entry.revision.is_none()
             {
                 continue;
@@ -950,11 +959,15 @@ impl Fleet {
     /// Books another disposable device like `held` for the next flow: the booking to attach, and
     /// the device. `held` stays as it is.
     pub fn fresh(&self, held: &Selection) -> Result<(String, Selection), Problem> {
-        let asked = fresh::Asked {
+        let mut asked = fresh::Asked {
+            held_revision: held.revision.clone(),
             tier: (self.service_tier.clone()).filter(|_| held.chooses_tier),
             keep_nothing: self.unkept.is_some(),
             ..self.reset_device.clone().unwrap_or_default()
         };
+        if let Some(baseline) = &self.baseline {
+            asked.filters.insert("baseline".into(), json!(baseline));
+        }
         let fresh = fresh::reserve(&self.client, &held.row.id, &asked, &self.stop)?;
         match serde_json::from_value::<Device>(fresh.row) {
             Ok(entry) if safe_name(&entry.name) && safe_name(&entry.display_name) => {
@@ -1002,6 +1015,11 @@ struct Device {
     /// What the Mac measured of the device; none from a Mac or a hub from before.
     #[serde(default)]
     traits: Value,
+    /// The operator's declarations can supplement or contradict a reported form.
+    #[serde(default)]
+    declared: Value,
+    #[serde(default)]
+    worker_image: Value,
     #[serde(default)]
     capabilities: Vec<Value>,
     /// The tags the device has from its Mac and from the hub; none from a hub from before.
@@ -1232,6 +1250,48 @@ mod scheduling_tests {
             .collect();
         names.sort();
         Ok(names)
+    }
+
+    #[test]
+    fn runner_filters_reject_an_oversized_replacement_request_before_the_first_file() {
+        // A list can fit discovery but be too long when the booking expands every tag.
+        let tags = (0..15)
+            .map(|i| format!("tag{i:028}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(prepared(&["--platform", "ios", "--tag", &tags]).is_ok());
+        let error = prepared(&["--platform", "ios", "--tag", &tags, "--reset", "device"])
+            .err()
+            .expect("the reset would lose a requirement");
+        assert!(error.contains("--reset device"), "{error}");
+        assert!(prepared(&["--platform", "ios", "--tag", "fast,ci", "--reset", "device"]).is_ok());
+    }
+
+    #[test]
+    fn runner_filters_check_both_the_form_and_the_android_image_tag() {
+        let mut fleet = prepared(&["--platform", "android"]).unwrap();
+        let query = json!({"form": "tablet", "imageTag": "google_apis"});
+        fleet.constraints = DeviceFilter::parse(query.as_object().unwrap()).unwrap();
+        let mut row = json!({
+            "sessionId":"A".repeat(43), "revision":"a".repeat(43), "name":"tablet",
+            "displayName":"Test Tablet", "platform":"Android", "kind":"emulator",
+            "state":"booted", "busy":false, "hidden":false, "traits":{"form":"tablet"},
+            "workerImage":"android-36.google_apis.arm64-v8a",
+        });
+        let choose = |row: &Value| {
+            let list = serde_json::to_vec(&json!({"items":[row]})).unwrap();
+            fleet.select_devices(&list, 1, &HashSet::new(), false)
+        };
+        assert_eq!(choose(&row).unwrap()[0].row.name, "Test Tablet");
+        row["declared"] = json!({"form":"phone"});
+        assert!(choose(&row).is_err());
+        row["traits"] = Value::Null;
+        row["declared"] = json!({"form":"tablet"});
+        assert!(choose(&row).is_ok());
+        row["workerImage"] = json!("android-36.google_apis_playstore.arm64-v8a");
+        assert!(choose(&row).is_err());
+        row["workerImage"] = Value::Null;
+        assert!(choose(&row).is_err());
     }
 
     #[test]

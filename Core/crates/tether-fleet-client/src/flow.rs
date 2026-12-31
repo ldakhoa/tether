@@ -86,6 +86,8 @@ pub const OPTIONS: &[Opt] = &[
     CAPABILITIES,
     TAG,
     POOL,
+    crate::choosing::FORM,
+    crate::choosing::IMAGE_TAG,
     Opt::value(
         "selector-patch",
         "file",
@@ -385,6 +387,8 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
             CAPABILITIES,
             TAG,
             POOL,
+            crate::choosing::FORM,
+            crate::choosing::IMAGE_TAG,
             META,
             crate::caller::AGENT_LABEL,
         ]

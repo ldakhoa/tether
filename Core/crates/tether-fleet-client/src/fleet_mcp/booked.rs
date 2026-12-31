@@ -18,6 +18,7 @@ use super::devices::{Devices, Install, coded, valid_session};
 use super::standing::{Short, asked, look};
 use crate::caller::{self, Run};
 use crate::choosing;
+use crate::fresh::{self, Original};
 use crate::http_client::HttpClient;
 use crate::problem::Problem;
 
@@ -48,9 +49,11 @@ struct Plan {
     booking: String,
     /// None to attach a booking that exists.
     selection: Option<Value>,
+    /// A named booking made here has an empty match. An adopted booking's criteria are unknown.
+    original: Option<Arc<Original>>,
     /// None leaves the wait to the hub.
     wait: Option<u64>,
-    /// `typing`, `capture`, `preloadBuildId`, and `installUrl` with its digest.
+    /// Attach options and the caller's device choices to check against the receipt.
     rest: Map<String, Value>,
 }
 
@@ -93,6 +96,7 @@ fn plan(
         return Ok(Plan {
             booking: id.to_owned(),
             selection: None,
+            original: None,
             wait: Some(LONGEST_WAIT_SECONDS),
             rest: arguments,
         });
@@ -105,6 +109,7 @@ fn plan(
                 .ok_or("waitSeconds takes 0 to 3600.")?,
         ),
     };
+    let mut original = Original::default();
     let mut selection = match arguments.remove("match") {
         Some(mut wanted) => {
             if physical {
@@ -120,7 +125,8 @@ fn plan(
                 wanted.baseline = baseline.map(str::to_owned);
             }
             choosing::check(&wanted)?;
-            json!({"match": wanted})
+            original.criteria = wanted;
+            json!({"match": original.criteria})
         }
         None if physical => {
             return Err("A lab phone has no service tier, and takes a label only with match.");
@@ -164,7 +170,7 @@ fn plan(
         if physical {
             return Err("A lab phone has no service tier.");
         }
-        tether_hub_link::agent::services::ServiceTier::asked(&tier)?;
+        original.tier = Some(tether_hub_link::agent::services::ServiceTier::asked(&tier)?);
         selection["serviceTier"] = tier;
     }
     if let Some(label) = arguments.remove("label") {
@@ -180,21 +186,33 @@ fn plan(
         if retention != choice::KEEP_NOTHING {
             return Err(choice::RETENTION_RULE);
         }
+        original.keep_nothing = true;
         selection["retention"] = retention;
     }
     if let Some(pairs) = arguments.remove("metadata") {
         let pairs = tether_hub_link::metadata::check(&pairs).map_err(|_| FIELDS)?;
         if !pairs.is_empty() {
-            selection["metadata"] = json!(pairs);
+            original.metadata = pairs;
+            selection["metadata"] = json!(original.metadata);
         }
     }
     let kept = ["typing", "capture", "installUrl", "installSha256"];
     if arguments.keys().any(|key| !kept.contains(&key.as_str())) {
         return Err("Use match, or sessionId with its revision and alternatives, not both.");
     }
+    // Booking consumes the selection. Keep the original identities until the
+    // receipt is checked, including when a lost reply leads to a status lookup.
+    if selection.get("match").is_none() {
+        for key in ["sessionId", "revision", "candidates", "waitSeconds"] {
+            if let Some(value) = selection.get(key) {
+                arguments.insert(key.into(), value.clone());
+            }
+        }
+    }
     Ok(Plan {
         booking: crate::library::booking_id(),
         selection: Some(selection),
+        original: Some(Arc::new(original)),
         wait,
         rest: arguments,
     })
@@ -314,6 +332,7 @@ impl Fleet {
         let Plan {
             booking,
             selection,
+            original,
             wait,
             rest,
         } = plan(arguments, self.physical, self.baseline.as_deref())
@@ -330,9 +349,13 @@ impl Fleet {
             return Ok(occupied);
         }
         if let (Some(short), Some(selection)) = (short, &selection) {
-            let selection = selection.clone();
+            let how = How {
+                rest,
+                install: None,
+                original,
+            };
             return self
-                .stand_in_line(devices, short, booking, selection, rest, cancel)
+                .stand_in_line(devices, short, booking, selection.clone(), how, cancel)
                 .await;
         }
         // Downloaded before the booking is made: a download that fails books nothing.
@@ -342,7 +365,6 @@ impl Fleet {
             Err(answer) => return *answer,
         };
         let stopped = || McpError::internal_error("Fleet reader stopped.", None);
-        let made_here = selection.is_some();
         let (client, id, token) = (self.client.clone(), booking.clone(), cancel.clone());
         let run = self.run.clone();
         let reserved = tokio::task::spawn_blocking(move || {
@@ -357,7 +379,7 @@ impl Fleet {
         let how = How {
             rest,
             install,
-            made_here,
+            original,
         };
         attach(&self.client, devices, booking, &receipt, how, cancel).await
     }
@@ -365,16 +387,34 @@ impl Fleet {
 
 /// How the device of a booking is attached.
 pub(super) struct How {
-    /// The fields of the call that no booking has.
+    /// Attach options and any original device choices.
     pub rest: Map<String, Value>,
     /// Installed once the device is held.
     pub install: Option<Install>,
-    /// The booking was made for this call, and ends when it cannot be attached.
-    pub made_here: bool,
+    /// Only a booking made for this call has known criteria and ends on a failed attach.
+    pub original: Option<Arc<Original>>,
 }
 
-/// The owner's optional build check is a constraint, never an instruction to install.
+/// A single pin keeps the revision the caller supplied. While waiting on a list,
+/// the hub can recognize a returning device and report its new revision.
 fn agrees(rest: &Map<String, Value>, receipt: &Value) -> bool {
+    if let Some(candidates) = rest.get("candidates") {
+        let waits = rest
+            .get("waitSeconds")
+            .or_else(|| receipt.get("waitSeconds"))
+            .and_then(Value::as_u64)
+            .is_some_and(|seconds| (1..=LONGEST_WAIT_SECONDS).contains(&seconds));
+        if !receipt["revision"].as_str().is_some_and(valid_session)
+            || !candidates.as_array().is_some_and(|list| {
+                list.iter().any(|one| {
+                    one["sessionId"] == receipt["sessionId"]
+                        && (one["revision"] == receipt["revision"] || waits)
+                })
+            })
+        {
+            return false;
+        }
+    }
     ["sessionId", "revision", "preloadBuildId"]
         .iter()
         .all(|field| {
@@ -384,6 +424,42 @@ fn agrees(rest: &Map<String, Value>, receipt: &Value) -> bool {
                     || receipt[*field] == *asked
             })
         })
+}
+
+/// Only the reserved device and its attach options can reach the device client.
+fn attachment(
+    mut rest: Map<String, Value>,
+    booking: &str,
+    receipt: &Value,
+) -> Result<Map<String, Value>, (Code, &'static str)> {
+    if !agrees(&rest, receipt) {
+        return Err((
+            Code::Changed,
+            "The session, revision or preloadBuildId differs from the booking. Nothing was attached or installed.",
+        ));
+    }
+    rest.remove("candidates");
+    rest.remove("waitSeconds");
+    for key in ["sessionId", "revision"] {
+        if !receipt[key].as_str().is_some_and(valid_session) {
+            return Err((
+                Code::HubTooOld,
+                "This hub does not say which device and revision a booking has. Update the hub.",
+            ));
+        }
+        rest.insert(key.into(), receipt[key].clone());
+    }
+    rest.insert("bookingId".into(), json!(booking));
+    if receipt["serviceTier"]["asked"].is_object() {
+        rest.insert(
+            "serviceTier".into(),
+            receipt["serviceTier"]["asked"].clone(),
+        );
+    }
+    if receipt["retention"].is_string() {
+        rest.insert("retention".into(), receipt["retention"].clone());
+    }
+    Ok(rest)
 }
 
 /// Attaches the device of a booking that has one.
@@ -398,38 +474,33 @@ pub(super) async fn attach(
     let How {
         rest,
         install,
-        made_here,
+        mut original,
     } = how;
-    if !agrees(&rest, receipt) {
-        return Ok(coded(
-            "The session, revision or preloadBuildId differs from the booking. Check get_booking before attaching. Nothing was installed.",
-            &Code::Changed.into(),
-        ));
-    }
-    if !receipt["sessionId"].as_str().is_some_and(valid_session) {
-        return Ok(coded(
-            "This hub does not say which device a booking has. Pass its sessionId and revision too.",
-            &Code::HubTooOld.into(),
-        ));
-    }
-    let mut attach = rest;
-    for key in ["sessionId", "revision"] {
-        attach.insert(key.into(), receipt[key].clone());
-    }
-    attach.insert("bookingId".into(), json!(booking));
-    let tier = receipt["serviceTier"]["asked"].is_object();
-    if tier {
-        attach.insert(
-            "serviceTier".into(),
-            receipt["serviceTier"]["asked"].clone(),
-        );
-    }
-    if receipt["retention"].is_string() {
-        attach.insert("retention".into(), receipt["retention"].clone());
-    }
-    let result = devices
-        .call_installing("connect_device", attach, install, cancel)
-        .await;
+    let made_here = original.is_some();
+    let checked = attachment(rest, &booking, receipt).and_then(|attach| {
+        if let Some(asked) = &original
+            && !fresh::same_terms(receipt, asked.tier.as_ref(), asked.keep_nothing)
+        {
+            return Err((
+                Code::Changed,
+                "The booking did not confirm the requested services and retention. No device was attached.",
+            ));
+        }
+        let wanted = original.as_ref().and_then(|asked| asked.criteria.baseline.as_deref());
+        let granted = fresh::granted_baseline(receipt, wanted).map_err(|reason| (Code::Changed, reason))?;
+        if let (Some(asked), Some(id)) = (&mut original, granted) {
+            Arc::make_mut(asked).confirmed_baseline = Some(id.to_owned());
+        }
+        Ok(attach)
+    });
+    let result = match checked {
+        Err((code, message)) => Ok(coded(message, &code.into())),
+        Ok(attach) => {
+            devices
+                .call_matching("connect_device", attach, install, original, cancel)
+                .await
+        }
+    };
     let held = matches!(&result, Ok(result) if result.is_error != Some(true));
     let client = client.clone();
     if !held {
@@ -445,7 +516,7 @@ pub(super) async fn attach(
     {
         devices.note_idle_limits(&page.to_string());
     }
-    result.map(|result| described(result, devices, &booking, receipt, tier))
+    result.map(|result| described(result, devices, &booking, receipt))
 }
 
 pub(super) async fn cancel_booking(client: Arc<HttpClient>, id: String) {
@@ -476,7 +547,6 @@ fn described(
     devices: &Devices,
     booking: &str,
     receipt: &Value,
-    tier: bool,
 ) -> CallToolResult {
     let ready = result
         .content
@@ -495,7 +565,7 @@ fn described(
         &mut ready["device"],
         devices.tools.iter().any(|tool| tool.name == "device_ports"),
     );
-    if tier {
+    if receipt["serviceTier"]["asked"].is_object() {
         ready["serviceTier"] = receipt["serviceTier"].clone();
         ready["next"] = json!(
             "Call boot_device: it starts the device in the service tier you asked for, and restarts one that runs in another."
@@ -560,6 +630,92 @@ mod tests {
                 let original = other.clone();
                 attached_metro(&mut other, ports);
                 assert_eq!(original, other);
+            }
+        }
+    }
+
+    #[test]
+    fn named_booking_rechecks_the_exact_pin_even_when_it_waited() {
+        let (id, revision) = ("a".repeat(43), "r".repeat(43));
+        let receipt = json!({"sessionId":id,"revision":revision});
+        for option in [
+            json!({"label":"One"}),
+            json!({"serviceTier":{"name":"lean"}}),
+        ] {
+            let mut request = receipt.as_object().unwrap().clone();
+            request.extend(option.as_object().unwrap().clone());
+            request.insert("waitSeconds".into(), json!(20));
+            request.insert(
+                "installUrl".into(),
+                json!("https://example.invalid/app.apk"),
+            );
+            let plan = plan(request, false, None).unwrap();
+            let selection = plan.selection.unwrap();
+            assert_eq!(selection["sessionId"], id);
+            assert_eq!(selection["revision"], revision);
+            assert!(selection.get("installUrl").is_none());
+            assert!(agrees(&plan.rest, &receipt));
+            // Even when the Mac returns under a new revision, a single named
+            // booking reports the original pair to its client.
+            for other in [
+                json!({"sessionId":"x".repeat(43),"revision":revision}),
+                json!({"sessionId":id,"revision":"y".repeat(43)}),
+                json!({"sessionId":id}),
+                json!({"revision":revision}),
+            ] {
+                assert!(!agrees(&plan.rest, &other), "{other}");
+                assert_eq!(
+                    attachment(plan.rest.clone(), &plan.booking, &other)
+                        .unwrap_err()
+                        .0,
+                    Code::Changed
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn named_booking_accepts_only_its_candidates_and_their_returning_devices() {
+        let primary = json!({"sessionId":"a".repeat(43),"revision":"r".repeat(43)});
+        let other = json!({"sessionId":"b".repeat(43),"revision":"s".repeat(43)});
+        let mut request = primary.as_object().unwrap().clone();
+        request.insert("alternatives".into(), json!([other]));
+        request.insert("label".into(), json!("Two"));
+        request.insert("routing".into(), json!("warm"));
+        for wait in [None, Some(0), Some(30)] {
+            if let Some(seconds) = wait {
+                request.insert("waitSeconds".into(), json!(seconds));
+            }
+            let plan = plan(request.clone(), false, None).unwrap();
+            assert_eq!(
+                plan.selection.unwrap()["candidates"],
+                json!([primary, other])
+            );
+            assert!(agrees(&plan.rest, &primary));
+            assert!(agrees(&plan.rest, &other));
+            let attach = attachment(plan.rest.clone(), &plan.booking, &other).unwrap();
+            assert_eq!(
+                Value::Object(attach),
+                json!({"sessionId":other["sessionId"],"revision":other["revision"],
+                    "bookingId":plan.booking})
+            );
+            let mut back = other.clone();
+            back["revision"] = json!("n".repeat(43));
+            assert_eq!(agrees(&plan.rest, &back), wait == Some(30));
+            // The hub reports its default wait only when none was specified.
+            back["waitSeconds"] = json!(30);
+            assert_eq!(agrees(&plan.rest, &back), wait != Some(0));
+            if wait != Some(0) {
+                let attach = attachment(plan.rest.clone(), &plan.booking, &back).unwrap();
+                assert_eq!(attach["revision"], back["revision"]);
+                assert_eq!(attach["sessionId"], other["sessionId"]);
+            }
+            back["sessionId"] = json!("x".repeat(43));
+            assert!(!agrees(&plan.rest, &back));
+            back["sessionId"] = other["sessionId"].clone();
+            for invalid in [Value::Null, json!("bad"), json!(17)] {
+                back["revision"] = invalid;
+                assert!(!agrees(&plan.rest, &back));
             }
         }
     }
