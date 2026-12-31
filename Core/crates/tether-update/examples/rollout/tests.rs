@@ -626,6 +626,60 @@ fn a_sibling_losing_consent_blocks_the_entire_switch() {
 }
 
 #[test]
+fn recovery_leaves_a_replacement_host_alone_after_a_sibling_stops() {
+    let mut sim = Simulation::new(Case::Success);
+    for _ in 0..50 {
+        sim.advance().unwrap();
+        if sim.services[1].drained && sim.services[2].drained {
+            break;
+        }
+    }
+    sim.pause();
+    assert_eq!(sim.control.rows[1].phase, Phase::Switching);
+    assert_eq!(sim.control.rows[2].phase, Phase::Switching);
+    sim.services[1].desired = false;
+    sim.services[2].generation += 1;
+    sim.services[2].staged = Some(b"replacement".to_vec());
+    let before = sim.services.clone();
+    sim.resume().unwrap();
+    let end = finish(sim);
+    assert_eq!(end.control.state, State::Stopped);
+    assert_eq!(end.control.rows[1].incident, Some(Incident::OperatorStop));
+    assert_eq!(end.control.rows[2].incident, Some(Incident::Changed));
+    assert_eq!(end.control.rows[2].phase, Phase::Quarantined);
+    assert_eq!(end.services, before);
+}
+
+#[test]
+fn recovery_leaves_a_replacement_host_alone_across_return_confirmation() {
+    for confirmed in [false, true] {
+        let mut sim = Simulation::new(Case::BatchFailure);
+        for _ in 0..70 {
+            sim.advance().unwrap();
+            if sim.services[1].operations.contains(&Operation::Restore) {
+                break;
+            }
+        }
+        assert_eq!(sim.services[1].rollback, Rollback::Returned);
+        if confirmed {
+            sim.confirm();
+            assert_eq!(sim.control.rows[1].phase, Phase::Restored);
+        }
+        sim.services[1].generation += 1;
+        sim.services[1].staged = Some(b"replacement".to_vec());
+        sim.services[1].rollback = Rollback::Eligible;
+        let replacement = sim.services[1].clone();
+        let end = finish(sim);
+        assert_eq!(end.control.state, State::Stopped);
+        assert_eq!(end.control.rows[1].phase, Phase::Quarantined);
+        assert_eq!(end.control.rows[1].incident, Some(Incident::Changed));
+        assert_eq!(end.services[1], replacement, "confirmed {confirmed}");
+        assert_eq!(end.control.rows[2].phase, Phase::Restored);
+        assert!(end.services[3].operations.is_empty());
+    }
+}
+
+#[test]
 fn a_stale_return_cannot_claim_recovery() {
     let mut sim = Simulation::new(Case::Health);
     for _ in 0..16 {
