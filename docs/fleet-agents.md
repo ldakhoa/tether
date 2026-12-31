@@ -148,6 +148,19 @@ free, and while every Mac is full the request waits in line. One call waits 45 s
 `waitSeconds`. An answer with `held: false` has the place in line and a `bookingId`; the next call
 with only that `bookingId` goes on waiting. The request leaves the line five minutes after the last
 call, or when the agent asks for another device.
+If several calls wait for the same request, only one receives the grant and its
+private links. The others can return `already_attached`. A refusal goes to
+every call still waiting. Cancelling a poll leaves the line for that request
+only. Other calls still waiting on it see `cancelled`. A later request keeps its
+place even if it asks for the same model.
+While this server has a pending request or an uncollected grant, it refuses
+a different `bookingId`. Finish or cancel the pending request first, or
+use another server to collect the other booking. You can still ask for
+another device by name to replace your wait. While the server gives up the old
+request and starts its replacement, a simultaneous connection can return
+`session_busy`. The same reply means the old request took too long to end.
+No new booking starts in that case. Wait for the change to finish and use
+the current booking ID to continue polling.
 
 ### What each Fleet client can do
 
