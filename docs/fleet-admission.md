@@ -187,6 +187,13 @@ device tokens across Macs. It uses the authenticated account and the device's re
 Changing a label or job metadata gives no extra capacity. Creating a device, attaching and
 cleaning up each count as part of one hold. Lowering a limit leaves existing holds alone.
 
+If a connection ends during cleanup, the device still counts while the same Mac
+lists the original session ID on that device. When the session disappears, a
+request waiting on another Mac can proceed. Disposable workers report a fresh
+session ID for each hold. The ID gives no access to the device. If an older
+host omits the ID, the hub cannot attribute the session to an account after
+the connection ends. The host still reports that device as busy.
+
 A request for a specific iPhone waits for that iPhone when the account has reached its iOS
 limit. A request that also names an eligible Android device can take that device instead.
 The [token reply](fleet-api.md#get-apiv1token) shows the three limits. The account slots

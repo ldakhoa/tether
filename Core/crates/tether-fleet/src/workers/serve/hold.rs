@@ -104,6 +104,8 @@ pub struct Standing {
 
 struct Hold {
     owner: String,
+    /// Public inventory reports identify this hold independently of its owner's key.
+    session: uuid::Uuid,
     began: Instant,
     /// In seconds since 1970.
     since: i64,
@@ -214,7 +216,7 @@ impl Holds {
             Stage::Held(hold) => Some(SessionSummary {
                 installation: None,
                 installation_event: None,
-                id: None,
+                id: Some(hold.session.to_string()),
                 state: SESSION_HELD.into(),
                 holder: HOLDER_AGENT.into(),
                 member: None,
@@ -332,6 +334,7 @@ impl Holds {
         let now = Instant::now();
         state.stage = Stage::Held(Hold {
             owner: owner.to_owned(),
+            session: uuid::Uuid::new_v4(),
             began: now,
             since: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -563,6 +566,33 @@ pub mod tests {
     use HoldRequest::{
         BeginFlowRestart, BeginFlowStart, Claim, Renew, VerifyBooted, VerifyShutdown,
     };
+
+    #[tokio::test]
+    async fn the_reported_session_identifies_one_hold_without_giving_access() {
+        let holds = Holds::new(parts());
+        assert!(holds.session().is_none());
+        assert_eq!(holds.ask("a", Claim), HoldAnswer::Granted);
+        let session = holds.session().unwrap();
+        let id = session.id.as_deref().expect("the hub can follow this hold");
+        assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 4);
+        assert!(is_refused(holds.ask(id, Claim)));
+        assert!(is_refused(holds.ask(id, Renew)));
+        holds.release("d".into(), id.into()).await;
+
+        // The hub sends its settings again on reconnect.
+        holds.set_grace(Duration::from_secs(120));
+        assert_eq!(holds.ask("a", Claim), HoldAnswer::Granted);
+        assert_eq!(holds.ask("a", Renew), HoldAnswer::Granted);
+        assert_eq!(holds.session().as_ref(), Some(&session));
+        holds.release("d".into(), "a".into()).await;
+        assert!(holds.session().is_none());
+
+        let replacement = Holds::new(parts());
+        assert_eq!(replacement.ask("a", Claim), HoldAnswer::Granted);
+        assert_ne!(replacement.session().unwrap().id.unwrap(), id);
+        replacement.tick(Instant::now() + Duration::from_secs(301));
+        assert!(replacement.session().is_none());
+    }
 
     #[tokio::test]
     async fn a_device_is_given_once() {

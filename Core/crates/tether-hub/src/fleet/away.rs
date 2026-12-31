@@ -574,8 +574,8 @@ impl Shared {
         let hosts = lock(&self.hosts);
         let held = hosts
             .values()
-            .flat_map(|host| host.agent_leases.values())
-            .filter(|slot| slot.owner().is_some_and(|name| name == owner))
+            .flat_map(LiveHost::claims)
+            .filter(|claim| claim.principal == owner)
             .count();
         let waiting = hosts
             .values()
