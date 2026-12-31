@@ -360,6 +360,29 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
     }
 }
 
+export async function checkMissingDevice(qa, until) {
+    // The toolbar is present while the Mac is still connecting. Wait for the
+    // linked device to be refused before opening the connected layout's picker.
+    try {
+        await until('missing target', () => qa.evaluate('document.querySelector("#stage-title")?.innerText === "Device Unavailable"'))
+        qa.run(['click', '#sidebar-show'])
+        await until('inventory after missing device link', () => qa.evaluate(`
+            document.querySelector('#sidebar-show')?.getAttribute('aria-expanded') === 'true'
+            && document.querySelector('#sidebar')?.innerText.includes('Fake iPhone') === true
+        `))
+        assert.ok(qa.evaluate('document.body.innerText.includes("Device Unavailable")'), 'missing device did not stay pinned')
+    } catch (cause) {
+        // Report only fixed flags. The page and its address can contain private data.
+        const flags = qa.evaluate(`({
+            missing: document.body.innerText.includes('Device Unavailable'),
+            expired: document.body.innerText.includes('No Longer Available'),
+            expanded: document.querySelector('#sidebar-show')?.getAttribute('aria-expanded') === 'true',
+            listed: document.querySelector('#sidebar')?.innerText.includes('Fake iPhone') === true,
+        })`)
+        throw new Error('Missing device link state ' + JSON.stringify(flags), { cause })
+    }
+}
+
 export async function checkMemberTabs({ origin, adminPassword, invite, busy, inspect, until, claim, replaceAgent, query, stopAgent, queueCI }) {
     const qa = browser()
     const admin = browser()
@@ -457,9 +480,7 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
             missing.search = '?device=removed-device' + (canvas ? '&build=12' : '')
             qa.evaluate('localStorage.setItem("tether.remote.canvasActive", "' + canvas + '"), true')
             qa.run(['open', missing.href])
-            qa.run(['click', '#sidebar-show'])
-            await until('inventory after missing device link', () => qa.evaluate('document.querySelector("#sidebar")?.innerText.includes("Fake iPhone") === true'))
-            assert.ok(qa.evaluate('document.body.innerText.includes("Device Unavailable")'), 'missing device did not stay pinned')
+            await checkMissingDevice(qa, until)
             assert.equal(qa.evaluate('localStorage.getItem("tether.remote.canvasActive")'), String(canvas))
             assert.equal(picture(), false)
             assert.equal(await busy(), false)
