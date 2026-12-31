@@ -154,6 +154,9 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
             let manual = status.routing == .manual
             status.proxyHost = status.proxyHost ?? (manual ? "192.168.1.20" : "127.0.0.1")
             status.proxyPort = status.proxyPort ?? 9090
+            if manual {
+                status.proxyCredentials = status.proxyCredentials ?? Self.sampleCredentials
+            }
             if manual, status.certificateDownloadURL == nil {
                 status.certificateDownloadURL = URL(string: "http://\(status.proxyHost ?? "192.168.1.20"):\(status.proxyPort ?? 9090)/")
             }
@@ -337,6 +340,16 @@ extension FakeNetworkCaptureService {
             }
         }
         for request in slowed { emit(request) }
+    }
+
+    /// What a made-up phone's proxy asks for.
+    public static let sampleCredentials = NetworkProxyCredentials(user: "tether", password: "kmvrthwpxbqd")
+
+    /// Shows capture on for a phone that is still to be set up by hand, with nothing recorded.
+    public func loadSamplePhoneSetup(for deviceID: DeviceID) {
+        setStatus(NetworkCaptureStatus(
+            deviceID: deviceID, isCapturing: true, routing: .manual, proxyHost: "192.0.2.4", proxyPort: 9300,
+            proxyCredentials: Self.sampleCredentials, certificateDownloadURL: URL(string: "http://192.0.2.4:9300/")))
     }
 
     public static func sampleRequests(for deviceID: DeviceID, startingAt start: Date) -> [NetworkRequest] {

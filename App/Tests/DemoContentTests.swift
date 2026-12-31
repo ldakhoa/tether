@@ -155,6 +155,20 @@ struct DemoDuoTests {
         }
     }
 
+    @Test func theRealIPhoneIsConnectedOnlyForTheNetworkSetup() async throws {
+        try await withDefaults(duo: false) { defaults in
+            defaults.set("setup", forKey: DemoLaunchState.networkModeKey)
+            #expect(DemoLaunchState.networkStartsOnProxy(options: Self.app, defaults: defaults))
+            let devices = try await DemoContent.backend(options: Self.app, defaults: defaults).devices()
+            let phone = try #require(devices.first { $0.id == Lakeside.phoneID })
+            #expect(phone.kind == .physical && phone.isBooted && phone.unavailabilityReason == nil)
+            defaults.set("proxy", forKey: DemoLaunchState.networkModeKey)
+            #expect(DemoLaunchState.networkStartsOnProxy(options: Self.app, defaults: defaults))
+            let others = try await DemoContent.backend(options: Self.app, defaults: defaults).devices()
+            #expect(others == Lakeside.devices())
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func theMirrorShowsTheDuosInnerScreenWhenItOpens() async throws {
         try await withDefaults(duo: true) { defaults in
