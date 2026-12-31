@@ -21,11 +21,12 @@ skills-only package has no hosted layout tools.
 - Codex reads the selected project and uses the Cloud SwiftUI compiler to build
   it. The compiler serves the app and its license notices on the Cloud computer.
   Tether reads that build, its name and identifier to show the right app.
-- The Tether browser and renderer exchange screen images, visible labels,
-  input and display settings on that computer. These may contain personal
-  information you put in the app. Use sample data when possible. The preview
-  connects over loopback. Anyone with access to the shared Cloud desktop can
-  see the screen.
+- The SwiftUI runner stays on the Cloud computer's loopback interface.
+  With an owner-only HTTP preview, OpenAI routes the Tether page, compiled
+  app, screen images, visible labels, input and display settings between
+  the Cloud computer and your signed-in browser. Use sample data when possible.
+  Ask for Desktop only to keep the viewer on loopback. Anyone with access
+  to the shared Cloud desktop can see a preview open there.
 - If you request agent access, processes running as your user on that computer
   can inspect and operate the selected browser simulator through a private
   socket. Stopping the Tether server ends that connection.

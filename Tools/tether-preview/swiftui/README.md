@@ -22,6 +22,12 @@ builds in `~/.cache/tether/swiftui-web`, or in the folder named by `TETHER_SWIFT
 
 ## From a cloud session
 
+In Codex Cloud with the built-in SwiftUI runner, prefer the
+[private Tether viewer](../README.md#open-a-private-preview-on-mobile).
+Give the owner an **Open in Tether** link after checking the portal. Keep
+the runner on loopback. Use Desktop if no owner-only link is available.
+For other Linux environments, follow the steps below.
+
 These steps are for a coding agent on Linux that was asked to build an app and launch it on Tether.
 They need no Mac, paired device, fleet invitation, plugin or Tether release. The first build can take
 15 minutes, so run it in the background and don't stop it early. The session must be able to reach github.com, registry.npmjs.org,
