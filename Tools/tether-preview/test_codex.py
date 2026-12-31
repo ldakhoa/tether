@@ -62,7 +62,8 @@ class CodexPreviewTests(unittest.TestCase):
             manifest = json.loads(plugin.read(package.MANIFEST))
             self.assertFalse({"mcpServers", "hooks", "apps"} & manifest.keys())
             self.assertIn("Preview my app in Tether.", manifest["interface"]["defaultPrompt"])
-            self.assertTrue(manifest["interface"]["privacyPolicyURL"].endswith("/codex-plugin/PRIVACY.md"))
+            self.assertEqual(manifest["interface"]["privacyPolicyURL"],
+                             "https://github.com/ldakhoa/tether/blob/main/Tools/tether-preview/codex-plugin/PRIVACY.md")
             plugin.extractall(self.plugin)
         return helper(self.skill)
 

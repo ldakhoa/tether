@@ -72,6 +72,8 @@ together. Remove the routing patch and its setup step once the pin includes it.
 Run the [layout tests](../layout-mcp/README.md#run-the-tests) and rebuild the
 archive. Check the publisher, support and policy links against
 the [plugin guidelines](https://developers.openai.com/plugins/plugin-guidelines).
+Before submitting, check that the [hosted policy](https://tethercli.space/preview/privacy.html)
+and [preview notes](PRIVACY.md) cover both the owner-only link and Desktop.
 Changes to the public plugin's skills or metadata require a new version.
 Upload the ZIP to the existing Tether Preview listing for
 [directory review and publication](https://developers.openai.com/plugins/deploy/submission).

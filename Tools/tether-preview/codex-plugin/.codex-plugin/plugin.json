@@ -96,7 +96,7 @@
         }
       },
       "publication": {
-        "release_notes": "Adds Tether simulator dimensions, Duo hinge transitions and read-only checks for clipping, overlap and caller-selected minimum control sizes. Includes optional measurement of visible browser controls for comparing both displays."
+        "release_notes": "Open a SwiftUI preview from a private Codex Cloud link while signed in as the environment owner. Fixes a 403 error and a loading delay when opening the viewer. Cloud Desktop remains available as a fallback. The optional layout tools are unchanged."
       }
     }
   }

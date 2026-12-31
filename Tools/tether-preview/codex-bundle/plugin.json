@@ -20,7 +20,7 @@
     "capabilities": ["SwiftUI preview", "Browser simulators"],
     "websiteURL": "https://tethercli.space/",
     "supportURL": "https://github.com/ldakhoa/tether/issues",
-    "privacyPolicyURL": "https://github.com/ldakhoa/tether/blob/c5d6363ee755f855a0648ac4fe43c4f33bb478b7/Tools/tether-preview/codex-plugin/PRIVACY.md",
+    "privacyPolicyURL": "https://github.com/ldakhoa/tether/blob/main/Tools/tether-preview/codex-plugin/PRIVACY.md",
     "defaultPrompt": [
       "Preview my app in Tether.",
       "Show my SwiftUI app on iPad in Tether.",
@@ -28,5 +28,12 @@
     ],
     "composerIcon": "./assets/icon.png",
     "logo": "./assets/icon.png"
+  },
+  "extensions": {
+    "com.openai": {
+      "publication": {
+        "release_notes": "Open a SwiftUI preview from a private Codex Cloud link while signed in as the environment owner. Fixes a 403 error and a loading delay when opening the viewer. Cloud Desktop remains available as a fallback."
+      }
+    }
   }
 }
