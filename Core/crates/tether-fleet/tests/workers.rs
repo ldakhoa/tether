@@ -50,6 +50,12 @@ sub emit { my ($e, %f) = @_; print STDERR "partial " if $b eq 'stderr'; my $s = 
 emit('supervision', version => '1');
 if ($b eq 'garbage') { print "not json\n"; print "x" x 70000, "\n"; print "[1,2]\n"; }
 my $gen = sprintf("%08X-0000-4000-8000-%012X", $$, time);
+if ($b eq 'linked_log') {
+  my $folder = dirname($o{'state-dir'});
+  link("$folder/current.log", "$folder/other.log") or die;
+  emit('pool_reserved', worker_generation => $gen, pool_slot => 1);
+  exit 0;
+}
 my ($n, $lock);
 # A worker without a device goes as far with one as its order file says, and waits there.
 my $order = "$me/order/$slot";
@@ -899,6 +905,26 @@ fn a_restarted_supervisor_follows_an_open_slot_and_the_device_it_makes() {
         W::states(s) == ["open"] && world.seen().len() == 2
     });
     assert_eq!(world.markers(), 0);
+}
+
+#[test]
+fn an_untrusted_final_log_cannot_turn_a_clean_exit_into_a_free_slot() {
+    let mut world = World::new(1, json!({}), json!([{"baseline": "phone@1", "ready": 1}]));
+    world.behave(1, "linked_log");
+    world.start();
+    let result = world.wait("worker exit", |status| {
+        world.root.join("state/slots/1/other.log").exists()
+            && matches!(
+                status["slots"][0]["reason"].as_str(),
+                Some("cleanup_unconfirmed" | "stopped_before_reserving" | "start_failed")
+            )
+    });
+    assert_eq!(W::states(&result), ["parked"]);
+    assert_eq!(result["slots"][0]["reason"], "cleanup_unconfirmed");
+    assert_eq!(world.markers(), 0);
+    assert_eq!(world.seen().len(), 1);
+    world.signal(0, "-TERM");
+    assert_eq!(world.wait_exit(0, Duration::from_secs(30)), Some(13));
 }
 
 #[test]

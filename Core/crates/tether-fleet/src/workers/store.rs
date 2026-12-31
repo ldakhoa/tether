@@ -1,16 +1,195 @@
 //! Private files and directories for the supervisor. Nothing here follows a link, and nothing is
 //! readable by group or others.
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use rustix::fs::{
-    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, flock, fstat, mkdirat, open, renameat,
-    unlinkat,
+    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, Stat, fchmod, flock, fstat, mkdirat,
+    open, openat, renameat, statat, unlinkat,
 };
 use rustix::io::Errno;
 use tether_fleet_client::worker::private_dir;
+
+const FILE_ERROR: &str = "Cannot read a private worker file.";
+
+fn single(info: &Stat) -> bool {
+    FileType::from_raw_mode(info.st_mode) == FileType::RegularFile
+        && info.st_nlink == 1
+        && info.st_uid == rustix::process::geteuid().as_raw()
+        && info.st_mode & 0o077 == 0
+}
+
+/// Hold a worker log or save request open while checking it. A worker appends
+/// through its descriptor, so never reopen a checked log by name for writing.
+pub(super) struct WorkerFile<'a> {
+    dir: OwnedFd,
+    parent: &'a Path,
+    name: &'a OsStr,
+    initial: Stat,
+    pub file: File,
+}
+
+impl<'a> WorkerFile<'a> {
+    pub fn open(path: &'a Path, writable: bool) -> Result<Option<Self>, String> {
+        let name = path.file_name().ok_or(FILE_ERROR)?;
+        let parent = path.parent().ok_or(FILE_ERROR)?;
+        let dir = private_dir(CWD, parent).map_err(|_| FILE_ERROR)?;
+        let mode = if writable {
+            OFlags::RDWR
+        } else {
+            OFlags::RDONLY
+        };
+        let fd = match openat(
+            &dir,
+            name,
+            mode | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(_) => return Err(FILE_ERROR.into()),
+        };
+        let initial = fstat(&fd).map_err(|_| FILE_ERROR)?;
+        if !single(&initial) {
+            return Err(FILE_ERROR.into());
+        }
+        Ok(Some(Self {
+            dir,
+            parent,
+            name,
+            initial,
+            file: File::from(fd),
+        }))
+    }
+
+    pub fn len(&self) -> u64 {
+        self.initial.st_size as u64
+    }
+
+    pub fn snapshot(&self, limit: u64) -> Result<Vec<u8>, String> {
+        if self.len() > limit {
+            return Err("A worker file is larger than expected.".into());
+        }
+        let mut bytes = vec![0; self.len() as usize];
+        self.file
+            .read_exact_at(&mut bytes, 0)
+            .map_err(|_| FILE_ERROR)?;
+        if !self.unchanged() {
+            return Err("A worker file changed during inspection.".into());
+        }
+        Ok(bytes)
+    }
+
+    pub fn missing(&self, other: &str) -> bool {
+        matches!(
+            statat(&self.dir, other, AtFlags::SYMLINK_NOFOLLOW),
+            Err(Errno::NOENT)
+        )
+    }
+
+    pub fn byte(&self, at: u64) -> std::io::Result<u8> {
+        let mut byte = [0];
+        self.file.read_exact_at(&mut byte, at)?;
+        Ok(byte[0])
+    }
+
+    fn same_file_and_size(&self) -> Option<Stat> {
+        let parent = private_dir(CWD, self.parent).ok()?;
+        let current = fstat(&parent).ok()?;
+        let opened = fstat(&self.dir).ok()?;
+        if current.st_dev != opened.st_dev || current.st_ino != opened.st_ino {
+            return None;
+        }
+        let entry = statat(&self.dir, self.name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        let old = &self.initial;
+        if entry.st_dev != old.st_dev || entry.st_ino != old.st_ino {
+            return None;
+        }
+        let now = fstat(&self.file).ok()?;
+        (single(&now) && now.st_size == old.st_size).then_some(now)
+    }
+
+    pub fn unchanged(&self) -> bool {
+        let old = &self.initial;
+        self.same_file_and_size().is_some_and(|now| {
+            now.st_mtime == old.st_mtime
+                && now.st_mtime_nsec == old.st_mtime_nsec
+                && now.st_ctime == old.st_ctime
+                && now.st_ctime_nsec == old.st_ctime_nsec
+        })
+    }
+
+    /// Truncating to zero would let the next append turn the tail of a discarded line
+    /// into a new event. Write the invalid JSON prefix first so even a restart between
+    /// the two operations cannot make that tail valid.
+    pub fn discard_partial(&self) -> Result<bool, String> {
+        let first = self.byte(0).map_err(|_| FILE_ERROR)?;
+        if !self.unchanged() {
+            return Ok(false);
+        }
+        if first != 0 {
+            self.file.write_all_at(&[0], 0).map_err(|_| FILE_ERROR)?;
+            // Our own write changed the times. Still refuse a replacement or append.
+            if self.same_file_and_size().is_none() {
+                return Ok(false);
+            }
+        }
+        self.file
+            .set_len(1)
+            .map_err(|_| "Cannot bound a worker log.")?;
+        Ok(true)
+    }
+
+    /// A writer moved the end or another file took the name. Leave both alone until the next poll.
+    pub fn clear(&self) -> Result<bool, String> {
+        if !self.unchanged() {
+            return Ok(false);
+        }
+        self.file
+            .set_len(0)
+            .map_err(|_| "Cannot bound a worker log.")?;
+        Ok(true)
+    }
+}
+
+/// Rotate only the two private logs in the same slot directory.
+pub(super) fn fresh_log(current: &Path, previous: &Path) -> Result<File, String> {
+    let parent = current.parent().ok_or(FILE_ERROR)?;
+    if previous.parent() != Some(parent) {
+        return Err(FILE_ERROR.into());
+    }
+    let dir = private_dir(CWD, parent).map_err(|_| FILE_ERROR)?;
+    let current = current.file_name().ok_or(FILE_ERROR)?;
+    let previous = previous.file_name().ok_or(FILE_ERROR)?;
+    let present = |name: &OsStr| match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(info) if single(&info) => Ok(true),
+        Err(Errno::NOENT) => Ok(false),
+        _ => Err(FILE_ERROR),
+    };
+    present(previous)?;
+    if present(current)? {
+        renameat(&dir, current, &dir, previous).map_err(|_| FILE_ERROR)?;
+    }
+    let mode = Mode::RUSR | Mode::WUSR;
+    let fd = openat(
+        &dir,
+        current,
+        OFlags::APPEND
+            | OFlags::WRONLY
+            | OFlags::CREATE
+            | OFlags::EXCL
+            | OFlags::NOFOLLOW
+            | OFlags::CLOEXEC,
+        mode,
+    )
+    .map_err(|_| FILE_ERROR)?;
+    fchmod(&fd, mode).map_err(|_| FILE_ERROR)?;
+    Ok(File::from(fd))
+}
 
 /// Reads a private regular file of at most `limit` bytes. `Ok(None)` when it does not exist.
 pub fn read_private(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {

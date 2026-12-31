@@ -58,6 +58,9 @@ pub struct Seen {
     pub supervision: bool,
     pub reserved: bool,
     pub provisioned: bool,
+    /// A followed worker has no exit status. Keep its confirmed creation failure for backoff.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub creation_failed: bool,
     pub started: bool,
     pub claimed: bool,
     pub retired: bool,
@@ -373,53 +376,171 @@ impl SlotRecord {
         self.event(event, &fields, now)
     }
 
+    // Older workers omitted identity fields. An explicit mismatch cannot
+    // authorize removal, either live or while recovering from the log.
+    fn same_place(&self, fields: &Map<String, Value>) -> bool {
+        let matches = |key: &str, expected: Option<&str>| {
+            fields.get(key).is_none_or(|value| {
+                value
+                    .as_str()
+                    .zip(expected)
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+            })
+        };
+        matches("worker_generation", self.generation.as_deref())
+            && matches("pool_slot", self.pool_slot.as_deref())
+            && fields.get("platform").is_none_or(|value| {
+                matches!(
+                    (value.as_str(), self.platform),
+                    (Some("ios"), Some(Platform::Ios)) | (Some("android"), Some(Platform::Android))
+                )
+            })
+    }
+
+    pub(super) fn same_device(&self, known: &str, asked: &str) -> bool {
+        if self.platform == Some(Platform::Ios) {
+            known.eq_ignore_ascii_case(asked)
+        } else {
+            known == asked
+        }
+    }
+
+    pub(super) fn matches_identity(&self, fields: &Map<String, Value>) -> bool {
+        self.same_place(fields)
+            && fields.get("device").is_none_or(|value| {
+                value
+                    .as_str()
+                    .zip(self.device.as_deref())
+                    .is_some_and(|(a, b)| self.same_device(a, b))
+            })
+    }
+
+    fn has_provisioned(&self) -> bool {
+        self.seen.provisioned || self.device.is_some() || self.provisioned_at.is_some()
+    }
+
+    // Keep the reservation, but never take a later line as proof of which device
+    // it made. The same rule applies when following this record after a restart.
+    fn disown_device(&mut self) {
+        self.device = None;
+        self.seen.provisioned = true;
+        self.seen.retired = false;
+        self.seen.unconfirmed = true;
+    }
+
+    pub(super) fn conflicting_provisioning(&self) -> bool {
+        self.seen.provisioned && self.seen.unconfirmed && self.device.is_none()
+    }
+
+    fn valid_slot(name: &str) -> bool {
+        (1..=super::marker::POOL_SLOTS).any(|n| n.to_string() == name)
+    }
+
+    // Open workers can withdraw before taking a place. A baseline worker only
+    // closes an unused place after reserving it, with both identity fields.
+    fn may_close(&self, fields: &Map<String, Value>) -> bool {
+        !self.seen.provisioned
+            && self.provisioned_at.is_none()
+            && self.device.is_none()
+            && !self.seen.claimed
+            && (self.creates
+                || (self.seen.reserved
+                    && self
+                        .generation
+                        .as_deref()
+                        .is_some_and(super::recover::is_uuid)
+                    && self.pool_slot.as_deref().is_some_and(Self::valid_slot)
+                    && fields.contains_key("worker_generation")
+                    && fields.contains_key("pool_slot")))
+    }
+
+    // A request for a device can go away before the order arrives. Swift then
+    // gives back its unused place and takes another, with a new generation.
+    // Use the target saved at spawn, even if the workers file has changed.
+    fn may_switch_platform(&self, generation: Option<&str>, slot: Option<&str>) -> bool {
+        let Some(id) = self.baseline.as_deref() else {
+            return false;
+        };
+        self.creates
+            && self.seen.reserved
+            && !self.seen.claimed
+            && !self.seen.retired
+            && !self.seen.unconfirmed
+            && id.strip_prefix("create-any-").is_some_and(|digest| {
+                digest.len() == 8
+                    && digest
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            && self
+                .recipe
+                .as_deref()
+                .is_none_or(|recipe| sandbox::baseline(recipe) == id)
+            && self.pool_slot.as_deref().is_some_and(Self::valid_slot)
+            && slot.is_some_and(Self::valid_slot)
+            && self
+                .generation
+                .as_deref()
+                .zip(generation)
+                .is_some_and(|(old, new)| {
+                    super::recover::is_uuid(old)
+                        && super::recover::is_uuid(new)
+                        && !old.eq_ignore_ascii_case(new)
+                })
+    }
+
     fn event(&mut self, event: &str, fields: &Map<String, Value>, now: u64) -> Option<Note> {
         let reported = || fields.get("reported_uptime_ns")?.as_str()?.parse().ok();
         let settled = matches!(self.state, State::Held | State::Retiring);
         match event {
             "supervision" => self.seen.supervision = true,
             "pool_reserved" => {
-                // A worker can give up a place and reserve another. A device it made at
-                // the previous place never proves ownership at the new one.
-                self.device = None;
-                self.seen.reserved = true;
-                self.generation = token(fields.get("worker_generation"), 64, |b| {
+                // A worker makes at most one device. Another reservation
+                // after that cannot transfer its ownership to a new place.
+                if self.has_provisioned() {
+                    self.disown_device();
+                    return None;
+                }
+                let generation = token(fields.get("worker_generation"), 64, |b| {
                     b.is_ascii_hexdigit() || b == b'-'
                 });
-                self.pool_slot = token(fields.get("pool_slot"), 2, |b| b.is_ascii_digit());
-                // A worker for either platform knows now which one it is.
-                if self.platform.is_none() {
+                let pool_slot = token(fields.get("pool_slot"), 2, |b| b.is_ascii_digit());
+                if self.platform.is_none()
+                    || self.may_switch_platform(generation.as_deref(), pool_slot.as_deref())
+                {
                     self.platform = match fields.get("platform").and_then(Value::as_str) {
                         Some("ios") => Some(Platform::Ios),
                         Some("android") => Some(Platform::Android),
-                        _ => None,
+                        _ => self.platform,
                     };
                 }
+                self.seen.retired = false;
+                self.seen.reserved = true;
+                self.generation = generation;
+                self.pool_slot = pool_slot;
                 if self.state == State::Open {
                     self.set(State::Provisioning, now, None);
                 }
             }
             "provisioned" => {
+                // An identical repeat neither starts another timer nor changes
+                // the slot's state. Two different devices cannot both be ours.
+                if self.has_provisioned() {
+                    if !fields.contains_key("device") || !self.matches_identity(fields) {
+                        self.disown_device();
+                    }
+                    return None;
+                }
+                if !self.same_place(fields) {
+                    self.disown_device();
+                    return None;
+                }
                 self.seen.provisioned = true;
+                self.seen.retired = false;
                 // It checks its folders and the place for its device before it makes one.
                 self.refused = None;
-                // Older events may omit these fields. An explicit mismatch must not
-                // authorize removal, whether read live or while recovering from a log.
-                let matches = |key: &str, expected: Option<&str>| {
-                    fields.get(key).is_none_or(|value| {
-                        value
-                            .as_str()
-                            .zip(expected)
-                            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-                    })
-                };
                 self.device = token(fields.get("device"), 128, |b| {
                     b.is_ascii_alphanumeric() || b == b'-'
-                })
-                .filter(|_| {
-                    !self.seen.reserved
-                        || (matches("worker_generation", self.generation.as_deref())
-                            && matches("pool_slot", self.pool_slot.as_deref()))
                 });
                 self.provisioned_at = Some(now);
                 let began = self.making_since();
@@ -474,8 +595,39 @@ impl SlotRecord {
                 self.retiring(now, event.trim_start_matches("worker_"));
             }
             "retiring" => self.retiring(now, "retiring"),
-            "retired" => {
+            "retired" | "slot_closed" => {
+                // An open worker can close before taking a place. The Swift
+                // worker includes its initial UUID even in that case.
+                let closed = event == "slot_closed";
+                let unused = closed
+                    && !self.seen.reserved
+                    && !self.seen.provisioned
+                    && self.generation.is_none()
+                    && self.pool_slot.is_none()
+                    && !fields.contains_key("pool_slot")
+                    && !fields.contains_key("device")
+                    && !fields.contains_key("platform")
+                    && fields
+                        .get("worker_generation")
+                        .and_then(Value::as_str)
+                        .is_some_and(super::recover::is_uuid);
+                if self.seen.unconfirmed
+                    || (!unused && !self.matches_identity(fields))
+                    || (closed && !self.may_close(fields))
+                {
+                    self.seen.retired = false;
+                    self.seen.unconfirmed = true;
+                    return None;
+                }
                 self.seen.retired = true;
+                if closed {
+                    if !self.creates
+                        && fields.get("rule").and_then(Value::as_str) == Some("creation_failed")
+                    {
+                        self.seen.creation_failed = true;
+                    }
+                    return None;
+                }
                 let began = self.retiring_at?;
                 return Some(Note::Took(Phase::Retiring, now.saturating_sub(began)));
             }
@@ -526,9 +678,10 @@ impl SlotRecord {
             }
             "root_rejected" => self.refused = Some(REFUSED_FOLDER.into()),
             "sandbox_rejected" => self.refused = Some(REFUSED_DEVICE_SET.into()),
-            // Nothing was made, or what was begun is gone and the pool slot is given back.
-            "slot_closed" => self.seen.retired = true,
-            "cleanup_unconfirmed" => self.seen.unconfirmed = true,
+            "cleanup_unconfirmed" => {
+                self.seen.retired = false;
+                self.seen.unconfirmed = true;
+            }
             "stopped" => self.seen.stopped = true,
             "error" => self.reason = Some("worker_error".into()),
             _ => {}
@@ -555,8 +708,8 @@ impl SlotRecord {
         stop_requested: bool,
         now: u64,
     ) -> Outcome {
-        let failed = exit.is_some_and(|code| code != 0);
-        let outcome = if marker_left {
+        let failed = self.seen.creation_failed || exit.is_some_and(|code| code != 0);
+        let outcome = if marker_left || self.seen.unconfirmed {
             Outcome::Parked(if self.seen.unconfirmed {
                 "cleanup_unconfirmed"
             } else {
@@ -567,7 +720,10 @@ impl SlotRecord {
                 used: self.seen.claimed,
                 failed,
                 crashed: self.seen.cause == Some(Cause::Crashed),
-                idle: !self.seen.claimed && self.seen.cause.is_none() && !stop_requested,
+                idle: !self.seen.creation_failed
+                    && !self.seen.claimed
+                    && self.seen.cause.is_none()
+                    && !stop_requested,
             }
         } else if !self.seen.reserved
             && !self.seen.provisioned
@@ -581,8 +737,6 @@ impl SlotRecord {
                 crashed: false,
                 idle: false,
             }
-        } else if self.seen.unconfirmed {
-            Outcome::Parked("cleanup_unconfirmed")
         } else if exit.is_none() {
             Outcome::Parked("lost_without_retirement")
         } else {
@@ -821,6 +975,77 @@ mod tests {
         assert_eq!(rec.platform, Some(Platform::Ios));
     }
 
+    const ANDROID_PLACE: &str = r#"{"event":"pool_reserved","platform":"android","worker_generation":"00000000-0000-4000-8000-00000000B001","pool_slot":"1"}"#;
+    const ANDROID_CLOSED: &str = r#"{"event":"slot_closed","platform":"android","worker_generation":"00000000-0000-4000-8000-00000000B001","pool_slot":"1"}"#;
+
+    fn waiting_for_an_order() -> SlotRecord {
+        // A stored slot from before the supervisor restarted. Swift took a
+        // place for an iOS order but has not made a device for it.
+        serde_json::from_str(
+            r#"{
+            "version":1,"state":"provisioning","creates":true,
+            "baseline":"create-any-0a1b2c3d","recipe":"create-any-0a1b2c3d",
+            "platform":"ios","generation":"00000000-0000-4000-8000-00000000A001",
+            "pool_slot":"1","seen":{"started":true,"reserved":true}
+        }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_waiting_worker_can_reserve_again_for_the_other_platform() {
+        let mut rec = waiting_for_an_order();
+        rec.apply(ANDROID_PLACE.as_bytes(), 3_000);
+        assert_eq!(rec.platform, Some(Platform::Android));
+        let mut unused = rec.clone();
+        unused.apply(ANDROID_CLOSED.as_bytes(), 4_000);
+        assert!(matches!(
+            unused.finish(None, false, false, 5_000),
+            Outcome::Freed { .. }
+        ));
+
+        let made = r#"{"event":"provisioned","platform":"android","worker_generation":"00000000-0000-4000-8000-00000000B001","pool_slot":"1","device":"Fleet-CI-00000000-0000-4000-8000-00000000B002"}"#;
+        let retired = made.replace("provisioned", "retired");
+        feed(&mut rec, &[made, &retired], 4_000);
+        assert!(matches!(
+            rec.finish(None, false, false, 5_000),
+            Outcome::Freed { .. }
+        ));
+    }
+
+    #[test]
+    fn only_a_new_place_for_a_flexible_unused_worker_can_change_platform() {
+        let mut fixed = open();
+        fixed.apply(RESERVED.as_bytes(), 2_000);
+        let mut invalid = waiting_for_an_order();
+        invalid.baseline = Some("create-any-0a1b2c3d@1".into());
+        let mut made = waiting_for_an_order();
+        made.apply(PROVISIONED.as_bytes(), 2_000);
+        for mut rec in [fixed, invalid, made] {
+            feed(&mut rec, &[ANDROID_PLACE, ANDROID_CLOSED], 3_000);
+            assert_eq!(rec.platform, Some(Platform::Ios));
+            assert_eq!(
+                rec.finish(None, false, false, 4_000),
+                Outcome::Parked("cleanup_unconfirmed")
+            );
+        }
+
+        // Neither a close alone nor a conflicting platform for the same
+        // generation proves that Swift gave back and took another place.
+        for reserve in [false, true] {
+            let mut rec = waiting_for_an_order();
+            if reserve {
+                rec.apply(ANDROID_PLACE.replace("B001", "a001").as_bytes(), 3_000);
+            }
+            rec.apply(ANDROID_CLOSED.replace("B001", "a001").as_bytes(), 3_000);
+            assert_eq!(rec.platform, Some(Platform::Ios));
+            assert_eq!(
+                rec.finish(None, false, false, 4_000),
+                Outcome::Parked("cleanup_unconfirmed")
+            );
+        }
+    }
+
     fn feed(rec: &mut SlotRecord, lines: &[&str], now: u64) -> Vec<Note> {
         lines
             .iter()
@@ -956,6 +1181,66 @@ mod tests {
     }
 
     #[test]
+    fn a_close_cannot_contradict_provisioning_even_without_a_readable_device_id() {
+        let close = RESERVED.replace("pool_reserved", "slot_closed");
+        for made in [
+            PROVISIONED,
+            r#"{"event":"provisioned"}"#,
+            r#"{"event":"provisioned","device":"other","pool_slot":"1"}"#,
+            r#"{"event":"claimed"}"#,
+        ] {
+            let mut rec = open();
+            feed(&mut rec, &[RESERVED, made, &close], 2_000);
+            assert_eq!(
+                rec.finish(None, false, false, 3_000),
+                Outcome::Parked("cleanup_unconfirmed"),
+                "{made}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_restart_does_not_turn_a_stop_or_a_withdrawal_into_a_creation_failure() {
+        let close = RESERVED.replace("pool_reserved", "slot_closed");
+        for (mut rec, stop) in [(record(), true), (open(), false)] {
+            feed(
+                &mut rec,
+                &[RESERVED, &close, r#"{"event":"stopped"}"#],
+                2_000,
+            );
+            let saved = serde_json::to_vec(&rec).unwrap();
+            let mut followed: SlotRecord = serde_json::from_slice(&saved).unwrap();
+            assert!(matches!(
+                followed.finish(None, false, stop, 3_000),
+                Outcome::Freed {
+                    failed: false,
+                    crashed: false,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn closing_a_failed_baseline_requires_the_original_reservation() {
+        let close = RESERVED.replace("pool_reserved", "slot_closed");
+        for line in [
+            r#"{"event":"slot_closed"}"#.to_owned(),
+            r#"{"event":"slot_closed","pool_slot":"2"}"#.to_owned(),
+            close.replace("A001", "A002"),
+            close.replace(r#""pool_slot":"2""#, r#""pool_slot":"1""#),
+        ] {
+            let mut rec = record();
+            feed(&mut rec, &[RESERVED, &line], 2_000);
+            assert_eq!(
+                rec.finish(Some(1), false, false, 3_000),
+                Outcome::Parked("cleanup_unconfirmed"),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
     fn a_drain_asks_an_open_slot_to_close_and_lets_a_device_for_a_booking_be_finished() {
         let mut rec = open();
         assert_eq!(drain_step(&rec, 3_000, 60_000, 3_000), DrainStep::Release);
@@ -971,8 +1256,8 @@ mod tests {
             &mut rec,
             &[
                 r#"{"event":"supervision","version":"1"}"#,
-                r#"{"event":"pool_reserved","worker_generation":"00000000-0000-0000-0000-00000000A001","pool_slot":"2"}"#,
-                r#"{"event":"provisioned","device":"00000000-0000-0000-0000-00000000A002","worker_generation":"x"}"#,
+                RESERVED,
+                r#"{"event":"provisioned","device":"00000000-0000-0000-0000-00000000A002","worker_generation":"00000000-0000-0000-0000-00000000a001","pool_slot":"2","platform":"ios"}"#,
             ],
             4_000,
         );
@@ -1007,6 +1292,157 @@ mod tests {
             }
         );
         assert_eq!(rec.state, State::Free);
+    }
+
+    #[test]
+    fn first_provisioning_cannot_change_the_reservation() {
+        for conflict in [
+            PROVISIONED.replace('}', r#","pool_slot":"1"}"#),
+            PROVISIONED.replace('}', r#","worker_generation":"x"}"#),
+            PROVISIONED.replace('}', r#","platform":"android"}"#),
+        ] {
+            let mut rec = record();
+            feed(&mut rec, &[RESERVED], 2_000);
+            assert_eq!(rec.apply(conflict.as_bytes(), 3_000), None, "{conflict}");
+            assert!(rec.conflicting_provisioning(), "{conflict}");
+            feed(&mut rec, &[PROVISIONED, r#"{"event":"retired"}"#], 4_000);
+            assert_eq!(
+                rec.finish(None, false, false, 5_000),
+                Outcome::Parked("cleanup_unconfirmed"),
+                "{conflict}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_provisioning_keeps_the_original_device_and_start_time() {
+        let mut rec = record();
+        feed(&mut rec, &[RESERVED, PROVISIONED], 2_000);
+        feed(&mut rec, &[r#"{"event":"started"}"#], 3_000);
+        let original = rec.clone();
+        let same = PROVISIONED.replace("A002", "a002");
+        assert!(feed(&mut rec, &[PROVISIONED, &same], 4_000).is_empty());
+        assert_eq!(rec, original);
+        feed(&mut rec, &[r#"{"event":"claimed"}"#], 4_100);
+        let held = rec.clone();
+        assert!(feed(&mut rec, &[PROVISIONED, &same], 4_500).is_empty());
+        assert_eq!(rec, held);
+        feed(&mut rec, &[r#"{"event":"retired"}"#], 5_000);
+        assert!(matches!(
+            rec.finish(None, false, false, 6_000),
+            Outcome::Freed { .. }
+        ));
+    }
+
+    #[test]
+    fn repeated_provisioning_cannot_transfer_ownership_after_a_restart() {
+        for conflict in [
+            PROVISIONED.replace("A002", "B002"),
+            PROVISIONED.replace('}', r#","pool_slot":"1"}"#),
+            PROVISIONED.replace('}', r#","worker_generation":"other"}"#),
+            PROVISIONED.replace('}', r#","platform":"android"}"#),
+            r#"{"event":"provisioned"}"#.to_owned(),
+            RESERVED.replace("A001", "B001"),
+        ] {
+            let mut rec = record();
+            feed(&mut rec, &[RESERVED, PROVISIONED, &conflict], 2_000);
+            assert_eq!(rec.device, None, "{conflict}");
+            let saved = serde_json::to_vec(&rec).unwrap();
+            let mut followed: SlotRecord = serde_json::from_slice(&saved).unwrap();
+            feed(
+                &mut followed,
+                &[PROVISIONED, r#"{"event":"retired"}"#],
+                3_000,
+            );
+            assert_eq!(followed.device, None, "{conflict}");
+            assert_eq!(
+                followed.finish(None, false, false, 4_000),
+                Outcome::Parked("cleanup_unconfirmed"),
+                "{conflict}"
+            );
+        }
+    }
+
+    #[test]
+    fn retirement_cannot_free_another_reservation_or_device() {
+        let legacy = r#"{"event":"retired"}"#;
+        for line in [
+            r#"{"event":"retired","worker_generation":"00000000-0000-0000-0000-00000000b001"}"#,
+            r#"{"event":"retired","pool_slot":"1"}"#,
+            r#"{"event":"retired","pool_slot":2}"#,
+            r#"{"event":"retired","device":"00000000-0000-0000-0000-00000000a003"}"#,
+            r#"{"event":"retired","platform":"android"}"#,
+            r#"{"event":"slot_closed","worker_generation":null}"#,
+            r#"{"event":"slot_closed"}"#,
+        ] {
+            let mut rec = record();
+            feed(&mut rec, &[RESERVED, PROVISIONED, line, legacy], 2_000);
+            assert!(!rec.seen.retired, "{line}");
+            assert_eq!(
+                rec.finish(Some(0), false, false, 3_000),
+                Outcome::Parked("cleanup_unconfirmed"),
+                "{line}"
+            );
+        }
+        let mut rec = record();
+        rec.platform = Some(Platform::Android);
+        feed(&mut rec, &[RESERVED, PROVISIONED], 2_000);
+        rec.device = Some("Fleet-CI-00000000-0000-4000-8000-00000000A002".into());
+        rec.apply(
+            br#"{"event":"retired","device":"Fleet-CI-00000000-0000-4000-8000-00000000a002"}"#,
+            2_500,
+        );
+        assert!(!rec.seen.retired);
+        assert!(matches!(
+            rec.finish(None, false, false, 3_000),
+            Outcome::Parked(_)
+        ));
+
+        let mut rec = record();
+        feed(&mut rec, &[RESERVED, PROVISIONED, legacy, RESERVED], 2_000);
+        assert!(!rec.seen.retired);
+        assert!(matches!(
+            rec.finish(None, false, false, 3_000),
+            Outcome::Parked(_)
+        ));
+    }
+
+    #[test]
+    fn a_conflicting_retirement_is_not_an_exit_before_reserving() {
+        for exit in [None, Some(0)] {
+            let mut rec = open();
+            rec.apply(br#"{"event":"retired","pool_slot":"2"}"#, 2_000);
+            rec.apply(br#"{"event":"stopped"}"#, 2_100);
+            assert_eq!(
+                rec.finish(exit, false, false, 3_000),
+                Outcome::Parked("cleanup_unconfirmed")
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_and_matching_retirements_still_free_their_slot() {
+        for line in [
+            r#"{"event":"retired"}"#,
+            r#"{"event":"retired","worker_generation":"00000000-0000-0000-0000-00000000a001","pool_slot":"2","platform":"ios","device":"00000000-0000-0000-0000-00000000a002"}"#,
+        ] {
+            let mut rec = record();
+            feed(&mut rec, &[RESERVED, PROVISIONED, line], 2_000);
+            assert!(rec.seen.retired, "{line}");
+            assert!(matches!(
+                rec.finish(None, false, false, 3_000),
+                Outcome::Freed { .. }
+            ));
+        }
+        let mut rec = open();
+        rec.apply(
+            br#"{"event":"slot_closed","worker_generation":"00000000-0000-4000-8000-00000000a001"}"#,
+            2_000,
+        );
+        assert!(matches!(
+            rec.finish(None, false, false, 3_000),
+            Outcome::Freed { .. }
+        ));
     }
 
     #[test]

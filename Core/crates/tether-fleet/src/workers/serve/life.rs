@@ -542,7 +542,7 @@ pub async fn live(worker: Worker) -> Result<(), String> {
     };
     let mut link = None;
     let lived = life.use_device(&mut link).await;
-    let ended = life.end().await;
+    let ended = life.end(lived.is_err()).await;
     if let Some(link) = link {
         link.event_outbox().drained(FLUSH).await;
         link.stop().await;
@@ -945,7 +945,7 @@ impl Life {
     }
 
     /// The one way out: the device goes, then its place, and only in that order.
-    async fn end(&mut self) -> Result<(), String> {
+    async fn end(&mut self, failed: bool) -> Result<(), String> {
         let device = self
             .story
             .device
@@ -990,7 +990,17 @@ impl Life {
                 self.story
                     .say("retired", &format!("Deleted {device}."), &fields);
             }
-            (Ok(()), None) => {}
+            (Ok(()), None) => {
+                // No device was provisioned. Only report the place returned once
+                // cleanup and release both succeeded, even when creation failed.
+                let fields: &[(&str, &str)] = if failed {
+                    &[("rule", "creation_failed")]
+                } else {
+                    &[]
+                };
+                self.story
+                    .say("slot_closed", "Released the unused worker slot.", fields);
+            }
             (Err(_), _) => self.story.say(
                 "cleanup_unconfirmed",
                 "Worker retirement unconfirmed. Inspect private state and any pool slot.",
