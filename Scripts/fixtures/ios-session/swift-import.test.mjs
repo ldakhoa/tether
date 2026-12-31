@@ -6,7 +6,7 @@ import test from 'node:test'
 import { checkSwiftImport } from './swift-import.mjs'
 
 // Exercise the order of review, replay and disposal without starting a simulator.
-function fixture(t, { edit, reuse, interrupt, changeCopy } = {}) {
+function fixture(t, { edit, reuse, interrupt, changeCopy, complete = false, afterReplay } = {}) {
     const directory = mkdtempSync(join(tmpdir(), 'swift-replay-'))
     t.after(() => rmSync(directory, { recursive: true, force: true }))
     const events = []
@@ -33,13 +33,13 @@ function fixture(t, { edit, reuse, interrupt, changeCopy } = {}) {
         ]
         mkdirSync(join(directory, '.tether/import'), { recursive: true })
         reports.forEach(({ test, report, checksum }, i) => {
-            const data = { source: { files: [file], test }, checksum }
+            const data = { source: { files: [file], test }, checksum, complete: false }
             if (steps[i]) data.draft = { steps: steps[i] }
             else data.items = [{ reason: 'unsupported-assertion', origin: { line } }]
             edit?.(data, i)
             writeFileSync(join(directory, report), JSON.stringify(data))
         })
-        return { exitCode: 1, output: JSON.stringify({ flows: reports }) }
+        return { exitCode: 1, output: JSON.stringify({ complete, flows: reports }) }
     }
     function start(binary, args) {
         assert.equal(binary, 'tether-fleet')
@@ -54,7 +54,11 @@ function fixture(t, { edit, reuse, interrupt, changeCopy } = {}) {
         const file = session === 'one' ? 'testEmptyFields.yaml' : 'testFreshForm.yaml'
         const text = readFileSync(new URL(file, import.meta.url), 'utf8')
         writeFileSync(join(directory, selected.verified), changeCopy ? changeCopy(text) : text)
-        return { exitCode: 0, output: JSON.stringify({ flows: [{ status: 'passed' }], promoted: selected.verified }) }
+        const result = {
+            exit_code: 0, flows: [{ status: 'passed', file: selected.report }], promoted: selected.verified,
+        }
+        afterReplay?.(result, directory, reports[2], session)
+        return { exitCode: 0, output: JSON.stringify(result) }
     }
     const run = () => checkSwiftImport({
         directory, target, start, control: {}, progress() {}, until: (_, done) => assert.ok(done()),
@@ -79,12 +83,53 @@ test('a missing check, a shared review or an unsupported draft stops before the 
     for (const edit of [
         (data, i) => { if (i === 1) data.draft.steps.pop() },
         (data, i) => { if (i === 1) data.checksum = '0'.repeat(64) },
+        (data, i) => { if (i === 2) data.complete = true },
         (data, i) => { if (i === 2) data.draft = { steps: [] } },
         (data, i) => { if (i === 2) data.items[0].origin.line = 1 },
     ]) {
         const { run, events } = fixture(t, { edit })
         await assert.rejects(run, { code: 'ERR_ASSERTION' })
         assert.deepEqual(events, [])
+    }
+})
+
+test('the mixed import stays incomplete', async t => {
+    const complete = fixture(t, { complete: true })
+    await assert.rejects(complete.run, /incomplete/)
+    assert.deepEqual(complete.events, [])
+})
+
+test('the unsupported method remains available only for manual review after each replay', async t => {
+    for (const session of ['one', 'two']) {
+        for (const change of ['replace', 'remove', 'promote', 'export']) {
+            const { run, events } = fixture(t, {
+                afterReplay(_, directory, manual, current) {
+                    if (current !== session) return
+                    const report = join(directory, manual.report)
+                    if (change === 'replace') writeFileSync(report, '{}')
+                    if (change === 'remove') rmSync(report)
+                    if (change === 'promote') writeFileSync(join(directory, manual.verified), 'steps: []')
+                    if (change === 'export') {
+                        mkdirSync(join(directory, '.tether/flows'), { recursive: true })
+                        writeFileSync(join(directory, '.tether/flows/SignInTests.' + manual.test + '.yaml'), 'steps: []')
+                    }
+                },
+            })
+            await assert.rejects(run, /manual review/)
+            assert.equal(events.includes('provision'), session === 'two')
+        }
+    }
+})
+
+test('a passing replay must name this report and confirm release before the next lease', async t => {
+    for (const afterReplay of [
+        result => { result.flows[0].file = 'another.report.json' },
+        result => { result.exit_code = 1 },
+        result => { result.release_unconfirmed = true },
+    ]) {
+        const { run, events } = fixture(t, { afterReplay })
+        await assert.rejects(run, /confirmed replay/)
+        assert.ok(!events.includes('provision'))
     }
 })
 

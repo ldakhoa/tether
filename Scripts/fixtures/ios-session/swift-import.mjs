@@ -23,7 +23,8 @@ async function reviewMethods(directory, start) {
     const draft = start('tether-fleet', ['flow', 'import', '--from', 'xcuitest', file, '--json'])
     await draft.done
     assert.equal(draft.exitCode, 1, 'The Swift proposals must need review')
-    const { flows } = JSON.parse(draft.output)
+    const { flows, complete } = JSON.parse(draft.output)
+    assert.equal(complete, false, 'The mixed import must remain incomplete')
     assert.deepEqual(flows.map(flow => flow.test), methods.map(([test]) => test))
     const reviews = methods.map(([test, steps], index) => {
         const { report } = flows[index]
@@ -31,7 +32,9 @@ async function reviewMethods(directory, start) {
         assert.equal(report, `.tether/import/${stem}.report.json`)
         const verified = `.tether/verified/${stem}.yaml`
         assert.ok(!existsSync(join(directory, verified)))
-        const review = JSON.parse(readFileSync(join(directory, report), 'utf8'))
+        const original = readFileSync(join(directory, report))
+        const review = JSON.parse(original.toString('utf8'))
+        assert.equal(review.complete, false)
         assert.equal(review.source.test, test)
         assert.deepEqual(review.source.files, [file])
         assert.match(review.checksum, /^[a-f0-9]{64}$/)
@@ -43,10 +46,17 @@ async function reviewMethods(directory, start) {
             assert.ok(review.items.some(item => item.reason === 'unsupported-assertion' &&
                 lines[item.origin.line - 1]?.trim() === 'XCTAssertFalse(app.staticTexts["sign_in_error"].exists)'))
         }
-        return { test, report, verified, checksum: review.checksum }
+        return { test, report, verified, flow: `.tether/flows/${stem}.yaml`, original, checksum: review.checksum }
     })
     assert.equal(new Set(reviews.map(one => one.checksum)).size, reviews.length)
     return reviews
+}
+
+function checkManual(directory, { report, original, flow, verified }) {
+    const path = join(directory, report)
+    const unchanged = existsSync(path) && readFileSync(path).equals(original)
+    assert.ok(unchanged && !existsSync(join(directory, flow)) && !existsSync(join(directory, verified)),
+        'Keep the unsupported method unchanged for manual review')
 }
 
 function archiveDemo(directory) {
@@ -81,6 +91,8 @@ async function replayMethod({ directory, origin, control, start, until, progress
     const result = JSON.parse(replay.output)
     assert.equal(result.flows.length, 1)
     assert.equal(result.flows[0].status, 'passed')
+    assert.ok(result.flows[0].file === report && result.exit_code === 0 && result.release_unconfirmed === undefined,
+        'Expected a confirmed replay of the reviewed report')
     assert.equal(result.promoted, verified)
     await retire()
     checkCopy(directory, review)
@@ -90,6 +102,7 @@ async function replayMethod({ directory, origin, control, start, until, progress
 export async function checkSwiftImport(options) {
     const { directory, start, uploadFixture, target, provision, progress, buildDemo = archiveDemo } = options
     const [empty, fresh, manual] = await reviewMethods(directory, start)
+    checkManual(directory, manual)
     progress('Checked both Swift proposals and the unsupported assertion before replay')
     const build = await uploadFixture(buildDemo(directory), 'LakesideDemo.app.zip')
     assert.ok(Number.isSafeInteger(build) && build > 0)
@@ -97,12 +110,12 @@ export async function checkSwiftImport(options) {
 
     await replayMethod(options, target, build, empty)
     assert.ok(!existsSync(join(directory, fresh.verified)))
-    assert.ok(!existsSync(join(directory, manual.verified)))
+    checkManual(directory, manual)
     const second = await provision()
     for (const key of ['name', 'sessionId', 'udid']) {
         assert.ok(target[key] && second[key] && second[key] !== target[key], 'Expected a new private iPhone')
     }
     await replayMethod(options, second, build, fresh)
     checkCopy(directory, empty)
-    assert.ok(!existsSync(join(directory, manual.verified)))
+    checkManual(directory, manual)
 }
