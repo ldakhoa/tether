@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tether_hub_link::baseline::private_dir;
 use tether_service::{Home, files};
 
-use crate::workers::config::{MAX_FILE, WorkersFile};
+use crate::workers::config::WorkersFile;
 use crate::workers::{marker, paths, store};
 
 pub(super) const FILE: &str = "join.json";
@@ -94,7 +94,10 @@ impl Folder {
         Ok(Some(Drain { pool, marker }))
     }
 
-    pub fn workers_for(&self, record: Option<&Record>) -> Result<Option<WorkersFile>, String> {
+    pub fn workers_for(
+        &self,
+        record: Option<&Record>,
+    ) -> Result<Option<(WorkersFile, Vec<u8>)>, String> {
         let path = self.workers();
         if std::fs::symlink_metadata(&path)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -104,7 +107,7 @@ impl Folder {
         let record = record.ok_or(
             "The workers file has no join record. Restore join.json before joining again.",
         )?;
-        let file = WorkersFile::load(&path)?;
+        let (file, bytes) = WorkersFile::load_with_source(&path)?;
         if file.hub != record.hub
             || file.pool != self.pool()
             || file.tokens != self.tokens()
@@ -112,7 +115,7 @@ impl Folder {
         {
             return Err("The workers file does not match this machine's join. Restore the original workers file first.".into());
         }
-        Ok(Some(file))
+        Ok(Some((file, bytes)))
     }
 
     pub fn for_leave(&self, record: &Record) -> Result<(WorkersFile, Layout), String> {
@@ -144,8 +147,7 @@ impl Folder {
                 return Err("The tokens folder has an entry with no host in join.json. Keep the tokens and check the join record before leaving.".into());
             }
         }
-        let file = self.workers_for(Some(record))?.ok_or(changed)?;
-        let workers = store::read_private(&self.workers(), MAX_FILE)?.ok_or(changed)?;
+        let (file, workers) = self.workers_for(Some(record))?.ok_or(changed)?;
         Ok((
             file,
             Layout {
