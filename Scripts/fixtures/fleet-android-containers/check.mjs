@@ -41,17 +41,11 @@ class Containers extends Fleet {
             { status: null })).text.trim()
     }
 
-    /// Through the worker's own adb server, which has the key.
-    adb(slot, args) {
-        const socket = join(this.state, 'slots', String(slot), 'daemon/FleetWorld/adb.sock')
-        return this.run(['adb', '-L', `localfilesystem:${socket}`, ...args], { env: this.workerEnv, status: null, seconds: 30 })
-    }
-
     async serial(slot) {
-        const { text } = await this.adb(slot, ['devices'])
-        const serial = /^(127\.0\.0\.1:\d+)\s+device$/m.exec(text)?.[1]
-        assert.ok(serial, `the worker's adb server has no device: ${text}`)
-        return serial
+        const { status, stdout } = await this.adb(slot, ['devices'])
+        const devices = [...stdout.matchAll(/^(127\.0\.0\.1:\d+)[ \t]+device\r?$/gm)]
+        assert.ok(status === 0 && devices.length === 1, 'expected one connected container in the worker slot')
+        return devices[0][1]
     }
 
     async setUp({ hub }) {
