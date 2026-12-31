@@ -31,6 +31,8 @@ interface ToolbarProps {
   pendingPosture?: Posture | null;
   capturingScreenshot: boolean;
   canRecord: boolean;
+  /** Fleet handles a second shortcut. The browser preview uses the Live shortcut. */
+  sessionRecordingShortcut: boolean;
   canGoBack: boolean;
   recording: boolean;
   recordingBusy: boolean;
@@ -93,6 +95,7 @@ export function Toolbar({
   pendingPosture = null,
   capturingScreenshot,
   canRecord,
+  sessionRecordingShortcut,
   canGoBack,
   recording,
   recordingBusy,
@@ -118,7 +121,7 @@ export function Toolbar({
   const flipFoldable = isAndroidFlip(device);
   const preparingRecording = recording && recordingStartedAt === null && onDiscardRecording !== undefined;
   const recordLabel = preparingRecording ? 'Cancel Recording' : recording ? 'Stop Recording'
-    : onDiscardRecording ? 'Start Recording' : 'Record Screen';
+    : sessionRecordingShortcut ? 'Start Recording' : 'Record Screen';
 
   const reason = posture && !posture.settable.length && !posture.angleSettable
     ? posture.unsupportedReason ?? 'This device can’t be folded from here.'
@@ -225,7 +228,7 @@ export function Toolbar({
         {!screenOnly && canRecord && (
           <MacTooltip
             label={recordLabel}
-            shortcut={onDiscardRecording ? SESSION_RECORD.symbols : SHORTCUTS.record.symbols}
+            shortcut={sessionRecordingShortcut ? SESSION_RECORD.symbols : SHORTCUTS.record.symbols}
             side="top"
           >
             <button
@@ -233,7 +236,7 @@ export function Toolbar({
               type="button"
               className="capsule-button record-button inline-flex items-center justify-center"
               aria-label={recordLabel}
-              aria-keyshortcuts={onDiscardRecording ? 'Meta+Shift+Y Meta+Alt+R' : 'Meta+Alt+R'}
+              aria-keyshortcuts={sessionRecordingShortcut ? 'Meta+Shift+Y Meta+Alt+R' : 'Meta+Alt+R'}
               aria-pressed={recording}
               data-recording={String(recording)}
               disabled={!(connected && device?.state === 'booted') || recordingBusy}
@@ -386,7 +389,7 @@ function PostureControls({
   return (
     <div
       id="posture-controls"
-      className="posture-controls relative flex flex-none items-center gap-0.5 ml-0.5 pl-1.5 border-l border-separator"
+      className="posture-controls relative flex flex-none items-center gap-0.5"
       role="group"
       aria-label="Posture"
       aria-describedby="posture-reason"

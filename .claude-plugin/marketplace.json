@@ -10,6 +10,11 @@
       "name": "tether",
       "source": "./Core/crates/tether-cli/skill",
       "description": "Drive iOS simulators, Android emulators and real devices through Tether's MCP server, skill and device-driving agent."
+    },
+    {
+      "name": "tether-preview",
+      "source": "./Tools/tether-preview/claude-plugin",
+      "description": "Try the SwiftUI app you are working on inside Tether, from a Claude Code cloud session and without a Mac."
     }
   ]
 }

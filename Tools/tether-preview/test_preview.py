@@ -1,0 +1,216 @@
+"""Checks at the two HTTP boundaries, without opening a port or needing a compiler."""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import preview
+
+
+PAGE = b"<html>app</html>"
+NOTICES = b"App notices\n"
+BUILD = hashlib.sha256(hashlib.sha256(PAGE).digest() + hashlib.sha256(NOTICES).digest()).hexdigest()
+
+
+def response(data, mime, status=200, policy=preview.SANDBOX):
+    headers = "Content-Type: %s\r\nContent-Length: %d\r\nContent-Security-Policy: %s" % (
+        mime, len(data), policy)
+    sock = Mock()
+    sock.makefile.return_value = io.BytesIO(
+        ("HTTP/1.1 %d Test\r\n%s\r\n\r\n" % (status, headers)).encode() + data)
+    reply = preview.http.client.HTTPResponse(sock)
+    reply.begin()
+    return reply
+
+
+class SwiftRunnerTests(unittest.TestCase):
+    @patch("preview.http.client.HTTPConnection")
+    def test_only_the_matching_viewer_and_notices_are_loaded(self, connect):
+        client = connect.return_value
+        client.getresponse.side_effect = [
+            response(PAGE, "text/html"), response(NOTICES, "text/plain"),
+            response(PAGE, "text/html"), response(b"Other notices", "text/plain"),
+        ]
+        self.assertEqual(preview.swift_snapshot(3211, BUILD), (PAGE, NOTICES))
+        self.assertEqual([call.args for call in connect.call_args_list], [("127.0.0.1", 3211)] * 2)
+        self.assertEqual([call.args for call in client.request.call_args_list],
+                         [("GET", "/simulator"), ("GET", "/licenses.txt")])
+        with self.assertRaisesRegex(ValueError, "different build"):
+            preview.swift_snapshot(3211, BUILD)
+
+    @patch("preview.http.client.HTTPConnection")
+    def test_bad_build_id_is_rejected_before_connecting(self, connect):
+        with self.assertRaisesRegex(ValueError, "build ID"):
+            preview.swift_snapshot(3211, "../other")
+        connect.assert_not_called()
+
+    @patch("preview.http.client.HTTPConnection")
+    def test_missing_notices_and_unexpected_responses(self, connect):
+        client = connect.return_value
+        client.getresponse.side_effect = [
+            response(PAGE, "text/html"), response(b"missing", "text/plain", status=404),
+            response(PAGE, "text/html", status=302), response(PAGE, "text/html", policy=""),
+            response(PAGE, "text/plain"),
+        ]
+        for message in ("/licenses.txt", "/simulator", "sandbox", "/simulator"):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                preview.swift_snapshot(3211, BUILD)
+
+
+class AppTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+
+    def test_simulator_presets_use_the_same_build_and_licenses(self):
+        bundle = Mock()
+        bundle.namelist.return_value = []
+        bundle.read.return_value = b"preview"
+        app = ("swift", "Rounds", BUILD, PAGE, preview.SANDBOX, NOTICES)
+        for device, model in ((None, None), ("iphone", "phone"), ("iphone-duo", "duo"), ("ipad", "tablet")):
+            with self.subTest(device=device):
+                files = preview.responses(bundle, app, None, device)
+                config = json.loads(files["/preview.json"][0])
+                self.assertEqual(config.get("device"), model)
+                self.assertEqual(config["build"], BUILD)
+                for path in ("/simulator", "/licenses.txt"):
+                    self.assertIs(files[f"/builds/{BUILD}{path}"], files[path])
+                    self.assertNotIn("/builds/" + "0" * 64 + path, files)
+        other = ("demo", "Lakeside", BUILD, PAGE, preview.HTML_POLICY, None)
+        files = preview.responses(bundle, other, None, "iphone-duo")
+        self.assertNotIn(f"/builds/{BUILD}/licenses.txt", files)
+
+    def test_html_is_one_regular_file(self):
+        page = self.folder / "Counter.html"
+        page.write_bytes(PAGE)
+        args = SimpleNamespace(swift_port=None, demo=False, html=page, name=None)
+        kind, name, _, content, policy, notices = preview.load_app(args, None)
+        self.assertEqual((kind, name, content, notices), ("html", "Counter", PAGE, None))
+        self.assertIn("wasm-unsafe-eval", policy)
+        self.assertIn("connect-src 'none'", policy)
+        args.html = self.folder / "Other.html"
+        args.html.symlink_to(page)
+        with self.assertRaises(OSError):
+            preview.load_app(args, None)
+        args.html = self.folder / "App.swift"
+        with self.assertRaisesRegex(ValueError, "HTML"):
+            preview.load_app(args, None)
+
+    @patch.dict(os.environ, {"CODEX_ENVIRONMENT_ID": "test"})
+    def test_off_machine_access_requires_current_matching_private_status(self):
+        self.assertIsNone(preview.portal_origin(None, 3000))
+        path = self.folder / "status"
+        portal = dict(protocol="http", port=3000, url="https://example.com")
+        status = dict(environment_id="test", observations_current=True, portals=[portal])
+        path.write_text(json.dumps(status))
+        path.chmod(0o600)
+        self.assertEqual(preview.portal_origin(path, 3000), portal["url"])
+        for changed in (dict(observations_current=False), dict(portals_error="offline"),
+                        dict(environment_id="another"), dict(portals=[portal, portal]),
+                        dict(portals=[dict(portal, url="http://example.com")]),
+                        dict(portals=[dict(portal, port=3333)])):
+            path.write_text(json.dumps(dict(status, **changed)))
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                preview.portal_origin(path, 3000)
+        path.write_text(json.dumps(status))
+        path.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "private"):
+            preview.portal_origin(path, 3000)
+        path.chmod(0o600)
+        os.utime(path, (1, 1))
+        with self.assertRaisesRegex(ValueError, "fresh"):
+            preview.portal_origin(path, 3000)
+
+    def request(self, path, head=False, host="localhost:3000", review=None, token="test",
+                origin="http://localhost:3000", screens=None, screen_token=""):
+        server = SimpleNamespace(hosts={"localhost:3000": "http://localhost:3000", "preview.example": "https://preview.example"},
+                                 reviews=self.folder,
+                                 screens=screens, screen_token="screen",
+                                 build=BUILD, review_token="test", files={"/simulator": (PAGE, "text/html", preview.SANDBOX)})
+        method, body = ("HEAD" if head else "GET", b"") if review is None else ("POST", json.dumps(review).encode())
+        raw = (f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n"
+               f"X-Tether-Review: {token}\r\nX-Tether-Screen: {screen_token}\r\n"
+               f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n")
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(raw.encode() + body)
+        preview.PreviewHandler(sock, ("127.0.0.1", 3000), server)
+        reply = b"".join(c.args[0] for c in sock.sendall.call_args_list)
+        return int(reply.split()[1]), reply.partition(b"\r\n\r\n")[2]
+
+    def test_cancelled_display_response_is_not_retried(self):
+        screen = Mock()
+        screen.request.return_value = (b"frame", "image/jpeg")
+        raw = (b"POST /screen HTTP/1.1\r\nHost: localhost:3000\r\nOrigin: http://localhost:3000\r\n"
+               b"X-Tether-Screen: screen\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+        server = SimpleNamespace(hosts={"localhost:3000": "http://localhost:3000"},
+                                 files={}, screens=screen, screen_token="screen")
+        for failure in ([BrokenPipeError()], [None, ConnectionResetError()]):
+            with self.subTest(failure=failure):
+                sock = Mock()
+                sock.makefile.return_value = io.BytesIO(raw)
+                sock.sendall.side_effect = failure
+                preview.PreviewHandler(sock, ("127.0.0.1", 3000), server)
+                self.assertEqual(sock.sendall.call_count, len(failure))
+
+    def test_only_selected_content_is_available(self):
+        self.assertEqual(self.request("/simulator?device=tablet"), (200, PAGE))
+        self.assertEqual(self.request("/simulator", head=True), (200, b""))
+        self.assertEqual(self.request("/builds/other/simulator", head=True), (404, b""))
+        self.assertEqual(self.request("/simulator", host="example.com")[0], 403)
+        for path in ("/app.wasm", "/config.json", "/../preview.py", "/ws", "/reviews"):
+            self.assertEqual(self.request(path)[0], 404)
+
+    def test_display_commands_only_reach_the_live_provider_on_the_original_page(self):
+        screen = Mock()
+        screen.request.return_value = (b"frame", "image/jpeg")
+        body = {"build": BUILD, "action": "frame"}
+        self.assertEqual(self.request("/screen", review=body)[0], 404)
+        self.assertEqual(self.request("/screen", review=body, screens=screen)[0], 403)
+        args = dict(review=body, screens=screen, screen_token="screen")
+        self.assertEqual(self.request("/agent", **args)[0], 404)
+        self.assertEqual(self.request("/screen", origin="null", **args)[0], 403)
+        self.assertEqual(self.request("/screen", host="example.com", **args)[0], 403)
+        screen.request.assert_not_called()
+        self.assertEqual(self.request("/screen", **args), (200, b"frame"))
+        screen.request.assert_called_once_with(body)
+        screen.request.side_effect = RuntimeError("app content")
+        self.assertEqual(self.request("/screen", **args), (503, b""))
+
+    def test_only_loopback_can_watch_tabs_and_a_busy_watch_can_retry(self):
+        screen = Mock()
+        body = dict(action="watch", build=BUILD, tab="a" * 32)
+        args = dict(review=body, screens=screen, screen_token="screen")
+        self.assertEqual(self.request("/screen", review=body, screens=screen)[0], 403)
+        self.assertEqual(self.request("/screen", host="preview.example",
+                                      origin="https://preview.example", **args)[0], 403)
+        screen.watch.assert_not_called()
+        screen.watch.side_effect = [True, False]
+        self.assertEqual(self.request("/screen", **args), (204, b""))
+        self.assertEqual(self.request("/screen", **args), (202, b""))
+        screen.request.assert_not_called()
+
+    def test_review_needs_the_origin_token_and_build_and_stays_private(self):
+        report = {"build": BUILD, "notes": [{"text": "Undo the last item", "shapes": []}]}
+        for change in (dict(token="other"), dict(origin="null"), dict(origin="https://example.com")):
+            self.assertEqual(self.request("/reviews", review=report, **change)[0], 403)
+        for invalid in (dict(report, build="other"), dict(report, notes=[]), dict(report, notes=[1])):
+            self.assertEqual(self.request("/reviews", review=invalid)[0], 400)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        with patch("builtins.print"):
+            status, body = self.request("/reviews", review=report)
+        self.assertEqual(status, 201)
+        file = self.folder / json.loads(body)["file"]
+        self.assertEqual(json.loads(file.read_text()), report)
+        self.assertEqual(file.stat().st_mode & 0o077, 0)
+        self.assertEqual(self.request("/" + file.name)[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

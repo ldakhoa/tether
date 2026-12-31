@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tether Preview"
+  short_description: "Preview SwiftUI on the Cloud desktop"
+  default_prompt: "Use $preview to open my SwiftUI app in Tether on iPhone Duo."

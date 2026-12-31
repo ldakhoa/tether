@@ -7,6 +7,25 @@ import type { InstalledAppEntry } from '../lib/tools.ts';
 import { MacContextMenu, MacMenu, MacMenuItem, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 
+const BADGE_PALETTE = [
+  'bg-[#ff2d55] text-white',
+  'bg-[#0a84ff] text-white',
+  'bg-[#30d158] text-white',
+  'bg-[#ff9f0a] text-white',
+  'bg-[#5e5ce6] text-white',
+  'bg-[#64d2ff] text-black/85',
+  'bg-[#bf5af2] text-white',
+  'bg-[#ffd60a] text-black/85',
+] as const;
+
+export function appBadgeStyle(key: string): string {
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+  }
+  return BADGE_PALETTE[Math.abs(hash) % BADGE_PALETTE.length];
+}
+
 export interface AppRowProps {
   app: InstalledAppEntry;
   badgeClass: string;
@@ -18,6 +37,7 @@ export interface AppRowProps {
   onLaunch: () => void;
   onQuit: () => void;
   onCopyID: () => void;
+  copyIDLabel?: string;
   /** Left out when the app's preferences cannot be read. */
   onUserDefaults?: () => void;
   /** Left out when the app's files cannot be read. */
@@ -40,6 +60,7 @@ export function AppRow({
   onLaunch,
   onQuit,
   onCopyID,
+  copyIDLabel,
   onUserDefaults,
   onDataContainer,
   onUninstall,
@@ -52,7 +73,7 @@ export function AppRow({
   const launchLabel = app.running ? 'Relaunch' : 'Launch';
   const menu = (
     <>
-      <MacMenuItem label={isAndroid ? 'Copy Package Name' : 'Copy Bundle Identifier'} onClick={onCopyID} />
+      <MacMenuItem label={copyIDLabel ?? (isAndroid ? 'Copy Package Name' : 'Copy Bundle Identifier')} onClick={onCopyID} />
       {onUserDefaults && <MacMenuItem label="User Defaults…" onClick={onUserDefaults} />}
       {onDataContainer && <MacMenuItem label="App Data Container…" onClick={onDataContainer} />}
       {onNotifications && <MacMenuItem label="Delivered Notifications…" onClick={onNotifications} />}

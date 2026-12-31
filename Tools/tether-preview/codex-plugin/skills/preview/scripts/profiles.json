@@ -1,0 +1,42 @@
+{
+  "revision": "1486e8d21eb1feff8e958e8bd8ab94387b2f09bd",
+  "profiles": {
+    "duo-inner": {
+      "width": 951,
+      "height": 669,
+      "orientation": "landscapeRight"
+    },
+    "duo-cover": {
+      "width": 466,
+      "height": 678,
+      "orientation": "portrait"
+    },
+    "iphone-portrait": {
+      "width": 402,
+      "height": 874,
+      "orientation": "portrait"
+    },
+    "iphone-landscape": {
+      "width": 874,
+      "height": 402,
+      "orientation": "landscapeRight"
+    },
+    "ipad-portrait": {
+      "width": 820,
+      "height": 1180,
+      "orientation": "portrait"
+    },
+    "ipad-landscape": {
+      "width": 1180,
+      "height": 820,
+      "orientation": "landscapeRight"
+    }
+  },
+  "postures": {
+    "closed": 0,
+    "halfOpen": 130,
+    "open": 180
+  },
+  "coverMax": 20,
+  "innerMin": 40
+}

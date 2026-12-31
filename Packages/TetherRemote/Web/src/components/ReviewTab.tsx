@@ -106,6 +106,112 @@ const STATUS_STYLE: Record<ReviewNoteStatus, { label: string; cls: string }> = {
   needsUser: { label: 'Needs you', cls: 'bg-amber-500/15 text-amber-400' },
 };
 
+export function DraftNotes({
+  notes, selectedNoteId, submitting, onSelectNote, onStartAddRegion, onDeleteNote,
+  hint = 'Click an element or drag on the frozen screen to add a note.',
+}: Pick<ReviewTabProps, 'notes' | 'selectedNoteId' | 'submitting' | 'onSelectNote' | 'onStartAddRegion' | 'onDeleteNote'>
+  & { hint?: string }) {
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pb-2">
+      {notes.length === 0 ? (
+        <div className="py-10 px-3 text-center text-[12px] text-secondary">
+          {hint}
+        </div>
+      ) : (
+        notes.map((note) => {
+          const isSelected = selectedNoteId === note.id;
+          const row = (
+            <div className="group relative">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => onSelectNote(note.id)}
+                className={`w-full text-left px-2.5 py-2 rounded-[11px] transition-colors ${
+                  isSelected
+                    ? 'bg-accent/18 ring-1 ring-accent/65'
+                    : 'bg-hover hover:bg-pressed'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  <span
+                    className="grid place-items-center w-[17px] h-[17px] rounded-full text-[10px] font-bold text-white flex-none mt-0.5"
+                    style={{ backgroundColor: note.shapes[0]?.color ?? DEFAULT_REVIEW_COLOR }}
+                  >
+                    {note.number}
+                  </span>
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center gap-1.5 h-[20px] pr-11">
+                      <span className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold ${KIND_STYLE[note.kind]}`}>
+                        {NOTE_KIND_LABEL[note.kind]}
+                      </span>
+                      {note.shapes.length > 1 && (
+                        <span className="text-[10px] text-secondary">{note.shapes.length} regions</span>
+                      )}
+                      {note.shapes.length === 1 && note.shapes[0]?.kind === 'text' && (
+                        <span className="text-[10px] text-secondary">Text</span>
+                      )}
+                    </div>
+                    <div className={`text-[12px] leading-snug break-words ${note.text ? 'text-primary' : 'text-secondary'}`}>
+                      {note.text || 'Click again or press ⏎ to add note…'}
+                    </div>
+                    {note.elements.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {note.elements.map((el, idx) => (
+                          <span
+                            key={elementKey(el, idx)}
+                            className="px-1.5 py-0.5 rounded bg-pressed font-mono text-[9.5px] text-primary/90 truncate max-w-full"
+                          >
+                            {elementChipTitle(el)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </button>
+              <div
+                className={`absolute top-2 right-2 flex items-center gap-0.5 transition-opacity pointer-coarse:opacity-100 pointer-coarse:pointer-events-auto ${
+                  isSelected
+                    ? 'opacity-100 pointer-events-auto'
+                    : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto'
+                }`}
+              >
+                <button
+                  type="button"
+                  title="Edit Note (⏎)"
+                  disabled={submitting}
+                  className="grid place-items-center w-5 h-5 rounded text-secondary hover:text-primary"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectNote(note.id, true);
+                  }}
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+                <DestructiveButton icon={Trash2} className="size-5! [&>svg]:size-3"
+                  aria-label="Delete Note" title="Delete Note (⌫)"
+                  disabled={submitting}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteNote(note.id);
+                  }} />
+              </div>
+            </div>
+          );
+          return (
+            <MacContextMenu key={note.id} trigger={row}>
+              <MacMenuItem label="Edit Note" disabled={submitting} onClick={() => onSelectNote(note.id, true)} />
+              <MacMenuItem label="Add Another Region" disabled={submitting} onClick={() => onStartAddRegion(note.id)} />
+              <MacMenuSeparator />
+              <MacMenuItem label="Delete Note" disabled={submitting} destructive onClick={() => onDeleteNote(note.id)} />
+            </MacContextMenu>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
 export function ReviewTab({
   device,
   callTool,
@@ -489,103 +595,8 @@ export function ReviewTab({
           </span>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pb-2">
-          {notes.length === 0 ? (
-            <div className="py-10 px-3 text-center text-[12px] text-secondary">
-              Click an element or drag on the frozen screen to add a note.
-            </div>
-          ) : (
-            notes.map((note) => {
-              const isSelected = selectedNoteId === note.id;
-              const row = (
-                <div className="group relative">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => onSelectNote(note.id)}
-                    className={`w-full text-left px-2.5 py-2 rounded-[11px] transition-colors ${
-                      isSelected
-                        ? 'bg-accent/18 ring-1 ring-accent/65'
-                        : 'bg-hover hover:bg-pressed'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2">
-                      <span
-                        className="grid place-items-center w-[17px] h-[17px] rounded-full text-[10px] font-bold text-white flex-none mt-0.5"
-                        style={{ backgroundColor: note.shapes[0]?.color ?? DEFAULT_REVIEW_COLOR }}
-                      >
-                        {note.number}
-                      </span>
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <div className="flex items-center gap-1.5 h-[20px] pr-11">
-                          <span className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold ${KIND_STYLE[note.kind]}`}>
-                            {NOTE_KIND_LABEL[note.kind]}
-                          </span>
-                          {note.shapes.length > 1 && (
-                            <span className="text-[10px] text-secondary">{note.shapes.length} regions</span>
-                          )}
-                          {note.shapes.length === 1 && note.shapes[0]?.kind === 'text' && (
-                            <span className="text-[10px] text-secondary">Text</span>
-                          )}
-                        </div>
-                        <div className={`text-[12px] leading-snug break-words ${note.text ? 'text-primary' : 'text-secondary'}`}>
-                          {note.text || 'Click again or press ⏎ to add note…'}
-                        </div>
-                        {note.elements.length > 0 && (
-                          <div className="flex flex-wrap gap-1 pt-0.5">
-                            {note.elements.map((el, idx) => (
-                              <span
-                                key={elementKey(el, idx)}
-                                className="px-1.5 py-0.5 rounded bg-pressed font-mono text-[9.5px] text-primary/90 truncate max-w-full"
-                              >
-                                {elementChipTitle(el)}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </button>
-                  <div
-                    className={`absolute top-2 right-2 flex items-center gap-0.5 transition-opacity ${
-                      isSelected
-                        ? 'opacity-100 pointer-events-auto'
-                        : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      title="Edit Note (⏎)"
-                      disabled={submitting}
-                      className="grid place-items-center w-5 h-5 rounded text-secondary hover:text-primary"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectNote(note.id, true);
-                      }}
-                    >
-                      <Pencil className="w-3 h-3" />
-                    </button>
-                    <DestructiveButton icon={Trash2} className="size-5! [&>svg]:size-3"
-                      aria-label="Delete Note" title="Delete Note (⌫)"
-                      disabled={submitting}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteNote(note.id);
-                      }} />
-                  </div>
-                </div>
-              );
-              return (
-                <MacContextMenu key={note.id} trigger={row}>
-                  <MacMenuItem label="Edit Note" disabled={submitting} onClick={() => onSelectNote(note.id, true)} />
-                  <MacMenuItem label="Add Another Region" disabled={submitting} onClick={() => onStartAddRegion(note.id)} />
-                  <MacMenuSeparator />
-                  <MacMenuItem label="Delete Note" disabled={submitting} destructive onClick={() => onDeleteNote(note.id)} />
-                </MacContextMenu>
-              );
-            })
-          )}
-        </div>
+        <DraftNotes notes={notes} selectedNoteId={selectedNoteId} submitting={submitting}
+          onSelectNote={onSelectNote} onStartAddRegion={onStartAddRegion} onDeleteNote={onDeleteNote} />
 
         <div className="max-h-[70%] overflow-y-auto pt-2 pb-2.5 border-t border-separator space-y-2">
           {selectedNoteId && (

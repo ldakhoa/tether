@@ -3,12 +3,11 @@
 // filters) & Diagnostic Reports, App Actions (Push/Permissions/Relaunch), Accessibility Audit, Web
 // Views and Network.
 
-import { Check, Copy, Plus } from 'lucide-react';
-import { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Plus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { copyText } from '../lib/saving.ts';
-import { MacContextMenu, MacMenuItem } from '../ui/MacMenu.tsx';
-import type { KeyboardEvent, ReactNode, SyntheticEvent } from 'react';
-import { inspectorFocus, restoreInspectorFocus } from '../lib/inspectorFocus.ts';
+import { LogFilters, LogList } from './LogList.tsx';
+import { Inspector } from './Inspector.tsx';
 import type { Connection } from '../lib/connection.ts';
 import { appHint } from '../lib/appUpload.ts';
 import type { AppInstall } from './AppInstall.tsx';
@@ -27,21 +26,18 @@ import type {
 } from '../types.ts';
 import {
   LOG_SECONDS,
-  TABS,
+  inspectorTabs,
   availableTabs,
   canReadReports,
   callToolMessage,
   filterLogs,
   parseApps,
   replyText,
-  shortTime,
   type InstalledAppEntry as InstalledApp,
-  type LogEntry,
 } from '../lib/tools.ts';
 import { MacFilterField, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
-import { MacSwitch } from '../ui/MacSwitch.tsx';
-import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
+import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { AccessibilityTab } from './AccessibilityTab.tsx';
 import { AppActions } from './AppActions.tsx';
 import type { SessionStatus } from '../lib/sessionStatus.ts';
@@ -55,12 +51,11 @@ import { FleetReview } from './FleetReview.tsx';
 import { Icon } from './Icon.tsx';
 import { NetworkTab } from './NetworkTab.tsx';
 import { WebViewsTab } from './WebViewsTab.tsx';
-import { forPeople } from '../lib/wording.ts';
 import {
   appScopeOptions, appsInList, canUninstall, canClearAppData, canInspectNotifications, clearAppDataPrompt, isDeveloperApp, uninstalledMessage, uninstallWaitingMessage,
 } from '../lib/apps.ts';
 import type { AppScope } from '../lib/apps.ts';
-import { AppRow } from './AppRow.tsx';
+import { AppRow, appBadgeStyle } from './AppRow.tsx';
 import { UserDefaultsView } from './UserDefaultsView.tsx';
 import { AppFilesView } from './AppFilesView.tsx';
 import { NotificationsView } from './NotificationsView.tsx';
@@ -79,40 +74,6 @@ const REPORT_SECTIONS = [
   { value: 'logs', label: 'Logs' },
   { value: 'diagnostics', label: 'Reports' },
 ] as const;
-
-const LOG_LEVEL_OPTIONS = [
-  { value: 'debug', label: 'Debug' },
-  { value: 'info', label: 'Info' },
-  { value: 'notice', label: 'Notice' },
-  { value: 'error', label: 'Error' },
-  { value: 'fault', label: 'Fault' },
-] as const;
-
-const LOG_WINDOW_OPTIONS = [
-  { value: '60', label: '1 min' },
-  { value: '300', label: '5 min' },
-  { value: '900', label: '15 min' },
-  { value: '1800', label: '30 min' },
-] as const;
-
-const BADGE_PALETTE = [
-  'bg-[#ff2d55] text-white',
-  'bg-[#0a84ff] text-white',
-  'bg-[#30d158] text-white',
-  'bg-[#ff9f0a] text-white',
-  'bg-[#5e5ce6] text-white',
-  'bg-[#64d2ff] text-black/85',
-  'bg-[#bf5af2] text-white',
-  'bg-[#ffd60a] text-black/85',
-] as const;
-
-function appBadgeStyle(key: string): string {
-  let hash = 0;
-  for (let i = 0; i < key.length; i += 1) {
-    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
-  }
-  return BADGE_PALETTE[Math.abs(hash) % BADGE_PALETTE.length];
-}
 
 function readStorage(key: string) {
   try {
@@ -135,59 +96,6 @@ export class StaleReply extends Error {
     super('Stale reply');
     this.name = 'StaleReply';
   }
-}
-
-interface InspectorProps {
-  fleet: boolean;
-  shown: boolean;
-  label: string;
-  children: ReactNode;
-}
-
-class Inspector extends Component<InspectorProps, unknown, Element | null> {
-  override getSnapshotBeforeUpdate(previous: InspectorProps) {
-    return previous.fleet ? inspectorFocus(document) : null;
-  }
-
-  override componentDidUpdate(_previous: InspectorProps, _state: unknown, focused: Element | null) {
-    restoreInspectorFocus(document, focused);
-  }
-
-  override render() {
-    const { label, shown, children } = this.props;
-    return <aside id="tools" className="inspector" aria-label={label} hidden={!shown}>{children}</aside>;
-  }
-}
-
-// One menu for the log, even for a long stream. Snapshot the text before
-// opening it, since Follow can replace the clicked line while the menu is up.
-function LogContextMenu({ lines, onCopy, children }: {
-  lines: readonly LogEntry[];
-  onCopy: (text: string) => void;
-  children: ReactNode;
-}) {
-  const [text, setText] = useState('');
-  function rememberLine(event: SyntheticEvent<HTMLDivElement>) {
-    const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-log-index]') : null;
-    const selection = window.getSelection();
-    if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)
-      && event.currentTarget.contains(selection.focusNode) && (!row || selection.containsNode(row, true))) {
-      setText(selection.toString());
-    } else {
-      setText(row ? lines[Number(row.dataset.logIndex)]?.text ?? '' : '');
-    }
-  }
-  const list = (
-    <div className="mac-card inspector-list flex flex-1 flex-col min-h-0 overflow-hidden"
-      onContextMenuCapture={rememberLine} onTouchStartCapture={rememberLine}>
-      {children}
-    </div>
-  );
-  return (
-    <MacContextMenu trigger={list}>
-      <MacMenuItem label="Copy" disabled={!text} onClick={() => onCopy(text)} />
-    </MacContextMenu>
-  );
 }
 
 interface ToolsPanelProps {
@@ -232,12 +140,6 @@ interface ToolsPanelProps {
   review?: ToolsPanelReviewProps | null;
 }
 
-interface VisibleInspectorTab {
-  id: string;
-  title: string;
-  icon: string;
-}
-
 export function ToolsPanel({
   control,
   offeredTools,
@@ -280,36 +182,9 @@ export function ToolsPanel({
   const hasLogs = toolNames.has('read_logs');
   const hasReports = canReadReports(toolNames);
 
-  // Build ordered inspector tabs: Settings, Info (always when a device is selected),
-  // Apps, Reports, App Actions, Accessibility, Web Views, Network.
-  const hasSelection = Boolean(selectedDevice);
-  const visibleTabs = useMemo<VisibleInspectorTab[]>(() => {
-    const list: VisibleInspectorTab[] = [];
-    const byId = new Map(TABS.map((t) => [t.id, t]));
-    const pushTool = (id: string) => {
-      if (!toolTabIds.includes(id)) return;
-      const spec = byId.get(id);
-      if (!spec) return;
-      const title = id === 'logs' && !hasReports ? 'Logs' : spec.title;
-      list.push({ id: spec.id, title, icon: spec.icon });
-    };
-    if (reviewBuildId !== null) list.push({ id: 'build-review', title: 'Build Review', icon: 'review' });
-    pushTool('settings');
-    if (hasSelection) {
-      list.push({ id: 'info', title: 'Info', icon: 'info' });
-    }
-    pushTool('apps');
-    pushTool('logs');
-    pushTool('actions');
-    pushTool('accessibility');
-    pushTool('webviews');
-    pushTool('network');
-    // Last, as on the Mac (Agent, then Review).
-    if (agentsAvailable) list.push({ id: 'agent', title: 'Agent', icon: 'sparkle' });
-    pushTool('review');
-    return list;
-  }, [toolTabIds, hasReports, hasSelection, agentsAvailable, reviewBuildId]);
-
+  const visibleTabs = useMemo(() => inspectorTabs(toolTabIds, {
+    hasSelection: Boolean(selectedDevice), hasReports, agentsAvailable, buildReview: reviewBuildId !== null,
+  }), [toolTabIds, hasReports, selectedDevice, agentsAvailable, reviewBuildId]);
   const tabIds = useMemo(() => visibleTabs.map((t) => t.id), [visibleTabs]);
   const [preferredTab, setPreferredTab] = useState(() => readStorage(TAB_KEY) ?? 'settings');
   const [reviewSelected, setReviewSelected] = useState(true);
@@ -350,7 +225,6 @@ export function ToolsPanel({
 
   const generationRef = useRef(0);
   const logsListRef = useRef<HTMLOListElement>(null);
-  const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const deviceScopeRef = useRef<string | null>(null);
 
   const deviceId = device?.id;
@@ -517,17 +391,6 @@ export function ToolsPanel({
     writeStorage(TAB_KEY, id);
   }
 
-  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    const directions: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
-    const step = directions[event.key];
-    if (!step) return;
-    event.preventDefault();
-    const index = tabIds.indexOf(activeTab);
-    const next = tabIds[(index + step + tabIds.length) % tabIds.length];
-    showTab(next);
-    tabButtonRefs.current[next]?.focus();
-  }
-
   async function handleAppAction(tool: 'launch_app' | 'terminate_app', app: InstalledApp) {
     const key = `${tool}:${app.bundleId}`;
     setBusyApps((prev) => new Set(prev).add(key));
@@ -574,53 +437,8 @@ export function ToolsPanel({
   const needsRunningDevice = activeTab !== 'info' && activeTab !== 'agent' && activeTab !== 'build-review';
 
   return (
-    <Inspector fleet={logHold !== 'direct'} shown={shown} label={reviewBuildId === null ? 'Debugging tools' : 'Build review and debugging tools'}>
-      {onResizeStart && (
-        <div
-          className="resize-handle resize-handle-left"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize inspector"
-          onPointerDown={onResizeStart}
-        />
-      )}
-
-      <MacTooltipGroup disabled={!shown}>
-      {/* A scrollable glass surface paints into a sibling canvas. Anchor both
-          to the centered header when the inspector grows past the tab width. */}
-      <header className="relative isolate flex h-[52px] w-[calc(100%-1rem)] max-w-[366px] flex-none self-center items-center">
-        <div
-          className="capsule w-full min-w-0 gap-0 overflow-x-auto no-scrollbar"
-          role="tablist"
-          aria-label="Inspector"
-        >
-          {visibleTabs.map((tab) => {
-            const selected = tab.id === activeTab;
-            return (
-              <MacTooltip key={tab.id} label={tab.title}>
-                <button
-                  ref={(el) => { tabButtonRefs.current[tab.id] = el; }}
-                  id={`tab-${tab.id}`}
-                  type="button"
-                  className="grid flex-1 place-items-center min-w-6 h-7 p-0 border-0 rounded-full bg-transparent text-secondary hover:bg-hover hover:text-primary aria-selected:bg-pressed aria-selected:text-primary transition-colors"
-                  role="tab"
-                  data-tab={tab.id}
-                  aria-controls={`panel-${tab.id}`}
-                  aria-selected={selected}
-                  aria-label={tab.title}
-                  tabIndex={selected ? 0 : -1}
-                  onClick={() => showTab(tab.id)}
-                  onKeyDown={handleTabKeyDown}
-                >
-                  <Icon name={tab.icon} className="icon size-4" />
-                </button>
-              </MacTooltip>
-            );
-          })}
-        </div>
-      </header>
-      </MacTooltipGroup>
-
+    <Inspector fleet={logHold !== 'direct'} shown={shown} label={reviewBuildId === null ? 'Debugging tools' : 'Build review and debugging tools'}
+      visibleTabs={visibleTabs} activeTab={activeTab} showTab={showTab} onResizeStart={onResizeStart}>
       {reviewBuildId !== null && <section id="panel-build-review" role="tabpanel" aria-labelledby="tab-build-review"
         hidden={activeTab !== 'build-review'} className="inspector-panel flex min-h-0 flex-1 flex-col px-2">
         <FleetReview key={reviewBuildId} buildId={reviewBuildId} active={shown && activeTab === 'build-review'} uploadRevision={uploadRevision} />
@@ -847,56 +665,10 @@ export function ToolsPanel({
           <div className="flex flex-1 flex-col gap-2 min-h-0" hidden={!logsActive}>
             {logsActive && canReadLogs && <LogProcess key={logScope} build={reviewProcess} selected={logProcess} lines={logs}
               onSelect={(process) => setSelection({ scope: logScope, process })} />}
-            <div className="inspector-bar flex flex-none items-center gap-1.5">
-              <MacFilterField
-                id="logs-filter"
-                value={logsFilter}
-                placeholder="Filter logs"
-                ariaLabel="Filter log lines"
-                onChange={setLogsFilter}
-                accessory={(
-                  <MacSelect
-                    variant="popup"
-                    ariaLabel="Minimum log level"
-                    value={logsLevel}
-                    options={LOG_LEVEL_OPTIONS}
-                    onValueChange={setLogsLevel}
-                  />
-                )}
-              />
-              <MacTooltip label={logCopy === 'copied' ? 'Copied' : 'Copy Visible Logs'}>
-                <button
-                  type="button"
-                  aria-label="Copy visible logs"
-                  disabled={!filteredLogs.length}
-                  onClick={() => void copyLogs(filteredLogs.map(line => line.text).join('\n'))}
-                  className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
-                >
-                  {logCopy === 'copied'
-                    ? <Check className="w-3.5 h-3.5 text-success" strokeWidth={2.2} aria-hidden />
-                    : <Copy className="w-3.5 h-3.5" strokeWidth={1.85} aria-hidden />}
-                </button>
-              </MacTooltip>
-            </div>
-
-            <div className="flex flex-none items-center gap-1.5 pl-1">
-              <MacSelect
-                variant="popup"
-                ariaLabel="Log time window"
-                value={logsWindow}
-                options={LOG_WINDOW_OPTIONS}
-                onValueChange={setLogsWindow}
-              />
-              <div className="flex flex-none items-center gap-1.5 ml-auto text-[11px] text-secondary">
-                <span>Follow</span>
-                <MacSwitch
-                  id="logs-follow"
-                  ariaLabel="Follow logs"
-                  checked={logsFollow}
-                  onCheckedChange={setLogsFollow}
-                />
-              </div>
-            </div>
+            <LogFilters
+              logsFilter={logsFilter} setLogsFilter={setLogsFilter} logsLevel={logsLevel} setLogsLevel={setLogsLevel}
+              logsWindow={logsWindow} setLogsWindow={setLogsWindow} logsFollow={logsFollow} setLogsFollow={setLogsFollow}
+              logCopy={logCopy} filteredLogs={filteredLogs} copyLogs={copyLogs} />
 
             {buildLogs && (frameworkCount > 0 || showFrameworks) && (
               <button type="button" className="self-start px-1 text-[11px] text-accent hover:underline"
@@ -904,70 +676,12 @@ export function ToolsPanel({
                 {showFrameworks ? 'Hide' : 'Show'} {frameworkCount} framework {frameworkCount === 1 ? 'line' : 'lines'}
               </button>
             )}
-            <LogContextMenu key={deviceId} lines={filteredLogs} onCopy={copyLogs}>
-              <ol
-                ref={logsListRef}
-                id="logs-list"
-                tabIndex={logHold === 'direct' ? undefined : 0}
-                className="flex-1 min-h-0 m-0 p-1.5 overflow-auto thin-scroll list-none font-mono text-[10.5px] leading-relaxed select-text divide-y divide-separator"
-                aria-label="Log lines"
-                onScroll={handleLogsScroll}
-              >
-                {filteredLogs.length === 0 && !logsBusy && (
-                  <li className="px-2.5 py-6 text-center font-sans text-[11.5px] text-secondary">
-                    {waitingForBuild ? 'Reading the build…' : logHold === null ? 'Hold this device to read logs.'
+            <LogList key={deviceId} filteredLogs={filteredLogs} copyLogs={copyLogs}
+              logsListRef={logsListRef} tabIndex={logHold === 'direct' ? undefined : 0}
+              handleLogsScroll={handleLogsScroll} logsBusy={logsBusy} logsActive={logsActive}
+              buildLogs={buildLogs} empty={waitingForBuild ? 'Reading the build…' : logHold === null ? 'Hold this device to read logs.'
                       : frameworkCount ? 'Only framework lines match.'
-                      : logsFilter ? 'No matching log lines.' : 'No recent log lines.'}
-                  </li>
-                )}
-                {logsActive && filteredLogs.map((line, index) => (
-                  line.note ? (
-                    <li
-                      key={`note-${index}`}
-                      className="py-1 px-1 text-secondary italic whitespace-pre-wrap break-words"
-                      data-log-index={index} data-note="true"
-                    >
-                      {forPeople(line.text)}
-                    </li>
-                  ) : line.event ? (
-                    <li key={`${line.time}-${index}`} data-log-index={index} data-event={line.event} title={line.text}
-                      className="flex items-center gap-2 py-1.5 px-1 text-secondary tabular-nums">
-                      <span className="text-tertiary">{shortTime(line.time)}</span>
-                      <span className="font-sans font-medium">{line.message} · PID {line.pid}</span>
-                      <span aria-hidden="true" className="h-px flex-1 bg-separator" />
-                    </li>
-                  ) : (
-                    <li
-                      key={`${line.time}-${index}`}
-                      className="py-1 px-1 whitespace-pre-wrap break-words"
-                      data-log-index={index} data-level={line.level}
-                      title={line.time}
-                    >
-                      {buildLogs && line.pid !== undefined && line.pid !== filteredLogs[index - 1]?.pid && (
-                        <div className="py-1 font-sans text-secondary font-medium tabular-nums">{line.process} · PID {line.pid}</div>
-                      )}
-                      <span className="text-tertiary tabular-nums">{shortTime(line.time)}</span>
-                      {' '}
-                      <span className="text-secondary font-medium">
-                        {line.subsystem ? `${line.process} (${line.subsystem})` : line.process}
-                      </span>
-                      {' '}
-                      <span
-                        className={
-                          line.level === 'error' || line.level === 'fault'
-                            ? 'text-error'
-                            : line.level === 'warning'
-                              ? 'text-warning'
-                              : 'text-primary'
-                        }
-                      >
-                        {line.message}
-                      </span>
-                    </li>
-                  )
-                ))}
-              </ol>
-            </LogContextMenu>
+                      : logsFilter ? 'No matching log lines.' : 'No recent log lines.'} />
 
             <footer className="inspector-footer flex flex-none items-center gap-2 min-h-[36px] mt-auto -mx-3 pl-3.5 pr-2 py-1 border-t border-separator">
               <span className="inspector-status flex-1 min-w-0 text-[11px] text-secondary break-words">

@@ -186,18 +186,14 @@ export function drawFramedScreenshot(
     context.stroke();
   }
 
-  if (layout.hinge && layout.hingeKind) {
+  // An open foldable's crease crosses its screen, so nothing is drawn there.
+  if (layout.hinge && layout.hingeKind !== 'crease') {
     const hinge = layout.hinge;
-    if (layout.hingeKind === 'crease') {
-      context.fillStyle = 'rgb(0 0 0 / 0.28)';
-      context.fillRect(hinge.x, hinge.y, hinge.width, hinge.height);
-    } else {
-      const round = Math.min(hinge.width, hinge.height) / 2;
-      context.beginPath();
-      context.roundRect(hinge.x, hinge.y, hinge.width, hinge.height, [round, round, round, round]);
-      context.fillStyle = colors.metalBottom;
-      context.fill();
-    }
+    const round = Math.min(hinge.width, hinge.height) / 2;
+    context.beginPath();
+    context.roundRect(hinge.x, hinge.y, hinge.width, hinge.height, [round, round, round, round]);
+    context.fillStyle = colors.metalBottom;
+    context.fill();
   }
 }
 

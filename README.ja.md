@@ -35,6 +35,8 @@
 
 Fleet に招待された方は、インストールせずに[ブラウザから参加](docs/team-simulators.md#join-your-team)できます。
 
+**Mac がない場合は、** クラウドの Codex や Claude Code に、SwiftUI のアプリやゲームを作って Tether で開くよう頼めます。ブラウザで動くので、Mac、接続したデバイス、ダウンロード、Fleet は不要です。[エージェント向けの手順](Tools/tether-preview/swiftui/README.md#from-a-cloud-session)
+
 Tether for Mac には **macOS 26 以降を搭載した Apple シリコン Mac** が必要です。[Tether をダウンロード](https://github.com/ldakhoa/tether/releases/latest)して「アプリケーション」にドラッグするか、Homebrew でインストールします。
 
 ```sh
@@ -142,6 +144,7 @@ Fleet では通常、Mac で iOS シミュレータを実行します。別途�
 - **レイアウトを試す。** 文字サイズを変えたり、iPhone Duo シミュレータを折りたたんだり、ビューを 3D で調べたりできます。
 - **テストを繰り返す。** CI で `tether` CLI を使ってアプリをビルドし、ラベルを指定してタップし、スクリーンショットを保存できます。
 - **リモートビルドを確認する。** 手元でビルドし直さずに、ブラウザからクラウド Mac のデバイスを操作できます。
+- **Mac なしで SwiftUI をプレビューする。** クラウドの Claude Code や Codex に頼んでアプリを Tether で開き、ブラウザでタップ、入力、折りたたみを試せます。[設定は一度だけ](Tools/tether-preview/README.md)
 
 <details open>
 <summary>タップの結果を確認するまでの時間</summary>

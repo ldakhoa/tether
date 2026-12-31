@@ -7,7 +7,8 @@ import {
 import { crownTurnForKey, crownTurnForWheel, type CrownTurn } from './crown.ts';
 import { clipboardChord, hasCommandKey, type PendingCopy } from './clipboard.ts';
 import { elementRect } from './tools.ts';
-import { hasOpenDialog } from './shortcuts.ts';
+import { isEditableTarget } from './shortcuts.ts';
+export { isEditableTarget } from './shortcuts.ts';
 import type { Connection } from './connection.ts';
 import type { Mirror, TouchTarget } from './mirror.ts';
 import type { Orientation, Point, Protocol, Rect, Size, TouchIndicator } from '../types.ts';
@@ -190,6 +191,16 @@ export class InputController {
       this.#cleanups.push(() => target.removeEventListener(type, wrapped));
     };
 
+    // A touch or a click also focuses the stage, so that the keys go to the device. The focus ring
+    // is for someone who came here with the keyboard, not for someone playing with a pointer.
+    // A button on the stage takes the focus itself, so the stage would never lose the mark.
+    listen<PointerEvent>(stage, 'pointerdown', (event) => {
+      if (!onStageControl(event.target)) stage.dataset.pointerFocus = 'true';
+    }, { capture: true });
+    listen(stage, 'blur', () => {
+      // The stage keeps the focus while another window is in front.
+      if (document.activeElement !== stage) delete stage.dataset.pointerFocus;
+    });
     listen<PointerEvent>(stage, 'pointerdown', (event) => this.#down(event));
     listen<PointerEvent>(stage, 'pointermove', (event) => this.#move(event));
     listen<PointerEvent>(stage, 'pointerleave', () => {
@@ -1065,16 +1076,4 @@ function sameTarget(a: TouchTarget, b: TouchTarget | null): boolean {
 /** A control or message over the picture owns gestures at that point. */
 function onStageControl(target: EventTarget | null): boolean {
   return Boolean((target as Element | null)?.closest?.('button, a[href], .side-button, [data-unlock-screen], #stage-message'));
-}
-
-/** Whether what has the focus takes typing of its own, so the device must not have it. */
-export function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  // Disabling a dialog's submit button can move focus to the body. Escape
-  // and paste still belong to the open dialog until it closes.
-  if (hasOpenDialog(target.ownerDocument)) return true;
-  return target.isContentEditable || !!target.closest(
-    'input, textarea, select, dialog[open], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], ' +
-    '[role="combobox"], [role="listbox"], [role="menu"], button[aria-expanded]',
-  );
 }

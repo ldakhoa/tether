@@ -11,7 +11,7 @@ The person sees your actions in the Tether window. Work in small, predictable st
 Use the tools named below as `mcp__tether__<name>` in Claude Code or on the `tether` server elsewhere.
 Keep commands, approvals, device selections and element references on that channel throughout the task.
 If the tools are missing, tell the person. Never switch between Stable and Nightly or use another route to the device.
-See `reference.md` beside this file for each tool's arguments.
+See `reference.md` for tool arguments and “Browser previews” for the separate `tether-preview` SwiftUI and WebAssembly experiment.
 
 ## 1. Find a device and boot it
 

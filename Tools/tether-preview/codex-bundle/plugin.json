@@ -1,0 +1,32 @@
+{
+  "name": "tether-preview",
+  "version": "0.9.0",
+  "description": "Compile your SwiftUI app in Codex Cloud and try it in the Tether browser beside your chat.",
+  "author": {
+    "name": "Tether contributors",
+    "url": "https://github.com/ldakhoa/tether"
+  },
+  "homepage": "https://tethercli.space/",
+  "repository": "https://github.com/ldakhoa/tether",
+  "license": "GPL-3.0-only",
+  "keywords": ["swiftui", "ios", "iphone", "ipad", "simulator", "preview", "webassembly"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Tether Preview",
+    "shortDescription": "Try SwiftUI apps in Tether",
+    "longDescription": "Ask Codex Cloud to preview the SwiftUI app in your project. Tap through it on iPhone, iPad or a folding iPhone Duo in Tether, then ask for another build in the same chat. Requires a Cloud computer with the SwiftUI preview compiler, Chromium, Python Playwright and Desktop. The browser runs a subset of SwiftUI. Native builds and device installation still require Xcode.",
+    "developerName": "Tether contributors",
+    "category": "Developer Tools",
+    "capabilities": ["SwiftUI preview", "Browser simulators"],
+    "websiteURL": "https://tethercli.space/",
+    "supportURL": "https://github.com/ldakhoa/tether/issues",
+    "privacyPolicyURL": "https://github.com/ldakhoa/tether/blob/c5d6363ee755f855a0648ac4fe43c4f33bb478b7/Tools/tether-preview/codex-plugin/PRIVACY.md",
+    "defaultPrompt": [
+      "Preview my app in Tether.",
+      "Show my SwiftUI app on iPad in Tether.",
+      "Open my app on iPhone Duo in Tether and check that its state survives folding."
+    ],
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  }
+}

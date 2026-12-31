@@ -12,6 +12,8 @@ export interface Device {
   state: 'shutdown' | 'booting' | 'booted' | 'shuttingDown' | 'unavailable';
   unavailabilityReason?: string;
   canBoot: boolean;
+  /** Available only for a build installed in a browser simulator. */
+  preview?: { name: string; build: string | null; runtime: string; notices: boolean };
   /** Opaque per-guest registration token from hosts that negotiate guest-registration inventory. */
   registrationId?: string;
   /** The hardware's identifier, such as `iPhone18,1`, from hosts that say what a device looks like. */
@@ -140,6 +142,8 @@ export interface StreamInfo extends Size {
   streamId: number;
   deviceId: string;
   codec: VideoCodec;
+  /** The app runs in this page and hands over its pictures without encoding them. */
+  direct?: boolean;
   pointWidth: number;
   pointHeight: number;
   orientation: Orientation;
