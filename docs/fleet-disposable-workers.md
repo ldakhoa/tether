@@ -1416,10 +1416,12 @@ reason. A device started only for a lease does not wait.
 
 ### Save the device you hold
 
-A job can also do the setting up, from anywhere, on a disposable device it booked:
+A job can set up a disposable device it booked. This example needs permission to
+install build 42 as well as permission to save the device. Omit `--allow-installs`
+if you skip the install.
 
 ```sh
-tether-fleet device connect prep --baseline phone@2 --boot --allow-save-baseline
+tether-fleet device connect prep --baseline phone@2 --boot --allow-installs --allow-save-baseline
 tether-fleet device install 42 --name prep
 tether-fleet device flow sign-in.yaml --name prep
 tether-fleet device save-baseline shop@1 --name prep
