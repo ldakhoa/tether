@@ -1153,3 +1153,25 @@ test('a view-only tap offers setup for that screen without sending input', t => 
   assert.deepEqual(ids, ['test-phone']);
   assert.deepEqual(f.sent, []);
 });
+
+test('a stage focused with a pointer says so until the focus moves to something else', (t) => {
+  const f = fixture(t);
+  f.dispatch('pointerdown', { pointerType: 'mouse', button: 2 });
+  assert.equal(f.stage.dataset.pointerFocus, 'true');
+  Object.assign(document, { activeElement: f.stage });
+  f.stage.dispatchEvent(new Event('blur'));
+  assert.equal(f.stage.dataset.pointerFocus, 'true', 'another window is in front');
+  Object.assign(document, { activeElement: null });
+  f.stage.dispatchEvent(new Event('blur'));
+  assert.equal(f.stage.dataset.pointerFocus, undefined);
+});
+
+test('a press on a button in the stage does not mark the stage as focused with a pointer', (t) => {
+  const f = fixture(t);
+  const press = Object.assign(new Event('pointerdown'), { pointerType: 'mouse', button: 0 });
+  Object.defineProperty(press, 'target', {
+    value: { closest: (selectors: string) => (selectors.split(', ').includes('button') ? {} : null) },
+  });
+  f.stage.dispatchEvent(press);
+  assert.equal(f.stage.dataset.pointerFocus, undefined);
+});

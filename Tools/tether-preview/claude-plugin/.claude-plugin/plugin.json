@@ -1,0 +1,17 @@
+{
+  "name": "tether-preview",
+  "version": "0.9.0",
+  "description": "Try the SwiftUI app you are working on inside Tether, from a Claude Code cloud session and without a Mac. Claude compiles the app for the browser and gives you a private page with an iPhone, an iPad and an iPhone Duo that folds.",
+  "author": {
+    "name": "Tether contributors",
+    "url": "https://github.com/ldakhoa/tether"
+  },
+  "homepage": "https://tethercli.space/",
+  "repository": "https://github.com/ldakhoa/tether",
+  "license": "GPL-3.0-only",
+  "icon": "./icon.png",
+  "keywords": ["ios", "swiftui", "preview", "simulator", "webassembly"],
+  "network": {
+    "hosts": ["github.com", "download.swift.org", "www.swift.org", "registry.npmjs.org"]
+  }
+}

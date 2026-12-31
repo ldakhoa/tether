@@ -5,7 +5,7 @@ import { Trash2 } from 'lucide-react';
 import { DestructiveButton } from '../ui/MacControls.tsx';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PointerEvent, RefObject } from 'react';
-import { screenCanvas } from '../lib/mirror.ts';
+import { screenCanvas } from '../lib/screenCanvases.ts';
 import {
   LOUPE_INFO_GAP,
   LOUPE_OVERHANG,

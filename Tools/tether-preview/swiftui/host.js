@@ -1,0 +1,61 @@
+// Starts one compiled app inside a page that has everything it needs. The page runs in a sandboxed
+// frame with an opaque origin: reading localStorage throws there and every request is refused.
+import { init } from 'swiftui-app';
+import { isScreen, report, startScreen } from './screen.js';
+import { startViewer } from './viewer.js';
+
+const status = document.getElementById('status');
+const text = id => document.getElementById(id).textContent;
+
+function memoryStorage() {
+  const items = new Map();
+  return {
+    get length() { return items.size; },
+    key: index => [...items.keys()][index] ?? null,
+    getItem: key => items.get(String(key)) ?? null,
+    setItem: (key, value) => { items.set(String(key), String(value)); },
+    removeItem: key => { items.delete(String(key)); },
+    clear: () => items.clear(),
+  };
+}
+
+for (const name of ['localStorage', 'sessionStorage']) {
+  try {
+    window[name].length;
+  } catch {
+    // UserDefaults and app files last until the app is reloaded.
+    Object.defineProperty(window, name, { value: memoryStorage(), configurable: true });
+  }
+}
+
+const { manifest, files } = JSON.parse(text('assets'));
+window.__swiftuiwebAssets = manifest;
+const request = window.fetch.bind(window);
+window.fetch = (input, options) => {
+  const body = typeof input === 'string' ? files[input] : undefined;
+  return body === undefined ? request(input, options) : Promise.resolve(new Response(body));
+};
+
+function fail(error) {
+  console.error(error);
+  status.textContent = 'The app stopped.\n' + (error?.message ?? error);
+  document.getElementById('stage').append(status);
+  report({ failed: error?.message ?? String(error) });
+}
+
+document.addEventListener('swiftuiwebready', () => { status.remove(); report({}); }, { once: true });
+window.addEventListener('error', event => {
+  if (event.error instanceof WebAssembly.RuntimeError) fail(event.error);
+});
+
+// The app reads its container's size as it starts.
+if (isScreen(location.search)) startScreen();
+else startViewer();
+try {
+  const packed = Uint8Array.from(atob(text('wasm')), c => c.charCodeAt(0));
+  const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const module = await WebAssembly.compile(await new Response(stream).arrayBuffer());
+  await init({ module });
+} catch (error) {
+  fail(error);
+}

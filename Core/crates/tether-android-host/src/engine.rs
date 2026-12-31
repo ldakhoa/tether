@@ -92,7 +92,7 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn fixture(folder: &std::path::Path, script: &str) -> Self {
         let path = folder.join("docker");
-        std::fs::write(&path, script).unwrap();
+        write_program(&path, script);
         Self {
             fixture: Some(path),
             ..Self::new("/bin/sh".into(), Some(folder.to_owned()))
@@ -327,9 +327,24 @@ pub fn engine_binder(about: &About) -> Option<bool> {
     (kernel.trim() == about.kernel_version).then(|| has_binder(&filesystems))
 }
 
+/// Writes a program that a test starts right away. A child process writes it: were the file open
+/// for writing in the test process, a program that another test starts at that moment could
+/// inherit the descriptor, and Linux refuses to run a file that is still open for writing.
+#[cfg(test)]
+pub(crate) fn write_program(path: &std::path::Path, text: &str) {
+    let written = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf %s "$2" > "$1" && chmod 700 "$1""#, "sh"])
+        .arg(path)
+        .arg(text)
+        .status()
+        .unwrap();
+    assert!(written.success(), "{written}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[tokio::test]
     async fn a_fork_can_still_have_the_fixture_open_for_writing() {
         let folder = tempfile::tempdir().unwrap();

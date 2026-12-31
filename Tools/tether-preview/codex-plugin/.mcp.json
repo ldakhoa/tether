@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "tether-layout": {
+      "url": "https://tethercli.space/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "none"
+          }
+        }
+      }
+    }
+  }
+}
