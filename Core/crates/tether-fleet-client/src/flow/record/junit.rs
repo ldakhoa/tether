@@ -321,6 +321,7 @@ impl Preparation {
 }
 
 pub(in crate::flow) struct CommandResult<'a> {
+    pub signals: &'a crate::flow::fleet::Signals,
     pub row: &'a Row,
     pub code: i32,
     pub duration: u64,
@@ -328,11 +329,32 @@ pub(in crate::flow) struct CommandResult<'a> {
     pub video: Option<Clip>,
 }
 
+impl CommandResult<'_> {
+    fn guard(&self) -> super::UploadGuard {
+        super::UploadGuard {
+            run: self.signals.stop.clone(),
+            ..Default::default()
+        }
+    }
+
+    // A missing acknowledgement changes a successful command into a
+    // reporting error. Keep a child failure or interruption as it was.
+    pub(super) fn abort_code(&self) -> i32 {
+        self.signals
+            .code()
+            .unwrap_or(if self.code == 0 { 2 } else { self.code })
+    }
+}
+
 pub(in crate::flow) fn publish_command(
     Active(mut run): Active,
     parsed: &Parsed,
     mut command: CommandResult<'_>,
 ) -> Result<Value, String> {
+    let guard = command.guard();
+    if guard.stopped() && command.interruption.is_none() {
+        command.interruption = Some("Run cancelled.".into());
+    }
     let cases = if let Some(path) = parsed
         .value("junit")
         .filter(|_| command.interruption.is_none())
@@ -371,7 +393,8 @@ pub(in crate::flow) fn publish_command(
     });
     add_device(&run, &mut tests, &command);
     if listed {
-        run.cases(list(&tests)).map_err(|error| run.abort(&error))?;
+        run.cases(list(&tests), &guard)
+            .map_err(|error| run.abort(&error, Some(&command)))?;
     }
     publish(run, tests, Some(command))
 }
@@ -389,7 +412,8 @@ fn clip_index(tests: &[Test]) -> Option<usize> {
 
 /// Adds what the results say of the command's device and its video.
 fn add_device(run: &Run, tests: &mut [Test], command: &CommandResult<'_>) {
-    let clip = clip_index(tests).filter(|_| command.video.is_some());
+    let clip = clip_index(tests)
+        .filter(|_| command.video.is_some() && !command.signals.stop.is_cancelled());
     for (index, test) in tests.iter_mut().enumerate() {
         let result = &mut test.result;
         result["platform"] = json!(command.row.platform);
@@ -416,15 +440,28 @@ fn publish(
     };
     let (failed, skipped) = (count("failed"), count("skipped"));
     if !run.results_stored {
+        // Older hubs need the results separately. They may include test names
+        // and shared messages. A synthetic interruption has no suite evidence
+        // and can still report why the command stopped.
+        let guard = command
+            .as_ref()
+            .filter(|cmd| cmd.interruption.is_none())
+            .map(CommandResult::guard);
         for (index, test) in tests.iter().enumerate() {
-            if let Err(error) = run.result(index, test.result.clone()) {
-                return Err(run.abort(&format!("case {}: {error}", index + 1)));
+            if guard.as_ref().is_some_and(super::UploadGuard::stopped) {
+                break;
+            }
+            if let Err(error) = run.result_until(index, test.result.clone(), guard.as_ref()) {
+                return Err(run.abort(&format!("case {}: {error}", index + 1), command.as_ref()));
             }
         }
     }
     let (status, exit) = if let Some(cmd) = command.as_mut() {
+        let guard = cmd.guard();
         if let (Some(index), Some(video)) = (clip_index(&tests), cmd.video.take())
-            && let Err(error) = video.publish(&run.client, &run.id, index)
+            && !guard.stopped()
+            && let Err(error) = video.publish(&run.client, &run.id, index, &guard)
+            && !guard.stopped()
         {
             diagnostic!(
                 "Video upload failed for run {}. {}",
@@ -432,8 +469,11 @@ fn publish(
                 crate::flow::video::warning(error)
             );
         }
-        if cmd.interruption.is_some() || skipped == tests.len() {
-            ("aborted", if cmd.code == 0 { 2 } else { cmd.code })
+        // A signal can arrive after release, during a result acknowledgement or transfer.
+        if let Some(code) = cmd.signals.code() {
+            ("aborted", code)
+        } else if cmd.interruption.is_some() || skipped == tests.len() {
+            ("aborted", cmd.abort_code())
         } else if cmd.code != 0 || failed > 0 {
             ("failed", cmd.code)
         } else {

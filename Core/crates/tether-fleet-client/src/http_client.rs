@@ -20,6 +20,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
 use tokio_util::io::ReaderStream;
+use tokio_util::sync::CancellationToken;
 
 use tether_hub_link::agent_label::{self, AgentLabel};
 use tether_hub_link::client::{CLIENT_HEADER, THIS_CLIENT};
@@ -91,6 +92,21 @@ pub(crate) enum VideoUploadError {
     Transfer,
 }
 
+/// Stop sending media and suite evidence. The run can still report its outcome and close a clip.
+#[derive(Clone, Default)]
+pub(crate) struct UploadGuard {
+    pub run: CancellationToken,
+    pub withheld: CancellationToken,
+    /// Only a lost hold cancels its own uploads. Confirmed release lets them finish.
+    pub lost_hold: CancellationToken,
+}
+
+impl UploadGuard {
+    pub fn stopped(&self) -> bool {
+        self.run.is_cancelled() || self.withheld.is_cancelled() || self.lost_hold.is_cancelled()
+    }
+}
+
 #[derive(Clone, Copy)]
 struct HubRequest<'a> {
     path: &'a str,
@@ -99,6 +115,7 @@ struct HubRequest<'a> {
     limit: usize,
     upload_length: Option<u64>,
     video_chunk: Option<u64>,
+    upload_guard: Option<&'a UploadGuard>,
 }
 
 /// What the hub answered to [`HttpClient::administer`].
@@ -181,12 +198,12 @@ pub fn probe_hub_health(
                 .connect(name, stream)
                 .await
                 .map_err(|error| tls::describe_handshake_failure(&error, url.host()))?;
-            exchange(stream, request, 4096, url.tls(), url.authority()).await
+            exchange(stream, request, 4096, url.tls(), url.authority(), None).await
         } else {
             if !stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback()) {
                 return Err("Plain HTTP requires a loopback peer.".into());
             }
-            exchange(stream, request, 4096, url.tls(), url.authority()).await
+            exchange(stream, request, 4096, url.tls(), url.authority(), None).await
         }
         .map_err(|_| "Invalid or oversized /healthz response.")?;
         if reply.sign_in.is_some() {
@@ -383,6 +400,16 @@ impl HttpClient {
         body: Vec<u8>,
         expected: StatusCode,
     ) -> Result<Bytes, Problem> {
+        self.post_hub_until(path, body, expected, None)
+    }
+
+    pub(crate) fn post_hub_until(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        expected: StatusCode,
+        upload_guard: Option<&UploadGuard>,
+    ) -> Result<Bytes, Problem> {
         if body.len() > REQUEST_LIMIT {
             return Err("request exceeds 1 MiB".into());
         }
@@ -397,6 +424,7 @@ impl HttpClient {
                 limit: 16 * 1024,
                 upload_length: None,
                 video_chunk: None,
+                upload_guard,
             },
         )
     }
@@ -419,6 +447,7 @@ impl HttpClient {
             limit: 16 * 1024,
             upload_length: None,
             video_chunk: None,
+            upload_guard: None,
         };
         let reply = self
             .runtime
@@ -448,6 +477,21 @@ impl HttpClient {
         body: Vec<u8>,
         mime: &'static str,
         expected: StatusCode,
+        upload_guard: Option<&UploadGuard>,
+    ) -> Result<Bytes, Problem> {
+        self.post_hub_bytes_while(path, body, mime, expected, upload_guard, || true)
+    }
+
+    /// A device-backed upload also needs the control stream checked before
+    /// each POST. The caller polls it on a separate runtime.
+    pub(crate) fn post_hub_bytes_while(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        mime: &'static str,
+        expected: StatusCode,
+        upload_guard: Option<&UploadGuard>,
+        still_held: impl FnMut() -> bool,
     ) -> Result<Bytes, Problem> {
         if body.len() > SCREENSHOT_LIMIT {
             return Err("request exceeds 5 MiB".into());
@@ -462,7 +506,9 @@ impl HttpClient {
                     limit: 16 * 1024,
                     upload_length: None,
                     video_chunk: None,
+                    upload_guard,
                 },
+                still_held,
             )
             .map_err(|error| describe(error, UPLOAD_TIMEOUT))?;
         expect(reply, expected)
@@ -473,6 +519,7 @@ impl HttpClient {
         path: &str,
         sequence: u64,
         bytes: Vec<u8>,
+        guard: &UploadGuard,
     ) -> Result<Bytes, VideoUploadError> {
         if bytes.is_empty() || bytes.len() as u64 > tether_hub_link::agent::VIDEO_CHUNK {
             return Err(VideoUploadError::Transfer);
@@ -487,7 +534,9 @@ impl HttpClient {
                     limit: 16 * 1024,
                     upload_length: None,
                     video_chunk: Some(sequence),
+                    upload_guard: Some(guard),
                 },
+                || true,
             )
             .map_err(|_| VideoUploadError::Transfer)?;
         match response.status {
@@ -533,6 +582,7 @@ impl HttpClient {
             limit: ADMINISTRATION_LIMIT,
             upload_length: None,
             video_chunk: None,
+            upload_guard: None,
         };
         let body = Bytes::from(body.unwrap_or_default());
         let reply = self
@@ -604,6 +654,7 @@ impl HttpClient {
             limit: ADMINISTRATION_LIMIT,
             upload_length: None,
             video_chunk: None,
+            upload_guard: None,
         };
         let opening = async {
             let mut request = self.prepared(Method::GET, full(Bytes::new()), Some(&hub))?;
@@ -612,7 +663,7 @@ impl HttpClient {
                 request.headers_mut().insert("last-event-id", last);
             }
             let stream = self.connected(true).await?;
-            let open = begin(stream, request).await?;
+            let open = begin(stream, request, None).await?;
             let headers = open.response.headers();
             let streams = open.response.status() == StatusCode::OK
                 && (headers.get(CONTENT_TYPE))
@@ -644,6 +695,7 @@ impl HttpClient {
             limit: 2 * 1024 * 1024,
             upload_length: None,
             video_chunk: None,
+            upload_guard: None,
         };
         let problem = self
             .request_hub(Method::GET, Bytes::new(), StatusCode::OK, request)
@@ -671,6 +723,7 @@ impl HttpClient {
                 limit,
                 upload_length: None,
                 video_chunk: None,
+                upload_guard: None,
             },
         )
         .await
@@ -703,6 +756,7 @@ impl HttpClient {
                     limit: 1024 * 1024,
                     upload_length: Some(length),
                     video_chunk: None,
+                    upload_guard: None,
                 }),
             )
             .map_err(|error| describe(error, timeout))?;
@@ -746,10 +800,7 @@ impl HttpClient {
         let reply = self
             .send_async(method.clone(), full(body.clone()), timeout, Some(request))
             .await?;
-        if matches!(reply.status.as_u16(), 401 | 403)
-            && reply.sign_in.is_none()
-            && self.renew_token()
-        {
+        if self.retry_with_new_token(&reply, request) {
             return self
                 .send_async(method, full(body), timeout, Some(request))
                 .await;
@@ -757,17 +808,46 @@ impl HttpClient {
         Ok(reply)
     }
 
+    fn retry_with_new_token(&self, reply: &Reply, request: HubRequest<'_>) -> bool {
+        matches!(reply.status.as_u16(), 401 | 403)
+            && reply.sign_in.is_none()
+            && !request.upload_guard.is_some_and(UploadGuard::stopped)
+            && self.renew_token()
+    }
+
     /// POSTs `body`, and sends it again, after the wait the hub asks for, while the hub answers
     /// that it had no turn for it.
-    fn send_upload(&self, body: Bytes, request: HubRequest<'_>) -> Result<Reply, RpcError> {
+    fn send_upload(
+        &self,
+        body: Bytes,
+        request: HubRequest<'_>,
+        mut still_held: impl FnMut() -> bool,
+    ) -> Result<Reply, RpcError> {
+        let mut post = || {
+            // Poll outside the HTTP runtime, including after a busy response
+            // or a refused token. An upload in flight can still finish.
+            if request.upload_guard.is_some_and(UploadGuard::stopped) {
+                return Err(RpcError::Closed);
+            }
+            if !still_held() {
+                if let Some(guard) = request.upload_guard {
+                    guard.lost_hold.cancel();
+                }
+                return Err(RpcError::Closed);
+            }
+            self.send(
+                Method::POST,
+                full(body.clone()),
+                UPLOAD_TIMEOUT,
+                Some(request),
+            )
+        };
         let mut retries = 0;
         loop {
-            let reply = self.runtime.block_on(self.ask(
-                Method::POST,
-                body.clone(),
-                UPLOAD_TIMEOUT,
-                request,
-            ))?;
+            let mut reply = post()?;
+            if self.retry_with_new_token(&reply, request) {
+                reply = post()?;
+            }
             match reply.retry_after {
                 Some(wait)
                     if reply.status == StatusCode::SERVICE_UNAVAILABLE
@@ -775,8 +855,19 @@ impl HttpClient {
                 {
                     retries += 1;
                     let wait = wait.min(LONGEST_RETRY);
-                    self.runtime
-                        .block_on(async { tokio::time::sleep(wait).await });
+                    self.runtime.block_on(async {
+                        let sleep = tokio::time::sleep(wait);
+                        if let Some(guard) = request.upload_guard {
+                            tokio::select! {
+                                _ = sleep => {}
+                                _ = guard.run.cancelled() => {}
+                                _ = guard.withheld.cancelled() => {}
+                                _ = guard.lost_hold.cancelled() => {}
+                            }
+                        } else {
+                            sleep.await;
+                        }
+                    });
                 }
                 _ => return Ok(reply),
             }
@@ -806,10 +897,24 @@ impl HttpClient {
         hub: Option<HubRequest<'_>>,
     ) -> Result<Reply, RpcError> {
         let request = async {
+            // Each retry opens another connection. Check again after connecting, before
+            // dispatch, and let a request already sent receive its acknowledgement.
+            let guard = hub.and_then(|request| request.upload_guard);
+            if guard.is_some_and(UploadGuard::stopped) {
+                return Err(RpcError::Closed);
+            }
             let limit = hub.as_ref().map_or(MAX_RESPONSE, |hub| hub.limit);
             let request = self.prepared(method, body, hub.as_ref())?;
             let stream = self.connected(hub.is_some()).await?;
-            exchange(stream, request, limit, self.url.tls(), self.url.authority()).await
+            exchange(
+                stream,
+                request,
+                limit,
+                self.url.tls(),
+                self.url.authority(),
+                guard,
+            )
+            .await
         };
         let mut reply = tokio::time::timeout(timeout, request)
             .await
@@ -1059,9 +1164,10 @@ async fn exchange(
     limit: usize,
     secure: bool,
     authority: &str,
+    guard: Option<&UploadGuard>,
 ) -> Result<Reply, RpcError> {
     let asked = request.uri().path().to_owned();
-    let open = begin(stream, request).await?;
+    let open = begin(stream, request, guard).await?;
     finish(open, limit, secure, authority, &asked).await
 }
 
@@ -1080,12 +1186,16 @@ struct Open {
 async fn begin(
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     request: Request<Payload>,
+    guard: Option<&UploadGuard>,
 ) -> Result<Open, RpcError> {
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(io)?;
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(connection);
+    if guard.is_some_and(UploadGuard::stopped) {
+        return Err(RpcError::Closed);
+    }
     let response = sender.send_request(request).await.map_err(io)?;
     Ok(Open {
         response,
@@ -1543,6 +1653,21 @@ mod busy_tests {
         );
     }
 
+    #[tokio::test]
+    async fn sharing_stopped_after_connecting_sends_no_request_bytes() {
+        let (stream, mut peer) = tokio::io::duplex(256);
+        let request = Request::post("/video/open")
+            .body(full(Bytes::from_static(b"{}")))
+            .unwrap();
+        let guard = UploadGuard::default();
+        guard.withheld.cancel();
+        let (result, bytes) = tokio::join!(begin(stream, request, Some(&guard)), async move {
+            peer.read(&mut [0]).await.unwrap()
+        });
+        assert!(matches!(result, Err(RpcError::Closed)));
+        assert_eq!(bytes, 0);
+    }
+
     #[test]
     fn a_screenshot_the_hub_had_no_turn_for_is_sent_again_after_its_wait() {
         let (client, server) = hub(vec![BUSY_NOW, BUSY, STORED]);
@@ -1552,6 +1677,7 @@ mod busy_tests {
             vec![1, 2, 3],
             "image/png",
             StatusCode::OK,
+            Some(&UploadGuard::default()),
         );
         assert_eq!(reply.unwrap(), Bytes::from_static(b"{\"ok\":true}"));
         assert!(started.elapsed() >= Duration::from_secs(1));
@@ -1559,10 +1685,40 @@ mod busy_tests {
     }
 
     #[test]
+    fn each_screenshot_post_requires_a_current_device_connection() {
+        for accepted in 0..=2 {
+            let (client, server) = hub(vec![BUSY_NOW; accepted]);
+            let guard = UploadGuard::default();
+            let mut checks = 0;
+            let reply = client.post_hub_bytes_while(
+                "/api/v1/runs/1/flows/0/screenshot",
+                vec![1, 2, 3],
+                "image/png",
+                StatusCode::OK,
+                Some(&guard),
+                || {
+                    checks += 1;
+                    checks <= accepted
+                },
+            );
+            assert!(reply.is_err());
+            assert_eq!(checks, accepted + 1);
+            assert!(guard.lost_hold.is_cancelled());
+            assert!(!guard.run.is_cancelled());
+            assert!(!guard.withheld.is_cancelled());
+            no_more_requests(server);
+        }
+    }
+
+    #[test]
     fn a_video_chunk_the_hub_had_no_turn_for_is_sent_again() {
         let (client, server) = hub(vec![BUSY_NOW, STORED]);
-        let reply =
-            client.post_video_chunk("/api/v1/runs/1/flows/0/video/chunks/0", 0, vec![1; 16]);
+        let reply = client.post_video_chunk(
+            "/api/v1/runs/1/flows/0/video/chunks/0",
+            0,
+            vec![1; 16],
+            &UploadGuard::default(),
+        );
         assert_eq!(reply.unwrap(), Bytes::from_static(b"{\"ok\":true}"));
         no_more_requests(server);
     }
@@ -1576,6 +1732,7 @@ mod busy_tests {
             vec![1],
             "application/json",
             StatusCode::OK,
+            None,
         );
         assert!(reply.unwrap_err().to_string().contains("HTTP 503"));
         no_more_requests(server);
@@ -1593,6 +1750,7 @@ mod busy_tests {
             vec![1],
             "image/png",
             StatusCode::OK,
+            Some(&UploadGuard::default()),
         );
         assert!(reply.unwrap_err().to_string().contains("HTTP 503"));
         no_more_requests(server);
@@ -1710,6 +1868,7 @@ mod proxy_tests {
                         limit: 1024,
                         upload_length: None,
                         video_chunk: None,
+                        upload_guard: None,
                     },
                 )
                 .unwrap_err();
@@ -1962,7 +2121,7 @@ mod kept_connection_tests {
             .get_hub("/api/v1/devices", "application/json", 1024)
             .unwrap();
         client
-            .post_hub_bytes("/api/v1/runs/1", vec![1], "image/png", StatusCode::OK)
+            .post_hub_bytes("/api/v1/runs/1", vec![1], "image/png", StatusCode::OK, None)
             .unwrap();
         for request in server.join().unwrap() {
             assert!(request.contains("connection: close\r\n"), "{request}");

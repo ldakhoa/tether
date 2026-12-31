@@ -75,6 +75,8 @@ fn session(
 enum Fault<'a> {
     Revoke(&'a Path),
     LoseBootReply,
+    LoseReleaseReply,
+    WrongReleaseReply,
     MissingDeviceAck,
     MissingStartAck,
     RevokeDuringVideo,
@@ -165,6 +167,13 @@ fn session_with_report(
                     agent::VIDEO_READ => Reply::VideoChunk {
                         data: "AAAADGZ0eXBpc29t".into(),
                     },
+                    "disconnect_device" if matches!(fault, Some(Fault::LoseReleaseReply)) => {
+                        actions.push(cmd.tool);
+                        break;
+                    }
+                    "disconnect_device" if matches!(fault, Some(Fault::WrongReleaseReply)) => Reply::Done {
+                        text: "private-response".into(),
+                    },
                     "disconnect_device" => Reply::Released,
                     other => panic!("unexpected device input {other}"),
                 };
@@ -200,8 +209,9 @@ fn session_with_report(
                         );
                     }
                 }
+                let disconnect = cmd.tool == "disconnect_device";
                 actions.push(cmd.tool);
-                if matches!(reply, Reply::Released) {
+                if disconnect {
                     break;
                 }
             }
@@ -347,6 +357,193 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
         } else {
             assert!(!output.contains("tether-fleet: Admission "));
         }
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn stopping_a_command_after_release_sends_no_more_video_data() {
+    use rustix::process::{Pid, Signal, kill_process};
+    for opened in [false, true] {
+        let root = tempdir().unwrap();
+        fake_adb(root.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut child = cli(root.path())
+            .env("ANDROID_HOME", root.path())
+            .args([
+                "run",
+                "--hub",
+                &origin,
+                "--device",
+                "Phone",
+                "--share-video",
+                "--",
+                "/bin/sh",
+                "-ec",
+                "exit 0",
+            ])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (sent, observed) = std::sync::mpsc::channel();
+        let messages = thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                if line.unwrap().contains("cancelling the run") {
+                    sent.send(()).unwrap();
+                }
+            }
+        });
+
+        listing(&listener);
+        let actions = session_with_report(&listener, false, false, None, false, true, None);
+        assert!(actions.ends_with(&[agent::VIDEO_READ.into(), "disconnect_device".into()]));
+        let base = format!("/api/v1/runs/{ID}/flows/0");
+        let (path, status, body) = if opened {
+            http(&listener, &base, "200 OK", OK);
+            (
+                format!("{base}/video/open"),
+                "201 Created",
+                r#"{"ok":true,"nextSeq":0}"#,
+            )
+        } else {
+            (base.clone(), "200 OK", OK)
+        };
+        // Stop after the publisher sent its request and before it receives the acknowledgement.
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        before_ack(&listener, &response, |request| {
+            assert_eq!(
+                request.headers.split_whitespace().nth(1),
+                Some(path.as_str())
+            );
+            kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+            observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        if opened {
+            let end = http(&listener, &format!("{base}/video/end"), "200 OK", OK);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&end).unwrap(),
+                json!({"lastSeq":-1,"reason":"cancelled"})
+            );
+        }
+        let finish = http(
+            &listener,
+            &format!("/api/v1/runs/{ID}/finish"),
+            "200 OK",
+            OK,
+        );
+        let finish: Value = serde_json::from_slice(&finish).unwrap();
+        assert_eq!(finish["status"], "aborted");
+        assert_eq!(finish["exitCode"], 143);
+        assert_eq!(child.wait().unwrap().code(), Some(143));
+        messages.join().unwrap();
+    }
+}
+
+#[test]
+fn interrupted_junit_publication_sends_no_later_cases_or_retries() {
+    use rustix::process::{Pid, Signal, kill_process};
+    for (at, busy) in [("cases", false), ("flows/0", false), ("flows/0", true)] {
+        let root = tempdir().unwrap();
+        fake_adb(root.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut child = cli(root.path())
+            .env("ANDROID_HOME", root.path())
+            .args([
+                "run", "--hub", &origin, "--device", "Phone", "--share-messages", "--junit", "output.xml",
+                "--", "/bin/sh", "-ec",
+                r#"echo once >> ran
+                   echo '<testsuite><testcase name="first"/><testcase name="second"><failure message="later message"/></testcase></testsuite>' >output.xml"#,
+            ])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (sent, observed) = std::sync::mpsc::channel();
+        let messages = thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                if line.unwrap().contains("cancelling the run") {
+                    sent.send(()).unwrap();
+                }
+            }
+        });
+
+        listing(&listener);
+        let actions = session_with_report(&listener, false, false, None, true, true, None);
+        assert_eq!(actions.last().unwrap(), "disconnect_device");
+        let base = format!("/api/v1/runs/{ID}");
+        if at != "cases" {
+            // This hub needs separate results even after accepting the case list.
+            http(&listener, &format!("{base}/cases"), "200 OK", OK);
+        }
+        let status = if busy {
+            "503 Service Unavailable\r\nRetry-After: 1\r\nX-Tether-Hub: busy"
+        } else {
+            "200 OK"
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{OK}",
+            OK.len()
+        );
+        before_ack(&listener, &response, |request| {
+            assert_eq!(
+                request.headers.split_whitespace().nth(1),
+                Some(format!("{base}/{at}").as_str())
+            );
+            kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+            observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        let finish = http(&listener, &format!("{base}/finish"), "200 OK", OK);
+        let finish: Value = serde_json::from_slice(&finish).unwrap();
+        assert_eq!(finish["status"], "aborted");
+        assert_eq!(finish["exitCode"], 143);
+        assert!(!finish.to_string().contains("later message"));
+        assert_eq!(child.wait().unwrap().code(), Some(143));
+        messages.join().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.path().join("ran")).unwrap(),
+            "once\n"
+        );
+    }
+}
+
+#[test]
+fn an_incomplete_command_report_keeps_the_process_exit_code() {
+    for (failed, code, expected) in [("cases", 17, 17), ("flows/0", 31, 31), ("cases", 0, 2)] {
+        let root = tempdir().unwrap();
+        fake_adb(root.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            listing(&listener);
+            session_with_report(&listener, false, false, None, true, true, None);
+            let base = format!("/api/v1/runs/{ID}");
+            if failed != "cases" {
+                http(&listener, &format!("{base}/cases"), "200 OK", OK);
+            }
+            http(&listener, &format!("{base}/{failed}"), "200 OK", "{}");
+            let finish = http(&listener, &format!("{base}/finish"), "200 OK", OK);
+            let finish: Value = serde_json::from_slice(&finish).unwrap();
+            assert_eq!(finish["status"], "aborted");
+            assert_eq!(finish["errorMessage"], "The Fleet report is incomplete.");
+            assert_eq!(finish["exitCode"], expected);
+        });
+        invoke(
+            cli(root.path()).env("ANDROID_HOME", root.path()).args([
+                "run", "--hub", &origin, "--device", "Phone", "--junit", "output.xml",
+                "--", "/bin/sh", "-ec",
+                &format!(r#"echo '<testsuite><testcase name="result"/></testsuite>' >output.xml; exit {code}"#),
+            ]),
+            expected,
+        );
         server.join().unwrap();
     }
 }
@@ -870,6 +1067,89 @@ fn revoked_or_stalled_proof_aborts_without_replaying_the_command() {
         assert!(samples.next().is_none());
         assert_eq!(
             fs::read_to_string(root.path().join("revoked")).unwrap(),
+            "once\n"
+        );
+    }
+}
+
+#[test]
+fn staged_command_video_is_not_shared_without_a_confirmed_release() {
+    for (fault, child, expected, acknowledged) in [
+        (Fault::LoseReleaseReply, 0, 2, true),
+        (Fault::WrongReleaseReply, 17, 17, true),
+        (Fault::LoseReleaseReply, 0, 2, false),
+        (Fault::WrongReleaseReply, 17, 17, false),
+    ] {
+        let root = tempdir().unwrap();
+        fake_adb(root.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            listing(&listener);
+            let actions =
+                session_with_report(&listener, false, false, None, false, true, Some(fault));
+            assert!(
+                actions.ends_with(&[
+                    agent::VIDEO_STOP.to_owned(),
+                    agent::VIDEO_READ.to_owned(),
+                    "disconnect_device".to_owned()
+                ]),
+                "{actions:?}"
+            );
+            let base = format!("/api/v1/runs/{ID}");
+            let read = |suffix: &str, reply: &str| -> Value {
+                serde_json::from_slice(&http(
+                    &listener,
+                    &format!("{base}/{suffix}"),
+                    "200 OK",
+                    reply,
+                ))
+                .unwrap()
+            };
+            let reply = if acknowledged {
+                OK
+            } else {
+                r#"{"error":"private-response"}"#
+            };
+            let result = read("flows/0", reply);
+            assert_eq!(result["failureKind"], "environment");
+            assert!(result.get("videoPending").is_none());
+            assert!(result.get("suiteRecording").is_none());
+            // No video transaction may start after the missing release acknowledgement.
+            let finish = read("finish", OK);
+            assert_eq!(finish["status"], "aborted");
+            assert_eq!(finish["exitCode"], expected);
+            let reason = result["failureMessage"].as_str().unwrap();
+            assert!(reason.contains("release"));
+            if acknowledged {
+                assert_eq!(finish["errorMessage"], reason);
+            } else {
+                assert_eq!(finish["failureKind"], "environment");
+                assert_eq!(
+                    finish["errorMessage"],
+                    format!("{reason} The Fleet report is incomplete.")
+                );
+            }
+        });
+        invoke(
+            cli(root.path()).env("ANDROID_HOME", root.path()).args([
+                "run",
+                "--hub",
+                &origin,
+                "--device",
+                "Phone",
+                "--share-video",
+                "--",
+                "/bin/sh",
+                "-ec",
+                &format!("echo once >> ran; exit {child}"),
+            ]),
+            expected,
+        );
+        server.join().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.path().join("ran")).unwrap(),
             "once\n"
         );
     }

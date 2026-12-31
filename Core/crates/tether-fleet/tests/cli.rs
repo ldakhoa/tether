@@ -570,6 +570,10 @@ fn server(status: &str, body: &str, authorized: bool) -> (String, thread::JoinHa
 }
 
 fn exchange(listener: &TcpListener, reply: &str) -> Request {
+    before_ack(listener, reply, |_| {})
+}
+
+fn before_ack(listener: &TcpListener, reply: &str, received: impl FnOnce(&Request)) -> Request {
     let start = Instant::now();
     let mut socket = loop {
         if let Ok((stream, _)) = listener.accept() {
@@ -596,8 +600,10 @@ fn exchange(listener: &TcpListener, reply: &str) -> Request {
     assert!(length < 512 * 1024);
     let mut body = vec![0; length];
     input.read_exact(&mut body).unwrap();
+    let request = Request { headers, body };
+    received(&request);
     let _ = socket.write_all(reply.as_bytes());
-    Request { headers, body }
+    request
 }
 
 #[test]

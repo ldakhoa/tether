@@ -11,7 +11,7 @@ use tether_hub_link::agent::{Reply, Request, VIDEO_BYTES, VIDEO_CHUNK};
 use tokio_util::sync::CancellationToken;
 
 use crate::http_client::{
-    HttpClient,
+    HttpClient, UploadGuard,
     VideoUploadError::{self, StorageFull, Transfer},
 };
 
@@ -29,14 +29,14 @@ pub(crate) fn decode_chunk(encoded: &str, bytes: u64, seq: u64) -> Option<Vec<u8
 
 #[derive(Clone)]
 pub(super) struct Publisher {
-    sender: mpsc::SyncSender<Clip>,
+    sender: mpsc::SyncSender<(Clip, UploadGuard)>,
     warned: Arc<AtomicBool>,
+    guard: UploadGuard,
 }
 
 pub(super) struct Uploads {
     pub publisher: Publisher,
     done: mpsc::Receiver<()>,
-    cancelled: Arc<AtomicBool>,
 }
 
 pub(super) struct Clip {
@@ -66,33 +66,31 @@ fn warn(warned: &AtomicBool, error: VideoUploadError) {
 }
 
 impl Uploads {
-    /// Uploads the clips it is given, one after another, until the run ends or `withheld` is
-    /// cancelled: then a clip under way stops and the waiting ones are dropped.
+    /// An interruption or a change in sharing stops the current clip and drops waiting clips.
     pub fn start(
         origin: &str,
         token: Option<&str>,
         run: String,
-        withheld: CancellationToken,
+        guard: UploadGuard,
     ) -> Option<Self> {
         let client = HttpClient::hub(origin, "--hub", token).ok()?;
-        let (sender, queue) = mpsc::sync_channel::<Clip>(16);
+        let (sender, queue) = mpsc::sync_channel::<(Clip, UploadGuard)>(16);
         let (finished, done) = mpsc::channel();
         let warned = Arc::new(AtomicBool::new(false));
         let publisher = Publisher {
             sender,
             warned: warned.clone(),
+            guard,
         };
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let stop = cancelled.clone();
         std::thread::Builder::new()
             .spawn(move || {
-                let stopped = || stop.load(Ordering::Relaxed) || withheld.is_cancelled();
-                for clip in queue {
-                    if stopped() {
-                        break;
+                for (clip, guard) in queue {
+                    // A different worker may still have a valid hold.
+                    if guard.stopped() {
+                        continue;
                     }
-                    if let Err(error) = clip.upload(&client, &run, &stopped)
-                        && !withheld.is_cancelled()
+                    if let Err(error) = clip.upload(&client, &run, &guard)
+                        && !guard.stopped()
                     {
                         warn(&warned, error);
                     }
@@ -100,11 +98,7 @@ impl Uploads {
                 let _ = finished.send(());
             })
             .ok()?;
-        Some(Self {
-            publisher,
-            done,
-            cancelled,
-        })
+        Some(Self { publisher, done })
     }
 
     pub fn finish(self, deadline: Instant, cancelled: bool) {
@@ -115,7 +109,7 @@ impl Uploads {
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .is_err()
         {
-            self.cancelled.store(true, Ordering::Relaxed);
+            self.publisher.guard.run.cancel();
             if !cancelled {
                 warn(&self.publisher.warned, Transfer);
             }
@@ -129,16 +123,17 @@ impl Clip {
         client: &HttpClient,
         run: &str,
         index: usize,
+        guard: &UploadGuard,
     ) -> Result<(), VideoUploadError> {
         self.index = index;
-        self.upload(client, run, &|| false)
+        self.upload(client, run, guard)
     }
 
     fn upload(
         mut self,
         client: &HttpClient,
         run: &str,
-        cancelled: &dyn Fn() -> bool,
+        guard: &UploadGuard,
     ) -> Result<(), VideoUploadError> {
         let path = format!("/api/v1/runs/{run}/flows/{}/video", self.index);
         let ack = |result: bytes::Bytes, sequence: Option<u64>| {
@@ -149,10 +144,11 @@ impl Clip {
         };
         ack(
             client
-                .post_hub(
+                .post_hub_until(
                     &format!("{path}/open"),
                     self.meta.to_string().into_bytes(),
                     StatusCode::CREATED,
+                    Some(guard),
                 )
                 .map_err(|_| Transfer)?,
             Some(0),
@@ -160,14 +156,19 @@ impl Clip {
         let mut next = 0;
         let transfer = (|| {
             while self.bytes > 0 {
-                if cancelled() {
+                if guard.stopped() {
                     return Err(Transfer);
                 }
                 let length = self.bytes.min(VIDEO_CHUNK);
                 let mut bytes = vec![0; length as usize];
                 self.file.read_exact(&mut bytes).map_err(|_| Transfer)?;
                 ack(
-                    client.post_video_chunk(&format!("{path}/chunks/{next}"), next, bytes)?,
+                    client.post_video_chunk(
+                        &format!("{path}/chunks/{next}"),
+                        next,
+                        bytes,
+                        guard,
+                    )?,
                     Some(next + 1),
                 )?;
                 next += 1;
@@ -179,7 +180,7 @@ impl Clip {
         if transfer == Err(StorageFull) {
             return transfer;
         }
-        let reason = if cancelled() {
+        let reason = if guard.stopped() {
             "cancelled"
         } else if transfer.is_err() {
             "truncated"
@@ -318,11 +319,20 @@ impl Capture {
         index: usize,
         bytes: u64,
         limited: bool,
-        fetch: impl FnMut(u64) -> Option<String>,
+        mut fetch: impl FnMut(u64) -> Option<String>,
     ) -> Option<()> {
+        let clip = self.stage(index, bytes, limited, |seq| {
+            if publisher.guard.stopped() {
+                return None;
+            }
+            fetch(seq)
+        })?;
+        if publisher.guard.stopped() {
+            return None;
+        }
         publisher
             .sender
-            .try_send(self.stage(index, bytes, limited, fetch)?)
+            .try_send((clip, publisher.guard.clone()))
             .ok()
     }
 
@@ -353,19 +363,31 @@ impl Capture {
 }
 
 impl Publisher {
+    pub fn for_hold(&self, lost_hold: &CancellationToken) -> Self {
+        let mut publisher = self.clone();
+        publisher.guard.lost_hold = lost_hold.clone();
+        publisher
+    }
+
     pub fn no_keyframe(&self, index: usize, file: File) {
-        let _ = self.sender.try_send(Clip {
+        if self.guard.stopped() {
+            return;
+        }
+        let clip = Clip {
             index,
             file,
             bytes: 0,
             limited: false,
             meta: json!({"formatVersion":1,"notRecorded":"no-keyframe"}),
-        });
+        };
+        let _ = self.sender.try_send((clip, self.guard.clone()));
         self.failed();
     }
 
     pub fn failed(&self) {
-        warn(&self.warned, Transfer);
+        if !self.guard.stopped() {
+            warn(&self.warned, Transfer);
+        }
     }
 }
 
@@ -377,12 +399,13 @@ mod tests {
         Capture::new(tempfile::tempfile().unwrap())
     }
 
-    fn channel() -> (Publisher, mpsc::Receiver<Clip>) {
+    fn channel() -> (Publisher, mpsc::Receiver<(Clip, UploadGuard)>) {
         let (sender, receiver) = mpsc::sync_channel(1);
         (
             Publisher {
                 sender,
                 warned: Arc::default(),
+                guard: UploadGuard::default(),
             },
             receiver,
         )
@@ -414,6 +437,27 @@ mod tests {
     }
 
     #[test]
+    fn a_late_video_read_cannot_queue_a_clip_or_request_the_next_chunk() {
+        for bytes in [8, VIDEO_CHUNK + 1] {
+            let (publisher, receiver) = channel();
+            let mut data = vec![0; bytes.min(VIDEO_CHUNK) as usize];
+            data[4..8].copy_from_slice(b"ftyp");
+            let queued = capture().collect(&publisher, 0, bytes, false, |seq| {
+                assert_eq!(seq, 0);
+                if bytes == 8 {
+                    publisher.guard.run.cancel();
+                } else {
+                    publisher.guard.withheld.cancel();
+                }
+                Some(STANDARD.encode(&data))
+            });
+            assert!(queued.is_none());
+            publisher.no_keyframe(1, tempfile::tempfile().unwrap());
+            assert!(receiver.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn multi_chunk_video_preserves_order_and_drops_overflow_instead_of_waiting() {
         let (publisher, receiver) = channel();
         let mut movie = vec![0; VIDEO_CHUNK as usize];
@@ -434,7 +478,7 @@ mod tests {
                 ))
                 .is_none()
         );
-        let mut clip = receiver.try_recv().unwrap();
+        let (mut clip, _) = receiver.try_recv().unwrap();
         assert_eq!(clip.index, 3);
         assert!(clip.limited);
         let mut collected = Vec::new();

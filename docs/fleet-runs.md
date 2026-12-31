@@ -77,6 +77,30 @@ updates from its creator or that person's write tokens. Finishing a run closes t
 updates, with a two-minute grace period for [video uploads](run-videos.md).
 Replacing a result clears its old image. A failed image replacement leaves a good image intact.
 
+When a Fleet flow or an external command handles an interrupt or termination signal,
+the CLI stops sending new screenshots, video chunks and JUnit cases, including retries.
+A flow also stops sharing if the hub adds private launch variables. A request already
+sent can still finish. The CLI can still report the interruption and close an open clip.
+
+If the hub does not acknowledge a flow result, the CLI withholds its recording.
+If it does not acknowledge the command’s JUnit case list or a result, the CLI tries to
+mark the run **Aborted** with an incomplete report. It keeps a nonzero command
+exit code. A reporting error after a successful command returns 2.
+
+If a signal arrives while the CLI waits for the final report acknowledgement or
+remaining uploads, the hub keeps any result it already accepted. The CLI exits
+with 130 for `SIGINT` or 143 for `SIGTERM` and skips saving a verified import.
+
+When the CLI learns that a device stopped or an administrator ended its hold,
+it stops work on that device and withholds unsent screenshots and video chunks.
+Other devices can continue. After the hub acknowledges a result, the CLI checks
+the device connection again before each screenshot upload, including retries
+after a busy response or a token change. An upload already sent can still finish.
+A later disconnect can go unnoticed until the next connection check.
+
+A normal release lets queued video uploads finish. An external command shares
+its staged video only after confirmed release.
+
 Open the CI job or related build from the report when available. Running reports update every
 five seconds. An unfinished report with no update for a day is shown as **Cancelled** after cleanup.
 Reports without a build are kept for seven days after finishing. Others last until build deletion.
