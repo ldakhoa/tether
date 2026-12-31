@@ -20,7 +20,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, r
 import { cpus, totalmem } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { checkDisplay, decodeMotion, describeChanges, scrollReport } from './timing.mjs'
+import { checkCodec, checkDisplay, decodeMotion, describeChanges, scrollReport } from './timing.mjs'
 import { attach } from '../../../Fleet/Client/device.ts'
 import { bookingId, fleetClient } from '../../../Fleet/Client/fleet.ts'
 import { compare, jpegSize, pause, picture, readAndroid, Screen, units } from './screen.mjs'
@@ -289,7 +289,7 @@ try {
         const display = await command(...adb('exec-out', 'wm size; wm density'))
         checkDisplay(profile, display, emulator().gpu)
     }
-    const scroll = async sample => {
+    const scroll = async (sample, query = '') => {
         const { pid, gpu } = emulator()
         if (measure) await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings reset'))
         const [began, used, from] = [performance.now(), processor(pid), screen.pictures.length]
@@ -305,7 +305,10 @@ try {
             await screen.until('a picture of the scroll', 10, () => screen.pictures.length > seen)
             delays.push(screen.pictures[seen].at - started)
             await pause(400)
-            swipes.push({ started, ended: performance.now(), begin: replies[0].at, move: replies[1].at })
+            swipes.push({
+                started, ended: performance.now(), begin: replies[0].at,
+                moveSent: replies[1].sentAt, move: replies[1].at,
+            })
         }
         const seconds = (performance.now() - began) / 1000
         const during = screen.pictures.slice(from)
@@ -313,7 +316,8 @@ try {
         let changes = ''
         if (measure) {
             const stats = await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings'))
-            const visible = decodeMotion(screen.pictures.slice(0, from + during.length), from, swipes, WIDE, HIGH)
+            const pictures = screen.pictures.slice(0, from + during.length)
+            const visible = decodeMotion({ query, hello: screen.hello, pictures }, from, swipes, WIDE, HIGH)
             const report = scrollReport({
                 sample, codec: screen.hello.codec, profile, gpu, seconds, emulatorCpu, stats,
                 pictures: during, swipes, visible,
@@ -415,10 +419,11 @@ try {
         await until('the socket to close', 10, () => screen.closed)
         screen = await until('the next socket', 20, () => Screen.open(origin, token, id, query))
         await screen.until('a picture', 15, () => screen.pictures.length)
+        checkCodec(query, screen)
     }
     await step('JPEG shows the same as H.264, turned and upright', async () => {
         await reopen('?codec=jpeg&fps=10')
-        assert.deepEqual([screen.hello.codec, screen.hello.orientation], ['jpeg', 'landscape_left'])
+        assert.equal(screen.hello.orientation, 'landscape_left')
         await still(screen)
         assert.deepEqual(jpegSize(screen.pictures.at(-1).data), [screen.hello.width, screen.hello.height])
         const sideways = compare(shown(screen, 'turned'), turned).apart
@@ -451,8 +456,9 @@ try {
             await reopen(query)
             await still(screen)
             for (let i = 1; i <= 3; i++) {
-                await step('repeat the scroll with ' + screen.hello.codec, () => scroll(`warm-${i}`))
+                await step('repeat the scroll with ' + screen.hello.codec, () => scroll(`warm-${i}`, query))
             }
+            checkCodec(query, screen)
         }
     }
 
