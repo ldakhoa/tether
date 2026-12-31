@@ -362,7 +362,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
     if access.save_baseline {
         add(
             SAVE_BASELINE,
-            "Keep this held disposable device as a new version, such as shop@1, that later bookings of this token's pool start from. Every token of that pool can read what is inside, so only save a device with test accounts, and only when asked to. Saving ends the hold and takes minutes; get_booking then says baseline.state saving, saved or failed. After a refusal the hold goes on. After failed there is no version, and the device is deleted.",
+            "Keep this held disposable device as a new version, such as shop@1, that later bookings of this token's pool start from. Every token of that pool can read what is inside, so only save a device with test accounts, and only when asked to. A refusal leaves the hold open. An accepted save ends the hold and can take minutes. Check the booking receipt with get_booking while baseline.state is saving. If it says failed, check baseline.reason and ask the operator to verify the requested version in the pool and confirm cleanup of the worker slot. Do not repeat the save.",
             json!({"name":{"type":"string","description":"The new version as name@number. A version never changes: use the next number."}}),
             &["name"],
         );
@@ -817,6 +817,27 @@ pub(super) fn coded(message: &str, refusal: &Refusal) -> CallToolResult {
     let mut result = CallToolResult::error(vec![ContentBlock::text(message.to_owned())]);
     result.structured_content = Some(content);
     result
+}
+
+/// A save can end the hold even if the answer never arrives. Only the original
+/// booking can confirm the version.
+fn save_unknown(version: &str, booking: Option<&str>) -> CallToolResult {
+    let receipt = match booking {
+        Some(id) => format!(
+            "Call get_booking with bookingId {id}. Check again while baseline.state is saving. \
+             Confirm that baseline.asked is {version}, baseline.state is saved and \
+             baseline.digest has 64 hexadecimal digits."
+        ),
+        None => "This hold has no booking ID to check.".into(),
+    };
+    coded(
+        &format!(
+            "The outcome of save_baseline is unknown. Do not repeat the save. {receipt} \
+             If the save failed or remains unconfirmed, ask the operator to check {version} in the pool \
+             and confirm cleanup of the worker slot."
+        ),
+        &Code::OutcomeUnknown.into(),
+    )
 }
 
 /// The answer to an attach whose build was not installed. The hold ends with it, and a booking
@@ -1686,6 +1707,16 @@ impl Devices {
                 "Specify the same buildId as the clean capture. No action was sent.",
             ));
         }
+        // The exchange takes the connection before sending a save, so keep its
+        // booking ID in case the reply is lost or the deadline expires.
+        let saving = if name == SAVE_BASELINE
+            && let Some(held) = state.current.as_ref().filter(|held| held.id == id)
+        {
+            let version = request.arguments["name"].as_str().ok_or_else(invalid)?;
+            Some((version.to_owned(), held.booking.clone()))
+        } else {
+            None
+        };
         let wait = match name {
             "connect_device" if preload.is_some() => 275,
             "connect_device" => {
@@ -1737,6 +1768,12 @@ impl Devices {
             state.current = None;
             Err(LOST)
         });
+        let result = match (result, saving) {
+            (Err(LOST | CANCELLED), Some((version, booking))) if state.current.is_none() => {
+                Ok(save_unknown(&version, booking.as_deref()))
+            }
+            (result, _) => result,
+        };
         if state.current.is_none() {
             // Nothing keeps listening on this machine for a device that is no longer held.
             state.channel = None;
@@ -2029,7 +2066,7 @@ impl Devices {
             Reply::Done { .. } if request.tool == SAVE_BASELINE => {
                 let mut began = json!({"sessionId":id,"connected":false,
                     "baseline":{"asked":request.arguments["name"],"state":"saving"},
-                    "note":"The hold has ended. Call get_booking until baseline.state is saved or failed."});
+                    "note":"The hold has ended. Check get_booking until baseline.state is saved or failed. Confirm baseline.asked and the complete digest on success. If the result is missing or failed, ask the operator to check the version in the pool and confirm cleanup of the worker slot."});
                 if let Some(booking) = &connection.booking {
                     began["bookingId"] = json!(booking);
                 }
@@ -3957,6 +3994,10 @@ mod tests {
             let save = json!({"sessionId":id,"name":"shop@2"});
             let refused = call(SAVE_BASELINE, save.clone()).await.unwrap();
             assert_eq!(refused.is_error, Some(true));
+            let problem = refused.structured_content.unwrap();
+            assert_eq!(problem["code"], "baseline_save_refused");
+            assert_eq!(problem["retryable"], false);
+            assert_eq!(problem["error"], SAVE_NAME);
             assert!(devices.state.lock().await.current.is_some());
             let began = json!(call(SAVE_BASELINE, save.clone()).await.unwrap());
             let began: Value =
@@ -3976,6 +4017,85 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lost_save_reply_points_to_the_original_booking() {
+        for interruption in ["lost", "timeout", "cancelled"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let access = FleetDeviceAccess {
+                save_baseline: true,
+                ..keyboard_access()
+            };
+            let devices = Devices::new(&origin, "test", false, access).unwrap();
+            let cancel = CancellationToken::new();
+            let (id, booking) = ("a".repeat(43), crate::library::booking_id());
+            let connect = json!({"sessionId":id,"revision":"b".repeat(43),"bookingId":booking});
+            let hub = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+                let mut stream = WsByteStream::new(ws);
+                send(&mut stream, &Reply::Ready, MAX_REPLY).await.unwrap();
+                stream
+            };
+            let attach = devices.call(
+                "connect_device",
+                connect.as_object().unwrap().clone(),
+                &cancel,
+            );
+            let (mut stream, connected) =
+                timeout(Duration::from_secs(5), async { tokio::join!(hub, attach) })
+                    .await
+                    .unwrap();
+            assert_ne!(connected.unwrap().is_error, Some(true));
+
+            let args = json!({"sessionId":id,"name":"shop@2"});
+            let mut save = std::pin::pin!(devices.call(
+                SAVE_BASELINE,
+                args.as_object().unwrap().clone(),
+                &cancel
+            ));
+            let request: Request = tokio::select! {
+                _ = &mut save => panic!("answered before the save reached the hub"),
+                received = receive(&mut stream, MAX_REQUEST) => received.unwrap(),
+            };
+            assert_eq!(request.tool, SAVE_BASELINE);
+            assert_eq!(json!(request.arguments), json!({"name":"shop@2"}));
+            match interruption {
+                "lost" => drop(stream),
+                "timeout" => {
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(201)).await;
+                    tokio::time::resume();
+                }
+                _ => cancel.cancel(),
+            }
+            let answer = tokio::select! {
+                _ = listener.accept() => panic!("reconnected after a save"),
+                answer = timeout(Duration::from_secs(5), save) => answer.unwrap().unwrap(),
+            };
+            assert_eq!(answer.is_error, Some(true));
+            let problem = answer.structured_content.unwrap();
+            assert_eq!(problem["code"], "outcome_unknown");
+            assert_eq!(problem["outcome"], "unknown");
+            assert_eq!(problem["retryable"], false);
+            let message = problem["error"].as_str().unwrap();
+            for hint in [
+                "get_booking",
+                &booking,
+                "baseline.asked",
+                "shop@2",
+                "baseline.digest",
+                "64 hexadecimal digits",
+                "confirm cleanup",
+                "Do not repeat the save",
+            ] {
+                assert!(message.contains(hint), "{message}");
+            }
+            assert!(!message.contains("connect_device"), "{message}");
+            assert!(!devices.connected().await);
+        }
     }
 
     #[test]

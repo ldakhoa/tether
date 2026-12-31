@@ -73,8 +73,7 @@ impl Summary {
         version(&self.id()).is_ok()
             && short_word(&self.kind)
             && short_word(&self.platform)
-            && self.digest.len() == 64
-            && self.digest.bytes().all(|b| b.is_ascii_hexdigit())
+            && super::valid_digest(&self.digest)
             && self.stale.as_deref().is_none_or(short_word)
     }
 

@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use tether_hub_link::baseline::save::reason;
+use tether_hub_link::baseline::{save::reason, valid_digest};
 use tether_hub_link::protocol::{HostEvent, HostEventKind};
 
 use crate::history::History;
@@ -22,6 +22,14 @@ const KEPT: i64 = 86_400;
 const SAVING: &str = "saving";
 const SAVED: &str = "saved";
 const FAILED: &str = "failed";
+
+/// A newer Mac can give a reason the hub does not yet know.
+fn failure_reason(event: &HostEvent) -> Option<&str> {
+    event
+        .reason
+        .as_deref()
+        .filter(|word| reason::ALL.contains(word))
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Save {
@@ -65,6 +73,11 @@ impl Saves {
         let kept = query
             .query_map([now - KEPT], |row| {
                 let state: String = row.get(4)?;
+                // An older hub could persist a success without the version's digest.
+                // Keep that request open to a complete report from the same save.
+                let digest = row
+                    .get::<_, Option<String>>(6)?
+                    .filter(|value| state == SAVED && valid_digest(value));
                 Ok((
                     row.get(0)?,
                     Save {
@@ -72,12 +85,12 @@ impl Saves {
                         name: row.get(2)?,
                         asked: row.get(3)?,
                         state: match state.as_str() {
-                            SAVED => SAVED,
+                            SAVED if digest.is_some() => SAVED,
                             FAILED => FAILED,
                             _ => SAVING,
                         },
                         reason: row.get(5)?,
-                        digest: row.get(6)?,
+                        digest,
                     },
                 ))
             })?
@@ -145,19 +158,14 @@ impl Saves {
             return None;
         }
         if event.reason.as_deref() == Some(SAVED) {
-            let digest = told.digest.as_deref().filter(|digest| {
-                digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })?;
+            let digest = told.digest.as_deref().filter(|value| valid_digest(value))?;
             save.state = SAVED;
             save.reason = None;
             save.digest = Some(digest.to_owned());
         } else {
             save.state = FAILED;
             save.digest = None;
-            // Another word is a newer Mac's, or none of ours.
-            save.reason = (event.reason.as_deref())
-                .filter(|word| reason::ALL.contains(word))
-                .map(str::to_owned);
+            save.reason = failure_reason(event).map(str::to_owned);
         }
         Some(Answer {
             id: id.to_owned(),
@@ -212,17 +220,60 @@ impl Saves {
     }
 
     /// What a receipt says of save `id`.
-    pub(crate) fn shown(&self, id: &str) -> Option<Value> {
-        self.lock().get(id).map(Save::shown)
+    pub(crate) fn shown(&self, id: &str, now: i64) -> Option<Value> {
+        self.lock()
+            .get(id)
+            .filter(|save| save.asked >= now - KEPT)
+            .map(Save::shown)
+    }
+
+    /// The journal must agree with the booking even if two links race to report a save.
+    /// Reports without a matching request still follow the ordinary journal rules.
+    pub(crate) fn agrees(&self, event: &HostEvent) -> bool {
+        if event.event != HostEventKind::BaselineSaveEnded {
+            return true;
+        }
+        let Some(told) = event.more.as_deref() else {
+            return true;
+        };
+        let Some(id) = told.save.as_deref() else {
+            return true;
+        };
+        let kept = self.lock();
+        let Some(save) = kept.get(id) else {
+            return true;
+        };
+        if told.baseline.as_deref() != Some(save.name.as_str()) {
+            return false;
+        }
+        if event.reason.as_deref() == Some(SAVED) {
+            save.state == SAVED && told.digest == save.digest
+        } else {
+            save.state == FAILED && failure_reason(event) == save.reason.as_deref()
+        }
     }
 
     /// What a receipt says of the save of booking `request`, when the hub knows nothing else of
     /// the booking.
-    pub(crate) fn shown_of(&self, request: &str) -> Option<Value> {
+    pub(crate) fn shown_of(&self, request: &str, now: i64) -> Option<Value> {
         let kept = self.lock();
-        kept.values()
-            .find(|save| save.request == request)
-            .map(Save::shown)
+        let matching: Vec<_> = kept
+            .values()
+            .filter(|save| save.asked >= now - KEPT && save.request == request)
+            .collect();
+        // Only a refusal leaves the hold open for another save. If deleting the
+        // refused row failed, the pool's answer identifies the one that began.
+        let mut ended = matching.iter().filter(|save| save.state != SAVING);
+        if let Some(result) = ended.next() {
+            return ended.next().is_none().then(|| result.shown());
+        }
+        // The clock resolves only seconds. Keep every id open for a report
+        // without guessing the version when the latest requests disagree.
+        let latest = matching.iter().max_by_key(|save| save.asked)?;
+        matching
+            .iter()
+            .all(|save| save.asked != latest.asked || save == latest)
+            .then(|| latest.shown())
     }
 }
 
@@ -259,6 +310,55 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_success_cannot_replace_the_original_save_receipt() {
+        let folder = tempfile::tempdir().unwrap();
+        let history = History::open(folder.path(), NOW).unwrap();
+        let saves = Saves::load(&history.database(), NOW).unwrap();
+        let id = saves.begin(&history, "one", "shop@1", NOW).unwrap();
+        let waiting = json!({"asked": "shop@1", "state": "saving"});
+        for digest in [None, Some("ac".repeat(31)), Some("g".repeat(64))] {
+            let mut incomplete = end(&id, "shop@1", SAVED);
+            incomplete.more.as_mut().unwrap().digest = digest;
+            assert_eq!(report(&saves, &history, &incomplete), None);
+            assert_eq!(saves.shown(&id, NOW), Some(waiting.clone()));
+        }
+        // An older hub can have stored the success word without the version's digest.
+        history
+            .database()
+            .execute(
+                "UPDATE baseline_saves SET state='saved', digest=NULL WHERE save=?1",
+                [&id],
+            )
+            .unwrap();
+        let again = Saves::load(&history.database(), NOW).unwrap();
+        assert_eq!(again.shown_of("one", NOW), Some(waiting));
+        assert_eq!(
+            report(&again, &history, &end(&id, "shop@1", SAVED)),
+            Some(id.clone())
+        );
+        assert_eq!(again.shown(&id, NOW).unwrap()["digest"], "ab".repeat(32));
+        assert_eq!(
+            report(&again, &history, &end(&id, "shop@1", "interrupted")),
+            None
+        );
+    }
+
+    #[test]
+    fn save_receipts_expire_without_another_save_or_restart() {
+        let folder = tempfile::tempdir().unwrap();
+        let history = History::open(folder.path(), NOW).unwrap();
+        let saves = Saves::load(&history.database(), NOW).unwrap();
+        let id = saves.begin(&history, "one", "shop@1", NOW).unwrap();
+        let last = NOW + KEPT;
+        let waiting = json!({"asked": "shop@1", "state": "saving"});
+        assert_eq!(saves.shown(&id, last), Some(waiting.clone()));
+        assert_eq!(saves.shown_of("one", last), Some(waiting));
+        // Both the live receipt and the lookup by booking respect the same cutoff.
+        assert_eq!(saves.shown(&id, last + 1), None);
+        assert_eq!(saves.shown_of("one", last + 1), None);
+    }
+
+    #[test]
     fn a_save_ends_once_and_a_hub_that_starts_again_knows_how() {
         let folder = tempfile::tempdir().unwrap();
         let history = History::open(folder.path(), NOW).unwrap();
@@ -267,7 +367,7 @@ mod tests {
         let second = saves.begin(&history, "two", "shop@2", NOW).unwrap();
         assert!(tether_hub_link::protocol::event_word(&first), "{first}");
         let saving = json!({"asked": "shop@1", "state": "saving"});
-        assert_eq!(saves.shown(&first), Some(saving.clone()));
+        assert_eq!(saves.shown(&first, NOW), Some(saving.clone()));
 
         // Not this hub's id, and not the name it asked for.
         assert_eq!(
@@ -281,7 +381,7 @@ mod tests {
         let mut nameless = end(&first, "shop@1", SAVED);
         nameless.event = HostEventKind::BaselineSaved;
         assert_eq!(report(&saves, &history, &nameless), None);
-        assert_eq!(saves.shown(&first), Some(saving));
+        assert_eq!(saves.shown(&first, NOW), Some(saving));
 
         assert_eq!(
             report(&saves, &history, &end(&first, "shop@1", SAVED)),
@@ -300,14 +400,14 @@ mod tests {
 
         let again = Saves::load(&history.database(), NOW).unwrap();
         assert_eq!(
-            again.shown_of("one"),
+            again.shown_of("one", NOW),
             Some(json!({"asked": "shop@1", "state": "saved", "digest": "ab".repeat(32)}))
         );
         assert_eq!(
-            again.shown_of("two"),
+            again.shown_of("two", NOW),
             Some(json!({"asked": "shop@2", "state": "failed"}))
         );
-        assert_eq!(again.shown_of("three"), None);
+        assert_eq!(again.shown_of("three", NOW), None);
     }
 
     #[test]
@@ -332,8 +432,84 @@ mod tests {
         saves.write(&history, late).unwrap();
         let reloaded = Saves::load(&history.database(), NOW).unwrap();
         for receipts in [&saves, &reloaded] {
-            assert_eq!(receipts.shown(&first).unwrap()["reason"], reason::NO_ROOM);
-            assert_eq!(receipts.shown(&refused), None);
+            assert_eq!(
+                receipts.shown(&first, NOW).unwrap()["reason"],
+                reason::NO_ROOM
+            );
+            assert_eq!(receipts.shown(&refused, NOW), None);
+        }
+    }
+
+    #[test]
+    fn a_failed_refusal_cleanup_cannot_hide_a_save_in_the_same_second() {
+        let folder = tempfile::tempdir().unwrap();
+        let history = History::open(folder.path(), NOW).unwrap();
+        let saves = Saves::load(&history.database(), NOW).unwrap();
+        let refused = saves.begin(&history, "one", "shop@1", NOW).unwrap();
+        history
+            .database()
+            .execute_batch("PRAGMA query_only=ON")
+            .unwrap();
+        assert!(saves.refused(&history, &refused).is_err());
+        history
+            .database()
+            .execute_batch("PRAGMA query_only=OFF")
+            .unwrap();
+        assert_eq!(saves.shown_of("one", NOW), None);
+
+        let id = saves.begin(&history, "one", "shop@2", NOW).unwrap();
+        let waiting = json!({"asked": "shop@2", "state": "saving"});
+        assert_eq!(saves.shown_of("one", NOW), Some(waiting.clone()));
+        let again = Saves::load(&history.database(), NOW).unwrap();
+        assert_eq!(
+            again.shown_of("one", NOW),
+            None,
+            "no way to tell which began"
+        );
+        assert_eq!(again.shown(&id, NOW), Some(waiting));
+        assert_eq!(
+            report(&again, &history, &end(&id, "shop@2", SAVED)),
+            Some(id.clone())
+        );
+
+        let reloaded = Saves::load(&history.database(), NOW).unwrap();
+        for receipts in [&again, &reloaded] {
+            assert_eq!(
+                receipts.shown_of("one", NOW),
+                Some(json!({"asked": "shop@2", "state": "saved", "digest": "ab".repeat(32)}))
+            );
+        }
+    }
+
+    #[test]
+    fn a_restarted_receipt_needs_one_result_or_an_unambiguous_latest_request() {
+        let folder = tempfile::tempdir().unwrap();
+        let history = History::open(folder.path(), NOW).unwrap();
+        history
+            .database()
+            .execute(
+                "INSERT INTO baseline_saves(save,request,name,asked,state,reason) VALUES
+                 ('first','one','shop@1',?1,'failed','not_quiet'),
+                 ('second','one','shop@2',?1+1,'saving',NULL),
+                 ('third','two','shop@1',?1,'saving',NULL),
+                 ('fourth','two','shop@2',?1+1,'saving',NULL),
+                 ('fifth','two','shop@2',?1+1,'saving',NULL),
+                 ('sixth','three','shop@1',?1,'failed','not_quiet'),
+                 ('seventh','three','shop@2',?1+1,'failed','not_quiet')",
+                [NOW],
+            )
+            .unwrap();
+        let saves = Saves::load(&history.database(), NOW + 1).unwrap();
+        assert_eq!(
+            saves.shown_of("one", NOW + 1),
+            Some(json!({"asked": "shop@1", "state": "failed", "reason": reason::NOT_QUIET}))
+        );
+        let waiting = json!({"asked": "shop@2", "state": "saving"});
+        assert_eq!(saves.shown("second", NOW + 1), Some(waiting.clone()));
+        assert_eq!(saves.shown_of("two", NOW + 1), Some(waiting));
+        assert_eq!(saves.shown_of("three", NOW + 1), None);
+        for id in ["sixth", "seventh"] {
+            assert_eq!(saves.shown(id, NOW + 1).unwrap()["state"], "failed");
         }
     }
 
@@ -344,20 +520,20 @@ mod tests {
         let saves = Saves::load(&history.database(), NOW).unwrap();
         let refused = saves.begin(&history, "one", "shop@1", NOW).unwrap();
         saves.refused(&history, &refused).unwrap();
-        assert_eq!(saves.shown_of("one"), None);
+        assert_eq!(saves.shown_of("one", NOW), None);
         let open = saves.begin(&history, "one", "shop@1", NOW).unwrap();
 
         let again = Saves::load(&history.database(), NOW).unwrap();
-        assert_eq!(again.shown(&refused), None);
+        assert_eq!(again.shown(&refused, NOW), None);
         let failed = end(&open, "shop@1", reason::NOT_QUIET);
         assert!(report(&again, &history, &failed).is_some());
         assert_eq!(
-            again.shown_of("one"),
+            again.shown_of("one", NOW),
             Some(json!({"asked": "shop@1", "state": "failed", "reason": reason::NOT_QUIET}))
         );
 
         prune(&history.database(), NOW + KEPT + 1).unwrap();
         let later = Saves::load(&history.database(), NOW).unwrap();
-        assert_eq!(later.shown_of("one"), None);
+        assert_eq!(later.shown_of("one", NOW), None);
     }
 }

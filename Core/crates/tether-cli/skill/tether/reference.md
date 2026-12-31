@@ -1132,8 +1132,12 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   of its own.
 - `save_baseline`: `sessionId`*, `name`* (`shop@1`, always a new number), with
   `--allow-save-baseline`. Keeps this disposable device for later bookings and ends the hold. Only when
-  the user asked for it: every token of the pool can read what is inside. Then call `get_booking` until
-  `baseline.state` is "saved" or "failed"; after a refusal the hold goes on.
+  the user asked for it: every token of the pool can read what is inside. Keep the original
+  `bookingId`. Even if the reply is lost, check that booking with `get_booking`. While
+  `baseline.state` is "saving", check again. Confirm that `baseline.asked` matches the requested
+  version, `baseline.state` is "saved" and `baseline.digest` has 64 hexadecimal digits. If the
+  result is "failed" or uncertain, ask the operator to inspect the pool. Never repeat an uncertain
+  save. After a refusal the hold goes on.
 - `disconnect_device`: `sessionId`*. Release it even when a test fails.
 
 Only with separate permission to share the full screen and redacted steps with

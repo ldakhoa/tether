@@ -18,6 +18,14 @@ const NOT_RECORDED: &str = "baseline_save_refused: The hub could not record the 
 /// How long the Mac may take to say that the hold is over, once the save began.
 const RELEASE_ANSWER: Duration = Duration::from_secs(8);
 
+impl Bookings {
+    /// Check the result after processing the batch, before an event id can be recorded.
+    pub(crate) fn journal_reports(&self, mut events: Vec<HostEvent>) -> Vec<HostEvent> {
+        events.retain(|event| self.saves.agrees(event));
+        events
+    }
+}
+
 /// Asks the Mac to save the held device. `Ok` with its answer when the save began: the hold is
 /// over then. `Err` with a refusal: nothing was saved, and the hold goes on. An error leaves the
 /// outcome open, and the receipt says `saving` until the pool reports the end.
@@ -98,8 +106,8 @@ async fn begin(shared: &Arc<Shared>, key: &Key, name: String) -> Option<String> 
 async fn undo(shared: &Arc<Shared>, key: &Key, id: String) {
     set(shared, key, None);
     let hub = shared.clone();
-    // A row that stays says `saving` to nobody: the booking does not name it, and it is
-    // forgotten within a day.
+    // If deletion fails, a restart can find this row beside a later save.
+    // Saves::shown_of uses the pool's answer to identify the save that began.
     let _ =
         tokio::task::spawn_blocking(move || hub.bookings.saves.refused(&hub.history, &id)).await;
 }
@@ -188,8 +196,8 @@ mod tests {
         assert!(!saves_ended(&hub, &batch).await);
         let reloaded = Saves::load(&db.database(), now()).unwrap();
         for id in [&first, &second] {
-            assert_eq!(saves.shown(id).unwrap()["state"], "saving");
-            assert_eq!(reloaded.shown(id), saves.shown(id));
+            assert_eq!(saves.shown(id, now()).unwrap()["state"], "saving");
+            assert_eq!(reloaded.shown(id, now()), saves.shown(id, now()));
         }
         db.database()
             .execute_batch("DROP TRIGGER refuse_end")
@@ -205,16 +213,22 @@ mod tests {
         assert!(!saves_ended(&hub, &batch).await);
         let after_ignore = Saves::load(&db.database(), now()).unwrap();
         for id in [&first, &second] {
-            assert_eq!(saves.shown(id).unwrap()["state"], "saving");
-            assert_eq!(after_ignore.shown(id), saves.shown(id));
+            assert_eq!(saves.shown(id, now()).unwrap()["state"], "saving");
+            assert_eq!(after_ignore.shown(id, now()), saves.shown(id, now()));
         }
         db.database()
             .execute_batch("DROP TRIGGER ignore_end")
             .unwrap();
 
         assert!(saves_ended(&hub, &batch).await);
-        assert_eq!(saves.shown(&first).unwrap()["digest"], "ab".repeat(32));
-        assert_eq!(saves.shown(&second).unwrap()["reason"], reason::NO_ROOM);
+        assert_eq!(
+            saves.shown(&first, now()).unwrap()["digest"],
+            "ab".repeat(32)
+        );
+        assert_eq!(
+            saves.shown(&second, now()).unwrap()["reason"],
+            reason::NO_ROOM
+        );
 
         // Even a contradictory late answer needs no further write.
         db.database().execute_batch(fail).unwrap();
@@ -222,9 +236,9 @@ mod tests {
         assert!(saves_ended(&hub, &[answer(&second, "shop@2", "saved")]).await);
         let reloaded = Saves::load(&db.database(), now()).unwrap();
         for id in [&first, &second] {
-            assert_eq!(saves.shown(id), reloaded.shown(id));
+            assert_eq!(saves.shown(id, now()), reloaded.shown(id, now()));
         }
-        assert_eq!(reloaded.shown(&second).unwrap()["state"], "failed");
+        assert_eq!(reloaded.shown(&second, now()).unwrap()["state"], "failed");
     }
 
     #[tokio::test]
@@ -247,13 +261,13 @@ mod tests {
             malformed,
         ];
         assert!(saves_ended(&hub, &ignored).await);
-        assert_eq!(saves.shown(&refused), None);
-        assert_eq!(saves.shown(&open).unwrap()["state"], "saving");
+        assert_eq!(saves.shown(&refused, now()), None);
+        assert_eq!(saves.shown(&open, now()).unwrap()["state"], "saving");
         db.database()
             .execute_batch("PRAGMA query_only=OFF")
             .unwrap();
         assert!(saves_ended(&hub, &[answer(&open, "shop@1", "saved")]).await);
-        assert_eq!(saves.shown(&open).unwrap()["state"], "saved");
+        assert_eq!(saves.shown(&open, now()).unwrap()["state"], "saved");
     }
 
     #[tokio::test]
@@ -266,12 +280,12 @@ mod tests {
         let failed = [answer(&id, "shop@1", reason::NO_ROOM)];
         let (a, b) = tokio::join!(saves_ended(&hub, &saved), saves_ended(&hub, &failed));
         assert!(a && b);
-        let found = saves.shown(&id).unwrap();
+        let found = saves.shown(&id, now()).unwrap();
         assert!(found["state"] == "failed" || found["state"] == "saved");
         assert!(saves_ended(&hub, &failed).await);
         assert!(saves_ended(&hub, &saved).await);
-        assert_eq!(saves.shown(&id).unwrap(), found);
+        assert_eq!(saves.shown(&id, now()).unwrap(), found);
         let reloaded = Saves::load(&db.database(), now()).unwrap();
-        assert_eq!(reloaded.shown(&id).unwrap(), found);
+        assert_eq!(reloaded.shown(&id, now()).unwrap(), found);
     }
 }

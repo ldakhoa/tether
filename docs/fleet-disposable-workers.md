@@ -1436,15 +1436,20 @@ Three have to agree, and none does by default:
 3. The caller connects with `--allow-save-baseline`; for an agent, that is an option of
    `tether mcp fleet` and the tool is `save_baseline`.
 
-**Everything in the device is shared.** Every token whose pool has the saved device can book a copy and
-read what is inside it: accounts, messages and app data. Use accounts made for testing. The command
-says so and asks; without a terminal it needs `--yes`.
+**Everything in the device is shared.** Every token whose pool has the saved device can book a
+copy and read its accounts, messages and app data. Use accounts made for testing. The command
+asks for confirmation. With `--json` or without a terminal, it requires `--yes`.
 
-Saving ends the hold. The Mac takes no more commands for it, waits until the device is quiet, shuts it
-down and tells the supervisor, which copies its files into the pool as the new version and then
-deletes the device as after every lease. That takes some minutes. The command waits for it and prints
-the digest; the booking's receipt says the same in
-[`baseline`](fleet-api.md#shape-booking), also after a lost connection, which does not stop a save.
+An accepted save ends the hold. The Mac waits for the device to settle and shuts it down.
+The supervisor copies the files into the pool, then tries to delete the device. The command
+waits for the result and prints the digest on success.
+
+Losing the connection does not stop a save. Check [`baseline` in the booking receipt](fleet-api.md#shape-booking)
+again while its state is `saving`. After a restart the supervisor can confirm an already saved
+version by matching it to the original request and device. It never repeats a save that began.
+If the receipt says `failed`, check the reason. Cleanup can fail even after a successful save.
+If the slot shows `save_needs_inspection`, [inspect the parked slot](fleet-operations.md#a-parked-worker-slot)
+before trying to free it.
 
 When the hub and the worker both support save receipts, the worker keeps
 a pending report until the hub confirms that it processed the batch. A busy
@@ -1457,9 +1462,6 @@ connection. Check the booking's `baseline` field after a disconnect. Only
 a `saved` result with a digest confirms the version. A transmission receipt
 does not say whether the save succeeded. If the result is still `saving`,
 check the pool and let a worker reconnect before acting on the version.
-
-If the worker reports that the save failed, the booking receipt says
-`failed` and gives a reason. Inspect the pool before requesting another save.
 
 A save is refused, and the hold goes on, when
 

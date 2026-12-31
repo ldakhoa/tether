@@ -216,7 +216,7 @@ those other places. "Again" is `retryable`.
 | `nothing_kept` | 409 | no | The device was booked with retention `none`: the hub and the Mac store and share nothing of it. |
 | `too_many_builds` | none | yes | The Mac installs as many builds as it takes at once. Nothing was sent to the device. |
 | `baseline_save_refused` | none | no | The held device was not saved, for the reason the message gives. Nothing changed, and the hold goes on. |
-| `baseline_save_failed` | none | no | The save of the held device began and did not finish. There is no version of that name from it, and the device is deleted. |
+| `baseline_save_failed` | none | no | The hold ended and the save failed. Check the booking receipt for the reason. Ask the operator to check the requested version in the pool and confirm cleanup of the worker slot. |
 | `preload_refused` | none | no | The build was refused before anything was installed. The hold has ended. |
 | `preload_failed` | none | no | Installing the build did not succeed, and `installed` is `unknown`: look before you use the device. The hold has ended. |
 | `wrong_target` | none | no | The build is made for another kind of device: another platform, a simulator instead of a real device, or the reverse. |
@@ -3837,10 +3837,11 @@ a hub from before this ignores the header.
 A booking claims a device in two steps, so a client that loses a reply can ask again. You choose its
 id: the time now in seconds, ten digits, a hyphen and a lower-case UUID, as in
 `1790000000-9b2f6a4e-1c3d-4e5f-8a9b-0c1d2e3f4a5b`. It must be no more than 300 seconds old.
-Repeating a call with the same id never books twice. A receipt is kept for an hour. The hub
-remembers bookings for the token that made them, and no other token can see them. After a restart
-a booking from before answers only `status` and `code`, both `interrupted` (or `409` to attach, to
-renew, to its events, to its screen and to a handover).
+Repeating a call with the same id never books twice. The hub keeps a receipt for an hour by
+default, subject to [the booking record limits](fleet-configuration.md). Only the token that
+made a booking can see it. After a restart, an earlier booking answers with `status` and
+`code`, both `interrupted` (or `409` to attach, renew, follow events, open the screen or hand
+it over). A [save result](#shape-booking) can outlast the booking record.
 
 A booking names one device, up to 15 candidates, or what the device must be (`match`). For the last
 two the hub picks: a warm device before a cold one and a calm Mac before a busy one. A booking that
@@ -7523,16 +7524,32 @@ A booking that has a Mac install its system has `download`, an object with the s
 `version`, for Android its `tag`, and a `state`: `installing`, `installed` or `failed`. It never names
 the Mac.
 
-A booking whose device was given to be
-[saved as a baseline](fleet-disposable-workers.md#save-the-device-you-hold) has `baseline`, an object,
-for a day, also after a restart of the hub. `asked` is the version, `state` is `saving`, `saved` or
-`failed`, `digest` what the saved version is, once it is saved, and `reason` why it failed:
+When the holder asks to [save the device as a baseline](fleet-disposable-workers.md#save-the-device-you-hold),
+the hub keeps the `baseline` object for a day from the save request, even across a restart.
+Once the booking record expires, read the status with the original device token or give
+its `tokenId` to `GET /api/account/bookings/:id` when signed in as its owner. The reply
+then contains only `status` and `code` (both `interrupted`) and the `baseline` result.
+The device cannot be attached again.
+If the hub cannot identify the save, it returns `404` after the booking record expires.
+
+`asked` names the requested version. The result can take several minutes after the hold ends.
+Check the booking again while `state` is `saving`. Booking events omit the result.
+
+Check that `asked` is the exact version you requested. A `saved` result includes the version's
+`digest`, 64 hexadecimal digits. A report missing that digest leaves the request in
+`saving` until a complete report arrives or the receipt expires. If the result cannot be
+confirmed, check the pool with the operator before taking any other action. Do not repeat
+the request.
+
+A `failed` result can give a `reason`, one of
 `name_taken`, `not_allowed` (the workers file no longer allows the name), `not_quiet` (the device was
 still busy after the longest wait), `not_shut_down`, `no_room` (on the disk), `pasteboard_sync` (the
 Simulator app shared the Mac's clipboard with it), `runtime_gone`, `interrupted` (the worker, its
 supervisor or the Mac stopped first), `mismatch` (the request did not fit the device) or `not_sealed`.
-After `failed` there is no version and no device. The end reaches the hub some minutes after the hold,
-so ask for the status again while it is `saving`; the booking's events do not tell it.
+
+Check cleanup separately after either result. On the worker host, run
+`tether-fleet worker status ~/FleetWorkers/workers.json` with your workers file's absolute path.
+If the slot shows `save_needs_inspection`, [inspect it before recovery](fleet-operations.md#a-parked-worker-slot).
 
 **Fields**
 
