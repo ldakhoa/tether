@@ -278,20 +278,40 @@ impl Spool {
         };
         let mut fresh = Stored::default();
         fresh.merge_saves(events);
+        // An unreadable retry may hold an earlier answer for the same save.
+        // The caller must keep new answers. An empty pass has nothing to keep.
+        let unreadable = || if events.is_empty() { Ok(()) } else { Err(Busy) };
         let folder = match private_dir(&pool, Path::new(SAVE_ENDS)) {
             Ok(folder) => folder,
+            Err(Errno::NOENT) if events.is_empty() => return Ok(()),
             Err(Errno::NOENT) => {
-                if publish(&mut fresh).is_ok() {
-                    return Ok(());
+                // Until the retry folder exists, serialize the direct write and
+                // first retry creation on the primary directory. Another writer
+                // may have created the retry folder since we looked.
+                let primary = subfolder(&pool, IN_POOL).ok();
+                if let Some(folder) = &primary {
+                    flock(folder, FlockOperation::NonBlockingLockExclusive).map_err(|_| Busy)?;
+                    if matches!(
+                        statat(&pool, SAVE_ENDS, AtFlags::SYMLINK_NOFOLLOW),
+                        Err(Errno::NOENT)
+                    ) && publish(&mut fresh).is_ok()
+                    {
+                        return Ok(());
+                    }
                 }
                 subfolder(&pool, SAVE_ENDS)?
             }
-            Err(_) => return publish(&mut fresh),
+            Err(Errno::NOTDIR) => return publish(&mut fresh),
+            Err(_) => return unreadable(),
         };
-        // All writers and retries take this same short turn. A different or damaged
-        // file must neither block the normal route nor be overwritten or forwarded.
-        let Ok(mut pending) = pending_saves(&pool, &folder) else {
-            return publish(&mut fresh);
+        // A busy writer may already hold an earlier answer for this save.
+        flock(&folder, FlockOperation::NonBlockingLockExclusive).map_err(|_| Busy)?;
+        // A different or damaged file must neither block the normal route
+        // nor be overwritten or forwarded.
+        let mut pending = match pending_saves(&pool, &folder) {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return publish(&mut fresh),
+            Err(Busy) => return unreadable(),
         };
         let before = pending.events.clone();
         pending.merge_saves(&fresh.events);
@@ -430,20 +450,26 @@ fn save_check(pool: &OwnedFd, events: &[HostEvent]) -> Result<String, Busy> {
     Ok(checksum(&body))
 }
 
-fn pending_saves(pool: &OwnedFd, folder: &OwnedFd) -> Result<Stored, Busy> {
-    flock(folder, FlockOperation::NonBlockingLockExclusive).map_err(|_| Busy)?;
+/// None means the entry is known to be foreign or damaged. A failed
+/// inspection cannot establish that, so the caller must try again.
+fn pending_saves(pool: &OwnedFd, folder: &OwnedFd) -> Result<Option<Stored>, Busy> {
     match statat(folder, FILE, AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => {
-            return Ok(Stored {
+            return Ok(Some(Stored {
                 version: 1,
                 ..Stored::default()
-            });
+            }));
+        }
+        Ok(info) if FileType::from_raw_mode(info.st_mode) != FileType::RegularFile => {
+            return Ok(None);
         }
         Ok(info) if info.st_nlink == 1 => {}
         _ => return Err(Busy),
     }
     let bytes = private_bytes(folder, FILE, BYTES).ok_or(Busy)?;
-    let stored: Stored = serde_json::from_slice(&bytes).map_err(|_| Busy)?;
+    let Ok(stored) = serde_json::from_slice::<Stored>(&bytes) else {
+        return Ok(None);
+    };
     if stored.version != 1
         || stored.dropped != 0
         || stored.events.len() > EVENTS
@@ -451,9 +477,9 @@ fn pending_saves(pool: &OwnedFd, folder: &OwnedFd) -> Result<Stored, Busy> {
         || stored.pool != save_check(pool, &stored.events)?
         || serde_json::to_vec(&stored).map_err(|_| Busy)? != bytes
     {
-        return Err(Busy);
+        return Ok(None);
     }
-    Ok(stored)
+    Ok(Some(stored))
 }
 
 /// Writes `bytes` as the private file `name` in `folder`, whole or not at all, by way of `next`.
@@ -650,6 +676,143 @@ mod tests {
         assert_eq!(id(&events[2]), id(&save(3)));
     }
 
+    fn unreadable_retry(directory: bool) {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        let pool = private_dir(CWD, root.path()).unwrap();
+        let primary = subfolder(&pool, IN_POOL).unwrap();
+        let lock = lock_file(&primary, LOCK).unwrap();
+        flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let mut first = save(1);
+        first.reason = Some("interrupted".into());
+        first.more.as_mut().unwrap().digest = None;
+        spool.save_ends(std::slice::from_ref(&first)).unwrap();
+        drop(lock);
+
+        // The primary takes new events again. Only the original answer
+        // cannot be read, so a later success must not get ahead of it.
+        spool.add(&[event(1)]).unwrap();
+        let before = spool.oldest(EVENTS);
+        let folder = root.path().join(SAVE_ENDS);
+        let file = folder.join(FILE);
+        let original = std::fs::read(&file).unwrap();
+        let path = if directory { &folder } else { &file };
+        let private = std::fs::metadata(path).unwrap().permissions();
+        std::fs::set_permissions(
+            path,
+            std::fs::Permissions::from_mode(private.mode() | 0o040),
+        )
+        .unwrap();
+        let batch = [save(1), save(2)];
+        assert_eq!(spool.save_ends(&batch), Err(Busy));
+        spool.save_ends(&[]).unwrap();
+        assert_eq!(spool.oldest(EVENTS), before);
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+
+        std::fs::set_permissions(path, private).unwrap();
+        let restarted = Spool::of_pool(root.path());
+        restarted.save_ends(&batch).unwrap();
+        assert!(!file.exists());
+        let (sent, dropped) = restarted.oldest(EVENTS);
+        assert_eq!((sent.len(), dropped), (3, 0));
+        assert_eq!(sent[0], before.0[0]);
+        for (mut actual, expected) in sent.into_iter().skip(1).zip([first, save(2)]) {
+            assert!(actual.more.as_mut().unwrap().pool.take().is_some());
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn save_delivery_unreadable_retry_file_keeps_the_first_answer() {
+        unreadable_retry(false);
+    }
+
+    #[test]
+    fn save_delivery_unreadable_retry_folder_keeps_the_first_answer() {
+        unreadable_retry(true);
+    }
+
+    #[test]
+    fn save_delivery_preserves_unrelated_files_and_damaged_retries() {
+        for directory in [false, true] {
+            let root = a_pool();
+            let pool = private_dir(CWD, root.path()).unwrap();
+            let path = if directory {
+                drop(subfolder(&pool, SAVE_ENDS).unwrap());
+                root.path().join(SAVE_ENDS).join(FILE)
+            } else {
+                root.path().join(SAVE_ENDS)
+            };
+            std::fs::write(&path, b"unrelated").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let spool = Spool::of_pool(root.path());
+            spool.save_ends(&[save(1)]).unwrap();
+            assert_eq!(id(&spool.oldest(1).0[0]), id(&save(1)));
+            assert_eq!(std::fs::read(path).unwrap(), b"unrelated");
+        }
+    }
+
+    #[test]
+    fn save_delivery_serializes_the_first_retry_with_a_direct_write() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        let retry = root.path().join(SAVE_ENDS);
+        spool.save_ends(&[]).unwrap();
+        assert!(!retry.exists() && !spool.folder.exists());
+
+        // Another writer is deciding whether to create the first retry file.
+        let pool = private_dir(CWD, root.path()).unwrap();
+        let primary = subfolder(&pool, IN_POOL).unwrap();
+        flock(&primary, FlockOperation::NonBlockingLockExclusive).unwrap();
+        assert_eq!(spool.save_ends(&[save(1)]), Err(Busy));
+        assert!(spool.oldest(1).0.is_empty());
+        assert!(!retry.exists());
+        drop(primary);
+
+        spool.save_ends(&[save(1)]).unwrap();
+        assert_eq!(id(&spool.oldest(1).0[0]), id(&save(1)));
+        assert!(!retry.exists());
+    }
+
+    #[test]
+    fn save_delivery_never_bypasses_a_locked_retry_with_a_later_answer() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        let pool = private_dir(CWD, root.path()).unwrap();
+        let primary = subfolder(&pool, IN_POOL).unwrap();
+        let lock = lock_file(&primary, LOCK).unwrap();
+        flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let first = save(1);
+        spool.save_ends(std::slice::from_ref(&first)).unwrap();
+        drop(lock);
+
+        // Only the retry folder is busy. Writing the later result straight
+        // to the primary spool would displace the saved result on the next pass.
+        let folder = private_dir(&pool, Path::new(SAVE_ENDS)).unwrap();
+        flock(&folder, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let file = root.path().join(SAVE_ENDS).join(FILE);
+        let original = std::fs::read(&file).unwrap();
+        let mut late = first.clone();
+        late.at += 1;
+        late.reason = Some("interrupted".into());
+        late.more.as_mut().unwrap().digest = None;
+        let batch = [late, save(2)];
+        assert_eq!(spool.save_ends(&batch), Err(Busy));
+        assert!(spool.oldest(EVENTS).0.is_empty());
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        drop(folder);
+
+        let restarted = Spool::of_pool(root.path());
+        restarted.save_ends(&batch).unwrap();
+        assert!(!file.exists());
+        let (sent, dropped) = restarted.oldest(EVENTS);
+        assert_eq!((sent.len(), dropped), (2, 0));
+        for (mut actual, expected) in sent.into_iter().zip([first, save(2)]) {
+            assert!(actual.more.as_mut().unwrap().pool.take().is_some());
+            assert_eq!(actual, expected);
+        }
+    }
+
     #[test]
     fn save_delivery_waits_on_disk_for_a_locked_pool_and_refuses_to_displace_answers() {
         let root = a_pool();
@@ -702,6 +865,9 @@ mod tests {
         std::fs::write(&file, &changed).unwrap();
         spool.save_ends(&[]).unwrap();
         assert!(spool.oldest(1).0.is_empty());
+        // A damaged file still leaves the healthy primary route available.
+        spool.save_ends(&[save(3)]).unwrap();
+        assert_eq!(id(&spool.oldest(1).0[0]), id(&save(3)));
         assert_eq!(std::fs::read_to_string(file).unwrap(), changed);
     }
 
