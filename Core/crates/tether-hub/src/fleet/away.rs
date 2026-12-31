@@ -78,7 +78,8 @@ pub(crate) enum ListedHold {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Return {
     NotYet,
-    Back,
+    /// The revision of the very row whose identity was checked.
+    Back(String),
     /// Another device has its id now.
     Changed,
 }
@@ -424,15 +425,13 @@ impl Shared {
         if host.token_hash != away.token_hash {
             return Return::Changed;
         }
+        let Some(revision) = host.agent_revisions.get(&away.row.id) else {
+            return Return::NotYet;
+        };
         match host.devices.iter().find(|new| new.id == away.row.id) {
-            Some(new) if host.agent_revisions.contains_key(&new.id) => {
-                if away.row.same_device(new) {
-                    Return::Back
-                } else {
-                    Return::Changed
-                }
-            }
-            _ => Return::NotYet,
+            Some(new) if away.row.same_device(new) => Return::Back(revision.clone()),
+            Some(_) => Return::Changed,
+            None => Return::NotYet,
         }
     }
 
@@ -722,7 +721,7 @@ mod tests {
     #[test]
     fn a_mac_with_another_token_does_not_bring_a_device_back() {
         let (_folder, shared) = agent_hub();
-        let (_receiver, _) = agent_host(&shared, "mac");
+        let (_receiver, revisions) = agent_host(&shared, "mac");
         let away = {
             let hosts = lock(&shared.hosts);
             let host = &hosts["mac"];
@@ -735,7 +734,10 @@ mod tests {
                 code: Code::HostOffline,
             }
         };
-        assert_eq!(shared.returned(&away), Return::Back);
+        assert_eq!(
+            shared.returned(&away),
+            Return::Back(revisions[&away.row.id].clone())
+        );
         lock(&shared.hosts).get_mut("mac").unwrap().token_hash = "another".into();
         assert_eq!(shared.returned(&away), Return::Changed);
         lock(&shared.hosts).clear();

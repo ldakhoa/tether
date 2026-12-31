@@ -489,19 +489,22 @@ impl Choice {
                 .map(|index| rows.swap_remove(index));
             // A device whose Mac was away is back with another revision, as the same device or
             // as another one.
-            if let Some(away) = &one.away {
-                match shared.returned(away) {
-                    Return::NotYet => continue,
-                    Return::Changed => {
+            let row = if let Some(away) = &one.away {
+                match returning_target(shared, away, || row) {
+                    Ok(None) => continue,
+                    Err(_) => {
                         one.gone = true;
                         continue;
                     }
-                    Return::Back => {}
+                    Ok(Some(target)) => {
+                        one.candidate.revision = target.revision.clone();
+                        one.away = None;
+                        Some(target)
+                    }
                 }
-                let Some(row) = &row else { continue };
-                one.candidate.revision = row.revision.clone();
-                one.away = None;
-            }
+            } else {
+                row
+            };
             match row {
                 Some(row) if row.revision == one.candidate.revision => {
                     match selection.unmet_by(&row.summary) {
@@ -1136,6 +1139,62 @@ fn room_to_wait(shared: &Shared, principal: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn returning_candidates_must_match_the_checked_inventory() {
+        use crate::fleet::lab_tests::{connect_with_id, lab_features, lab_hub, row};
+
+        let hub = lab_hub(None);
+        let shared = &hub.shared;
+        let listed = || visible(shared, &hub.hash, false).unwrap();
+        let mut devices: Vec<_> = ["same", "mixed", "replaced"]
+            .map(|id| row(id, "simulator", None))
+            .into();
+        let (_first, connection) = connect_with_id(&hub, lab_features(), devices.clone());
+        let candidates = listed()
+            .into_iter()
+            .map(|target| Candidate {
+                session_id: target.session().to_owned(),
+                revision: target.revision,
+            })
+            .collect();
+        let selection = Selection {
+            candidates: Some(candidates),
+            wait_seconds: Some(30),
+            lease_seconds: Some(60),
+            ..Default::default()
+        };
+        shared.disconnect_host(&hub.mac, connection);
+        let asking = Arc::new(Asking {
+            owner: None,
+            requirements: selection.told(None),
+            metadata: None,
+        });
+        let mut choice = Choice::new(shared, &hub.hash, &selection, asking);
+        assert!(choice.named.iter().all(|one| one.away.is_some()));
+
+        // Two other devices use the same IDs on reconnect. One switches back
+        // between reading the list and checking which candidates returned.
+        let original = devices[1].clone();
+        devices[1].name = "Other".into();
+        devices[2].name = "Replacement".into();
+        let (_second, connection) = connect_with_id(&hub, lab_features(), devices.clone());
+        let stale = listed();
+        devices[1] = original;
+        shared.set_devices(&hub.mac, connection, devices);
+
+        let fit = choice.look_for_named(shared, &hub.hash, &selection, stale, &mut Vec::new());
+        assert_eq!(fit.len(), 1);
+        assert_eq!(fit[0].device, "same");
+        assert_eq!(choice.named.iter().filter(|one| one.gone).count(), 1);
+        choice.look(shared, &hub.hash, &selection);
+        let ids: HashSet<_> = choice
+            .targets()
+            .iter()
+            .map(|target| target.device.as_str())
+            .collect();
+        assert_eq!(ids, HashSet::from(["same", "mixed"]));
+    }
 
     #[test]
     fn a_long_list_keeps_the_first_and_the_granted_one() {
