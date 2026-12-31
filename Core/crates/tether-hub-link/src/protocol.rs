@@ -171,6 +171,9 @@ pub const FEATURE_LEASE_EGRESS: &str = "lease_egress_v1";
 /// events only to a hub that lists it: a hub from before them closes the link on a message it
 /// does not know.
 pub const FEATURE_EVENTS: &str = "events_v1";
+/// Both ends also list [`FEATURE_EVENTS`]. A worker can then ask the hub to confirm
+/// processing a batch with a save outcome before removing the batch from its file.
+pub const FEATURE_SAVE_RECEIPTS: &str = "save_receipts_v1";
 /// The feature that says a Mac reports its policy for iOS runtimes and Android images
 /// ([`HostMessage::Components`]) and answers [`HubMessage::Component`], refusing what the policy
 /// does not allow. A hub lists it in its welcome only to such a Mac; without it a Mac reports
@@ -359,6 +362,10 @@ pub enum HostMessage {
     /// that did not fit in the Mac's queue of [`EVENT_OUTBOX_LIMIT`] since the last report.
     Events {
         events: Vec<HostEvent>,
+        /// A positive number local to this connection, only with [`FEATURE_SAVE_RECEIPTS`].
+        /// No booking identifiers need to travel back to the worker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<u64>,
         #[serde(default, skip_serializing_if = "is_zero")]
         dropped: u32,
     },
@@ -543,6 +550,11 @@ pub struct HostEvent {
 }
 
 impl HostEvent {
+    /// Only batches containing a save answer need a round trip to the hub.
+    pub fn ends_save(&self) -> bool {
+        self.event == HostEventKind::BaselineSaveEnded
+    }
+
     /// `event` at `at`, in seconds since 1970, with nothing else said yet.
     pub fn new(event: HostEventKind, at: i64) -> Self {
         Self {
@@ -741,6 +753,11 @@ pub enum HubMessage {
     },
     DisconnectGrace {
         seconds: u64,
+    },
+    /// The hub finished handling this report, including storing any recognized
+    /// save outcomes. The booking receipt alone tells the caller whether a save worked.
+    SaveReceipt {
+        receipt: u64,
     },
     /// List, install or remove iOS runtimes and Android images. Sent only to a Mac whose hello
     /// lists [`FEATURE_COMPONENTS`]. An installation's result comes with

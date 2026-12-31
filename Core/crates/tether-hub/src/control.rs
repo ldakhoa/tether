@@ -71,11 +71,15 @@ pub async fn run(
         hello = timeout(HELLO_TIMEOUT, read_hello) => hello,
     };
     // Whether the Mac reports events: the hub then takes them, and says so in its welcome.
-    let reports_events = matches!(
-        &hello,
-        Ok(Some(HostMessage::Hello { features, .. }))
-            if features.iter().any(|f| f == tether_hub_link::protocol::FEATURE_EVENTS)
-    );
+    let offered = |name: &str| {
+        matches!(
+            &hello,
+            Ok(Some(HostMessage::Hello { features, .. }))
+                if features.iter().any(|feature| feature == name)
+        )
+    };
+    let reports_events = offered(tether_hub_link::protocol::FEATURE_EVENTS);
+    let save_receipts = reports_events && offered(tether_hub_link::protocol::FEATURE_SAVE_RECEIPTS);
     let (tether_version, machine, features) = match hello {
         Ok(Some(HostMessage::Hello {
             protocol,
@@ -227,6 +231,9 @@ pub async fn run(
     }
     if reports_events {
         supported.push(tether_hub_link::protocol::FEATURE_EVENTS.to_owned());
+        if save_receipts {
+            supported.push(tether_hub_link::protocol::FEATURE_SAVE_RECEIPTS.to_owned());
+        }
     }
     if crate::fleet::lab_devices(&features) {
         supported.push(tether_hub_link::lab::FEATURE_LAB_DEVICES.to_owned());
@@ -308,10 +315,17 @@ pub async fn run(
                     match incoming {
                         Some(Ok(Message::Text(body))) => match serde_json::from_str::<HostMessage>(&body) {
                             // A Mac that did not say it reports events has none taken.
-                            Ok(HostMessage::Events { events, dropped }) => {
+                            Ok(HostMessage::Events { events, dropped, receipt }) => {
                                 if reports_events {
+                                    let receipt = receipt.filter(|id| *id != 0 && save_receipts
+                                        && events.iter().any(tether_hub_link::protocol::HostEvent::ends_save));
+                                    // A worker with a receipt will retry on this connection or the
+                                    // next. Do not report this batch twice if storage is busy.
+                                    let saved = timeout(WRITE_TIMEOUT, crate::http::saves_ended(&shared, &events)).await;
+                                    if receipt.is_some() && !matches!(saved, Ok(true)) {
+                                        continue;
+                                    }
                                     shared.note_warmed(&record.id, connection, &events);
-                                    crate::http::saves_ended(&shared, &events);
                                     shared.operations.reports.receive(
                                         &shared.notices.events,
                                         &crate::operations::host_events::Sender {
@@ -325,6 +339,12 @@ pub async fn run(
                                         dropped,
                                         Instant::now(),
                                     );
+                                    if let Some(receipt) = receipt
+                                        && !send(&mut sink, &cancel, text(&HubMessage::SaveReceipt { receipt })).await
+                                    {
+                                        ended = "went away";
+                                        break;
+                                    }
                                 }
                             }
                             Ok(message) => {
