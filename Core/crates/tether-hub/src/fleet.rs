@@ -357,6 +357,24 @@ enum AgentPhase {
     Observed(Option<String>),
 }
 
+impl AgentPhase {
+    /// Follow the first agent session after dispatch. Once it changes, a later
+    /// appearance of the same identifier cannot establish continuity.
+    fn follows(&mut self, row: &DeviceSummary) -> bool {
+        match (&*self, &row.session) {
+            (Self::Reserved, _) | (Self::Dispatched, None) => true,
+            (Self::Dispatched, Some(session)) if session.holder == HOLDER_AGENT => {
+                *self = Self::Observed(session.id.clone());
+                true
+            }
+            (Self::Observed(id), Some(session)) => {
+                session.holder == HOLDER_AGENT && *id == session.id
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AgentPurpose {
     Automation,
@@ -442,7 +460,13 @@ enum AgentSlot {
         rules: Arc<pools::Pools>,
     },
     /// Being let go: the Mac has not yet released the device, so it still counts for its account.
-    Releasing { owner: Option<SlotOwner> },
+    Releasing {
+        owner: Option<SlotOwner>,
+        /// Keep the first observation for the release receipt, even if that session ends.
+        phase: AgentPhase,
+        /// Losing the session ends attribution, never the terminal exchange.
+        continuous: bool,
+    },
     /// A device that is being made for a booking and has no id yet (see [`creation`]).
     Making { owner: Option<SlotOwner> },
 }
@@ -454,7 +478,7 @@ impl AgentSlot {
 
     fn claim(&self) -> Option<&SlotOwner> {
         match self {
-            Self::Active { owner, .. } | Self::Releasing { owner } | Self::Making { owner } => {
+            Self::Active { owner, .. } | Self::Releasing { owner, .. } | Self::Making { owner } => {
                 owner.as_ref()
             }
         }
@@ -658,7 +682,10 @@ impl<'a> AgentLease<'a> {
             return false;
         };
         let AgentSlot::Active {
-            revision, owner, ..
+            revision,
+            owner,
+            phase,
+            ..
         } = slot
         else {
             return false;
@@ -666,9 +693,12 @@ impl<'a> AgentLease<'a> {
         if revision != &self.revision {
             return false;
         }
-        let owner = owner.take();
-        self.note_hold(Some(slot));
-        *slot = AgentSlot::Releasing { owner };
+        self.note_hold(phase);
+        *slot = AgentSlot::Releasing {
+            owner: owner.take(),
+            phase: std::mem::replace(phase, AgentPhase::Reserved),
+            continuous: true,
+        };
         true
     }
 
@@ -740,13 +770,10 @@ impl AgentLease<'_> {
         }
     }
 
-    /// Notes which hold the Mac reported for this lease, before its slot forgets it.
-    fn note_hold(&self, slot: Option<&AgentSlot>) {
+    /// Remember the original hold for the release receipt even if it ends before the reply.
+    fn note_hold(&self, phase: &AgentPhase) {
         if let Some(release) = &self.release
-            && let Some(AgentSlot::Active {
-                phase: AgentPhase::Observed(grant),
-                ..
-            }) = slot
+            && let AgentPhase::Observed(grant) = phase
         {
             let _ = release.hold.set(grant.clone());
         }
@@ -756,7 +783,18 @@ impl AgentLease<'_> {
     /// receipt alone cannot identify a session, especially on an older Mac.
     fn cleanup(&self, host: &LiveHost, slot: &AgentSlot) -> Option<Cleaning> {
         let release = self.release.as_ref()?;
-        self.note_hold(Some(slot));
+        match slot {
+            AgentSlot::Active { phase, .. } => self.note_hold(phase),
+            AgentSlot::Releasing {
+                phase, continuous, ..
+            } if host.matches_agent(self.device, &self.revision) => {
+                self.note_hold(phase);
+                if !*continuous {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
         if self.disconnected.is_cancelled()
             || release.confirmed.load(Ordering::Acquire)
             || release.connection.get() != Some(&self.connection)
@@ -2632,14 +2670,23 @@ impl Shared {
             // observed, the original Mac hold must also keep its session ID.
             // A pre-dispatch conflict still goes through candidate selection.
             for row in &devices {
-                let Some(AgentSlot::Active {
-                    phase,
-                    cancelled,
-                    purpose,
-                    ..
-                }) = host.agent_leases.get_mut(&row.id)
-                else {
-                    continue;
+                let (phase, cancelled, purpose) = match host.agent_leases.get_mut(&row.id) {
+                    Some(AgentSlot::Active {
+                        phase,
+                        cancelled,
+                        purpose,
+                        ..
+                    }) => (phase, cancelled, purpose),
+                    Some(AgentSlot::Releasing {
+                        phase, continuous, ..
+                    }) => {
+                        // The first inventory may arrive after the request to disconnect.
+                        if *continuous {
+                            *continuous = phase.follows(row);
+                        }
+                        continue;
+                    }
+                    _ => continue,
                 };
                 // Inspection cannot boot a guest. Cancel an outstanding open
                 // even when the device revision survives a state transition.
@@ -2652,14 +2699,8 @@ impl Shared {
                     cancelled.cancel();
                     continue;
                 }
-                match (&*phase, &row.session) {
-                    (AgentPhase::Reserved, _) | (AgentPhase::Dispatched, None) => {}
-                    (AgentPhase::Dispatched, Some(session)) if session.holder == HOLDER_AGENT => {
-                        *phase = AgentPhase::Observed(session.id.clone());
-                    }
-                    (AgentPhase::Observed(id), Some(session))
-                        if session.holder == HOLDER_AGENT && *id == session.id => {}
-                    _ => cancelled.cancel(),
+                if !phase.follows(row) {
+                    cancelled.cancel();
                 }
             }
             host.qa.observe(&host.devices, &devices);

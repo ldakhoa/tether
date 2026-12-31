@@ -114,6 +114,7 @@ fn listed_agent(id: Option<&str>) -> tether_hub_link::protocol::SessionSummary {
 async fn interrupted_cleanup_counts_only_the_original_hold_and_wakes_other_macs() {
     for end in [
         "free",
+        "late",
         "successor",
         "changed",
         "absent",
@@ -135,6 +136,10 @@ async fn interrupted_cleanup_counts_only_the_original_hold_and_wakes_other_macs(
         held.opening();
         let circuit = held.dispatch(None).unwrap();
         let connection = held.connection;
+        if end == "late" {
+            // The Mac sends inventory independently of replies on the circuit.
+            assert!(held.begin_release());
+        }
         let mut rows = lock(&shared.hosts)["one"].devices.clone();
         rows[0].session = Some(listed_agent(Some("first")));
         shared.set_devices("one", connection, rows.clone());
@@ -167,7 +172,7 @@ async fn interrupted_cleanup_counts_only_the_original_hold_and_wakes_other_macs(
             }
             _ => {
                 match end {
-                    "free" => rows[0].session = None,
+                    "free" | "late" => rows[0].session = None,
                     "successor" => rows[0].session = Some(listed_agent(Some("second"))),
                     "changed" => rows[0].name = "Replacement".into(),
                     "absent" => rows.clear(),
@@ -196,6 +201,8 @@ async fn interrupted_cleanup_needs_a_dispatched_named_hold_without_confirmation(
         "confirmed",
         "taken",
         "reused",
+        "changed during release",
+        "cleared during release",
     ] {
         let (_folder, shared) = agent_hub();
         let (_link, one) = agent_host(&shared, "one");
@@ -216,6 +223,14 @@ async fn interrupted_cleanup_needs_a_dispatched_named_hold_without_confirmation(
             assert!(held.begin_release());
             held.confirm_release();
         }
+        if case.ends_with("during release") {
+            assert!(held.begin_release());
+            rows[0].session =
+                (case == "changed during release").then(|| listed_agent(Some("second")));
+            shared.set_devices("one", held.connection, rows.clone());
+            rows[0].session = Some(listed_agent(Some("first")));
+            shared.set_devices("one", held.connection, rows.clone());
+        }
         if case == "taken" || case == "reused" {
             rows[0].session = Some(listed_agent(Some("second")));
             shared.set_devices("one", held.connection, rows.clone());
@@ -226,6 +241,37 @@ async fn interrupted_cleanup_needs_a_dispatched_named_hold_without_confirmation(
         }
         drop(held);
         assert_eq!(shared.account_slots("alice"), (0, 0), "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_hold_still_identifies_the_session_that_ended_during_release() {
+    for next in [None, Some("second")] {
+        let (_folder, shared) = agent_hub();
+        let (_link, one) = agent_host(&shared, "one");
+        let mut held = shared
+            .reserve_agent_for("one", "a", &one["a"], Some("alice"))
+            .unwrap();
+        let release = Arc::new(Release::default());
+        held.release = Some(release.clone());
+        held.opening();
+        drop(held.dispatch(None).unwrap());
+        assert!(held.begin_release());
+
+        let mut rows = lock(&shared.hosts)["one"].devices.clone();
+        rows[0].session = Some(listed_agent(Some("first")));
+        shared.set_devices("one", held.connection, rows.clone());
+        rows[0].session = next.map(|id| listed_agent(Some(id)));
+        shared.set_devices("one", held.connection, rows);
+        assert!(!held.disconnected.is_cancelled());
+        drop(held);
+
+        // A receipt must follow the original session, not wait on the next agent.
+        assert_eq!(
+            release.hold.get().and_then(|id| id.as_deref()),
+            Some("first")
+        );
+        assert_eq!(shared.account_slots("alice"), (0, 0));
     }
 }
 
