@@ -1595,7 +1595,16 @@ duration and any `expect` checks.
 ```
 
 Paths count from zero. Check `selector_path` before applying **one** alternative.
-A selector expressed as a variable becomes a literal. Its definition stays unchanged.
+The pointer uses the spelling in the file, including `tapOn`, `doubleTapOn`,
+`longPressOn` and `on`. The report still names the action as `tap`, `double_tap`
+or `long_press`. A selector expressed as a variable becomes a literal. Its
+definition stays unchanged.
+
+The replacement keeps a selector’s `within` or `timeout` and any `at` inside it.
+For example, a tap near the left edge of a row stays near the left edge of the
+new target. An `at` beside `target` or `on` stays outside the replacement.
+Press duration and all expectations, including checked state, stay unchanged.
+If the proposal would change the position or wait, review the original manually.
 
 New patches include `sourceSha256`, a SHA-256 digest of the exact UTF-8 file
 before variable expansion. Use Fleet or either Tether CLI to check it. Generic
@@ -1608,7 +1617,8 @@ local flow**. Select the original YAML revision. Fleet reads the file in this ta
 uploading it. The comparison shows the selector, its replacement and the source line.
 It checks the action sequence through the failed step, the target path and the wait time.
 When a patch includes a digest, even a changed line ending or byte order mark
-blocks the copy. If the browser cannot verify the file, use the CLI. Older
+blocks the copy. Changing the file or patch during verification also cancels
+the comparison. If the browser cannot verify the file, use the CLI. Older
 reports can lack a digest. When warned, check the original revision manually.
 
 **Download YAML copy** saves the full flow as `review.yaml`. The original stays unchanged.
@@ -1617,7 +1627,10 @@ Keep the copy private and outside any folder CI runs as a suite. Select **Clear*
 `tether-fleet flow check review.yaml` and any public variable overrides before replaying.
 The browser checks the edit only. The CLI validates the full flow.
 
-The browser accepts a single UTF-8 YAML document up to 1 MiB. If an action is supplied
+The browser accepts a single UTF-8 YAML document up to 1 MiB. Use integers for the
+format version, selector indexes and durations in milliseconds. For example, use
+`duration_ms: 875`. A decimal such as `875.0` can fail validation in the runner.
+If an action is supplied
 through a variable, the file uses anchors, or the comparison cannot isolate the selector,
 review the original manually or try the CLI.
 
@@ -1642,7 +1655,9 @@ aliases, custom tags or a selector the checker cannot isolate. Keep the copy
 outside any folder your CI runs as a suite.
 
 The CLI refuses a malformed or mismatched digest. If the patch has no digest,
-it warns you to verify the revision manually. The file digest covers neither
+it warns you to verify the revision manually for older patches. Patches using
+an action or target alias, `timeout`, or an `at` inside the replacement require
+a digest. The file digest covers neither
 command-line variable overrides nor the current device screen. Review the diff
 and confirm the intended control before replay.
 
@@ -1715,8 +1730,10 @@ IDs and field values, unless `--share-selectors` adds what each check asks for. 
 
 Choose **Compare with local flow** and select the original YAML. The browser checks
 the sequence of actions through the failed touch, the check position and whether
-its text contains a number that can be ignored. These checks cannot prove the file
-is the exact revision. Confirm the displayed target and the proposed change.
+its text contains a number that can be ignored. When the run includes an ID,
+text or role for the failed check, each shared field must match that entry in
+the file. These checks cannot prove the file is the exact revision. Confirm the
+displayed target and the proposed change.
 For numeric checks, switch between **Ignore numbers** and **Remove check** to
 compare both edits against the same file. Each edit stands alone.
 
@@ -2460,7 +2477,9 @@ or closing the preview clears the comparison.
 keeping the rest of the action. Expand **Review patch**
 to [compare a local flow](#compare-a-selector-in-runs) or expand **JSON patch and CLI command**
 to [check a copy offline](#check-a-selector-patch-offline). Older reports
-without a target path only offer **Copy Selector**. Tether never sends suggestions if
+without a target path only offer **Copy Selector**. You also get only the copy option
+if a saved suggestion repeats a field or differs from the selector in its patch.
+Check the original step before using a copied selector. Tether never sends suggestions if
 any supplied file contains a secret step, even one excluded by tags.
 
 Screenshots also stay local by default. **Only on test screens safe for everyone with read

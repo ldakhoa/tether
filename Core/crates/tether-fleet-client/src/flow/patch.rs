@@ -13,6 +13,7 @@ use super::{Bindings, Flow, OPTIONS, Parsed, import::step_range};
 struct Replacement {
     op: String,
     path: String,
+    #[serde(deserialize_with = "tether_hub_link::selector_patch::deserialize_value")]
     value: Value,
     // Only an absent revision denotes an old patch. An explicit null is invalid.
     #[serde(default, rename = "sourceSha256", deserialize_with = "revision")]
@@ -136,10 +137,16 @@ fn edit_expect(
             }
         }
         "ignore-numbers" => {
-            if item["ignore_numbers"] == true || !item["text"].is_string() {
+            // Parsing the original already ruled out both spellings together.
+            let key = if item.get("ignoreNumbers").is_some() {
+                "ignoreNumbers"
+            } else {
+                "ignore_numbers"
+            };
+            if item[key] == true || !item["text"].is_string() {
                 return Err("choose an exact text check containing a number".into());
             }
-            item["ignore_numbers"] = Value::Bool(true);
+            item[key] = Value::Bool(true);
         }
         _ => return Err(invalid.into()),
     }
@@ -162,28 +169,24 @@ fn edit_expect(
     Ok((Flow::parse(output, &source, variables)?, source))
 }
 
-fn suggested(value: &Value) -> bool {
-    let Some(fields) = value.as_object() else {
-        return false;
-    };
-    matches!(
-        (
-            fields.contains_key("id"),
-            fields.contains_key("label"),
-            fields.get("exact")
-        ),
-        (true, false, None) | (false, true, Some(Value::Bool(true)))
-    ) && fields.iter().all(|(key, field)| match key.as_str() {
-        "id" | "label" | "role" => field.as_str().is_some_and(|text| {
-            text.len() <= 128
-                && !text.contains("${")
-                && !text.chars().any(char::is_control)
-                && !text.contains(['\u{2028}', '\u{2029}', '\u{fffe}', '\u{ffff}'])
-        }),
-        "within" => field.is_number(),
-        "exact" => true,
-        _ => false,
-    })
+/// Compare numeric values because browsers serialize 1.0 as 1.
+/// Restore their source representations so this cannot count as a selector edit.
+fn keep_options(original: &Value, replacement: &mut Value) -> Result<(), String> {
+    for key in ["within", "timeout", "at"] {
+        let equal = match (original.get(key), replacement.get(key)) {
+            (None, None) => continue,
+            (Some(Value::Number(a)), Some(Value::Number(b))) => a.as_f64() == b.as_f64(),
+            (Some(Value::Array(a)), Some(Value::Array(b))) => {
+                a.iter().map(Value::as_f64).eq(b.iter().map(Value::as_f64))
+            }
+            _ => false,
+        };
+        if !equal {
+            return Err("selector patch would change the wait or touch position".into());
+        }
+        replacement[key] = original[key].clone();
+    }
+    Ok(())
 }
 
 fn replace(
@@ -192,10 +195,17 @@ fn replace(
     output: &str,
     variables: &Bindings,
 ) -> Result<(Flow, String), String> {
-    let [edit]: [Replacement; 1] =
+    let [mut edit]: [Replacement; 1] =
         serde_json::from_str(patch).map_err(|_| "expected one selector replacement")?;
     let invalid = "the patch must replace one existing touch selector";
-    if edit.op != "replace" || !suggested(&edit.value) {
+    // Serde also decodes a struct from a positional array. JSON Patch requires
+    // a named object even when those positional values would otherwise match.
+    if edit.op != "replace"
+        || !patch
+            .trim_start()
+            .strip_prefix('[')
+            .is_some_and(|items| items.trim_start().starts_with('{'))
+    {
         return Err(invalid.into());
     }
     let index = edit
@@ -220,18 +230,27 @@ fn replace(
     else {
         return Err(invalid.into());
     };
-    let suffix = if *nested { "/target" } else { "" };
-    if edit.path != format!("/steps/{index}/{}{suffix}", step.name) {
+    let written = original.selector_sources[index].as_ref().ok_or(invalid)?;
+    if edit.path != written.path(index)
+        || !tether_hub_link::selector_patch::valid(
+            &step.name,
+            index,
+            &edit.path,
+            &edit.value,
+            edit.source_sha256.is_some(),
+        )
+    {
         return Err(invalid.into());
     }
     let mut expected = document(&source)?;
     let target = expected.pointer_mut(&edit.path).ok_or(invalid)?;
+    keep_options(target, &mut edit.value)?;
     if *target == edit.value {
         return Err("selector already matches the patch".into());
     }
     *target = edit.value;
     let unsupported = "cannot isolate this selector in the YAML source; edit the selector manually";
-    let range = step_range(&source, index, Some(&step.name), *nested).ok_or(unsupported)?;
+    let range = step_range(&source, index, Some(&written.action), *nested).ok_or(unsupported)?;
     source.replace_range(range, &target.to_string());
     if source.len() > 1_048_576 || document(&source).as_ref() != Ok(&expected) {
         return Err(unsupported.into());
@@ -261,6 +280,48 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn expectation_edits_keep_the_written_number_options() {
+        let source = json!({"steps":[{"tap":"Save","expect":{
+            "appear":[{"text":"Count 1","ignoreNumbers":true},
+                      {"text":"Page ２","ignoreNumbers":false,"selected":true}],
+            "gone":[{"text":"Cart 1","ignore_numbers":true}]
+        }}]});
+        let edit = |file: &Value, operation: &str| {
+            edit_expect(
+                file.to_string(),
+                &format!("1:appear:2:{operation}"),
+                "copy",
+                &Bindings::new(),
+            )
+        };
+        let (_, relaxed) = edit(&source, "ignore-numbers").unwrap();
+        let mut expected = source.clone();
+        expected["steps"][0]["expect"]["appear"][1]["ignoreNumbers"] = json!(true);
+        assert_eq!(document(&relaxed).unwrap(), expected);
+        assert!(edit(&expected, "ignore-numbers").is_err());
+
+        let (_, removed) = edit(&source, "remove").unwrap();
+        expected["steps"][0]["expect"]["appear"] = json!([{"text":"Count 1","ignoreNumbers":true}]);
+        assert_eq!(document(&removed).unwrap(), expected);
+        assert!(edit(&expected, "remove").is_err());
+
+        for invalid in [
+            json!({"text":"Page ２","ignoreNumbers":false,"ignore_numbers":false}),
+            json!({"text":"Page ２","ignoreNumbers":"false"}),
+            json!({"text":"Page ２","ignoreNumbers":null}),
+        ] {
+            let mut broken = source.clone();
+            broken["steps"][0]["expect"]["appear"][1] = invalid;
+            for op in ["remove", "ignore-numbers"] {
+                assert!(edit(&broken, op).is_err(), "{broken}");
+            }
+        }
+        let mut duplicate = source;
+        duplicate["steps"][0]["expect"]["appear"][1] = json!({"text":"Count 2"});
+        assert!(edit(&duplicate, "ignore-numbers").is_err());
+    }
+
+    #[test]
     fn keeps_source_around_the_replaced_selector() {
         let patch =
             json!([{"op":"replace","path":"/steps/0/tap","value":{"id":"save"}}]).to_string();
@@ -283,6 +344,168 @@ mod tests {
             assert_eq!(
                 result,
                 source.replacen(target.trim_start(), r#"{"id":"save"}"#, 1)
+            );
+        }
+    }
+
+    #[test]
+    fn selector_patch_requires_one_unambiguous_object() {
+        let source = "steps: [{tap: Old}]";
+        for patch in [
+            r#"[["replace","/steps/0/tap",{"id":"save"}]]"#,
+            r#"[{"op":"replace","path":"/steps/0/tap","value":["save"]}]"#,
+            r#"[{"op":"add","\u006fp":"replace","path":"/steps/0/tap","value":{"id":"save"}}]"#,
+            r#"[{"op":"replace","path":"/steps/0/tap","value":{"id":"first"},"val\u0075e":{"id":"save"}}]"#,
+            r#"[{"op":"replace","path":"/steps/0/tap","value":{"id":"\ud800"}}]"#,
+        ] {
+            assert!(
+                replace(source.into(), patch, "copy", &Bindings::new()).is_err(),
+                "{patch}"
+            );
+        }
+    }
+
+    #[test]
+    fn selector_patch_refuses_duplicate_fields_even_when_escaped() {
+        let source = "steps: [{tap: {id: old, at: [0, 1]}}]";
+        let digest = crate::skill::digest(source.as_bytes());
+        let apply = |value: &str| {
+            let patch = format!(
+                r#"[{{"op":"replace","path":"/steps/0/tap","sourceSha256":"{digest}","value":{value}}}]"#
+            );
+            replace(source.into(), &patch, "copy", &Bindings::new())
+        };
+        let (_, copy) = apply(r#"{"\u0069d":"save","at":[0,1]}"#).unwrap();
+        assert_eq!(
+            document(&copy).unwrap()["steps"][0]["tap"],
+            json!({"id":"save","at":[0,1]})
+        );
+        for value in [
+            r#"{"id":"first","id":"save","at":[0,1]}"#,
+            r#"{"id":"save","\u0069d":"save","at":[0,1]}"#,
+            r#"{"id":"save","at":[1,0],"a\u0074":[0,1]}"#,
+        ] {
+            assert!(apply(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn selector_patch_round_trips_the_exact_position_and_wait() {
+        // An offset measured at pixel 25 of 27 needs all its digits.
+        let fraction = 25.0_f64 / 27.0;
+        let source =
+            format!("steps: [{{tapOn: {{id: old, at: [{fraction}, 1], timeout: {fraction}}}}}]");
+        let vars = Bindings::new();
+        let flow = Flow::parse("original", &source, &vars).unwrap();
+        let Action::Touch { args, .. } = &flow.steps[0].action else {
+            panic!("expected a tap");
+        };
+        let written = flow.selector_sources[0].as_ref().unwrap();
+        let mut value = json!({"id":"save","within":fraction});
+        written.keep_options(&mut value, args);
+        let apply = |target: &Value| {
+            let patch = json!([{
+                "op":"replace", "path":written.path(0), "value":target,
+                "sourceSha256":flow.source_sha256
+            }]);
+            replace(source.clone(), &patch.to_string(), "copy", &vars)
+        };
+        let (_, copy) = apply(&value).unwrap();
+        assert_eq!(document(&copy).unwrap()["steps"][0]["tapOn"], value);
+        for path in ["/at/0", "/timeout"] {
+            let mut changed = value.clone();
+            *changed.pointer_mut(path).unwrap() = json!(fraction.next_up());
+            assert!(apply(&changed).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn selector_patch_never_changes_the_touch_place_or_exact_wait() {
+        let apply = |source: &str, path: &str, value: Value| {
+            let patch = json!([{
+                "op":"replace","path":path,"value":value,
+                "sourceSha256":crate::skill::digest(source.as_bytes())
+            }]);
+            replace(
+                source.to_owned(),
+                &patch.to_string(),
+                "copy",
+                &Bindings::new(),
+            )
+        };
+        for (action, path, target, value) in [
+            (
+                "tap",
+                "tap",
+                "{label: Old, at: [0, 1]}",
+                json!({"id":"save","at":[0,1]}),
+            ),
+            (
+                "doubleTapOn",
+                "doubleTapOn/target",
+                "{target: {text: Old, timeout: 2, at: [0.2, 1]}}",
+                json!({"id":"save","timeout":2,"at":[0.2,1]}),
+            ),
+            (
+                "longPressOn",
+                "longPressOn/on",
+                "{on: {label: Old, within: 1}, durationMs: 900, at: [0, 1]}",
+                json!({"id":"save","within":1}),
+            ),
+        ] {
+            let source = format!(
+                "steps: [{{{action}: {target}, expect: {{appear: [{{id: next, checked: true}}]}}}}] # keep\r\n"
+            );
+            let path = format!("/steps/0/{path}");
+            let (_, copy) = apply(&source, &path, value.clone()).unwrap();
+            let mut expected = document(&source).unwrap();
+            *expected.pointer_mut(&path).unwrap() = value;
+            assert_eq!(document(&copy).unwrap(), expected);
+            assert!(copy.ends_with(" # keep\r\n"));
+        }
+        for (source, path, value) in [
+            (
+                "{tap: {label: Old, at: [0, 1]}}",
+                "tap",
+                json!({"id":"save"}),
+            ),
+            (
+                "{tap: {target: {label: Old, at: [0, 1]}}}",
+                "tap/target",
+                json!({"id":"save"}),
+            ),
+            (
+                "{tap: {label: Old, at: [0, 1]}}",
+                "tap",
+                json!({"id":"save","at":[1,0]}),
+            ),
+            ("{tap: Old}", "tap", json!({"id":"save","at":[0,1]})),
+            (
+                "{tap: {label: Old, within: 2}}",
+                "tap",
+                json!({"id":"save","within":2.0001}),
+            ),
+            (
+                "{tap: {text: Old, timeout: 2}}",
+                "tap",
+                json!({"id":"save"}),
+            ),
+            (
+                "{tap: {target: Old, on: Other}}",
+                "tap/target",
+                json!({"id":"save"}),
+            ),
+            ("{tapOn: Old}", "tap", json!({"id":"save"})),
+            ("{tap: Old}", "tap", json!({"id":"save","checked":false})),
+        ] {
+            assert!(
+                apply(
+                    &format!("steps: [{source}]"),
+                    &format!("/steps/0/{path}"),
+                    value
+                )
+                .is_err(),
+                "{source}"
             );
         }
     }

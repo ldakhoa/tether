@@ -1065,10 +1065,10 @@ The step reports of one run are limited to 8 MiB together (`413`).
 | steps[].reachNote | string? | A note on it. |
 | steps[].effect | string? | What the step changed on screen. |
 | steps[].stateChange | string? | For `turn_on` and `turn_off`, one of `already_satisfied`, `changed`, `refused`, `failed` or `uncertain`. See [switch outcomes](fleet-runs.md#switch-outcomes) for the required status, reach and effect. The hub drops unknown or conflicting values and those on the wrong step. |
-| steps[].selectorPath | string? | Where the selector is in the flow file; used to offer a repair. |
-| steps[].sourceSha256 | string? | Lowercase SHA-256 of the original UTF-8 file bytes, before variable expansion. Send only with a shared selector path. An invalid digest prevents a repair patch. |
+| steps[].selectorPath | string? | JSON Pointer to the selector as written, including aliases such as `tapOn` or `on`. The step name stays canonical. |
+| steps[].sourceSha256 | string? | Lowercase SHA-256 of the original UTF-8 file bytes, before variable expansion. Send only with a shared selector path. A repair that uses an action or target alias, `timeout` or `at` requires this digest. An invalid digest prevents a repair patch. |
 | steps[].suggestions | [object]? | Up to three repairs. |
-| steps[].suggestions[].yaml | string | A replacement selector. |
+| steps[].suggestions[].yaml | string | Replacement selector as JSON. Keep its `within` or `timeout` and any `at` inside the target. |
 | steps[].suggestions[].element | object? | The element it picks. Of this and `expected`, the hub keeps names of up to 128 bytes without control characters and `${`, and drops the rest. |
 | steps[].suggestions[].element.id | string? | Its identifier. |
 | steps[].suggestions[].element.label | string? | Its label on the screen. |
@@ -7184,11 +7184,11 @@ than the preview, and pausing, resuming and removing a Mac, all described above)
 | flows[].steps[].suggestions[].element.id | string? | Its identifier. |
 | flows[].steps[].suggestions[].element.label | string? | Its label on the screen. |
 | flows[].steps[].suggestions[].element.role | string? | Its role. |
-| flows[].steps[].suggestions[].patch | [object]? | A JSON Patch that applies it, on the last failed step of a product failure. |
+| flows[].steps[].suggestions[].patch | [object]? | A JSON Patch for the last failed step of a product failure. A suggestion with repeated fields stays available as text only, including in older reports. |
 | flows[].steps[].suggestions[].patch[].op | string | The operation, `replace`. |
 | flows[].steps[].suggestions[].patch[].path | string | A JSON Pointer into the flow. |
-| flows[].steps[].suggestions[].patch[].value | map | The new selector. |
-| flows[].steps[].suggestions[].patch[].sourceSha256 | string? | The file digest from the failed step. Compare it with the original bytes before editing. Older patches omit it and need manual revision review. |
+| flows[].steps[].suggestions[].patch[].value | map | The new selector. Check the original wait and `at` position before replacing. An offset outside the selector stays outside the patch. |
+| flows[].steps[].suggestions[].patch[].sourceSha256 | string? | Verify the original file bytes against this digest before editing. Required for action or target aliases and for replacements with `timeout` or `at`. Older patches can omit it and need manual revision review. |
 | flows[].steps[].expectations | [object]? | The checks that failed, for the last step of a product failure. |
 | flows[].steps[].expectations[].group | "appear"\|"gone" | Which list. |
 | flows[].steps[].expectations[].entry | integer | The check's number. |

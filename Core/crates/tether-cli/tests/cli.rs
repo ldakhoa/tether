@@ -704,6 +704,78 @@ fn selector_patches_address_only_the_target_and_leave_the_original_untouched() {
 }
 
 #[test]
+fn reviewed_selector_keeps_the_written_touch_options_and_checked_expectation() {
+    let world = allow();
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    phone.set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 30.0))
+                .label("Save")
+                .identifier("submit"),
+        ]),
+    );
+    for (path, touch, replacement) in [
+        (
+            "tapOn",
+            json!({"tapOn":{"text":"Savee","timeout":0.001,"at":[0,1]}}),
+            json!({"id":"submit","timeout":0.001,"at":[0,1]}),
+        ),
+        (
+            "double_tap/target",
+            json!({"double_tap":{"target":{"label":"Savee","within":0.001,"at":[0.2,1]}}}),
+            json!({"id":"submit","within":0.001,"at":[0.2,1]}),
+        ),
+        (
+            "longPressOn/on",
+            json!({"longPressOn":{"on":{"label":"Savee","within":0.001},"at":[0,1],"durationMs":900}}),
+            json!({"id":"submit","within":0.001}),
+        ),
+    ] {
+        let mut doc = json!({"steps":[{"assertVisible":"Save"},touch]});
+        doc["steps"][1]["expect"] = json!({"appear":[{"id":"saved","checked":true}]});
+        let original = doc.to_string();
+        let file = world.folder().join("flow.yml");
+        std::fs::write(&file, &original).unwrap();
+        let ran = world.tether(&["flow", "run", "flow.yml", "--json"]);
+        assert_eq!(ran.code, 1, "{}", ran.stderr);
+        let case = &ran.json()["flows"][0];
+        let path = format!("/steps/1/{path}");
+        assert_eq!(case["selector_path"], path);
+        let folder = world.folder().join(case["artifacts"].as_str().unwrap());
+        let patch_file = folder.join("selector-1.patch.json");
+        let patch: Value = serde_json::from_slice(&std::fs::read(&patch_file).unwrap()).unwrap();
+        let digest = tether_fleet_client::skill::digest(original.as_bytes());
+        assert_eq!(
+            patch,
+            json!([{"op":"replace","path":path,"value":replacement,"sourceSha256":digest}])
+        );
+        let output = format!("copy-{}.yml", path.replace('/', "-"));
+        let args = [
+            "flow",
+            "check",
+            "flow.yml",
+            "--selector-patch",
+            patch_file.to_str().unwrap(),
+            "--write-copy",
+            &output,
+        ];
+        let mut stale = patch.clone();
+        stale[0]["value"]["at"] = json!([0.5, 0.5]);
+        std::fs::write(&patch_file, stale.to_string()).unwrap();
+        assert_eq!(world.tether(&args).code, 2);
+        let copy = world.folder().join(&output);
+        assert!(!copy.exists());
+        std::fs::write(&patch_file, patch.to_string()).unwrap();
+        let checked = world.tether(&args);
+        assert_eq!(checked.code, 0, "{}", checked.stderr);
+        *doc.pointer_mut(&path).unwrap() = replacement;
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), doc.to_string());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+    assert!(phone.touches().is_empty());
+}
+
+#[test]
 fn flow_limits_stalled_searches_and_repairs_touches_but_not_assertions() {
     let world = allow();
     let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
