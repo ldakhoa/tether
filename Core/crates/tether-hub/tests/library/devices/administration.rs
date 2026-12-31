@@ -283,6 +283,8 @@ async fn a_released_booking_ends_with_the_reason_and_is_released_only_once_the_m
     let receipt = ok(client.get(&booking(&first)).await);
     assert_eq!(receipt["reason"], REASON);
     assert_eq!(receipt["release"]["state"], "pending");
+    let slots = ok(client.get("/api/v1/status").await)["slots"].clone();
+    assert_eq!(slots["account"]["held"], 1, "{slots}");
     sleep(Duration::from_millis(500)).await;
     let now = progress(&fleet, &admin, &job).await;
     assert_eq!(now["items"][0]["result"], "cleaning", "{now}");
@@ -483,6 +485,12 @@ async fn a_direct_hold_and_the_request_that_waits_for_it_are_told_why_they_end()
     assert_eq!(told(&mut first).await, TOLD);
     assert_eq!(told(&mut second).await, TOLD);
     assert!(held.load(Ordering::SeqCst), "the Mac still cleans up");
+    let slots = async || ok(client.get("/api/v1/status").await)["slots"].clone();
+    eventually("the direct connection ended", async || {
+        slots().await["token"]["held"] == 0
+    })
+    .await;
+    assert_eq!(slots().await["account"]["held"], 1);
     assert_eq!(progress(&fleet, &admin, &job).await["settled"], false);
     cleanup.notify_one();
     assert_eq!(
@@ -490,6 +498,7 @@ async fn a_direct_hold_and_the_request_that_waits_for_it_are_told_why_they_end()
         ["released", "released"]
     );
     assert!(!held.load(Ordering::SeqCst));
+    assert_eq!(slots().await["account"]["held"], 0);
     until_held(&fleet, &admin, 0).await;
     eventually("the session says who ended it", async || {
         let past = ok(fleet.get("/api/account/sessions?state=ended", &admin).await);

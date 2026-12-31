@@ -340,6 +340,8 @@ pub struct LiveHost {
     removals: ControlReplies<tether_hub_link::baseline::removal::Answer>,
     pending_circuits: usize,
     agent_leases: HashMap<String, AgentSlot>,
+    /// No longer connected, but still listed by this Mac under the original session ID.
+    cleaning: HashMap<String, Cleaning>,
     queue: queue::Queue,
     agent_revisions: HashMap<String, String>,
     /// What a hold's lease channel can do on this Mac: only on a Mac that serves agents.
@@ -362,9 +364,35 @@ enum AgentPurpose {
 }
 
 /// Keep the platform at grant. A worker can withdraw its inventory during cleanup.
+#[derive(Clone)]
 struct SlotOwner {
     principal: String,
     platform: Option<Platform>,
+}
+
+/// Only the account charge survives the relay. This grants no access to the device.
+struct Cleaning {
+    owner: SlotOwner,
+    revision: String,
+    session: String,
+}
+
+impl Cleaning {
+    fn listed(
+        &self,
+        device: &str,
+        revisions: &HashMap<String, String>,
+        devices: &[DeviceSummary],
+    ) -> bool {
+        revisions.get(device) == Some(&self.revision)
+            && devices
+                .iter()
+                .find(|row| row.id == device)
+                .and_then(|row| row.session.as_ref())
+                .is_some_and(|hold| {
+                    hold.holder == HOLDER_AGENT && hold.id.as_ref() == Some(&self.session)
+                })
+    }
 }
 
 #[derive(Default)]
@@ -436,11 +464,7 @@ impl AgentSlot {
 /// The accounts that held devices on a Mac whose connection is `gone` have room again: their
 /// requests waiting for any other Mac try again.
 fn wake_owners(hosts: &HashMap<String, LiveHost>, gone: &LiveHost) {
-    let owners: HashSet<&String> = gone
-        .agent_leases
-        .values()
-        .filter_map(AgentSlot::owner)
-        .collect();
+    let owners: HashSet<_> = gone.claims().map(|owner| &owner.principal).collect();
     for owner in owners {
         for host in hosts.values() {
             host.queue.wake_owner(owner);
@@ -486,7 +510,7 @@ pub(crate) struct KeptLease {
 impl Drop for KeptLease {
     fn drop(&mut self) {
         self.shared
-            .end_agent_lease(&self.host, self.connection, &self.device);
+            .end_agent_lease(&self.host, self.connection, &self.device, None);
     }
 }
 
@@ -728,6 +752,27 @@ impl AgentLease<'_> {
         }
     }
 
+    /// A lost reply or interrupted relay may leave the Mac cleaning up. A pending
+    /// receipt alone cannot identify a session, especially on an older Mac.
+    fn cleanup(&self, host: &LiveHost, slot: &AgentSlot) -> Option<Cleaning> {
+        let release = self.release.as_ref()?;
+        self.note_hold(Some(slot));
+        if self.disconnected.is_cancelled()
+            || release.confirmed.load(Ordering::Acquire)
+            || release.connection.get() != Some(&self.connection)
+        {
+            return None;
+        }
+        let cleaning = Cleaning {
+            session: release.hold.get()?.clone()?,
+            owner: slot.claim()?.clone(),
+            revision: self.revision.clone(),
+        };
+        cleaning
+            .listed(self.device, &host.agent_revisions, &host.devices)
+            .then_some(cleaning)
+    }
+
     /// Notes that the circuit to the Mac was opened: from here on, only the Mac knows whether
     /// the device was let go.
     pub(crate) fn opening(&self) {
@@ -758,20 +803,21 @@ pub(crate) struct Release {
 
 impl Drop for AgentLease<'_> {
     fn drop(&mut self) {
-        if self.release.is_some()
-            && let Some(host) = lock(&self.shared.hosts).get(self.host)
-            && host.connection == self.connection
-        {
-            self.note_hold(host.agent_leases.get(self.device));
-        }
         if !*self.kept.get_mut() {
             self.shared
-                .end_agent_lease(self.host, self.connection, self.device);
+                .end_agent_lease(self.host, self.connection, self.device, Some(self));
         }
     }
 }
 
 impl LiveHost {
+    fn claims(&self) -> impl Iterator<Item = &SlotOwner> {
+        self.agent_leases
+            .values()
+            .filter_map(AgentSlot::claim)
+            .chain(self.cleaning.values().map(|pending| &pending.owner))
+    }
+
     /// An agent cannot take even a booted device under memory pressure.
     /// Match Mac admission, including its CPU exception during boot. A stale
     /// sample must not strand a ticket if the next report never arrives.
@@ -2180,6 +2226,7 @@ impl Shared {
             removals: HashMap::new(),
             pending_circuits: 0,
             agent_leases: HashMap::new(),
+            cleaning: HashMap::new(),
             queue: queue::Queue::default(),
             agent_revisions: HashMap::new(),
             lease_features: if device_agent {
@@ -2528,7 +2575,8 @@ impl Shared {
         });
         let mut devices = tether_hub_link::protocol::bounded_inventory(devices, single_use);
         let mut ended = Vec::new();
-        if let Some(host) = lock(&self.hosts).get_mut(id)
+        let mut hosts = lock(&self.hosts);
+        if let Some(host) = hosts.get_mut(id)
             && host.connection == connection
         {
             host.requires_session_id |= host.sessions && exact;
@@ -2558,6 +2606,14 @@ impl Shared {
             }
             lock(&self.away).listed(id, host, &devices);
             host.refresh_agent_revisions(&devices);
+            let mut freed = HashSet::new();
+            host.cleaning.retain(|device, pending| {
+                let listed = pending.listed(device, &host.agent_revisions, &devices);
+                if !listed {
+                    freed.insert(pending.owner.principal.clone());
+                }
+                listed
+            });
             // Stop live agent and inspection traffic on identity loss, even
             // when the Mac stays online. Keep the slot until the request
             // drops its lease so teardown cannot release a successor.
@@ -2678,7 +2734,13 @@ impl Shared {
             self.note_platforms(id, connection, host);
             host.queue.inventory_changed(&host.agent_revisions);
             self.settle_previews(id, Some(host));
+            for owner in freed {
+                for other in hosts.values() {
+                    other.queue.wake_owner(&owner);
+                }
+            }
         }
+        drop(hosts);
         self.record_sessions(ended);
     }
 
@@ -3387,7 +3449,13 @@ impl Shared {
         })
     }
 
-    fn end_agent_lease(&self, id: &str, connection: u64, device: &str) {
+    fn end_agent_lease(
+        &self,
+        id: &str,
+        connection: u64,
+        device: &str,
+        lease: Option<&AgentLease<'_>>,
+    ) {
         let mut hosts = lock(&self.hosts);
         let mut owner = None;
         if let Some(host) = hosts.get_mut(id)
@@ -3399,7 +3467,11 @@ impl Shared {
                     Some(connection),
                     crate::journal::Detail::mac(id, Some(&host.label)).device(device),
                 );
-                owner = slot.owner().cloned();
+                if let Some(pending) = lease.and_then(|lease| lease.cleanup(host, &slot)) {
+                    host.cleaning.insert(device.to_owned(), pending);
+                } else {
+                    owner = slot.owner().cloned();
+                }
             }
             host.made_ended(device);
             if host.capacity.is_some() {
@@ -3574,7 +3646,7 @@ impl Shared {
         {
             for host in hosts.values() {
                 // Only automation has a principal. Making and releasing a device both count.
-                for owner in host.agent_leases.values().filter_map(AgentSlot::claim) {
+                for owner in host.claims() {
                     let counts = held.entry(owner.principal.clone()).or_default();
                     counts.total += 1;
                     match owner.platform {
