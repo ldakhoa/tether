@@ -68,6 +68,8 @@ pub enum Refused {
 #[derive(Debug, Clone)]
 pub struct Engine {
     program: PathBuf,
+    #[cfg(test)]
+    fixture: Option<PathBuf>,
     /// Where `docker` finds its contexts.
     home: Option<PathBuf>,
     /// Once verified, stay on this socket even if the user switches Docker contexts.
@@ -78,8 +80,22 @@ impl Engine {
     pub fn new(program: PathBuf, home: Option<PathBuf>) -> Self {
         Self {
             program,
+            #[cfg(test)]
+            fixture: None,
             home,
             socket: None,
+        }
+    }
+
+    /// Read the fixture as input to an installed interpreter. On Linux, a
+    /// concurrent fork can briefly keep the writer open and prevent exec.
+    #[cfg(test)]
+    pub(crate) fn fixture(folder: &std::path::Path, script: &str) -> Self {
+        let path = folder.join("docker");
+        std::fs::write(&path, script).unwrap();
+        Self {
+            fixture: Some(path),
+            ..Self::new("/bin/sh".into(), Some(folder.to_owned()))
         }
     }
 
@@ -102,6 +118,10 @@ impl Engine {
 
     pub(crate) fn command(&self, arguments: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
+        #[cfg(test)]
+        if let Some(path) = &self.fixture {
+            command.arg(path);
+        }
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
@@ -310,21 +330,23 @@ pub fn engine_binder(about: &About) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
-
-    /// An engine whose program is this shell script.
-    fn engine(folder: &Path, script: &str) -> Engine {
-        let program = folder.join("docker");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        Engine::new(program, Some(folder.to_owned()))
+    #[tokio::test]
+    async fn a_fork_can_still_have_the_fixture_open_for_writing() {
+        let folder = tempfile::tempdir().unwrap();
+        let asked = Engine::fixture(folder.path(), "echo \"$1\"");
+        // Another test can fork during the write. Hold the same kind of
+        // descriptor until the command exits to make the overlap deterministic.
+        let _writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(folder.path().join("docker"))
+            .unwrap();
+        assert_eq!(asked.run(&["version"], ASK).await.unwrap(), "version");
     }
 
     #[tokio::test]
     async fn arguments_stay_apart_and_the_environment_names_no_other_engine() {
         let folder = tempfile::tempdir().unwrap();
-        let asked = engine(
+        let asked = Engine::fixture(
             folder.path(),
             "for each in \"$@\"; do echo \"[$each]\"; done",
         );
@@ -338,7 +360,7 @@ mod tests {
         // Cargo gives this test variables of its own; the program sees none of them.
         assert!(std::env::vars_os().any(|(name, _)| name == "CARGO_MANIFEST_DIR"));
         let folder = tempfile::tempdir().unwrap();
-        let seen = engine(folder.path(), "env | cut -d= -f1");
+        let seen = Engine::fixture(folder.path(), "env | cut -d= -f1");
         for name in seen.run(&["info"], ASK).await.unwrap().lines() {
             assert!(
                 ["HOME", "LANG", "PATH", "PWD", "SHLVL", "_"].contains(&name),
@@ -350,7 +372,7 @@ mod tests {
     #[tokio::test]
     async fn a_worker_keeps_the_socket_it_checked() {
         let folder = tempfile::tempdir().unwrap();
-        let program = engine(
+        let program = Engine::fixture(
             folder.path(),
             r#"case $1 in
             context) cat "$HOME/context";;
@@ -371,11 +393,11 @@ mod tests {
     #[tokio::test]
     async fn an_engine_that_hangs_or_talks_without_end_holds_nobody_up() {
         let folder = tempfile::tempdir().unwrap();
-        let silent = engine(folder.path(), "exec sleep 60");
+        let silent = Engine::fixture(folder.path(), "exec sleep 60");
         let error = silent.run(&["info"], Duration::from_millis(300)).await;
         assert!(matches!(error, Err(HostError::TimedOut(_))), "{error:?}");
         let folder = tempfile::tempdir().unwrap();
-        let endless = engine(folder.path(), "exec yes");
+        let endless = Engine::fixture(folder.path(), "exec yes");
         let error = endless.run(&["info"], ASK).await;
         assert!(
             matches!(error, Err(HostError::OutputTooLarge(_))),
@@ -410,7 +432,7 @@ mod tests {
             ),
         ] {
             let folder = tempfile::tempdir().unwrap();
-            let answer = engine(folder.path(), &script).about().await;
+            let answer = Engine::fixture(folder.path(), &script).about().await;
             match said {
                 None => assert_eq!(answer.unwrap().kernel_version, "6.8.0"),
                 Some(said) => {

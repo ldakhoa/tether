@@ -1500,15 +1500,10 @@ mod tests {
     /// An engine that writes down what it is asked and then runs `script`, which sees the
     /// arguments as `$*`.
     fn engine(folder: &Path, script: &str) -> Engine {
-        let program = folder.join("docker");
-        let calls = folder.join("calls");
-        let text = format!(
-            "#!/bin/sh\necho \"$*\" >> '{}'\n{script}\n",
-            calls.display()
-        );
-        fs::write(&program, text).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-        Engine::new(program, Some(folder.to_owned()))
+        Engine::fixture(
+            folder,
+            &format!("echo \"$*\" >> \"$HOME/calls\"\n{script}\n"),
+        )
     }
 
     const LOCAL: &str = r#"case "$1" in
