@@ -92,15 +92,25 @@ built dashboard without Web Remote, a device daemon or a connected device.
 ### Check a staged Release build
 
 Run the **Fleet simulator frame** workflow manually on the branch under review.
-Choose `installed-current` to build the exact commit selected for the run.
-Choose `installed` to repeat the original check at `473c632b9` with the
-selected branch’s checks. The job prints both commit IDs before it builds.
+The job prints the product and check commit IDs before it builds.
+
+| Suite | Release source | Simulator selection |
+| --- | --- | --- |
+| `installed-current` | Selected commit | Available iPhone 17 runtimes on macOS 26 |
+| `installed-current-27` | Selected commit | iPhone 17 on iOS 27.0 with Xcode 27.2 |
+| `installed` | Original candidate at `473c632b9` | Same selection as `installed-current` |
+
+The Xcode 27 check uses the same developer directory for runtime selection,
+the build and both installed daemons. It stops before building if iOS 27.0
+is missing. The macOS 26 checks prefer iOS 26.3.1 and 27.0. If neither is
+installed, they report the missing versions and exercise the latest
+compatible installed runtime.
 
 The hosted Mac stages the CLI, daemon and dashboard in a temporary directory.
-Both suites check tablet and phone layouts in Chrome. With `installed-current`,
-three more checks use local demo hosts. They cover a Mac going offline, starting
+Every suite checks tablet and phone layouts in Chrome. Both current builds
+run three more checks with local demo hosts. They cover a Mac going offline, starting
 and releasing a stopped device, and two browser accounts competing with an MCP
-client and a queued CI job. Both suites also exercise keyboard input on disposable
+client and a queued CI job. All three suites exercise keyboard input on disposable
 iOS simulators. The approved profile taps the code field by identifier, as in
 the native delegate test. Both profiles wait for three readings of the same
 focused, nonsecure field. The test checks each result before typing again and stops if

@@ -3,18 +3,21 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { exerciseTyping, fieldVisible, receipt, selectRuntimes } from './fleet-installed.mjs'
+import { daemonEnvironment, exerciseTyping, fieldVisible, receipt, selectRuntimes } from './fleet-installed.mjs'
 
-function helper(...args) {
+function run(args, input) {
     return spawnSync(process.execPath, [fileURLToPath(new URL('./fleet-installed.mjs', import.meta.url)), ...args],
-        { encoding: 'utf8', timeout: 5000 })
+        { encoding: 'utf8', timeout: 5000, input })
 }
+
+const helper = (...args) => run(args)
+const current = ['installed-current', 'installed-current-27']
 
 test('the staged Release uses either the original candidate or the full dispatched commit', () => {
     const revision = 'ab'.repeat(20)
     const original = '473c632b9b60fe5fab95f54ce30f1bbf5029f916'
     const select = (suite, sha) => helper('revision', suite, sha)
-    for (const [suite, expected] of [['installed', original], ['installed-current', revision]]) {
+    for (const [suite, expected] of [['installed', original], ...current.map(suite => [suite, revision])]) {
         const result = select(suite, revision)
         assert.equal(result.status, 0, result.stderr)
         assert.equal(result.stdout, expected + '\n')
@@ -22,7 +25,7 @@ test('the staged Release uses either the original candidate or the full dispatch
     for (const [suite, sha] of [
         ['frame', revision], ['keyboard', revision], ['installed-old', revision],
         ['installed-current', 'main'], ['installed-current', revision.slice(1)],
-        ['installed', ''], ['installed-current', revision + '\n'],
+        ['installed', ''], ['installed-current', revision + '\n'], ['installed-current-27', 'main'],
     ]) {
         const result = select(suite, sha)
         assert.equal(result.status, 1)
@@ -35,7 +38,7 @@ test('only the current Release adds the three demo host checks to the two dashbo
     const titles = [...source.matchAll(/^\s*test\('([^']+)',/gm)].map(match => match[1])
     const dashboard = ['tablet workspace', 'phone tabs']
     const demos = ['an offline Mac', 'browser cold boot', 'two browser accounts']
-    for (const [suite, prefixes] of [['installed', dashboard], ['installed-current', [...dashboard, ...demos]]]) {
+    for (const [suite, prefixes] of [['installed', dashboard], ...current.map(suite => [suite, [...dashboard, ...demos]])]) {
         const result = helper('browser', suite)
         assert.equal(result.status, 0, result.stderr)
         const names = result.stdout.trim().split('|')
@@ -48,6 +51,22 @@ test('only the current Release adds the three demo host checks to the two dashbo
     const invalid = helper('browser', 'frame')
     assert.equal(invalid.status, 1)
     assert.equal(invalid.stdout, '')
+})
+
+test('both installed daemons use the selected Xcode without inheriting unrelated settings', () => {
+    const base = { HOME: '/fixture', PATH: '/bin', TMPDIR: '/scratch' }
+    const selected = '/Applications/Xcode Beta.app/Contents/Developer'
+    for (const approved of [false, true]) {
+        const expected = {
+            ...base,
+            TETHER_VIEWPROBE_LIBRARY: '/bin/TetherViewProbe.dylib',
+            TETHER_SIMULATOR_TEXT_APPS: approved ? 'dev.tether.a11yfixture' : 'dev.tether.webfixture',
+        }
+        const env = { ...base, UNRELATED: 'ignored', TETHER_SIMULATOR_TEXT_APPS: 'other' }
+        assert.deepEqual(daemonEnvironment('/bin', approved, env), expected)
+        assert.deepEqual(daemonEnvironment('/bin', approved, { ...env, DEVELOPER_DIR: selected }),
+            { ...expected, DEVELOPER_DIR: selected })
+    }
 })
 
 function runtime(version, extra = {}) {
@@ -66,6 +85,31 @@ test('checks both named runtimes when installed and reports the real version of 
     assert.deepEqual(selected([next, newer, older]), ['26.3.1', '27.0'])
     assert.deepEqual(selected([next, older]), ['26.3.1'])
     assert.deepEqual(selected([runtime('26.9'), runtime('26.10')]), ['26.10'])
+})
+
+test('the iOS 27 check requires exactly 27.0 on iPhone 17 even when other runtimes work', () => {
+    const select = (suite, runtimes) => run(['select', suite], JSON.stringify({ runtimes }))
+    const suite = 'installed-current-27'
+    const target = runtime('27.0')
+    const others = [runtime('26.3.1'), runtime('27.2')]
+    const result = select(suite, [...others, target])
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout, target.identifier + ' 27.0\n')
+    assert.equal(result.stderr, '')
+    for (const rows of [others, [runtime('27.0.1')], [...others, runtime('27.0', { isAvailable: false })],
+        [...others, runtime('27.0', { supportedDeviceTypes: [] })]]) {
+        const refused = select(suite, rows)
+        assert.equal(refused.status, 1)
+        assert.equal(refused.stdout, '')
+        assert.match(refused.stderr, /requires iOS 27\.0/)
+    }
+    assert.equal(select('other', others).status, 1)
+    for (const legacy of ['installed', 'installed-current']) {
+        const fallback = select(legacy, [runtime('26.5')])
+        assert.equal(fallback.status, 0, fallback.stderr)
+        assert.equal(fallback.stdout, runtime('26.5').identifier + ' 26.5\n')
+        assert.match(fallback.stderr, /Requested iOS 27\.0 is absent/)
+    }
 })
 
 test('an absent, unsupported, ambiguous or inconsistent runtime never reaches simctl', () => {

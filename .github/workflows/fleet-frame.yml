@@ -13,7 +13,7 @@ on:
       suite:
         description: Simulator checks to run
         type: choice
-        options: [frame, keyboard, installed, installed-current]
+        options: [frame, keyboard, installed, installed-current, installed-current-27]
         default: frame
 
 permissions:
@@ -176,8 +176,10 @@ jobs:
   # Manual only. Keep the pinned Release check separate from a build of
   # the commit selected for this run. Neither follows a moving branch.
   installed:
-    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'installed' || inputs.suite == 'installed-current')
-    runs-on: macos-26
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.suite == 'installed' || inputs.suite == 'installed-current' || inputs.suite == 'installed-current-27')
+    runs-on: ${{ inputs.suite == 'installed-current-27' && 'xcode-27' || 'macos-26' }}
     timeout-minutes: 150
     env:
       FLEET_INSTALL_SUITE: ${{ inputs.suite }}
