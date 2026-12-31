@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rustix::fs::{
-    AtFlags, CWD, Dir, FileType, FlockOperation, Mode, OFlags, Stat, flock, fstat, openat, statat,
-    unlinkat,
+    AtFlags, CWD, Dir, FileType, FlockOperation, Mode, OFlags, Stat, XattrFlags, fgetxattr, flock,
+    fsetxattr, fstat, openat, statat, unlinkat,
 };
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,11 @@ use super::record::{FILE, Folder, Layout, Record};
 use crate::workers::{marker, paths, recover, store};
 
 const RECEIPT: &str = ".leave.json";
+#[cfg(target_os = "linux")]
+const ATTRIBUTE: &str = "user.dev.tether.fleet.leave.v1";
+#[cfg(not(target_os = "linux"))]
+const ATTRIBUTE: &str = "dev.tether.fleet.leave.v1";
+const UNMARKED: &str = "Cannot mark the joined folders for cleanup. Check that their filesystem supports extended attributes and try leaving again.";
 const SAVE_ENDS: &str = ".tether-save-ends";
 const PENDING: &str = "The pool has a pending save result or an unreadable event file. Check the original worker and its events before leaving.";
 // Remove the service configuration before dismantling either supervisor lock.
@@ -224,7 +229,36 @@ struct Step {
     entry: Entry,
     parent: Rc<File>,
     // Both directories and file locks stay held through the final removal.
-    _held: Option<Rc<File>>,
+    held: Option<Rc<File>>,
+}
+
+impl Step {
+    // An empty directory created after an interruption can get the very same
+    // inode. Its times cannot identify it either, since removing children
+    // changes them. Mark the locked directories with the receipt's inode.
+    fn mark(&self, file: Id) -> Result<(), String> {
+        if self.entry.changed.is_none() {
+            let dir = self.held.as_deref().ok_or(CHANGED)?;
+            fsetxattr(dir, ATTRIBUTE, &file.1.to_le_bytes(), XattrFlags::empty())
+                .map_err(|_| UNMARKED)?;
+            dir.sync_all().map_err(|_| INTERRUPTED)?;
+        }
+        Ok(())
+    }
+
+    fn matches(&self, entry: &Entry, file: Id) -> bool {
+        if &self.entry != entry {
+            return false;
+        }
+        if entry.changed.is_some() {
+            return true;
+        }
+        let mut bytes = [0; 8];
+        self.held.as_deref().is_some_and(|dir| {
+            fgetxattr(dir, ATTRIBUTE, &mut bytes[..]) == Ok(bytes.len())
+                && bytes == file.1.to_le_bytes()
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -307,7 +341,7 @@ fn inspect(root: &Rc<File>, pass: Pass) -> Result<Vec<Step>, String> {
         steps.push(Step {
             entry,
             parent: parent.clone(),
-            _held: held,
+            held,
         });
         Ok(())
     }
@@ -376,20 +410,21 @@ impl Pending {
         let root = Rc::new(File::from(
             private_dir(CWD, &folder.0).map_err(|_| CHANGED)?,
         ));
-        let entries = inspect(&root, Pass::Leave)?
-            .into_iter()
-            .map(|step| step.entry)
-            .collect();
+        let steps = inspect(&root, Pass::Leave)?;
         if &folder.for_leave(record)?.1 != original {
             return Err(CHANGED.into());
         }
         let mut temp = tempfile::NamedTempFile::new_in(&folder.0).map_err(|_| INTERRUPTED)?;
+        let file = id(&fstat(temp.as_file()).map_err(|_| CHANGED)?);
+        for step in &steps {
+            step.mark(file)?;
+        }
         let receipt = Receipt {
             version: 1,
             root: id(&fstat(&*root).map_err(|_| CHANGED)?),
-            file: id(&fstat(temp.as_file()).map_err(|_| CHANGED)?),
+            file,
             record: record.clone(),
-            entries,
+            entries: steps.into_iter().map(|step| step.entry).collect(),
         };
         serde_json::to_writer(temp.as_file_mut(), &receipt).map_err(|_| INTERRUPTED)?;
         if temp.as_file().metadata().map_err(|_| INTERRUPTED)?.len() > LIMIT {
@@ -415,7 +450,13 @@ impl Pending {
         let locked = inspect(&self.root, if resume { Pass::Resume } else { Pass::Leave })?;
         let entries = &self.receipt.entries;
         let skip = entries.len().checked_sub(locked.len()).ok_or(CHANGED)?;
-        let matches = |steps: &[Step]| steps.iter().map(|step| &step.entry).eq(&entries[skip..]);
+        let matches = |steps: &[Step]| {
+            steps.len() == entries.len() - skip
+                && steps
+                    .iter()
+                    .zip(&entries[skip..])
+                    .all(|(step, entry)| step.matches(entry, self.receipt.file))
+        };
         if (!resume && skip != 0) || !matches(&locked) {
             return Err(CHANGED.into());
         }
