@@ -111,19 +111,167 @@ fn set(shared: &Shared, key: &Key, save: Option<String>) {
     }
 }
 
-/// Takes the ends of saves from what a Mac reported.
-pub(crate) fn saves_ended(shared: &Arc<Shared>, events: &[HostEvent]) {
-    for event in events {
-        let Some(id) = shared.bookings.saves.ended(event) else {
-            continue;
-        };
-        let hub = shared.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Err(error) = hub.bookings.saves.write(&hub.history, &id) {
-                crate::log_error(&format!(
-                    "Could not store how the save of a device ended: {error}"
-                ));
-            }
-        });
+/// An answer may be acknowledged only once the receipt survives a hub restart.
+/// A report without new answers needs no database turn or blocking task.
+pub(crate) async fn saves_ended(shared: &Arc<Shared>, events: &[HostEvent]) -> bool {
+    let at = now();
+    let answers: Vec<_> = events
+        .iter()
+        .filter_map(|event| shared.bookings.saves.answer(event, at))
+        .collect();
+    if answers.is_empty() {
+        return true;
+    }
+    let hub = shared.clone();
+    match tokio::task::spawn_blocking(move || hub.bookings.saves.write(&hub.history, answers)).await
+    {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) | Err(_) => {
+            crate::log_error("Could not store how the save of a device ended.");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fleet::FleetRules;
+    use crate::history::History;
+    use crate::origin::OriginPolicy;
+    use crate::saves::Saves;
+    use crate::store::StateDir;
+    use tether_hub_link::baseline::save::reason;
+    use tether_hub_link::protocol::{HostEventKind, More};
+
+    fn hub() -> (tempfile::TempDir, Arc<Shared>) {
+        let folder = tempfile::tempdir().unwrap();
+        let shared = Shared::new(
+            StateDir::open(folder.path()).unwrap(),
+            History::open(folder.path(), now()).unwrap(),
+            OriginPolicy::new(None),
+            Default::default(),
+            None,
+            FleetRules::default(),
+        )
+        .unwrap();
+        (folder, Arc::new(shared))
+    }
+
+    fn answer(id: &str, version: &str, reason: &str) -> HostEvent {
+        HostEvent {
+            reason: Some(reason.to_owned()),
+            more: Some(Box::new(More {
+                baseline: Some(version.to_owned()),
+                save: Some(id.to_owned()),
+                digest: (reason == "saved").then(|| "ab".repeat(32)),
+                ..More::default()
+            })),
+            ..HostEvent::new(HostEventKind::BaselineSaveEnded, now())
+        }
+    }
+
+    #[tokio::test]
+    async fn save_receipts_wait_for_storage_and_retry_the_whole_report() {
+        let (_folder, hub) = hub();
+        let db = &hub.history;
+        let saves = &hub.bookings.saves;
+        let first = saves.begin(db, "first", "shop@1", now()).unwrap();
+        let second = saves.begin(db, "second", "shop@2", now()).unwrap();
+        let batch = [
+            answer(&first, "shop@1", "saved"),
+            answer(&second, "shop@2", reason::NO_ROOM),
+        ];
+        let fail = "CREATE TEMP TRIGGER refuse_end BEFORE UPDATE ON baseline_saves
+                    WHEN OLD.request='second' BEGIN SELECT RAISE(ABORT, 'write failed'); END;";
+        db.database().execute_batch(fail).unwrap();
+        assert!(!saves_ended(&hub, &batch).await);
+        let reloaded = Saves::load(&db.database(), now()).unwrap();
+        for id in [&first, &second] {
+            assert_eq!(saves.shown(id).unwrap()["state"], "saving");
+            assert_eq!(reloaded.shown(id), saves.shown(id));
+        }
+        db.database()
+            .execute_batch("DROP TRIGGER refuse_end")
+            .unwrap();
+        // A statement can complete without writing a row. That must not
+        // confirm an outstanding answer or allow the first write to commit.
+        db.database()
+            .execute_batch(
+                "CREATE TEMP TRIGGER ignore_end BEFORE UPDATE ON baseline_saves
+             WHEN OLD.request='second' BEGIN SELECT RAISE(IGNORE); END;",
+            )
+            .unwrap();
+        assert!(!saves_ended(&hub, &batch).await);
+        let after_ignore = Saves::load(&db.database(), now()).unwrap();
+        for id in [&first, &second] {
+            assert_eq!(saves.shown(id).unwrap()["state"], "saving");
+            assert_eq!(after_ignore.shown(id), saves.shown(id));
+        }
+        db.database()
+            .execute_batch("DROP TRIGGER ignore_end")
+            .unwrap();
+
+        assert!(saves_ended(&hub, &batch).await);
+        assert_eq!(saves.shown(&first).unwrap()["digest"], "ab".repeat(32));
+        assert_eq!(saves.shown(&second).unwrap()["reason"], reason::NO_ROOM);
+
+        // Even a contradictory late answer needs no further write.
+        db.database().execute_batch(fail).unwrap();
+        assert!(saves_ended(&hub, &batch).await);
+        assert!(saves_ended(&hub, &[answer(&second, "shop@2", "saved")]).await);
+        let reloaded = Saves::load(&db.database(), now()).unwrap();
+        for id in [&first, &second] {
+            assert_eq!(saves.shown(id), reloaded.shown(id));
+        }
+        assert_eq!(reloaded.shown(&second).unwrap()["state"], "failed");
+    }
+
+    #[tokio::test]
+    async fn save_receipts_ignore_refused_expired_and_malformed_reports() {
+        let (_folder, hub) = hub();
+        let db = &hub.history;
+        let saves = &hub.bookings.saves;
+        let refused = saves.begin(db, "r", "shop@1", now()).unwrap();
+        saves.refused(db, &refused).unwrap();
+        let open = saves.begin(db, "one", "shop@1", now()).unwrap();
+        let old = saves.begin(db, "old", "shop@2", now() - 86_401).unwrap();
+        let mut malformed = answer(&open, "shop@1", "saved");
+        malformed.more.as_mut().unwrap().digest = None;
+        db.database().execute_batch("PRAGMA query_only=ON").unwrap();
+        let ignored = [
+            answer("unknown", "shop@1", "saved"),
+            answer(&refused, "shop@1", "saved"),
+            answer(&old, "shop@2", "saved"),
+            answer(&open, "shop@2", "saved"),
+            malformed,
+        ];
+        assert!(saves_ended(&hub, &ignored).await);
+        assert_eq!(saves.shown(&refused), None);
+        assert_eq!(saves.shown(&open).unwrap()["state"], "saving");
+        db.database()
+            .execute_batch("PRAGMA query_only=OFF")
+            .unwrap();
+        assert!(saves_ended(&hub, &[answer(&open, "shop@1", "saved")]).await);
+        assert_eq!(saves.shown(&open).unwrap()["state"], "saved");
+    }
+
+    #[tokio::test]
+    async fn save_receipts_keep_one_durable_outcome_for_concurrent_reports() {
+        let (_folder, hub) = hub();
+        let db = &hub.history;
+        let saves = &hub.bookings.saves;
+        let id = saves.begin(db, "one", "shop@1", now()).unwrap();
+        let saved = [answer(&id, "shop@1", "saved")];
+        let failed = [answer(&id, "shop@1", reason::NO_ROOM)];
+        let (a, b) = tokio::join!(saves_ended(&hub, &saved), saves_ended(&hub, &failed));
+        assert!(a && b);
+        let found = saves.shown(&id).unwrap();
+        assert!(found["state"] == "failed" || found["state"] == "saved");
+        assert!(saves_ended(&hub, &failed).await);
+        assert!(saves_ended(&hub, &saved).await);
+        assert_eq!(saves.shown(&id).unwrap(), found);
+        let reloaded = Saves::load(&db.database(), now()).unwrap();
+        assert_eq!(reloaded.shown(&id).unwrap(), found);
     }
 }

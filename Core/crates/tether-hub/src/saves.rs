@@ -5,7 +5,7 @@
 //! and possibly more than once. It is matched by the id the hub gave the save, which only that
 //! Mac was sent, and changes a save that has not ended.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, params};
@@ -45,6 +45,12 @@ impl Save {
         }
         shown
     }
+}
+
+/// A validated answer. The booking still says `saving` until the write commits.
+pub(crate) struct Answer {
+    id: String,
+    save: Save,
 }
 
 /// The saves of the last day, by the hub's id. The lock is a leaf.
@@ -123,43 +129,85 @@ impl Saves {
         Ok(())
     }
 
-    /// Takes the end of a save from what a Mac reports, and returns its id when that is news.
-    /// [`Self::write`] stores it.
-    pub(crate) fn ended(&self, event: &HostEvent) -> Option<String> {
+    /// Check a report without changing the booking. A stale or unrecognized answer
+    /// needs no retry. Only an answer the hub asked for can require a write.
+    pub(crate) fn answer(&self, event: &HostEvent, now: i64) -> Option<Answer> {
         if event.event != HostEventKind::BaselineSaveEnded {
             return None;
         }
         let told = event.more.as_deref()?;
         let id = told.save.as_deref()?;
-        let mut kept = self.lock();
-        let save = kept.get_mut(id)?;
-        if save.state != SAVING || told.baseline.as_deref() != Some(save.name.as_str()) {
+        let mut save = self.lock().get(id)?.clone();
+        if save.state != SAVING
+            || save.asked < now - KEPT
+            || told.baseline.as_deref() != Some(save.name.as_str())
+        {
             return None;
         }
         if event.reason.as_deref() == Some(SAVED) {
-            save.state = SAVED;
-            save.digest = told.digest.clone().filter(|digest| {
+            let digest = told.digest.as_deref().filter(|digest| {
                 digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-            });
+            })?;
+            save.state = SAVED;
+            save.reason = None;
+            save.digest = Some(digest.to_owned());
         } else {
             save.state = FAILED;
+            save.digest = None;
             // Another word is a newer Mac's, or none of ours.
             save.reason = (event.reason.as_deref())
                 .filter(|word| reason::ALL.contains(word))
                 .map(str::to_owned);
         }
-        Some(id.to_owned())
+        Some(Answer {
+            id: id.to_owned(),
+            save,
+        })
     }
 
-    /// Stores how save `id` ended.
-    pub(crate) fn write(&self, history: &History, id: &str) -> rusqlite::Result<()> {
-        let Some(save) = self.lock().get(id).cloned() else {
-            return Ok(());
-        };
-        history.database().execute(
-            "UPDATE baseline_saves SET state=?2, reason=?3, digest=?4 WHERE save=?1",
-            params![id, save.state, save.reason, save.digest],
-        )?;
+    /// One transaction per report. Keep the database turn until the committed
+    /// answers are visible, so a concurrent report cannot replace one of them.
+    /// Never hold the map lock during a database operation.
+    pub(crate) fn write(&self, history: &History, answers: Vec<Answer>) -> rusqlite::Result<()> {
+        let mut db = history.database();
+        let mut seen = HashSet::new();
+        let mut written = Vec::new();
+        let transaction = db.transaction()?;
+        for answer in answers {
+            let Answer { id, save } = &answer;
+            // Another link may have finished this save while we waited for the database.
+            if !seen.insert(id.clone())
+                || self
+                    .lock()
+                    .get(id)
+                    .is_none_or(|current| current.state != SAVING)
+            {
+                continue;
+            }
+            let changed = transaction.execute(
+                "UPDATE baseline_saves SET state=?2, reason=?3, digest=?4 WHERE save=?1",
+                params![id, save.state, save.reason, save.digest],
+            )?;
+            if changed == 1 {
+                written.push(answer);
+            } else if transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM baseline_saves WHERE save=?1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )? {
+                // An absent row may have expired during the database wait. A
+                // still-present request must have been updated before replying.
+                return Err(rusqlite::Error::StatementChangedRows(changed));
+            }
+        }
+        transaction.commit()?;
+        let mut kept = self.lock();
+        for Answer { id, save } in written {
+            // A refusal must never be undone by a report already in flight.
+            if let Some(current) = kept.get_mut(&id) {
+                *current = save;
+            }
+        }
         Ok(())
     }
 
@@ -203,6 +251,13 @@ mod tests {
         }
     }
 
+    fn report(saves: &Saves, history: &History, event: &HostEvent) -> Option<String> {
+        let answer = saves.answer(event, NOW)?;
+        let id = answer.id.clone();
+        saves.write(history, vec![answer]).unwrap();
+        Some(id)
+    }
+
     #[test]
     fn a_save_ends_once_and_a_hub_that_starts_again_knows_how() {
         let folder = tempfile::tempdir().unwrap();
@@ -215,27 +270,33 @@ mod tests {
         assert_eq!(saves.shown(&first), Some(saving.clone()));
 
         // Not this hub's id, and not the name it asked for.
-        assert_eq!(saves.ended(&end("other", "shop@1", SAVED)), None);
-        assert_eq!(saves.ended(&end(&first, "shop@2", SAVED)), None);
+        assert_eq!(
+            report(&saves, &history, &end("other", "shop@1", SAVED)),
+            None
+        );
+        assert_eq!(
+            report(&saves, &history, &end(&first, "shop@2", SAVED)),
+            None
+        );
         let mut nameless = end(&first, "shop@1", SAVED);
         nameless.event = HostEventKind::BaselineSaved;
-        assert_eq!(saves.ended(&nameless), None);
+        assert_eq!(report(&saves, &history, &nameless), None);
         assert_eq!(saves.shown(&first), Some(saving));
 
         assert_eq!(
-            saves.ended(&end(&first, "shop@1", SAVED)),
+            report(&saves, &history, &end(&first, "shop@1", SAVED)),
             Some(first.clone())
         );
         // The pool sends an event again until it knows that the hub has it.
-        assert_eq!(saves.ended(&end(&first, "shop@1", SAVED)), None);
-        assert_eq!(saves.ended(&end(&first, "shop@1", reason::NO_ROOM)), None);
-        saves.write(&history, &first).unwrap();
-        assert!(
-            saves
-                .ended(&end(&second, "shop@2", "A sentence."))
-                .is_some()
+        assert_eq!(
+            report(&saves, &history, &end(&first, "shop@1", SAVED)),
+            None
         );
-        saves.write(&history, &second).unwrap();
+        assert_eq!(
+            report(&saves, &history, &end(&first, "shop@1", reason::NO_ROOM)),
+            None
+        );
+        assert!(report(&saves, &history, &end(&second, "shop@2", "A sentence.")).is_some());
 
         let again = Saves::load(&history.database(), NOW).unwrap();
         assert_eq!(
@@ -247,6 +308,33 @@ mod tests {
             Some(json!({"asked": "shop@2", "state": "failed"}))
         );
         assert_eq!(again.shown_of("three"), None);
+    }
+
+    #[test]
+    fn save_receipts_recheck_answers_queued_before_another_report_or_a_refusal() {
+        let folder = tempfile::tempdir().unwrap();
+        let history = History::open(folder.path(), NOW).unwrap();
+        let saves = Saves::load(&history.database(), NOW).unwrap();
+        let first = saves.begin(&history, "one", "shop@1", NOW).unwrap();
+        let refused = saves.begin(&history, "two", "shop@2", NOW).unwrap();
+        let success = || saves.answer(&end(&first, "shop@1", SAVED), NOW).unwrap();
+        let failed = saves
+            .answer(&end(&first, "shop@1", reason::NO_ROOM), NOW)
+            .unwrap();
+        let late = vec![
+            success(),
+            saves.answer(&end(&refused, "shop@2", SAVED), NOW).unwrap(),
+        ];
+        // The first valid answer within a report wins. A second link can have
+        // validated an answer before either the first report or a refusal commits.
+        saves.write(&history, vec![failed, success()]).unwrap();
+        saves.refused(&history, &refused).unwrap();
+        saves.write(&history, late).unwrap();
+        let reloaded = Saves::load(&history.database(), NOW).unwrap();
+        for receipts in [&saves, &reloaded] {
+            assert_eq!(receipts.shown(&first).unwrap()["reason"], reason::NO_ROOM);
+            assert_eq!(receipts.shown(&refused), None);
+        }
     }
 
     #[test]
@@ -262,7 +350,7 @@ mod tests {
         let again = Saves::load(&history.database(), NOW).unwrap();
         assert_eq!(again.shown(&refused), None);
         let failed = end(&open, "shop@1", reason::NOT_QUIET);
-        assert!(again.ended(&failed).is_some());
+        assert!(report(&again, &history, &failed).is_some());
         assert_eq!(
             again.shown_of("one"),
             Some(json!({"asked": "shop@1", "state": "failed", "reason": reason::NOT_QUIET}))

@@ -2,6 +2,9 @@
 use super::*;
 use crate::support::{Listener, PageServer, StandIn};
 
+#[path = "operations/save_receipts.rs"]
+mod save_receipts;
+
 const ROUTES: [&str; 5] = [
     "/api/operations/events",
     "/api/operations/events?format=csv",

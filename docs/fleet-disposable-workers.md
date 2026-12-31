@@ -1371,9 +1371,20 @@ deletes the device as after every lease. That takes some minutes. The command wa
 the digest; the booking's receipt says the same in
 [`baseline`](fleet-api.md#shape-booking), also after a lost connection, which does not stop a save.
 
-When anything goes wrong, and also when the worker, the supervisor or the Mac stops in between, there
-is no version, the device is deleted, and the receipt says `failed` with a reason. Nothing is tried a
-second time.
+When the hub and the worker both support save receipts, the worker keeps
+a pending report until the hub confirms that it processed the batch. A busy
+hub or a dropped connection can cause the same report to arrive again. The
+hub commits each recognized outcome before replying and keeps the first
+outcome for each save. Retrying a report never saves the device again.
+
+Older links can remove the report as soon as the worker writes to the
+connection. Check the booking's `baseline` field after a disconnect. Only
+a `saved` result with a digest confirms the version. A transmission receipt
+does not say whether the save succeeded. If the result is still `saving`,
+check the pool and let a worker reconnect before acting on the version.
+
+If the worker reports that the save failed, the booking receipt says
+`failed` and gives a reason. Inspect the pool before requesting another save.
 
 A save is refused, and the hold goes on, when
 
