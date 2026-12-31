@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory(dir=site.parent) as directory:
         bundle.write(here / "preview.py", "__main__.py")
         bundle.write(here / "render.py", "render.py")
         bundle.write(here / "agent.py", "agent.py")
+        bundle.write(here / "follow.py", "follow.py")
         bundle.write(here / "accessibility.js", "accessibility.js")
         bundle.write(root / "LICENSE", "LICENSE.txt")
         bundle.writestr("lakeside.html", demo)

@@ -20,6 +20,8 @@ from zipfile import ZipFile
 PAGE_LIMIT = 256 << 20
 NOTICES_LIMIT = 16 << 20
 REVIEW_LIMIT = 1 << 20
+# Longer than the runner holds a request for the next edit.
+RUNNER_SECONDS = 30
 TETHER_POLICY = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
     "connect-src 'self'; worker-src 'self'; frame-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'"
@@ -79,7 +81,7 @@ def portal_origin(path, port):
 
 def runner_asset(port, path, mime, limit):
     """Read a fixed public endpoint on the selected local runner. Never follow redirects."""
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=RUNNER_SECONDS)
     try:
         connection.request("GET", path)
         reply = connection.getresponse()
@@ -214,7 +216,10 @@ class PreviewHandler(BaseHTTPRequestHandler):
                     if isinstance(review, dict) and review.get("action") == "watch":
                         if not self.server.hosts[host].startswith("http://"):
                             return self.respond(status=403)
-                        return self.respond(status=204 if live.watch(review, self.connection) else 202)
+                        news = live.watch(review, self.connection)
+                        if isinstance(news, dict):
+                            return self.respond(json.dumps(news).encode(), "application/json")
+                        return self.respond(status=204 if news else 202)
                     self.respond(*live.request(review))
                 except RuntimeError:
                     self.respond(status=503)
@@ -236,6 +241,20 @@ class PreviewHandler(BaseHTTPRequestHandler):
             self.respond(status=400)
         except OSError:
             self.respond(status=500)
+
+
+def follow(port, server):
+    """Read later versions of the app from the runner, under the address of this first build."""
+    from follow import Follower
+
+    def install(page, notices):
+        for path, item in (("/simulator", (page, "text/html", SANDBOX)), ("/licenses.txt", (notices, "text/plain", SANDBOX))):
+            server.files[path] = server.files[f"/builds/{server.build}{path}"] = item
+
+    follower = Follower(lambda path, mime: runner_asset(port, path, mime, PAGE_LIMIT),
+                        lambda build: swift_snapshot(port, build), server.screens, install)
+    server.screens.follower = follower
+    follower.start(server.build)
 
 
 def serve(args, bundle):
@@ -271,6 +290,8 @@ def serve(args, bundle):
                 server.agent = Agent()
                 print(f"Agent socket    {server.agent.path}", flush=True)
             server.files = responses(bundle, app, token, args.device, screen_token, server.agent)
+            if args.follow:
+                follow(args.swift_port, server)
             print(f"Tether Preview  {url}/", flush=True)
             server.serve_forever()
         finally:
@@ -290,6 +311,8 @@ def main():
     source.add_argument("--html", type=Path, help="one self-contained HTML app with inline assets")
     source.add_argument("--demo", action="store_true", help="try the Lakeside WebAssembly sample")
     parser.add_argument("--build-id", help="required with --swift-port, from the runner's build command")
+    parser.add_argument("--follow", action="store_true",
+                        help="load edits into the running app (set by the runner's watch command)")
     parser.add_argument("--port", type=int, default=0, help="Tether port (default: free loopback port)")
     parser.add_argument("--name", help="app name in the title bar")
     mode = parser.add_mutually_exclusive_group()
@@ -308,6 +331,8 @@ def main():
         parser.error("Use --agent with --live.")
     if args.agent and args.portal_status:
         parser.error("Agent access is loopback-only. Use the browser on the Cloud desktop.")
+    if args.follow and (not args.live or args.swift_port is None):
+        parser.error("Use --follow with --live and --swift-port.")
     if args.live and not args.device:
         args.device = "iphone-duo"
     if (args.swift_port is None) != (args.build_id is None):

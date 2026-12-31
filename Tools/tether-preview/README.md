@@ -36,6 +36,9 @@ on the bottom toolbar. Adding another night on the cover should give $640 on bot
 displays. Control-C ends the server. Run `make test-web-preview` to check the package
 without a compiler, simulator or paired device.
 
+To work on your own app, [watch its source](swiftui/README.md#see-each-edit-in-the-running-app).
+Tether then loads each saved edit into the running app.
+
 ## Run SwiftUI in Codex Cloud
 
 ### With the Tether Preview plugin

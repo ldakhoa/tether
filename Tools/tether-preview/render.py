@@ -23,6 +23,8 @@ KEYS = {"Backspace", "Enter", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLef
 MAX_SCREENS = 8
 IDLE_SECONDS = 30 * 60
 RECONNECT_SECONDS = 10
+WATCH_SECONDS = 20
+NEWS_SECONDS = 0.1
 NAVIGATION_MS = 90_000
 FIRST_DISPLAY_MS = 30_000
 ACTION_SECONDS = 20
@@ -56,7 +58,7 @@ def validate(command, build, *, watch=False):
         raise ValueError("Invalid preview tab.")
     action = command.get("action")
     if watch:
-        if action != "watch":
+        if action != "watch" or type(command.get("version", 0)) is not int:
             raise ValueError("Expected a tab watch.")
         return
     if not valid_id(command.get("screen")):
@@ -169,6 +171,11 @@ class Screen:
         self.page.mouse.up()
         self.pressed = False
 
+    def load(self, modules, keep):
+        """Put edited code into the app that runs here, with its state if `keep` is set."""
+        for module in modules:
+            self.page.evaluate("change => window.tetherHot(change)", dict(module, keep=keep))
+
     def run(self, command, accessibility):
         self.touched = time.monotonic()
         self.fit(command["width"], command["height"])
@@ -229,6 +236,11 @@ class Screens:
         self.build = build
         self.port = port
         self.accessibility = accessibility
+        # Set while the app's source is followed: what a screen that opens has to load, and the
+        # settings of each open one, for when it has to open again.
+        self.follower = None
+        self.modules = []
+        self.settings = {}
         self.departed = {}
         self.tab_lock = threading.Lock()
         # Keep HTTP connections available for frames and input even when
@@ -241,7 +253,11 @@ class Screens:
         self.ready.result(timeout=30)
 
     def watch(self, command, connection):
-        """Wait for a loopback browser to disconnect, even if pagehide never ran."""
+        """Wait for a loopback browser to disconnect, even if pagehide never ran.
+
+        Returns whether it waited or, while the source is followed, news that the page does not
+        have yet.
+        """
         validate(command, self.build, watch=True)
         tab = command["tab"]
         with self.tab_lock:
@@ -253,11 +269,18 @@ class Screens:
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(connection, selectors.EVENT_READ)
-                if selector.select(timeout=20):
-                    with self.tab_lock:
-                        self.departed[tab] = time.monotonic()
-                        if len(self.departed) > MAX_SCREENS * 4:
-                            self.departed.pop(next(iter(self.departed)))
+                until = time.monotonic() + WATCH_SECONDS
+                while (left := until - time.monotonic()) > 0:
+                    if self.follower and (news := self.follower.after(command.get("version", 0))):
+                        return news
+                    if selector.select(timeout=min(left, NEWS_SECONDS) if self.follower else left):
+                        with self.tab_lock:
+                            self.departed[tab] = time.monotonic()
+                            if len(self.departed) > MAX_SCREENS * 4:
+                                self.departed.pop(next(iter(self.departed)))
+                        break
+                    if not self.follower:
+                        break
             return True
         finally:
             self.watches.release()
@@ -308,6 +331,9 @@ class Screens:
                 continue
             if item is None:
                 return
+            if callable(item):
+                item(screens)
+                continue
             command, result = item
             if not result.set_running_or_notify_cancel():
                 continue
@@ -317,6 +343,7 @@ class Screens:
                 if key in screens and screens[key].tab != tab:
                     raise ValueError("Choose a screen in this tab.")
                 if command["action"] == "close":
+                    self.settings.pop(key, None)
                     if key in screens:
                         screens.pop(key).context.close()
                     result.set_result((b"", "text/plain"))
@@ -327,12 +354,39 @@ class Screens:
                         raise RuntimeError("Close another simulator to free a display.")
                     screens[key] = Screen(browser, self.kind, self.build, self.port,
                                           command["width"], command["height"], tab)
+                    screens[key].load(self.modules, keep=False)
+                    if key in self.settings and command["action"] != "settings":
+                        screens[key].run(dict(command, **self.settings[key]), self.accessibility)
+                if self.follower and command["action"] == "settings":
+                    self.settings[key] = {name: command[name] for name in
+                                          ("action", "appearance", "reduceMotion", "contrast")}
                 result.set_result(screens[key].run(command, self.accessibility))
             except Exception as error:
                 # Don't send Playwright errors (which may include app content)
                 # to the client and don't log request data.
                 print(f"Screen action failed ({type(error).__name__}).", file=sys.stderr, flush=True)
                 result.set_exception(RuntimeError("Could not render this app."))
+
+    def change(self, modules, new):
+        """Load `new` into every open app. One that opens later loads all of `modules`."""
+        def load(screens):
+            self.modules = modules
+            for key, screen in list(screens.items()):
+                try:
+                    screen.load(new, keep=True)
+                except Exception as error:
+                    # The next frame opens it again, with the current code.
+                    print(f"Restarting a screen ({type(error).__name__}).", file=sys.stderr, flush=True)
+                    screens.pop(key).context.close()
+        self.tasks.put(load)
+
+    def restart(self):
+        """Close every app. The next frame opens the build that is installed then."""
+        def close(screens):
+            self.modules = []
+            while screens:
+                screens.popitem()[1].context.close()
+        self.tasks.put(close)
 
     def request(self, command):
         validate(command, self.build)

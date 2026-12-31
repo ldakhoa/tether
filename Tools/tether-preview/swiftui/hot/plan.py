@@ -1,0 +1,318 @@
+"""Decide how an edit reaches a running SwiftUI app.
+
+`patch` compares the source the app runs with the source now. When only the bodies of functions
+and computed properties changed, or something was added that nothing else depends on, it returns
+Swift files that replace just those. Anything else raises `Whole`: the app has to be compiled again
+as one module.
+"""
+
+from dataclasses import dataclass, field
+import json
+import re
+import subprocess
+
+TYPES = {"struct_decl", "class_decl", "enum_decl", "actor_decl", "extension_decl", "protocol"}
+TOKEN = re.compile(rb'[\w$]+|"(?:[^"\\]|\\.)*"|.', re.S)
+# A new member of a type with other conformances could be what satisfies one of them.
+PLAIN = {"View", "Identifiable", "Hashable", "Equatable", "Sendable"}
+
+
+class Whole(Exception):
+    """The edit is more than a change to bodies."""
+
+
+@dataclass
+class Declaration:
+    kind: str  # body (its implementation can be replaced), stored, type, import or other
+    key: str
+    text: str
+    name: str = ""
+    path: str = ""  # of a type
+    head: str = ""
+    node: str = ""
+    main: bool = False
+    constant: bool = False
+    static: bool = False
+    generic: bool = False
+    owner: "Declaration" = field(default=None, compare=False, repr=False)
+    members: list = field(default_factory=list)
+
+
+def squeeze(text):
+    return re.sub(r"\s+", " ", re.sub(r"(?<!:)//.*", "", text)).strip()
+
+
+def name_of(node):
+    name = node.get("name")
+    return name.get("base_name", {}).get("name", "") if isinstance(name, dict) else ""
+
+
+def parse(path, target):
+    """The declarations in one file."""
+    result = subprocess.run(["swiftc", "-frontend", "-dump-parse", "-dump-ast-format", "json", "-target",
+                             target, "-parse-as-library", str(path)], capture_output=True)
+    if result.returncode:
+        raise SyntaxError(result.stderr.decode(errors="replace"))
+    return declarations(path.read_bytes(), json.loads(result.stdout)["items"], None)
+
+
+def declarations(data, nodes, owner):
+    result, at = [], 0
+    prefix = owner.path + "." if owner else ""
+
+    def cut(node, attributes):
+        start = min([node["range"]["start"]] + [a["range"]["start"] for a in attributes if a.get("range")])
+        if data[start - 1:start] == b"@":
+            start -= 1
+        # A range ends where its last token starts.
+        return data[start:TOKEN.match(data, node["range"]["end"]).end()].decode()
+
+    while at < len(nodes):
+        node = nodes[at]
+        at += 1
+        kind = node["_kind"]
+        if not node.get("range") or kind in ("var_decl", "enum_element_decl"):
+            continue
+        if kind == "pattern_binding_decl":
+            variables = []
+            while (at < len(nodes) and nodes[at]["_kind"] == "var_decl"
+                   and nodes[at]["range"]["start"] <= node["range"]["end"]):
+                variables.append(nodes[at])
+                at += 1
+            text = cut(node, [a for v in variables for a in v.get("attrs", [])])
+            names = [name_of(v) for v in variables]
+            accessors = [a for v in variables for a in v.get("accessors", [])]
+            computed = len(names) == 1 and any(a.get("get") for a in accessors)
+            result.append(Declaration(
+                "body" if computed else "stored", prefix + ",".join(names), text, names[0] if names else "",
+                head=squeeze(text.split("{")[0]), node=kind, owner=owner,
+                constant=any(v.get("let") for v in variables), static=any(v.get("static") for v in variables)))
+            continue
+        text = cut(node, node.get("attrs", []))
+        head = squeeze(text.split("{")[0])
+        if kind == "import_decl":
+            result.append(Declaration("import", head, text))
+        elif kind == "func_decl":
+            result.append(Declaration("body", prefix + head, text, name_of(node), head=head, node=kind, owner=owner))
+        elif kind in TYPES:
+            name = name_of(node)
+            if kind == "extension_decl":
+                name = path = re.search(r"\bextension\s+([\w.]+)", head)[1]
+            else:
+                path = prefix + name
+            made = Declaration("type", head if kind == "extension_decl" else path, text, name, path, head, kind,
+                               any(a["_kind"] == "main_type_attr" for a in node.get("attrs", [])),
+                               generic=bool(node.get("generic_params")) or bool(owner and owner.generic), owner=owner)
+            made.members = declarations(data, node.get("members", []), made)
+            result.append(made)
+        else:
+            result.append(Declaration("other", prefix + kind + " " + head, text, name_of(node), node=kind, owner=owner))
+    return result
+
+
+def flat(items):
+    for item in items:
+        yield item
+        yield from flat(item.members)
+
+
+def conformances(files, name):
+    found = set()
+    for items in files.values():
+        for item in flat(items):
+            if item.kind == "type" and item.name.split(".")[-1] == name.split(".")[-1]:
+                inherited = item.head.partition(":")[2].partition(" where ")[0]
+                found |= {part.strip().split(".")[-1] for part in inherited.split(",") if part.strip()}
+    return found
+
+
+def replaceable(item):
+    # Only a view's body may become another type while the app runs: the runtime erases it.
+    opaque = re.search(r"\bsome\s+(\w+(?:\.\w+)*)", item.head)
+    return not (opaque and opaque[1].split(".")[-1] != "View")
+
+
+def labels(text):
+    """`f(a b: Int, _ c: X)` as `(a:_:)`."""
+    depth, parts, current = 0, [], ""
+    for before, char in zip(" " + text[text.index("("):], text[text.index("("):]):
+        if char in ")]}" or (char == ">" and before != "-"):
+            depth -= 1
+            if depth == 0:
+                break
+        if char == "," and depth == 1:
+            parts.append(current)
+            current = ""
+        elif depth:
+            current += char
+        if char in "([{<":
+            depth += 1
+    if current.strip():
+        parts.append(current)
+    return "(" + "".join(re.sub(r"^(@\w+\s+)*", "", p.strip()).split(":")[0].split()[0] + ":" for p in parts) + ")"
+
+
+def patch(running, now, touched):
+    """What to compile for the edit: {file: [(type it is in, declaration, whether it replaces one)]}.
+
+    `touched` names what earlier patches replaced. Those are part of every later patch, so that the
+    first version comes back too.
+    """
+    files, replaced = {}, set()
+    if set(running) != set(now) and set(running) - set(now):
+        raise Whole("a file was removed")
+    for file, items in now.items():
+        before = {item.key: item for item in flat(running.get(file, []))}
+        after = {item.key for item in flat(items)}
+        if len(before) != len(list(flat(running.get(file, [])))) or len(after) != len(list(flat(items))):
+            raise Whole("two declarations look the same")
+        gone = [key for key, item in before.items() if key not in after and item.kind != "import"]
+        if gone:
+            raise Whole(f"{gone[0]} was removed or changed")
+        out = []
+
+        def visit(items, new):
+            for item in items:
+                was = before.get(item.key)
+                where = item.owner.path if item.owner else None
+                if item.kind == "import" or new:
+                    continue
+                if item.kind == "type":
+                    if was is None:
+                        if item.node == "extension_decl" and ":" in item.head:
+                            raise Whole(f"{item.name} conforms to something new")
+                        out.append((where, item, False))
+                    elif was.head != item.head:
+                        raise Whole(f"the declaration of {item.name} changed")
+                    else:
+                        visit(item.members, False)
+                    continue
+                if was and squeeze(was.text) == squeeze(item.text) and (file, item.key) not in touched:
+                    continue
+                if item.kind != "body" or not replaceable(item):
+                    raise Whole(f"{item.key} changed")
+                if was is None and item.owner and conformances(now, item.owner.name) - PLAIN:
+                    raise Whole(f"{item.key} is new")
+                if was:
+                    replaced.add((file, item.key))
+                out.append((where, item, was is not None))
+
+        visit(items, False)
+        if out:
+            files[file] = out
+    return files, replaced
+
+
+MODIFIERS = re.compile(r"\b(private|fileprivate|public|internal|open|override|final)(\(set\))?\s+")
+
+
+def render(files, now, module, number):
+    """The Swift source of a patch."""
+    result = {}
+    for file, changes in files.items():
+        lines = [f'@_private(sourceFile: "{file.name}") import {module}']
+        lines += [item.text for item in now[file] if item.kind == "import"]
+        for where, item, replaces in changes:
+            text = item.text
+            if replaces:
+                target = item.name + (labels(text[text.index(item.name):]) if item.node == "func_decl" else "")
+                head, body = text.split("{", 1)
+                head = re.sub(r"\b(var|func)\s+" + re.escape(item.name) + r"(?!\w)",
+                              lambda found: f"{found[1]} __hot{number}_{item.name}", MODIFIERS.sub("", head), count=1)
+                text = f"@_dynamicReplacement(for: {target}) {head}{{{body}"
+            lines.append(f"extension {where} {{\n{text}\n}}" if where else text)
+        result[file] = "\n".join(lines) + "\n"
+    return result
+
+
+def forgotten(running, now):
+    """Stored properties whose value should start over: they, or what they start from, were edited."""
+    before = {(file, item.key): item for file, items in running.items() for item in flat(items)}
+    changed, stored = set(), {}
+    for file, items in now.items():
+        for item in flat(items):
+            was = before.get((file, item.key))
+            edited = was is not None and squeeze(was.text) != squeeze(item.text)
+            if item.kind == "stored":
+                stored[path_of(item)] = item
+                if edited:
+                    changed.add(path_of(item))
+            elif edited and item.kind == "body" and item.name != "body":
+                changed.add(path_of(item))
+    while True:
+        words = {name.split(".")[-1] for name in changed}
+        more = {name for name, item in stored.items() if name not in changed
+                and words & set(re.findall(r"\w+", item.text.partition("=")[2]))}
+        if not more:
+            return sorted(changed & set(stored))
+        changed |= more
+
+
+def path_of(item):
+    return (item.owner.path + "." if item.owner else "") + item.name
+
+
+def hidden(item):
+    """Whether only the declaration around it can name a type."""
+    return bool(item and (item.owner and re.match(r"(@?\w+ )*private\b", item.head) or hidden(item.owner)))
+
+
+def register(items, index):
+    """What tells the runtime about the types and shared values in one file.
+
+    Each type speaks for its own members, because nothing else can name the private ones.
+    """
+    groups = {}
+    for item in flat(items):
+        if hidden(item.owner) or (item.owner and item.owner.generic):
+            continue
+        if item.kind == "type" and item.node not in ("extension_decl", "protocol") and not item.generic:
+            line = f'hot.type("{item.path}", {item.path}.self)'
+        elif (item.kind == "stored" and (item.static or not item.owner) and "," not in item.key and item.name
+              and "@TaskLocal" not in item.text):
+            path = path_of(item)
+            store = f"hot.merge(old, object: {path})" if item.constant else f"hot.merge(old, into: &{path})"
+            line = f'hot.value("{path}", {{ {path} }}, {{ old in {store} }})'
+        else:
+            continue
+        groups.setdefault(item.owner.path if item.owner else "", []).append(line)
+    calls, text = groups.pop("", []), ""
+    for number, (owner, lines) in enumerate(groups.items()):
+        name = f"__hotFile{index}Part{number}"
+        calls.append(f"{owner}.{name}(hot)")
+        body = "".join(f"        {line}\n" for line in lines)
+        text += f"extension {owner} {{\n    @MainActor static func {name}(_ hot: __Hot) {{\n{body}    }}\n}}\n"
+    body = "".join(f"    {line}\n" for line in calls)
+    return f"\n@MainActor func __hotFile{index}(_ hot: __Hot) {{\n{body}}}\n{text}"
+
+
+def entry(files):
+    """The file each version of the app gets, through which the page starts it."""
+    app = next((item for items in files.values() for item in flat(items) if item.main), None)
+    start = f"    MainActor.assumeIsolated {{ _tetherHotStart({app.path}.self) }}\n" if app else ""
+    calls = "".join(f"        __hotFile{index}(hot)\n" for index in range(len(files)))
+    return f"""import SwiftUI
+
+@MainActor struct __Hot {{
+    func type(_ name: String, _ type: Any.Type) {{ _tetherHotType(name, type) }}
+    func value(_ name: String, _ get: @escaping @Sendable @MainActor () -> Any,
+               _ set: @escaping @Sendable @MainActor (Any) -> Void) {{
+        _tetherHotValue(name, get, set)
+    }}
+    func merge<T>(_ old: Any, into value: inout T) {{ _tetherHotMerge(old, into: &value) }}
+    func merge(_ old: Any, object: Any) {{ _tetherHotMerge(old, object: object) }}
+}}
+
+@_expose(wasm, "tether_hot_register")
+@_cdecl("tether_hot_register")
+public func __hotRegister() {{
+    MainActor.assumeIsolated {{
+        let hot = __Hot()
+{calls}    }}
+}}
+
+@_expose(wasm, "tether_hot_start")
+@_cdecl("tether_hot_start")
+public func __hotStart() {{
+{start}}}
+"""

@@ -15,8 +15,14 @@ readSource().then(async source => {
       import('../App.tsx'),
       source.agent && import('./agent.ts').then(agent => agent.prepareAgent()),
     ]);
+    const { EditNotice } = await import('./EditNotice.tsx');
     const { followDisplayRate } = await import('../lib/displayRate.ts');
-    root.render(<CSPProvider disableStyleElements><App onFrozenReview={rememberReview} onSelection={select} /></CSPProvider>);
+    root.render(
+      <CSPProvider disableStyleElements>
+        <App onFrozenReview={rememberReview} onSelection={select} />
+        <EditNotice />
+      </CSPProvider>,
+    );
     followDisplayRate();
   } else {
     await import('../themeBoot.ts');

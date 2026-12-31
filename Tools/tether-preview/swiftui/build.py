@@ -5,6 +5,8 @@
     build.py serve "$id" --port 3211
     tether-preview --swift-port 3211 --build-id "$id"
 
+    build.py watch Sources/App                 # opens Tether and follows your edits
+
 `build -o App.html` also writes the page as one file, and `export` writes Tether's page around a
 build as a folder for a static host. No Mac, Xcode or simulator is used.
 """
@@ -263,19 +265,19 @@ def licenses(runtime, project):
     return "\n\n----\n\n".join(texts)
 
 
-def bundle_script(package):
+def bundle_script(package, hot=False):
     return run(str(HERE / "node_modules/.bin/esbuild"), str(HERE / "host.js"), "--bundle", "--minify",
-               "--format=esm", "--log-level=error", f"--alias:swiftui-app={package / 'index.js'}",
+               "--format=esm", "--log-level=error", f"--define:HOT={json.dumps(hot)}", f"--alias:swiftui-app={package / 'index.js'}",
                f"--alias:@bjorn3/browser_wasi_shim={HERE / 'node_modules/@bjorn3/browser_wasi_shim'}",
                capture=True)
 
 
-def page(title, script, wasm, assets, notices):
+def page(title, script, wasm, assets, notices, level=9):
     """One file with nothing to fetch. Each part is made safe for the element that holds it."""
     parts = {
         "title": html.escape(title),
         "assets": json.dumps(assets, separators=(",", ":")).replace("<", "\\u003c"),
-        "wasm": base64.b64encode(gzip.compress(wasm, 9, mtime=0)).decode(),
+        "wasm": base64.b64encode(gzip.compress(wasm, level, mtime=0)).decode(),
         "licenses": notices.replace("</script", "<\\/script").replace("<!--", "<\\!--"),
         "elements": (HERE.parent / "accessibility.js").read_text().strip(),
         "script": script.replace("</script", "<\\/script").replace("<!--", "\\x3C!--"),
@@ -316,7 +318,9 @@ class Handler(BaseHTTPRequestHandler):
     """The two addresses Tether Preview reads. Nothing else in the cache is served."""
 
     def do_GET(self):
-        item = self.server.files.get(self.path.partition("?")[0])
+        self.answer(self.server.files.get(self.path.partition("?")[0]))
+
+    def answer(self, item):
         self.send_response(200 if item else 404)
         data, mime = item or (b"", "text/plain")
         self.send_header("Content-Type", mime + "; charset=utf-8")
@@ -327,9 +331,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(data)
+            try:
+                self.wfile.write(data)
+            except ConnectionError:
+                self.close_connection = True
 
-    do_HEAD = do_GET
+    def do_HEAD(self):
+        self.do_GET()
 
     def log_message(self, *_):
         pass
@@ -421,17 +429,29 @@ def main():
     serving = commands.add_parser("serve", help="serve one build on this computer")
     serving.add_argument("build_id")
     serving.add_argument("--port", type=int, required=True)
-    exporting = commands.add_parser("export", help="write Tether's page around one build as a folder")
+    tether = argparse.ArgumentParser(add_help=False)
+    tether.add_argument("--tether", type=Path, default=HERE.parents[2] / "build/tether-preview",
+                        help="the packaged preview (default: build/tether-preview)")
+    watching = commands.add_parser("watch", parents=[tether], epilog="Other options go to Tether Preview, "
+                                   "such as --device iphone or --agent.",
+                                   help="open the app in Tether and load each saved edit into it while it runs")
+    watching.add_argument("source", type=Path, help="one Swift file, or the source folder of one app target")
+    watching.add_argument("--name", help="app name (default: the source's name)")
+    watching.add_argument("--runner-port", type=int, default=0, help="port for the code (default: a free one)")
+    exporting = commands.add_parser("export", parents=[tether], help="write Tether's page around one build as a folder")
     exporting.add_argument("build_id")
     exporting.add_argument("output", type=Path, help="a folder that does not exist yet")
     exporting.add_argument("--name", default="SwiftUI", help="app name in the title bar")
     exporting.add_argument("--device", choices=DEVICES, default="iphone")
-    exporting.add_argument("--tether", type=Path, default=HERE.parents[2] / "build/tether-preview",
-                           help="the packaged preview (default: build/tether-preview)")
-    args = parser.parse_args()
+    args, options = parser.parse_known_args()
+    if options and args.command != "watch":
+        parser.error("unrecognized arguments: " + " ".join(options))
     try:
         if args.command == "build":
             build(args.source, args.output, args.name or args.source.resolve().stem, not args.release)
+        elif args.command == "watch":
+            from hot.watch import watch
+            sys.exit(watch(args.source, args.name, args.runner_port, args.tether.resolve(), options))
         elif args.command == "export":
             export(args.build_id, args.output, args.name, args.device, args.tether)
         else:

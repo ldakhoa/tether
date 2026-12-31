@@ -80,6 +80,27 @@ The viewer has an iPhone, an iPad and a foldable, which Tether shows as iPhone D
 rotating or folding the device keeps the app's state. **Reload App** starts the same build over.
 **Full window** gives the app the whole page, and a phone starts with it.
 
+## See each edit in the running app
+
+```sh
+python3 -m venv build/preview-env
+build/preview-env/bin/python -m pip install playwright
+build/preview-env/bin/python Tools/tether-preview/swiftui/build.py watch path/to/App --device iphone
+```
+
+Run it at the root of the checkout after `make web-preview` and open the printed URL. Save a Swift
+file, and the app that is open in Tether changes without starting over: it stays on its screen, with
+its state and scroll position. Every open simulator changes. If the source does not compile, Tether
+shows the first error and the app keeps running. Control-C ends both the server and Tether.
+
+Text, layout and logic are the quickest to change. New stored properties, enum cases and edits to
+the `App` take longer, because the app's own code is compiled again. A changed property starts from
+its new value. A changed asset or resource builds the app again and restarts it, and reloading the
+tab starts the latest version from its beginning. [How it works](hot/README.md) has the details.
+
+The code is loaded by the server on this computer. An exported page is plain files and can't fetch
+new code, so build and export it again to change it.
+
 ## Share the page without a server
 
 ```sh
@@ -106,7 +127,7 @@ these files in a private Artifact. Notes can't be saved for an agent from an exp
 
 ```sh
 cd Tools/tether-preview/swiftui
-python3 -B -m unittest test_build
+python3 -B -m unittest test_build test_hot
 node --test viewer.test.mjs
 ```
 

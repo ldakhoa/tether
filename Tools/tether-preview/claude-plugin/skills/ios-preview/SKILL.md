@@ -42,6 +42,11 @@ If the build fails, fix the Swift source and leave the last working preview alon
 exactly once, the main action works, typing reaches a text field, and the state survives Rotate or,
 on an iPhone Duo, Closed, Partially Open and Open. Look at a screenshot. Stop only the servers you started.
 
+While you change an app many times, `./build.py watch "$app" --device iphone` is quicker than building
+and exporting each time. It needs Python Playwright, prints Tether's URL and loads every saved edit
+into the running app, with its state. Read its output to see whether an edit compiled. Restart it
+to check a first launch, and still build and export what you give to the user.
+
 ## Give it to the user
 
 ```sh

@@ -1,6 +1,7 @@
 // Starts one compiled app inside a page that has everything it needs. The page runs in a sandboxed
 // frame with an opaque origin: reading localStorage throws there and every request is refused.
 import { init } from 'swiftui-app';
+import { startHotReload } from './hot/hot.js';
 import { isScreen, report, startScreen } from './screen.js';
 import { startViewer } from './viewer.js';
 
@@ -48,6 +49,8 @@ window.addEventListener('error', event => {
   if (event.error instanceof WebAssembly.RuntimeError) fail(event.error);
 });
 
+// Set by build.py: whether edits are loaded into this page while the app runs.
+if (HOT) startHotReload();
 // The app reads its container's size as it starts.
 if (isScreen(location.search)) startScreen();
 else startViewer();

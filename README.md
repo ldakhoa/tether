@@ -144,7 +144,7 @@ Ask your agent to reproduce a checkout bug. Watch each tap in the mirror and fol
 - **Test different layouts.** Change text size, fold an iPhone Duo simulator or inspect a view in 3D.
 - **Repeat a test.** Use the `tether` CLI to build your app, tap by label and save a screenshot in CI.
 - **Check a remote build.** Control devices on a cloud Mac from your browser without rebuilding the app locally.
-- **Preview SwiftUI without a Mac.** Ask Claude Code or Codex in the cloud to open your app in Tether, then tap, type and fold it in a browser. [Set it up once](Tools/tether-preview/README.md)
+- **Preview SwiftUI without a Mac.** Ask Claude Code or Codex in the cloud to open your app in Tether, then tap, type and fold it in a browser. On your own Linux computer, each saved edit loads into the running app. [Set it up once](Tools/tether-preview/README.md)
 
 <details open>
 <summary>How fast is a confirmed tap?</summary>
