@@ -31,8 +31,9 @@ For example, a fixed button at x 420, y 14, size 80 × 44 can be checked with
 
 1. For measurements, get permission for local agent access to the selected
    browser simulator. This enables a private control socket for the session.
-   Launch that preview with `--agent` and keep only its own socket path. Use
-   the selected app in the visible Tether tab. Use sample data when possible.
+   Launch `--live --agent` on loopback and keep only its own socket path.
+   Use the selected app in the visible Desktop tab. A private browser preview
+   has independent app state. Use sample data when possible.
 2. Verify the same build and screen state throughout. Open Duo. In an
    interactive terminal use the same `skill`, `XDG_CACHE_HOME` and Python as
    for launch. Set `socket` to the private path on that computer. Run

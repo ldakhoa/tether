@@ -8,8 +8,14 @@ export interface Source {
   build: string;
   reviewToken: string | null;
   screenToken?: string;
+  /** Tether sizes the SwiftUI window and the browser delivers input directly. */
+  swiftWindow?: boolean;
   agent?: { command: string; address: string };
   device?: DeviceSize;
+}
+
+export function runnerControls(source: Source) {
+  return source.kind === 'swift' && !source.swiftWindow;
 }
 
 export type DeviceSize = 'phone' | 'tablet' | 'duo';
@@ -43,8 +49,8 @@ export function viewerChange(event: Pick<MessageEvent, 'source' | 'origin' | 'da
   return { reload: message.reload as boolean, search: displaySearch(message.layout) };
 }
 
-// Swift previews include their own device picker and bezel. Give that viewer the
-// whole stage. A standalone app instead gets the same body and fit as the mirror.
+// Give the complete Swift runner the whole stage. For a window or a standalone
+// app, Tether fits the selected device around it.
 export function layoutFor(view: Size, device: DeviceSize | null, landscape: boolean,
   frame: boolean, zoom: number | null, locked: Size | null, folded = false) {
   const duo = device === 'duo';

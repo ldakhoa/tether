@@ -1,6 +1,6 @@
 {
   "name": "tether-preview",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Compile your SwiftUI app in Codex Cloud and try it in the Tether browser.",
   "author": {
     "name": "Tether contributors",
@@ -14,7 +14,7 @@
   "interface": {
     "displayName": "Tether Preview",
     "shortDescription": "Try SwiftUI apps in Tether",
-    "longDescription": "Ask Codex Cloud to preview the SwiftUI app in your project. Tap through it on iPhone, iPad or a folding iPhone Duo in Tether, then ask for another build in the same chat. Requires a Cloud computer with the SwiftUI preview compiler, Chromium, Python Playwright and an owner-only HTTP preview or Desktop. The browser runs a subset of SwiftUI. Native builds and device installation still require Xcode.",
+    "longDescription": "Ask Codex Cloud to preview the SwiftUI app in your project. Tap through it on iPhone, iPad or a folding iPhone Duo in Tether, then ask for another build in the same chat. Use a Cloud computer with the SwiftUI preview compiler and Python 3.10 or later. Open the private link to run the app in your browser. Live on Cloud Desktop also needs Playwright and Chromium. The browser runs a subset of SwiftUI. Native builds and device installation still require Xcode.",
     "developerName": "Tether contributors",
     "category": "Developer Tools",
     "capabilities": ["SwiftUI preview", "Browser simulators"],
@@ -32,7 +32,7 @@
   "extensions": {
     "com.openai": {
       "publication": {
-        "release_notes": "Open a SwiftUI preview from a private Codex Cloud link while signed in as the environment owner. Fixes a 403 error and a loading delay when opening the viewer. Cloud Desktop remains available as a fallback."
+        "release_notes": "Private Cloud links now run the app in your browser inside Tether. Taps and animation no longer wait for screen images from the Cloud computer. Fold the Duo and keep your place in the app. Cloud Desktop still offers Live recording and 3D folding."
       }
     }
   }

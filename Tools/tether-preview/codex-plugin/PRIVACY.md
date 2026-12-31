@@ -4,7 +4,7 @@ Read the [privacy policy](https://tethercli.space/preview/privacy.html) and
 [terms of service](https://tethercli.space/preview/terms.html) for the
 plugin with hosted layout tools.
 
-The preview runs on your Cloud computer. Opening an app does not send its
+The Cloud computer builds the app. Opening it does not send its
 layout to the hosted service. The optional layout tools receive the display
 choice, hinge angles or numeric control bounds and an optional minimum size.
 Those numbers can reveal how your app is arranged. The service also receives
@@ -22,11 +22,15 @@ skills-only package has no hosted layout tools.
   it. The compiler serves the app and its license notices on the Cloud computer.
   Tether reads that build, its name and identifier to show the right app.
 - The SwiftUI runner stays on the Cloud computer's loopback interface.
-  With an owner-only HTTP preview, OpenAI routes the Tether page, compiled
-  app, screen images, visible labels, input and display settings between
-  the Cloud computer and your signed-in browser. Use sample data when possible.
+  With an owner-only link, OpenAI delivers the Tether page, the compiled app
+  and its notices to your signed-in browser. By default the app runs in a
+  sandboxed frame in the tab. Tether handles taps and animation there without
+  sending input or screen images to the preview server.
+- In Live mode the app runs on the Cloud computer. If you explicitly use
+  Live over an owner-only link, screen images, visible labels, input and
+  display settings travel between the Cloud computer and your browser.
   Ask for Desktop only to keep the viewer on loopback. Anyone with access
-  to the shared Cloud desktop can see a preview open there.
+  to the shared Cloud desktop can see a preview open there. Use sample data.
 - If you request agent access, processes running as your user on that computer
   can inspect and operate the selected browser simulator through a private
   socket. Stopping the Tether server ends that connection.
@@ -36,7 +40,7 @@ skills-only package has no hosted layout tools.
 
 ## Where data stays and how to remove it
 
-The server holds the app and display data in memory. Quit the simulated app to
+The server holds the compiled build in memory. Quit the simulated app to
 discard its running state. Stop the preview and compiler runner to release both
 services. The browser tab uses session storage for simulator names, selections
 and build identifiers. Close the tab and clear its site data to remove them.

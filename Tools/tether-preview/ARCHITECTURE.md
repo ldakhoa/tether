@@ -1,10 +1,10 @@
 # How Tether Preview runs a SwiftUI app
 
-The [Live browser](https://tethercli.space/live/) supplies the entire Tether interface.
 The Cloud compiler turns supported Swift and SwiftUI code into a browser build.
-Tether runs that build in a disposable browser and connects its display to the
-selected simulator. You can fold the Duo, take a screenshot or mark a region without
-leaving the app. A native iOS build still needs Xcode.
+An owner-only preview runs that build inside Tether in the user's browser.
+[Live](https://tethercli.space/live/) runs it in a separate Chromium context
+on the preview computer for recording, 3D folding and inspection. A native
+iOS build still needs Xcode.
 
 [Installation and walkthrough](README.md) · [Example app](Rounds.swift)
 
@@ -29,13 +29,41 @@ stay in that environment. The plugin supplies the other half of the preview.
 
 For an owner-only HTTP preview, Cloud forwards the public host and scheme.
 Tether accepts the portal proxy only with one matching HTTPS hostname from
-the current environment. Display commands still require the original browser
+the current environment. Live display commands require the original browser
 origin and screen token. The portal page includes its viewer script and style
 with exact SHA-256 hashes so that loading the interface takes one request.
 The app and its notices stay separate. Local and exported pages keep their
 relative asset URLs.
 
-## One build, two browser roles
+## One verified build
+
+[preview.py](preview.py) reads `/simulator` and `/licenses.txt` from the chosen
+runner on loopback. It computes the runner's build ID from the two SHA-256 digests
+in order and compares it with the ID from compilation. Changing either document
+invalidates the pair. The server keeps the verified bytes in memory and serves the
+original viewer and notices at the same origin. It serves no source directories.
+
+## Browser mode
+
+The owner-only link defaults to `--browser`. [Workspace](../../Packages/TetherRemote/Web/src/preview/direct.tsx)
+loads the SwiftUI runner in Window mode at `/builds/<id>/window?device=window`.
+That document adds a fixed stylesheet to the verified viewer. It hides the
+runner's toolbar and gives the app the full area of Tether's screen. The
+document has the same sandbox policy as the original. Tether keeps the app
+in an opaque frame with script permission and no same-origin access.
+
+[PreviewFrames](../../Packages/TetherRemote/Web/src/preview/PreviewFrames.tsx)
+keeps the frame mounted when the user folds, rotates or zooms. Switching
+between the 951 × 669 inner display and the 466 × 678 cover resizes the
+same instance. The browser delivers input to the app and draws its frames.
+This mode starts no capture process, issues no screen token and makes no
+`/screen` requests. A new tab or a reload starts a new app instance.
+
+The inspector includes display settings, build information, app controls,
+logs and review notes. To use the Live tools below, launch a separate Live
+session. Its app state is independent.
+
+## Live mode
 
 ```mermaid
 flowchart TD
@@ -57,20 +85,12 @@ the Cloud computer executes the app. A phone opening a private preview only need
 a browser. A new tab starts its own app session. The Cloud desktop shows the session
 already running in that desktop's browser.
 
-### 1. Verify the build
-
-[preview.py](preview.py) reads `/simulator` and `/licenses.txt` from the chosen
-runner on loopback. It computes the runner's build ID from the two SHA-256 digests
-in order and compares it with the ID from compilation. Changing either document
-invalidates the pair. The server keeps the verified bytes in memory and serves the
-original notices at the same origin. It serves no source directories.
-
 The browser client and an app can each use WebAssembly for different purposes.
 Tether's paired client normally uses a Rust WebAssembly module for its protocol.
 This preview uses the demo's in-page protocol. The SwiftUI compiler and the app's
 WebAssembly runtime are independent of that choice.
 
-### 2. Install the app on a browser simulator
+### Install the app on a browser simulator
 
 [main.tsx](../../Packages/TetherRemote/Web/src/preview/main.tsx) prepares the local
 host and mounts [App.tsx](../../Packages/TetherRemote/Web/src/App.tsx). The host
@@ -89,7 +109,7 @@ of the chosen display. Only the app rectangle is captured. Tether's toolbars
 stay outside that rectangle. If the viewer cannot fit, the display fails instead
 of sending touches into the viewer's controls.
 
-### 3. Fold, tap and inspect
+### Fold, tap and inspect
 
 [The display adapter](../../Packages/TetherRemote/Web/src/preview/device.ts)
 feeds JPEG frames into the ordinary mirror decoder. Each one is a screenshot that
@@ -167,7 +187,7 @@ Controls outside the visible tree and native hit areas require other checks.
 
 ## Operating boundaries
 
-- Use trusted apps on isolated computers. Each screen runs with a fresh browser
+- Use trusted apps on isolated computers. Each Live screen runs with a fresh browser
   context. The app retains the document sandbox. External asset requests are
   blocked. At most eight screens can be active per server. Normal tab closure
   releases its screens. On loopback the server watches up to three tabs at a
@@ -182,4 +202,4 @@ Controls outside the visible tree and native hit areas require other checks.
   HTTP. The [launch guide](README.md#open-a-private-preview-on-mobile) covers
   access checks and the one-off server lifecycle.
 - `--direct` embeds the complete viewer in a smaller page without Playwright.
-  It is a portability option. Use the default Live mode for the 3D Duo toolbar.
+  It is a portability option. Use `--live` for the 3D Duo toolbar.
