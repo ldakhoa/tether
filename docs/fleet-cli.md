@@ -2155,8 +2155,10 @@ tether-fleet device reverse --close 8081
 | `device adb [NAME]` | Prints the environment that leads [adb, Gradle, Maestro or Appium](fleet-files-and-ports.md#adb-on-a-held-emulator) of this machine to the held emulator, as `export` lines for `eval "$(tether-fleet device adb)"`. `--json` prints them as JSON. The server behind it lasts until the session ends. |
 
 `device connect NAME --allow-installs --install-url URL` downloads an `.apk`, holds an Android
-emulator and installs it, where the Mac and the pool offer files. A download that fails holds
-nothing. An address on this machine or a private network needs `--allow-private-downloads`
+emulator and installs it, where the Mac and the pool offer files. A match is restricted to
+Android emulators even when you omit `--platform` and `--kind`. A conflicting option stops
+the request before download. A named device stays pinned. The booking must confirm an
+Android emulator before attachment. A download that fails holds nothing. An address on this machine or a private network needs `--allow-private-downloads`
 ([details](fleet-files-and-ports.md#a-file-or-a-build-from-a-web-address)).
 
 `--force` lets `put`, `get` and `pull-app` replace what is there. A refusal by the Mac ends with its
@@ -2274,7 +2276,8 @@ and verified YAML requires `--share-verified-flows` in addition to `--allow-devi
 `--allow-clear-state` and `--share-live`. Use only synthetic data safe for the whole team.
 
 Fleet MCP with `--allow-devices --physical` offers the enrolled lab phones the token's pool names
-instead of virtual devices ([Lab phones for agents and CI](fleet-lab-phones.md)).
+([Lab phones for agents and CI](fleet-lab-phones.md)). Omit `match.kind` on this server.
+A request that specifies a simulator or emulator stops before claiming a phone.
 
 ## Words you may know from other device tools
 

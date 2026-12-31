@@ -1318,6 +1318,51 @@ fn every_action_of_the_guide_reaches_the_mac() {
     assert_eq!(hub.lock().unwrap().tools.len(), before);
 }
 
+#[test]
+fn an_apk_request_keeps_its_selection_and_never_takes_an_incompatible_device() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let run = |filters: &[&str], code: i32| {
+        let mut args = vec![
+            "device",
+            "connect",
+            "phone",
+            "--allow-installs",
+            "--install-url",
+            "https://127.0.0.1:1/app.apk",
+        ];
+        args.extend_from_slice(filters);
+        machine.expect(&args, code)
+    };
+    for filters in [
+        ["--platform", "ios"],
+        ["--kind", "simulator"],
+        ["--kind", "device"],
+    ] {
+        let said = run(&filters, 2);
+        assert!(said.contains("Android emulator"), "{said}");
+        assert!(!said.contains("allow-private-downloads"), "{said}");
+    }
+    assert!(hub.lock().unwrap().proxied.is_empty());
+    // This old hub lists both platforms even if asked for just one. Do not take
+    // the other row when a pin or a name cannot satisfy the APK request.
+    for filters in [
+        ["--session", &session('A')[..]],
+        ["--device", "Test iPhone"],
+    ] {
+        let said = run(&filters, 10);
+        assert!(said.contains("Android emulator"), "{said}");
+        assert!(!said.contains("allow-private-downloads"), "{said}");
+    }
+    // An eligible emulator reaches the independent download policy.
+    let said = run(&["--session", &session('B')], 2);
+    assert!(said.contains("--allow-private-downloads"), "{said}");
+    let hub = hub.lock().unwrap();
+    assert!(hub.creates.is_empty());
+    assert_eq!(hub.attaches, 0);
+    assert!(hub.tools.is_empty());
+}
+
 /// A build named by a web address is refused, or fails to download, before anything is booked.
 #[test]
 fn an_install_url_that_cannot_be_fetched_holds_no_device() {

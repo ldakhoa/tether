@@ -1893,6 +1893,7 @@ fn connect(
             if !permissions.installs {
                 return Err(usage("--install-url needs --allow-installs"));
             }
+            choosing::apk_filters(parsed.value("platform"), parsed.value("kind")).map_err(usage)?;
             crate::download::check(address, install_sha256)
                 .map_err(|problem| usage(problem.to_string()))?;
         }
@@ -2020,6 +2021,15 @@ fn connect(
                             .cloned()
                     })
                     .unwrap_or_else(|| json!({"sessionId":session}));
+                if install_url.is_some()
+                    && (target.get("platform").is_some() || target.get("kind").is_some())
+                    && !choosing::apk_target(&target)
+                {
+                    return Err(Problem::new(
+                        Code::WrongTarget,
+                        "The named device is not an Android emulator. Nothing was downloaded.",
+                    ));
+                }
                 target["revision"] = json!(revision);
                 target
             }
@@ -2193,6 +2203,9 @@ fn book(
     }
     let mut wanted = choosing::criteria(parsed, physical).map_err(usage)?;
     if named.is_none() {
+        if parsed.value("install-url").is_some() {
+            choosing::apk_match(&mut wanted).map_err(usage)?;
+        }
         wanted = choosing::with_default_baseline(wanted).map_err(usage)?;
     }
     let new = new
@@ -2370,6 +2383,11 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
         }
         problem
     };
+    let apk = parsed.value("install-url").is_some();
+    if apk {
+        filters.insert("platform".into(), json!("android"));
+        filters.insert("kind".into(), json!("emulator"));
+    }
     let page = crate::library::list(client, "devices", &filters).map_err(reach)?;
     let listed = page["items"].as_array().map_or(&[][..], Vec::as_slice);
     if physical && !listed.iter().all(lab_phone) {
@@ -2403,6 +2421,7 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
                 && parsed
                     .value("device")
                     .is_none_or(|name| row["name"] == name || row["displayName"] == name)
+                && (!apk || choosing::apk_target(row))
                 && (pinned || row["hidden"] != true)
                 && row["revision"].as_str().is_some_and(|rev| !rev.is_empty())
                 // A phone that is being cleaned is worth waiting for.
@@ -2443,7 +2462,9 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
     let Some(best) = candidates.into_iter().next() else {
         return Err(Problem::new(
             Code::NoSuchDevice,
-            if physical {
+            if apk {
+                "No matching Android emulator for --install-url. Check the requested device."
+            } else if physical {
                 "No matching lab phone. See why with tether-fleet devices explain --physical."
             } else {
                 "No matching fleet device. Check the platform, state and selection with tether-fleet devices."

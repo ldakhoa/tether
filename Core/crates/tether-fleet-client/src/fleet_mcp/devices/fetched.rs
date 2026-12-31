@@ -22,7 +22,7 @@ use crate::lease_channel::{ChannelError, LeaseChannel, OPEN_LIMIT, request_grant
 pub(super) fn schema(fields: &mut Value) {
     fields["installUrl"] = json!({
         "type":"string","minLength":1,"maxLength":download::MAX_ADDRESS,
-        "description":"HTTPS URL of an .apk explicitly approved for a running Android emulator. For match, use platform android. Omit device and os. This computer downloads it before claiming the device and installs it once with Mac approval, before Watch starts. The Mac must allow files of held devices. Never substitute a URL for an approved library buildId. Never retry an uncertain install."
+        "description":"HTTPS URL of an .apk explicitly approved for a running Android emulator. A match is limited to Android emulators. A booking must confirm one before attachment. Omit device and os. This computer downloads it before claiming the device and installs it once with Mac approval, before Watch starts. The Mac must allow files of held devices. Never substitute a URL for an approved library buildId. Never retry an uncertain install."
     });
     fields["installSha256"] = json!({
         "type":"string","pattern":"^[0-9a-fA-F]{64}$",
