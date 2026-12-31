@@ -457,6 +457,11 @@ fn hub_origin(hub: &str) -> bool {
 impl WorkersFile {
     /// Opens without following a link and refuses anything group or others can read.
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_with_source(path).map(|(file, _)| file)
+    }
+
+    /// Join and leave compare the exact settings that passed validation.
+    pub(crate) fn load_with_source(path: &Path) -> Result<(Self, Vec<u8>), String> {
         if !path.is_absolute() {
             return Err("Give the workers file as an absolute path.".into());
         }
@@ -498,7 +503,7 @@ impl WorkersFile {
         })?;
         file.validate()?;
         file.take_learning();
-        Ok(file)
+        Ok((file, bytes))
     }
 
     /// Takes the `learn_kinds` target out of the others, which each keep something named.

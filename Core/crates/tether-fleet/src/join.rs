@@ -22,7 +22,7 @@ use tether_fleet_client::menu::{Menu, Row};
 use tether_fleet_client::render::print_json;
 use tether_fleet_client::session::exit;
 use tether_fleet_client::switches::{self, Switch};
-use tether_hub_link::baseline::{Baseline, Hardware, Platform, auto};
+use tether_hub_link::baseline::{Baseline, MISSING, Platform, auto};
 use tether_hub_link::lease::Feature;
 use tether_hub_link::mac_join::Link;
 use tether_service::files;
@@ -410,9 +410,20 @@ impl World<'_> {
         Ok(())
     }
 
+    /// Validate the joined paths, then keep the complete file for comparison. The
+    /// worker parser expands defaults and moves some targets out of its target list.
+    fn configured(&self, record: Option<&Record>) -> Result<Option<Value>, Failure> {
+        let Some((_, bytes)) = self.folder.workers_for(record).map_err(failed)? else {
+            return Ok(None);
+        };
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| failed("Cannot compare the settings in the joined workers file."))
+    }
+
     fn join(&self, request: &Request, guard: Option<DirLock>) -> Result<i32, Failure> {
         let record = Record::load(&self.folder).map_err(failed)?;
-        let configured = self.folder.workers_for(record.as_ref()).map_err(failed)?;
+        let configured = self.configured(record.as_ref())?;
         let drain = self.folder.drain().map_err(failed)?;
         let asks = !request.yes;
         if asks && (request.json || !self.person.here()) {
@@ -477,21 +488,17 @@ impl World<'_> {
             }
             (self.check_updates)().map_err(failed)?;
         }
-        // An earlier join can have stopped after saving the record or the workers
-        // file. Older records have no restart flag, so check the live count too.
-        let matches_file = configured.as_ref().is_some_and(|file| {
-            let (approve, offer, updates) = permissions(&choice);
-            usize::from(file.limits.total) == devices
-                && file.limits.approve == approve
-                && file.limits.offer == offer
-                && file.hub_updates == updates
-        });
+        // An older join could stop after saving a different Android choice or
+        // permission. Compare every target and setting before skipping a restart.
         if let Some(record) = &record
             && link.is_none()
             && record.choice == choice
             && !record.restart_pending
             && choice.at_login
-            && matches_file
+            && let Some(saved) = &configured
+            && self
+                .configuration(record, false)
+                .is_ok_and(|expected| expected == *saved)
             && drain.is_none()
             && self.is_served()
         {
@@ -520,12 +527,7 @@ impl World<'_> {
             .map_err(failed)?
             .is_some()
             || Record::load(&self.folder).map_err(failed)? != record
-            || self
-                .folder
-                .workers_for(record.as_ref())
-                .map_err(failed)?
-                .map(|file| file.limits.total)
-                != configured.as_ref().map(|file| file.limits.total)
+            || self.configured(record.as_ref())? != configured
         {
             return Err(failed(
                 "The joined files changed during setup. Check tether-fleet join status and try again.",
@@ -776,6 +778,18 @@ impl World<'_> {
         result
     }
 
+    /// Keep the order the person chose. Only create recipes after confirmation.
+    fn configuration(&self, record: &Record, create: bool) -> Result<Value, String> {
+        let mut pins = Vec::new();
+        for package in &record.choice.android {
+            let image = (self.images.iter())
+                .find(|image| image.package() == *package)
+                .ok_or_else(|| format!("{package} is not installed."))?;
+            pins.push(recipe(&self.folder.pool(), image, create)?.pin());
+        }
+        Ok(workers_file(record, &pins, &self.folder))
+    }
+
     /// Makes the pool, the recipes and the workers file, and checks them. Answers with warnings.
     fn prepare(&self, record: &Record, adds: bool) -> Result<Vec<String>, String> {
         files::private_folder(&self.folder.pool())?;
@@ -783,14 +797,7 @@ impl World<'_> {
         for slot in 1..=record.devices.len() {
             files::private_folder(&self.folder.pool().join(slot.to_string()))?;
         }
-        let mut pins = Vec::new();
-        for package in &record.choice.android {
-            let image = (self.images.iter())
-                .find(|image| image.package() == *package)
-                .ok_or_else(|| format!("{package} is not installed."))?;
-            pins.push(recipe(&self.folder.pool(), image)?.pin());
-        }
-        let text = serde_json::to_string_pretty(&workers_file(record, &pins, &self.folder))
+        let text = serde_json::to_string_pretty(&self.configuration(record, true)?)
             .map_err(|error| error.to_string())?;
         files::write_private(&self.folder.workers(), &text)?;
         let mut warnings = Vec::new();
@@ -1067,17 +1074,18 @@ fn kind(image: &SystemImage) -> &str {
     }
 }
 
-/// The recipe that starts a phone from `image`, made when the pool has none.
-fn recipe(pool: &Path, image: &SystemImage) -> Result<Baseline, String> {
+/// The recipe that starts a phone from `image`, made only when requested and absent.
+fn recipe(pool: &Path, image: &SystemImage, create: bool) -> Result<Baseline, String> {
     let id = format!(
         "{}@1",
         auto::slug(&format!("{}-{}", image.platform, image.tag))
     );
     let spec = format!("phone@{}", image.relative_folder());
-    let made = Baseline::load(pool, &id).or_else(|_| {
-        Baseline::create_with(pool, &id, Platform::Android, &spec, Hardware::default())
-    })?;
-    if made.spec() != spec {
+    let made = match Baseline::load(pool, &id) {
+        Err(MISSING) if create => Baseline::create(pool, &id, Platform::Android, &spec)?,
+        found => found?,
+    };
+    if made.platform() != Platform::Android || made.spec() != spec || made.image().is_some() {
         return Err(format!(
             "The recipe {id} in {} starts another image.",
             pool.display()

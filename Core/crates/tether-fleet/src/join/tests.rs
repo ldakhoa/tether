@@ -1366,6 +1366,75 @@ fn retry_an_older_join_when_the_disk_permissions_or_running_slot_count_disagree(
     assert_eq!(bench.exchanged.borrow().len(), 2);
 }
 
+#[test]
+fn retry_an_older_join_after_only_the_android_choice_was_saved() {
+    let mut bench = joined();
+    // A join from before the restart flag could stop between join.json and workers.json.
+    let mut record = bench.record();
+    record.choice.android = vec![bench.images[1].package()];
+    record.save(&bench.folder()).unwrap();
+    let before = bench.file();
+    let id = "android-35-google-apis-playstore@1";
+
+    // Finding a difference must not make a recipe or disturb a held device.
+    bench.slots.set("held");
+    bench.keys = Some(b"\r\r");
+    assert_eq!(bench.run(&[]).unwrap(), exit::OK);
+    assert_eq!(bench.installs.get(), 1);
+    assert_eq!(bench.file(), before);
+    assert!(Baseline::load(&bench.folder().pool(), id).is_err());
+
+    bench.slots.set("ready");
+    assert_eq!(bench.run(&["--yes"]).unwrap(), exit::OK);
+    let file = bench.file();
+    let pin = file["targets"][0]["baseline"].as_str().unwrap();
+    let recipe = Baseline::load(&bench.folder().pool(), pin).unwrap();
+    assert_eq!(recipe.id(), id);
+    assert_eq!(pin, recipe.pin());
+    assert_eq!(bench.run(&["--yes"]).unwrap(), exit::OK);
+    assert_eq!(bench.installs.get(), 2);
+    assert_eq!(bench.exchanged.borrow().len(), 1);
+}
+
+#[test]
+fn retry_an_older_join_drops_permissions_outside_the_saved_choice() {
+    let bench = Bench::new();
+    bench.run(&[LINK, "--allow", "none", "--yes"]).unwrap();
+    let expected = bench.file();
+    for (key, value) in [("remote_remove", json!(true)), ("save", json!(["qa-*"]))] {
+        let mut file = expected.clone();
+        file[key] = value;
+        files::write_private(&bench.folder().workers(), &file.to_string()).unwrap();
+        assert_eq!(bench.run(&["--yes"]).unwrap(), exit::OK);
+        assert_eq!(bench.file(), expected);
+        assert_eq!(bench.run(&["--yes"]).unwrap(), exit::OK);
+    }
+    assert_eq!(bench.installs.get(), 3);
+    assert_eq!(bench.exchanged.borrow().len(), 1);
+}
+
+#[test]
+fn retry_an_older_join_respects_the_saved_order_of_two_targets() {
+    let bench = joined();
+    bench.run(&[SECOND, "--yes", "--android", "36,35"]).unwrap();
+    bench.run(&[SECOND, "--yes"]).unwrap();
+    let before = bench.file();
+    let mut record = bench.record();
+    record.choice.android.reverse();
+    record.save(&bench.folder()).unwrap();
+
+    assert_eq!(bench.run(&["--yes"]).unwrap(), exit::OK);
+    let file = bench.file();
+    let targets = &file["targets"];
+    assert_eq!(targets[0]["baseline"], before["targets"][1]["baseline"]);
+    assert_eq!(targets[1]["baseline"], before["targets"][0]["baseline"]);
+    assert_eq!(targets[0]["started"], 2);
+    assert_eq!(targets[1]["started"], 1);
+    assert_eq!(bench.run(&["--yes"]).unwrap(), exit::OK);
+    assert_eq!(bench.installs.get(), 4);
+    assert_eq!(bench.exchanged.borrow().len(), 3);
+}
+
 // Interrupt exactly after one successful deletion. No permissions or timing assumptions.
 thread_local! {
     static STOP_AFTER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
