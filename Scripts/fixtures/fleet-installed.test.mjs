@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { exerciseTyping, fieldVisible, receipt, selectRuntimes } from './fleet-installed.mjs'
 
+function helper(...args) {
+    return spawnSync(process.execPath, [fileURLToPath(new URL('./fleet-installed.mjs', import.meta.url)), ...args],
+        { encoding: 'utf8', timeout: 5000 })
+}
+
 test('the staged Release uses either the original candidate or the full dispatched commit', () => {
     const revision = 'ab'.repeat(20)
     const original = '473c632b9b60fe5fab95f54ce30f1bbf5029f916'
-    const select = (suite, sha) => spawnSync(process.execPath,
-        [fileURLToPath(new URL('./fleet-installed.mjs', import.meta.url)), 'revision', suite, sha],
-        { encoding: 'utf8', timeout: 5000 })
+    const select = (suite, sha) => helper('revision', suite, sha)
     for (const [suite, expected] of [['installed', original], ['installed-current', revision]]) {
         const result = select(suite, revision)
         assert.equal(result.status, 0, result.stderr)
@@ -24,6 +28,26 @@ test('the staged Release uses either the original candidate or the full dispatch
         assert.equal(result.status, 1)
         assert.equal(result.stdout, '')
     }
+})
+
+test('only the current Release adds the three demo host checks to the two dashboard cases', () => {
+    const source = readFileSync(new URL('../test-flow-fleet.mjs', import.meta.url), 'utf8')
+    const titles = [...source.matchAll(/^\s*test\('([^']+)',/gm)].map(match => match[1])
+    const dashboard = ['tablet workspace', 'phone tabs']
+    const demos = ['an offline Mac', 'browser cold boot', 'two browser accounts']
+    for (const [suite, prefixes] of [['installed', dashboard], ['installed-current', [...dashboard, ...demos]]]) {
+        const result = helper('browser', suite)
+        assert.equal(result.status, 0, result.stderr)
+        const names = result.stdout.trim().split('|')
+        assert.equal(names.length, prefixes.length)
+        for (const [i, prefix] of prefixes.entries()) {
+            assert.ok(names[i].startsWith(prefix))
+            assert.equal(titles.filter(title => title === names[i]).length, 1)
+        }
+    }
+    const invalid = helper('browser', 'frame')
+    assert.equal(invalid.status, 1)
+    assert.equal(invalid.stdout, '')
 })
 
 function runtime(version, extra = {}) {

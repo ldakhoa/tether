@@ -20,6 +20,27 @@ function releaseRevision(suite, revision) {
     return revision
 }
 
+// The two dashboard checks also belong to the pinned Release. Use only
+// loopback demo hosts for the current build's browser and client handoffs.
+function browserChecks(suite) {
+    const names = [
+        'tablet workspace clears the status bar and home indicator even when scrolling',
+        'phone tabs center their icons, keep their names and show labels again in the sidebar',
+    ]
+    if (suite === 'installed-current') {
+        names.push(
+            'an offline Mac stops offering devices to browsers, CLI, MCP and parallel flows',
+            'browser cold boot retains a marker until the QA session ends',
+            'two browser accounts, an MCP client and queued CI contend without reviving ended sessions',
+        )
+    } else {
+        assert.equal(suite, 'installed')
+    }
+    // Each title is a literal in both the test filter and the JUnit XPath.
+    for (const name of names) assert.match(name, /^[a-zA-Z ,]+$/)
+    return names.join('|')
+}
+
 export function selectRuntimes({ runtimes }) {
     const available = runtimes.filter(row => row.isAvailable === true &&
         row.supportedDeviceTypes?.some(type => type.identifier === phone) &&
@@ -194,6 +215,8 @@ if (import.meta.main) {
     const [, , action, ...args] = process.argv
     if (action === 'revision') {
         console.log(releaseRevision(...args))
+    } else if (action === 'browser') {
+        console.log(browserChecks(...args))
     } else if (action === 'select') {
         const selection = selectRuntimes(JSON.parse(readFileSync(0)))
         for (const version of requested) {
