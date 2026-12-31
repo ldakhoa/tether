@@ -307,17 +307,29 @@ pub fn engine_binder(about: &About) -> Option<bool> {
     (kernel.trim() == about.kernel_version).then(|| has_binder(&filesystems))
 }
 
+/// Writes a program that a test starts right away. A child process writes it: were the file open
+/// for writing in the test process, a program that another test starts at that moment could
+/// inherit the descriptor, and Linux refuses to run a file that is still open for writing.
+#[cfg(test)]
+pub(crate) fn write_program(path: &std::path::Path, text: &str) {
+    let written = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf %s "$2" > "$1" && chmod 700 "$1""#, "sh"])
+        .arg(path)
+        .arg(text)
+        .status()
+        .unwrap();
+    assert!(written.success(), "{written}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     /// An engine whose program is this shell script.
     fn engine(folder: &Path, script: &str) -> Engine {
         let program = folder.join("docker");
-        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_program(&program, &format!("#!/bin/sh\n{script}\n"));
         Engine::new(program, Some(folder.to_owned()))
     }
 

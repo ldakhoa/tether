@@ -1,12 +1,18 @@
 // Lets Tether's preview page run from a folder of files, where nothing answers at the addresses its
 // own server has. Each simulator's app runs in a frame of this page, out of sight, and answers the
 // screen commands that render.py answers on a server. Runs before the page's script.
+// The types of what passes through here are in Tether's preview/appScreen.ts, for both sides.
+/** @import { AppAnswer, AppCommand, AppMessage, AppRequest, AppScreen, CloseCommand, PageMessage, Picture, PictureRequest } from '../../../Packages/TetherRemote/Web/src/preview/appScreen.ts' */
+/** @typedef {{ frame: HTMLIFrameElement, state: 'loading' | 'running' | 'failed', message: string, settings: AppCommand | null, waiting: Set<() => void> }} Shown */
 {
-  const source = JSON.parse(document.getElementById('source').textContent);
+  const source = JSON.parse(/** @type {HTMLElement} */ (document.getElementById('source')).textContent);
+  /** @type {Map<string, Shown>} */
   const screens = new Map();
 
+  /** @param {string} id */
   function open(id) {
     const frame = document.createElement('iframe');
+    /** @type {Shown} */
     const screen = { frame, state: 'loading', message: 'Loading ' + source.name + '…', settings: null, waiting: new Set() };
     frame.sandbox = 'allow-scripts';
     frame.title = source.name;
@@ -21,11 +27,12 @@
     return screen;
   }
 
-  addEventListener('message', ({ source: sender, data }) => {
+  addEventListener('message', (/** @type {MessageEvent<AppMessage>} */ { source: sender, data }) => {
     const screen = [...screens.values()].find(item => item.frame.contentWindow === sender);
     if (!screen) return;
     if (data?.type === 'tether:frame') {
-      requestAnimationFrame(time => sender.postMessage({ type: 'tether:frame', time: performance.timeOrigin + time }, '*'));
+      requestAnimationFrame(time => /** @type {Window} */ (sender).postMessage(
+        /** @satisfies {PageMessage} */ ({ type: 'tether:frame', time: performance.timeOrigin + time }), '*'));
       return;
     }
     if (data?.type !== 'tether:app') return;
@@ -34,6 +41,11 @@
     else if (screen.settings) send(screen, screen.settings);
   });
 
+  /**
+   * @param {Shown} screen
+   * @param {AppCommand} command
+   * @returns {Promise<Blob | Picture | null>}
+   */
   function send(screen, command) {
     return new Promise((resolve, reject) => {
       const { port1, port2 } = new MessageChannel();
@@ -41,19 +53,24 @@
       const timer = setTimeout(() => { done(); reject(new Error('The app did not answer.')); }, 20000);
       const quit = () => { done(); resolve(null); };
       screen.waiting.add(quit);
-      port1.onmessage = ({ data }) => {
+      port1.onmessage = (/** @type {MessageEvent<AppAnswer>} */ { data }) => {
         done();
-        if (data.error) reject(new Error(data.error));
+        if ('error' in data) reject(new Error(data.error));
         else resolve(data.result);
       };
-      screen.frame.contentWindow.postMessage({ type: 'tether:screen', command }, '*', [port2]);
+      /** @type {Window} */ (screen.frame.contentWindow).postMessage(
+        /** @satisfies {PageMessage} */ ({ type: 'tether:screen', command }), '*', [port2]);
     });
   }
 
+  /**
+   * @param {string} text
+   * @param {AppScreen} size
+   */
   function notice(text, { width, height }) {
     const canvas = document.createElement('canvas');
     Object.assign(canvas, { width, height });
-    const context = canvas.getContext('2d');
+    const context = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'));
     context.fillStyle = '#19191b';
     context.fillRect(0, 0, width, height);
     context.fillStyle = 'white';
@@ -68,18 +85,20 @@
   window.tetherPicture = async command => {
     if (command.build !== source.build) throw new Error('This is another build.');
     const screen = place(command);
-    if (screen.state === 'running') return send(screen, command);
+    if (screen.state === 'running') return /** @type {Promise<Picture | null>} */ (send(screen, command));
     const shown = `${screen.state} ${command.width}x${command.height}`;
     if (command.shown === shown) return new Promise(done => setTimeout(done, 100, null));
     return { bitmap: await createImageBitmap(notice(screen.message, command)), shown };
   };
 
+  /** @param {AppScreen} command */
   function place({ screen: id, width, height }) {
     const screen = screens.get(id) ?? open(id);
     Object.assign(screen.frame.style, { width: width + 'px', height: height + 'px' });
     return screen;
   }
 
+  /** @param {(AppScreen & AppRequest) | CloseCommand} command */
   async function answer(command) {
     // A request without a screen, such as a tab's watch, is for a server.
     if (command.build !== source.build || !command.screen) return null;
@@ -100,7 +119,11 @@
 
   const request = window.fetch.bind(window);
 
-  // The export keeps the 3D iPhone Duo's file as text, because a host may not give visitors others.
+  /**
+   * The export keeps the 3D iPhone Duo's file as text, because a host may not give visitors others.
+   * @param {string} address
+   * @param {RequestInit} [options]
+   */
   async function binary(address, options) {
     const response = await request(address + '.b64.txt', options);
     if (!response.ok) return response;
@@ -109,11 +132,11 @@
 
   window.fetch = async (input, options) => {
     if (input === '/preview.json') return Response.json(source);
-    const address = String(input?.url ?? input);
+    const address = String(/** @type {Request} */ (input)?.url ?? input);
     if (address.endsWith('.bin')) return binary(address, options);
     if (input !== '/screen') return request(input, options);
     try {
-      const result = await answer(JSON.parse(options.body));
+      const result = await answer(JSON.parse(/** @type {{ body: string }} */ (options).body));
       return result ? new Response(result, { headers: { 'Content-Type': result.type || 'text/plain' } })
         : new Response(null, { status: 400 });
     } catch {
@@ -122,7 +145,7 @@
   };
 
   const setAttribute = Element.prototype.setAttribute;
-  Element.prototype.setAttribute = function (name, value) {
+  Element.prototype.setAttribute = function (/** @type {string} */ name, /** @type {string} */ value) {
     setAttribute.call(this, name, this.tagName === 'A' && name === 'href' && value === '/licenses.txt' ? 'licenses.txt' : value);
   };
 }
