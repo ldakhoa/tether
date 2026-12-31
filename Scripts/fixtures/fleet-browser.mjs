@@ -320,7 +320,10 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             })`)
             throw new Error('Browser boot state ' + JSON.stringify(flags), { cause: error })
         }
-        let memberId
+        const demoSession = () => parseFleetDeviceRoute(readLocation(), {
+            origin, hostId: 'demo', deviceId: 'FAKE-IPAD',
+        }).sessionId
+        let memberId, startingSession
         if (interrupt) {
             // The Mac associates a hold with the Fleet member, whose ID differs from the account record.
             memberId = qa.evaluate(`(async () => {
@@ -336,10 +339,9 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
                 throw new Error('unexpected browser boot device')
             }
         } else {
-            const route = parseFleetDeviceRoute(readLocation(), {
-                origin, hostId: 'demo', deviceId: 'FAKE-IPAD',
-            })
-            assert.ok(!route.sessionId, 'The demo tablet already has a session')
+            // Fleet can grant this browser the stopped tablet before Start.
+            // Keep that session pinned through boot and reload if present.
+            startingSession = demoSession()
         }
         qa.run(['click', start])
         if (interrupt) {
@@ -370,11 +372,11 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             throw new Error('Tablet picture state ' + JSON.stringify(flags), { cause })
         }
         await until('active marker and hold', active)
-        const session = qa.evaluate('new URL(location.href).searchParams.get("session")')
-        assert.ok(session)
+        const session = demoSession()
+        assert.ok(session && (!startingSession || startingSession === session), 'Lost the demo tablet session during boot')
         qa.run(['reload'])
         await until('resumed tablet picture', picture)
-        assert.equal(qa.evaluate('new URL(location.href).searchParams.get("session")'), session)
+        assert.ok(demoSession() === session, 'Lost the demo tablet session on reload')
         assert.ok(await active(), 'reloading lost the hold or shutdown marker')
         qa.run(['find', 'role', 'button', 'click', '--name', 'End Session'])
         await until('released tablet with no marker', released)
