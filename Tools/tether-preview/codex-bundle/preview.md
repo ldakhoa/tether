@@ -1,13 +1,13 @@
 ---
 name: preview
-description: Open the user's SwiftUI app in Tether on the Codex Cloud desktop. Use for “preview my app in Tether”, browser simulator requests naming Tether, and follow-up builds of that preview. Use the native Tether tools for paired devices.
+description: Open the user's SwiftUI app in Tether in Codex Cloud. Use for “preview my app in Tether”, browser simulator requests naming Tether, and follow-up builds of that preview. Use the native Tether tools for paired devices.
 ---
 
 # Preview in Tether
 
 Use the current Cloud computer and the user's real app. Default to **iPhone Duo**
-unless they choose **iPhone** or **iPad**. Keep both services on loopback and
-the original preview running until the new one works.
+unless they choose **iPhone** or **iPad**. Keep the SwiftUI runner on loopback.
+Keep the original preview running until its replacement works.
 
 ## Compile the app
 
@@ -17,7 +17,8 @@ the original preview running until the new one works.
 2. Use the current **iPhone and iPad apps and games** skill from Cloud Environment
    and its runner instructions. Check this computer's capabilities. Follow that
    skill to build the target and start its verified runner with a free loopback
-   port. Omit portal options. Keep its terminal, port and 64-character build ID.
+   port outside the configured HTTP preview ports. Omit portal options.
+   Keep its terminal, port and 64-character build ID.
    For edits, use a new runner while the previous version is still visible.
 3. If that skill, the compiler or the build is unavailable, give the specific
    reason. Keep the user's sources. Never fetch or recreate the compiler, replace
@@ -33,34 +34,62 @@ Keep setup offline. If assets are missing or have changed, report the problem.
 Use a Python 3.10+ interpreter with Playwright and Chromium on this computer.
 Set `skill` to the skill directory, `port` and `build` to the runner's values,
 `name` to the app name, and `device` to `iphone-duo`, `iphone` or `ipad`.
-Run the server in a separate long-lived terminal.
+Prepare Tether before checking the portal. Keep the printed executable path
+for a separate long-lived terminal.
 
 ```sh
 umask 077
 cache=$(mktemp -d) || exit 1
-export XDG_CACHE_HOME="$cache"
+export XDG_CACHE_HOME="$cache" XDG_DATA_HOME="$cache/data"
 preview=$(python3 -I "$skill/scripts/prepare.py") || exit 1
-exec python3 -I "$preview" --live --swift-port "$port" --build-id "$build" \
-  --name "$name" --device "$device"
+printf '%s\n' "$preview"
 ```
 
-For review handoff add `--reviews` with a fresh private directory. Add `--agent`
-only for requested local agent access to the selected browser simulator. Keep
-the terminal ID and the printed Tether URL with this build. A failed setup
-must leave other listeners and approvals alone.
+## Choose the viewer address
+
+Prefer an owner-only HTTP preview for **Tether**, separate from the runner.
+Use loopback for a Desktop or local-only request, for reviews or local agent
+access, or when no suitable portal is available. Never change access settings.
+
+1. Follow Cloud runtime's service preview checks. Get fresh `environment_status`.
+   Choose a free, configured owner-only HTTP port (prefer 3000). For edits,
+   leave occupied ports alone. Use a second port or test locally.
+   If no portal qualifies, skip steps 2–3 and use the loopback variant below.
+2. With umask 077, write a new private JSON file outside the project at
+   `status`. Copy `environment_id`, `observations_current`, any `portals_error`
+   and a `portals` array containing only the matching HTTP entry verbatim.
+   Set `preview_port` to its port. Never invent a URL or renew stale data.
+3. Within 30 seconds run this one-off command, then remove the status file
+   from another terminal once the server prints its URL or fails.
+
+```sh
+exec python3 -I "$preview" --live --swift-port "$port" --build-id "$build" \
+  --name "$name" --device "$device" --port "$preview_port" --portal-status "$status"
+```
+
+For loopback, run the command above without `--port` or `--portal-status`.
+Only for loopback launches, add
+`--agent` for requested local agent access or `--reviews` with a fresh private
+directory for review handoff. Keep the terminal ID, viewer port and build ID.
 
 ## Show the result
 
-- Use **Cloud Desktop** to open the printed Tether URL in shared Chrome beside
-  this chat. The runner port is the input to Tether. Only the Tether page shows
-  the simulator sidebar, inspector and bottom toolbar. Keep those controls in
-  view. On a narrow display the inspector opens below the device.
-- Allow up to two minutes for the app to appear. Test a safe, reversible action
-  and check its result. On Duo, use **Partially Open**, **Closed**, then **Open**
-  on the bottom bar. Check that the same app state returns. Leave the working
-  tab in front. If Desktop is unavailable, explain what you could verify.
-- Tell the user how to reach **Desktop → Take over** and what worked. A Cloud
-  loopback URL only works inside that computer. Keep the runner's unmodified
-  notices available under **Info** and follow the compiler skill's guidance for
-  source delivery and notices. This previews a SwiftUI subset in WebAssembly.
-  Native builds and signing need Xcode.
+- Check Tether on the viewer port, including the sidebar, inspector and bottom
+  toolbar. Allow two minutes for the app. Test a reversible action and on Duo
+  try **Partially Open**, **Closed**, then **Open**. Verify state survives.
+- Recheck portal access before linking. Stop the hosted listener if access
+  changes. After wake, check again before relaunching. For a current owner-only
+  portal, lead with **Open in Tether** using the exact HTTPS URL from status.
+  Use the chat’s Web preview output to open it beside the conversation when
+  available. Verify the device actually shows the app and responds to a tap.
+  Link its unmodified `/licenses.txt`. Verify the hosted app when possible.
+  If only loopback worked, label the link unverified.
+  If access was denied, lead with Desktop instead. A new tab starts a fresh session.
+- For loopback or denied access, use **Cloud Desktop** to open the viewer at
+  `http://127.0.0.1:<viewer-port>/` in shared Chrome. Leave Tether in front.
+  Tell the user **Desktop → Take over** and how to select the Tether tab.
+  Never bypass sign-in or certificate errors. If Desktop is unavailable,
+  report the limitation. Never offer the runner URL as the viewer.
+- Keep notices available under **Info** and follow the compiler skill's source
+  delivery guidance. This SwiftUI subset runs in WebAssembly. Native builds
+  and signing need Xcode.

@@ -36,6 +36,7 @@ class CodexPreviewTests(unittest.TestCase):
             "accessibility.js": (package.HERE / "accessibility.js").read_bytes(),
             "LICENSE.txt": (package.ROOT / "LICENSE").read_bytes(),
             "THIRD-PARTY-LICENSES.txt": b"Example notices",
+            "portal.html": b"<style>body{}</style><script type='module'>void 0</script>",
             "preview.html": b'<script src="./assets/ui.js"></script>',
             "assets/ui.js": "const label = '🖐';".encode(),
             "assets/duo-test.bin": bytes(range(256)),
@@ -100,10 +101,12 @@ class CodexPreviewTests(unittest.TestCase):
             self.assertEqual(config["mcpServers"], {"tether-layout": {
                 "url": "https://tethercli.space/mcp", "extensions": {"com.openai": {"auth": {"type": "none"}}}}})
             hosted = plugin.read(package.SKILL + "/references/hosted.md")
-            for filename in ("prepare.py", "measure.py", "profiles.json"):
+            for filename in ("prepare.py", "measure.py", "profiles.json", "portal.patch"):
                 self.assertIn(("scripts/" + filename).encode(), hosted)
             plugin.extractall(self.plugin)
-        self.assertEqual(helper(self.skill).REVISION,
+        setup = helper(self.skill)
+        self.assertEqual(setup.digest(setup.PORTAL_PATCH.read_bytes()), setup.PATCH_SHA256)
+        self.assertEqual(setup.REVISION,
                          json.loads((self.skill / "scripts/profiles.json").read_bytes())["revision"])
 
     def test_source_packaging_rejects_another_endpoint_or_revision_and_keeps_last_good_zip(self):

@@ -21,10 +21,19 @@ stay in that environment. The plugin supplies the other half of the preview.
 - The [packager](package_codex.py) also has a `--bundled` mode for isolated
   environments. Its separate skill restores the server, browser files, model
   and notices from the ZIP. It checks each file and stops on damage.
-- The skill passes the runner port and build ID to Tether, then opens **Tether's**
-  loopback URL in the shared Cloud browser. The user sees the Desktop panel
-  beside chat. For edits, the previous app stays available until the new build
-  passes a check. Launching a preview does not require a layout tool call.
+- The skill passes the runner port and build ID to Tether. It checks for a
+  separate owner-only HTTP port and links to the Tether viewer through that
+  portal. The shared Cloud browser can also reach the viewer on loopback.
+  For edits, the previous app stays available until the new build passes a check.
+  Launching a preview does not require a layout tool call.
+
+For an owner-only HTTP preview, Cloud forwards the public host and scheme.
+Tether accepts the portal proxy only with one matching HTTPS hostname from
+the current environment. Display commands still require the original browser
+origin and screen token. The portal page includes its viewer script and style
+with exact SHA-256 hashes so that loading the interface takes one request.
+The app and its notices stay separate. Local and exported pages keep their
+relative asset URLs.
 
 ## One build, two browser roles
 
@@ -168,7 +177,7 @@ Controls outside the visible tree and native hit areas require other checks.
 - Each launch is pinned to one build. Restarting a simulator relaunches that
   build. Opening a new build starts a new session. The tab saves simulator
   metadata across refreshes, never the live Wasm heap.
-- The default listener is on loopback. A private mobile preview requires a fresh
+- The default listener is on loopback. A private HTTP preview requires a fresh
   owner-only portal check. Keep the runner on loopback. Review files stay off
   HTTP. The [launch guide](README.md#open-a-private-preview-on-mobile) covers
   access checks and the one-off server lifecycle.

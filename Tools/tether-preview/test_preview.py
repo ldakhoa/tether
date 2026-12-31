@@ -1,5 +1,6 @@
 """Checks at the two HTTP boundaries, without opening a port or needing a compiler."""
 
+import base64
 import hashlib
 import io
 import json
@@ -87,6 +88,23 @@ class AppTests(unittest.TestCase):
         files = preview.responses(bundle, other, None, "iphone-duo")
         self.assertNotIn(f"/builds/{BUILD}/licenses.txt", files)
 
+    def test_portal_hashes_only_packaged_viewer_code(self):
+        bundle = Mock()
+        bundle.namelist.return_value = []
+        page = b'<style>body{}</style><script type="module">start()</script>'
+        bundle.read.side_effect = {"portal.html": page, "preview.html": b"local"}.__getitem__
+        app = ("swift", "</script>untrusted", BUILD, PAGE, preview.SANDBOX, NOTICES)
+        self.assertEqual(preview.responses(bundle, app, None)["/"], (b"local", "text/html", preview.TETHER_POLICY))
+        files = preview.responses(bundle, app, None, portal=True)
+        content, mime, policy = files["/"]
+        self.assertEqual((content, mime), (page, "text/html"))
+        for tag, data in (("style", b"body{}"), ("script", b"start()")):
+            digest = base64.b64encode(hashlib.sha256(data).digest()).decode()
+            self.assertIn(f"{tag}-src 'self' 'sha256-{digest}'", policy)
+        self.assertNotIn("unsafe-inline", policy)
+        self.assertEqual(files["/simulator"], (PAGE, "text/html", preview.SANDBOX))
+        self.assertEqual(files["/licenses.txt"], (NOTICES, "text/plain", preview.SANDBOX))
+
     def test_html_is_one_regular_file(self):
         page = self.folder / "Counter.html"
         page.write_bytes(PAGE)
@@ -129,13 +147,15 @@ class AppTests(unittest.TestCase):
             preview.portal_origin(path, 3000)
 
     def request(self, path, head=False, host="localhost:3000", review=None, token="test",
-                origin="http://localhost:3000", screens=None, screen_token=""):
+                origin="http://localhost:3000", screens=None, screen_token="", extra="", portal=True):
         server = SimpleNamespace(hosts={"localhost:3000": "http://localhost:3000", "preview.example": "https://preview.example"},
                                  reviews=self.folder,
                                  screens=screens, screen_token="screen",
                                  build=BUILD, review_token="test", files={"/simulator": (PAGE, "text/html", preview.SANDBOX)})
+        if not portal:
+            del server.hosts["preview.example"]
         method, body = ("HEAD" if head else "GET", b"") if review is None else ("POST", json.dumps(review).encode())
-        raw = (f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n"
+        raw = (f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Origin: {origin}\r\n"
                f"X-Tether-Review: {token}\r\nX-Tether-Screen: {screen_token}\r\n"
                f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n")
         sock = Mock()
@@ -143,6 +163,32 @@ class AppTests(unittest.TestCase):
         preview.PreviewHandler(sock, ("127.0.0.1", 3000), server)
         reply = b"".join(c.args[0] for c in sock.sendall.call_args_list)
         return int(reply.split()[1]), reply.partition(b"\r\n\r\n")[2]
+
+    def test_cloud_viewer_uses_only_the_configured_https_portal(self):
+        host = "codex-portals.api.openai.com"
+        forwarded = "X-Forwarded-Host: preview.example\r\n"
+        proto = "X-Forwarded-Proto: https\r\n"
+        headers = forwarded + proto
+        route = dict(host=host, extra=headers, origin="https://preview.example")
+        self.assertEqual(self.request("/simulator", **route), (200, PAGE))
+        for change in (dict(portal=False), dict(host="other.example"), dict(extra=forwarded),
+                       dict(extra=proto), dict(extra=headers + forwarded), dict(extra=headers + proto),
+                       dict(extra=headers + "Host: preview.example\r\n"),
+                       dict(extra=headers.replace("https", "http")),
+                       dict(extra=headers.replace("preview.example", "localhost:3000")),
+                       dict(extra=headers.replace("preview.example", "other.example"))):
+            with self.subTest(change=change):
+                self.assertEqual(self.request("/simulator", **{**route, **change})[0], 403)
+
+        screen = Mock()
+        screen.request.return_value = (b"frame", "image/jpeg")
+        args = dict(route, review={"action": "frame"}, screens=screen, screen_token="screen")
+        for change in (dict(origin="http://localhost:3000"), dict(screen_token="wrong"),
+                       dict(review={"action": "watch"})):
+            self.assertEqual(self.request("/screen", **{**args, **change})[0], 403)
+        screen.request.assert_not_called()
+        screen.watch.assert_not_called()
+        self.assertEqual(self.request("/screen", **args), (200, b"frame"))
 
     def test_cancelled_display_response_is_not_retried(self):
         screen = Mock()

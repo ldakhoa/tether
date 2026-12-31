@@ -1,0 +1,154 @@
+diff --git a/Packages/TetherRemote/Web/package.json b/Packages/TetherRemote/Web/package.json
+index e78f47e0b..39ba1a096 100644
+--- a/Packages/TetherRemote/Web/package.json
++++ b/Packages/TetherRemote/Web/package.json
+@@ -12,3 +12,3 @@
+     "build": "pnpm run build:remote && pnpm --dir ../../../Fleet/Web run build --outDir ../../Packages/TetherRemote/Sources/TetherRemoteHost/Web/dashboard && node scripts/compress.ts ../Sources/TetherRemoteHost/Web",
+-    "build:preview": "tsc -p tsconfig.preview.json && vite build --mode preview && python3 ../../../Tools/tether-preview/build.py",
++    "build:preview": "tsc -p tsconfig.preview.json && vite build --mode preview && vite build --mode preview-portal && python3 ../../../Tools/tether-preview/build.py",
+     "build:demo": "pnpm run typecheck && vite build --mode demo && node scripts/sizes.ts ../../../build/web-demo",
+diff --git a/Packages/TetherRemote/Web/vite.config.ts b/Packages/TetherRemote/Web/vite.config.ts
+index 1d9358fc8..6c95b17ac 100644
+--- a/Packages/TetherRemote/Web/vite.config.ts
++++ b/Packages/TetherRemote/Web/vite.config.ts
+@@ -68,3 +68,4 @@ function hostPort(): number {
+ export default defineConfig(({ command, mode }) => {
+-  if (mode === 'demo' || mode === 'preview') {
++  const portal = mode === 'preview-portal';
++  if (mode === 'demo' || mode === 'preview' || portal) {
+     const demo = mode === 'demo';
+@@ -73,10 +74,11 @@ export default defineConfig(({ command, mode }) => {
+       plugins: [glassAssets(), tailwindcss(), react(), browserHost(!demo)],
+-      // Relative addresses: the folder works from any path of any static host.
+-      base: './',
++      // In the portal the entry module runs inline at /. Static exports still need relative URLs.
++      base: portal ? '/' : './',
+       publicDir: false,
+       build: {
+-        outDir: source(demo ? '../../../build/web-demo' : '../../../build/web-preview'),
++        outDir: source('../../../build/web-' + mode),
+         emptyOutDir: true,
+         assetsInlineLimit: 0,
+-        modulePreload: { polyfill: false },
++        modulePreload: portal ? false : { polyfill: false },
++        cssCodeSplit: !portal,
+         license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
+@@ -84,3 +86,6 @@ export default defineConfig(({ command, mode }) => {
+         reportCompressedSize: false,
+-        rollupOptions: { input: { index: source(demo ? './demo.html' : './preview.html') } },
++        rollupOptions: {
++          input: { index: source(demo ? './demo.html' : './preview.html') },
++          output: portal ? { codeSplitting: false } : {},
++        },
+       },
+diff --git a/Tools/tether-preview/build.py b/Tools/tether-preview/build.py
+index 92edab05c..4c14f863c 100644
+--- a/Tools/tether-preview/build.py
++++ b/Tools/tether-preview/build.py
+@@ -4,2 +4,3 @@ import base64
+ from pathlib import Path
++import re
+ import tempfile
+@@ -10,2 +11,3 @@ root = here.parents[1]
+ site = root / "build" / "web-preview"
++portal = site.with_name("web-preview-portal")
+ target = site.parent / "tether-preview"
+@@ -14,2 +16,22 @@ demo = (here / "lakeside.html").read_bytes().replace(b"{{cabin}}", base64.b64enc
+
++
++def portal_page():
++    """Keep the owner's initial viewer load independent of parallel module requests."""
++    page = (portal / "preview.html").read_text()
++    page = re.sub(r'<link rel="icon"[^>]*>', '<link rel="icon" href="data:,">', page)
++    for tag, pattern in (
++        ('script type="module"', r'<script type="module" crossorigin src="/(assets/[\w.-]+\.js)"></script>'),
++        ('style', r'<link rel="stylesheet" crossorigin href="/(assets/[\w.-]+\.css)">'),
++    ):
++        entry = re.search(pattern, page)
++        if not entry or len(re.findall(pattern, page)) != 1:
++            raise ValueError(f"Expected one portal {tag} entry")
++        content = (portal / entry[1]).read_text()
++        end = "</" + tag.split()[0]
++        if end in content.lower():
++            raise ValueError(f"Unexpected closing tag in portal {tag}")
++        page = page.replace(entry[0], f"<{tag}>{content}{end}>")
++    return page
++
++
+ with tempfile.TemporaryDirectory(dir=site.parent) as directory:
+@@ -18,2 +40,9 @@ with tempfile.TemporaryDirectory(dir=site.parent) as directory:
+     with ZipFile(path, "a", compression=ZIP_DEFLATED) as bundle:
++        bundle.writestr("portal.html", portal_page())
++        # The portal uses the same workers, icons and device models as the static export.
++        for asset in (portal / "assets").iterdir():
++            if asset.name.startswith(("index-", "style-")):
++                continue
++            if asset.read_bytes() != (site / "assets" / asset.name).read_bytes():
++                raise ValueError(f"Different portal resource: {asset.name}")
+         bundle.write(here / "preview.py", "__main__.py")
+diff --git a/Tools/tether-preview/preview.py b/Tools/tether-preview/preview.py
+index f5944e34d..1b90a2c23 100644
+--- a/Tools/tether-preview/preview.py
++++ b/Tools/tether-preview/preview.py
+@@ -3,2 +3,3 @@
+ import argparse
++import base64
+ import hashlib
+@@ -125,3 +126,19 @@ def load_app(args, bundle):
+
+-def responses(bundle, app, review_token, device=None, screen_token=None, agent=None):
++def viewer_page(bundle, portal):
++    if not portal:
++        return bundle.read("preview.html"), "text/html", TETHER_POLICY
++    page = bundle.read("portal.html")
++    policy = TETHER_POLICY
++    # Hash only the packaged UI. App bytes, names and tokens never enter this document.
++    for tag, opening in (("script", b'<script type="module">'), ("style", b"<style>")):
++        _, found, rest = page.partition(opening)
++        content, closed, _ = rest.partition(f"</{tag}>".encode())
++        if not found or not content or not closed:
++            raise ValueError(f"Missing portal {tag}")
++        digest = base64.b64encode(hashlib.sha256(content).digest()).decode("ascii")
++        policy = policy.replace(f"{tag}-src 'self'", f"{tag}-src 'self' 'sha256-{digest}'")
++    return page, "text/html", policy
++
++
++def responses(bundle, app, review_token, device=None, screen_token=None, agent=None, *, portal=False):
+     kind, name, build, page, policy, notices = app
+@@ -135,3 +152,3 @@ def responses(bundle, app, review_token, device=None, screen_token=None, agent=N
+     files = {
+-        "/": (bundle.read("preview.html"), "text/html", TETHER_POLICY),
++        "/": viewer_page(bundle, portal),
+         "/preview.json": (json.dumps(config).encode(), "application/json", TETHER_POLICY),
+@@ -178,4 +195,19 @@ class PreviewHandler(BaseHTTPRequestHandler):
+
++    def viewer_host(self):
++        """Cloud rewrites Host. Only a verified portal adds an HTTPS entry to hosts."""
++        hosts = self.headers.get_all("Host", [])
++        if len(hosts) != 1:
++            return None
++        host = hosts[0]
++        if host != "codex-portals.api.openai.com":
++            return host
++        forwarded = self.headers.get_all("X-Forwarded-Host", [])
++        if len(forwarded) != 1 or self.headers.get_all("X-Forwarded-Proto") != ["https"]:
++            return None
++        if self.server.hosts.get(forwarded[0]) != "https://" + forwarded[0]:
++            return None
++        return forwarded[0]
++
+     def do_GET(self):
+-        if self.headers.get("Host") not in self.server.hosts:
++        if self.viewer_host() not in self.server.hosts:
+             return self.respond(status=403)
+@@ -193,3 +225,3 @@ class PreviewHandler(BaseHTTPRequestHandler):
+             return self.respond(status=404)
+-        host = self.headers.get("Host")
++        host = self.viewer_host()
+         header, token = (("X-Tether-Screen", self.server.screen_token) if live or agent
+@@ -272,3 +304,4 @@ def serve(args, bundle):
+                 print(f"Agent socket    {server.agent.path}", flush=True)
+-            server.files = responses(bundle, app, token, args.device, screen_token, server.agent)
++            server.files = responses(bundle, app, token, args.device, screen_token, server.agent,
++                                     portal=bool(portal))
+             print(f"Tether Preview  {url}/", flush=True)
