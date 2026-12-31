@@ -1874,6 +1874,20 @@ fn connect(
     if !valid_name(&name) {
         return Err(usage(name_rule()));
     }
+    if parsed.value("booking").is_some() {
+        // The holder uses an empty session for a booking by ID alone. A missing
+        // shell variable must never change an explicitly pinned request into one.
+        let valid = crate::fleet_mcp::devices::valid_session;
+        match (parsed.value("session"), parsed.value("revision")) {
+            (None, None) => {}
+            (Some(session), Some(revision)) if valid(session) && valid(revision) => {}
+            _ => {
+                return Err(usage(
+                    "With --booking, pass --session and --revision together using the values from the booking, or leave both out.",
+                ));
+            }
+        }
+    }
     store.socket(&name).map_err(usage)?;
     // A machine that connects a name per job keeps only a day of ended sessions.
     store.prune(PRUNE_AFTER);
@@ -1978,11 +1992,6 @@ fn connect(
     }
     let mut criteria = None;
     let (target, booking_id, existing) = if let Some(booking) = parsed.value("booking") {
-        if parsed.value("session").is_some() != parsed.value("revision").is_some() {
-            return Err(usage(
-                "With --booking, pass --session and --revision together or leave both out",
-            ));
-        }
         for option in choosing::NAMES.iter().copied().chain([
             "device",
             "service-tier",

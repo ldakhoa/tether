@@ -948,6 +948,8 @@ to read status immediately. Waiting never extends the queue or attach deadline.
 Once `reserved`, attach within 15 seconds using Fleet MCP `connect_device`
 with `bookingId` set to the request ID; an older hub also needs its `sessionId` and `revision`. Use
 `disconnect_device` to finish. Cancellation also closes an attached connection.
+When you use `device connect --booking`, you can also provide the exact `--session` and
+`--revision` from the booking. Pass both or omit both. Empty values stop the command.
 A booking cannot be attached twice. If an attach or action reply goes missing,
 inspect status and the device before proceeding. Never replay an uncertain action.
 

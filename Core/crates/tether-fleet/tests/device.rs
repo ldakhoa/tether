@@ -2899,6 +2899,63 @@ fn a_service_tier_is_booked_and_the_device_started_in_it_once_held() {
 }
 
 #[test]
+fn empty_or_malformed_pins_cannot_turn_into_a_booking_by_id_alone() {
+    let (origin, hub) = start_hub();
+    let booking = "1767225600-00000000-0000-4000-8000-00000000a001";
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.books = true;
+        hub.bookings.insert(
+            booking.into(),
+            Booking {
+                lease: 60,
+                max: 60,
+                asked: json!({"match":{"platform":"android"}}),
+                ..Booking::default()
+            },
+        );
+    }
+    let machine = Machine::new(&origin);
+    let id = session('B');
+    let rev = revision();
+    let connect = |session: &str, revision: &str, install: bool, code| {
+        let mut args = vec!["device", "connect", "given", "--booking", booking];
+        args.extend(["--session", session, "--revision", revision]);
+        if install {
+            args.extend([
+                "--allow-installs",
+                "--install-url",
+                "https://127.0.0.1:1/app.apk",
+            ]);
+        }
+        machine.expect(&args, code)
+    };
+    for (session, revision) in [
+        ("", "x".repeat(43).as_str()),
+        (id.as_str(), ""),
+        ("bad", &rev),
+        (&id, &" ".repeat(43)),
+    ] {
+        for install in [false, true] {
+            let said = connect(session, revision, install, 2);
+            assert!(
+                said.contains("--session") && said.contains("--revision"),
+                "{said}"
+            );
+        }
+    }
+    {
+        let hub = hub.lock().unwrap();
+        assert!(hub.proxied.is_empty());
+        assert!(hub.tools.is_empty());
+        assert_eq!((hub.attaches, hub.cancels), (0, 0));
+    }
+    connect(&id, &rev, false, 0);
+    assert_eq!(machine.status("given")["sessionId"], id);
+    machine.expect(&["device", "disconnect", "given"], 0);
+}
+
+#[test]
 fn a_booking_is_attached_by_its_id_alone_and_a_lab_phone_is_booked_like_any_device() {
     let (origin, hub) = start_hub();
     let booking = "1767225600-00000000-0000-4000-8000-00000000a001";
