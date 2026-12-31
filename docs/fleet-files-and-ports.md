@@ -157,8 +157,8 @@ device list before it downloads the APK or gives up a place in line. Every targe
 be an Android emulator with a current revision. If you omitted the revision of a single
 device, Fleet uses the revision it just checked. A booking must
 confirm both fields before attachment. If the hub leaves either out, check its version.
-A refused request leaves a booking you supplied with its original owner. An explicit
-session never falls back to a different device. With `--share-live`, the APK installs
+A refusal before attachment leaves a booking you supplied with its original owner.
+An explicit session never falls back to a different device. With `--share-live`, the APK installs
 before Watch starts. If the Mac confirms installation and Watch then fails, Fleet MCP
 reports `installed: true` and ends the hold. Do not repeat the install.
 This leaves the library unchanged. Never substitute a URL for an approved library build ID.
