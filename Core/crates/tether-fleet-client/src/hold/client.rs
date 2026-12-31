@@ -74,7 +74,7 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "require",
         "key=value,...",
-        "Hold only a device whose host meets these requirements.",
+        "Require these traits at booking. Not available for a direct claim of a lab phone.",
     ),
     Opt::value(
         "service-tier",
@@ -299,6 +299,8 @@ pub const HELP: &str = "tether-fleet device — hold one Fleet device and act on
                            handed over, with its secret as the token
   device connect NAME --physical
                            Hold a real lab phone your token's pool names
+                           --tag and --require need a hub that books matching phones
+                           and cannot be used with a phone named by --session or --device
   device connect NAME --allow-installs --install-url URL [--sha256 DIGEST]
                            Download an .apk here, then hold an emulator and install it, with
                            approval on the Mac (the Mac must allow files of held devices)
@@ -562,11 +564,11 @@ pub(super) fn resolve(store: &Store, given: Option<&str>) -> Result<String, Prob
         ([one], _) | ([], [one]) => Ok(one.clone()),
         ([], []) => Err(Problem::new(
             Code::NoSession,
-            "No device session. Run tether-fleet device connect NAME first.",
+            "No device session. Confirm the intended device and its requirements before connecting.",
         )),
         ([], _) => Err(Problem::new(
             Code::NoSession,
-            "No device session is held. Run tether-fleet device connect NAME first.",
+            "No device session is held. Check the ended sessions with tether-fleet device list.",
         )),
         (several, _) => Err(usage(format!(
             "Several device sessions are held ({}). Pass --name NAME or set {NAME_VARIABLE}.",
@@ -576,7 +578,12 @@ pub(super) fn resolve(store: &Store, given: Option<&str>) -> Result<String, Prob
 }
 
 fn no_session(name: &str) -> Problem {
-    Problem::new(Code::NoSession, format!("No device session named {name}."))
+    Problem::new(
+        Code::NoSession,
+        format!(
+            "No device session named {name}. Check local names with tether-fleet device list. Reusing a name can select a different device."
+        ),
+    )
 }
 
 fn ended(record: &Record) -> Problem {
@@ -584,7 +591,7 @@ fn ended(record: &Record) -> Problem {
     Problem::new(
         Code::HoldEnded,
         format!(
-            "{name} has ended: {} Run tether-fleet device connect {name} to hold a device again.",
+            "{name} has ended: {} Check tether-fleet device status {name} and verify the same device and requirements before reconnecting.",
             clean(record.reason.as_deref().unwrap_or("no reason recorded."))
         ),
     )
@@ -1021,8 +1028,9 @@ pub(super) fn lost(name: &str, tool: &str, arguments: &Map<String, Value>) -> An
     let problem = Problem::new(
         Code::OutcomeUnknown,
         format!(
-            "The holder of {name} stopped during {}; the outcome is unknown. Check the device before repeating it.",
-            super::holder::label(tool, arguments)
+            "The holder of {name} stopped during {}; the outcome is unknown. {}",
+            super::holder::label(tool, arguments),
+            super::holder::CHECK_OUTCOME
         ),
     );
     Answer::failed("unknown", &problem)
@@ -1050,12 +1058,7 @@ pub(super) fn open(
         return Err(usage(name_rule()));
     }
     let Some(record) = store.current(name) else {
-        return Err(Problem::new(
-            Code::NoSession,
-            format!(
-                "No device session named {name}. Run tether-fleet device connect {name} first."
-            ),
-        ));
+        return Err(no_session(name));
     };
     if record.state == "ended" {
         return Err(ended(&record));
@@ -1976,10 +1979,11 @@ fn connect(
         return Err(choosing::too_old("--booking-meta"));
     }
     let mut criteria = None;
+    let mut pinned_require = None;
     let (target, booking_id, existing) = if let Some(booking) = parsed.value("booking") {
         if parsed.value("session").is_some() != parsed.value("revision").is_some() {
             return Err(usage(
-                "With --booking, pass --session and --revision together or leave both out",
+                "With --booking, pass --session and --revision together to check the named device.",
             ));
         }
         for option in choosing::NAMES.iter().copied().chain([
@@ -2041,11 +2045,11 @@ fn connect(
                 if physical {
                     refuse_unbooked(parsed)?;
                 }
-                (
-                    select(&client, parsed, asked_wait)?,
-                    (!physical).then(crate::library::booking_id),
-                    false,
-                )
+                // Tags and pool declarations can change without a new revision. Use the same
+                // checked combination of --tag and --require as a booking by match.
+                pinned_require = choosing::criteria(parsed, physical).map_err(usage)?.require;
+                let target = select(&client, parsed, asked_wait)?;
+                (target, (!physical).then(crate::library::booking_id), false)
             }
         }
     };
@@ -2065,6 +2069,7 @@ fn connect(
         revision: target["revision"].as_str().unwrap_or_default().to_owned(),
         booking_id: booking_id.clone(),
         criteria,
+        pinned_require,
         service_tier: tier.as_ref().map(choosing::asked_tier),
         label: label.map(str::to_owned),
         keeps_nothing: unkept,
@@ -2179,12 +2184,12 @@ fn book(
     if let Some(named) = named {
         if let Some(new) = new {
             return Err(usage(format!(
-                "--{new} is for a device the hub chooses; leave out --{named}"
+                "--{new} cannot be combined with --{named}. It applies only when the hub chooses a device."
             )));
         }
         if physical && extra {
             return Err(usage(format!(
-                "--label with --physical is for a phone the hub chooses; leave out --{named}"
+                "--label with --physical requires a booking. A phone named by --{named} is held without one."
             )));
         }
         if !extra {
@@ -2229,6 +2234,11 @@ fn book(
 /// What only a booking has. A lab phone the caller named, or one of a hub that books virtual
 /// devices only, is claimed without one.
 fn refuse_unbooked(parsed: &Parsed) -> Result<(), Problem> {
+    if parsed.value("require").is_some() || parsed.value("tag").is_some() {
+        return Err(usage(
+            "A direct --physical claim cannot recheck --tag or --require. If any matching phone is acceptable, use a hub that books lab phones and leave out --session and --device.",
+        ));
+    }
     for option in ["run", "keep", "max-lease-seconds"] {
         if parsed.value(option).is_some() || parsed.has(option) {
             return Err(usage(format!(
@@ -2350,12 +2360,18 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
         ("min-os", "minOs"),
         ("max-os", "maxOs"),
         ("capabilities", "capabilities"),
-        ("tag", "tag"),
         ("pool", "pool"),
     ] {
         if let Some(value) = parsed.value(option) {
             filters.insert(key.into(), json!(value));
         }
+    }
+    // Match the spacing accepted when --tag becomes the booking's requirements.
+    if let Some(tags) = parsed.value("tag") {
+        filters.insert(
+            "tag".into(),
+            json!(tether_hub_link::mac::entries(tags).join(",")),
+        );
     }
     let session = parsed.value("session");
     if parsed.value("revision").is_some() && session.is_none() {
@@ -2373,10 +2389,7 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
     let page = crate::library::list(client, "devices", &filters).map_err(reach)?;
     let listed = page["items"].as_array().map_or(&[][..], Vec::as_slice);
     if physical && !listed.iter().all(lab_phone) {
-        return Err(Problem::new(
-            Code::HubTooOld,
-            "This hub does not lend lab phones. Update the hub, or connect without --physical.",
-        ));
+        return Err(crate::library::no_lab_phones());
     }
     let fit = match parsed.value("require") {
         None => None,
@@ -2420,7 +2433,7 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
     {
         return Err(Problem::new(
             Code::StaleRevision,
-            "The device's discovery revision changed. List devices again and pass the new --revision.",
+            "The device's discovery revision changed. List devices and confirm the same device before using its new --revision.",
         ));
     }
     if parsed.value("device").is_some() && candidates.len() > 1 {

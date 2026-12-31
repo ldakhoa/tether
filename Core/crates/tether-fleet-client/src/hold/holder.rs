@@ -38,6 +38,8 @@ use crate::lease_channel::hosts::AllowHosts;
 use crate::problem::Problem;
 use crate::spec::FleetDeviceAccess;
 
+pub(super) const CHECK_OUTCOME: &str =
+    "Check the same device. Do not repeat an action with an unknown outcome.";
 const BUSY: &str = "Another device call is still running.";
 const MAX_LOG: u64 = 64 * 1024;
 /// Seconds past the lease on this machine's clock before the holder ends the hold itself.
@@ -72,6 +74,9 @@ pub(super) struct Config {
     /// What the device must be, for the hub to choose it: the `match` of the booking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub criteria: Option<Value>,
+    /// The booking's top-level `require` when the command chose one session and revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_require: Option<String>,
     /// The `serviceTier` of the booking. The device is started in it once it is held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<Value>,
@@ -552,6 +557,11 @@ pub(crate) fn booking_ended(status: &str) -> String {
 /// names the limit that stood in the way.
 fn not_reserved(status: &str, code: Code) -> String {
     match code {
+        Code::Requirements => code.meaning().into(),
+        Code::Unreported => {
+            "A required device trait is unknown. Check the missing information with the hub operator."
+                .into()
+        }
         _ if status != "busy" => booking_ended(status),
         Code::HostPressure
         | Code::LoadUnknown
@@ -948,7 +958,7 @@ impl Holder {
         }
         if self.disconnecting.load(Ordering::SeqCst) {
             return unknown(format!(
-                "device disconnect stopped {label} while it ran, so its outcome is unknown. Connect again and check the device before repeating it."
+                "device disconnect stopped {label} while it ran, so its outcome is unknown. {CHECK_OUTCOME}"
             ));
         }
         let result = match result {
@@ -1003,7 +1013,7 @@ impl Holder {
                 "The connection to the device ended during {label}. Its outcome is unknown."
             ));
             return unknown(format!(
-                "The connection to the device ended during {label}, so its outcome is unknown. The hold has ended: connect again and check the device before repeating it."
+                "The connection to the device ended during {label}, so its outcome is unknown. The hold has ended. {CHECK_OUTCOME}"
             ));
         }
         if error {
@@ -1507,6 +1517,9 @@ pub(super) fn selection(config: &Config) -> Value {
         Some(criteria) => json!({"match":criteria}),
         None => json!({"sessionId":config.session_id,"revision":config.revision}),
     };
+    if let Some(require) = &config.pinned_require {
+        selection["require"] = json!(require);
+    }
     if let Some(tier) = &config.service_tier {
         selection["serviceTier"] = tier.clone();
     }

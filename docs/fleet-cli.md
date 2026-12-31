@@ -1964,8 +1964,13 @@ tether-fleet device disconnect phone
 `--baseline`) and `--os-version`, `--image` and `--require`, and attaches it. The hub chooses it,
 [as for `bookings create`](#book-by-what-you-need); an older hub lists its devices and the command
 chooses. `--session` with `--revision`, or `--device`, names one instead.
-It prefers a free booted device; a busy one is taken only with a wait, from `--wait SECONDS` or
-from the hub's `queue-wait`, and `--boot` boots it if it is shut down. `--service-tier lean` with
+`--tag ci,gpu` and `--require device_location=eu` together require both tags and the declared
+location. Give each tag once. The hub checks all of them at grant, including for a named
+simulator or emulator. A change while you wait can end a pinned booking even if the revision
+stays the same. Set these filters when booking. You cannot add them with `--booking`.
+
+The command prefers a free booted device. It waits for a busy device only if `--wait SECONDS`
+or the hub's `queue-wait` allows it. `--boot` boots a device that is shut down. `--service-tier lean` with
 `--service-keep` or `--service-except` starts it with fewer services once it is held, and restarts
 one that runs in another tier. `--label` says what the hold is for. `--retention none` takes only a
 device that is deleted afterwards and
@@ -2042,7 +2047,9 @@ A hold ends for good when it is disconnected, when its time runs out, when the h
 takeover, a revoked token, a restart), when the connection is lost, when `--idle SECONDS` pass
 without a command (time while an action runs does not count), when the process given to
 `--bind-pid` exits, or when the holder receives SIGTERM, which disconnects first. The holder
-never connects again on its own. The name is a local label: `connect` it again for a new hold.
+never connects again on its own. A name is a local label. Reusing it does not select the
+previous device. Check `device status NAME` and confirm the device and its current revision
+before making a new request with the original requirements.
 Without `--keep` nothing is renewed; with it, the booking is renewed when half a lease is left,
 up to `--max-lease-seconds`. The Mac also ends a hold after 5 minutes without an action, or after the
 hub's `lease-idle` when its operator changed it, with or without `--keep` and whatever `--idle`
@@ -2053,8 +2060,10 @@ you renew with `tether-fleet bookings renew` keeps its hold for the new time.
 `connect NAME --physical` holds a real phone from a Mac's lab instead, one that a device pool names
 for your token ([Lab phones](fleet-lab-phones.md#hold-a-phone-from-an-agent)). Without the option a
 phone is never chosen, and with it a virtual device never is. A phone the hub chooses is booked like
-any other device, so `--keep`, `--run` and `--label` work. A phone you name with `--session` or
-`--device`, and any phone of an older hub, is claimed without a booking: `--run`, `--keep` and
+any other device, so `--keep`, `--run` and `--label` work. If any matching phone is acceptable,
+use `--tag` or `--require` with `--physical` on a hub that books lab phones. A phone you name
+with `--session` or `--device`, and any phone of an older hub, is claimed directly. Direct claims
+refuse both filters because the hub cannot recheck them. `--run`, `--keep` and
 `--max-lease-seconds` do not apply then, and the holder itself counts `--lease-seconds` (the hub's
 longest hold without it). A hub that does not lend phones is reported as such. With
 `--allow-installs`, `device install BUILD_ID` takes
@@ -2068,8 +2077,8 @@ Behind an access proxy, set `TETHER_FLEET_HEADERS_FILE` when connecting
 itself and sends the headers with its bookings and its device connection.
 
 If the connection or the holder is lost while an action runs, the command says that the outcome
-is unknown and exits with [status 8](#exit-statuses). The action is never sent again: connect again
-and check the device first.
+is unknown and exits with [status 8](#exit-statuses). Check the original booking and the
+effect on the same device. Do not repeat the action while its outcome is unknown.
 
 ### Work inside the device from the shell
 
