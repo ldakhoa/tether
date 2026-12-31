@@ -431,6 +431,12 @@ folders and takes the generation and device from the worker's log. Without that 
 the slot's pool record for you to inspect. The supervisor rewrites `status.json` when something
 other than the time changed, and at least every 10 seconds.
 
+Before reusing a slot whose record is missing or says `free`, the supervisor checks
+its private storage and pool reservation. An unexplained device or unfinished cleanup
+parks the slot with `state_left`. An old free record cannot identify the device.
+Inspect the slot with [worker recover](fleet-operations.md#a-parked-worker-slot).
+Only apply the review when the worker's own evidence confirms what belongs to it.
+
 `tether-fleet doctor workers` with the same file goes one step further: it compares the slots'
 records with the devices that are really in their folders. See
 [Compare a worker pool with its records](fleet-cli.md#compare-a-worker-pool-with-its-records).
@@ -657,7 +663,10 @@ within 30 seconds of when `empty` wrote it; when it does not take the request in
 `--platform ios` or `android` limits which leases end and which workers retire, but the whole
 pool still closes: no device of either kind starts until the pool is opened again. It touches
 nothing outside this file's pool and state folders. It closes the pool even when no slot is in use.
-Slots above a lowered `total` are named and left alone, and the exit status is then 1.
+Slots above a lowered `total` that still hold something are named and left alone,
+even if the record is gone. A held state lock or a slot parked as `state_left` also
+prevents `empty --apply` from reporting a clean pool. The exit status is then 1.
+Stop any remaining worker and review the affected slot before trying again.
 
 The pool stays drained, and the supervisor fills nothing until it is opened again. To empty this
 Mac and open it again:
@@ -857,8 +866,11 @@ What else is allowed?
   beside 2 GB for the machine, and the command refuses more than fit.
 - **Run it again without a link to change the answers.** A device in use gets 10 minutes to finish.
 - `tether-fleet join status` says what the machine lends and whether a device is ready.
-  `tether-fleet join leave` stops it and deletes everything but the SDK; an administrator then removes the
-  computer from the hub.
+  `tether-fleet join leave` stops the service and empties the pool it checked. It
+  must have exclusive use of the pool and worker state before draining. If another
+  supervisor is using either, stop it first. Once both are clear, it removes the
+  joined files. The SDK stays.
+  An administrator then removes the computer from the hub.
 - A script names the answers: `--android 36,35`, `--allow installs,screen,adb` or `--allow none`, and
   `--yes`. Without `--allow` a new machine allows `installs`. With `--json`, `joined` says that the
   machine has its place in the fleet, and `ready` how many devices can be borrowed now.
@@ -875,6 +887,43 @@ It writes a [workers file](#the-workers-file), the tokens and the pool to
 `~/.local/state/tether-joined`, and the next `join` replaces that file. For
 [containers](#android-in-a-container-without-kvm), other limits or a system unit, write a file of your
 own as above; a machine runs one or the other.
+
+The first join locks the folder and reserves the next token before using a link.
+If another join is running, wait for it to finish and check `tether-fleet join status`.
+If `join.json` is damaged, keep the workers file and tokens and restore the original
+record before trying again.
+
+If leaving stops while draining, keep the join record and tokens. Restore the
+original private workers file and folders if they changed, stop any other
+supervisor and check `tether-fleet worker status` with that file. A reservation
+made by another worker must be released by its owner. Then retry
+`tether-fleet join leave`.
+
+Leaving also stops for unknown files, renamed slots, active locks, unfinished
+image or preparation work and pending save notifications. Resolve these with
+the original worker before retrying. Leave unrelated folders intact.
+
+Leave checks both `.tether-save-ends` and `.tether-events` before stopping
+the service and again before draining the pool. Let a connected worker from
+the same pool send pending results first. If a connection dropped, check the
+booking receipt at the hub before leaving. Empty files alone cannot confirm
+a save. Preserve damaged or interrupted files and reconcile the pool before
+retrying leave.
+
+Once the pool is empty, the command records the files it will remove in
+`.leave.json` in the join folder. If removal stops, keep that file and retry
+`tether-fleet join leave` even if the workers file is already gone. It checks
+that the service is still stopped and that the remaining files match the
+record. If a file changed, inspect the folder before making further changes.
+
+To change an existing join or finish a service restart after an interruption,
+run `tether-fleet join` without another link. The command checks the running
+slot count and the saved permissions. An interrupted restart may run once
+more. A failed service restart keeps a drained pool closed.
+
+If a token has no matching host in `join.json`, leaving stops before removal.
+Keep all tokens and reconcile them with the original join record and the
+administrator before trying again.
 
 ### An Intel or AMD Linux machine
 

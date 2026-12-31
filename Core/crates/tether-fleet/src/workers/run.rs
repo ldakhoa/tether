@@ -263,12 +263,19 @@ pub fn load_slot(file: &WorkersFile, slot: u8) -> SlotRecord {
     record
 }
 
-/// Slots above `limits.total` whose record says something is there. Nobody follows, counts or
-/// fills them until the total is raised again or `worker recover` frees them.
+/// Slots above `limits.total` that still hold something, even if their record was lost.
 pub fn slots_beyond_total(file: &WorkersFile) -> Vec<u8> {
     (file.limits.total + 1..=16)
-        .filter(|&slot| paths::slot_record(file, slot).exists())
-        .filter(|&slot| load_slot(file, slot).state.busy())
+        .filter(
+            |&slot| match std::fs::symlink_metadata(file.slot_dir(slot)) {
+                Ok(info) => {
+                    !info.is_dir()
+                        || load_slot(file, slot).state.busy()
+                        || !recover::left_nothing(file, slot, &recover::System)
+                }
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            },
+        )
         .collect()
 }
 
@@ -280,7 +287,7 @@ pub fn beyond_total_sentence(slots: &[u8]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Slot(s) {list} are above limits.total but their records say something is there; the \
+        "Slot(s) {list} are above limits.total but may still hold something. The \
          supervisor does not follow or count them. Raise limits.total again, or free each one \
          with tether-fleet worker recover."
     )
@@ -458,12 +465,12 @@ impl Supervisor {
         }
         for slot in 1..=total {
             store::ensure_dir(&supervisor.file.slot_dir(slot))?;
+            // A recovery can finish while we start. Only a record read after acquiring
+            // the slot can authorize adoption. Reclaim reads again if the lock is busy.
+            let lock = DirLock::try_take(&supervisor.file.slot_dir(slot))?;
             let record = load_slot(&supervisor.file, slot);
             // A parked slot stays with whoever recovers it; a slot someone else locks is away.
-            let lock = match DirLock::try_take(&supervisor.file.slot_dir(slot))? {
-                Some(_) if record.state == State::Parked => None,
-                lock => lock,
-            };
+            let lock = lock.filter(|_| record.state != State::Parked);
             supervisor
                 .saved
                 .push(serde_json::to_vec_pretty(&record).unwrap_or_default());
@@ -584,9 +591,8 @@ impl Supervisor {
         let slot = index as u8 + 1;
         let record = &self.slots[index];
         if !record.state.busy() || record.state == State::Parked {
-            if record.state == State::Free && worker_running(&self.file, slot, None) {
-                // Something else runs on this slot's state. Never start a second worker there.
-                self.slots[index].set(State::Unknown, now, Some("state_in_use"));
+            if record.state == State::Free {
+                self.can_use(index, now);
             }
             return;
         }
@@ -1601,11 +1607,25 @@ impl Supervisor {
         }
     }
 
+    /// A free or missing record alone cannot authorize starting over an earlier guest.
+    fn can_use(&mut self, index: usize, now: u64) -> bool {
+        let slot = index as u8 + 1;
+        if worker_running(&self.file, slot, None) {
+            self.slots[index].set(State::Unknown, now, Some("state_in_use"));
+            return false;
+        }
+        if !recover::left_nothing(&self.file, slot, &recover::System) {
+            recover::park_unexplained(&mut self.slots[index], now);
+            self.park(index);
+            return false;
+        }
+        true
+    }
+
     fn spawn(&mut self, slot: u8, target: usize, warm: bool, now: u64) {
         let index = slot as usize - 1;
         self.last_spawn = Some(now);
-        if worker_running(&self.file, slot, None) {
-            self.slots[index].set(State::Unknown, now, Some("state_in_use"));
+        if !self.can_use(index, now) {
             return;
         }
         let platform = self.platforms[target];

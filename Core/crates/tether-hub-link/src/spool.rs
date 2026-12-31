@@ -549,6 +549,41 @@ fn read(folder: &OwnedFd) -> Option<Stored> {
     Some(decode(&bytes).unwrap_or_else(Stored::renamed))
 }
 
+/// A pool can leave with ordinary events still waiting, but a save needs its answer.
+/// Check both sides of an interrupted rename. Unlike a normal read, damage must stop
+/// removal. The caller must check again while holding the pool and spool locks.
+pub fn can_discard_pool_events(pool: impl std::os::fd::AsFd) -> bool {
+    use crate::protocol::HostEventKind::{BaselineSaveEnded, Unknown};
+
+    let folder = match private_dir(pool, Path::new(IN_POOL)) {
+        Ok(folder) => folder,
+        Err(Errno::NOENT) => return true,
+        Err(_) => return false,
+    };
+    [FILE, NEXT].into_iter().all(|name| {
+        match statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => return true,
+            Ok(info) if info.st_nlink == 1 => {}
+            _ => return false,
+        }
+        let Some(stored) = private_bytes(&folder, name, BYTES)
+            .filter(|bytes| bytes.len() <= BYTES)
+            .and_then(|bytes| decode(&bytes))
+        else {
+            return false;
+        };
+        stored.events.len() <= EVENTS
+            && stored.events.iter().all(|event| {
+                !matches!(event.event, BaselineSaveEnded | Unknown)
+                    && event.more.as_ref().is_some_and(|more| {
+                        more.save.is_none()
+                            && more.pool.as_ref() == Some(&stored.pool)
+                            && more.id.as_deref().is_some_and(event_word)
+                    })
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
