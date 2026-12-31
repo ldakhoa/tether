@@ -79,10 +79,15 @@ struct Hub {
     ceiling: Option<u64>,
     /// The hub has no default length, and refuses a booking that names none.
     no_default: bool,
+    /// The request the hub refused for not naming a length.
+    without_length: Option<(String, Value)>,
     /// Added to every device row, such as the Mac's own idle limit.
     row: Value,
+    /// The readiness report before the holder asks for its booking.
+    explain: Value,
     /// The hub has lab phones, and lists them to whoever asks for real devices.
     lab: bool,
+    lab_tags: Vec<String>,
     /// The proxy's header on every request, as (is a WebSocket, value).
     proxied: Vec<(bool, Option<String>)>,
     /// Requests that asked for real devices, by path.
@@ -143,7 +148,7 @@ fn phones(hub: &Hub) -> Value {
         "name":"lab-phone-1","displayName":"lab-phone-1","kind":"physical","platform":"iOS",
         "osVersion":"26.0","model":"Test iPhone","capabilities":[],"state":"booted","busy":held,
         "hidden":false,"hostOverLimit":false,
-        "lab":{"tags":[],"state":if held { "held" } else { "ready" }}}]})
+        "lab":{"tags":hub.lab_tags,"state":if held { "held" } else { "ready" }}}]})
 }
 
 fn devices(busy: bool, extra: &Value) -> Value {
@@ -309,6 +314,7 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
                     (200, devices(hub.busy, &hub.row))
                 }
             }
+            ("GET", ["api", "v1", "devices", "explain"]) => (200, hub.explain.clone()),
             ("GET", ["api", "v1", "token"]) if hub.books => (
                 200,
                 json!({"kind":"device","scope":"devices","pools":null,
@@ -354,9 +360,10 @@ async fn serve(mut socket: tokio::net::TcpStream, hub: Shared) {
                 let sentence = "This hub books a device for 1h at most. Ask for a shorter lease.";
                 (400, json!({"error":sentence}))
             }
-            ("POST", ["api", "v1", "bookings", _])
+            ("POST", ["api", "v1", "bookings", id])
                 if hub.no_default && body.get("leaseSeconds").is_none() =>
             {
+                hub.without_length = Some(((*id).to_owned(), body));
                 (
                     400,
                     json!({"error":"This hub has no default lease length."}),
@@ -783,6 +790,11 @@ fn a_whole_session_runs_one_command_per_action_and_ends_for_good() {
     let (origin, hub) = start_hub();
     let machine = Machine::new(&origin);
 
+    let none = machine.expect(&["device", "key", "return"], 9);
+    assert!(none.contains("Confirm the intended device"), "{none}");
+    assert!(!none.contains("device connect"), "{none}");
+    assert!(hub.lock().unwrap().proxied.is_empty());
+
     let held = machine.expect(
         &[
             "device",
@@ -857,6 +869,9 @@ fn a_whole_session_runs_one_command_per_action_and_ends_for_good() {
         missing.contains("No device session named tablet"),
         "{missing}"
     );
+    assert!(missing.contains("tether-fleet device list"), "{missing}");
+    assert!(missing.contains("different device"), "{missing}");
+    assert!(!missing.contains("device connect"), "{missing}");
     let list = machine.expect(&["device", "list"], 0);
     assert!(list.contains("phone") && list.contains("pixel"), "{list}");
 
@@ -868,10 +883,19 @@ fn a_whole_session_runs_one_command_per_action_and_ends_for_good() {
     assert_eq!(ended["lastAction"]["action"], "device disconnect");
     let after = machine.expect(&["device", "key", "return", "--name", "phone"], 8);
     assert!(after.contains("phone has ended: Disconnected."), "{after}");
+    assert!(after.contains("device status phone"), "{after}");
+    assert!(after.contains("verify the same device"), "{after}");
+    assert!(!after.contains("device connect"), "{after}");
+    let previous = machine.expect(&["device", "status", "phone"], 0);
+    assert!(previous.contains(&session('A')), "{previous}");
     machine.expect(&["device", "disconnect", "--all"], 0);
     machine.wait_for("pixel", "ended", Duration::from_secs(10));
+    let none = machine.expect(&["device", "key", "return"], 9);
+    assert!(none.contains("tether-fleet device list"), "{none}");
+    assert!(!none.contains("device connect"), "{none}");
 
     let hub = hub.lock().unwrap();
+    assert_eq!((hub.creates.len(), hub.attaches), (2, 2));
     assert_eq!(
         hub.tools
             .iter()
@@ -997,6 +1021,8 @@ fn one_action_at_a_time_and_a_lost_holder_never_repeats_an_action() {
     let (code, _, stderr) = output(slow.wait_with_output().unwrap());
     assert_eq!(code, 8, "{stderr}");
     assert!(stderr.contains("outcome is unknown"), "{stderr}");
+    assert!(stderr.contains("Check the same device"), "{stderr}");
+    assert!(stderr.contains("Do not repeat"), "{stderr}");
     let ended = machine.status("phone");
     assert_eq!(ended["state"], "ended");
     assert_eq!(ended["lastAction"]["outcome"], "unknown", "{ended}");
@@ -1090,6 +1116,8 @@ fn disconnect_stops_a_running_action_and_returns_when_the_name_is_free() {
     let (code, _, stderr) = output(slow.wait_with_output().unwrap());
     assert_eq!(code, 8, "{stderr}");
     assert!(stderr.contains("outcome is unknown"), "{stderr}");
+    assert!(stderr.contains("Check the same device"), "{stderr}");
+    assert!(stderr.contains("Do not repeat"), "{stderr}");
     assert_eq!(machine.status("ci")["reason"], "Disconnected.");
 
     // A script can connect the same name as soon as disconnect returns.
@@ -2169,8 +2197,16 @@ fn a_lab_phone_is_held_only_when_asked_for_and_without_a_booking() {
 fn a_lab_phone_is_refused_by_a_hub_without_them_and_with_options_it_cannot_have() {
     let (origin, hub) = start_hub();
     let machine = Machine::new(&origin);
-    let refused = machine.expect(&["device", "connect", "lab", "--physical"], 10);
-    assert!(refused.contains("does not lend lab phones"), "{refused}");
+    // Neither a virtual device nor a physical row without a lab record is a usable phone.
+    for row in [json!({}), json!({"kind":"physical"})] {
+        hub.lock().unwrap().row = row;
+        let refused = machine.expect(&["device", "connect", "lab", "--physical"], 10);
+        assert!(
+            refused.contains("does not lend lab phones. Update the hub."),
+            "{refused}"
+        );
+        assert!(!refused.contains("without --physical"), "{refused}");
+    }
     for option in [
         &["--boot"][..],
         &["--keep"],
@@ -2425,6 +2461,8 @@ fn a_connection_lost_during_an_action_ends_the_hold_with_the_outcome_unknown() {
     machine.expect(&["device", "connect", "phone", "--platform", "ios"], 0);
     let lost = machine.expect(&["device", "key", "pageup"], 8);
     assert!(lost.contains("outcome is unknown"), "{lost}");
+    assert!(lost.contains("Check the same device"), "{lost}");
+    assert!(lost.contains("Do not repeat"), "{lost}");
     let ended = machine.wait_for("phone", "ended", Duration::from_secs(10));
     assert!(
         ended["reason"].as_str().unwrap().contains("unknown"),
@@ -2757,6 +2795,222 @@ fn type_reads_text_from_stdin_or_a_file_and_keeps_it_out_of_the_process_list() {
 }
 
 #[test]
+fn pinned_requirements_ask_for_confirmation_when_the_revision_changes() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let stale = machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--session",
+            &session('A'),
+            "--revision",
+            &"s".repeat(43),
+        ],
+        10,
+    );
+    assert!(stale.contains("confirm the same device"), "{stale}");
+    let hub = hub.lock().unwrap();
+    assert_eq!((hub.creates.len(), hub.attaches), (0, 0));
+    assert!(hub.tools.is_empty());
+}
+
+#[test]
+fn pinned_requirements_stay_with_the_named_device_on_a_lease_retry() {
+    let require = "device_location=eu,tag=ci";
+    check_named_retry(&["--require", require], require);
+}
+
+#[test]
+fn pinned_requirements_join_all_tags_to_the_location_on_both_attempts() {
+    check_named_retry(
+        &["--tag", "ci,gpu", "--require", "device_location=eu"],
+        "tag=ci,tag=gpu,device_location=eu",
+    );
+}
+
+fn check_named_retry(options: &[&str], require: &str) {
+    let (origin, hub) = start_hub();
+    let id = session('A');
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.no_default = true;
+        hub.row = json!({"tags":["ci","gpu"]});
+        hub.explain = json!({"status":"ready","advice":"Available.",
+            "items":[{"sessionId":id,"revision":revision(),"status":"ready"}]});
+    }
+    let machine = Machine::new(&origin);
+    let mut args = vec!["device", "connect", "phone", "--device", "Test iPhone"];
+    args.extend_from_slice(options);
+    machine.expect(&args, 0);
+    assert_eq!(machine.status("phone")["sessionId"], id);
+    machine.expect(&["device", "disconnect", "phone"], 0);
+    let hub = hub.lock().unwrap();
+    assert_eq!((hub.made.len(), hub.attaches), (1, 1));
+    let (first_id, first) = hub.without_length.as_ref().unwrap();
+    assert_eq!(first_id, &hub.made[0]);
+    let mut expected =
+        json!({"sessionId":id,"revision":revision(),"require":require,"waitSeconds":0});
+    assert_eq!(first, &expected);
+    expected["leaseSeconds"] = json!(600);
+    assert_eq!(hub.creates, [expected]);
+}
+
+#[test]
+fn pinned_requirements_follow_a_queued_session_even_when_its_revision_does_not_change() {
+    check_queued_pin("--require", "device_location=eu", "device_location=eu");
+}
+
+#[test]
+fn pinned_requirements_keep_each_tag_when_a_queued_device_is_retagged() {
+    check_queued_pin("--tag", "ci,nightly", "tag=ci,tag=nightly");
+}
+
+fn check_queued_pin(option: &str, value: &str, require: &str) {
+    let (origin, hub) = start_hub();
+    let id = session('A');
+    let rev = revision();
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.books = true;
+        hub.row = json!({"tags":["ci","nightly"]});
+        hub.explain = json!({"status":"ready","advice":"Another device is ready.","items":[
+            {"sessionId":id,"revision":rev,"status":"busy","reason":"account_full"},
+            {"sessionId":session('B'),"revision":rev,"status":"ready"}
+        ]});
+        // The operator changes the location or removes a tag while the account is at its limit.
+        hub.line.extend([
+            json!({"status":"pending","code":"account_full","queuePosition":1}),
+            json!({"status":"unavailable","code":"requirements"}),
+        ]);
+    }
+    let machine = Machine::new(&origin);
+    let (code, stdout, stderr) = machine.run(&[
+        "device",
+        "connect",
+        "phone",
+        "--session",
+        &id,
+        "--revision",
+        &rev,
+        option,
+        value,
+        "--wait",
+        "60",
+        "--json",
+    ]);
+    assert_eq!((code, stdout.as_str()), (10, ""), "{stderr}");
+    let refused: Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(refused["code"], "requirements");
+    let hub = hub.lock().unwrap();
+    assert_eq!(
+        hub.creates,
+        [json!({"sessionId":id,"revision":rev,"require":require,"waitSeconds":60})]
+    );
+    assert!(hub.line.is_empty());
+    assert_eq!((hub.attaches, hub.tools.len()), (0, 0));
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("requirements")
+    );
+}
+
+#[test]
+fn pinned_requirements_reject_duplicate_tags_across_options_before_booking() {
+    let (origin, hub) = start_hub();
+    let id = session('A');
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.row = json!({"tags":["ci"]});
+        hub.explain = json!({"status":"ready","advice":"Available.",
+            "items":[{"sessionId":id,"revision":revision(),"status":"ready"}]});
+    }
+    let machine = Machine::new(&origin);
+    let mut args = vec!["device", "connect", "phone", "--session", &id];
+    args.extend(["--tag", "ci", "--require", "tag=ci"]);
+    let refusal = machine.expect(&args, 2);
+    assert!(refusal.contains("requested device traits"), "{refusal}");
+    let hub = hub.lock().unwrap();
+    assert_eq!((hub.creates.len(), hub.attaches), (0, 0));
+}
+
+#[test]
+fn pinned_requirements_cannot_be_added_to_a_direct_claim_or_an_existing_booking() {
+    check_lab_requirements("--require", "device_location=eu", "device_location=eu");
+}
+
+#[test]
+fn pinned_requirements_refuse_a_direct_lab_tag_but_keep_it_on_a_matching_booking() {
+    check_lab_requirements("--tag", "ci", "tag=ci");
+}
+
+fn check_lab_requirements(option: &str, value: &str, require: &str) {
+    let (origin, hub) = start_hub();
+    let id = session('P');
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.books = true;
+        hub.lab = true;
+        hub.lab_tags.push("ci".into());
+        hub.explain = json!({"status":"ready","advice":"Available.",
+            "items":[{"sessionId":id,"revision":revision(),"kind":"physical","status":"ready"}]});
+    }
+    let machine = Machine::new(&origin);
+    let refused = machine.expect(
+        &[
+            "device",
+            "connect",
+            "lab",
+            "--physical",
+            "--session",
+            &id,
+            option,
+            value,
+        ],
+        2,
+    );
+    assert!(
+        refused.contains(option) && refused.contains("--physical"),
+        "{refused}"
+    );
+    let booking = "1767225600-00000000-0000-4000-8000-00000000a001";
+    let refused = machine.expect(
+        &[
+            "device",
+            "connect",
+            "given",
+            "--booking",
+            booking,
+            option,
+            value,
+        ],
+        2,
+    );
+    assert!(
+        refused.contains(option) && refused.contains("--booking"),
+        "{refused}"
+    );
+    {
+        let hub = hub.lock().unwrap();
+        assert_eq!((hub.creates.len(), hub.attaches, hub.cancels), (0, 0, 0));
+    }
+    // A hub that books matching phones checks the requirements itself.
+    machine.expect(
+        &["device", "connect", "lab", "--physical", option, value],
+        0,
+    );
+    let hub = hub.lock().unwrap();
+    assert_eq!(
+        hub.creates,
+        [json!({"match":{"kind":"device","require":require}})]
+    );
+    assert_eq!(hub.attaches, 1);
+}
+
+#[test]
 fn the_hub_chooses_the_device_in_one_booking() {
     let (origin, hub) = start_hub();
     {
@@ -2872,6 +3126,24 @@ fn a_booking_is_attached_by_its_id_alone_and_a_lab_phone_is_booked_like_any_devi
         );
     }
     let machine = Machine::new(&origin);
+    let refused = machine.expect(
+        &[
+            "device",
+            "connect",
+            "given",
+            "--booking",
+            booking,
+            "--session",
+            &session('B'),
+        ],
+        2,
+    );
+    assert!(
+        refused.contains("--session and --revision together"),
+        "{refused}"
+    );
+    assert!(!refused.contains("leave both out"), "{refused}");
+    assert!(hub.lock().unwrap().proxied.is_empty());
     machine.expect(&["device", "connect", "given", "--booking", booking], 0);
     let status = machine.status("given");
     assert_eq!(status["sessionId"], session('B'));
@@ -2908,9 +3180,10 @@ fn a_hub_from_before_gets_no_request_it_would_misread() {
         let refused = machine.expect(&args, 10);
         assert!(refused.contains("Update the hub"), "{refused}");
     }
-    // Two ways to say which device.
+    // A conflict with an explicit selection must not suggest dropping it or contact the hub.
+    let requests = hub.lock().unwrap().proxied.len();
     let id = session('A');
-    machine.expect(
+    let refused = machine.expect(
         &[
             "device",
             "connect",
@@ -2922,6 +3195,31 @@ fn a_hub_from_before_gets_no_request_it_would_misread() {
         ],
         2,
     );
+    assert!(
+        refused.contains("--form cannot be combined with --session"),
+        "{refused}"
+    );
+    assert!(!refused.contains("leave out --session"), "{refused}");
+    let refused = machine.expect(
+        &[
+            "device",
+            "connect",
+            "phone",
+            "--physical",
+            "--device",
+            "lab-phone-1",
+            "--label",
+            "Checkout",
+        ],
+        2,
+    );
+    assert!(
+        refused.contains("--label with --physical requires a booking"),
+        "{refused}"
+    );
+    assert!(refused.contains("named by --device"), "{refused}");
+    assert!(!refused.contains("leave out --device"), "{refused}");
     let hub = hub.lock().unwrap();
+    assert_eq!(hub.proxied.len(), requests);
     assert_eq!((hub.creates.len(), hub.attaches), (0, 0));
 }

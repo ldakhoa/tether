@@ -1288,8 +1288,10 @@ tether-fleet device flow smoke.yaml -n ci
 tether-fleet device disconnect ci
 ```
 
-- Select like `tether-fleet flow run` (`--device`, `--platform`, `--model`, `--tag`, `--pool`,
-  `--require`), or pass a reservation with `--booking ID`. `--wait SECONDS` queues for a busy
+- Select with `--device`, `--session` or filters such as `--platform`, `--model` and `--pool`.
+  `device connect` combines `--tag` and `--require`. The hub checks both at grant, including
+  for a named simulator or emulator. Give each tag once. A reservation you attach with
+  `--booking ID` already has its selection. `--wait SECONDS` queues for a busy
   device. `--service-tier lean` restarts the device with fewer services. Permissions are fixed at
   connect: `--allow-screenshots`, `--allow-installs` (the Mac still approves), `--allow-clear-state`
   for flows that clear app data, `--allow-recordings`,
@@ -1317,8 +1319,10 @@ tether-fleet device disconnect ci
   `launch ID --arg NAME=VALUE --wait-seconds 60`, `terminate ID`, `open URL` (approved at the Mac),
   and `restart BUILD_ID`, which clears that app's data (needs `--allow-installs` and
   `--allow-clear-state`).
-- A real lab phone the token's pool names: pass `--physical`. Use it only when the person asked for a
-  real phone: it cannot boot or restart. `device install BUILD_ID` takes builds listed by
+- Use `--physical` only when the person asked for a real lab phone in the token's pool.
+  Direct claims of named phones or phones on older hubs refuse `--tag` and `--require`.
+  Use these filters only if any matching phone is acceptable and the hub books lab phones.
+  A real phone cannot boot or restart. `device install BUILD_ID` takes builds listed by
   `tether-fleet builds list --target device`, and `device uninstall ID` removes an app again (both
   need `--allow-installs`). `tether-fleet devices explain --physical --build ID` says why not.
 - When the person wants nothing kept, pass `--retention none` (`"retention":"none"` to
@@ -1345,7 +1349,9 @@ tether-fleet device disconnect ci
   its outcome. `device disconnect` stops a running action and returns once the name is free.
 - Holds end for good: at the time limit (`--keep` renews up to `--max-lease-seconds`), after
   `--idle SECONDS` or 5 minutes without a command (or the hub's own idle limit), when the `--bind-pid` process exits, or when
-  the hub ends the booking. There is no reconnection: connect again.
+  the hub ends the booking. Check the original booking and any pending action before proceeding.
+  Reusing a local name does not select the same device. Verify its identity and current revision
+  and keep the original requirements if reconnecting. Never replay an action with an unknown outcome.
 - With `--json` a failure is one object on stderr: repeat the command only when `"retryable"` is true.
 - Exit 10: refused, do not repeat it. Exit 11: no device was free in time.
 - Exit 8: the hold ended, or the action's outcome is unknown. Check the device; never repeat the
