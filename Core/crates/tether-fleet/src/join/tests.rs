@@ -1601,3 +1601,60 @@ fn a_replacement_during_the_service_check_preserves_both_folders() {
     assert!(folder.state().join("slots").is_dir());
     assert!(folder.token(1).is_file());
 }
+
+#[test]
+fn leaving_waits_for_a_retried_save_even_after_it_reaches_the_pool_spool() {
+    use tether_hub_link::protocol::{HostEvent, HostEventKind, More};
+    use tether_hub_link::spool::{Spool, save_event_id};
+
+    let bench = joined();
+    let pool = bench.folder().pool();
+    let spool = Spool::of_pool(&pool);
+    spool
+        .add(&[HostEvent::new(HostEventKind::Purged, 1_700_000_000)])
+        .unwrap();
+    let lock = std::fs::File::open(pool.join(".tether-events/lock")).unwrap();
+    lock.try_lock().unwrap();
+    let id = save_event_id("save-1");
+    spool
+        .save_ends(&[HostEvent {
+            reason: Some("interrupted".into()),
+            more: Some(Box::new(More {
+                slot: Some(1),
+                id: Some(id.clone()),
+                save: Some("save-1".into()),
+                baseline: Some("shop@1".into()),
+                ..More::default()
+            })),
+            ..HostEvent::new(HostEventKind::BaselineSaveEnded, 1_700_000_001)
+        }])
+        .unwrap();
+    let pending = pool.join(".tether-save-ends/events.json");
+    assert!(pending.exists());
+    drop(lock);
+    bench.refused(&["leave", "--yes"]);
+    still_joined(&bench);
+    assert!(bench.installed.borrow().is_some());
+    assert!(!pool.join(paths::POOL_DRAIN).exists());
+    spool.save_ends(&[]).unwrap();
+    assert!(!pending.exists());
+
+    let path = pool.join(".tether-events/events.json");
+    let bytes = std::fs::read(&path).unwrap();
+    let mut batch: Value = serde_json::from_slice(&bytes).unwrap();
+    let events: Vec<HostEvent> = serde_json::from_value(batch["events"].clone()).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].event, HostEventKind::BaselineSaveEnded);
+    assert_eq!(events[1].more.as_ref().unwrap().id.as_ref(), Some(&id));
+    bench.refused(&["leave", "--yes"]);
+    still_joined(&bench);
+    assert!(bench.installed.borrow().is_some());
+    assert!(!pool.join(paths::POOL_DRAIN).exists());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    // Model the empty queue after the worker gets its receipt.
+    batch["events"] = json!([]);
+    files::write_private(&path, &batch.to_string()).unwrap();
+    assert_eq!(bench.run(&["leave", "--yes"]).unwrap(), exit::OK);
+    assert!(!pool.exists());
+}

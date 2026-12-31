@@ -1476,7 +1476,7 @@ fn capture_verification_warns_only_when_a_switch_press_may_have_reached_the_devi
         );
         let mut resets = 0;
         let mut taps = 0;
-        let result = verify(&mut capture, json!({}), |request| {
+        let (result, events) = watched(&mut capture, Some(true), |request| {
             match request.tool.as_str() {
                 "clear_app_data" => resets += 1,
                 "type_text" => assert_eq!(request.arguments["text"], PRIVATE),
@@ -1513,6 +1513,10 @@ fn capture_verification_warns_only_when_a_switch_press_may_have_reached_the_devi
         assert_eq!(result["step"], 3);
         assert_eq!(result["flowStep"], 4);
         assert_eq!(
+            events.last().unwrap()["result"],
+            json!({"status":"failed","step":4})
+        );
+        assert_eq!(
             result["reason"],
             if failure == "before" {
                 "Device operation failed. Check the hold, approval and device state."
@@ -1521,7 +1525,12 @@ fn capture_verification_warns_only_when_a_switch_press_may_have_reached_the_devi
             }
         );
         assert!(result.get("yaml").is_none());
-        let report = result.to_string();
+        assert!(
+            events
+                .iter()
+                .all(|event| event["result"].get("yaml").is_none())
+        );
+        let report = json!([result, events]).to_string();
         for hidden in [PRIVATE, ERROR, TARGET, "@e42"] {
             assert!(!report.contains(hidden));
         }

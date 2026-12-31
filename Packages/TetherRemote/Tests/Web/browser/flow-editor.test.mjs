@@ -4,19 +4,20 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { extname, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const origin = 'http://127.0.0.1';
+const root = resolve('Packages/TetherRemote/Web');
+const web = createRequire(resolve(root, 'package.json'));
+const vite = () => import(pathToFileURL(web.resolve('vite')));
 let browser;
 let entryPath;
 const chunks = new Map();
 
 before(async () => {
-  const root = resolve('Packages/TetherRemote/Web');
-  const web = createRequire(resolve(root, 'package.json'));
-  const { build } = await import(pathToFileURL(web.resolve('vite')));
+  const { build } = await vite();
   const { default: react } = await import(pathToFileURL(web.resolve('@vitejs/plugin-react')));
   const entry = resolve(root, 'src/main.tsx');
   const { output } = await build({
@@ -285,4 +286,121 @@ test('a paused manual range survives a brief reconnect only for the same grant',
   await click('Review…');
   await page.getByText('No steps yet. Resume capture or add a check.').waitFor();
   assert.ok(await page.getByRole('button', { name: 'Preview YAML' }).isDisabled());
+});
+
+// Install at the demo host boundary. App, PageSessions, Connection and the
+// editor handle the inventory events and pending requests as on a live page.
+function provideReplay(DemoClient, deviceId) {
+  localStorage.setItem('tether.remote.selectedDevice', deviceId);
+  localStorage.setItem('tether.remote.toolsOpen', 'false');
+  const { attach, receive, send } = DemoClient.prototype;
+  const injected = [], pending = [], calls = [], cancels = [];
+  let socket, listed;
+  function deliver(...events) {
+    injected.push(...events);
+    socket.deliver();
+    if (injected.length) throw new Error('Demo socket did not deliver the event.');
+  }
+  const inventory = (event, registrationId) => ({ ...event, devices: event.devices.map(device =>
+    device.id === deviceId ? { ...device, registrationId } : device) });
+  DemoClient.prototype.attach = function (opened) {
+    socket = opened;
+    return attach.call(this, opened);
+  };
+  DemoClient.prototype.receive = function (...args) {
+    const announce = !listed;
+    const events = receive.apply(this, args).map(event => {
+      if (event.result?.type === 'tools') event.result.tools.push({ name: 'flow_step', title: 'Replay step' });
+      if (event.type !== 'devices') return event;
+      listed = inventory(event, 'first');
+      return listed;
+    });
+    if (announce && listed) events.push({ type: 'deviceSessions', sessions: [{ deviceId, holder: { kind: 'you' }, sinceMs: Date.now() }] });
+    return events.concat(injected.splice(0));
+  };
+  DemoClient.prototype.send = function (message) {
+    const { type, tool, argumentsJson, requestId } = message;
+    if (type !== 'callTool' || !['flow_step', 'flow_cancel'].includes(tool)) return send.call(this, message);
+    if (message.deviceId !== deviceId) throw new Error('Replay on another device');
+    const args = JSON.parse(argumentsJson);
+    const reply = data => ({ type: 'reply', requestId, result: {
+      type: 'tool', text: JSON.stringify(data), isError: false, truncated: false,
+    } });
+    if (tool === 'flow_cancel') {
+      cancels.push(args.requestId);
+      queueMicrotask(() => deliver(reply({})));
+      return;
+    }
+    calls.push({ ...args, requestId });
+    if (args.mode === 'check') queueMicrotask(() => deliver(reply({ status: 'ready' })));
+    else pending.push(reply({ status: 'passed', elapsed_ms: 1, evidence: { reach: 'delivered' } }));
+  };
+  window.replayHost = {
+    calls, cancels,
+    refresh() { deliver(inventory(listed, 'first'), pending.shift()); },
+    // A replacement and return in the same batch as the late success leave
+    // the same visible device, registration, socket and hold at the next render.
+    replace() { deliver(inventory(listed, 'second'), listed, pending.shift()); },
+  };
+}
+
+test('Verify continues on a roster refresh and stops on a changed registration before the next tap', async t => {
+  const { build } = await vite();
+  const { output } = await build({
+    root, mode: 'demo', logLevel: 'error', build: { write: false, emptyOutDir: false },
+    plugins: [{
+      name: 'replay-host', enforce: 'pre',
+      transform(source, id) {
+        if (id.split('?')[0] !== resolve(root, 'src/main.tsx')) return;
+        return `import { DemoClient } from './demo/client.ts';
+          import { IPHONE_ID } from './demo/identity.ts';
+          (${provideReplay})(DemoClient, IPHONE_ID);
+          ${source}`;
+      },
+    }],
+  });
+  const files = new Map(output.map(file => [new URL(file.fileName, origin).href, file]));
+  const page = await browser.newPage({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
+  const errors = [];
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  await page.routeWebSocket('**/*', socket => { errors.push('unexpected socket'); return socket.close(); });
+  await page.route('**/*', route => {
+    const file = files.get(route.request().url());
+    if (!file) { errors.push(route.request().url()); return route.abort(); }
+    const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
+      '.webp': 'image/webp', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+    return route.fulfill({ body: Buffer.from(file.type === 'chunk' ? file.code : file.source), contentType: types[extname(file.fileName)] });
+  });
+  await page.goto(origin + '/demo.html');
+  await page.locator('#stage[data-live="true"] #screen').waitFor();
+  const click = name => page.getByRole('button', { name, exact: true }).click();
+  await click('More Actions');
+  await page.getByRole('menuitem', { name: 'Capture Flow…' }).click();
+  await page.getByRole('checkbox', { name: /Include positions/ }).check();
+  await click('Start Capture');
+  await page.getByText(/Capturing flow · 0 steps/).waitFor();
+  const box = await page.locator('#screen').boundingBox();
+  for (const x of [0.3, 0.5, 0.7]) await page.mouse.click(box.x + box.width * x, box.y + box.height * 0.4);
+  await page.getByText(/Capturing flow · 3 steps/).waitFor();
+  await click('Review…');
+  await click('Verify…');
+  await page.getByRole('checkbox', { name: /safe to replay/ }).check();
+  await click('Start Verify');
+  await page.waitForFunction(() => window.replayHost.calls.length === 4);
+  await page.evaluate(() => window.replayHost.refresh());
+  await page.waitForFunction(() => window.replayHost.calls.length === 5);
+  await page.evaluate(() => window.replayHost.replace());
+  // Drain the reply's promise continuations before checking the outbound steps.
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => done())));
+  const { calls, cancels } = await page.evaluate(() => ({ calls: window.replayHost.calls, cancels: window.replayHost.cancels }));
+  assert.deepEqual(calls.map(call => call.mode), ['check', 'check', 'check', 'verify', 'verify']);
+  assert.ok(calls.every(call => Array.isArray(call.step.tap)));
+  assert.deepEqual(calls.slice(3).map(call => call.step), calls.slice(0, 2).map(call => call.step));
+  assert.deepEqual(cancels, [calls[4].requestId]);
+  assert.equal(await page.getByRole('dialog', { name: 'Verify Flow' }).count(), 0);
 });

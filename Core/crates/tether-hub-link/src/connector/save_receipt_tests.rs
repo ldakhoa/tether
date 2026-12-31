@@ -145,15 +145,25 @@ async fn save_receipts_need_event_reporting_on_both_ends() {
 #[tokio::test]
 async fn save_receipts_keep_the_batch_across_disconnect_and_ignore_a_wrong_id() {
     timeout(LIMIT, async {
+        use std::os::unix::fs::PermissionsExt;
         let pool = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(pool.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let spool = Spool::of_pool(pool.path());
-        // A save anywhere in the batch protects all the events sent with it.
         spool
-            .add(&[
-                HostEvent::new(HostEventKind::Warmed, 1_700_000_000),
-                saved(),
-            ])
+            .add(&[HostEvent::new(HostEventKind::Warmed, 1_700_000_000)])
             .unwrap();
+        // A busy main queue sends the save to the retry file first. Move it back
+        // into the mixed batch before trying real connections to the fixture hub.
+        let lock = std::fs::File::open(pool.path().join(".tether-events/lock")).unwrap();
+        lock.try_lock().unwrap();
+        let mut answer = saved();
+        answer.more.as_mut().unwrap().id = Some(crate::spool::save_event_id("test-save"));
+        spool.save_ends(&[answer]).unwrap();
+        let retry = pool.path().join(".tether-save-ends/events.json");
+        assert!(retry.exists());
+        drop(lock);
+        spool.save_ends(&[]).unwrap();
+        assert!(!retry.exists());
         // The count has no event ID. Replaying it would inflate the hub's total.
         spool.add_after(7, &[]).unwrap();
         let pending = spool.oldest(3).0;
