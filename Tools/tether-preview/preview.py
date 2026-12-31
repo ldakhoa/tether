@@ -1,6 +1,7 @@
 """Show one self-contained browser app in Tether, without a Mac or a device host."""
 
 import argparse
+import base64
 import hashlib
 import http.client
 import json
@@ -125,7 +126,23 @@ def load_app(args, bundle):
             hashlib.sha256(page).hexdigest(), page, HTML_POLICY, None)
 
 
-def responses(bundle, app, review_token, device=None, screen_token=None, agent=None):
+def viewer_page(bundle, portal):
+    if not portal:
+        return bundle.read("preview.html"), "text/html", TETHER_POLICY
+    page = bundle.read("portal.html")
+    policy = TETHER_POLICY
+    # Hash only the packaged UI. App bytes, names and tokens never enter this document.
+    for tag, opening in (("script", b'<script type="module">'), ("style", b"<style>")):
+        _, found, rest = page.partition(opening)
+        content, closed, _ = rest.partition(f"</{tag}>".encode())
+        if not found or not content or not closed:
+            raise ValueError(f"Missing portal {tag}")
+        digest = base64.b64encode(hashlib.sha256(content).digest()).decode("ascii")
+        policy = policy.replace(f"{tag}-src 'self'", f"{tag}-src 'self' 'sha256-{digest}'")
+    return page, "text/html", policy
+
+
+def responses(bundle, app, review_token, device=None, screen_token=None, agent=None, *, portal=False):
     kind, name, build, page, policy, notices = app
     config = {"kind": kind, "name": name, "build": build, "reviewToken": review_token}
     if screen_token:
@@ -135,7 +152,7 @@ def responses(bundle, app, review_token, device=None, screen_token=None, agent=N
     if device:
         config["device"] = {"iphone": "phone", "iphone-duo": "duo", "ipad": "tablet"}[device]
     files = {
-        "/": (bundle.read("preview.html"), "text/html", TETHER_POLICY),
+        "/": viewer_page(bundle, portal),
         "/preview.json": (json.dumps(config).encode(), "application/json", TETHER_POLICY),
         "/simulator": (page, "text/html", policy),
     }
@@ -178,8 +195,23 @@ class PreviewHandler(BaseHTTPRequestHandler):
             # Closing a tab cancels pending frames and agent polls mid-response.
             self.close_connection = True
 
+    def viewer_host(self):
+        """Cloud rewrites Host. Only a verified portal adds an HTTPS entry to hosts."""
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1:
+            return None
+        host = hosts[0]
+        if host != "codex-portals.api.openai.com":
+            return host
+        forwarded = self.headers.get_all("X-Forwarded-Host", [])
+        if len(forwarded) != 1 or self.headers.get_all("X-Forwarded-Proto") != ["https"]:
+            return None
+        if self.server.hosts.get(forwarded[0]) != "https://" + forwarded[0]:
+            return None
+        return forwarded[0]
+
     def do_GET(self):
-        if self.headers.get("Host") not in self.server.hosts:
+        if self.viewer_host() not in self.server.hosts:
             return self.respond(status=403)
         asset = self.server.files.get(self.path.partition("?")[0])
         if not asset:
@@ -193,7 +225,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
         agent = self.path == "/agent" and getattr(self.server, "agent", None)
         if not (live or agent) and (self.path != "/reviews" or not self.server.reviews):
             return self.respond(status=404)
-        host = self.headers.get("Host")
+        host = self.viewer_host()
         header, token = (("X-Tether-Screen", self.server.screen_token) if live or agent
                          else ("X-Tether-Review", self.server.review_token))
         if (host not in self.server.hosts or self.headers.get("Origin") != self.server.hosts[host]
@@ -289,7 +321,8 @@ def serve(args, bundle):
                 from agent import Agent
                 server.agent = Agent()
                 print(f"Agent socket    {server.agent.path}", flush=True)
-            server.files = responses(bundle, app, token, args.device, screen_token, server.agent)
+            server.files = responses(bundle, app, token, args.device, screen_token, server.agent,
+                                     portal=bool(portal))
             if args.follow:
                 follow(args.swift_port, server)
             print(f"Tether Preview  {url}/", flush=True)

@@ -42,13 +42,13 @@ const put = async (name, contents) => {
 const helper = await read("scripts/prepare.py");
 await command("mkdir -m 700 " + quote(dir + "/scripts"));
 await put("scripts/prepare.py", helper);
-for (const file of ["scripts/measure.py", "scripts/profiles.json"]) {
+for (const file of ["scripts/measure.py", "scripts/profiles.json", "scripts/portal.patch"]) {
   await put(file, await read(file));
 }
 text(dir);
 ```
 
-Read all pages of the three text resources. Keep the helper and its revision
+Read all pages of the four text resources. Keep the helper and its revision
 unchanged. If staging fails, report the missing capability or file. Leave the
 existing app open. The setup helper builds Tether from the pinned public
 source on first launch. A measurement only uses the local preview cache.

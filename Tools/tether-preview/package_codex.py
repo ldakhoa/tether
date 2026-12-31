@@ -23,7 +23,7 @@ COMMON = ("assets/icon.png", f"{SKILL}/agents/openai.yaml")
 FILES = (
     MANIFEST, ".mcp.json", *COMMON, f"{SKILL}/SKILL.md", f"{SKILL}/references/hosted.md",
     f"{SKILL}/references/layout.md", f"{SKILL}/scripts/prepare.py", f"{SKILL}/scripts/measure.py",
-    f"{SKILL}/scripts/profiles.json",
+    f"{SKILL}/scripts/profiles.json", f"{SKILL}/scripts/portal.patch",
 )
 
 
@@ -70,7 +70,7 @@ def package(output=OUTPUT):
 def runtime_files(preview):
     """Only the preview's public resources and server code belong in a plugin."""
     scripts = {"__main__.py": "preview.py", "render.py": "render.py", "agent.py": "agent.py",
-               "accessibility.js": "accessibility.js"}
+               "follow.py": "follow.py", "accessibility.js": "accessibility.js"}
     with ZipFile(preview) as program:
         for name, path in scripts.items():
             if program.read(name) != (HERE / path).read_bytes():
@@ -84,7 +84,7 @@ def runtime_files(preview):
         for name in program.namelist():
             if name == "lakeside.html":
                 continue  # The skill always launches the user's SwiftUI build.
-            if (name not in scripts and name not in {"LICENSE.txt", "THIRD-PARTY-LICENSES.txt", "preview.html"}
+            if (name not in scripts and name not in {"LICENSE.txt", "THIRD-PARTY-LICENSES.txt", "preview.html", "portal.html"}
                     and not re.fullmatch(r"assets/[\w.@-]+\.(?:js|css|png|svg|bin)", name)):
                 raise ValueError(f"Unexpected file in Tether Preview: {name}")
             yield name, program.read(name)
@@ -107,7 +107,7 @@ def package_bundled(preview=PREVIEW, output=BUNDLED_OUTPUT):
         else:
             data.decode("utf-8")  # Hosted providers read the skill as text.
         files[f"{SKILL}/assets/live/{name}"] = data
-    if not {"preview.html", "THIRD-PARTY-LICENSES.txt"} <= manifest.keys() or not any(
+    if not {"preview.html", "portal.html", "THIRD-PARTY-LICENSES.txt"} <= manifest.keys() or not any(
             name.startswith("assets/duo-") and name.endswith(".bin") for name in manifest):
         raise ValueError("The preview is missing the browser page, licenses or Duo model.")
     index = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()

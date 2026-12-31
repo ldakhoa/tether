@@ -17,6 +17,11 @@ REPOSITORY = "https://github.com/ldakhoa/tether.git"
 REVISION = "1486e8d21eb1feff8e958e8bd8ab94387b2f09bd"
 
 
+# Remove this backport when REVISION includes Cloud portal routing.
+PORTAL_PATCH = Path(__file__).with_name("portal.patch")
+PATCH_SHA256 = "0fee4afd9b84b8ca0f90894d459b2105e510214523ab117d6f9fa7996432b707"
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -44,6 +49,9 @@ def from_github(work, program):
     run("git", "sparse-checkout", "set", "Packages/TetherRemote/Web", "Packages/TetherWebShared",
         "Tools/tether-preview", "Tools/LakesideDemo/Assets", "Scripts")
     run("git", "checkout", "-q", "--detach", REVISION)
+    if digest(PORTAL_PATCH.read_bytes()) != PATCH_SHA256:
+        raise ValueError("Unexpected portal patch.")
+    run("git", "apply", "--", str(PORTAL_PATCH.resolve()))
     command = ["make", "web-preview", "JOBS=8"]
     if not shutil.which("pnpm"):
         command = ["npm", "exec", "--yes", "--package=pnpm@10.33.0", "--", *command]
@@ -52,7 +60,7 @@ def from_github(work, program):
 
 
 def prepare(cache, cached_only):
-    target = cache / ("source-" + REVISION)
+    target = cache / ("source-" + REVISION + "-" + PATCH_SHA256)
     if cached_only and not target.exists():
         raise ValueError("Use the same XDG_CACHE_HOME as the running Tether Preview.")
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -66,7 +74,7 @@ def prepare(cache, cached_only):
             program = output / "tether-preview"
             from_github(work, program)
             with ZipFile(program) as bundle:
-                for item in ("__main__.py", "render.py", "agent.py", "accessibility.js", "preview.html",
+                for item in ("__main__.py", "render.py", "agent.py", "accessibility.js", "preview.html", "portal.html",
                              "LICENSE.txt", "THIRD-PARTY-LICENSES.txt"):
                     bundle.getinfo(item)
                 if bundle.testzip() is not None:
