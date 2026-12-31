@@ -17,7 +17,7 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { cpus } from 'node:os'
+import { cpus, totalmem } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { checkDisplay, decodeMotion, describeChanges, scrollReport } from './timing.mjs'
@@ -113,9 +113,11 @@ const adb = (...args) => {
         '-s', `emulator-${port}`, ...args]
 }
 /// The activity in front, without the numbers that Android gives it.
-const resumed = async () => {
+const resumed = async remaining => {
     const [program, ...args] = adb('exec-out', 'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity')
-    const said = await command(program, ...args)
+    const said = remaining
+        ? (await run(program, args, { env, timeout: remaining() })).stdout
+        : await command(program, ...args)
     return said.match(/ u0 (\S+)/)?.[1] ?? assert.fail(`no activity in front: ${said}`)
 }
 /// What Android has in front and how it holds the screen, for the log of a failed step.
@@ -195,6 +197,7 @@ let device
 let screen
 let failure
 try {
+    if (measure) say(`      runner has ${cpus().length} logical processors and ${Math.floor(totalmem() / 2 ** 20)} MiB of memory`)
     // --- A hub and one worker ---
     const password = secret(randomBytes(18).toString('hex'))
     let cookie = ''
@@ -470,7 +473,7 @@ try {
         assert.equal(account.status, 200)
         const tokenId = (await account.json()).tokens.find(one => one.name === 'Watcher').id
         const web = process.env.CHECK_WEB
-        const id = web ? await dashboard({ origin, password, until, captured, small }) : bookingId()
+        const id = web ? await dashboard({ origin, password, until, captureAndroid, decode, resumed }) : bookingId()
         const booking = new URL('/api/account/bookings/' + id, origin)
         if (!web) {
             const response = await fetch(booking, {
