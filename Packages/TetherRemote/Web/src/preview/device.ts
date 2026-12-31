@@ -9,8 +9,9 @@ import type { Snapshot } from './elements.ts';
 import { ScreenNetwork } from './network.ts';
 import { previewEvent } from './diagnostics.ts';
 import { persist, source } from './live.ts';
-import { display, nativeFrame, pictureDensity, picturesInPage, Screen, type Frame, type Preferences } from './screen.ts';
+import { display, nativeFrame, pictureDensity, picturesInPage, Screen, type Frame } from './screen.ts';
 import type { Simulator } from './simulators.ts';
+import type { AppInput, Preferences } from './appScreen.ts';
 
 type Deliver = (event: object) => void;
 let shells: ReturnType<typeof loadDuoShells> | undefined;
@@ -111,7 +112,7 @@ export class PreviewDevice {
     this.wake();
   }
 
-  async input(command: Record<string, unknown>) {
+  async input(command: AppInput) {
     const screen = this.screen;
     if (!screen) return;
     try {

@@ -19,7 +19,7 @@ const DEVICE_COMMAND_KEYS = new Set([
   'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Backspace', 'Delete', 'Enter',
 ]);
 
-type TouchPhase = 'began' | 'moved' | 'ended' | 'cancelled';
+export type TouchPhase = 'began' | 'moved' | 'ended' | 'cancelled';
 
 const WHEEL_IDLE_MS = 120;
 /** How long a tap the page makes stays down. */

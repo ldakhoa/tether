@@ -1,7 +1,9 @@
 // Screen coordinates are upright in the runner, portrait on Tether's wire.
 import { nativeToUpright, quarterTurns, uprightSize } from '../demo/geometry.ts';
 import { APPLE_FOLDABLE_COVER_SIZE, placeholderScreenSize } from '../lib/frame.ts';
+import type { TouchPhase } from '../lib/input.ts';
 import type { Orientation, Point, Size } from '../types.ts';
+import type { AppInput, CloseCommand, ServerCommand, ServerRequest } from './appScreen.ts';
 import type { ScreenNetwork } from './network.ts';
 import type { DeviceSize, Source } from './preview.ts';
 
@@ -18,16 +20,6 @@ export type Display = ReturnType<typeof display>;
 export type Frame = Uint8Array | ImageBitmap;
 interface PreparedFrame { size: Size; frame?: Frame }
 
-/** A picture handed over by an app that runs in this page. `shown` names what it shows. */
-export interface Picture { bitmap: ImageBitmap; shown: string }
-
-// On an exported page, hosted.js runs the app in the page itself. It gives the app's picture
-// without encoding it as soon as the app has drawn something other than what `shown` names, or null
-// if that takes longer than a moment.
-declare global {
-  interface Window { tetherPicture?: (command: Record<string, unknown>) => Promise<Picture | null> }
-}
-
 /**
  * Pixels for each point in the picture of an app in this page. The app draws at the density of the
  * browser's display, but pixels that are not shown cost time, most of all in Safari. As on a real
@@ -39,7 +31,7 @@ export function pictureDensity({ width, height }: Size, maxLongSide: number, pix
 
 export const picturesInPage = () => typeof window === 'object' && Boolean(window.tetherPicture);
 
-export function pointer(phase: string, point: Point, orientation: Orientation) {
+export function pointer(phase: TouchPhase, point: Point, orientation: Orientation): AppInput {
   return { action: 'pointer', phase, ...nativeToUpright(point, orientation) };
 }
 
@@ -78,8 +70,6 @@ function nativePicture(bitmap: ImageBitmap, { orientation }: Display): ImageBitm
   bitmap.close();
   return canvas.transferToImageBitmap();
 }
-
-export type Preferences = { appearance: 'light' | 'dark'; reduceMotion: boolean; contrast: boolean };
 
 let tab: string | undefined;
 
@@ -148,7 +138,7 @@ export class Screen {
     return turn && turn.size.width === size?.width && turn.size.height === size.height ? turn.frame : undefined;
   }
 
-  request(size: Size, command: Record<string, unknown>) {
+  request(size: Size, command: ServerRequest) {
     if (this.preparing) return Promise.reject(new Error('Wait for the Duo to finish changing displays.'));
     return this.#request(size, command);
   }
@@ -171,13 +161,15 @@ export class Screen {
     return picture && { frame: nativePicture(picture.bitmap, display), shown: picture.shown };
   }
 
-  #request(size: Size, command: Record<string, unknown>) {
+  #request(size: Size, command: ServerRequest) {
     return this.#queue(async () => {
       const start = performance.now();
       const response = await fetch('/screen', {
         method: 'POST', cache: 'no-store', redirect: 'error',
         headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': this.#app.screenToken! },
-        body: JSON.stringify({ ...command, ...size, tab, screen: this.#id, build: this.#app.build }),
+        body: JSON.stringify({
+          ...command, ...size, tab, screen: this.#id, build: this.#app.build,
+        } satisfies ServerCommand),
       });
       if (!response.ok) throw new Error('Could not reach the installed build. Check Tether Preview.');
       const result = await response.blob();
@@ -203,7 +195,7 @@ export class Screen {
     void fetch('/screen', {
       method: 'POST', keepalive: true, redirect: 'error',
       headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': this.#app.screenToken! },
-      body: JSON.stringify({ action: 'close', tab, screen: this.#id, build: this.#app.build }),
+      body: JSON.stringify({ action: 'close', tab, screen: this.#id, build: this.#app.build } satisfies CloseCommand),
     }).catch(() => { /* The server also expires abandoned screens. */ });
   }
 }

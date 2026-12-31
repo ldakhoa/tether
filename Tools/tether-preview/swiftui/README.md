@@ -110,5 +110,10 @@ python3 -B -m unittest test_build
 node --test viewer.test.mjs
 ```
 
+`make test-web-preview` at the root of the checkout runs these too. It also checks
+[hosted.js](hosted.js) and [screen.js](screen.js) against the
+[types](../../../Packages/TetherRemote/Web/src/preview/appScreen.ts) of what Tether's page and the app
+send each other. Change a command there first, then on each side.
+
 [build.py](build.py) answers at `/simulator` and `/licenses.txt` and derives the build ID from the
 two files, which is what Tether Preview verifies for every SwiftUI build.
