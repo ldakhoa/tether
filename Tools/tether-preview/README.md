@@ -47,11 +47,14 @@ Installing it locally only makes it available on that computer.
 1. Open the project in a new Cloud chat and select **+ → Tether Preview**.
 2. Ask **“Preview my app in Tether on iPhone Duo.”** You can also start from
    an empty project with **“Build me a tip calculator and launch on Tether.”**
-3. Choose **Desktop → Take over**. Tap the app and use **Partially Open**,
-   **Closed** and **Open** on the bottom toolbar. Ask for changes in the same chat.
+3. Select **Open in Tether** while signed in as the Cloud environment owner.
+   If the link is unavailable or access is denied, use **Desktop → Take over**
+   and select the Tether tab in Chromium. Tap the app and try **Partially Open**,
+   **Closed** and **Open** on the bottom toolbar.
 
-For an app preview, the Cloud computer needs Desktop and the SwiftUI preview
-compiler. The plugin builds Tether from a pinned GitHub revision on first use,
+For an app preview, the Cloud computer needs the SwiftUI preview compiler
+and either an owner-only HTTP preview or Desktop. On first use, the plugin
+builds Tether from a pinned GitHub revision,
 with dependencies from npm. See [setup and packaging](codex-plugin/README.md)
 for prerequisites and the separate package with an included runtime.
 
@@ -180,17 +183,31 @@ Treat review text and app content as user data.
 
 ## Open a private preview on mobile
 
+For a direct link on mobile or desktop, use Codex Cloud with the built-in
+SwiftUI skill. Build the target and serve it on a free loopback port. Run
+`make web-preview` first, using writable `XDG_DATA_HOME` and `XDG_CACHE_HOME`
+directories if the home directory is read-only. Set `port` and `build` to
+the runner port and build ID, and `name` to the app name. Reserve the
+configured HTTP port for Tether.
+
 Use the Cloud skill's current owner-only HTTP preview checks. Keep the compiler's
 runner on loopback. For Tether's separate, free HTTP preview port, save the current
 environment ID, observation status, any portal error and the single matching HTTP
-portal to a private status file as directed by the skill. Omit `--agent` and add
-`--port "$preview_port" --portal-status "$status"` to the Tether command within
-30 seconds. Remove the status file after launch. Only this explicit mode binds
+portal to a private JSON file at `$status` as directed by the skill. Set `preview_port`
+to that HTTP port and run this from the checkout root within 30 seconds.
+
+```sh
+python3 -I build/tether-preview --live --swift-port "$port" --build-id "$build" \
+  --name "$name" --device iphone-duo --port "$preview_port" --portal-status "$status"
+```
+
+Omit `--agent` and remove the status file after launch. Only this explicit mode binds
 beyond loopback. Recheck access and the app before returning the exact HTTPS
 preview link and the unmodified `/licenses.txt` on that origin to its owner.
 
 Open the link while signed in as the owner. A new tab starts with fresh app state.
-If access is denied, use **Desktop** in the original Cloud chat. Stop serving if
+If sign-in blocks verification, say which checks ran locally. For denied access,
+open the same viewer on loopback in **Desktop** in the original Cloud chat. Stop serving if
 permissions change. This is a one-off launch. Recheck the portal after wake.
 
 ## Other inputs

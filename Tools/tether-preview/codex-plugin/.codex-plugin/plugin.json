@@ -1,7 +1,7 @@
 {
   "name": "tether-preview",
-  "version": "0.10.0",
-  "description": "Preview a SwiftUI app on the Codex Cloud desktop and check how its controls fit Tether's folding iPhone Duo.",
+  "version": "0.11.0",
+  "description": "Preview a SwiftUI app in Codex Cloud and check how its controls fit Tether's folding iPhone Duo.",
   "author": {
     "name": "Tether contributors",
     "url": "https://github.com/ldakhoa/tether"
@@ -22,7 +22,7 @@
   "interface": {
     "displayName": "Tether Preview",
     "shortDescription": "Preview SwiftUI and check fit",
-    "longDescription": "Build and try a SwiftUI app in Tether on iPhone, iPad or a folding iPhone Duo. With the layout tools, check which controls overlap, which would move offscreen and how far to move them. You can check proposed bounds without a project. For measurements from a running app, allow local agent access and choose whether to send numeric geometry to the layout service. The service cannot operate a device. Running an app requires a Codex Cloud computer with Desktop, the SwiftUI preview compiler, Python Playwright and Chromium. Browser previews support a subset of SwiftUI. Native builds and signing require Xcode. The first app preview builds a fixed public Tether revision from GitHub with locked dependencies from npm. It requires network access, Git, Make, Node.js 22.18+ and pnpm or npm.",
+    "longDescription": "Build and try a SwiftUI app in Tether on iPhone, iPad or a folding iPhone Duo. With the layout tools, check which controls overlap, which would move offscreen and how far to move them. You can check proposed bounds without a project. For measurements from a running app, allow local agent access and choose whether to send numeric geometry to the layout service. The service cannot operate a device. Running an app requires a Codex Cloud computer with the SwiftUI preview compiler, Python Playwright and Chromium. Open the private preview link or use Cloud Desktop. Browser previews support a subset of SwiftUI. Native builds and signing require Xcode. The first app preview builds a fixed public Tether revision from GitHub with locked dependencies from npm. It requires network access, Git, Make, Node.js 22.18+ and pnpm or npm.",
     "developerName": "Tether contributors",
     "category": "Developer Tools",
     "capabilities": [
@@ -96,7 +96,7 @@
         }
       },
       "publication": {
-        "release_notes": "Adds Tether simulator dimensions, Duo hinge transitions and read-only checks for clipping, overlap and caller-selected minimum control sizes. Includes optional measurement of visible browser controls for comparing both displays."
+        "release_notes": "Open a SwiftUI preview from a private Codex Cloud link while signed in as the environment owner. Fixes a 403 error and a loading delay when opening the viewer. Cloud Desktop remains available as a fallback. The optional layout tools are unchanged."
       }
     }
   }

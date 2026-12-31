@@ -7,11 +7,13 @@ It also offers two optional, read-only [layout tools](../layout-mcp/README.md)
 for simulator dimensions, folding, clipping, overlap and target sizes.
 The separate **Tether** plugin controls paired devices.
 
-For an app preview, choose a Cloud computer with Desktop, the SwiftUI preview
-compiler, Python 3.10+, Playwright and Chromium. On first use, the
-[setup helper](skills/preview/scripts/prepare.py) checks out a fixed GitHub
-revision and builds Tether outside the app with a frozen lockfile. This needs
-Git, Make, Node.js 22.18+, pnpm or npm and access to GitHub and the npm registry.
+For an app preview, choose a Cloud computer with the SwiftUI preview compiler,
+Python 3.10+, Playwright, Chromium and either an owner-only HTTP preview or
+Desktop. On first use, the [setup helper](skills/preview/scripts/prepare.py)
+checks out a fixed GitHub revision, verifies and applies the included portal
+routing patch, and builds Tether outside the app with a frozen lockfile.
+This needs Git, Make, Node.js 22.18+, pnpm or npm and access to GitHub and
+the npm registry.
 With npm alone, the helper uses pnpm 10.33.0 through npm exec.
 
 A layout question using proposed numbers needs only the MCP service.
@@ -66,16 +68,22 @@ compiler to preview a SwiftUI project. Choose one variant per workspace.
 
 When changing the preview revision, update the [setup pin](skills/preview/scripts/prepare.py),
 [skill](skills/preview/SKILL.md) and [display profiles](skills/preview/scripts/profiles.json)
-together. Run the [layout tests](../layout-mcp/README.md#run-the-tests) and
-rebuild the archive. Check the publisher, support and policy links against
+together. Remove the routing patch and its setup step once the pin includes it.
+Run the [layout tests](../layout-mcp/README.md#run-the-tests) and rebuild the
+archive. Check the publisher, support and policy links against
 the [plugin guidelines](https://developers.openai.com/plugins/plugin-guidelines).
-[Directory review and publication](https://developers.openai.com/plugins/deploy/submission)
-are separate from building a ZIP.
+Before submitting, check that the [hosted policy](https://tethercli.space/preview/privacy.html)
+and [preview notes](PRIVACY.md) cover both the owner-only link and Desktop.
+Changes to the public plugin's skills or metadata require a new version.
+Upload the ZIP to the existing Tether Preview listing for
+[directory review and publication](https://developers.openai.com/plugins/deploy/submission).
 
 ## Check the installed skill
 
 Open a Cloud project containing [Rounds.swift](../Rounds.swift) and ask
-**“Preview my app in Tether.”** In **Desktop**, check that the app appears
+**“Preview my app in Tether.”** Follow **Open in Tether** while signed in as
+the Cloud environment owner. If the link is missing or access is denied, use
+**Desktop → Take over** in the same chat. Check that the app appears
 inside Tether with the device sidebar, inspector and bottom toolbar. Tap **Add
 point**, then **Save round**. Choose **Partially Open**, then **Closed**. Add
 a point on the cover and choose **Open**. Both the first saved round and the

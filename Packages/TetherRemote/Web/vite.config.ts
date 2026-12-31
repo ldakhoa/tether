@@ -66,23 +66,28 @@ function hostPort(): number {
 }
 
 export default defineConfig(({ command, mode }) => {
-  if (mode === 'demo' || mode === 'preview') {
+  const portal = mode === 'preview-portal';
+  if (mode === 'demo' || mode === 'preview' || portal) {
     const demo = mode === 'demo';
     return {
       resolve: { dedupe },
       plugins: [glassAssets(), tailwindcss(), react(), browserHost(!demo)],
-      // Relative addresses: the folder works from any path of any static host.
-      base: './',
+      // In the portal the entry module runs inline at /. Static exports still need relative URLs.
+      base: portal ? '/' : './',
       publicDir: false,
       build: {
-        outDir: source(demo ? '../../../build/web-demo' : '../../../build/web-preview'),
+        outDir: source('../../../build/web-' + mode),
         emptyOutDir: true,
         assetsInlineLimit: 0,
-        modulePreload: { polyfill: false },
+        modulePreload: portal ? false : { polyfill: false },
+        cssCodeSplit: !portal,
         license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
         sourcemap: false,
         reportCompressedSize: false,
-        rollupOptions: { input: { index: source(demo ? './demo.html' : './preview.html') } },
+        rollupOptions: {
+          input: { index: source(demo ? './demo.html' : './preview.html') },
+          output: portal ? { codeSplitting: false } : {},
+        },
       },
       server: { host: 'localhost', strictPort: true },
     };
