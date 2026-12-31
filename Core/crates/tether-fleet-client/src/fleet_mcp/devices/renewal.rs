@@ -478,6 +478,9 @@ mod tests {
                             free = &rows[0];
                         }
                     }
+                    if receipt["device"].is_object() && self.changed != "missing-kind" {
+                        receipt["device"]["kind"] = free["kind"].clone();
+                    }
                     receipt["sessionId"] = free["sessionId"].clone();
                     receipt["revision"] = free["revision"].clone();
                     (200, receipt)
@@ -865,6 +868,22 @@ mod tests {
                 assert_ne!(release.is_error, Some(true));
             });
         }
+    }
+
+    #[test]
+    fn a_baseline_alone_cannot_confirm_the_kind_of_an_adopted_device() {
+        let hub = Hub {
+            baseline_id: Some(json!("shop@1")),
+            changed: "missing-kind",
+            ..Hub::default()
+        };
+        let connect = json!({"bookingId":crate::library::booking_id()});
+        with_connect(hub, connect, async |_, hub, answer| {
+            assert_eq!(answer.is_error, Some(true), "{answer:?}");
+            assert_eq!(answer.structured_content.unwrap()["code"], "hub_too_old");
+            assert!(hub.bookings.lock().unwrap().is_empty());
+            assert!(hub.steps().is_empty());
+        });
     }
 
     #[test]
