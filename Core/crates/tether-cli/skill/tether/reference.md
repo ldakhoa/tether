@@ -1298,6 +1298,10 @@ tether-fleet device flow smoke.yaml -n ci
 tether-fleet device disconnect ci
 ```
 
+- Keep every requested group and tag when the job waits. On a hub that refuses filtered
+  claims, stop and check hub support. Dropping a filter can put the run on a different Mac.
+  A named virtual `device connect` keeps `--pool` on the booking. Direct claims of named
+  lab phones cannot recheck that group.
 - Select with `--device`, `--session` or filters such as `--platform`, `--model` and `--pool`.
   `device connect` combines `--tag` and `--require`. The hub checks both at grant, including
   for a named simulator or emulator. Give each tag once. A reservation you attach with

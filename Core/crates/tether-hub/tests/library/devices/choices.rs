@@ -430,8 +430,45 @@ async fn a_baselines_name_means_its_newest_version_wherever_it_is_asked() {
     ok(setup.ask(&id, json!({"match": {"baseline": "shop"}})).await);
     let got = setup.reserved(&id).await;
     assert_eq!(got["sessionId"], rows[0]["sessionId"]);
+    assert_eq!(got["device"]["baselineId"], "shop@2");
+    assert!(got.get("baseline").is_none());
+    let active = list("/api/v1/bookings/active").await;
+    assert_eq!(active["items"][0]["device"]["baselineId"], "shop@2");
+    let other = super::sessions::device_token(&setup.fleet, &setup.cookie).await;
+    let hidden = setup.guest(&other, "GET", &path(&id), Value::Null).await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+    assert!(!hidden.text().contains("shop@2"));
+    let guest = setup.hand_over(&id).await;
+    let shown = ok(setup.guest(&guest, "GET", &path(&id), Value::Null).await);
+    assert_eq!(shown["sessionId"], got["sessionId"]);
+    assert!(shown["device"].get("baselineId").is_none());
+    let bearer = format!("Bearer {guest}");
+    let mut events = setup
+        .fleet
+        .listen(
+            &format!("{}/events", path(&id)),
+            &[("authorization", bearer.as_str())],
+        )
+        .await;
+    events.until("\"status\":\"reserved\"").await;
+    assert!(!events.text.contains("baselineId"));
+    assert!(!events.text.contains("shop@2"));
+    drop(events);
+    assert_eq!(list(&path(&id)).await["device"]["baselineId"], "shop@2");
     // The one that is left starts from an older version, which the name does not mean.
-    assert!(list("/api/v1/devices?baseline=shop@1").await["items"][0].is_object());
+    let old = list("/api/v1/devices?baseline=shop@1").await["items"][0].clone();
+    assert!(old.is_object());
+    let mut named = json!({"sessionId":old["sessionId"],"revision":old["revision"],
+                           "filters":{"baseline":"shop@2"}});
+    let refused = setup.ask(&booking(), named.clone()).await;
+    assert_eq!(code(&refused), (409, json!("requirements")));
+    assert!(refused.json()["device"].get("baselineId").is_none());
+    named.as_object_mut().unwrap().remove("filters");
+    let plain = booking();
+    ok(setup.ask(&plain, named).await);
+    let receipt = setup.reserved(&plain).await;
+    assert_eq!(receipt["sessionId"], old["sessionId"]);
+    assert!(receipt["device"].get("baselineId").is_none());
     setup.stop().await;
 }
 

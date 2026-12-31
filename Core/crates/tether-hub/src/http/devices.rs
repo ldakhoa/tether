@@ -13,7 +13,7 @@ use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send}
 use tether_hub_link::agent_label;
 use tether_hub_link::baseline::report::keep_newest;
 use tether_hub_link::capacity::{REASONS_ARGUMENT, REASONS_HEADER, START_SECONDS};
-use tether_hub_link::device_filter::{DeviceFilter, HOST_CAPABILITIES, SCREEN_H264};
+use tether_hub_link::device_filter::{DeviceFilter, split_grant};
 use tether_hub_link::dial::{
     AUTOMATIC_QUEUE_HEADER, MAX_IDLE_PROBES, QUEUE_IDLE_HEADER, QUEUE_REFRESH_HEADER,
     QUEUE_REMAINING_HEADER, QueueMode,
@@ -32,6 +32,7 @@ use super::{
     websocket_accept,
 };
 use crate::fleet::viewer::Viewer;
+use crate::fleet::{device_capabilities, measured_traits};
 use crate::{fleet::CircuitError, library, secrets};
 
 mod admitting;
@@ -116,23 +117,6 @@ fn targets_of(shared: &Shared, hash: &str, real: bool) -> Option<Vec<Target>> {
     Some(targets)
 }
 
-/// The traits of a listing's device under the names the API uses.
-fn measured_traits(traits: &Value) -> Option<Value> {
-    let mut shown = serde_json::Map::new();
-    for (stored, name) in [
-        ("abi", "abi"),
-        ("gpu", "gpu"),
-        ("form", "form"),
-        ("model_key", "modelKey"),
-        ("retention", "retention"),
-    ] {
-        if let Some(value) = traits.get(stored) {
-            shown.insert(name.to_owned(), value.clone());
-        }
-    }
-    (!shown.is_empty()).then_some(Value::Object(shown))
-}
-
 /// [`targets_of`] with the devices `agents-only-macs` leaves out, marked as `excluded`. They can
 /// be read and explained, not claimed.
 fn visible<'a>(shared: &Shared, viewer: impl Into<Viewer<'a>>, real: bool) -> Option<Vec<Target>> {
@@ -187,43 +171,7 @@ fn describe(
     real: bool,
 ) -> Option<(Value, Option<Duration>)> {
     let device = entry["id"].as_str()?;
-    let mut capabilities: Vec<_> = HOST_CAPABILITIES
-        .iter()
-        .filter_map(|&(flag, name)| (host[flag] == true).then_some(name))
-        .collect();
-    if let Some(confirmed) = entry["capabilities"].as_array() {
-        // Lease features come from the hub's own view below, never from the Mac's row.
-        capabilities.extend(
-            confirmed
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|name| !tether_hub_link::device_filter::LEASE_CAPABILITIES.contains(name)),
-        );
-    }
-    // What a lease channel can do here: the Mac's offer narrowed by the token's pool.
-    // Adb, commands and egress are Android's alone, and a lab phone's hold has no channel.
-    capabilities.extend(
-        host["lease_allow"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|_| !real)
-            .filter(|&name| {
-                !Feature::parse(name).is_some_and(Feature::is_android_only)
-                    || entry["platform"]
-                        .as_str()
-                        .is_some_and(|p| p.eq_ignore_ascii_case("android"))
-            }),
-    );
-    // Every device of a Mac gives H.264; another machine says it of its own.
-    let shown = capabilities.contains(&Feature::Screen.name());
-    let encodes = capabilities.contains(&SCREEN_H264);
-    if !shown {
-        capabilities.retain(|name| *name != SCREEN_H264);
-    } else if !encodes && host.get("system").is_none() {
-        capabilities.push(SCREEN_H264);
-    }
+    let capabilities = device_capabilities(host, entry, real);
     let mut summary = json!({
         "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),
         "revision": revision, "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
@@ -689,6 +637,26 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     } else {
         HashSet::new()
     };
+    // Only claims accept the suffix. An inspection has its own query and permissions.
+    let (query, filter) = if inspection.is_some() {
+        (request.uri().query(), Default::default())
+    } else {
+        match split_grant(request.uri().query()) {
+            Ok(parts) => parts,
+            Err(message) => return error(&shared, StatusCode::BAD_REQUEST, message),
+        }
+    };
+    if let Some(filter) = &filter {
+        if !flexible && !query.is_some_and(|query| query.starts_with("revision=")) {
+            return error(
+                &shared,
+                StatusCode::BAD_REQUEST,
+                "A filtered claim needs a revision.",
+            );
+        }
+        // A missing match counts as a stale submission in an automatic queue.
+        devices.retain(|target| filter.matches(&target.summary));
+    }
     let mut told = None;
     let (targets, wait, mode, mut seen) = if flexible {
         let mut modes = headers.get_all(AUTOMATIC_QUEUE_HEADER).iter();
@@ -697,7 +665,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             (Some(value), None) if value == "1" => QueueMode::Automatic,
             _ => return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue mode."),
         };
-        let query = request.uri().query().unwrap_or_default();
+        let query = query.unwrap_or_default();
         let Choices {
             mut targets,
             wait,
@@ -749,8 +717,8 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         if let Some(action) = inspection {
             return inspect::read(&shared, &hash, &target, action.to_owned(), request).await;
         }
-        let Some(wait) = wait_budget(request.uri().query(), &target.revision) else {
-            let stale = request.uri().query().is_some_and(|query| {
+        let Some(wait) = wait_budget(query, &target.revision) else {
+            let stale = query.is_some_and(|query| {
                 let first = query.split('&').next().unwrap_or_default();
                 first
                     .strip_prefix("revision=")
@@ -794,10 +762,13 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     };
     // The operator's program decides before the connection is accepted, while nothing is held or
     // waited for. The client's wait starts when it is done.
-    let requirements = json!({
+    let mut requirements = json!({
         "sessions": targets.iter().map(|target| &target.summary["sessionId"]).collect::<Vec<_>>(),
         "waitSeconds": wait.as_secs(),
     });
+    if let Some(filter) = &filter {
+        requirements["filters"] = filter.grant_fields().into();
+    }
     let asked = tokio::time::Instant::now();
     let admitting::Admitted {
         priority,
@@ -839,6 +810,14 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 .chain(extra.iter().filter_map(|slot| slot.get()))
         };
         let candidates = || all().map(Target::identity);
+        // Discovery, a late addition and dispatch must all agree on what the caller asked for.
+        let current = || {
+            let mut now = self::targets_of(&shared, &hash, real)?;
+            if let Some(filter) = &filter {
+                now.retain(|target| filter.matches(&target.summary));
+            }
+            Some(now)
+        };
         // The candidates, by place, that a change of tags took from the token meanwhile.
         let mut withdrawn = HashSet::new();
         let slot = shared.direct_holds.enter(&hash, deadline.is_some());
@@ -864,9 +843,10 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                         tell_ended(&mut client, &operator).await;
                         return;
                     }
-                    result = &mut waiting => break result,
-                    Ok(()) = tag_changes.changed() => {
-                        withdrawn = retagged::withdrawn(&shared, &hash, real, all());
+                    // A winning ticket drops all its siblings. Apply a pending withdrawal
+                    // first so a newly free device cannot cost the request its other places.
+                    Ok(()) = tag_changes.changed(), if tokio::time::Instant::now() < until => {
+                        withdrawn = retagged::withdrawn(&current().unwrap_or_default(), all());
                         for (place, target) in all().enumerate() {
                             if withdrawn.contains(&place) {
                                 waiting.remove(target.identity());
@@ -874,6 +854,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                         }
                         continue;
                     }
+                    result = &mut waiting => break result,
                     _ = tokio::time::sleep(Duration::from_secs(2)), if refresh => {}
                 }
                 // No concurrent dispatch during the exchange. A stalled peer
@@ -901,7 +882,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 {
                     return;
                 }
-                let Some(current) = self::targets_of(&shared, &hash, real) else {
+                let Some(current) = current() else {
                     return;
                 };
                 if let Some(target) = current.into_iter().find(|target| {
@@ -932,7 +913,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         }
         // The change may have come together with the grant, of which the Mac knows nothing yet.
         if tag_changes.has_changed().unwrap_or(false) {
-            withdrawn = retagged::withdrawn(&shared, &hash, real, all());
+            withdrawn = retagged::withdrawn(&current().unwrap_or_default(), all());
         }
         let admission = admission.and_then(|(index, lease)| {
             if withdrawn.contains(&index) {
@@ -975,10 +956,12 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                     (host, device, revision)
                 })
         };
-        let limit = |place: usize| {
-            all()
-                .nth(place)
-                .and_then(|target| shared.pool_limit(&target.host))
+        let grant = |place: usize| {
+            let target = all().nth(place).ok_or(CircuitError::NotConnected)?;
+            Ok(crate::fleet::DirectGrant {
+                limit: shared.pool_limit(&target.host),
+                filter: filter.as_ref().map(|filter| (hash.as_str(), filter)),
+            })
         };
         let opened = tokio::select! {
             biased;
@@ -991,7 +974,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 tell_ended(&mut client, &operator).await;
                 return;
             }
-            result = lease.open_selected(index, offered(), flexible, deadline, limit, |place, lease| {
+            result = lease.open_selected(index, offered(), flexible, deadline, grant, |place, lease| {
                 let (Some(holding), Some(target)) = (&holding, all().nth(place)) else {
                     return;
                 };

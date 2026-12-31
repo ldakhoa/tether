@@ -2012,6 +2012,7 @@ fn connect(
         return Err(choosing::too_old("--booking-meta"));
     }
     let mut criteria = None;
+    let mut pinned_filters = Map::new();
     let mut pinned_require = None;
     let (target, booking_id, existing) = if let Some(booking) = parsed.value("booking") {
         for option in choosing::NAMES.iter().copied().chain([
@@ -2082,6 +2083,27 @@ fn connect(
                 if physical {
                     refuse_unbooked(parsed)?;
                 }
+                let fields = ["pool", "capabilities", "model"]
+                    .into_iter()
+                    .filter_map(|name| Some((name.to_owned(), json!(parsed.value(name)?))))
+                    .collect();
+                let filter =
+                    tether_hub_link::device_filter::DeviceFilter::parse(&fields).map_err(usage)?;
+                pinned_filters = if physical {
+                    filter.pinned_fields()
+                } else {
+                    filter.named_booking_fields()
+                };
+                if physical && pinned_filters.contains_key("model") {
+                    return Err(usage(
+                        "A direct --physical claim cannot recheck a measured --model key. This check requires a booking.",
+                    ));
+                }
+                if physical && !pinned_filters.is_empty() {
+                    return Err(usage(
+                        "A direct --physical claim cannot recheck the requested --capabilities. This check requires a booking.",
+                    ));
+                }
                 // Tags and pool declarations can change without a new revision. Use the same
                 // checked combination of --tag and --require as a booking by match.
                 pinned_require = choosing::criteria(parsed, physical).map_err(usage)?.require;
@@ -2106,6 +2128,7 @@ fn connect(
         revision: target["revision"].as_str().unwrap_or_default().to_owned(),
         booking_id: booking_id.clone(),
         criteria,
+        pinned_filters,
         pinned_require,
         service_tier: tier.as_ref().map(choosing::asked_tier),
         label: label.map(str::to_owned),
@@ -2274,6 +2297,11 @@ fn book(
 /// What only a booking has. A lab phone the caller named, or one of a hub that books virtual
 /// devices only, is claimed without one.
 fn refuse_unbooked(parsed: &Parsed) -> Result<(), Problem> {
+    if parsed.value("pool").is_some() {
+        return Err(usage(
+            "A direct --physical claim cannot recheck --pool. A phone named by --session or --device is held directly. This check requires a booking.",
+        ));
+    }
     if parsed.value("require").is_some() || parsed.value("tag").is_some() {
         return Err(usage(
             "A direct --physical claim cannot recheck --tag or --require. If any matching phone is acceptable, use a hub that books lab phones and leave out --session and --device.",
@@ -2486,6 +2514,13 @@ fn select(client: &HttpClient, parsed: &Parsed, asked_wait: Option<u64>) -> Resu
         return Err(usage(
             "Several fleet devices have that name. Use --session.",
         ));
+    }
+    // Discovery accepts a model label that spells a key. As at grant, a
+    // booking for a key needs the measurement, even when the session is pinned.
+    if filters.contains_key("model") {
+        let asked =
+            tether_hub_link::device_filter::DeviceFilter::for_booking(&filters).map_err(usage)?;
+        candidates.retain(|row| asked.matches(row));
     }
     let busy = |row: &Value| row["busy"] == true || row["hostOverLimit"] == true;
     candidates.sort_by_key(|row| {

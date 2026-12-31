@@ -182,8 +182,25 @@ async fn refused(hold: &mut Hold, arguments: Value) -> String {
 #[tokio::test]
 async fn a_save_ends_the_hold_and_the_receipt_says_how_it_ended() {
     let lab = Lab::new("save-ends", json!(["files", "baselines"]), None).await;
-    assert_eq!(lab.device().await["saveBaseline"], true);
-    let (id, mut hold) = lab.hold(None).await;
+    eventually("the worker reports its baseline", async || {
+        lab.device().await["baseline"]["version"] == 2
+    })
+    .await;
+    let row = lab.device().await;
+    assert_eq!(row["saveBaseline"], true);
+    let id = booking();
+    let pin = json!({"sessionId":row["sessionId"],"revision":row["revision"],
+                     "filters":{"baseline":"shop@2"}});
+    ok(lab.setup.ask(&id, pin.clone()).await);
+    let got = lab.setup.reserved(&id).await;
+    assert_eq!(got["device"]["baselineId"], "shop@2");
+    let again = ok(lab.setup.ask(&id, pin).await);
+    assert_eq!(again["device"]["baselineId"], "shop@2");
+    let mut hold = lab
+        .setup
+        .connect(&attach(&id, &got), &lab.setup.key)
+        .await
+        .unwrap();
     assert_eq!(lab.receipt(&id).await.get("baseline"), None);
 
     // The Mac's own refusal reaches the caller, and leaves no trace.
@@ -204,6 +221,7 @@ async fn a_save_ends_the_hold_and_the_receipt_says_how_it_ended() {
     assert_eq!(asked.len(), 2);
     assert_ne!(asked[0].1, asked[1].1, "each request has its own id");
     let receipt = lab.receipt(&id).await;
+    assert_eq!(receipt["device"]["baselineId"], "shop@2");
     assert_eq!(
         receipt["baseline"],
         json!({"asked": "shop@3", "state": "saving"})
@@ -218,6 +236,7 @@ async fn a_save_ends_the_hold_and_the_receipt_says_how_it_ended() {
             receipt["baseline"]["state"] != "saving"
         })
         .await;
+    assert_eq!(done["device"]["baselineId"], "shop@2");
     assert_eq!(
         done["baseline"],
         json!({"asked": "shop@3", "state": "saved", "digest": "ab".repeat(32)})

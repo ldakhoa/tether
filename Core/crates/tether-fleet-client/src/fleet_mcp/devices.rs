@@ -16,6 +16,7 @@ use tether_hub_link::agent::{
     send, with_deadline,
 };
 use tether_hub_link::agent_label::AgentLabel;
+use tether_hub_link::device_filter::append_grant;
 use tether_hub_link::dial::{DialError, Dialer, HubStream, LONGEST_WAIT_SECONDS, MAX_POOL_TARGETS};
 use tether_hub_link::metadata;
 use tether_hub_link::refusal::{self, Code, Refusal};
@@ -1814,7 +1815,7 @@ impl Devices {
                 _ => dialer.clone(),
             };
             let queue = queue.filter(|seconds| *seconds > 0);
-            return Connection::open_queued(&dialer, token, id, revision, queue).await;
+            return Connection::open_queued(&dialer, token, id, revision, queue, &Map::new()).await;
         }
         let choices = alternatives(id, request).ok_or("Invalid alternative device.")?;
         let wait = queue.ok_or("Missing wait.")?;
@@ -1828,7 +1829,7 @@ impl Devices {
         } else {
             dialer.clone()
         };
-        Connection::open_any(&dialer, token, &choices, wait, async || None)
+        Connection::open_any(&dialer, token, &choices, wait, &Map::new(), async || None)
             .await?
             .map(|(connection, _, _)| connection)
             .ok_or_else(|| LOST.into())
@@ -2177,8 +2178,17 @@ impl Connection {
         token: &str,
         id: &str,
         revision: Option<&str>,
+        filters: &Map<String, Value>,
     ) -> Result<Self, OpenError> {
-        Self::open_queued(&dialer.clone().without_wait(), token, id, revision, None).await
+        Self::open_queued(
+            &dialer.clone().without_wait(),
+            token,
+            id,
+            revision,
+            None,
+            filters,
+        )
+        .await
     }
 
     /// None requires a hub proof that no candidate reached dispatch.
@@ -2187,6 +2197,7 @@ impl Connection {
         token: &str,
         choices: &[(&str, &str)],
         budget: QueueWait,
+        filters: &Map<String, Value>,
         mut refresh: impl AsyncFnMut() -> Option<(String, String)>,
     ) -> Result<Option<(Self, usize, bool)>, OpenError> {
         let wait = match budget {
@@ -2216,6 +2227,7 @@ impl Connection {
             }
             path.push_str(&format!("&candidate={id}.{revision}"));
         }
+        append_grant(&mut path, filters)?;
         let queued = match budget {
             QueueWait::Explicit(_) | QueueWait::Warm(_) => None,
             QueueWait::Automatic(expires) => Some(expires),
@@ -2299,6 +2311,7 @@ impl Connection {
         id: &str,
         revision: Option<&str>,
         queue: Option<u64>,
+        filters: &Map<String, Value>,
     ) -> Result<Self, OpenError> {
         if queue.is_some_and(|n| revision.is_none() || !(1..=LONGEST_WAIT_SECONDS).contains(&n)) {
             return Err("Waiting requires a revision and 1 to 3600 seconds.".into());
@@ -2315,6 +2328,7 @@ impl Connection {
                 path.push_str(&seconds.to_string());
             }
         }
+        append_grant(&mut path, filters)?;
         Self::open_path(dialer, token, id, revision, &path).await
     }
 

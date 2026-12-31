@@ -310,7 +310,7 @@ async fn only_unsent_flexible_opens_can_change_macs() {
             choices(),
             flexible.is_some(),
             deadline,
-            |_| None,
+            |_| Ok(DirectGrant::default()),
             |_, _| {},
         ));
         if flexible == Some(3) {
@@ -1096,7 +1096,7 @@ async fn identity_loss_before_dispatch_redirects_only_flexible_requests() {
             choices.into_iter(),
             flexible,
             deadline,
-            |_| None,
+            |_| Ok(DirectGrant::default()),
             |_, _| {},
         ));
         if flexible {
@@ -1110,6 +1110,417 @@ async fn identity_loss_before_dispatch_redirects_only_flexible_requests() {
         }
         assert!(first.try_recv().is_err());
     }
+}
+
+#[tokio::test]
+async fn a_filtered_open_checks_every_fallback_and_never_redirects_a_pin() {
+    use super::lab_tests::{connect_with_id, lab_features, lab_hub, row};
+    use futures_util::FutureExt;
+    use serde_json::json;
+    use tether_hub_link::device_filter::DeviceFilter;
+
+    let hub = lab_hub(None);
+    let shared = &hub.shared;
+    let owner = shared.device_principal(&hub.hash).unwrap();
+    let ids = ["first", "second", "third"];
+    let rows = ids.map(|id| {
+        let mut device = row(id, "simulator", None);
+        device.tags.push("ci".into());
+        device.traits.form = Some("phone".into());
+        device
+    });
+    let features = HostFeatures {
+        traits: true,
+        ..lab_features()
+    };
+    let (mut mac, connection) = connect_with_id(&hub, features, rows.to_vec());
+    let revisions = lock(&shared.hosts)[&hub.mac].agent_revisions.clone();
+    let choices = ids.map(|id| (hub.mac.as_str(), id, revisions[id].as_str()));
+    let fields = json!({"tag":"ci", "form":"phone"});
+    let filter = DeviceFilter::parse_grant(fields.as_object().unwrap()).unwrap();
+
+    for flexible in [false, true] {
+        shared.set_devices(&hub.mac, connection, rows.to_vec());
+        let lease = shared
+            .reserve_agent_for(&hub.mac, ids[0], &revisions[ids[0]], Some(&owner))
+            .unwrap();
+        let mut open = Box::pin(lease.open_selected(
+            0,
+            choices.into_iter(),
+            flexible,
+            Some(tokio::time::Instant::now() + Duration::from_secs(30)),
+            |i| {
+                assert!(flexible || i == 0);
+                let limit = shared.pool_limit(&hub.mac);
+                // Between the last look and the send, two devices lose a requirement. The
+                // third changes only its power state. None of the revisions change.
+                if i == 0 {
+                    let listing = shared.agent_listing(&hub.hash);
+                    assert!(
+                        listing[0]["devices"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .all(|row| filter.matches_statement(row))
+                    );
+                    let mut changed = rows.to_vec();
+                    changed[0].tags.clear();
+                    changed[1].traits.form = None;
+                    changed[2].state = "shutdown".into();
+                    shared.set_devices(&hub.mac, connection, changed);
+                    assert_eq!(lock(&shared.hosts)[&hub.mac].agent_revisions, revisions);
+                }
+                Ok(DirectGrant {
+                    limit,
+                    filter: Some((&hub.hash, &filter)),
+                })
+            },
+            |i, _| assert_eq!(i, 2),
+        ));
+        if flexible {
+            assert!(open.as_mut().now_or_never().is_none());
+            let HubMessage::OpenAgentCircuit {
+                circuit, device, ..
+            } = mac.try_recv().unwrap()
+            else {
+                panic!("only the third device should receive the claim");
+            };
+            assert_eq!(device, ids[2]);
+            drop(shared.claim_circuit(&circuit, &hub.mac).unwrap());
+        }
+        assert!(matches!(open.await, Err(CircuitError::NotConnected)));
+        assert!(mac.try_recv().is_err());
+        assert!(lock(&shared.hosts)[&hub.mac].agent_leases.is_empty());
+        assert!(lock(&shared.circuits).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_filtered_dispatch_rechecks_hub_tags_and_pool_rules_before_sending() {
+    use super::lab_tests::{connect, lab_features, lab_hub, row};
+    use crate::device_tags::HubTags;
+    use serde_json::{Value, json};
+    use tether_hub_link::device_filter::DeviceFilter;
+
+    let hub = lab_hub(Some(&|mac, token| {
+        json!({
+            "pools": [{"mac":mac, "mode":"agents_only", "tokens":[token]}],
+            "names":{"mobile":[mac]}
+        })
+    }));
+    let shared = &hub.shared;
+    let owner = shared.device_principal(&hub.hash).unwrap();
+    let device = row("one", "simulator", None);
+    let mut mac = connect(&hub, lab_features(), vec![device.clone()]);
+    let revision = lock(&shared.hosts)[&hub.mac].agent_revisions[&device.id].clone();
+    let fields = json!({"tag":"ci","pool":"mobile"});
+    let filter = DeviceFilter::parse_grant(fields.as_object().unwrap()).unwrap();
+    let tag = |enabled, mac: &mut mpsc::Receiver<HubMessage>| {
+        shared
+            .state
+            .update(|fleet| {
+                let tags = &mut fleet.hosts[0].device_tags;
+                if enabled {
+                    tags.insert(
+                        device.id.clone(),
+                        HubTags::new(vec!["ci".into()], Some(&device)),
+                    );
+                } else {
+                    tags.remove(&device.id);
+                }
+                Ok::<_, std::io::Error>(())
+            })
+            .unwrap();
+        shared.refresh();
+        // This host keeps sessions. Each roster update sends a membership notice.
+        assert!(matches!(mac.try_recv(), Ok(HubMessage::Members { .. })));
+    };
+    let path = shared.state.path().join("device-pools.json");
+    let original: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let apply = |policy: &Value| {
+        let before = shared.pool_rules();
+        std::fs::write(&path, policy.to_string()).unwrap();
+        shared.follow_pools();
+        assert_ne!(shared.pool_rules(), before);
+    };
+    let reserve = || {
+        let listing = shared.agent_listing(&hub.hash);
+        let mut shown = listing[0]["devices"][0].clone();
+        shown["pools"] = listing[0]["pools"].clone();
+        assert!(filter.matches_statement(&shown));
+        shared
+            .reserve_agent_for(&hub.mac, &device.id, &revision, Some(&owner))
+            .unwrap()
+    };
+    let dispatch = |lease: &AgentLease<'_>| {
+        let grant = DirectGrant {
+            limit: None,
+            filter: Some((&hub.hash, &filter)),
+        };
+        shared.dispatch_grant(&hub.mac, Some(lease), None, grant)
+    };
+
+    tag(true, &mut mac);
+    let lease = reserve();
+    tag(false, &mut mac);
+    assert!(matches!(dispatch(&lease), Err(CircuitError::NotConnected)));
+    drop(lease);
+    tag(true, &mut mac);
+
+    for change in ["name", "access", "limit"] {
+        let lease = reserve();
+        let mut policy = original.clone();
+        match change {
+            "name" => policy["names"] = json!({}),
+            "access" => policy["pools"][0]["tokens"] = json!([]),
+            _ => policy["pools"][0]["max_lease_seconds"] = json!(300),
+        }
+        apply(&policy);
+        assert!(
+            matches!(dispatch(&lease), Err(CircuitError::NotConnected)),
+            "{change}"
+        );
+        drop(lease);
+        apply(&original);
+    }
+    assert!(mac.try_recv().is_err());
+    assert!(lock(&shared.circuits).is_empty());
+
+    // The name and the tag still fit after a change to channel permissions. This new hold
+    // keeps the rules in force at dispatch, even if the operator changes them again.
+    let lease = reserve();
+    let mut narrowed = original.clone();
+    narrowed["pools"][0]["allow"] = json!([]);
+    apply(&narrowed);
+    let rules = shared.pools();
+    let wait = dispatch(&lease).unwrap();
+    assert!(matches!(
+        mac.try_recv(),
+        Ok(HubMessage::OpenAgentCircuit { .. })
+    ));
+    apply(&original);
+    tag(false, &mut mac);
+    assert!(!lease.disconnected.is_cancelled());
+    let held = shared.rules_of(&lock(&shared.hosts)[&hub.mac], &device.id);
+    assert!(Arc::ptr_eq(&rules, &held));
+    drop(wait);
+}
+
+#[tokio::test]
+async fn a_filtered_dispatch_rechecks_capabilities_after_pool_changes() {
+    use super::lab_tests::{connect, lab_features, lab_hub, row};
+    use serde_json::{Value, json};
+    use tether_hub_link::system::HostSystem;
+
+    let hub = lab_hub(Some(&|mac, token| {
+        json!([{
+            "mac":mac, "mode":"single_use", "tokens":[token]
+        }])
+    }));
+    let shared = &hub.shared;
+    let owner = shared.device_principal(&hub.hash).unwrap();
+    let mut device = row("one", "emulator", None);
+    device.platform = "android".into();
+    device.capabilities.insert("touch");
+    device.capabilities.insert("screen_h264");
+    let features = HostFeatures {
+        system: HostSystem::LinuxX86,
+        single_use: true,
+        disconnect_grace: true,
+        lease_ports: true,
+        lease_port_list: true,
+        lease_screen: true,
+        lease_egress: true,
+        ..lab_features()
+    };
+    let mut mac = connect(&hub, features, vec![device]);
+    let revision = lock(&shared.hosts)[&hub.mac].agent_revisions["one"].clone();
+    let reserve = || {
+        shared
+            .reserve_agent_for(&hub.mac, "one", &revision, Some(&owner))
+            .unwrap()
+    };
+    let dispatch = |lease: &AgentLease<'_>, required: &str| {
+        let fields = json!({"capabilities":required});
+        let filter = DeviceFilter::parse(fields.as_object().unwrap()).unwrap();
+        shared.dispatch_grant(
+            &hub.mac,
+            Some(lease),
+            None,
+            DirectGrant {
+                limit: None,
+                filter: Some((&hub.hash, &filter)),
+            },
+        )
+    };
+    let path = shared.state.path().join("device-pools.json");
+    let mut policy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for (required, channel, field, change) in [
+        ("egress", "egress", "limits", json!({"ports":[8081]})),
+        ("screen_h264", "screen", "allow", json!(["ports"])),
+    ] {
+        // Egress needs more than a list of ports. H.264 needs an allowed screen socket
+        // even on a device which explicitly advertised its encoder.
+        let listed = shared.agent_listing(&hub.hash);
+        assert!(
+            listed[0]["lease_allow"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(channel))
+        );
+        let lease = reserve();
+        policy[0][field] = change;
+        std::fs::write(&path, policy.to_string()).unwrap();
+        shared.follow_pools();
+        assert_eq!(
+            lock(&shared.hosts)[&hub.mac].agent_revisions["one"],
+            revision
+        );
+        assert!(
+            matches!(dispatch(&lease, required), Err(CircuitError::NotConnected)),
+            "{required}"
+        );
+        assert!(mac.try_recv().is_err());
+        assert!(lock(&shared.circuits).is_empty());
+    }
+
+    let lease = reserve();
+    let _wait = dispatch(
+        &lease,
+        "agents_only,single_use,disconnect_grace,touch,ports",
+    )
+    .unwrap();
+    assert!(matches!(
+        mac.try_recv(),
+        Ok(HubMessage::OpenAgentCircuit { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_grant_uses_the_devices_platform_and_the_hosts_encoder_evidence() {
+    use super::lab_tests::{connect, lab_features, lab_hub, row};
+    use serde_json::json;
+    use tether_hub_link::system::HostSystem;
+
+    for (system, kind, platform, expected) in [
+        (
+            HostSystem::Mac,
+            "simulator",
+            "iOS",
+            json!([
+                "agents_only",
+                "single_use",
+                "ports",
+                "screen",
+                "screen_h264"
+            ]),
+        ),
+        (
+            HostSystem::LinuxX86,
+            "emulator",
+            "android",
+            json!([
+                "agents_only",
+                "single_use",
+                "ports",
+                "adb",
+                "commands",
+                "screen",
+                "egress"
+            ]),
+        ),
+    ] {
+        let hub = lab_hub(None);
+        let shared = &hub.shared;
+        let owner = shared.device_principal(&hub.hash).unwrap();
+        let mut device = row("one", kind, None);
+        device.platform = platform.into();
+        let features = HostFeatures {
+            system,
+            single_use: true,
+            lease_ports: true,
+            lease_adb: true,
+            lease_commands: true,
+            lease_egress: true,
+            lease_screen: true,
+            ..lab_features()
+        };
+        let mut mac = connect(&hub, features, vec![device]);
+        let revision = lock(&shared.hosts)[&hub.mac].agent_revisions["one"].clone();
+        let lease = shared
+            .reserve_agent_for(&hub.mac, "one", &revision, Some(&owner))
+            .unwrap();
+        let statement = lease
+            .commit_grant(&hub.hash, |row, _| Ok(row.clone()))
+            .unwrap();
+        assert_eq!(statement["revision"], revision);
+        assert_eq!(statement["capabilities"], expected);
+        assert!(mac.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn only_the_original_booking_can_commit_and_keep_the_current_rules() {
+    use super::lab_tests::{connect, lab_features, lab_hub, row};
+    use serde_json::{Value, json};
+
+    let hub = lab_hub(Some(
+        &|mac, token| json!({"pools": [{"mac":mac, "mode":"agents_only", "tokens":[token]}]}),
+    ));
+    let shared = &hub.shared;
+    let owner = shared.device_principal(&hub.hash).unwrap();
+    let mut device = row("one", "simulator", None);
+    device.traits.model_key = Some("apple/iphone-18".into());
+    let features = HostFeatures {
+        traits: true,
+        ..lab_features()
+    };
+    let mut mac = connect(&hub, features, vec![device]);
+    let revision = lock(&shared.hosts)[&hub.mac].agent_revisions["one"].clone();
+    let reserve = |owner: &str| {
+        shared
+            .reserve_agent_for(&hub.mac, "one", &revision, Some(owner))
+            .unwrap()
+    };
+    let held_rules = || shared.rules_of(&lock(&shared.hosts)[&hub.mac], "one");
+    let refused = |lease: &AgentLease<'_>| {
+        assert_eq!(
+            lease.commit_grant::<()>(&hub.hash, |_, _| panic!("stale reservation")),
+            Err(Code::PoolRefused)
+        );
+    };
+
+    refused(&reserve("another"));
+    let stale = reserve(&owner);
+    drop(stale.keep(shared.clone()));
+    let lease = reserve(&owner);
+    refused(&stale);
+    drop(stale);
+
+    let initial = held_rules();
+    let path = shared.state.path().join("device-pools.json");
+    let mut policy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    policy["pools"][0]["max_lease_seconds"] = json!(30);
+    std::fs::write(&path, policy.to_string()).unwrap();
+    shared.follow_pools();
+    let current = shared.pools();
+    assert!(!Arc::ptr_eq(&initial, &current));
+    assert_eq!(
+        lease.commit_grant::<()>(&hub.hash, |_, _| Err(Code::Requirements)),
+        Err(Code::Requirements)
+    );
+    assert!(Arc::ptr_eq(&held_rules(), &initial));
+    let limit = lease.commit_grant(&hub.hash, |row, limit| {
+        assert_eq!(row["traits"], json!({"modelKey":"apple/iphone-18"}));
+        assert_eq!(row["lab"], Value::Null);
+        assert_eq!(row["declared"], Value::Null);
+        Ok(limit)
+    });
+    assert_eq!(limit, Ok(Some(Duration::from_secs(30))));
+    assert!(Arc::ptr_eq(&held_rules(), &current));
+    assert!(mac.try_recv().is_err());
+    drop(lease);
+    assert!(lock(&shared.hosts)[&hub.mac].agent_leases.is_empty());
 }
 
 #[tokio::test]
@@ -1761,7 +2172,12 @@ async fn slow_claim_uses_reselected_host_limit_and_never_replays() {
         choices.into_iter(),
         true,
         Some(deadline),
-        |i| Some(Duration::from_secs([1, 3, 9][i])),
+        |i| {
+            Ok(DirectGrant {
+                limit: Some(Duration::from_secs([1, 3, 9][i])),
+                filter: None,
+            })
+        },
         |i, lease| {
             assert_eq!(
                 lease.expires_at,
@@ -2042,7 +2458,7 @@ async fn pending_circuit_rejects_changed_device_or_new_owner_before_the_waiter_r
             choices.into_iter(),
             true,
             Some(deadline),
-            |_| None,
+            |_| Ok(DirectGrant::default()),
             |_, _| {},
         ));
         assert!(open.as_mut().now_or_never().is_none());
@@ -2085,6 +2501,112 @@ async fn pending_circuit_rejects_changed_device_or_new_owner_before_the_waiter_r
         assert!(shared.control_current("one", connection, &first.try_recv().unwrap()));
         assert!(shared.claim_circuit(&fresh.circuit, "one").is_ok());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn booking_circuit_claim_must_beat_the_initial_lease_even_when_renewable() {
+    use tokio::time::{Instant, advance};
+
+    for timely in [true, false] {
+        let (_folder, shared) = agent_hub();
+        let (mut receiver, revisions) = agent_host(&shared, "one");
+        let mut lease = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+        let start = Instant::now();
+        lease.expires_at = Some(start + Duration::from_secs(30));
+        let (renew, initial) = tokio::sync::watch::channel(start + Duration::from_secs(1));
+        lease.booking_deadline = Some(initial);
+        let wait = lease.dispatch(None).unwrap();
+        let open = receiver.try_recv().unwrap();
+        let current = || shared.control_current("one", lease.connection, &open);
+        advance(Duration::from_millis(999)).await;
+        assert!(current());
+        if timely {
+            assert!(shared.claim_circuit(&wait.circuit, "one").is_ok());
+            assert!(!current());
+            drop(wait);
+            // Model a renewal after attachment. A running lease follows the new end.
+            renew.send(start + Duration::from_secs(2)).unwrap();
+            advance(Duration::from_millis(1)).await;
+            assert!(!lease.expired());
+            advance(Duration::from_secs(1)).await;
+            assert!(lease.expired());
+        } else {
+            // The Mac races the expiry task and the unpolled circuit wait.
+            advance(Duration::from_millis(1)).await;
+            assert!(lease.expired());
+            assert!(!current());
+            assert!(matches!(
+                shared.claim_circuit(&wait.circuit, "one"),
+                Err(CircuitError::Unknown)
+            ));
+            assert!(matches!(wait.receive().await, Err(CircuitError::TimedOut)));
+        }
+        assert!(receiver.try_recv().is_err());
+        assert!(lock(&shared.circuits).is_empty());
+        assert_eq!(lock(&shared.hosts)["one"].pending_circuits, 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_booking_needs_release_evidence_only_after_the_open_is_sent() {
+    use tokio::time::{Instant, advance};
+
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, revisions) = agent_host(&shared, "one");
+    for (expired, closed) in [(true, false), (false, false), (false, true)] {
+        let mut lease = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+        let release = Arc::new(Release::default());
+        lease.release = Some(release.clone());
+        let (_renew, initial) =
+            tokio::sync::watch::channel(Instant::now() + Duration::from_secs(1));
+        lease.booking_deadline = Some(initial);
+        if expired {
+            advance(Duration::from_secs(1)).await;
+        }
+        if closed {
+            receiver.close();
+        }
+        let sent = lease.dispatch(None);
+        if expired || closed {
+            let reason = if expired {
+                CircuitError::TimedOut
+            } else {
+                CircuitError::Busy
+            };
+            assert_eq!(sent.err(), Some(reason));
+            assert!(release.connection.get().is_none());
+            assert!(receiver.try_recv().is_err());
+        } else {
+            // An unclaimed open can still have reached the Mac.
+            let wait = sent.unwrap();
+            assert_eq!(release.connection.get(), Some(&lease.connection));
+            assert!(matches!(
+                receiver.try_recv(),
+                Ok(HubMessage::OpenAgentCircuit { .. })
+            ));
+            drop(wait);
+        }
+        assert!(lock(&shared.circuits).is_empty());
+        assert_eq!(lock(&shared.hosts)["one"].pending_circuits, 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn booking_circuit_never_dispatches_after_the_initial_lease_expires() {
+    use tokio::time::{Instant, advance};
+
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, revisions) = agent_host(&shared, "one");
+    let mut lease = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    let start = Instant::now();
+    lease.expires_at = Some(start + Duration::from_secs(30));
+    let (_renew, initial) = tokio::sync::watch::channel(start + Duration::from_secs(1));
+    lease.booking_deadline = Some(initial);
+    advance(Duration::from_secs(1)).await;
+    assert!(matches!(lease.dispatch(None), Err(CircuitError::TimedOut)));
+    assert!(receiver.try_recv().is_err());
+    assert!(lock(&shared.circuits).is_empty());
+    assert_eq!(lock(&shared.hosts)["one"].pending_circuits, 0);
 }
 
 #[tokio::test(start_paused = true)]

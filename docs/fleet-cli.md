@@ -668,7 +668,10 @@ tether-fleet flow run flows/*.yaml --parallel 2 --platform android --capabilitie
 
 Both filters require an updated Mac and hub that advertise the policy and
 a device revision. A Mac switching modes must reconnect, invalidating the
-old revision. These are operator-reported policies. They do not attest to
+old revision. If a named booking waits for the same simulator or emulator to return,
+the hub checks the requested host capabilities again. A booking that requires
+`agents_only` cannot continue on a Mac that returns in shared mode.
+These are operator-reported policies. They do not attest to
 the Mac's integrity or restrict who can claim a worker. Configure [device pools](fleet-device-control.md#restrict-device-control-by-pool) to limit
 each credential. Without a filter, all compatible targets permitted by the hub remain eligible. A single lease
 can run several files. For isolation between files, add
@@ -1215,8 +1218,30 @@ Macs where possible. It uses reported host names as scheduling hints.
 Only the selected device ID and revision identify a target. With a
 current hub, a worker can also try up to four more idle devices while it waits.
 These extra candidates never take queue slots or bypass an earlier waiter.
-The hub
-checks the latest CPU and memory report at allocation and again before
+
+When you give `flow run` or `device connect` a model key such as
+`--model apple/iphone-17-pro`, the host must report that key. A device can
+appear in the list by label alone and still be ineligible for the claim.
+A display name such as `--model "iPhone 17 Pro"` still matches by label.
+
+For `--pool` and `--tag`, the runner sends the list filters with the claim.
+It also sends measured model keys and capability requirements that
+can change with the pool or an ABI update. When you request a baseline by name,
+the flow runner selects the newest version that fits the request, including any
+local Mac and service tier you specified. A busy device still counts when choosing
+that version. The runner sends the exact version with the request. A queue refresh
+cannot move the run to a newer version. To choose again, start a new run.
+
+For a disposable flow with `--retention none`, the reservation must confirm one
+of the selected device IDs and its revision, as well as the retention request.
+If the hub reports a different starting baseline, the runner cancels its booking
+before attaching.
+
+An updated hub checks every candidate again before handing it to the worker, including
+when the job asks for `--retention none`. If an older hub refuses a filtered claim, update the hub
+and check the list before starting a new job. Keep the original constraints.
+
+The hub checks the latest CPU and memory report at allocation and again before
 requesting the Mac connection. An over-limit candidate can wait while
 another eligible candidate wins. If all tickets disappear and the hub
 confirms it never dispatched the claim, an automatic worker can discover
@@ -2003,6 +2028,9 @@ or the hub's `queue-wait` allows it. `--boot` boots a device that is shut down. 
 one that runs in another tier. `--label` says what the hold is for. `--retention none` takes only a
 device that is deleted afterwards and
 [keeps nothing of it](fleet-disposable-workers.md#book-a-device-that-leaves-nothing-behind).
+The client cancels its own booking if the hub does not confirm this retention request.
+For an existing `--booking`, any session or revision the hub reports must agree with a
+pin you provide. A mismatch leaves that booking with its owner.
 `--create` has a Mac [make a device](#have-a-device-made) when none fits, and `--allow-download` lets it
 [install the system](#have-a-missing-system-installed) for that. To attach a reservation you made
 with `bookings create`, or one that was [handed over](#hand-a-booking-over) with its secret in

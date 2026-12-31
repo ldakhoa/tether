@@ -163,6 +163,89 @@ async fn a_mac_that_left_is_away_and_a_booking_can_wait_for_it() {
 }
 
 #[tokio::test]
+async fn a_named_booking_rechecks_agents_only_when_the_same_mac_returns() {
+    let mut fleet = Fleet::start("away-mode").await;
+    let admin = admin(&fleet).await;
+    let key = token(&fleet, &admin, true).await;
+    let client = Client {
+        fleet: &fleet,
+        bearer: format!("Bearer {key}"),
+    };
+    let page = PageServer::start("mac").await;
+    let host = fleet.add_mac("Agents");
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let connect = async |dedicated: bool, probe: Arc<Inspection>| {
+        let actions = TestMac {
+            dedicated,
+            inspection: Some(probe),
+            ..Default::default()
+        };
+        fleet
+            .connect_configured(&host, &page, Arc::new(actions), |config| {
+                config.sessions = true
+            })
+            .await
+    };
+    let agents_only = |row: &Value| {
+        row["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("agents_only"))
+    };
+    let mut mac = connect(true, Arc::default()).await;
+    for (number, dedicated) in [(1, true), (2, false)] {
+        let row = client.row("simulator").await;
+        assert!(agents_only(&row));
+        mac.stop().await;
+        eventually("the selected Mac is away", async || {
+            ok(client.get(&pinned(&row)).await)["items"][0]["reason"] == "host_offline"
+        })
+        .await;
+        let request = id(0, number);
+        let mut body = select(&row, 60);
+        body["filters"] = json!({"capabilities":"agents_only"});
+        ok(client.post(&booking(&request), body).await);
+        assert_eq!(
+            client.until(&request, "pending").await["code"],
+            "host_offline"
+        );
+
+        // The same token and device return. This hub permits both modes.
+        let probe = Arc::new(Inspection::default());
+        probe.skip_next_open.store(!dedicated, Ordering::SeqCst);
+        mac = connect(dedicated, probe.clone()).await;
+        let current = client.row("simulator").await;
+        assert_eq!(current["sessionId"], row["sessionId"]);
+        assert_ne!(current["revision"], row["revision"]);
+        assert_eq!(agents_only(&current), dedicated);
+        let attach = super::choices::attach(&request, &row);
+        if dedicated {
+            let receipt = client.until(&request, "reserved").await;
+            assert_eq!(receipt["revision"], row["revision"]);
+            let mut hold = WsByteStream::new(dial.open(&attach, &key).await.unwrap());
+            assert!(matches!(
+                agent::receive(&mut hold, MAX_REPLY).await.unwrap(),
+                Reply::Ready
+            ));
+            assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+            ok(client
+                .post(&format!("{}/cancel", booking(&request)), json!({}))
+                .await);
+            client.until(&request, "cancelled").await;
+        } else {
+            let receipt = client.until(&request, "unavailable").await;
+            assert_eq!(receipt["code"], Code::Requirements.word());
+            assert!(dial.open(&attach, &key).await.is_err());
+            // Even an open that never reached claim would have consumed this flag.
+            assert!(probe.skip_next_open.load(Ordering::SeqCst));
+            assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
+        }
+    }
+    mac.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
 async fn a_platform_the_mac_lost_is_named_with_what_is_there_instead() {
     let mut fleet = Fleet::start("away-platform").await;
     let admin = admin(&fleet).await;

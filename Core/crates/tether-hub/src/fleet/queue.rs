@@ -293,15 +293,16 @@ impl<'a> AgentLease<'a> {
     /// the Mac sees it. Only try unused, immediately available alternatives
     /// from the original authorized list. Never requeue or retry a sent open.
     ///
+    /// `grant_for` supplies the limit and any filters to check at each dispatch.
     /// `sent` is told which candidate's Mac was asked, with its lease, in the same step and
     /// before anything can end this: from there on only that Mac knows whether its device is free.
-    pub(crate) async fn open_selected(
+    pub(crate) async fn open_selected<'g>(
         self,
         selected: usize,
         candidates: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
         flexible: bool,
         deadline: Option<Instant>,
-        limit_for: impl Fn(usize) -> Option<std::time::Duration>,
+        grant_for: impl Fn(usize) -> Result<super::DirectGrant<'g>, CircuitError>,
         sent: impl Fn(usize, &mut Self),
     ) -> Result<(usize, Self, super::Circuit, Option<bool>), CircuitError> {
         let shared = self.shared;
@@ -313,8 +314,11 @@ impl<'a> AgentLease<'a> {
                 return Err(CircuitError::QueueExpired);
             }
             // Only pre-dispatch refusal can start a new budget on another Mac.
-            lease.expires_at = limit_for(index).map(|limit| Instant::now() + limit);
-            let reason = match lease.dispatch(deadline) {
+            let dispatch = grant_for(index).and_then(|grant| {
+                lease.expires_at = grant.limit.map(|limit| Instant::now() + limit);
+                shared.dispatch_grant(lease.host, Some(&lease), deadline, grant)
+            });
+            let reason = match dispatch {
                 Ok(wait) => {
                     sent(index, &mut lease);
                     let cold = flexible.then_some(wait.cold);

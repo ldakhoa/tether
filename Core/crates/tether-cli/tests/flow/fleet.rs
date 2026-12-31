@@ -34,6 +34,8 @@ struct Hub {
     listed: std::sync::atomic::AtomicBool,
     devices: Vec<Value>,
     build: Value,
+    /// A synthetic reservation to check before the client can attach it.
+    reserved: Option<Value>,
     /// The `items` of the hub's launch defaults; none when null.
     launch_defaults: Value,
     /// Lists no launch defaults, and gives an app a variable from this launch on, counted from 1.
@@ -81,6 +83,7 @@ impl Default for Hub {
             edit_on_release: None,
             elements_in_holds: usize::MAX,
             build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
+            reserved: None,
             launch_defaults: Value::Null,
             variables_from: None,
             fails_with_variables: false,
@@ -155,10 +158,17 @@ impl Hub {
         .unwrap_or_else(|_| panic!("missing {action}"));
     }
 
-    async fn device(&self, socket: Socket, id: &str) {
-        let (id, revision) = id
-            .split_once("?revision=")
-            .map_or((id, None), |(id, value)| (id, Some(value)));
+    async fn device(&self, socket: Socket, path: &str) {
+        let pin = path.split_once("&filters=").map_or(path, |(pin, _)| pin);
+        // Pick the last offered candidate so the test also checks which worker gets the steps.
+        let queued = pin.rsplit_once("&candidate=");
+        let (id, revision) = if let Some((_, pair)) = queued {
+            let (id, revision) = pair.split_once('.').unwrap();
+            (id, Some(revision))
+        } else {
+            pin.split_once("?revision=")
+                .map_or((pin, None), |(id, value)| (id, Some(value)))
+        };
         // An already selected session must never be rebound to a later revision.
         let selected = self
             .initial
@@ -170,17 +180,51 @@ impl Hub {
         assert_eq!(revision, selected["revision"].as_str());
         let letter = &id[..1];
         let mut stream = WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
-        self.log(&format!("{letter}:hold"), Value::Null);
+        self.log(&format!("{letter}:hold"), json!(path));
         let denial = || Reply::Failed {
             message: self.refusal.into(),
         };
-        let first = if let Some(wait) = self.pressure(letter, "hold") {
+        if self.refuse == "ask_for_addition" && queued.is_some() {
+            agent::send(&mut stream, &Reply::QueueRefresh, agent::MAX_REPLY)
+                .await
+                .unwrap();
+            let addition: Option<(String, String)> =
+                agent::receive(&mut stream, 256).await.unwrap();
+            self.log("queue:added", json!(addition));
+        }
+        let first = if self.refuse == "withdraw_baseline" {
+            // The report changed while the device kept its revision. Check only what the
+            // actual claim asked the hub to check.
+            let (_, filter) = tether_hub_link::device_filter::split_grant(
+                path.split_once('?').map(|(_, query)| query),
+            )
+            .unwrap();
+            let now = self
+                .devices
+                .iter()
+                .find(|row| row["sessionId"] == id)
+                .unwrap();
+            if filter.is_some_and(|filter| !filter.matches(now)) {
+                denial()
+            } else {
+                Reply::Ready
+            }
+        } else if self.refuse == "retire_first" && letter == "A" && queued.is_some() {
+            Reply::QueueInvalidated
+        } else if let Some(wait) = self.pressure(letter, "hold") {
             wait
         } else if self.refuse == "hold"
             || (self.refuse == "first_hold" && letter == "A")
             || (self.refuse == "contested_pair" && matches!(letter, "A" | "B"))
         {
             denial()
+        } else if queued.is_some() {
+            Reply::Selected {
+                session: id.to_owned(),
+                revision: revision.unwrap().to_owned(),
+                cold: false,
+                routing: None,
+            }
         } else {
             Reply::Ready
         };
@@ -193,7 +237,7 @@ impl Hub {
                 gate.wait().await;
             }
         }
-        if !matches!(first, Reply::Ready) {
+        if !matches!(first, Reply::Ready | Reply::Selected { .. }) {
             return;
         }
         let mut gate = self.gate.as_ref();
@@ -524,7 +568,9 @@ impl Hub {
             return;
         }
         let (status, response) = if path == "/api/v1/token" {
-            let features = if self.booking_refusal.is_null() {
+            let features = if self.devices.iter().any(|row| row["keepsNothing"] == true) {
+                json!(["booking-retention"])
+            } else if self.booking_refusal.is_null() {
                 json!([])
             } else {
                 json!(["booking-match"])
@@ -536,11 +582,14 @@ impl Hub {
         } else if let Some(booking) = path.strip_prefix("/api/v1/bookings/") {
             if booking.ends_with("/cancel") {
                 (200, json!({"status":"cancelled"}))
+            } else if let Some(receipt) = &self.reserved {
+                (200, receipt.clone())
             } else if let Some(device) = self.devices.iter().find(|row| !self.used(row)) {
-                (
-                    200,
-                    json!({"status":"reserved","sessionId":device["sessionId"],"revision":device["revision"]}),
-                )
+                let mut receipt = json!({"status":"reserved","sessionId":device["sessionId"],"revision":device["revision"]});
+                if device["keepsNothing"] == true {
+                    receipt["retention"] = json!("none");
+                }
+                (200, receipt)
             } else {
                 (409, self.booking_refusal.clone())
             }
@@ -1659,6 +1708,66 @@ fn never_takes_over_or_guesses_a_target() {
     assert_eq!(trace.actions()[0], "D:hold");
 }
 
+const MODEL_KEY: &str = "apple/iphone-17-pro";
+
+fn model_devices() -> Hub {
+    let mut hub = disposables(&["A", "B"]);
+    hub.devices[0]["model"] = json!(MODEL_KEY);
+    hub.devices[1]["model"] = json!("iPhone 17 Pro");
+    hub.devices[1]["traits"] = json!({"modelKey": MODEL_KEY});
+    hub
+}
+
+#[test]
+fn grant_model_key_selects_only_the_measured_device() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let (ran, trace) = model_devices().run(&world, &["run.yml", "--model", MODEL_KEY], &[]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert_eq!(
+        trace.actions(),
+        ["B:hold", "B:check_flow", "B:go_back", "B:disconnect_device"]
+    );
+    let pin = format!("{}?revision={}", "B".repeat(43), "b".repeat(43));
+    assert_eq!(
+        trace.payload("B:hold"),
+        &json!(format!("{pin}&filters=1&model={MODEL_KEY}"))
+    );
+}
+
+#[test]
+fn grant_model_key_never_moves_a_pin_or_claims_a_label_alone() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let id = "A".repeat(43);
+    for (option, value, traits) in [
+        ("--session", id.as_str(), json!({})),
+        ("--device", "Test A", json!({"modelKey": "apple/iphone-17"})),
+    ] {
+        let mut hub = model_devices();
+        hub.devices[0]["traits"] = traits;
+        let (ran, trace) = hub.run(
+            &world,
+            &["run.yml", "--model", MODEL_KEY, option, value],
+            &[],
+        );
+        assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+        assert!(trace.actions().is_empty(), "{trace:?}");
+    }
+}
+
+#[test]
+fn grant_model_labels_still_work_without_a_measured_key() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let mut hub = disposables(&["A"]);
+    hub.devices[0]["model"] = json!("iPhone 17 Pro");
+    let (ran, trace) = hub.run(&world, &["run.yml", "--model", "iPhone 17 Pro"], &[]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    let pin = format!("{}?revision={}", "A".repeat(43), "a".repeat(43));
+    assert_eq!(trace.payload("A:hold"), &json!(pin));
+}
+
 #[test]
 fn device_capabilities_require_all_features_and_a_revision_without_moving_a_pin() {
     let world = allow();
@@ -1710,6 +1819,438 @@ fn device_capabilities_require_all_features_and_a_revision_without_moving_a_pin(
             assert_eq!(ran.code, 2);
             assert!(trace.actions().is_empty());
         }
+    }
+}
+
+fn filtered_devices() -> Hub {
+    let mut hub = disposables(&["A", "B"]);
+    for row in &mut hub.devices {
+        row["tags"] = json!(["fast", "ci"]);
+        row["pools"] = json!(["other", "mobile"]);
+    }
+    hub
+}
+
+const GRANT_FILTERS: [&str; 4] = ["--tag", "fast,ci", "--pool", "mobile"];
+
+#[test]
+fn grant_filters_follow_a_direct_pin_and_require_a_revision() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = ["run.yml", "--device", "Test A", "--no-record"];
+    let pin = format!("{}?revision={}", "A".repeat(43), "a".repeat(43));
+    for (extra, suffix) in [
+        (&[][..], ""),
+        (&GRANT_FILTERS[..], "&filters=1&tag=fast,ci&pool=mobile"),
+    ] {
+        let (ran, trace) = filtered_devices().run(&world, &[&flags[..], extra].concat(), &[]);
+        assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+        assert_eq!(trace.payload("A:hold"), &json!(format!("{pin}{suffix}")));
+        assert_eq!(
+            trace.actions(),
+            ["A:hold", "A:check_flow", "A:go_back", "A:disconnect_device"]
+        );
+    }
+    let mut hub = filtered_devices();
+    hub.devices[0]["revision"] = Value::Null;
+    let (ran, trace) = hub.run(&world, &[&flags[..], &GRANT_FILTERS].concat(), &[]);
+    assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+    assert!(trace.actions().is_empty(), "{trace:?}");
+}
+
+fn from_baseline(letter: &str, version: u32) -> Value {
+    let mut device = disposable(letter);
+    device["baseline"] = json!({"name":"shop","version":version,"kind":"image",
+        "platform":"ios","digest":"0".repeat(64)});
+    device
+}
+
+#[test]
+fn grant_baseline_checks_the_named_devices_version_and_never_reopens_it() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = ["run.yml", "--device", "Test A", "--no-record"];
+    let pin = format!("{}?revision={}", "A".repeat(43), "a".repeat(43));
+    for (args, status, suffix) in [
+        (&[][..], 0, ""),
+        (&["--baseline", "shop"][..], 2, "&filters=1&baseline=shop@3"),
+        (
+            &["--baseline", "shop@3"][..],
+            2,
+            "&filters=1&baseline=shop@3",
+        ),
+    ] {
+        let hub = Hub {
+            initial: Some(vec![from_baseline("A", 3), from_baseline("B", 4)]),
+            devices: vec![from_baseline("A", 4), from_baseline("B", 3)],
+            refuse: "withdraw_baseline",
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(&world, &[&flags[..], args].concat(), &[]);
+        assert_eq!(ran.code, status, "{} {trace:?}", ran.stderr);
+        assert_eq!(trace.payload("A:hold"), &json!(format!("{pin}{suffix}")));
+        if status != 0 {
+            assert_eq!(trace.actions(), ["A:hold"]);
+        }
+    }
+}
+
+#[test]
+fn grant_baseline_pins_the_newest_eligible_version_for_all_candidates_and_bookings() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = [
+        "run.yml",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+        "--queue-seconds",
+        "9",
+        "--baseline",
+        "shop",
+    ];
+    for unkept in [false, true] {
+        let mut android = from_baseline("D", 4);
+        android["kind"] = json!("emulator");
+        android["platform"] = json!("Android");
+        android["baseline"]["platform"] = json!("android");
+        let mut hub = Hub {
+            devices: vec![
+                from_baseline("A", 3),
+                from_baseline("B", 3),
+                from_baseline("C", 2),
+                android,
+            ],
+            ..Hub::default()
+        };
+        for device in &mut hub.devices {
+            device["keepsNothing"] = json!(true);
+            device["traits"] = json!({"retention":"discarded"});
+        }
+        let extra = if unkept {
+            &["--retention", "none"][..]
+        } else {
+            &["--no-record"][..]
+        };
+        let (ran, trace) = hub.run(&world, &[&flags[..], extra].concat(), &[]);
+        assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+        if unkept {
+            let (_, body) = trace
+                .0
+                .iter()
+                .find(|(path, _)| path.starts_with("/api/v1/bookings/"))
+                .unwrap();
+            assert_eq!(body["filters"], json!({"baseline":"shop@3"}));
+            assert_eq!(
+                body["candidates"],
+                json!([
+                    {"sessionId":"A".repeat(43),"revision":"a".repeat(43)},
+                    {"sessionId":"B".repeat(43),"revision":"b".repeat(43)}
+                ])
+            );
+        } else {
+            let query = trace
+                .payload("B:hold")
+                .as_str()
+                .unwrap()
+                .split_once('&')
+                .unwrap()
+                .1;
+            assert_eq!(
+                query,
+                format!(
+                    "candidate={}.{}&candidate={}.{}&filters=1&baseline=shop@3",
+                    "A".repeat(43),
+                    "a".repeat(43),
+                    "B".repeat(43),
+                    "b".repeat(43)
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn grant_baseline_keeps_the_first_version_on_refresh_and_predispatch_reselection() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = [
+        "run.yml",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+        "--baseline",
+        "shop",
+        "--no-record",
+    ];
+    for (mode, matching) in [
+        ("ask_for_addition", false),
+        ("ask_for_addition", true),
+        ("first_hold", false),
+        ("first_hold", true),
+        ("retire_first", true),
+    ] {
+        let mut hub = Hub {
+            initial: Some(vec![from_baseline("A", 3)]),
+            devices: vec![from_baseline("B", 4), from_baseline("D", 2)],
+            refuse: mode,
+            refusal: agent::RESERVED,
+            ..Hub::default()
+        };
+        if matching {
+            hub.devices.push(from_baseline("C", 3));
+        }
+        let extra = if mode == "first_hold" {
+            &[][..]
+        } else {
+            &["--queue-seconds", "9"][..]
+        };
+        let (ran, trace) = hub.run(&world, &[&flags[..], extra].concat(), &[]);
+        let denied = mode == "first_hold" && !matching;
+        assert_eq!(
+            ran.code,
+            if denied { 2 } else { 0 },
+            "{mode}: {} {trace:?}",
+            ran.stderr
+        );
+        assert!(
+            !trace
+                .actions()
+                .iter()
+                .any(|action| action.starts_with("B:") || action.starts_with("D:")),
+            "{trace:?}"
+        );
+        if mode == "ask_for_addition" {
+            let expected = if matching {
+                json!(["C".repeat(43), "c".repeat(43)])
+            } else {
+                Value::Null
+            };
+            assert_eq!(trace.payload("queue:added"), &expected);
+        } else if denied {
+            assert_eq!(trace.actions(), ["A:hold"]);
+        } else {
+            assert!(trace.actions().contains(&"C:go_back"), "{trace:?}");
+        }
+        for (path, request) in &trace.0 {
+            if path.ends_with(":hold") {
+                assert!(
+                    request
+                        .as_str()
+                        .unwrap()
+                        .ends_with("&filters=1&baseline=shop@3"),
+                    "{trace:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn grant_filters_carry_pool_dependent_features_with_one_selected_revision() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let mut hub = filtered_devices();
+    for row in &mut hub.devices {
+        row["capabilities"] = json!(["single_use", "screen", "screen_h264"]);
+    }
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "run.yml",
+            "--device",
+            "Test A",
+            "--pool",
+            "mobile",
+            "--capabilities",
+            "screen,screen_h264",
+            "--no-record",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    let pin = format!("{}?revision={}", "A".repeat(43), "a".repeat(43));
+    assert_eq!(
+        trace.payload("A:hold"),
+        &json!(format!(
+            "{pin}&filters=1&pool=mobile&capabilities=screen,screen_h264"
+        ))
+    );
+}
+
+#[test]
+fn grant_filters_follow_every_queued_candidate_without_an_unfiltered_retry() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = [
+        "run.yml",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+        "--queue-seconds",
+        "9",
+        "--no-record",
+    ];
+    for refuse in [false, true] {
+        let mut hub = filtered_devices();
+        if refuse {
+            hub.refuse = "hold";
+        }
+        let (ran, trace) = hub.run(&world, &[&flags[..], &GRANT_FILTERS].concat(), &[]);
+        let request = trace.payload("B:hold").as_str().unwrap();
+        let (wait, query) = request
+            .strip_prefix("any?wait=")
+            .unwrap()
+            .split_once('&')
+            .unwrap();
+        assert!((1..=9).contains(&wait.parse::<u64>().unwrap()));
+        assert_eq!(
+            query,
+            format!(
+                "candidate={}.{}&candidate={}.{}&filters=1&tag=fast,ci&pool=mobile",
+                "A".repeat(43),
+                "a".repeat(43),
+                "B".repeat(43),
+                "b".repeat(43)
+            )
+        );
+        if refuse {
+            assert_eq!(ran.code, 2, "{} {trace:?}", ran.stderr);
+            assert_eq!(trace.actions(), ["B:hold"]);
+        } else {
+            assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+            assert_eq!(
+                trace.actions(),
+                ["B:hold", "B:check_flow", "B:go_back", "B:disconnect_device"]
+            );
+        }
+    }
+}
+
+#[test]
+fn grant_baseline_checks_an_unkept_reservation_before_attaching_it() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = [
+        "run.yml",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+        "--queue-seconds",
+        "9",
+        "--baseline",
+        "shop",
+        "--retention",
+        "none",
+    ];
+    for (change, accepted) in [
+        // A hub that omits the optional starting version still checks the exact filter.
+        (json!({"retention":"none"}), true),
+        (
+            json!({"retention":"none","device":{"baselineId":"shop@3"}}),
+            true,
+        ),
+        (json!({}), false),
+        (json!({"retention":"kept"}), false),
+        (
+            json!({"retention":"none","device":{"baselineId":"shop@4"}}),
+            false,
+        ),
+        (
+            json!({"retention":"none","device":{"baselineId":null}}),
+            false,
+        ),
+        // The revision of another candidate cannot authorize this session.
+        (json!({"retention":"none","revision":"a".repeat(43)}), false),
+    ] {
+        let mut receipt =
+            json!({"status":"reserved","sessionId":"B".repeat(43),"revision":"b".repeat(43)});
+        receipt
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let mut hub = Hub {
+            devices: vec![from_baseline("A", 3), from_baseline("B", 3)],
+            reserved: Some(receipt),
+            ..Default::default()
+        };
+        for row in &mut hub.devices {
+            row["keepsNothing"] = json!(true);
+            row["traits"] = json!({"retention":"discarded"});
+        }
+        let (ran, trace) = hub.run(&world, &flags, &[]);
+        let bookings: Vec<_> = trace
+            .paths()
+            .into_iter()
+            .filter(|path| path.starts_with("/api/v1/bookings/"))
+            .collect();
+        if accepted {
+            assert_eq!(ran.code, 0, "{change} {trace:?}");
+            assert_eq!(bookings.len(), 1);
+            assert_eq!(
+                trace.actions(),
+                ["B:hold", "B:check_flow", "B:go_back", "B:disconnect_device"]
+            );
+        } else {
+            assert_eq!(ran.code, 2, "{change} {trace:?}");
+            assert!(trace.actions().is_empty(), "{change} {trace:?}");
+            assert_eq!(bookings.len(), 2, "{change} {trace:?}");
+            assert_eq!(bookings[1], format!("{}/cancel", bookings[0]));
+        }
+    }
+}
+
+#[test]
+fn grant_filters_are_part_of_the_unkept_candidate_booking_only_when_requested() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let flags = [
+        "run.yml",
+        "--parallel",
+        "1",
+        "--platform",
+        "ios",
+        "--queue-seconds",
+        "9",
+        "--retention",
+        "none",
+    ];
+    for extra in [&[][..], &GRANT_FILTERS[..]] {
+        let mut hub = filtered_devices();
+        for row in &mut hub.devices {
+            row["keepsNothing"] = json!(true);
+            row["traits"] = json!({"retention":"discarded"});
+        }
+        let expected = hub
+            .devices
+            .iter()
+            .map(|row| {
+                json!({
+                    "sessionId":row["sessionId"], "revision":row["revision"]
+                })
+            })
+            .collect::<Vec<_>>();
+        let (ran, trace) = hub.run(&world, &[&flags[..], extra].concat(), &[]);
+        assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+        let asks: Vec<_> = trace
+            .0
+            .iter()
+            .filter(|(path, _)| path.starts_with("/api/v1/bookings/"))
+            .collect();
+        assert_eq!(asks.len(), 1, "{trace:?}");
+        let mut asked = json!({"candidates":expected, "retention":"none", "leaseSeconds":3600, "waitSeconds":9});
+        if !extra.is_empty() {
+            asked["filters"] = json!({"tag":"fast,ci", "pool":"mobile"});
+        }
+        assert_eq!(asks[0].1, asked);
+        assert_eq!(
+            trace.actions(),
+            ["A:hold", "A:check_flow", "A:go_back", "A:disconnect_device"]
+        );
     }
 }
 

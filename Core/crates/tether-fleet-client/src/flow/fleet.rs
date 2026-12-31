@@ -75,6 +75,9 @@ pub(super) struct Selection {
     pub alternatives: Vec<Selection>,
     pub row: Row,
     pub revision: Option<String>,
+    /// Exact name@version when this run asked for a baseline. Its report can change
+    /// independently of the device revision.
+    pub baseline: Option<String>,
     /// The longest one start may take on the device's Mac, in seconds.
     pub start_seconds: u64,
     /// Whether a boot of this device can ask for the run's service tier.
@@ -97,6 +100,7 @@ impl Selection {
                 reason: None,
             },
             revision: None,
+            baseline: None,
             start_seconds: 0,
             chooses_tier: false,
         }
@@ -175,6 +179,42 @@ impl Unkept {
             lease_seconds: crate::choosing::ceiling(&status).unwrap_or(3600),
             metadata: super::meta(parsed)?,
         }))
+    }
+
+    /// A disposable device cannot return with a different revision. Check both
+    /// halves of the same candidate, including when recovering a lost reply.
+    fn confirmed_choice(
+        choices: &[Selection],
+        receipt: &Value,
+    ) -> Result<(usize, String), Problem> {
+        let got = choices
+            .iter()
+            .position(|one| receipt["sessionId"] == one.row.id.as_str());
+        let revision = receipt["revision"].as_str().filter(|it| valid_session(it));
+        let (Some(index), Some(revision)) = (got, revision) else {
+            return Err(Problem::new(
+                Code::HubTooOld,
+                "The hub does not say which device the booking got.",
+            ));
+        };
+        let selected = &choices[index];
+        // Older receipts omit the starting version. If reported, it must
+        // confirm the exact version sent with the grant filters.
+        let changed = selected.baseline.as_deref().is_some_and(|wanted| {
+            receipt["device"]
+                .get("baselineId")
+                .is_some_and(|id| id != wanted)
+        });
+        if selected.revision.as_deref() != Some(revision)
+            || receipt["retention"] != tether_hub_link::choice::KEEP_NOTHING
+            || changed
+        {
+            return Err(Problem::new(
+                Code::Changed,
+                "The reservation does not match the requested device, retention or baseline. No device was attached.",
+            ));
+        }
+        Ok((index, revision.to_owned()))
     }
 
     /// The options that ask for something the hub would keep or show.
@@ -290,7 +330,7 @@ impl Fleet {
                 fields.insert(field.to_owned(), Value::String(text.into()));
             }
         }
-        let constraints = DeviceFilter::parse(&fields)?;
+        let constraints = DeviceFilter::for_booking(&fields)?;
         let Some(raw) = parsed.value("hub") else {
             for option in [
                 "session",
@@ -525,6 +565,32 @@ impl Fleet {
         }))
     }
 
+    /// The same predicates apply to a direct claim, its queued alternatives and a booking.
+    pub fn grant_fields(
+        &self,
+        selected: &Selection,
+    ) -> Result<serde_json::Map<String, Value>, &'static str> {
+        let mut fields = self.constraints.pinned_fields();
+        if let Some(wanted) = self.baseline.as_deref() {
+            // One request covers every candidate. Never ask the hub to reinterpret a name
+            // after discovery, or send a set of choices without a common exact version.
+            let Some(pin) = selected.baseline.as_deref() else {
+                return Err(NO_MATCH);
+            };
+            if !tether_hub_link::baseline::version(pin)
+                .is_ok_and(|(name, _)| wanted == name || wanted == pin)
+                || selected
+                    .alternatives
+                    .iter()
+                    .any(|other| other.baseline.as_deref() != Some(pin))
+            {
+                return Err(NO_MATCH);
+            }
+            fields.insert("baseline".into(), pin.into());
+        }
+        Ok(fields)
+    }
+
     /// Books one of the devices of `selection`, which becomes the one it got, so that nothing of
     /// it is kept. The hub waits for a busy one as long as `--queue-seconds` says.
     pub fn book_unkept(
@@ -533,47 +599,41 @@ impl Fleet {
         selection: &mut Selection,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Booked, Problem> {
+        let filters = self.grant_fields(selection)?;
         let mut first = std::mem::replace(selection, Selection::none());
         let others = std::mem::take(&mut first.alternatives);
         let mut choices = vec![first];
         choices.extend(others);
-        let asked = self.unkept_booking(unkept, &choices);
+        let asked = self.unkept_booking(unkept, &choices, filters);
         let id = crate::library::booking_id();
-        let receipt = asked.and_then(|asked| {
-            crate::library::reserve(
+        let reserved = asked.and_then(|asked| {
+            let receipt = crate::library::reserve(
                 &self.client,
                 &id,
                 Some(asked),
                 self.queue_seconds,
                 cancelled,
-            )
+            )?;
+            Unkept::confirmed_choice(&choices, &receipt).inspect_err(|_| self.cancel_booking(&id))
         });
-        let receipt = match receipt {
-            Ok(receipt) => receipt,
+        let (index, revision) = match reserved {
+            Ok(choice) => choice,
             Err(problem) => {
                 *selection = choices.remove(0);
                 selection.alternatives = choices;
                 return Err(problem);
             }
         };
-        let got = (choices.iter()).position(|one| receipt["sessionId"] == one.row.id.as_str());
-        *selection = choices.swap_remove(got.unwrap_or(0));
-        let revision = receipt["revision"].as_str().filter(|it| valid_session(it));
-        let (Some(_), Some(revision)) = (got, revision) else {
-            self.cancel_booking(&id);
-            return Err(Problem::new(
-                Code::HubTooOld,
-                "The hub does not say which device the booking got.",
-            ));
-        };
-        selection.revision = Some(revision.to_owned());
-        Ok(Booked {
-            id,
-            revision: revision.to_owned(),
-        })
+        *selection = choices.swap_remove(index);
+        Ok(Booked { id, revision })
     }
 
-    fn unkept_booking(&self, unkept: &Unkept, choices: &[Selection]) -> Result<Value, Problem> {
+    fn unkept_booking(
+        &self,
+        unkept: &Unkept,
+        choices: &[Selection],
+        filters: serde_json::Map<String, Value>,
+    ) -> Result<Value, Problem> {
         let devices = choices
             .iter()
             .map(|one| Some(json!({"sessionId": one.row.id, "revision": one.revision.as_deref()?})))
@@ -585,6 +645,9 @@ impl Fleet {
             "leaseSeconds": unkept.lease_seconds,
             "waitSeconds": self.queue_seconds.unwrap_or(0),
         });
+        if !filters.is_empty() {
+            asked["filters"] = Value::Object(filters);
+        }
         if !unkept.metadata.is_empty() {
             asked["metadata"] = json!(unkept.metadata);
         }
@@ -692,7 +755,7 @@ impl Fleet {
                 let message = format!("cannot list fleet devices: {error}");
                 error.with_message(message)
             })?;
-        self.select_devices(&bytes, count, &HashSet::new(), false)
+        self.select_devices(&bytes, count, &HashSet::new(), false, None)
     }
 
     pub async fn refresh(
@@ -700,7 +763,7 @@ impl Fleet {
         count: usize,
         excluded: &HashSet<String>,
     ) -> Result<Vec<Selection>, Problem> {
-        self.refresh_candidates(count, excluded, false).await
+        self.refresh_candidates(count, excluded, false, None).await
     }
 
     pub async fn refresh_candidates(
@@ -708,12 +771,13 @@ impl Fleet {
         count: usize,
         excluded: &HashSet<String>,
         idle_only: bool,
+        pinned_baseline: Option<&str>,
     ) -> Result<Vec<Selection>, Problem> {
         let bytes = self
             .client
             .get_hub_async("/api/v1/devices", "application/json", 4 * 1024 * 1024)
             .await?;
-        self.select_devices(&bytes, count, excluded, idle_only)
+        self.select_devices(&bytes, count, excluded, idle_only, pinned_baseline)
     }
 
     /// Whether `entry` can start with the run's `--service-tier` at all. An Android emulator can
@@ -774,27 +838,13 @@ impl Fleet {
             )
     }
 
-    /// The version that a baseline's name alone means: the newest of the devices that suit the
-    /// run, also of busy ones, so that a run never falls back to an older one. None for an exact
-    /// version, and for a device that is named.
-    fn newest_baseline(&self, items: &[Device], platform: Option<&str>) -> Option<u64> {
-        let wanted = self.baseline.as_deref()?;
-        if self.name.is_some() || self.session.is_some() || wanted.contains('@') {
-            return None;
-        }
-        let mut rows: Vec<_> = (items.iter())
-            .filter(|entry| !entry.hidden && self.suits(entry, platform))
-            .collect();
-        report::keep_newest(&mut rows, wanted, |entry| &entry.baseline);
-        rows.first()?.baseline["version"].as_u64()
-    }
-
     fn select_devices(
         &self,
         bytes: &[u8],
         count: usize,
         excluded: &HashSet<String>,
         idle_only: bool,
+        pinned_baseline: Option<&str>,
     ) -> Result<Vec<Selection>, Problem> {
         let listing: Listing =
             serde_json::from_slice(bytes).map_err(|_| "invalid fleet device list")?;
@@ -803,12 +853,9 @@ impl Fleet {
             .as_ref()
             .map(|build| build.platform.as_str())
             .or(self.platform.as_deref());
-        let newest = self.newest_baseline(&listing.items, platform);
         let mut ids = HashSet::new();
         let mut candidates = Vec::new();
         let mut named = false;
-        // Whether a device was left out only because someone has it.
-        let mut taken = false;
         // Devices left out only because their Mac or system does not take the service tier.
         let mut other_tier = false;
         // Devices left out only because they stay after a hold, when each flow needs a new one.
@@ -853,6 +900,8 @@ impl Fleet {
             // Resolve pins and duplicate names against the full inventory first.
             // A filter may reject a pin but must never redirect it to another target.
             if (self.queue_seconds.is_some()
+                || self.unkept.is_some()
+                || self.baseline.is_some()
                 || self.reset_device.is_some()
                 || self.constraints.requires_revision())
                 && entry.revision.is_none()
@@ -860,7 +909,7 @@ impl Fleet {
                 continue;
             }
             if !self.suits(&entry, platform)
-                || newest.is_some() && entry.baseline["version"].as_u64() != newest
+                || pinned_baseline.is_some_and(|id| !report::answers(&entry.baseline, id))
             {
                 continue;
             }
@@ -873,24 +922,31 @@ impl Fleet {
                 kept = true;
                 continue;
             }
-            if (idle_only && (entry.busy || entry.host_over_limit))
-                || (self.queue_seconds.is_none()
-                    && (self.parallel.is_some() || self.local)
-                    && entry.busy)
-            {
-                if self.takes_tier(&entry) {
-                    taken = true;
-                } else {
-                    other_tier = true;
-                }
-                continue;
-            }
             if !self.takes_tier(&entry) {
                 other_tier = true;
                 continue;
             }
             candidates.push(entry);
         }
+        // Resolve a name only after all the run's requirements, including the
+        // local Mac and service tier. A busy offer still counts. Never fall
+        // back to an older version or change an existing pin on a refresh.
+        if self.name.is_none()
+            && self.session.is_none()
+            && pinned_baseline.is_none()
+            && let Some(wanted) = &self.baseline
+        {
+            report::keep_newest(&mut candidates, wanted, |entry| &entry.baseline);
+        }
+        let mut taken = false;
+        candidates.retain(|entry| {
+            let busy = (idle_only && (entry.busy || entry.host_over_limit))
+                || (self.queue_seconds.is_none()
+                    && (self.parallel.is_some() || self.local)
+                    && entry.busy);
+            taken |= busy;
+            !busy
+        });
         if candidates.is_empty() {
             if self.queue_seconds.is_some() {
                 return Ok(Vec::new());
@@ -937,6 +993,11 @@ impl Fleet {
     fn selection(&self, entry: Device) -> Selection {
         Selection {
             chooses_tier: self.chooses_tier(&entry),
+            baseline: self.baseline.as_ref().and_then(|_| {
+                serde_json::from_value::<report::Summary>(entry.baseline)
+                    .ok()
+                    .map(|summary| summary.id())
+            }),
             host: entry.host,
             alternatives: Vec::new(),
             revision: entry.revision,
@@ -959,18 +1020,23 @@ impl Fleet {
         }
     }
 
-    /// Books another disposable device like `held` for the next flow: the booking to attach, and
-    /// the device. `held` stays as it is.
-    pub fn fresh(&self, held: &Selection) -> Result<(String, Selection), Problem> {
+    fn replacement_request(&self, held: &Selection) -> Result<fresh::Asked, Problem> {
         let mut asked = fresh::Asked {
             held_revision: held.revision.clone(),
             tier: (self.service_tier.clone()).filter(|_| held.chooses_tier),
             keep_nothing: self.unkept.is_some(),
             ..self.reset_device.clone().unwrap_or_default()
         };
-        if let Some(baseline) = &self.baseline {
-            asked.filters.insert("baseline".into(), json!(baseline));
-        }
+        // Discovery already selected one version, even for an unversioned name.
+        // Do not resolve it again while waiting for the next device.
+        asked.filters.extend(self.grant_fields(held)?);
+        Ok(asked)
+    }
+
+    /// Books another disposable device like `held` for the next flow: the booking to attach, and
+    /// the device. `held` stays as it is.
+    pub fn fresh(&self, held: &Selection) -> Result<(String, Selection), Problem> {
+        let asked = self.replacement_request(held)?;
         let fresh = fresh::reserve(&self.client, &held.row.id, &asked, &self.stop)?;
         match serde_json::from_value::<Device>(fresh.row) {
             Ok(entry) if safe_name(&entry.name) && safe_name(&entry.display_name) => {
@@ -1247,7 +1313,7 @@ mod scheduling_tests {
         .collect();
         let bytes = serde_json::to_vec(&json!({"items":rows})).unwrap();
         let mut names: Vec<_> = fleet
-            .select_devices(&bytes, 4, &HashSet::new(), false)?
+            .select_devices(&bytes, 4, &HashSet::new(), false, None)?
             .into_iter()
             .map(|selection| selection.row.name)
             .collect();
@@ -1283,7 +1349,7 @@ mod scheduling_tests {
         });
         let choose = |row: &Value| {
             let list = serde_json::to_vec(&json!({"items":[row]})).unwrap();
-            fleet.select_devices(&list, 1, &HashSet::new(), false)
+            fleet.select_devices(&list, 1, &HashSet::new(), false, None)
         };
         assert_eq!(choose(&row).unwrap()[0].row.name, "Test Tablet");
         row["declared"] = json!({"form":"phone"});
@@ -1350,6 +1416,77 @@ mod scheduling_tests {
     }
 
     #[test]
+    fn runner_filters_keep_the_resolved_baseline_when_resetting_the_device() {
+        let fleet = prepared(&[
+            "--platform",
+            "ios",
+            "--reset",
+            "device",
+            "--baseline",
+            "shop",
+            "--pool",
+            "mobile",
+        ])
+        .unwrap();
+        let mut held = Selection::none();
+        assert!(fleet.replacement_request(&held).is_err());
+        held.baseline = Some("shop@3".into());
+        let asked = fleet.replacement_request(&held).unwrap();
+        assert_eq!(asked.filters["baseline"], "shop@3");
+        assert_eq!(asked.filters["pool"], "mobile");
+        held.baseline = Some("other@3".into());
+        assert!(fleet.replacement_request(&held).is_err());
+    }
+
+    #[test]
+    fn grant_baseline_skips_another_mac_an_unsupported_tier_and_an_unversioned_offer() {
+        let mut fleet = prepared(&[
+            "--platform",
+            "ios",
+            "--baseline",
+            "shop",
+            "--service-tier",
+            "lean",
+            "--strict-tier",
+        ])
+        .unwrap();
+        // A local command can select its own Mac without naming a simulator.
+        fleet.parallel = None;
+        fleet.local = true;
+        fleet.mac = Some("local".into());
+        let row = |version| {
+            json!({
+                "sessionId":format!("{version:043}"), "revision":format!("{version:043}"),
+                "host":"local", "busy":false, "hidden":false, "name":"phone", "displayName":"phone",
+                "platform":"iOS", "kind":"simulator", "osVersion":"26.0", "state":"booted",
+                "baseline":{"name":"shop","version":version,"kind":"image",
+                    "platform":"ios","digest":"0".repeat(64)}
+            })
+        };
+        for (change, expected) in [
+            (json!({}), Some("shop@4")),
+            (json!({"host":"another"}), Some("shop@3")),
+            (json!({"serviceTiers":["stock"]}), Some("shop@3")),
+            (json!({"revision":null}), Some("shop@3")),
+            (json!({"busy":true}), None),
+        ] {
+            let mut newer = row(4);
+            newer
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            let bytes = serde_json::to_vec(&json!({"items":[row(3),newer]})).unwrap();
+            let result = fleet.select_devices(&bytes, 1, &HashSet::new(), false, None);
+            if let Some(id) = expected {
+                let selected = result.unwrap();
+                assert_eq!(selected[0].baseline.as_deref(), Some(id), "{change}");
+            } else {
+                assert!(matches!(result, Err(problem) if problem.is(Code::DeviceBusy)));
+            }
+        }
+    }
+
+    #[test]
     fn a_baselines_name_means_its_newest_version_also_when_that_one_is_taken() {
         let list = |newest_busy: bool| {
             let rows: Vec<_> = [
@@ -1381,7 +1518,7 @@ mod scheduling_tests {
         let choose = |wanted: &str, busy: bool| {
             let fleet = prepared(&["--platform", "ios", "--baseline", wanted]).unwrap();
             fleet
-                .select_devices(&list(busy), 4, &HashSet::new(), false)
+                .select_devices(&list(busy), 4, &HashSet::new(), false, None)
                 .map(|chosen| {
                     let names = chosen.into_iter().map(|one| one.row.name);
                     names.collect::<Vec<_>>()
@@ -1416,6 +1553,21 @@ mod scheduling_tests {
         // Another reason than the tier: nothing carries the tag.
         assert!(with("nightly").unwrap_err().starts_with("no matching"));
         assert!(with("Not a tag").is_err());
+    }
+
+    #[test]
+    fn a_run_carries_only_the_measured_model_key_to_grant() {
+        let pin = |model: &str| {
+            prepared(&["--platform", "ios", "--model", model])
+                .unwrap()
+                .grant_fields(&Selection::none())
+                .unwrap()
+        };
+        assert!(pin("iPhone 17 Pro").is_empty());
+        assert_eq!(
+            json!(pin("apple/iphone-17-pro")),
+            json!({"model":"apple/iphone-17-pro"})
+        );
     }
 
     #[test]
@@ -1462,7 +1614,7 @@ mod scheduling_tests {
             .collect();
         let bytes = serde_json::to_vec(&json!({"items":rows})).unwrap();
         let mut ranked = fleet
-            .select_devices(&bytes, workers, &HashSet::new(), false)
+            .select_devices(&bytes, workers, &HashSet::new(), false, None)
             .unwrap();
         let active = workers.min(ranked.len());
         group_queued(&mut ranked, active);

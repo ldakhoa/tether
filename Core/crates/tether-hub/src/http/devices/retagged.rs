@@ -54,14 +54,11 @@ pub(super) async fn no_longer(
     }
 }
 
-/// Which of `targets`, by their place, token `hash` is offered no more as they were listed.
+/// Which of `targets`, by their place, no longer match the token's current offers.
 pub(super) fn withdrawn<'a>(
-    shared: &Shared,
-    hash: &str,
-    real: bool,
+    now: &[Target],
     targets: impl Iterator<Item = &'a Target>,
 ) -> HashSet<usize> {
-    let now = visible(shared, hash, real).unwrap_or_default();
     targets
         .enumerate()
         .filter(|(_, target)| !now.iter().any(|now| now.identity() == target.identity()))

@@ -3318,7 +3318,12 @@ systems come first and `cut` (boolean) is `true`.
 ### `GET /api/v1/devices/explain`
 
 Says whether a claim would work now, and why not. It claims nothing. It also takes every filter
-of the list, which then count as requirements. `require` names labels as `key=value`, separated by
+of the list, which then count as requirements. For a model key such as `google/pixel-9`,
+the explanation and booking both require a measured match. A device with that display
+label alone may appear in the list. For an unversioned baseline, the newest version
+is chosen among devices that meet the requirements.
+
+`require` names labels as `key=value`, separated by
 commas: `form`, `abi`, `image`, `gpu`, `modelKey`, `network` (any text), `retention` (`discarded`
 or `kept`), `metro`, `adb`, `play_services` (`yes` or `no`) and `isolation` (`single_use`, `host` or
 `vm`, which no device meets). `tag=<name>` asks for a tag and may be
@@ -3614,6 +3619,19 @@ device at once, unless the operator set [`queue-wait`](fleet-configuration.md#ho
 then the claim queues for that long. A client that means not to wait on such a hub sends the header
 `tether-no-wait: 1`.
 
+When claiming a device from a filtered list, pin its session and revision. To have the hub recheck
+the group, tags, capabilities, form, model key, Android image tag or baseline version,
+append `&filters=1` and at least one of the fields below after the revision and wait,
+or after the last candidate. A queue
+request for one candidate can be `?wait=20&candidate=SESSION.REVISION&filters=1&tag=ci,fast&pool=mobile`.
+Use the IDs from the listing. Each filter can appear once. Use the same values as in the list,
+with literal commas between tags or capabilities.
+
+Only a device that still matches every field can receive the claim. This includes candidates added
+while a worker waits and an alternative considered before a connection request goes to the Mac.
+A hub that predates this suffix rejects the query. Update that hub before using filtered claims.
+A change to the group or tags after the grant leaves an existing hold in place.
+
 **Callers:** device token.
 
 **Status**
@@ -3631,6 +3649,14 @@ then the claim queues for that long. A client that means not to wait on such a h
 | --- | --- | --- |
 | revision | string | The device's revision. |
 | wait | integer? | Seconds to queue, 1 to the hub's `queue-wait-max` (300 unless the operator changed it). |
+| filters | "1"? | Start the optional grant filters after the selection. Give at least one filter. |
+| tag | string? | All required tags, separated by commas. |
+| pool | string? | A group of Macs the operator named. |
+| form | string? | The form factor, such as `phone` or `tablet`. |
+| imageTag | string? | The Android system image tag, such as `google_apis`. |
+| capabilities | string? | Required features, separated by commas. The current pool rules apply. |
+| model | string? | A measured model key such as `apple/iphone-17-pro`. |
+| baseline | string? | The exact baseline version, such as `shop@3`. |
 
 ### `GET /api/v1/devices/any`
 
@@ -3662,6 +3688,14 @@ used.
 | --- | --- | --- |
 | wait | integer | Seconds to queue, 1 to the hub's `queue-wait-max`. It comes first. |
 | candidate | string | `sessionId.revision`, repeated. |
+| filters | "1"? | Start the optional grant filters after the selection. Give at least one filter. |
+| tag | string? | All required tags, separated by commas. |
+| pool | string? | A group of Macs the operator named. |
+| form | string? | The form factor, such as `phone` or `tablet`. |
+| imageTag | string? | The Android system image tag, such as `google_apis`. |
+| capabilities | string? | Required features, separated by commas. The current pool rules apply. |
+| model | string? | A measured model key such as `apple/iphone-17-pro`. |
+| baseline | string? | The exact baseline version, such as `shop@3`. |
 
 ### `GET /api/v1/devices/pool`
 
@@ -3685,6 +3719,14 @@ candidates) the hub tries booted and lightly loaded Macs first.
 | wait | integer | Seconds to queue, 1 to the hub's `queue-wait-max`. It comes first. |
 | routing | "warm"? | Prefer the quickest candidates. |
 | candidate | string | `sessionId.revision`, repeated. |
+| filters | "1"? | Start the optional grant filters after the selection. Give at least one filter. |
+| tag | string? | All required tags, separated by commas. |
+| pool | string? | A group of Macs the operator named. |
+| form | string? | The form factor, such as `phone` or `tablet`. |
+| imageTag | string? | The Android system image tag, such as `google_apis`. |
+| capabilities | string? | Required features, separated by commas. The current pool rules apply. |
+| model | string? | A measured model key such as `apple/iphone-17-pro`. |
+| baseline | string? | The exact baseline version, such as `shop@3`. |
 
 ### `GET /api/v1/lease/channel`
 
@@ -3889,6 +3931,10 @@ Books a device, or returns the receipt when the same body is sent again. The ans
 the device is reserved: read the booking until `status` is `reserved`. `pending` and `preparing` both
 mean that it is not over.
 
+When the hub grants the booking, it checks the current pool rules even for a
+specific device without filters. The lease limit and channel permissions come
+from the same rules. Later pool changes cannot move a booking to another device.
+
 **Callers:** device token.
 
 **Status**
@@ -3912,12 +3958,20 @@ mean that it is not over.
 | candidates | [object]? | 1 to 15 different devices, any of which will do. |
 | candidates[].sessionId | string | The device. |
 | candidates[].revision | string | Its revision. |
+| filters | object? | Extra filters on a named device or a list of candidates. The hub rechecks them before granting the booking. With `match`, put the constraints in `match` itself. |
+| filters.tag | string? | Tags the device must carry, separated by commas. |
+| filters.pool | string? | A group of Macs the operator named. |
+| filters.form | string? | The required form factor. |
+| filters.imageTag | string? | The required Android system image tag. |
+| filters.capabilities | string? | Required features, separated by commas. |
+| filters.model | string? | A measured model key such as `apple/iphone-17-pro`. |
+| filters.baseline | string? | The same exact baseline version for all candidates, such as `shop@3`. |
 | match | object? | What the device must be. Every field given has to hold, and a device whose Mac says nothing about a field does not match it. |
 | match.platform | string? | `ios` or `android`. |
 | match.kind | string? | `simulator`, `emulator` or `device`. Only `device` books a [lab's real phone](fleet-lab-phones.md), and only from a pool that lends them. |
 | match.device | string? | The device by its name, of at most 100 characters: `iPhone 17 Pro`, `Pixel 9` or `iPad`. Not with `model`. |
 | match.os | string? | The system by its version: `27.1`, `27` for any 27, `26.2+` for that or newer, `26-27` for a range, `api35` for an Android API level, or `newest` for the newest installed. Not with `osVersion`, `minOs` or `maxOs`. |
-| match.model | string? | The device model. |
+| match.model | string? | The exact model label or a model key. A key such as `apple/iphone-17-pro` must match the reported `traits.modelKey` at selection and grant. A label or operator declaration alone cannot satisfy a key. |
 | match.osVersion | string? | Exactly this system version. |
 | match.minOs | string? | The oldest system version, instead of `osVersion`. |
 | match.maxOs | string? | The newest one. |
@@ -7523,6 +7577,14 @@ it), `busy`, `pool_full`, `low_disk`, `low_memory`, `create` or `boot` (that ste
 A booking that has a Mac install its system has `download`, an object with the system's `platform` and
 `version`, for Android its `tag`, and a `state`: `installing`, `installed` or `failed`. It never names
 the Mac.
+
+If the owner requested a baseline through `match.baseline` or `filters.baseline`,
+the owner’s receipt and active booking list include `device.baselineId` after
+grant. This string is the exact starting version, such as `shop@2`, even if
+the request gave only a name. It stays the same when the worker reports a
+different version later. Read the receipt with the original device token.
+Guests, booking events and the response to revoking a handover omit this
+field. On older hubs, ask for an exact version from the start.
 
 When the holder asks to [save the device as a baseline](fleet-disposable-workers.md#save-the-device-you-hold),
 the hub keeps the `baseline` object for a day from the save request, even across a restart.

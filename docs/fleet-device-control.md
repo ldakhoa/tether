@@ -102,7 +102,13 @@ group. A Mac can be in several.
 A name has 1 to 32 letters, digits, dots, hyphens or underscores and lists only Macs that have a
 row. It chooses among the Macs a token may use and never lets a token use another one. The tokens of
 those Macs see the names as `pools` of a device, and `--pool mobile` keeps the devices of that group.
-Bookings take it too.
+Bookings take it too. When you name a simulator or emulator with `device connect`, the hub
+rechecks the requested pool and channel capabilities before granting the booking. If the Mac
+reconnects while the booking waits, it must still offer every requested host capability, such
+as `agents_only`. A direct `--physical` claim cannot recheck a pool, a measured model key
+or channel capabilities. Keep the named phone if the job requires it. Only when the job
+accepts any matching phone can you let a hub that books lab phones choose one by leaving
+out `--session` and `--device`.
 
 ### Apply a change
 

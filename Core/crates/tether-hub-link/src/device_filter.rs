@@ -7,6 +7,9 @@ use serde_json::{Map, Value};
 
 use crate::baseline::report;
 
+mod grant;
+pub use grant::{append_grant, split_grant};
+
 /// The six policy and protocol flags come only from the authenticated host
 /// handshake. Device rows cannot opt into a dedicated pool or elevated access.
 pub const HOST_CAPABILITIES: &[(&str, &str)] = &[
@@ -280,6 +283,7 @@ pub struct DeviceFilter {
     platform: Option<String>,
     kind: Option<String>,
     model: Option<String>,
+    measured_model_only: bool,
     min: Option<Version>,
     max: Option<Version>,
     capabilities: Vec<String>,
@@ -317,6 +321,18 @@ impl DeviceFilter {
     pub fn catalog(mut fields: Map<String, Value>) -> Result<(Self, Requirements), &'static str> {
         let requirements = Requirements::take(&mut fields)?;
         Ok((Self::parse(&fields)?, requirements))
+    }
+
+    /// Select candidates for a booking or direct claim. A canonical key requires the
+    /// host's current measurement, even when the label spells that key. Discovery
+    /// with [`Self::parse`] accepts either.
+    pub fn for_booking(fields: &Map<String, Value>) -> Result<Self, &'static str> {
+        let mut filter = Self::parse(fields)?;
+        filter.measured_model_only = filter
+            .model
+            .as_deref()
+            .is_some_and(crate::device_traits::valid_model_key);
+        Ok(filter)
     }
 
     pub fn parse(fields: &Map<String, Value>) -> Result<Self, &'static str> {
@@ -379,10 +395,10 @@ impl DeviceFilter {
         Ok(filter)
     }
 
-    /// Use the same matcher for diagnostics as for discovery. Validate the
-    /// complete intersection before splitting it into individual requirements.
+    /// Explain whether a booking would match. Validate all fields together before
+    /// reporting each one separately, including a model key that needs a measurement.
     pub fn requirements(fields: &Map<String, Value>) -> Result<Vec<(String, Self)>, &'static str> {
-        Self::parse(fields)?;
+        Self::for_booking(fields)?;
         let mut checks = Vec::new();
         for (key, value) in fields {
             if key == "capabilities" {
@@ -398,7 +414,7 @@ impl DeviceFilter {
             } else {
                 checks.push((
                     key.clone(),
-                    Self::parse(&Map::from_iter([(key.clone(), value.clone())]))?,
+                    Self::for_booking(&Map::from_iter([(key.clone(), value.clone())]))?,
                 ));
             }
         }
@@ -470,8 +486,8 @@ impl DeviceFilter {
         self.baseline.as_deref()
     }
 
-    /// A wanted model is the exact label of the device or its normalised key. A label never holds
-    /// a key's form by accident: keys are `maker/model` in lowercase.
+    /// Discovery accepts the exact label or the normalised key. A grant that pins a key
+    /// needs the measurement even when the label happens to spell that key.
     pub fn matches_metadata(
         &self,
         platform: Option<&str>,
@@ -495,10 +511,9 @@ impl DeviceFilter {
             .kind
             .as_deref()
             .is_some_and(|required| kind != Some(required))
-            || self
-                .model
-                .as_deref()
-                .is_some_and(|required| model != Some(required) && model_key != Some(required))
+            || self.model.as_deref().is_some_and(|required| {
+                model_key != Some(required) && (self.measured_model_only || model != Some(required))
+            })
         {
             return false;
         }
@@ -670,6 +685,30 @@ mod tests {
         let old = json!({"model": "iPhone 17 Pro"});
         assert!(filter("iPhone 17 Pro").matches(&old));
         assert!(!filter("apple/iphone-17-pro").matches(&old));
+    }
+
+    #[test]
+    fn explaining_a_model_uses_booking_rules_even_when_the_label_is_a_key() {
+        let key = "apple/iphone-17";
+        let mut row = json!({"model":key, "declared":{"modelKey":key}});
+        let fields = json!({"model":key});
+        let fields = fields.as_object().unwrap();
+        let list = DeviceFilter::parse(fields).unwrap();
+        let booking = DeviceFilter::for_booking(fields).unwrap();
+        let checks = DeviceFilter::requirements(fields).unwrap();
+        let [(name, check)] = checks.as_slice() else {
+            panic!("expected one model requirement");
+        };
+        assert_eq!(name, "model");
+        for measured in [Value::Null, json!("apple/iphone-17-pro"), json!(key)] {
+            row["traits"] = json!({"modelKey":measured});
+            assert!(list.matches(&row));
+            assert_eq!(check.matches(&row), measured == key);
+            assert_eq!(check.matches(&row), booking.matches(&row));
+        }
+        let label = json!({"model":"iPhone 17"});
+        let checks = DeviceFilter::requirements(label.as_object().unwrap()).unwrap();
+        assert!(checks[0].1.matches(&label));
     }
 
     #[test]
