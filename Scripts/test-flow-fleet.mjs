@@ -844,10 +844,18 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         async function checkSuite() {
             if (swiftImport) {
                 const { checkSwiftImport } = await import('./fixtures/ios-session/swift-import.mjs')
-                await checkSwiftImport({ directory, origin, control, target, start, until, uploadFixture, progress })
-                await confirmRetirement()
-                assert.ok(ios.emptySet(privateSet))
-                progress('The verified flow passed and the private iPhone was removed')
+                await checkSwiftImport({
+                    directory, origin, control, target, start, until, uploadFixture, progress,
+                    async retire() {
+                        await confirmRetirement()
+                        assert.ok(ios.emptySet(privateSet))
+                    },
+                    provision() {
+                        daemon = startDaemon()
+                        return liveTarget()
+                    },
+                })
+                progress('Both reviewed Swift tests passed on distinct private iPhones and both retired')
                 return
             }
             const first = await externalSuite(target)

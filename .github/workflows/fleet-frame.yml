@@ -110,7 +110,7 @@ jobs:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
           TETHER_TEST_IOS_LOGIN: '1'
         run: bash Scripts/test-flow-live.sh ios-suite
-      - name: Replay a reviewed Swift UI test against the iOS demo and check its verified flow
+      - name: Replay two reviewed Swift methods on separate iPhones and leave a third for manual review
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'

@@ -106,6 +106,11 @@ run them again while the label is present. When starting the workflow manually, 
 The workflow selects the newest installed iOS runtime (26 or later) that supports
 iPhone 17 and fails if none match.
 
+The frame suite imports three Swift methods from one file. It checks each proposed
+flow against the test, runs the two supported methods on separate single-use
+simulators and checks their verified copies. The third method has a negative
+existence assertion that requires manual review. It must stay unverified.
+
 On a hosted runner, the keyboard suite builds the accessibility reader before boot
 and waits for the guest to answer preference queries. A new simulator can already
 answer while first-boot tasks still occupy the Mac. Before starting the live tests,
