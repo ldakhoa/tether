@@ -3075,6 +3075,23 @@ fn still(
     selection.unmet_by(&row.summary).map_or(Ok(row), Err)
 }
 
+/// Checking a returning device's identity and reading its listing take separate locks.
+/// A different revision in either order means we must look again on the next poll.
+/// Don't list the fleet for a single device while its Mac is still away.
+fn returning_target(
+    shared: &Shared,
+    away: &AwayDevice,
+    listed: impl FnOnce() -> Option<Target>,
+) -> Result<Option<Target>, Code> {
+    match shared.returned(away) {
+        Return::NotYet => Ok(None),
+        Return::Changed => Err(Code::StaleRevision),
+        Return::Back(revision) => Ok(listed().filter(|row| {
+            row.identity() == (away.host.as_str(), away.row.id.as_str(), revision.as_str())
+        })),
+    }
+}
+
 /// Waits until the same device is listed again. It has a new revision then, which the hub uses
 /// from there on; the client keeps the one it sent.
 async fn back(
@@ -3104,32 +3121,29 @@ async fn back(
         crate::operations::bookings::queued(shared, &facts, None, priority);
     }
     loop {
-        match shared.returned(&device) {
-            Return::NotYet => {}
-            Return::Changed => return Err(("unavailable", Code::StaleRevision)),
-            Return::Back => {
-                let target = visible(shared, &key.0, false)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|target| Some(target.session()) == selection.session_id.as_deref());
-                if let Some(target) = target {
-                    if target.excluded {
-                        return Err(("unavailable", Code::MacNotForAgents));
-                    }
-                    if let Some(code) = selection.unmet_by(&target.summary) {
-                        return Err(("unavailable", code));
-                    }
-                    let mut entries = (shared.bookings.live)
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    if let Some(entry) = entries.get_mut(key) {
-                        entry.away = false;
-                        entry.revision = target.revision.clone();
-                        entry.cap = selection.cap(target.lease_limit);
-                    }
-                    return Ok(target);
-                }
+        let listed = || {
+            visible(shared, &key.0, false)?
+                .into_iter()
+                .find(|target| Some(target.session()) == selection.session_id.as_deref())
+        };
+        if let Some(target) =
+            returning_target(shared, &device, listed).map_err(|code| ("unavailable", code))?
+        {
+            if target.excluded {
+                return Err(("unavailable", Code::MacNotForAgents));
             }
+            if let Some(code) = selection.unmet_by(&target.summary) {
+                return Err(("unavailable", code));
+            }
+            let mut entries = (shared.bookings.live)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = entries.get_mut(key) {
+                entry.away = false;
+                entry.revision = target.revision.clone();
+                entry.cap = selection.cap(target.lease_limit);
+            }
+            return Ok(target);
         }
         let now = Instant::now();
         if now >= deadline {
@@ -3510,6 +3524,46 @@ async fn hold(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn returning_pin_cannot_adopt_a_replacement_after_the_identity_check() {
+        use crate::fleet::lab_tests::{connect_with_id, lab_features, lab_hub, row};
+
+        let hub = lab_hub(None);
+        let shared = &hub.shared;
+        let current = || visible(shared, &hub.hash, false).unwrap().pop().unwrap();
+        let mut device = row("sim", "simulator", None);
+        let (_first, connection) = connect_with_id(&hub, lab_features(), vec![device.clone()]);
+        let pin = current();
+        shared.disconnect_host(&hub.mac, connection);
+        let away = shared
+            .away_device(&hub.hash, pin.session(), Some(&pin.revision))
+            .unwrap();
+        let (_second, connection) = connect_with_id(&hub, lab_features(), vec![device.clone()]);
+        let returned = returning_target(shared, &away, || Some(current()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(returned.session(), pin.session());
+        assert_ne!(returned.revision, pin.revision);
+
+        let mixed = returning_target(shared, &away, || {
+            device.model = Some("iPhone 18 Pro".into());
+            shared.set_devices(&hub.mac, connection, vec![device]);
+            let other = current();
+            assert_eq!(other.session(), pin.session());
+            assert_ne!(other.revision, returned.revision);
+            Some(other)
+        })
+        .unwrap();
+        assert!(mixed.is_none());
+        // On the next poll the replacement itself is seen, so the wait ends.
+        let selection = asked(json!({"sessionId":pin.session(),"revision":pin.revision}));
+        let key = (hub.hash.clone(), "request".into());
+        assert!(matches!(
+            back(shared, &key, "requester", &selection, away, Instant::now()).await,
+            Err(("unavailable", Code::StaleRevision))
+        ));
+    }
 
     #[tokio::test]
     async fn the_reserved_metro_route_stays_with_its_grant_across_pool_changes() {

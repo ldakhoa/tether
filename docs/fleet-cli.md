@@ -800,6 +800,11 @@ When the last device that fits goes away, a booking with criteria waits on until
 since another one may come; its `code` says what it waits for. One with `--candidates` ends when none
 of them is left. If nothing fits while every Mac is connected, `create` is refused at once.
 
+If a booking waits for a particular device while its Mac is offline, the hub checks the device
+against the original listing when the Mac returns. A replacement that reuses the same ID cannot
+take its place. If the listing changes during that check, the hub looks again within the original
+wait time. This also applies to each device you named with `--candidates`.
+
 `--service-tier lean` with `--keep push` or `--except photos` books only a device whose Mac can run it
 so. `device connect` starts the device in that tier once you hold it, never before. A device made
 from a baseline keeps the tier it was saved with. An Android emulator has tiers where its Mac [offers
