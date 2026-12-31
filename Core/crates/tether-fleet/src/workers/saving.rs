@@ -54,6 +54,8 @@ pub fn left(file: &WorkersFile, slot: u8) -> Option<(Request, Verdict)> {
     let request = read(&state, FILE)?;
     let verdict = match (request.stage, &request.reason) {
         (Stage::Ready, _) => Verdict::Seal,
+        // Only the supervisor can say that a sealed version exists.
+        (Stage::Failed, Some(word)) if word == SAVED => Verdict::Over(reason::MISMATCH.into()),
         (Stage::Failed, Some(reason)) => Verdict::Over(reason.clone()),
         // The worker or the Mac stopped before the device was quiet and off.
         (Stage::Accepted | Stage::Failed, _) => Verdict::Over(reason::INTERRUPTED.into()),
@@ -132,6 +134,7 @@ pub fn ended(
         device: Some(request.device.clone()),
         reason: Some(reason.to_owned()),
         more: Some(Box::new(More {
+            id: Some(tether_hub_link::spool::save_event_id(&request.save)),
             baseline: Some(request.name.clone()),
             save: Some(request.save.clone()),
             digest: outcome.as_ref().ok().cloned(),
@@ -396,6 +399,245 @@ mod tests {
         assert_eq!(images(&world), 1);
         forget(&world.file, 1);
         assert_eq!(left(&world.file, 1), None);
+    }
+
+    #[test]
+    fn save_delivery_never_turns_a_failure_code_into_a_success() {
+        let world = held(&Request {
+            reason: Some(SAVED.into()),
+            ..request(Stage::Failed)
+        });
+        let file = &world.file;
+        drop_request(file, 1, &load_slot(file, 1));
+        let told = tell::waiting(file);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0]["reason"], reason::MISMATCH);
+        assert!(told[0]["more"]["digest"].is_null());
+        assert_eq!(images(&world), 0);
+    }
+
+    #[test]
+    fn save_delivery_first_tries_the_pool_and_keeps_one_event_per_save() {
+        let ready = request(Stage::Ready);
+        let world = held(&ready);
+        let file = &world.file;
+        let record = load_slot(file, 1);
+        let outcome = Err(reason::NO_ROOM.to_owned());
+        let first = ended(1000, 1, &record, &ready, &outcome);
+        let again = ended(2000, 1, &record, &ready, &outcome);
+        let mut teller = tell::Teller::new(file);
+        teller.tell(first);
+        teller.pass_on();
+        let told = tell::waiting(file);
+        assert_eq!(told.len(), 1);
+        assert!(!file.pool.join(".tether-save-ends").exists());
+        let id = told[0]["more"]["id"].as_str().unwrap();
+        assert!(tether_hub_link::protocol::event_word(id));
+        assert_ne!(id, ready.save);
+        assert_eq!(again.more.as_ref().unwrap().id.as_deref(), Some(id));
+        teller.tell(again);
+        teller.pass_on();
+        assert_eq!(tell::waiting(file), told);
+    }
+
+    #[test]
+    fn save_delivery_survives_a_busy_spool_and_supervisor_restart_without_another_copy() {
+        let world = held(&request(Stage::Ready));
+        let file = &world.file;
+        let machine = Fake::default();
+        let done = run(&world, &machine);
+        let digest = done.outcome.as_ref().unwrap();
+        let record = load_slot(file, 1);
+        let primary = file.pool.join(".tether-events");
+        std::fs::write(&primary, b"busy").unwrap();
+        {
+            let mut teller = tell::Teller::new(file);
+            teller.tell(tell::swept(1000, "other", 0, 0, 0));
+            teller.tell(ended(3000, 1, &record, &done.request, &done.outcome));
+            teller.pass_on();
+            teller.pass_on();
+            forget(file, 1);
+        }
+        assert_eq!(left(file, 1), None);
+        assert_eq!(std::fs::read(&primary).unwrap(), b"busy");
+        clean(&world);
+        let pending = file.pool.join(".tether-save-ends/events.json");
+        let saved = std::fs::read(&pending).unwrap();
+        std::fs::remove_file(primary).unwrap();
+        let mut restarted = tell::Teller::new(file);
+        restarted.pass_on();
+        // A stop just after the primary write can leave the earlier copy as well.
+        store::write_private(&pending, &saved).unwrap();
+        restarted.pass_on();
+        let told = tell::waiting(file);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0]["at"], 3);
+        assert_eq!(told[0]["reason"], SAVED);
+        assert_eq!(told[0]["more"]["save"], done.request.save);
+        assert_eq!(told[0]["more"]["digest"], digest.as_str());
+        assert!(told[0]["more"]["pool"].is_string());
+        assert_eq!(images(&world), 1);
+        assert_eq!(*machine.deleted.borrow(), [UDID]);
+    }
+
+    #[test]
+    fn save_delivery_after_manual_recovery_never_holds_up_release() {
+        for blocked in [false, true] {
+            let world = held(&request(Stage::Accepted));
+            let file = &world.file;
+            let primary = file.pool.join(".tether-events");
+            let pending = file.pool.join(".tether-save-ends");
+            std::fs::write(&primary, b"busy").unwrap();
+            if blocked {
+                std::fs::write(&pending, b"keep").unwrap();
+            }
+            drop_request(file, 1, &load_slot(file, 1));
+            assert_eq!(left(file, 1), None);
+            std::fs::remove_file(primary).unwrap();
+            tell::Teller::new(file).pass_on();
+            let told = tell::waiting(file);
+            if blocked {
+                assert_eq!(std::fs::read(pending).unwrap(), b"keep");
+                assert!(told.is_empty());
+            } else {
+                assert_eq!(told.len(), 1);
+                assert_eq!(told[0]["reason"], reason::INTERRUPTED);
+                assert_eq!(told[0]["more"]["save"], "5f2a");
+                assert!(told[0]["more"]["digest"].is_null());
+            }
+        }
+    }
+
+    #[test]
+    fn save_delivery_survives_a_full_batch_on_the_next_pass() {
+        let world = held(&request(Stage::Accepted));
+        let file = &world.file;
+        let primary = file.pool.join(".tether-events");
+        std::fs::write(&primary, b"busy").unwrap();
+        drop_request(file, 1, &load_slot(file, 1));
+        std::fs::remove_file(primary).unwrap();
+        let mut teller = tell::Teller::new(file);
+        for _ in 0..tether_hub_link::spool::EVENTS {
+            teller.tell(tell::swept(1000, "empty", 0, 0, 0));
+        }
+        teller.pass_on();
+        let told = tell::waiting(file);
+        assert_eq!(told.len(), tether_hub_link::spool::EVENTS);
+        assert_eq!(told.last().unwrap()["more"]["save"], "5f2a");
+    }
+
+    #[test]
+    fn save_delivery_memory_burst_keeps_old_and_incoming_answers_in_order() {
+        use tether_hub_link::spool::EVENTS;
+
+        let first = request(Stage::Ready);
+        let world = held(&first);
+        let file = &world.file;
+        let record = load_slot(file, 1);
+        let primary = file.pool.join(".tether-events");
+        let pending = file.pool.join(".tether-save-ends");
+        std::fs::write(&primary, b"busy").unwrap();
+        std::fs::write(&pending, b"keep").unwrap();
+        let mut teller = tell::Teller::new(file);
+        let outcome = Err(reason::NO_ROOM.to_owned());
+        teller.tell(ended(1000, 1, &record, &first, &outcome));
+        teller.pass_on();
+
+        for n in 1..=EVENTS {
+            teller.tell(tell::swept(1000 * n as u64, "empty", 0, 0, 0));
+        }
+        let second = Request {
+            save: "other".into(),
+            ..request(Stage::Ready)
+        };
+        teller.tell(ended(2000, 1, &record, &second, &outcome));
+        // The same answer again takes no space and keeps its original time.
+        teller.tell(ended(3000, 1, &record, &first, &outcome));
+        teller.pass_on();
+        teller.pass_on();
+        std::fs::remove_file(&primary).unwrap();
+        teller.pass_on();
+        teller.pass_on();
+
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(primary.join("events.json")).unwrap()).unwrap();
+        let events = stored["events"].as_array().unwrap();
+        assert_eq!(events.len(), EVENTS);
+        assert_eq!(stored["dropped"], 2);
+        for (n, event) in events[..EVENTS - 2].iter().enumerate() {
+            assert_eq!(event["at"], n + 3);
+        }
+        assert_eq!(events[EVENTS - 2]["more"]["save"], first.save);
+        assert_eq!(events[EVENTS - 2]["at"], 1);
+        assert_eq!(events[EVENTS - 1]["more"]["save"], second.save);
+        assert_eq!(std::fs::read(pending).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn save_delivery_memory_full_of_answers_reports_rejected_events_once() {
+        use tether_hub_link::spool::EVENTS;
+
+        let mut ready = request(Stage::Ready);
+        let world = held(&ready);
+        let file = &world.file;
+        let record = load_slot(file, 1);
+        let primary = file.pool.join(".tether-events");
+        std::fs::write(&primary, b"busy").unwrap();
+        std::fs::write(file.pool.join(".tether-save-ends"), b"keep").unwrap();
+        let mut teller = tell::Teller::new(file);
+        let outcome = Err(reason::NO_ROOM.to_owned());
+        for n in 0..=EVENTS {
+            ready.save = n.to_string();
+            teller.tell(ended(1000, 1, &record, &ready, &outcome));
+        }
+        teller.tell(tell::swept(2000, "empty", 0, 0, 0));
+        teller.pass_on();
+        std::fs::remove_file(&primary).unwrap();
+        // There are no ordinary events left to carry the count.
+        teller.pass_on();
+        teller.pass_on();
+
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(primary.join("events.json")).unwrap()).unwrap();
+        let events = stored["events"].as_array().unwrap();
+        assert_eq!(events.len(), EVENTS);
+        assert_eq!(stored["dropped"], 2);
+        for (n, event) in events.iter().enumerate() {
+            assert_eq!(event["more"]["save"], n.to_string());
+        }
+    }
+
+    #[test]
+    fn save_delivery_leaves_an_unrelated_or_damaged_file_alone_and_retries_from_memory() {
+        for damaged in [true, false] {
+            let world = held(&request(Stage::Ready));
+            let file = &world.file;
+            let folder = file.pool.join(".tether-save-ends");
+            let pending = folder.join("events.json");
+            let spool = tether_hub_link::spool::Spool::of_mac(folder);
+            spool.add(&[tell::swept(1000, "other", 1, 0, 0)]).unwrap();
+            if damaged {
+                std::fs::write(&pending, b"not a spool").unwrap();
+            }
+            let original = std::fs::read(&pending).unwrap();
+            let primary = file.pool.join(".tether-events");
+            std::fs::write(&primary, b"busy").unwrap();
+            let mut teller = tell::Teller::new(file);
+            teller.tell(ended(
+                2000,
+                1,
+                &load_slot(file, 1),
+                &request(Stage::Ready),
+                &Err(reason::NOT_ALLOWED.into()),
+            ));
+            teller.pass_on();
+            std::fs::remove_file(primary).unwrap();
+            teller.pass_on();
+            let told = tell::waiting(file);
+            assert_eq!(told.len(), 1);
+            assert_eq!(told[0]["reason"], reason::NOT_ALLOWED);
+            assert_eq!(std::fs::read(&pending).unwrap(), original);
+        }
     }
 
     #[test]
