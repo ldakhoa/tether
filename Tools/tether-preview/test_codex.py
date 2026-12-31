@@ -33,6 +33,7 @@ class CodexPreviewTests(unittest.TestCase):
             "__main__.py": (package.HERE / "preview.py").read_bytes(),
             "render.py": (package.HERE / "render.py").read_bytes(),
             "agent.py": (package.HERE / "agent.py").read_bytes(),
+            "follow.py": (package.HERE / "follow.py").read_bytes(),
             "accessibility.js": (package.HERE / "accessibility.js").read_bytes(),
             "LICENSE.txt": (package.ROOT / "LICENSE").read_bytes(),
             "THIRD-PARTY-LICENSES.txt": b"Example notices",

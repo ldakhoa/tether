@@ -70,7 +70,7 @@ def package(output=OUTPUT):
 def runtime_files(preview):
     """Only the preview's public resources and server code belong in a plugin."""
     scripts = {"__main__.py": "preview.py", "render.py": "render.py", "agent.py": "agent.py",
-               "accessibility.js": "accessibility.js"}
+               "follow.py": "follow.py", "accessibility.js": "accessibility.js"}
     with ZipFile(preview) as program:
         for name, path in scripts.items():
             if program.read(name) != (HERE / path).read_bytes():

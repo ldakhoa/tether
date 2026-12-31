@@ -83,6 +83,7 @@ class LaunchTests(unittest.TestCase):
             (["--portal-status", "status", "--agent"], "loopback-only"),
             (["--live", "--portal-status", "status", "--agent"], "loopback-only"),
             (["--browser", "--live"], "not allowed with argument"),
+            (["--follow"], "Use --follow with --swift-port"),
         ):
             with self.subTest(options=options), patch("sys.stderr", new_callable=io.StringIO) as error:
                 with self.assertRaises(SystemExit) as stopped:
@@ -210,10 +211,10 @@ class AppTests(unittest.TestCase):
             preview.portal_origin(path, 3000)
 
     def request(self, path, head=False, host="localhost:3000", review=None, token="test",
-                origin="http://localhost:3000", screens=None, screen_token="", extra="", portal=True):
+                origin="http://localhost:3000", screens=None, screen_token="", extra="", portal=True, follower=None):
         server = SimpleNamespace(hosts={"localhost:3000": "http://localhost:3000", "preview.example": "https://preview.example"},
                                  reviews=self.folder,
-                                 screens=screens, screen_token="screen",
+                                 screens=screens, screen_token="screen", follower=follower,
                                  build=BUILD, review_token="test", files={"/simulator": (PAGE, "text/html", preview.SANDBOX)})
         if not portal:
             del server.hosts["preview.example"]
@@ -275,6 +276,26 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.request("/simulator", host="example.com")[0], 403)
         for path in ("/app.wasm", "/config.json", "/../preview.py", "/ws", "/reviews"):
             self.assertEqual(self.request(path)[0], 404)
+
+    def test_a_followed_app_is_there_for_the_visitors_browser(self):
+        follower = Mock(parts={"/parts/2": dict(kind="app", code="d2FzbQ==", forget=[])})
+        follower.edits.side_effect = lambda version, server=None: dict(
+            dict(server=server) if server else {}, version=version + 1)
+        for path, reply in (("/edits?after=4", (200, b'{"version": 5}')), ("/edits", (200, b'{"version": 1}')),
+                            ("/edits?after=4&server=0a", (200, b'{"server": "0a", "version": 5}')),
+                            ("/edits?after=x", (200, b'{"version": 1}')), ("/parts/2", (200, b"d2FzbQ==")),
+                            ("/parts/3", (404, b""))):
+            with self.subTest(path=path):
+                self.assertEqual(self.request(path, follower=follower), reply)
+                self.assertEqual(self.request(path)[0], 404)
+                self.assertEqual(self.request(path, follower=follower, host="example.com")[0], 403)
+        app = ("swift", "Rounds", BUILD, PAGE, preview.SANDBOX, NOTICES)
+        bundle = Mock()
+        bundle.namelist.return_value = []
+        bundle.read.return_value = b"preview"
+        for follows, shown in ((True, True), (False, None)):
+            files = preview.responses(bundle, app, None, "iphone", browser=True, follows=follows)
+            self.assertEqual(json.loads(files["/preview.json"][0]).get("follows"), shown)
 
     def test_display_commands_only_reach_the_live_provider_on_the_original_page(self):
         screen = Mock()

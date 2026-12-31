@@ -321,5 +321,5 @@ export function startScreen() {
  * @param {{ failed?: string }} message
  */
 export function report(message) {
-  if (isScreen(location.search)) parent.postMessage(/** @satisfies {AppMessage} */ ({ type: 'tether:app', ...message }), '*');
+  if (parent !== window) parent.postMessage(/** @satisfies {AppMessage} */ ({ type: 'tether:app', ...message }), '*');
 }

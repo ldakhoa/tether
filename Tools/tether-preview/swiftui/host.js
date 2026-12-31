@@ -1,6 +1,7 @@
 // Starts one compiled app inside a page that has everything it needs. The page runs in a sandboxed
 // frame with an opaque origin: reading localStorage throws there and every request is refused.
 import { init } from 'swiftui-app';
+import { hotReload } from './hot/hot.js';
 import { isScreen, report, startScreen } from './screen.js';
 import { startViewer } from './viewer.js';
 
@@ -36,14 +37,25 @@ window.fetch = (input, options) => {
   return body === undefined ? request(input, options) : Promise.resolve(new Response(body));
 };
 
+// Set by build.py: whether the app and its edits are loaded into this page (hot/engine.py).
+const hot = HOT && hotReload(fail);
+let stopped = false;
+
 function fail(error) {
+  stopped = true;
   console.error(error);
+  if (hot) hot.stop(error);
   status.textContent = 'The app stopped.\n' + (error?.message ?? error);
   document.getElementById('stage').append(status);
   report({ failed: error?.message ?? String(error) });
 }
 
-document.addEventListener('swiftuiwebready', () => { status.remove(); report({}); }, { once: true });
+document.addEventListener('swiftuiwebready', () => {
+  // An app that stops as it starts can still draw its empty first picture.
+  if (stopped) return;
+  status.remove();
+  report({});
+}, { once: true });
 window.addEventListener('error', event => {
   if (event.error instanceof WebAssembly.RuntimeError) fail(event.error);
 });
@@ -56,6 +68,7 @@ try {
   const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'));
   const module = await WebAssembly.compile(await new Response(stream).arrayBuffer());
   await init({ module });
+  if (hot) hot.start();
 } catch (error) {
   fail(error);
 }

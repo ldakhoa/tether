@@ -10,6 +10,10 @@ export interface Source {
   screenToken?: string;
   /** Tether sizes the SwiftUI window and the browser delivers input directly. */
   swiftWindow?: boolean;
+  /** The source is followed, and the app comes to its frame in parts (followEdits.ts). */
+  follows?: boolean;
+  /** Names the edits that belong to this page, among those its database has (swiftui/hot/share.py). */
+  share?: string;
   agent?: { command: string; address: string };
   device?: DeviceSize;
 }

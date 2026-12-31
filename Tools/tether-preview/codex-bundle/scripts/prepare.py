@@ -58,7 +58,7 @@ def prepare(skill, cache):
             program = output / "tether-preview"
             assemble(assets, json.loads(manifest), program)
             with ZipFile(program) as bundle:
-                for item in ("__main__.py", "render.py", "agent.py", "accessibility.js", "preview.html", "portal.html",
+                for item in ("__main__.py", "render.py", "agent.py", "follow.py", "accessibility.js", "preview.html", "portal.html",
                              "LICENSE.txt", "THIRD-PARTY-LICENSES.txt"):
                     bundle.getinfo(item)
                 if bundle.testzip() is not None:

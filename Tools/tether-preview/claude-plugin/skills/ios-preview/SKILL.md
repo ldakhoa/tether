@@ -31,29 +31,51 @@ tapped. Let backgrounds ignore the safe area and keep text and controls inside i
 
 ```sh
 cd "$tether/Tools/tether-preview/swiftui"
-build=$(./build.py build "$app" --name "$name")          # 64 characters; anything else is a failure
-./build.py export "$build" "$folder" --name "$name" --device iphone     # or iphone-duo, ipad
+./build.py share "$app" "$folder" --name "$name" --device iphone        # or iphone-duo, ipad
 python3 -m http.server 3000 --bind 127.0.0.1 --directory "$folder"      # in the background
 ```
 
-If the build fails, fix the Swift source and leave the last working preview alone. Open
-`http://127.0.0.1:3000` in the installed Chromium and wait until the device shows the app instead of
-"Loading". Then use it through Tether's picture of the device: the first tap changes the state
+The first run on a machine builds the runtime, which takes a few minutes. Later apps and edits take
+seconds. Keep `$folder` inside the working directory and out of the user's commits. To change the
+app, edit its Swift files and run the same `share` command again: the page that is open loads the
+edit within a few seconds and keeps its state. If the build fails, fix the Swift source. The page
+stays as it was.
+
+Open `http://127.0.0.1:3000` in the installed Chromium and wait until the device shows the app
+instead of "Loading". Then use it through Tether's picture of the device: the first tap changes the state
 exactly once, the main action works, typing reaches a text field, and the state survives Rotate or,
 on an iPhone Duo, Closed, Partially Open and Open. Look at a screenshot. Stop only the servers you started.
 
 ## Give it to the user
+
+Create an Artifact from every file in `$folder`, each under its path in that folder, with
+`index.html` as the page. It is private to the user, opens on a phone, and needs no server. Then
+declare its database, which is how edits get to the page:
+
+```json
+{"db": {"rules": [{"path": "edits", "read": "view", "write": "owner"},
+                  {"path": "parts", "read": "view", "write": "owner"}]}}
+```
+
+For an edit, run `share` again. It prints a list of calls. Send them one after the other, each with
+the tool that writes files to an Artifact's database (`db_write_files` takes them as they are). If all
+of them succeeded, add `--sent` to the next `share`, which then prints only what is new. If one failed
+or you are not sure, leave `--sent` out: `share` prints everything that the page may lack, also
+without another edit. A page that the user has open changes within seconds and keeps its state, so do
+not update the Artifact itself: that reloads the page. Update it, with every file of `$folder` and
+without the ones that are gone, only if you cannot write to its database. Say what changed, and whether
+the app opened again, which `share` tells you.
+
+When the user is done with changes, or wants to share the app with others, offer a release. It has
+no database and takes no edits, but it is less than half the size:
 
 ```sh
 build=$(./build.py build "$app" --name "$name" --release)
 ./build.py export "$build" "$release" --name "$name" --device iphone
 ```
 
-Create an Artifact from every file in `$release`, each under its path in that folder, with
-`index.html` as the page. It is private to the user, opens on a phone, and needs no server. For an
-edit, export to a new folder and update the same Artifact, removing files that are gone, so that the
-link stays the same. If this session cannot create Artifacts, build with `-o App.html` and send that
-one file: it has the app and its device controls, without Tether around them.
+If this session cannot create Artifacts, build with `-o App.html` and send that one file: it has the
+app and its device controls, without Tether around them.
 
 Tell the user what you tried in the app, what SwiftUI parts are missing or look different, and that
 closing the page discards the app's state.

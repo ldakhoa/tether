@@ -88,6 +88,35 @@ The viewer has an iPhone, an iPad and a foldable, which Tether shows as iPhone D
 rotating or folding the device keeps the app's state. **Reload App** starts the same build over.
 **Full window** gives the app the whole page, and a phone starts with it.
 
+## See each edit in the running app
+
+```sh
+python3 -m venv build/preview-env
+build/preview-env/bin/python -m pip install playwright
+build/preview-env/bin/python Tools/tether-preview/swiftui/build.py watch path/to/App --device iphone
+```
+
+Run it at the root of the checkout after `make web-preview` and open the printed URL. Save a Swift
+file, and the app that is open in Tether changes without starting over: it stays on its screen, with
+its state and scroll position. Every open simulator changes. If the source does not compile, Tether
+shows the first error and the app keeps running. Control-C ends both the server and Tether.
+
+The first run builds the runtime that all your apps share, which takes a few minutes. After that a
+new app opens in seconds.
+
+Text, layout, logic and assets are the quickest to change. New stored properties, enum cases and
+edits to the `App` take longer, because more of the app is compiled again. A changed property starts
+from its new value, and reloading the tab starts the latest version from its beginning. An app with
+an application delegate, a `main.swift` or a UIKit start is opened again for many edits.
+[How it works](hot/README.md) has the details.
+
+This works wherever the app runs: on this computer in Live mode, which is the default, and in the
+browser with `--browser` or `--direct`. For a private Cloud link, pass the `--port` and
+`--portal-status` that [the link needs](../README.md#open-a-private-preview-on-mobile) to
+`build.py watch` instead of starting `tether-preview` yourself. Do that once the runtime is built,
+because the status file is only good for 30 seconds. A build of Codex's own SwiftUI runner does not
+take edits.
+
 ## Share the page without a server
 
 ```sh
@@ -102,6 +131,27 @@ picture is shown at each refresh of the display, as far as the browser can draw 
 [ios-preview](../claude-plugin/skills/ios-preview/SKILL.md) skill builds it, checks it and puts
 these files in a private Artifact. Notes can't be saved for an agent from an exported page.
 
+## Change a shared page while it is open
+
+```sh
+./build.py share path/to/App stay-page --name Stay --device iphone
+```
+
+The first run writes a folder like the one above, about 32 MB because it has the whole runtime. Edit
+the app and run the same command again. It compiles the edit and brings the folder up to date, and
+says so if there is nothing to do. How an open page gets the edit depends on where the folder is:
+
+- **On a web server of yours**, the page looks for edits every two seconds. Serve the folder itself,
+  or copy `parts` and then `edits.json` there after each run.
+- **In a Claude Artifact**, the page reads edits from the Artifact's database. Declare one whose
+  `parts` and `edits` everyone who may see the page can read and only the owner can write. Every
+  later run prints the documents to write there, as a list of calls in their order, and the file that
+  has each one. They are printed again until a run with `--sent` says that they arrived, so a call
+  that failed is not lost. Do not publish the folder again for an edit: that would reload the page.
+
+The app keeps its state, as with `watch`. Whoever opens the page later starts with the latest edit.
+Use `export` for a finished app that has to load fast.
+
 ## Limits
 
 - Package dependencies, Xcode build settings and more than one target are not read.
@@ -114,7 +164,7 @@ these files in a private Artifact. Notes can't be saved for an agent from an exp
 
 ```sh
 cd Tools/tether-preview/swiftui
-python3 -B -m unittest test_build
+python3 -B -m unittest test_build test_hot
 node --test viewer.test.mjs
 ```
 

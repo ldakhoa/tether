@@ -7,7 +7,7 @@ import { requestedAppearance } from '../demo/storage.ts';
 import { LOG_LIMIT, type LogEntry } from '../lib/tools.ts';
 import type { Snapshot } from './elements.ts';
 import { ScreenNetwork } from './network.ts';
-import { previewEvent } from './diagnostics.ts';
+import { previewEvent, type LogLevel } from './diagnostics.ts';
 import { persist, source } from './live.ts';
 import { display, nativeFrame, pictureDensity, picturesInPage, Screen, type Frame } from './screen.ts';
 import type { Simulator } from './simulators.ts';
@@ -85,8 +85,8 @@ export class PreviewDevice {
     });
   }
 
-  log(message: string) {
-    this.logs.push(previewEvent(message));
+  log(message: string, level?: LogLevel) {
+    this.logs.push(previewEvent(message, level));
     if (this.logs.length > LOG_LIMIT) this.logs.shift();
   }
 
