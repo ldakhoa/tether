@@ -1882,11 +1882,14 @@ fn a_saved_device_ends_the_hold_and_the_command_waits_for_the_outcome() {
         hub.save_answer = Some(Ok(agent::SAVE_BEGAN));
         hub.saves = vec![
             saving.clone(),
-            json!({"asked":"shop@1","state":"saved","digest":"sha256:0a1b"}),
+            json!({"asked":"shop@1","state":"saved","digest":"ab".repeat(32)}),
         ];
     }
     let saved = save(&["shop@1", "--yes", "--wait", "30"], 0);
-    assert!(saved.contains("Saved shop@1 (sha256:0a1b)."), "{saved}");
+    assert!(
+        saved.contains(&format!("Saved shop@1 ({}).", "ab".repeat(32))),
+        "{saved}"
+    );
     let ended = machine.wait_for("prep", "ended", Duration::from_secs(10));
     assert!(
         ended["reason"].as_str().unwrap().contains("shop@1"),
@@ -1900,9 +1903,24 @@ fn a_saved_device_ends_the_hold_and_the_command_waits_for_the_outcome() {
     hub.lock().unwrap().saves =
         vec![json!({"asked":"shop@1","state":"failed","reason":"not_quiet"})];
     connect();
+    let status = machine.status("prep");
+    let booking = status["bookingId"].as_str().unwrap();
     let failed = save(&["shop@1", "--yes", "--json"], 1);
-    assert!(failed.contains("baseline_save_failed"), "{failed}");
-    assert!(failed.contains("still busy"), "{failed}");
+    let problem: Value = serde_json::from_str(&failed).unwrap();
+    assert_eq!(problem["code"], "baseline_save_failed");
+    assert_eq!(problem["retryable"], false);
+    let message = problem["message"].as_str().unwrap();
+    assert!(message.contains("still busy"), "{message}");
+    assert!(
+        message.contains(&format!("bookings status {booking}")),
+        "{message}"
+    );
+    assert!(message.contains("shop@1 in the pool"), "{message}");
+    assert!(
+        message.contains("confirm cleanup of the worker slot"),
+        "{message}"
+    );
+    assert!(!message.contains("deleted"), "{message}");
 
     // The wait ends first: the outcome is open, and the save goes on.
     hub.lock().unwrap().saves = vec![saving];
@@ -1914,16 +1932,43 @@ fn a_saved_device_ends_the_hold_and_the_command_waits_for_the_outcome() {
     {
         let mut hub = hub.lock().unwrap();
         hub.save_answer = None;
-        hub.saves = vec![json!({"asked":"shop@1","state":"saved","digest":"sha256:0a1b"})];
+        hub.saves = vec![json!({"asked":"shop@1","state":"saved","digest":"ab".repeat(32)})];
     }
     connect();
     save(&["shop@1", "--yes"], 0);
+
+    // A receipt for another version or without a complete digest proves no outcome.
+    for receipt in [
+        json!({"asked":"shop@2","state":"saved","digest":"ab".repeat(32)}),
+        json!({"asked":"shop@2","state":"failed","reason":"not_quiet"}),
+        json!({"asked":"shop@1","state":"saved"}),
+        json!({"asked":"shop@1","state":"saved","digest":"sha256:0a1b"}),
+        json!({"asked":"shop@1","state":"saved","digest":"z".repeat(64)}),
+    ] {
+        hub.lock().unwrap().saves = vec![receipt];
+        connect();
+        let before = hub.lock().unwrap().tools.len();
+        let unknown = save(&["shop@1", "--yes", "--wait", "1"], 8);
+        assert!(unknown.contains("bookings status"), "{unknown}");
+        assert!(!unknown.contains("shop@2") && !unknown.contains("Saved shop@1"));
+        assert_eq!(hub.lock().unwrap().tools.len(), before + 1);
+    }
 
     // The connection broke before the request: the hub knows of no save.
     hub.lock().unwrap().saves = Vec::new();
     connect();
     let unknown = save(&["shop@1", "--yes"], 8);
     assert!(unknown.contains("knows of no save"), "{unknown}");
+    let ended = machine.wait_for("prep", "ended", Duration::from_secs(10));
+    let reason = ended["reason"].as_str().unwrap();
+    assert_eq!(ended["lastAction"]["outcome"], "unknown");
+    assert!(reason.contains("unknown"), "{reason}");
+    let booking = ended["bookingId"].as_str().unwrap();
+    assert!(
+        reason.contains(&format!("bookings status {booking}")),
+        "{reason}"
+    );
+    assert!(reason.contains("Do not repeat the save"), "{reason}");
 }
 
 #[test]

@@ -20,7 +20,9 @@ export class OutcomeUnknownError extends Error {
   readonly tool: string;
 
   constructor(tool: string) {
-    super('The connection ended during ' + tool + '; its outcome is unknown. Check the device before repeating it.');
+    super(tool === 'save_baseline'
+      ? 'The outcome of save_baseline is unknown. Check the booking receipt with fleet.status(id). Do not repeat the save.'
+      : 'The connection ended during ' + tool + '; its outcome is unknown. Check the device before repeating it.');
     this.name = 'OutcomeUnknownError';
     this.tool = tool;
   }
@@ -29,7 +31,8 @@ export class OutcomeUnknownError extends Error {
 export interface SavedBaseline {
   /** The version, as later bookings name it. */
   baseline: string;
-  digest: string | null;
+  /** The complete 64-digit hexadecimal digest of that version. */
+  digest: string;
 }
 
 export interface AttachedDevice {
@@ -40,12 +43,13 @@ export interface AttachedDevice {
    */
   call(tool: string, args?: Record<string, unknown>, signal?: AbortSignal): Promise<Reply>;
   /**
-   * Save this disposable device as a new version such as `shop@1`, which ends the hold, and wait
-   * until it is saved: up to `waitSeconds`, 1200 without it. Every token whose pool has the saved
-   * device can read what is inside it, so save only a device that uses test accounts. A refusal is
-   * a FleetError with the code `baseline_save_refused`, and the hold goes on. After the code
-   * `baseline_save_failed` nothing was saved and the device is deleted. When the wait ends first it
-   * rejects with OutcomeUnknownError: the save goes on, and the booking's receipt says how it ends.
+   * Save this disposable device as a new version such as `shop@1`. Every token whose pool has the
+   * saved device can read its contents, so use test accounts. A FleetError with code
+   * `baseline_save_refused` leaves the hold open. An accepted save ends the hold. The method
+   * waits up to `waitSeconds` (default 1200).
+   * For `baseline_save_failed`, check the booking receipt and ask the operator to verify the version
+   * and confirm slot cleanup. An OutcomeUnknownError means the save may still be running.
+   * Check `fleet.status(id)` for the result.
    */
   saveBaseline(name: string, options?: { waitSeconds?: number; signal?: AbortSignal }): Promise<SavedBaseline>;
   /** Release the device (disconnect_device) and close. Safe to call more than once. */
@@ -256,9 +260,15 @@ export function attach(origin: string, token: string, id: string, pin: Pin, sign
         }
         if (receipt && !receipt.baseline) break;
         const saved = receipt?.baseline;
-        if (saved?.state === 'saved') return { baseline: saved.asked, digest: saved.digest ?? null };
+        if (saved && saved.asked !== name) break;
+        if (saved?.state === 'saved') {
+          if (typeof saved.digest !== 'string' || !/^[a-f0-9]{64}$/i.test(saved.digest)) break;
+          return { baseline: name, digest: saved.digest };
+        }
         if (saved?.state === 'failed') {
-          const sentence = 'The device was not saved, and it is deleted' + (saved.reason ? ' (' + saved.reason + ').' : '.');
+          const sentence = 'The hold ended and the save failed' + (saved.reason ? ' (' + saved.reason + ').' : '.')
+            + ' Check the booking receipt with fleet.status(id). Ask the operator to check ' + name
+            + ' in the pool and confirm cleanup of the worker slot.';
           throw new FleetError(undefined, sentence, sentence, { code: 'baseline_save_failed' });
         }
         if (Date.now() >= deadline) break;

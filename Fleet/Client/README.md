@@ -269,12 +269,15 @@ booking attaches once. `close()` releases the device with `disconnect_device`.
 
 `device.saveBaseline('shop@1')` keeps a disposable device as a
 [saved device](../../docs/fleet-disposable-workers.md#save-the-device-you-hold) for later bookings,
-where the Mac and the pool allow it. It ends the hold, waits until the device is saved (`waitSeconds`,
-1200 unless you say otherwise) and resolves with `{ baseline, digest }`. A refusal is a `FleetError`
-with the code `baseline_save_refused`, after which the hold goes on; after `baseline_save_failed` there
-is no version and no device. When the wait is over first it throws `OutcomeUnknownError`: the save goes
-on, and `fleet.status(id)` shows it in `baseline`. Every token whose pool has the saved device can read
-what is inside it, so use test accounts.
+where the Mac and the pool allow it. Every token whose pool has the saved device can read its
+contents, so use test accounts. A `FleetError` with code `baseline_save_refused` leaves the hold open.
+
+An accepted save ends the hold. The method waits up to `waitSeconds` (default 1200) and returns
+`{ baseline, digest }` when the receipt confirms the requested version with a 64-digit hexadecimal
+digest. If it throws `OutcomeUnknownError`, the receipt could be incomplete or the save still running.
+Check `baseline` in the receipt from `fleet.status(id)`. Do not repeat the save. For
+`baseline_save_failed`, check `baseline.reason` and ask the operator to check the requested
+version in the pool and confirm cleanup of the worker slot.
 
 For CI, `withWorkerDevices` holds one device per worker. Its options say what the devices must be, as
 in `match`, and the hub chooses them; with `serviceTier` each is started in that tier once its worker

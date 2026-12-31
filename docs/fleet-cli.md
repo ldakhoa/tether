@@ -2087,10 +2087,18 @@ tether-fleet device connect prep --baseline phone@2 --boot --allow-save-baseline
 tether-fleet device save-baseline shop@1 --name prep
 ```
 
-The command says who can read what is inside, asks, and needs `--yes` without a terminal. It ends the
-hold and waits up to `--wait` seconds (20 minutes without it) for the end: `Saved shop@1` with the
-digest, status 1 when there is no version, or [status 8](#exit-statuses) when the wait was over first.
-The save goes on then, and `tether-fleet bookings status ID` shows it in `baseline`.
+The confirmation prompt says who can read the saved data. With `--json` or without a terminal,
+pass `--yes` to confirm. A refusal leaves the hold open. Once the save starts, the hold ends
+and the command waits up to `--wait` seconds (default 1200). On success it prints
+`Saved shop@1` with the digest.
+
+[Status 8](#exit-statuses) means the outcome is unknown. The save may still be running,
+or the receipt did not confirm the requested version and its complete digest.
+Use the original booking ID with `tether-fleet bookings status ID`, even if the holder stopped
+or the reply was lost. The local name can refer to another booking. Check `baseline.asked`,
+`baseline.state` and `baseline.digest`. Do not repeat the save. For status 1
+(`baseline_save_failed`), check `baseline.reason` and ask the operator to check the requested
+version in the pool and confirm cleanup of the worker slot.
 
 ```sh
 tether-fleet device connect ci --platform ios --allow-device-changes --allow-logs
@@ -2170,7 +2178,7 @@ The codes are those of [the HTTP reference](fleet-api.md#codes).
 | Exit status | Meaning | Codes |
 | --- | --- | --- |
 | 0 | Done. | |
-| 1 | The device or the client could not do the action, or a test failed. Part of an action may have happened: look at the device before you repeat it. | `action_failed`, `input_unavailable`, `too_many_builds`, `preload_failed`, `install_failed`, `install_timeout`, `remove_failed`, `component_stopped`, `baseline_save_failed` |
+| 1 | The device or the client could not do the action, or a test failed. Part of an action may have happened. If saving a held device failed, [check the receipt and worker slot](fleet-disposable-workers.md#save-the-device-you-hold). For other actions, check the device before repeating them. | `action_failed`, `input_unavailable`, `too_many_builds`, `preload_failed`, `install_failed`, `install_timeout`, `remove_failed`, `component_stopped`, `baseline_save_failed` |
 | 2 | The command or its settings are wrong, or the hub could not finish. | `usage`, `local_port_in_use`, `confirmation_needed`, `method_not_allowed`, `request_timeout`, `wrong_host`, `too_early`, `too_many_requests`, `internal`, `bad_gateway`, `unavailable`, `gateway_timeout`, `storage_full`, `disk_reserve`, `hub_busy`, `hub_stopping`, `hub_unavailable`, `admission_unavailable`, `keys_unavailable` |
 | 3 | The hub could not be reached, or the connection broke before its answer arrived. | `hub_unreachable`, `connection_lost` |
 | 4 | Someone at the Mac declined the step. | `declined` |

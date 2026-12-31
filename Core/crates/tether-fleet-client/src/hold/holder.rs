@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tether_hub_link::agent::{DEVICE_STOPPED, SAVE_BASELINE};
 use tether_hub_link::agent_label::AgentLabel;
-use tether_hub_link::baseline::save::reason as save_reason;
+use tether_hub_link::baseline::{save::reason as save_reason, valid_digest};
 use tether_hub_link::creation;
 use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
 use tether_hub_link::refusal::{Code, Refusal};
@@ -810,10 +810,12 @@ impl Holder {
     async fn saved(&self, name: &str, wait: Duration) -> Answer {
         let open = |why: &str| {
             let look = (self.config.booking_id.as_deref())
-                .map(|id| format!(" tether-fleet bookings status {id} shows it as baseline."))
+                .map(|id| {
+                    format!(" Check the baseline field with tether-fleet bookings status {id}.")
+                })
                 .unwrap_or_default();
             unknown(format!(
-                "{why} The save of {name} may still be going on, and the hold has ended.{look}"
+                "{why} The outcome of saving {name} is unknown. The hold has ended.{look} Do not repeat the save."
             ))
         };
         let Some(id) = &self.config.booking_id else {
@@ -824,16 +826,26 @@ impl Holder {
             match self.hub.booking("status", id, Value::Null).await {
                 Ok(receipt) => {
                     let save = &receipt["baseline"];
+                    if !save.is_null() && save["asked"].as_str() != Some(name) {
+                        return open("The receipt does not name the requested baseline.");
+                    }
                     match save["state"].as_str() {
                         Some("saved") => {
-                            let digest = save["digest"].as_str().map(super::client::clean);
+                            let Some(digest) =
+                                save["digest"].as_str().filter(|value| valid_digest(value))
+                            else {
+                                return open("The receipt has no complete baseline digest.");
+                            };
                             let saved = json!({"baseline":name,"digest":digest});
                             return Answer::done(saved.to_string());
                         }
                         Some("failed") => {
                             let why = save_reason::sentence(save["reason"].as_str());
-                            let said =
-                                format!("{name} was not saved, and the device is deleted. {why}");
+                            let said = format!(
+                                "The hold ended and the save failed. {why} \
+                                 Check the booking receipt with tether-fleet bookings status {id}. \
+                                 Ask the operator to check {name} in the pool and confirm cleanup of the worker slot."
+                            );
                             let problem = Problem::new(Code::BaselineSaveFailed, said);
                             return Answer::failed("failed", &problem);
                         }
@@ -947,6 +959,9 @@ impl Holder {
             self.saving.store(false, Ordering::SeqCst);
         }
         if self.disconnecting.load(Ordering::SeqCst) {
+            if tool == SAVE_BASELINE {
+                return interrupted_save(self.config.booking_id.as_deref());
+            }
             return unknown(format!(
                 "device disconnect stopped {label} while it ran, so its outcome is unknown. Connect again and check the device before repeating it."
             ));
@@ -995,7 +1010,18 @@ impl Holder {
         if let Some((name, wait)) = version.filter(|_| self.saving.load(Ordering::SeqCst)) {
             // It began, or its answer was lost and the receipt knows.
             let answer = self.saved(&name, wait).await;
-            self.end(format!("The device was given away to be saved as {name}."));
+            // After a lost reply even the start of the save can be uncertain.
+            // Keep the receipt advice in device status once the holder exits.
+            if answer.code == exit::OK {
+                self.end(format!("The device was saved as {name}."));
+            } else {
+                self.end(
+                    answer
+                        .text
+                        .as_deref()
+                        .unwrap_or("The save outcome is unknown."),
+                );
+            }
             return answer;
         }
         if !self.connected().await {
@@ -1077,6 +1103,16 @@ fn refused(code: Code, message: impl Into<String>) -> Answer {
 
 fn unknown(message: String) -> Answer {
     Answer::failed("unknown", &Problem::new(Code::OutcomeUnknown, message))
+}
+
+pub(super) fn interrupted_save(booking: Option<&str>) -> Answer {
+    let id = booking.unwrap_or("ID");
+    unknown(format!(
+        "The outcome of save-baseline is unknown. Do not repeat the save. \
+         Check the original booking with tether-fleet bookings status {id}. \
+         Confirm the requested version in baseline.asked, a saved state and a complete digest. \
+         If uncertain, ask the operator to check the pool and worker slot."
+    ))
 }
 
 /// The reason a device tool's error names.
@@ -2123,6 +2159,16 @@ async fn finish(holder: &Holder, mut answers: JoinSet<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interrupted_save_names_the_original_booking() {
+        let answer = interrupted_save(Some("original"));
+        let text = answer.text.unwrap();
+        assert!(text.contains("tether-fleet bookings status original"));
+        assert!(text.contains("baseline.asked"));
+        assert!(text.contains("Do not repeat the save"));
+        assert_eq!(answer.problem.unwrap()["retryable"], false);
+    }
 
     #[test]
     fn messages_name_commands_and_permissions_instead_of_mcp_tools() {

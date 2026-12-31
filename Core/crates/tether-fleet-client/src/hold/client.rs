@@ -11,6 +11,7 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 use tether_hub_link::agent::SAVE_BASELINE;
+use tether_hub_link::baseline::valid_digest;
 use tether_hub_link::choice::Match;
 use tether_hub_link::dial::LONGEST_WAIT_SECONDS;
 use tether_hub_link::refusal::Code;
@@ -1018,6 +1019,10 @@ pub(super) fn call(
 }
 
 pub(super) fn lost(name: &str, tool: &str, arguments: &Map<String, Value>) -> Answer {
+    if tool == SAVE_BASELINE {
+        // The local name may already refer to a different booking.
+        return super::holder::interrupted_save(None);
+    }
     let problem = Problem::new(
         Code::OutcomeUnknown,
         format!(
@@ -1401,7 +1406,7 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
         }
         if !json {
             eprintln!(
-                "Saving {name} as {id}. The hold ends now; Control-C stops the waiting, not the save."
+                "Requesting a save of {name} as {id}. An accepted save ends the hold. Control-C stops waiting for the result."
             );
         }
     }
@@ -1413,10 +1418,16 @@ fn action(parsed: &Parsed, verb: &str, rest: &[&str], store: &Store) -> Outcome 
         wait_until_free(store, &name, Duration::from_secs(30));
     }
     if answer.code == exit::OK {
-        if let Some(id) = &version
-            && !parsed.has("json")
-        {
-            answer.text = Some(saved_text(id, answer.text.as_deref()));
+        if let Some(id) = &version {
+            let Some(digest) = saved_digest(id, &answer) else {
+                return Ok(report(
+                    &super::holder::interrupted_save(None),
+                    parsed.has("json"),
+                ));
+            };
+            if !parsed.has("json") {
+                answer.text = Some(format!("Saved {id} ({digest})."));
+            }
         }
         if let Some((file, force)) = &save {
             let Some(image) = answer.image.take() else {
@@ -1474,13 +1485,20 @@ fn agreed(yes: bool, json: bool) -> Result<bool, Problem> {
     Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
-/// What a person reads instead of the JSON of a finished save.
-fn saved_text(id: &str, text: Option<&str>) -> String {
-    let saved = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
-    match saved.as_ref().and_then(|saved| saved["digest"].as_str()) {
-        Some(digest) => format!("Saved {id} ({digest})."),
-        None => format!("Saved {id}."),
+/// An older holder can report success without a digest. Check its answer
+/// before reporting a saved version to either a person or a script.
+fn saved_digest(id: &str, answer: &Answer) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        baseline: String,
+        digest: String,
     }
+
+    if answer.outcome != "done" || answer.problem.is_some() || answer.image.is_some() {
+        return None;
+    }
+    let saved: Saved = serde_json::from_str(answer.text.as_deref()?).ok()?;
+    (saved.baseline == id && valid_digest(&saved.digest)).then_some(saved.digest)
 }
 
 /// The `device_files` call of `device files ...`. Local paths are made absolute here, because the
@@ -2525,6 +2543,79 @@ pub(super) fn start_holder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_result_needs_a_matching_version_and_digest_in_both_output_modes() {
+        use super::super::wire::{MAX_ANSWER, MAX_CALL, read_frame, write_frame};
+        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+        // A holder started before a rebuild can still answer the same command version.
+        let run = |answer: Answer, json: bool| {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let store = Store::at(root.path().join("devices")).unwrap();
+            let lock = store.lock("prep").unwrap();
+            store
+                .write(&Record {
+                    name: "prep".into(),
+                    state: "held".into(),
+                    ..Record::default()
+                })
+                .unwrap();
+            let path = store.socket("prep").unwrap();
+            let socket = UnixListener::bind(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let holder = std::thread::spawn(move || {
+                let (mut stream, _) = socket.accept().unwrap();
+                drop(socket);
+                let request: Call = read_frame(&mut stream, MAX_CALL).unwrap();
+                assert_eq!(request.tool, SAVE_BASELINE);
+                assert_eq!(request.arguments["name"], "shop@1");
+                write_frame(&mut stream, &answer, MAX_ANSWER).unwrap();
+                drop(lock);
+            });
+            let mut args = vec!["--yes", "--name", "prep"];
+            if json {
+                args.push("--json");
+            }
+            let code = action(&parse(&args), "save-baseline", &["shop@1"], &store).unwrap();
+            holder.join().unwrap();
+            code
+        };
+        let saved = |name: &str, digest: Value| {
+            Answer::done(json!({"baseline": name, "digest": digest}).to_string())
+        };
+        for json in [false, true] {
+            let valid = json!("ab".repeat(32));
+            assert_eq!(run(saved("shop@1", valid.clone()), json), exit::OK);
+            let mut uncertain = saved("shop@1", valid.clone());
+            uncertain.outcome = "unknown".into();
+            for answer in [
+                saved("shop@1", Value::Null),
+                saved("shop@1", json!("g".repeat(64))),
+                saved("shop@2", valid),
+                Answer::done("no result"),
+                uncertain,
+            ] {
+                assert_eq!(run(answer, json), exit::HOLD_ENDED);
+            }
+        }
+    }
+
+    #[test]
+    fn losing_the_holder_during_a_save_does_not_suggest_repeating_it() {
+        let answer = lost("prep", SAVE_BASELINE, &Map::new());
+        assert_eq!(answer.outcome, "unknown");
+        assert_eq!(answer.code, 8);
+        let problem = answer.problem.unwrap();
+        assert_eq!(problem["code"], "outcome_unknown");
+        assert_eq!(problem["retryable"], false);
+        let said = answer.text.unwrap();
+        assert!(said.contains("tether-fleet bookings status ID"));
+        assert!(said.contains("Do not repeat the save"));
+        assert_eq!(problem["message"], said);
+        let other = lost("prep", "read_tree", &Map::new());
+        assert!(!other.text.unwrap().contains("bookings status"));
+    }
 
     fn parse(words: &[&str]) -> Parsed {
         let args = words

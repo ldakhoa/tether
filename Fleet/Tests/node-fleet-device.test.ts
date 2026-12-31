@@ -174,7 +174,7 @@ test('attach sends the token in a header, runs one call at a time and never repe
 test('a device is saved with the end its receipt tells', async t => {
   const began = { status: 'done', text: 'The save began, and the hold has ended.' };
   const saving = { asked: 'shop@1', state: 'saving' };
-  const saved = { asked: 'shop@1', state: 'saved', digest: 'sha256:0a1b' };
+  const saved = { asked: 'shop@1', state: 'saved', digest: 'ab'.repeat(32) };
   const run = async (options: HubOptions, waitSeconds?: number) => {
     const { origin, requests } = await hub(t, options);
     const device = await attach(origin, token, bookingId(), pins[0]);
@@ -184,21 +184,53 @@ test('a device is saved with the end its receipt tells', async t => {
   await assert.rejects(whole.device.saveBaseline('Shop'), TypeError);
   await assert.rejects(whole.device.saveBaseline('shop@01'), TypeError);
   assert.deepEqual(whole.requests, []);
-  assert.deepEqual(await whole.save(), { baseline: 'shop@1', digest: 'sha256:0a1b' });
+  assert.deepEqual(await whole.save(), { baseline: 'shop@1', digest: 'ab'.repeat(32) });
   assert.deepEqual(whole.requests, [{ tool: 'save_baseline', arguments: { name: 'shop@1' } }]);
   assert(whole.device.closed);
   // The answer was lost, and the receipt says the rest.
   const lost = await run({ saves: [saved] });
-  assert.equal((await lost.save()).digest, 'sha256:0a1b');
+  assert.equal((await lost.save()).digest, 'ab'.repeat(32));
+  for (const receipt of [
+    { ...saved, asked: 'shop@2' },
+    { asked: 'shop@2', state: 'failed', reason: 'not_quiet' },
+    { ...saved, digest: null },
+    { ...saved, digest: 'sha256:0a1b' },
+    { ...saved, digest: 'z'.repeat(64) },
+    { ...saved, digest: ['ab'.repeat(32)] },
+  ]) {
+    const incomplete = await run({ saves: [receipt] }, 1);
+    await assert.rejects(incomplete.save(), OutcomeUnknownError);
+    assert.deepEqual(incomplete.requests, [{ tool: 'save_baseline', arguments: { name: 'shop@1' } }]);
+  }
   // A refusal keeps the hold.
   const refused = await run({ save: { status: 'failed', message: 'baseline_save_refused: Not this name.' } });
   await assert.rejects(refused.save(), { name: 'FleetError', code: 'baseline_save_refused', message: 'Not this name.' });
   assert(!refused.device.closed);
   await refused.device.close();
   const failed = await run({ save: began, saves: [{ asked: 'shop@1', state: 'failed', reason: 'not_quiet' }] });
-  await assert.rejects(failed.save(), { code: 'baseline_save_failed', message: /not_quiet/ });
+  await assert.rejects(failed.save(), (error: unknown) => {
+    assert(error instanceof FleetError);
+    assert.equal(error.code, 'baseline_save_failed');
+    assert.equal(error.retryable, false);
+    assert.match(error.message, /not_quiet/);
+    assert.match(error.message, /fleet\.status\(id\)/);
+    assert.match(error.message, /shop@1 in the pool/);
+    assert.match(error.message, /confirm cleanup of the worker slot/);
+    assert.doesNotMatch(error.message, /deleted/);
+    return true;
+  });
+  assert(failed.device.closed);
+  assert.deepEqual(failed.requests, [{ tool: 'save_baseline', arguments: { name: 'shop@1' } }]);
   // The wait ends first, or the hub knows of no save.
-  await assert.rejects((await run({ save: began, saves: [saving] }, 1)).save(), OutcomeUnknownError);
+  const waiting = await run({ save: began, saves: [saving] }, 1);
+  await assert.rejects(waiting.save(), (error: unknown) => {
+    assert(error instanceof OutcomeUnknownError);
+    assert.equal(error.tool, 'save_baseline');
+    assert.match(error.message, /fleet\.status\(id\)/);
+    assert.doesNotMatch(error.message, /before repeating/);
+    return true;
+  });
+  assert.equal(waiting.requests.length, 1);
   await assert.rejects((await run({})).save(), OutcomeUnknownError);
 });
 

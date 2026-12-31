@@ -772,9 +772,25 @@ fn resolve(
 }
 
 fn interrupted(shared: &Shared, key: &Key) -> Response<Body> {
+    let baseline = shared.bookings.saves.shown_of(&request_hash(key), now());
+    short_receipt(shared, baseline)
+}
+
+/// Only the owner's status reads can reach a save after its booking was forgotten.
+/// No booking can be evicted while its ID is fresh enough for another submission.
+fn after_expiry(shared: &Shared, key: &Key, created: i64) -> Response<Body> {
+    let at = now();
+    if created < at - crate::settings::BOOKING_RECORDS.0 as i64
+        && let Some(baseline) = shared.bookings.saves.shown_of(&request_hash(key), at)
+    {
+        return short_receipt(shared, Some(baseline));
+    }
+    no_such_booking(shared)
+}
+
+fn short_receipt(shared: &Shared, baseline: Option<Value>) -> Response<Body> {
     let mut receipt = json!({"status":"interrupted","code":Code::Interrupted.word()});
-    // A save does not need the hub to go on, and its end is reported to the next one.
-    if let Some(baseline) = shared.bookings.saves.shown_of(&request_hash(key)) {
+    if let Some(baseline) = baseline {
         receipt["baseline"] = baseline;
     }
     json_response(shared, StatusCode::OK, receipt)
@@ -1305,7 +1321,7 @@ impl Entry {
             receipt["download"] = download.clone();
         }
         if let Some(baseline) =
-            (self.saving.as_ref()).and_then(|save| shared.bookings.saves.shown(save))
+            (self.saving.as_ref()).and_then(|save| shared.bookings.saves.shown(save, now()))
         {
             receipt["baseline"] = baseline;
         }
@@ -1552,7 +1568,8 @@ pub(super) fn receipt(shared: &Shared, hash: String, id: &str) -> Response<Body>
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let Some(entry) = entries.get(&key) else {
-        return no_such_booking(shared);
+        drop(entries);
+        return after_expiry(shared, &key, created);
     };
     json_response(shared, StatusCode::OK, entry.receipt(shared))
 }
@@ -2007,6 +2024,10 @@ pub(super) async fn handle(
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let Some(entry) = entries.get_mut(&key) else {
+        drop(entries);
+        if guest.is_none() && *request.method() == Method::GET && action.is_empty() {
+            return after_expiry(&shared, &key, created);
+        }
         return no_such_booking(&shared);
     };
     if let Some(refusal) = handover::lapsed(&shared, entry, guest.as_ref()) {

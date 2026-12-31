@@ -321,7 +321,7 @@ pub async fn run(
                                             previous_end,
                                             worker: shared.worker_of(&record.id, connection),
                                         },
-                                        events,
+                                        shared.bookings.journal_reports(events),
                                         dropped,
                                         Instant::now(),
                                     );

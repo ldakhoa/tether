@@ -18,6 +18,14 @@ const NOT_RECORDED: &str = "baseline_save_refused: The hub could not record the 
 /// How long the Mac may take to say that the hold is over, once the save began.
 const RELEASE_ANSWER: Duration = Duration::from_secs(8);
 
+impl Bookings {
+    /// Check the result after processing the batch, before an event id can be recorded.
+    pub(crate) fn journal_reports(&self, mut events: Vec<HostEvent>) -> Vec<HostEvent> {
+        events.retain(|event| self.saves.agrees(event));
+        events
+    }
+}
+
 /// Asks the Mac to save the held device. `Ok` with its answer when the save began: the hold is
 /// over then. `Err` with a refusal: nothing was saved, and the hold goes on. An error leaves the
 /// outcome open, and the receipt says `saving` until the pool reports the end.
@@ -98,8 +106,8 @@ async fn begin(shared: &Arc<Shared>, key: &Key, name: String) -> Option<String> 
 async fn undo(shared: &Arc<Shared>, key: &Key, id: String) {
     set(shared, key, None);
     let hub = shared.clone();
-    // A row that stays says `saving` to nobody: the booking does not name it, and it is
-    // forgotten within a day.
+    // If deletion fails, a restart can find this row beside a later save.
+    // Saves::shown_of uses the pool's answer to identify the save that began.
     let _ =
         tokio::task::spawn_blocking(move || hub.bookings.saves.refused(&hub.history, &id)).await;
 }

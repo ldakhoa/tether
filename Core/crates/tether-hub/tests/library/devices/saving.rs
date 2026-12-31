@@ -227,6 +227,69 @@ async fn a_save_ends_the_hold_and_the_receipt_says_how_it_ended() {
     lab.stop().await;
 }
 
+/// A pool can send a correction with the same event id, and an older
+/// worker can report the save again under a different event id.
+async fn check_save_journal(case: &str, result: &str) {
+    let lab = Lab::new(case, json!(["baselines"]), None).await;
+    let (id, mut hold) = lab.hold(None).await;
+    assert!(matches!(save(&mut hold).await, Reply::Done { .. }));
+    drop(hold);
+    let event = |version: &str, reason: &str, origin: &str| {
+        let mut answer = lab.ends(version, reason);
+        answer.more.as_mut().unwrap().id = Some(origin.into());
+        answer
+    };
+    lab.mac.report_event(event("shop@4", "saved", "original"));
+    lab.mac.report_event(event("shop@3", result, "original"));
+    lab.mac.report_event(event("shop@3", result, "original"));
+    lab.mac.report_event(event("shop@3", "no_room", "late"));
+    let mut different = event("shop@3", "saved", "other");
+    different.more.as_mut().unwrap().digest = Some("cd".repeat(32));
+    lab.mac.report_event(different);
+
+    // Once this later event reaches the journal, every earlier answer has passed through it.
+    lab.mac.report_event(HostEvent::new(
+        HostEventKind::Recovered,
+        chrono::Utc::now().timestamp(),
+    ));
+    let mut rows = Vec::new();
+    eventually("the worker's events reached the journal", async || {
+        let page = ok(lab
+            .setup
+            .fleet
+            .get("/api/operations/events?lines=512", &lab.setup.cookie)
+            .await);
+        rows = page["entries"].as_array().unwrap().clone();
+        rows.iter().any(|row| row["event"] == "device.recovered")
+    })
+    .await;
+    let done = lab.receipt(&id).await;
+    let baseline = &done["baseline"];
+    assert_eq!(baseline["asked"], "shop@3");
+    if result == "saved" {
+        assert_eq!(baseline["state"], "saved");
+        assert_eq!(baseline["digest"], "ab".repeat(32));
+    } else {
+        assert_eq!(baseline["state"], "failed");
+        assert_eq!(baseline["reason"], result);
+    }
+    rows.retain(|row| row["event"] == "baseline.save_ended");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["baseline"], "shop@3");
+    assert_eq!(rows[0]["reason"], result);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn save_journal_keeps_the_confirmed_version() {
+    check_save_journal("save-journal", "saved").await;
+}
+
+#[tokio::test]
+async fn save_journal_keeps_the_first_failure() {
+    check_save_journal("save-journal-failed", "not_quiet").await;
+}
+
 #[tokio::test]
 async fn a_save_outlives_a_restart_of_the_hub() {
     let mut lab = Lab::new("save-restart", json!(["baselines"]), None).await;
@@ -263,6 +326,138 @@ async fn a_save_outlives_a_restart_of_the_hub() {
     lab.setup.fleet.restart().await;
     assert_eq!(told(&lab).await, failed);
     lab.stop().await;
+}
+
+/// The key stored for a booking survives the loss of its full receipt.
+fn saved_request(token: &str, id: &str) -> String {
+    use tether_hub::secrets::hash;
+    hash(&format!("booking:{}:{id}", hash(token)))
+}
+
+#[tokio::test]
+async fn save_status_after_booking_expiry_is_read_only_and_scoped_to_one_token() {
+    let mut setup = Setup::new("save-status", vec![]).await;
+    let other = super::refusals::token(&setup.fleet, &setup.cookie, true).await;
+    let account = ok(setup.fleet.get("/api/account", &setup.cookie).await);
+    let page = |id: &str, name: &str| {
+        let tokens = account["tokens"].as_array().unwrap();
+        let token = tokens.iter().find(|t| t["name"] == name).unwrap();
+        let token_id = token["id"].as_str().unwrap();
+        format!("/api/account/bookings/{id}?tokenId={token_id}")
+    };
+
+    // The default booking window is one hour. The save began much later
+    // than the booking, after a long wait or a long lease.
+    setup.fleet.stop().await;
+    let now = chrono::Utc::now().timestamp();
+    let created = now - 7200;
+    let id = format!("{created}-{}", uuid::Uuid::new_v4());
+    let request = saved_request(&setup.key, &id);
+    let database = setup.fleet.state_dir.join("hub.sqlite3");
+    {
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute(
+            "INSERT INTO booking_requests(request_hash,selection_hash,created)
+             VALUES(?1,'selection',?2)",
+            rusqlite::params![request, created],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO baseline_saves(save,request,name,asked,state)
+             VALUES('first',?1,'shop@3',?2,'saving')",
+            rusqlite::params![request, now],
+        )
+        .unwrap();
+    }
+    setup.fleet.restart().await;
+    let route = path(&id);
+    let mut expected = json!({"status":"interrupted","code":"interrupted",
+                              "baseline":{"asked":"shop@3","state":"saving"}});
+    assert_eq!(ok(setup.call("GET", &route, Value::Null).await), expected);
+    assert_eq!(
+        ok(setup.fleet.get(&page(&id, "Device"), &setup.cookie).await),
+        expected
+    );
+    let wrong = setup.guest(&other, "GET", &route, Value::Null).await;
+    assert_eq!(wrong.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        setup
+            .fleet
+            .get(&page(&id, "Devices"), &setup.cookie)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    for (method, action) in [("GET", "attach"), ("POST", "cancel"), ("POST", "renew")] {
+        let body = match action {
+            "renew" => json!({"leaseSeconds":60}),
+            _ => Value::Null,
+        };
+        let refused = setup.call(method, &format!("{route}/{action}"), body).await;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{action}");
+        assert_eq!(refused.json()["code"], "no_such_booking");
+    }
+
+    // The result outlasts even the database row used for booking retries.
+    setup.fleet.stop().await;
+    let digest = "ab".repeat(32);
+    {
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute(
+            "DELETE FROM booking_requests WHERE request_hash=?1",
+            [&request],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE baseline_saves SET state='saved',digest=?1 WHERE save='first'",
+            [&digest],
+        )
+        .unwrap();
+    }
+    setup.fleet.restart().await;
+    expected["baseline"]["state"] = json!("saved");
+    expected["baseline"]["digest"] = json!(digest);
+    let reply = setup
+        .call("GET", &format!("{route}?wait=1"), Value::Null)
+        .await;
+    assert_eq!(ok(reply), expected);
+    let refused = setup
+        .ask(&id, json!({"match":{"platform":"android"}}))
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused.json()["code"], "stale_id");
+    assert_eq!(ok(setup.call("GET", &route, Value::Null).await), expected);
+    setup.stop().await;
+}
+
+#[tokio::test]
+async fn save_status_after_booking_expiry_requires_one_recent_result() {
+    let mut setup = Setup::new("save-limits", vec![]).await;
+    setup.fleet.stop().await;
+    let now = chrono::Utc::now().timestamp();
+    let older = || format!("{}-{}", now - 90_000, uuid::Uuid::new_v4());
+    let (ordinary, expired, ambiguous) = (older(), older(), older());
+    rusqlite::Connection::open(setup.fleet.state_dir.join("hub.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO baseline_saves(save,request,name,asked,state) VALUES
+             ('old',?1,'shop@1',?3-86401,'failed'),
+             ('first',?2,'shop@2',?3,'saving'),
+             ('second',?2,'shop@3',?3,'saving')",
+            rusqlite::params![
+                saved_request(&setup.key, &expired),
+                saved_request(&setup.key, &ambiguous),
+                now
+            ],
+        )
+        .unwrap();
+    setup.fleet.restart().await;
+    for id in [ordinary, expired, ambiguous] {
+        let reply = setup.call("GET", &path(&id), Value::Null).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND);
+        assert_eq!(reply.json()["code"], "no_such_booking");
+    }
+    setup.stop().await;
 }
 
 #[tokio::test]
