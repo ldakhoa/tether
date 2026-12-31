@@ -12,6 +12,10 @@ test "$revision" = "$expected"
 state=$(git status --porcelain)
 test -z "$state"
 echo "Release source $revision, checks $GITHUB_SHA"
+if [[ $FLEET_INSTALL_SUITE == installed-current-27 ]]; then
+    # Match the project’s Mac build without changing the runner-wide selection.
+    export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+fi
 xcodebuild -version
 umask 077
 # Keep the Unix sockets well inside macOS's path limit.
@@ -29,6 +33,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 unset DEBUG TETHER_CI_BINDINGS TETHER_RUST_FAST
+# Check the installed runtimes before building. The dedicated iOS 27 run
+# must stop here if this image cannot provide the exact requested version.
+xcrun simctl list runtimes -j | node "$helper" select "$FLEET_INSTALL_SUITE" > "$work/runtimes"
+test -s "$work/runtimes"
 # On macOS /tmp is a symlink. UniFFI computes relative includes from the
 # registry source path to physical template paths. Use the same spelling for
 # both, while keeping the shorter paths for the simulator and daemon sockets.
@@ -84,10 +92,8 @@ set +e
 failed=$?
 set -e
 
-# Use only runtimes already on the disposable runner. Reuse the same fixture
-# preparation, lock order, boot checks and identity-checked cleanup as keyboard.
-xcrun simctl list runtimes -j | node "$helper" select > "$work/runtimes"
-test -s "$work/runtimes"
+# Reuse the same fixture preparation, lock order, boot checks and
+# identity-checked cleanup as keyboard.
 defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false
 test "$(defaults read com.apple.iphonesimulator PasteboardAutomaticSync)" = 0
 xcrun simctl runtime dyld_shared_cache update --all

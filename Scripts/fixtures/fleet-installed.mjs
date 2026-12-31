@@ -11,13 +11,20 @@ const phone = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
 const requested = ['26.3.1', '27.0']
 const bundle = 'dev.tether.a11yfixture'
 
+function installation(suite) {
+    switch (suite) {
+    case 'installed': return { current: false }
+    case 'installed-current': return { current: true }
+    case 'installed-current-27': return { current: true, required: '27.0' }
+    default: assert.fail('Unknown installed suite')
+    }
+}
+
 // Select once before checkout and verify the installed source again before building.
 function releaseRevision(suite, revision) {
     assert.ok(typeof revision === 'string' && revision.length === 40 && /^[0-9a-f]+$/.test(revision),
         'Expected the full workflow commit')
-    if (suite === 'installed') return '473c632b9b60fe5fab95f54ce30f1bbf5029f916'
-    assert.equal(suite, 'installed-current')
-    return revision
+    return installation(suite).current ? revision : '473c632b9b60fe5fab95f54ce30f1bbf5029f916'
 }
 
 // The two dashboard checks also belong to the pinned Release. Use only
@@ -27,21 +34,19 @@ function browserChecks(suite) {
         'tablet workspace clears the status bar and home indicator even when scrolling',
         'phone tabs center their icons, keep their names and show labels again in the sidebar',
     ]
-    if (suite === 'installed-current') {
+    if (installation(suite).current) {
         names.push(
             'an offline Mac stops offering devices to browsers, CLI, MCP and parallel flows',
             'browser cold boot retains a marker until the QA session ends',
             'two browser accounts, an MCP client and queued CI contend without reviving ended sessions',
         )
-    } else {
-        assert.equal(suite, 'installed')
     }
     // Each title is a literal in both the test filter and the JUnit XPath.
     for (const name of names) assert.match(name, /^[a-zA-Z ,]+$/)
     return names.join('|')
 }
 
-export function selectRuntimes({ runtimes }) {
+export function selectRuntimes({ runtimes }, required) {
     const available = runtimes.filter(row => row.isAvailable === true &&
         row.supportedDeviceTypes?.some(type => type.identifier === phone) &&
         /^com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+-\d+(-\d+)?$/.test(row.identifier))
@@ -55,6 +60,10 @@ export function selectRuntimes({ runtimes }) {
         assert.ok(!versions.has(version) && !ids.has(identifier), 'ambiguous iOS runtime')
         versions.set(version, { identifier, version })
         ids.add(identifier)
+    }
+    if (required) {
+        assert.ok(versions.has(required), `This check requires iOS ${required} on iPhone 17`)
+        return [versions.get(required)]
     }
     assert.ok(versions.size > 0, 'No installed iPhone 17 runtime for iOS 26 or newer')
     const matches = requested.filter(v => versions.has(v)).map(v => versions.get(v))
@@ -252,8 +261,9 @@ if (import.meta.main) {
     } else if (action === 'browser') {
         console.log(browserChecks(...args))
     } else if (action === 'select') {
-        const selection = selectRuntimes(JSON.parse(readFileSync(0)))
-        for (const version of requested) {
+        const { required } = installation(args[0])
+        const selection = selectRuntimes(JSON.parse(readFileSync(0)), required)
+        for (const version of required ? [required] : requested) {
             if (!selection.some(row => row.version === version)) {
                 console.error(`::warning::Requested iOS ${version} is absent. This run cannot qualify that runtime.`)
             }
