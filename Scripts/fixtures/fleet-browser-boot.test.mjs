@@ -848,12 +848,13 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
     assert.equal(pollAttempts, 2)
     assert.equal(readClicks()[0].dataListKey, `device:${HOST_ID}\n${AVD}`)
 
-    // 5. A direct link hides the sidebar. The visible session bar still offers End Session.
-    resetLogs()
-    writeState({
-        memberId: MEMBER_ID,
-        href: `${ORIGIN}/h/demo/?device=FAKE-IPAD`,
-        startHref: `${ORIGIN}/h/demo/?device=FAKE-IPAD&session=${BROWSER_SESSION}`,
+    // 5. The demo can grant the stopped tablet before or after Start. The
+    // session bar on the direct link must still offer End Session on reload.
+    const tablet = `${ORIGIN}/h/demo/?device=FAKE-IPAD`
+    const assigned = `${tablet}&session=${BROWSER_SESSION}`
+    const other = `${tablet}&session=${OTHER_BROWSER_SESSION}`
+    const demo = {
+        href: tablet, startHref: assigned,
         bodyText: 'Fake iPad is yours since 10 AM. End Session',
         dom: [
             startButtonNode('Fake iPad'),
@@ -862,22 +863,43 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
             ] },
             { tag: 'canvas', attrs: { id: 'screen' }, offsetWidth: 320, offsetHeight: 480 },
         ],
-    })
-    await checkBrowserBoot({
+    }
+    const bootDemo = () => checkBrowserBoot({
         origin: ORIGIN,
         invite: 'synthetic-invite',
         until: strictUntil,
         active: async () => true,
         released: async () => true,
     })
-    const demoCalls = readCalls()
-    assert.ok(demoCalls.some(args => args.includes('find') && args.includes('Open Fake iPad on Demo') && args.includes('--exact')))
-    assert.ok(demoCalls.some(args => args.includes('find') && args.includes('End Session')))
+    for (const href of [tablet, assigned]) {
+        resetLogs()
+        writeState({ ...demo, href })
+        await bootDemo()
+        const demoCalls = readCalls()
+        assert.equal(readClicks().length, 1)
+        assert.ok(demoCalls.some(args => args.includes('find') && args.includes('Open Fake iPad on Demo') && args.includes('--exact')))
+        assert.ok(demoCalls.some(args => args.includes('find') && args.includes('End Session')))
+    }
 
-    // A matching title can be present before the demo button is usable. A
-    // different link or an existing session must never receive this cold boot.
+    // Never end a different session, even on the same tablet.
+    for (const hrefSequence of [
+        [assigned, other], [assigned, tablet],
+        [tablet, assigned, other], [tablet, assigned, tablet],
+        [tablet, assigned, assigned.replace('FAKE-IPAD', 'FAKE-IPHONE')],
+    ]) {
+        resetLogs()
+        writeState({ ...demo, hrefSequence })
+        await assert.rejects(bootDemo(), error => {
+            assert.ok(!error.message.includes(BROWSER_SESSION) && !error.message.includes(OTHER_BROWSER_SESSION))
+            return /demo tablet session|unexpected browser boot device/.test(error.message)
+        })
+        assert.equal(readClicks().length, 1)
+        assert.ok(!readCalls().some(args => args.includes('End Session')))
+    }
+
+    // Wait for a usable button and reject wrong or ambiguous links before Start.
     for (const [search, width] of [['?device=FAKE-IPAD', 0], ['?device=other', 80],
-        [`?device=FAKE-IPAD&session=${BROWSER_SESSION}`, 80]]) {
+        [`?device=FAKE-IPAD&session=${BROWSER_SESSION}&session=${OTHER_BROWSER_SESSION}`, 80]]) {
         resetLogs()
         writeState({
             href: `${ORIGIN}/h/demo/${search}`,
