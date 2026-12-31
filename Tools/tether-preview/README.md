@@ -50,6 +50,9 @@ In Live, use **Partially Open**, **Closed** and **Open** on the bottom toolbar
 for the same test. Run `make test-web-preview` to check the package
 without a compiler, simulator or paired device.
 
+To work on your own app, [watch its source](swiftui/README.md#see-each-edit-in-the-running-app).
+Tether then loads each saved edit into the running app.
+
 ## Run SwiftUI in Codex Cloud
 
 ### With the Tether Preview plugin
@@ -145,8 +148,8 @@ compiled to WebAssembly for pricing. It lets you test Tether without the Cloud c
    alive.
 4. Wait for "Loading" to disappear, then tap the app and use **Closed**, **Partially Open** and
    **Open** below the device.
-5. Ask for a change in the same session. Claude builds again and updates the Artifact, so the link
-   stays the same.
+5. Ask for a change in the same session. Claude loads it into the page you have open, and the app
+   stays on its screen with its state. The link stays the same.
 
 In a session on Tether itself, the skill is already there. The first preview takes several minutes.
 A page from Claude has no **Agent** connection and can't save a review for an agent, so describe the

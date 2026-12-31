@@ -59,3 +59,39 @@
     height: 32px;
   }
 }
+
+/* Where the page's other messages are, clear of the controls below the device. */
+.edit-notice {
+  position: fixed;
+  top: calc(var(--titlebar-height) + 10px + env(safe-area-inset-top));
+  left: 50%;
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: max-content;
+  max-width: min(460px, calc(100% - 32px));
+  padding: 10px 14px;
+  border: 0.5px solid var(--popover-border);
+  border-radius: var(--radius-banner);
+  background: var(--popover-background);
+  box-shadow: var(--popover-shadow);
+  font-size: var(--text-callout);
+  overflow-wrap: anywhere;
+  transform: translateX(-50%);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+
+.edit-notice :is(summary, .edit-notice-hint) {
+  color: var(--secondary-text);
+  font-size: var(--text-caption);
+}
+
+.edit-notice pre {
+  max-height: 40vh;
+  margin-top: 4px;
+  overflow: auto;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: var(--text-caption);
+}

@@ -3,6 +3,7 @@
 // screen commands that render.py answers on a server. Runs before the page's script.
 // The types of what passes through here are in Tether's preview/appScreen.ts, for both sides.
 /** @import { AppAnswer, AppCommand, AppMessage, AppRequest, AppScreen, CloseCommand, PageMessage, Picture, PictureRequest } from '../../../Packages/TetherRemote/Web/src/preview/appScreen.ts' */
+/** @import { EditsAnswer } from '../../../Packages/TetherRemote/Web/src/preview/followEdits.ts' */
 /** @typedef {{ frame: HTMLIFrameElement, state: 'loading' | 'running' | 'failed', message: string, settings: AppCommand | null, waiting: Set<() => void> }} Shown */
 {
   const source = JSON.parse(/** @type {HTMLElement} */ (document.getElementById('source')).textContent);
@@ -33,6 +34,13 @@
     if (data?.type === 'tether:frame') {
       requestAnimationFrame(time => /** @type {Window} */ (sender).postMessage(
         /** @satisfies {PageMessage} */ ({ type: 'tether:frame', time: performance.timeOrigin + time }), '*'));
+      return;
+    }
+    if (data?.type === 'tether:waiting') {
+      // Its page has loaded, perhaps again. The app comes in parts (followEdits.ts).
+      screen.state = 'loading';
+      screen.message = 'Loading ' + source.name + '…';
+      for (const quit of screen.waiting) quit();
       return;
     }
     if (data?.type !== 'tether:app') return;
@@ -130,9 +138,85 @@
     return new Response(Uint8Array.from(atob((await response.text()).trim()), character => character.charCodeAt(0)));
   }
 
+  const pause = (/** @type {number} */ time) => new Promise(done => setTimeout(done, time));
+
+  /**
+   * The parts of an app that takes edits, as share.py wrote them. The folder has the app as it was
+   * published. A Claude Artifact's database has the edits since, and nobody but the owner may write
+   * there. On another host, the folder itself changes.
+   */
+  function sharedApp() {
+    /** @typedef {Omit<EditsAnswer, 'parts'> & { share: string, parts: (EditsAnswer['parts'][0] & { pieces: number })[] }} Edits */
+    /** @type {Edits | null} */
+    let newest = null;
+    let heard = () => {};
+    let change = new Promise(done => { heard = () => done(null); });
+
+    const take = (/** @type {Edits} */ edits) => {
+      if (edits.share !== source.share || edits.version <= (newest?.version ?? 0)) return;
+      newest = edits;
+      heard();
+      change = new Promise(done => { heard = () => done(null); });
+    };
+
+    const database = Promise.resolve(window.claude?.use('db')).catch(() => null);
+    /** The folder can be newer than the database, if it was published again instead. */
+    const readFolder = async () => {
+      const response = await request('edits.json', { cache: 'no-store' });
+      if (response.ok) take(await response.json());
+    };
+    /** The page does not wait for a database that is slow to answer, or not there. */
+    const readDatabase = database.then(db => db && new Promise(done => {
+      db.collection('edits').onSnapshot(found => {
+        for (const item of found.docs) take(/** @type {Edits} */ (item.data()));
+        done(null);
+      }, done);
+    }));
+    const read = Promise.all([readFolder().catch(() => {}), Promise.race([pause(5000), readDatabase])]);
+
+    return {
+      /** What the app is made of, once that is not `version` any more. */
+      async edits(/** @type {number} */ version) {
+        await read;
+        while (!newest || newest.version === version) {
+          if (!newest || !window.claude) await readFolder();
+          if (newest?.version === version) await Promise.race([change, pause(2000)]);
+          else if (!newest) await pause(2000);
+        }
+        return newest;
+      },
+      /** A part in base64, which is how app.html takes it. */
+      async part(/** @type {string} */ path) {
+        const part = newest?.parts.find(item => item.path === path);
+        if (!part) throw new Error('A newer edit has replaced this one.');
+        const db = await database;
+        const pieces = !db ? [] : await Promise.all(Array.from({ length: part.pieces }, (_, index) =>
+          db.doc(`parts/${source.share}-${path.slice('/parts/'.length)}-${index}`).get()));
+        let text;
+        if (pieces.length && pieces.every(piece => piece.exists)) {
+          text = pieces.map(piece => /** @type {{ data: string }} */ (piece.data()).data).join('');
+        } else {
+          const response = await request(path.slice(1) + '.txt');
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          text = await response.text();
+        }
+        const packed = new Blob([Uint8Array.from(atob(text), character => character.charCodeAt(0))]);
+        const code = new Uint8Array(await new Response(packed.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+        let binary = '';
+        for (let at = 0; at < code.length; at += 8192) binary += String.fromCharCode(...code.subarray(at, at + 8192));
+        return btoa(binary);
+      },
+    };
+  }
+
+  const shared = source.follows ? sharedApp() : null;
+
   window.fetch = async (input, options) => {
     if (input === '/preview.json') return Response.json(source);
     const address = String(/** @type {Request} */ (input)?.url ?? input);
+    const after = address.match(/^\/edits\?after=(\d+)/);
+    if (shared && after) return Response.json(await shared.edits(Number(after[1])));
+    if (shared && address.startsWith('/parts/')) return new Response(await shared.part(address));
     if (address.endsWith('.bin')) return binary(address, options);
     if (input !== '/screen') return request(input, options);
     try {

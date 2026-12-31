@@ -15,6 +15,8 @@ import { PreviewFrames, screenRadius } from './PreviewFrames.tsx';
 import { PreviewSidebar } from './PreviewSidebar.tsx';
 import { models, swiftDisplay } from './simulators.ts';
 import { useSimulators } from './useSimulators.ts';
+import { editEvent } from './edits.ts';
+import { followEdits } from './followEdits.ts';
 import { layoutFor, runnerControls, viewerChange, type Sheet, type Source } from './preview.ts';
 import icon from '../favicon.png';
 import './preview.css';
@@ -66,6 +68,10 @@ export function Workspace({ source }: { source: Source }) {
     stage.current?.scrollTo(0, 0);
     if (!matchMedia('(min-width: 1100px)').matches) showSidebar(false);
   }
+
+  const logEdit = useRef(log);
+  logEdit.current = log;
+  useEffect(() => source.follows ? followEdits(news => logEdit.current(...editEvent(news))) : undefined, [source]);
 
   useEffect(() => {
     const media = matchMedia('(max-width: 560px)');

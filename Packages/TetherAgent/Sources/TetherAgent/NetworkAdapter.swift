@@ -132,6 +132,7 @@ extension FfiNetworkCaptureStatus {
             deviceId: s.deviceID.rawValue, isCapturing: s.isCapturing, routeResetPending: s.routeResetPending,
             captureId: s.captureID, routing: s.routing == .automatic ? .automatic : .manual, proxyHost: s.proxyHost,
             proxyPort: s.proxyPort.map { UInt16(clamping: $0) },
+            proxyCredentials: s.proxyCredentials.map { FfiNetworkProxyCredentials(user: $0.user, password: $0.password) },
             certificateDownloadUrl: s.certificateDownloadURL?.absoluteString,
             hasSeenTraffic: s.hasSeenTraffic, hasDownloadedCertificate: s.hasDownloadedCertificate,
             certificateTrust: trust, conditions: s.conditions.map(FfiNetworkConditions.init),

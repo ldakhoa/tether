@@ -7,6 +7,7 @@ import { usageForCode } from '../lib/hid.ts';
 import type { Posture } from '../types.ts';
 import { PreviewDevice, Stream } from './device.ts';
 import { listen } from './agent.ts';
+import { editEvent, editNews, onEditNews } from './edits.ts';
 import { persist, simulators, source } from './live.ts';
 import { review } from './reviews.ts';
 import { pointer, watchTab } from './screen.ts';
@@ -20,6 +21,13 @@ const keys = ['Backspace', 'Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'Ar
 export function startHost(): DemoHostLike {
   watchTab(source);
   const devices = new Map(simulators.items.map(sim => [sim.id, new PreviewDevice(sim)]));
+  onEditNews(() => {
+    for (const device of devices.values()) {
+      if (!device.screen) continue;
+      device.log(...editEvent(editNews()));
+      device.wake();
+    }
+  });
   let sequence = 0;
   window.addEventListener('pagehide', event => {
     if (!event.persisted) for (const device of devices.values()) device.screen?.close();

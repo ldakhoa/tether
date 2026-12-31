@@ -90,6 +90,13 @@ Tether's paired client normally uses a Rust WebAssembly module for its protocol.
 This preview uses the demo's in-page protocol. The SwiftUI compiler and the app's
 WebAssembly runtime are independent of that choice.
 
+With `--follow`, which `swiftui/build.py watch` sets, the verified build is a page without an app.
+[follow.py](follow.py) reads the parts of the app from the same runner, now and after each edit. In
+Live mode it loads them into each open Chromium context. In browser mode the visitor's tab asks for
+them at `/edits` and `/parts/<number>`, which have the same host check as the rest of the page, and
+posts them to the sandboxed frame. Tether shows whether an edit compiled.
+[How edits are compiled](swiftui/hot/README.md).
+
 ### Install the app on a browser simulator
 
 [main.tsx](../../Packages/TetherRemote/Web/src/preview/main.tsx) prepares the local

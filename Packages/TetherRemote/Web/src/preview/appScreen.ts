@@ -46,14 +46,30 @@ export interface Picture { bitmap: ImageBitmap; shown: string }
 /** What an app in this page answers in its frame. */
 export type AppCommand = AppScreen & (AppRequest | PictureRequest);
 
+/** One of the things that make up an app whose source is followed (swiftui/hot/engine.py). */
+export interface AppPart { kind: 'assets' | 'app' | 'edit'; code: string; forget: string[] }
+
+interface ArtifactDocument { exists: boolean; data(): unknown }
+interface ArtifactData {
+  doc(path: string): { get(): Promise<ArtifactDocument> };
+  collection(path: string): {
+    onSnapshot(changed: (found: { docs: ArtifactDocument[] }) => void, failed: (error: unknown) => void): () => void;
+  };
+}
+
 /** From the page to the app's frame. A `tether:screen` message brings a port for its `AppAnswer`. */
 export type PageMessage =
+  /** The whole app for a frame that waits for it, or the edits that a running app does not have. */
+  | { type: 'tether:load'; parts: AppPart[] }
   | { type: 'tether:screen'; command: AppCommand }
   /** One of the page's animation frames, in milliseconds since 1970. */
   | { type: 'tether:frame'; time: number };
 
-/** From the app's frame to the page: it runs, it failed, or it waits for an animation frame. */
-export type AppMessage = { type: 'tether:app'; failed?: string } | { type: 'tether:frame' };
+/**
+ * From the app's frame to the page: it runs, it failed, it waits for an animation frame, or it has no
+ * app yet and waits for its parts.
+ */
+export type AppMessage = { type: 'tether:app'; failed?: string } | { type: 'tether:frame' } | { type: 'tether:waiting' };
 
 export type AppAnswer = { result: Blob | Picture | null } | { error: string };
 
@@ -71,5 +87,7 @@ declare global {
      * or null if that takes longer than a moment.
      */
     tetherPicture?: (command: AppScreen & PictureRequest) => Promise<Picture | null>;
+    /** There in a Claude Artifact. The database has the edits of a shared app (swiftui/hosted.js). */
+    claude?: { use(name: 'db'): Promise<ArtifactData | null> };
   }
 }

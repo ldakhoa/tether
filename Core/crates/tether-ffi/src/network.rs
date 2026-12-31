@@ -12,8 +12,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tether_core::network::{
     CertificateTrust, NetworkBody, NetworkBodyPart, NetworkCaptureStatus, NetworkConditions,
-    NetworkError, NetworkHeader, NetworkHost, NetworkKind, NetworkRequest, NetworkResult,
-    NetworkRouting, NetworkState, RequestFacts, RequestQuery, RequestSelection,
+    NetworkError, NetworkHeader, NetworkHost, NetworkKind, NetworkProxyCredentials, NetworkRequest,
+    NetworkResult, NetworkRouting, NetworkState, RequestFacts, RequestQuery, RequestSelection,
 };
 use tether_net::{Request, RequestState};
 
@@ -31,6 +31,22 @@ pub enum FfiNetworkRouting {
     Manual,
 }
 
+/// What a device's proxy asks for. Mirrors `NetworkProxyCredentials` in `TetherCore`.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiNetworkProxyCredentials {
+    pub user: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for FfiNetworkProxyCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The password stays out of logs.
+        f.debug_struct("FfiNetworkProxyCredentials")
+            .field("user", &self.user)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A device's capture. Mirrors `NetworkCaptureStatus` in `TetherCore`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiNetworkCaptureStatus {
@@ -42,6 +58,7 @@ pub struct FfiNetworkCaptureStatus {
     pub routing: FfiNetworkRouting,
     pub proxy_host: Option<String>,
     pub proxy_port: Option<u16>,
+    pub proxy_credentials: Option<FfiNetworkProxyCredentials>,
     pub certificate_download_url: Option<String>,
     pub has_seen_traffic: bool,
     pub has_downloaded_certificate: bool,
@@ -342,6 +359,10 @@ impl From<FfiNetworkCaptureStatus> for NetworkCaptureStatus {
             routing: s.routing.into(),
             proxy_host: s.proxy_host,
             proxy_port: s.proxy_port,
+            proxy_credentials: s.proxy_credentials.map(|c| NetworkProxyCredentials {
+                user: c.user,
+                password: c.password,
+            }),
             certificate_download_url: s.certificate_download_url,
             has_seen_traffic: s.has_seen_traffic,
             has_downloaded_certificate: s.has_downloaded_certificate,
@@ -479,6 +500,7 @@ mod tests {
             routing: FfiNetworkRouting::Automatic,
             proxy_host: None,
             proxy_port: None,
+            proxy_credentials: None,
             certificate_download_url: None,
             has_seen_traffic: false,
             has_downloaded_certificate: false,

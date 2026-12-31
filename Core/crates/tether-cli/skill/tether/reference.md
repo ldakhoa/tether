@@ -615,6 +615,9 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 - `network_start`, `network_stop`, `network_clear`.
 - `network_status`: `format` (`text` | `json`). Both this tool and `network_requests` return
   `routeResetPending` in JSON. If true, retry `network_stop` even when capture is off.
+  For a real iPhone or iPad it also gives what the proxy asks for: the username and password a
+  person enters under Authentication in the Wi-Fi proxy settings (`proxyUser` and `proxyPassword`
+  in JSON, null for other devices). They change each time capture starts.
 - `network_requests`: `url_contains`, `method`, `status`, `after_id`, `before_id` (older than
   that id, to page back), `changed_after` (an RFC 3339 time: only requests that started or
   changed since), `limit`, `format` (`text` | `json`; JSON gives each request's fields and the

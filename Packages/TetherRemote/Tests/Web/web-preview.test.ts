@@ -4,6 +4,8 @@ import { uprightToNative } from '../../Web/src/demo/geometry.ts';
 import { selectedDevice, target } from '../../Web/src/preview/agent.ts';
 import { audit, describe, type Snapshot } from '../../Web/src/preview/elements.ts';
 import { display, pictureDensity, pointer, Screen } from '../../Web/src/preview/screen.ts';
+import { EditedApps, type EditsAnswer } from '../../Web/src/preview/followEdits.ts';
+import { editEvent, editNews, firstProblem, onEditNews, readEditNews, setEditNews } from '../../Web/src/preview/edits.ts';
 import { ScreenNetwork } from '../../Web/src/preview/network.ts';
 import { inspectorTabs } from '../../Web/src/lib/tools.ts';
 import { previewEvent, previewRequest, previewTabs, recentEvents } from '../../Web/src/preview/diagnostics.ts';
@@ -389,4 +391,67 @@ test('a tab restores only its selected running app and cannot substitute another
     JSON.stringify({ selected: simId, items: [...initial.items, { ...live, model: 'unknown' }] })]) {
     assert.deepEqual(initialSimulators(swift, '', corrupt), initial);
   }
+});
+
+test('a failed edit is said in one line, and an unexpected answer is no news', () => {
+  const message = "Views/Home.swift:12:5: error: cannot find 'x' in scope\n 12 | x";
+  assert.equal(firstProblem(message), "Views/Home.swift, line 12: cannot find 'x' in scope");
+  assert.equal(firstProblem('swift failed.'), 'swift failed.');
+  const news = readEditNews({ version: 2, status: 'failed', message });
+  assert.deepEqual(news, { version: 2, status: 'failed', message });
+  for (const value of [null, {}, { version: '2', status: 'ready', message: '' }, { version: 2, status: 'other', message: '' }]) {
+    assert.equal(readEditNews(value), null);
+  }
+  let told = 0;
+  const stop = onEditNews(() => { told += 1; });
+  setEditNews(news!);
+  stop();
+  setEditNews({ version: 3, status: 'ready', message: '' });
+  assert.equal(told, 1);
+  assert.equal(editNews().version, 3);
+  assert.equal(editEvent(news!)[1], 'error');
+  assert.equal(editEvent(editNews())[1], 'info');
+});
+
+test('each running app gets the parts it does not have, and opens again only when it must', () => {
+  const answer = (version: number, starts: number, ...parts: number[]): EditsAnswer => ({
+    version, starts, status: 'ready' as const, message: '',
+    parts: parts.map(number => ({ path: '/parts/' + number, kind: 'edit' as const, forget: [] })),
+  });
+  const apps = new EditedApps<ReturnType<typeof frame>>();
+  const frame = () => {
+    const got: string[] = [];
+    return { got, open() { got.push('open'); }, send(parts: { code: string }[]) { got.push(...parts.map(part => part.code)); } };
+  };
+  const update = (next: EditsAnswer) => {
+    const missing = apps.missing(next).map(({ path }) => path);
+    apps.update(next, new Map(missing.map(path => [path, path.slice(7)])));
+    return missing;
+  };
+  const first = frame(), second = frame();
+  apps.waiting(first);
+  assert.deepEqual(first.got, [], 'waits for the first answer');
+  update(answer(1, 1, 1, 2));
+  assert.deepEqual(first.got, ['1', '2']);
+  assert.deepEqual(update(answer(2, 1, 1, 2, 3)), ['/parts/3'], 'reads only what is new');
+  apps.waiting(second);
+  assert.deepEqual([first.got, second.got], [['1', '2', '3'], ['1', '2', '3']]);
+
+  apps.failed(first);
+  update({ ...answer(3, 1, 1, 2, 3), status: 'ready' });
+  assert.equal(first.got.at(-1), '3', 'an app that stopped does not start over for nothing');
+  update(answer(4, 1, 1, 2, 4));
+  assert.deepEqual([first.got.at(-1), second.got.at(-1)], ['open', '4']);
+  apps.waiting(first);
+  assert.deepEqual(first.got.slice(-3), ['1', '2', '4']);
+
+  update(answer(5, 2, 5));
+  assert.deepEqual([first.got.at(-1), second.got.at(-1)], ['open', 'open']);
+  apps.forget(item => item === second);
+  apps.waiting(first);
+  assert.equal(first.got.at(-1), '5');
+
+  // Its numbers start over, and mean other parts.
+  assert.deepEqual(update({ ...answer(5, 2, 5), server: 'another' }), ['/parts/5']);
+  assert.equal(first.got.at(-1), 'open');
 });

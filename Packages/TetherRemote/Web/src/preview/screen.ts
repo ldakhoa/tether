@@ -3,6 +3,7 @@ import { nativeToUpright, quarterTurns, uprightSize } from '../demo/geometry.ts'
 import { APPLE_FOLDABLE_COVER_SIZE, placeholderScreenSize } from '../lib/frame.ts';
 import type { TouchPhase } from '../lib/input.ts';
 import type { Orientation, Point, Size } from '../types.ts';
+import { editNews, readEditNews, setEditNews } from './edits.ts';
 import type { AppInput, CloseCommand, ServerCommand, ServerRequest } from './appScreen.ts';
 import type { ScreenNetwork } from './network.ts';
 import type { DeviceSize, Source } from './preview.ts';
@@ -82,15 +83,21 @@ export function watchTab(app: Source) {
   window.addEventListener('pagehide', event => {
     if (!event.persisted) controller.abort();
   });
-  const body = JSON.stringify({ action: 'watch', tab, build: app.build });
+  const body = () => JSON.stringify({ action: 'watch', tab, build: app.build, version: editNews().version });
   async function watch() {
     while (!controller.signal.aborted) {
       try {
         const result = await fetch('/screen', {
           method: 'POST', signal: controller.signal, redirect: 'error',
-          headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': app.screenToken! }, body,
+          headers: { 'Content-Type': 'application/json', 'X-Tether-Screen': app.screenToken! }, body: body(),
         });
         if (result.status === 204) continue;
+        if (result.status === 200) {
+          const news = readEditNews(await result.json());
+          if (!news) return;
+          setEditNews(news);
+          continue;
+        }
         if (result.status !== 202) return;
       } catch { /* Reconnect when a loopback connection drops. */ }
       if (!controller.signal.aborted) await new Promise(resolve => setTimeout(resolve, 2000));

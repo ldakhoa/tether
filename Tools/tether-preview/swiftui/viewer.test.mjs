@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { gzipSync } from 'node:zlib';
 import { displaySearch } from '../../../Packages/TetherRemote/Web/src/preview/preview.ts';
 import { chord, edit, framesFromPage, isScreen } from './screen.js';
 import { choose, fitScale, readLayout, screenSize, toggleFold, writeLayout } from './viewer.js';
@@ -84,4 +87,81 @@ test('the page around the app sets the pace of its animation', () => {
   frame(1032);
   assert.deepEqual(ran, [16, 'broken', 32]);
   assert.equal(asked.length, 2, 'a still app asks for nothing');
+});
+
+const packed = text => gzipSync(text).toString('base64');
+const part = (number, pieces = 0) => ({ path: '/parts/' + number, kind: 'edit', forget: [], pieces });
+const edits = (version, parts, share = 'mine') => ({ share, version, status: 'ready', message: '', starts: 1, parts });
+
+/** Tether's page as share.py writes it, up to the addresses that followEdits.ts asks for. */
+async function sharedPage(files, claude) {
+  const window = {
+    claude,
+    fetch: async address => {
+      const found = files[address];
+      return found === undefined ? new Response(null, { status: 404 })
+        : new Response(typeof found === 'string' ? found : JSON.stringify(found));
+    },
+  };
+  runInNewContext(await readFile(new URL('hosted.js', import.meta.url), 'utf8'), {
+    window, Response, Blob, DecompressionStream, Uint8Array, atob, btoa, addEventListener() {},
+    setTimeout: (done, time) => setTimeout(done, time / 100),
+    document: { getElementById: () => ({ textContent: JSON.stringify({ build: 'b', follows: true, share: 'mine' }) }) },
+    Element: { prototype: {} },
+  });
+  return {
+    edits: async version => (await window.fetch('/edits?after=' + version)).json(),
+    part: async path => atob(await (await window.fetch(path)).text()),
+  };
+}
+
+test('a shared page on any host reads the edits from its folder', async () => {
+  const files = { 'edits.json': edits(1, [part(1)]), 'parts/1.txt': packed('first'), 'parts/2.txt': packed('second') };
+  const page = await sharedPage(files);
+  assert.equal((await page.edits(0)).version, 1);
+  assert.equal(await page.part('/parts/1'), 'first');
+  const next = page.edits(1);
+  files['edits.json'] = edits(2, [part(1), part(2)]);
+  assert.equal((await next).version, 2);
+  assert.equal(await page.part('/parts/2'), 'second');
+  await assert.rejects(page.part('/parts/3'), /newer edit/);
+});
+
+test('a shared Artifact reads the edits since from its database', async () => {
+  const documents = { 'edits/other-9': edits(9, [], 'other'), 'edits/mine-2': edits(2, [part(1), part(2, 2)]) };
+  const code = packed('second'.repeat(20));
+  documents['parts/mine-2-0'] = { data: code.slice(0, 16) };
+  documents['parts/mine-2-1'] = { data: code.slice(16) };
+  const snapshot = path => ({ exists: path in documents, data: () => documents[path] });
+  let changed;
+  const all = () => ({ docs: Object.keys(documents).filter(path => path.startsWith('edits/')).map(snapshot) });
+  const database = {
+    doc: path => ({ get: async () => snapshot(path) }),
+    collection: () => ({ onSnapshot(listener) { changed = () => listener(all()); setTimeout(changed); } }),
+  };
+  const files = { 'edits.json': edits(1, [part(1)]), 'parts/1.txt': packed('first'), 'parts/3.txt': packed('third') };
+  const page = await sharedPage(files, { use: async () => database });
+  assert.equal((await page.edits(0)).version, 2, 'opens with the latest edit, not with the app as it was published');
+  assert.equal(await page.part('/parts/1'), 'first');
+  assert.equal(await page.part('/parts/2'), 'second'.repeat(20));
+  const next = page.edits(2);
+  documents['edits/mine-3'] = edits(3, [part(1), part(3, 1)]);
+  changed();
+  assert.equal((await next).version, 3);
+  assert.equal(await page.part('/parts/3'), 'third', 'a folder that was published again has what the database has not');
+});
+
+test('a shared Artifact that was published again opens its folder if that is newer', async () => {
+  const database = { collection: () => ({
+    onSnapshot: listener => setTimeout(listener, 0, { docs: [{ data: () => edits(2, [part(2, 1)]) }] }),
+  }) };
+  const files = { 'edits.json': edits(3, [part(1), part(3)]) };
+  assert.equal((await (await sharedPage(files, { use: async () => database })).edits(0)).version, 3);
+});
+
+test('a shared Artifact shows the app when its database does not answer', async () => {
+  const files = { 'edits.json': edits(1, [part(1)]) };
+  for (const use of [async () => null, async () => { throw new Error('refused'); }, () => new Promise(() => {})]) {
+    assert.equal((await (await sharedPage(files, { use })).edits(0)).version, 1);
+  }
 });

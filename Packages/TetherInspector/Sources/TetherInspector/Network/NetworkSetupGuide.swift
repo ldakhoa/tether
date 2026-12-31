@@ -146,6 +146,16 @@ private struct SetupStepCard: View {
                     : "Put the phone on the same Wi-Fi as this Mac. Then open Settings › Wi-Fi, tap ⓘ next to the network, choose Configure Proxy › Manual and enter:")
                 CopyableValue(label: isAndroid ? "Host" : "Server", value: status.proxyHost ?? "—")
                 CopyableValue(label: "Port", value: status.proxyPort.map(String.init) ?? "—")
+                if let credentials = status.proxyCredentials {
+                    Text(isAndroid
+                        ? "When an app asks for the proxy’s username and password, enter:"
+                        : "Turn on Authentication below them and enter:")
+                    CopyableValue(label: "Username", value: credentials.user)
+                    CopyableValue(label: "Password", value: credentials.password)
+                    Text("Without the password, other devices on the network can’t use the proxy. It is new each time capture starts.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         case .installCertificate:
             VStack(alignment: .leading, spacing: 6) {
@@ -210,12 +220,14 @@ private struct CopyableValue: View {
             if let label {
                 Text(label)
                     .foregroundStyle(.secondary)
-                    .frame(width: 44, alignment: .leading)
+                    .frame(width: 60, alignment: .leading)
             }
             Text(value)
                 .font(.callout.monospaced())
                 .textSelection(.enabled)
-                .lineLimit(2)
+                // A value to type stays on one line: wrapped, it would show a hyphen that is not in it.
+                .lineLimit(label == nil ? 2 : 1)
+                .minimumScaleFactor(label == nil ? 1 : 0.8)
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Copy \(label ?? "Address")", systemImage: "doc.on.doc") { Pasteboard.copy(value) }

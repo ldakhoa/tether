@@ -419,7 +419,7 @@ async fn start_on_a_phone_lists_what_a_person_must_do() {
         "Started network capture on Fake Phone.\n\
          Network capture on Fake Phone is on: proxy 192.168.1.20:9090. No requests recorded yet.\n\
          This phone has to be set up by hand, and you cannot do that yourself: ask the person with the device (request_user) to do the steps marked not done, then check again with network_status.\n\
-         1. [not done] Set the Wi-Fi HTTP proxy to 192.168.1.20:9090 (Settings > Wi-Fi > the network's (i) button > Configure Proxy > Manual).\n\
+         1. [not done] Set the Wi-Fi HTTP proxy to 192.168.1.20:9090 (Settings > Wi-Fi > the network's (i) button > Configure Proxy > Manual). There, turn on Authentication and enter the username tether and the password fakepassword. The password is new each time capture starts.\n\
          2. [not done] Open http://192.168.1.20:9090/ in Safari on the device and install the profile it downloads (Settings > General > VPN & Device Management).\n\
          3. [not done] Turn on full trust for the Tether certificate under Settings > General > About > Certificate Trust Settings."
     );

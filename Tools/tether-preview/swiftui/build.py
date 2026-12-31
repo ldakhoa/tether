@@ -5,6 +5,8 @@
     build.py serve "$id" --port 3211
     tether-preview --swift-port 3211 --build-id "$id"
 
+    build.py watch Sources/App                 # opens Tether and follows your edits
+
 `build -o App.html` also writes the page as one file, and `export` writes Tether's page around a
 build as a folder for a static host. No Mac, Xcode or simulator is used.
 """
@@ -141,12 +143,15 @@ def manifest(runtime, traits):
     }
 
 
+# Optional parts of the runtime, and its packages that take each one.
+TRAITS = {"CoreData": ("SwiftUIWeb", "Shadows"), "DecimalFormatting": ("Shadows", "SwiftUIWeb"),
+          "FoundationFormats": ("SwiftUIWeb",), "ImageWriting": ("SwiftUIWeb",)}
+
+
 def needed_traits(runtime, source):
     """Optional parts of the runtime the source uses, as its own detection script lists them."""
     output = run(sys.executable, "-I", str(runtime / "Tools/Traits/traits.py"), str(source), capture=True)
-    known = {"CoreData": ("SwiftUIWeb", "Shadows"), "DecimalFormatting": ("Shadows", "SwiftUIWeb"),
-             "FoundationFormats": ("SwiftUIWeb",), "ImageWriting": ("SwiftUIWeb",)}
-    return {line: known[line] for line in output.splitlines() if line in known}
+    return {line: TRAITS[line] for line in output.splitlines() if line in TRAITS}
 
 
 def fetch_runtime(cache):
@@ -239,21 +244,25 @@ def embed_assets(manifest, folder):
     return manifest
 
 
-def read_assets(runtime, source, work):
-    result = {"version": 1, "images": {}, "colors": {}, "data": {}, "fonts": {}}
-    if source.is_dir():
-        run(sys.executable, "-I", str(runtime / "scripts/assets.py"), str(source),
-            "--json", str(work / "assets.json"), "--out", str(work / "assets"))
-        result = json.loads((work / "assets.json").read_text())
-        (work / "assets").mkdir(exist_ok=True)
+def no_assets(runtime):
+    """What a page has beside its app's own assets."""
     symbols = runtime / "Fixtures/Goldens/symbol/metrics-full.txt"
-    return {"manifest": embed_assets(result, work / "assets"),
+    return {"manifest": {"version": 1, "images": {}, "colors": {}, "data": {}, "fonts": {}, "base": ""},
             "files": {"symbol-metrics.txt": symbols.read_text()}}
 
 
-def licenses(runtime, project):
+def read_assets(runtime, source, work):
+    assets = no_assets(runtime)
+    if source.is_dir():
+        run(sys.executable, "-I", str(runtime / "scripts/assets.py"), str(source),
+            "--json", str(work / "assets.json"), "--out", str(work / "assets"))
+        (work / "assets").mkdir(exist_ok=True)
+        assets["manifest"] = embed_assets(json.loads((work / "assets.json").read_text()), work / "assets")
+    return assets
+
+
+def licenses(runtime, kit):
     modules = HERE / "node_modules/@bjorn3/browser_wasi_shim"
-    kit = project / ".build/wasm/checkouts/JavaScriptKit/LICENSE"
     parts = [("SwiftUIWeb", runtime / "NOTICE"), ("SwiftUIWeb", runtime / "LICENSE"), ("JavaScriptKit", kit)]
     parts += [("browser_wasi_shim", path) for path in sorted(modules.glob("LICENSE*"))]
     texts = [f"{name}\n\n{path.read_text().strip()}" for name, path in parts]
@@ -263,19 +272,24 @@ def licenses(runtime, project):
     return "\n\n----\n\n".join(texts)
 
 
-def bundle_script(package):
+def bundle_script(package, hot=False):
     return run(str(HERE / "node_modules/.bin/esbuild"), str(HERE / "host.js"), "--bundle", "--minify",
-               "--format=esm", "--log-level=error", f"--alias:swiftui-app={package / 'index.js'}",
+               "--format=esm", "--log-level=error", f"--define:HOT={json.dumps(hot)}", f"--alias:swiftui-app={package / 'index.js'}",
                f"--alias:@bjorn3/browser_wasi_shim={HERE / 'node_modules/@bjorn3/browser_wasi_shim'}",
                capture=True)
 
 
+def pack(wasm, level=9):
+    return base64.b64encode(gzip.compress(wasm, level, mtime=0)).decode()
+
+
 def page(title, script, wasm, assets, notices):
-    """One file with nothing to fetch. Each part is made safe for the element that holds it."""
+    """One file with nothing to fetch. Each part is made safe for the element that holds it. `wasm`
+    is packed."""
     parts = {
         "title": html.escape(title),
         "assets": json.dumps(assets, separators=(",", ":")).replace("<", "\\u003c"),
-        "wasm": base64.b64encode(gzip.compress(wasm, 9, mtime=0)).decode(),
+        "wasm": wasm,
         "licenses": notices.replace("</script", "<\\/script").replace("<!--", "<\\!--"),
         "elements": (HERE.parent / "accessibility.js").read_text().strip(),
         "script": script.replace("</script", "<\\/script").replace("<!--", "\\x3C!--"),
@@ -316,7 +330,9 @@ class Handler(BaseHTTPRequestHandler):
     """The two addresses Tether Preview reads. Nothing else in the cache is served."""
 
     def do_GET(self):
-        item = self.server.files.get(self.path.partition("?")[0])
+        self.answer(self.server.files.get(self.path.partition("?")[0]))
+
+    def answer(self, item):
         self.send_response(200 if item else 404)
         data, mime = item or (b"", "text/plain")
         self.send_header("Content-Type", mime + "; charset=utf-8")
@@ -327,9 +343,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(data)
+            try:
+                self.wfile.write(data)
+            except ConnectionError:
+                self.close_connection = True
 
-    do_HEAD = do_GET
+    def do_HEAD(self):
+        self.do_GET()
 
     def log_message(self, *_):
         pass
@@ -343,17 +363,17 @@ def serve(token, port):
         server.serve_forever()
 
 
-def export(token, output, name, device, tether):
-    """Write Tether's page around one build as plain files that any static host can serve."""
-    viewer, notices = load(cache_folder() / "builds", token)
+def export(viewer, notices, output, name, device, tether, more={}):
+    """Write Tether's page around one build as plain files that any static host can serve. `more` is
+    for the page (preview.ts)."""
     if not zipfile.is_zipfile(tether):
         raise ValueError(f"{tether} is missing. Run make web-preview at the root of the checkout.")
     if output.exists():
         raise ValueError(f"{output} already exists. Choose a new folder.")
     # A screen token turns on the full interface. On a server it also guards the address that
     # hosted.js answers here.
-    source = {"kind": "swift", "name": name, "build": token, "reviewToken": None, "device": DEVICES[device],
-              "screenToken": "page"}
+    source = {"kind": "swift", "name": name, "build": build_id(viewer, notices), "reviewToken": None,
+              "device": DEVICES[device], "screenToken": "page", **more}
     with zipfile.ZipFile(tether) as bundle:
         shell = bundle.read("preview.html").decode()
         # The first element of the head, so that it runs before the page's own script.
@@ -376,7 +396,6 @@ def export(token, output, name, device, tether):
     (output / "index.html").write_text(shell)
     (output / "app.html").write_bytes(viewer)
     (output / "licenses.txt").write_bytes(notices)
-    print(output)
 
 
 def build(source, output, name, debug):
@@ -400,8 +419,8 @@ def build(source, output, name, debug):
     wasm = strip(wasm)
     with tempfile.TemporaryDirectory() as work:
         assets = read_assets(runtime, source, Path(work))
-    notices = licenses(runtime, project)
-    viewer = page(name, bundle_script(package), wasm, assets, notices)
+    notices = licenses(runtime, project / ".build/wasm/checkouts/JavaScriptKit/LICENSE")
+    viewer = page(name, bundle_script(package), pack(wasm), assets, notices)
     if output:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(viewer)
@@ -421,19 +440,43 @@ def main():
     serving = commands.add_parser("serve", help="serve one build on this computer")
     serving.add_argument("build_id")
     serving.add_argument("--port", type=int, required=True)
-    exporting = commands.add_parser("export", help="write Tether's page around one build as a folder")
+    tether = argparse.ArgumentParser(add_help=False)
+    tether.add_argument("--tether", type=Path, default=HERE.parents[2] / "build/tether-preview",
+                        help="the packaged preview (default: build/tether-preview)")
+    watching = commands.add_parser("watch", parents=[tether], epilog="Other options go to Tether Preview, "
+                                   "such as --device iphone or --agent.",
+                                   help="open the app in Tether and load each saved edit into it while it runs")
+    watching.add_argument("source", type=Path, help="one Swift file, or the source folder of one app target")
+    watching.add_argument("--name", help="app name (default: the source's name)")
+    watching.add_argument("--runner-port", type=int, default=0, help="port for the code (default: a free one)")
+    sharing = commands.add_parser("share", parents=[tether], help="write the app as a folder for a static host, "
+                                  "and each later edit as data for the page that is open")
+    sharing.add_argument("source", type=Path, help="one Swift file, or the source folder of one app target")
+    sharing.add_argument("output", type=Path, help="a new folder, or the one that an earlier run wrote")
+    sharing.add_argument("--name", help="app name in the title bar (default: the source's name)")
+    sharing.add_argument("--device", choices=DEVICES, default="iphone")
+    sharing.add_argument("--sent", action="store_true", help="the calls that the last run printed were all made. "
+                         "Without this, they are printed again with the new ones")
+    exporting = commands.add_parser("export", parents=[tether], help="write Tether's page around one build as a folder")
     exporting.add_argument("build_id")
     exporting.add_argument("output", type=Path, help="a folder that does not exist yet")
     exporting.add_argument("--name", default="SwiftUI", help="app name in the title bar")
     exporting.add_argument("--device", choices=DEVICES, default="iphone")
-    exporting.add_argument("--tether", type=Path, default=HERE.parents[2] / "build/tether-preview",
-                           help="the packaged preview (default: build/tether-preview)")
-    args = parser.parse_args()
+    args, options = parser.parse_known_args()
+    if options and args.command != "watch":
+        parser.error("unrecognized arguments: " + " ".join(options))
     try:
         if args.command == "build":
             build(args.source, args.output, args.name or args.source.resolve().stem, not args.release)
+        elif args.command == "watch":
+            from hot.watch import watch
+            sys.exit(watch(args.source, args.name, args.runner_port, args.tether.resolve(), options))
         elif args.command == "export":
-            export(args.build_id, args.output, args.name, args.device, args.tether)
+            export(*load(cache_folder() / "builds", args.build_id), args.output, args.name, args.device, args.tether)
+            print(args.output)
+        elif args.command == "share":
+            from hot.share import share
+            share(args.source, args.output.absolute(), args.name, args.device, args.tether, args.sent)
         else:
             serve(args.build_id, args.port)
     except (ValueError, OSError) as error:
