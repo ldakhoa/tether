@@ -302,7 +302,10 @@ try {
             await screen.until('a picture of the scroll', 10, () => screen.pictures.length > seen)
             delays.push(screen.pictures[seen].at - started)
             await pause(400)
-            swipes.push({ started, ended: performance.now(), begin: replies[0].at, move: replies[1].at })
+            swipes.push({
+                started, ended: performance.now(), begin: replies[0].at,
+                moveSent: replies[1].sentAt, move: replies[1].at,
+            })
         }
         const seconds = (performance.now() - began) / 1000
         const during = screen.pictures.slice(from)

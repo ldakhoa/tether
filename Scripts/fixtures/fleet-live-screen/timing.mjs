@@ -61,13 +61,20 @@ export function motion(grey, size, pictures, from, swipes) {
     const during = pictures.slice(from)
     // A change after a swipe began can still be part of an earlier animation.
     // Never borrow a change from the next swipe when this one has none.
-    const samples = swipes.map(({ started, ended }) => {
+    const samples = swipes.map(({ started, moveSent, ended }) => {
+        assert.ok(Number.isFinite(moveSent) && moveSent >= started && moveSent < ended,
+            'expected the first move within its swipe')
         const within = picture => picture.at >= started && picture.at < ended
         const first = during.find(within)
         const changed = changes.find(within)
+        // A change and the first move can round to the same millisecond.
+        // Keep their order and look for a later change even if one arrived early.
+        const fromMove = changes.find(picture => picture.at >= moveSent && picture.at < ended)
         return {
             picture: first ? Math.round(first.at - started) : null,
             change: changed ? Math.round(changed.at - started) : null,
+            beforeMove: changed ? changed.at < moveSent : null,
+            fromMove: fromMove ? Math.round(fromMove.at - moveSent) : null,
             // The worker clock starts with the stream. Compare these same two
             // pictures on that clock, without subtracting the client's start.
             worker: changed ? Math.round((changed.micros - first.micros) / 1000) : null,
@@ -77,6 +84,8 @@ export function motion(grey, size, pictures, from, swipes) {
         changed: changes.length,
         nextPictureMs: samples.map(one => one.picture),
         nextChangeMs: samples.map(one => one.change),
+        changeBeforeMove: samples.map(one => one.beforeMove),
+        moveToChangeMs: samples.map(one => one.fromMove),
         workerPictureToChangeMs: samples.map(one => one.worker),
     }
 }
@@ -92,6 +101,7 @@ export function scrollReport({ sample, codec, profile, gpu, seconds, emulatorCpu
         appP50Ms: reading(/50th percentile:\s*(\d+)ms/),
         appP90Ms: reading(/90th percentile:\s*(\d+)ms/),
         beginAcceptedMs: swipes.map(one => Math.round(one.begin - one.started)),
+        firstMoveSentMs: swipes.map(one => Math.round(one.moveSent - one.started)),
         firstMoveAcceptedMs: swipes.map(one => Math.round(one.move - one.started)),
         pictures: pictures.length, ...intervals(pictures, seconds), ...visible,
         changedFps: +(visible.changed / seconds).toFixed(1), emulatorCpu: +emulatorCpu.toFixed(2),

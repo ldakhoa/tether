@@ -766,12 +766,21 @@ sample separately from the next five. After the control checks, the same
 device runs three warm samples each of JPEG at up to 15 fps and H.264.
 Keep codecs separate. Compare the range across runs as well as the median.
 
-- Times start at touch down. `beginAcceptedMs` and `firstMoveAcceptedMs`
-  measure the replies. `nextPictureMs` measures receipt of any picture.
+- From touch down, `beginAcceptedMs` and `firstMoveAcceptedMs` measure the
+  replies. `firstMoveSentMs` records when the client sent the first move.
+  `nextPictureMs` measures receipt of any picture.
   `nextChangeMs` measures receipt of the first one whose decoded pixels
   visibly differ from the preceding picture. A repeat key picture can
   arrive first. `null` means no change was seen in that swipe's window.
-  An animation from the previous swipe can continue into the next.
+- `changeBeforeMove` is true if the first change arrived before the client
+  sent the first move, false if it arrived at or after that send and `null`
+  if nothing changed. The check compares times before rounding, so a change
+  can arrive early even when both times read 20 ms.
+- `moveToChangeMs` starts at that send and measures the wait for the first
+  changed picture at or after it, even if an earlier picture also changed.
+  It stays `null` if none arrived before the swipe's window closed. An animation
+  can continue from the previous swipe, so timing alone cannot identify which
+  gesture caused a change.
 - `appFrames`, `appP50Ms` and `appP90Ms` come from Android's rendering
   statistics for Settings. `workerPictureToChangeMs` measures the gap between
   those first and changed pictures on the worker's clock. JPEG is stamped
