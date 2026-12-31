@@ -442,6 +442,19 @@ impl Fleet {
         true
     }
 
+    /// Hold a place in line until a replacement call gives it up.
+    #[cfg(test)]
+    pub(super) fn wait_for_test(&self) -> CancellationToken {
+        let wait = Arc::new(Standing::new(json!({"device":"Test"}), "first".into()));
+        *self.standing() = Some(wait.clone());
+        let cancel = wait.cancel.clone();
+        tokio::spawn(async move {
+            wait.cancel.cancelled().await;
+            wait.end(Ok(wait.place()));
+        });
+        cancel
+    }
+
     /// What a progress message says while `connect_device` waits.
     pub(super) fn line_message(&self) -> Option<String> {
         let standing = self.standing().clone()?;

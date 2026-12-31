@@ -1346,6 +1346,51 @@ fn every_action_of_the_guide_reaches_the_mac() {
     assert_eq!(hub.lock().unwrap().tools.len(), before);
 }
 
+#[test]
+fn an_apk_request_keeps_its_selection_and_never_takes_an_incompatible_device() {
+    let (origin, hub) = start_hub();
+    let machine = Machine::new(&origin);
+    let run = |filters: &[&str], code: i32| {
+        let mut args = vec![
+            "device",
+            "connect",
+            "phone",
+            "--allow-installs",
+            "--install-url",
+            "https://127.0.0.1:1/app.apk",
+        ];
+        args.extend_from_slice(filters);
+        machine.expect(&args, code)
+    };
+    for filters in [
+        ["--platform", "ios"],
+        ["--kind", "simulator"],
+        ["--kind", "device"],
+    ] {
+        let said = run(&filters, 2);
+        assert!(said.contains("Android emulator"), "{said}");
+        assert!(!said.contains("allow-private-downloads"), "{said}");
+    }
+    assert!(hub.lock().unwrap().proxied.is_empty());
+    // This old hub lists both platforms even if asked for just one. Do not take
+    // the other row when a pin or a name cannot satisfy the APK request.
+    for filters in [
+        ["--session", &session('A')[..]],
+        ["--device", "Test iPhone"],
+    ] {
+        let said = run(&filters, 10);
+        assert!(said.contains("Android emulator"), "{said}");
+        assert!(!said.contains("allow-private-downloads"), "{said}");
+    }
+    // An eligible emulator reaches the independent download policy.
+    let said = run(&["--session", &session('B')], 2);
+    assert!(said.contains("--allow-private-downloads"), "{said}");
+    let hub = hub.lock().unwrap();
+    assert!(hub.creates.is_empty());
+    assert_eq!(hub.attaches, 0);
+    assert!(hub.tools.is_empty());
+}
+
 /// A build named by a web address is refused, or fails to download, before anything is booked.
 #[test]
 fn an_install_url_that_cannot_be_fetched_holds_no_device() {
@@ -3105,6 +3150,63 @@ fn a_service_tier_is_booked_and_the_device_started_in_it_once_held() {
         hub.arguments.last().unwrap()["serviceTier"]["name"],
         "stock"
     );
+}
+
+#[test]
+fn empty_or_malformed_pins_cannot_turn_into_a_booking_by_id_alone() {
+    let (origin, hub) = start_hub();
+    let booking = "1767225600-00000000-0000-4000-8000-00000000a001";
+    {
+        let mut hub = hub.lock().unwrap();
+        hub.books = true;
+        hub.bookings.insert(
+            booking.into(),
+            Booking {
+                lease: 60,
+                max: 60,
+                asked: json!({"match":{"platform":"android"}}),
+                ..Booking::default()
+            },
+        );
+    }
+    let machine = Machine::new(&origin);
+    let id = session('B');
+    let rev = revision();
+    let connect = |session: &str, revision: &str, install: bool, code| {
+        let mut args = vec!["device", "connect", "given", "--booking", booking];
+        args.extend(["--session", session, "--revision", revision]);
+        if install {
+            args.extend([
+                "--allow-installs",
+                "--install-url",
+                "https://127.0.0.1:1/app.apk",
+            ]);
+        }
+        machine.expect(&args, code)
+    };
+    for (session, revision) in [
+        ("", "x".repeat(43).as_str()),
+        (id.as_str(), ""),
+        ("bad", &rev),
+        (&id, &" ".repeat(43)),
+    ] {
+        for install in [false, true] {
+            let said = connect(session, revision, install, 2);
+            assert!(
+                said.contains("--session") && said.contains("--revision"),
+                "{said}"
+            );
+        }
+    }
+    {
+        let hub = hub.lock().unwrap();
+        assert!(hub.proxied.is_empty());
+        assert!(hub.tools.is_empty());
+        assert_eq!((hub.attaches, hub.cancels), (0, 0));
+    }
+    connect(&id, &rev, false, 0);
+    assert_eq!(machine.status("given")["sessionId"], id);
+    machine.expect(&["device", "disconnect", "given"], 0);
 }
 
 #[test]

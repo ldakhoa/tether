@@ -1437,6 +1437,22 @@ fn note_device(record: &mut Record, config: &Config) {
 
 /// Takes over the device a booking got, where the command named none.
 fn take_device(config: &mut Config, receipt: &Value) -> Result<(), Problem> {
+    if config.install_url.is_some() {
+        if !crate::choosing::apk_target(&receipt["device"]) {
+            return Err(Problem::new(
+                Code::WrongTarget,
+                "The booking does not confirm an Android emulator. Nothing was installed.",
+            ));
+        }
+        if !config.session_id.is_empty()
+            && (receipt["sessionId"] != config.session_id || receipt["revision"] != config.revision)
+        {
+            return Err(Problem::new(
+                Code::Changed,
+                "The booking does not confirm the named session and revision. Nothing was installed.",
+            ));
+        }
+    }
     if !config.session_id.is_empty() {
         return Ok(());
     }
@@ -2194,6 +2210,36 @@ mod tests {
         let mut named = config("mine");
         take_device(&mut named, &receipt).unwrap();
         assert_eq!(named.session_id, "mine");
+        // A supplied session cannot bypass the APK target check, even on an older hub.
+        for session in ["", &id] {
+            let mut apk = config(session);
+            apk.revision = revision.clone();
+            apk.install_url = Some("https://example.com/app.apk".into());
+            let mut booked = receipt.clone();
+            for device in [
+                Value::Null,
+                json!({"platform":"iOS","kind":"simulator"}),
+                json!({"platform":"Android","kind":"physical"}),
+                json!({"platform":"iOS","kind":"emulator"}),
+                json!({"kind":"emulator"}),
+            ] {
+                booked["device"] = device;
+                let error = take_device(&mut apk, &booked).unwrap_err();
+                assert!(error.message().contains("Android emulator"));
+                assert_eq!(apk.session_id, session);
+            }
+            booked["device"] = json!({"platform":"Android","kind":"emulator"});
+            if !session.is_empty() {
+                for field in ["sessionId", "revision"] {
+                    let mut changed = booked.clone();
+                    changed[field] = json!("z".repeat(43));
+                    assert!(take_device(&mut apk, &changed).is_err());
+                    assert_eq!(apk.session_id, session);
+                }
+            }
+            take_device(&mut apk, &booked).unwrap();
+            assert_eq!((&apk.session_id, &apk.revision), (&id, &revision));
+        }
         // An older hub says nothing, and nothing is guessed.
         let mut older = config("");
         assert!(take_device(&mut older, &json!({"status":"reserved"})).is_err());

@@ -1049,8 +1049,11 @@ For public test inputs, `field_value: {id: amount, equals: "12.00", within: 3}` 
   install. To watch a library install, connect without either install option, share
   the returned `watchUrl`, then call `install_app` with the approved `buildId` and `sessionId`.
   Only when the user gives an HTTPS address of an `.apk` to test, pass it as `installUrl`
-  (with `installSha256` if they give one) to an Android emulator's connect. Requires
-  `--allow-installs` and Mac approval; this computer downloads it before the device is claimed,
+  (with `installSha256` if they give one) to an Android emulator's connect. Keep the requested
+  session or match filters. Check the revision of each named target in `list_devices`.
+  Include alternatives only when the user approved them. All must be Android emulators.
+  A booked install checks that the receipt confirms one. Stop on a conflicting or incomplete receipt.
+  Installation requires `--allow-installs` and Mac approval; this computer downloads it before the device is claimed,
   and `device_files` `put` takes `url` the same way. An address on a private network is refused
   unless the user started the server with `--allow-private-downloads`.
   After a hub restart an interrupted booking has no recoverable lease. Check the

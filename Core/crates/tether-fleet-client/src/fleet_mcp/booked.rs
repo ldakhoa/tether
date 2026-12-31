@@ -122,6 +122,12 @@ fn plan(
             if physical {
                 // This server claims real phones only, so a caller need not say so.
                 let fields = wanted.as_object_mut().ok_or(FIELDS)?;
+                if fields
+                    .get("kind")
+                    .is_some_and(|kind| kind != choice::REAL_DEVICE)
+                {
+                    return Err("This server claims lab phones only. Check the device kind.");
+                }
                 fields.insert("kind".into(), json!(choice::REAL_DEVICE));
             }
             let mut wanted: Match = serde_json::from_value(wanted).map_err(|_| FIELDS)?;
@@ -131,7 +137,11 @@ fn plan(
             if !physical && !wanted.create && wanted.baseline.is_none() {
                 wanted.baseline = baseline.map(str::to_owned);
             }
-            choosing::check(&wanted)?;
+            if arguments.contains_key("installUrl") {
+                choosing::apk_match(&mut wanted)?;
+            } else {
+                choosing::check(&wanted)?;
+            }
             original.criteria = wanted;
             json!({"match": original.criteria})
         }
@@ -325,6 +335,76 @@ pub(crate) fn reserve(
 }
 
 impl Fleet {
+    /// A direct install has no booking receipt. Check every choice in one
+    /// listing before leaving a queue or fetching the APK, and claim only
+    /// the revisions checked here. An adopted booking has its own receipt
+    /// and its holder might not be allowed to list devices.
+    pub(super) async fn pin_apk(
+        &self,
+        arguments: &mut Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<(), Problem> {
+        if !arguments.contains_key("installUrl")
+            || !arguments.contains_key("sessionId")
+            || arguments.contains_key("bookingId")
+        {
+            return Ok(());
+        }
+        let list = async {
+            let client = self.client.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::library::list(&client, "devices", &Map::new())
+            })
+            .await
+            .unwrap_or_else(|_| Err(Problem::new(Code::Interrupted, "Fleet reader stopped.")))
+        };
+        let listing = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Problem::new(Code::Cancelled, "Cancelled before downloading the APK.")),
+            listed = list => listed?,
+        };
+        let check = |id: &Value, revision: Option<&Value>| {
+            let mut rows = listing["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["sessionId"] == *id);
+            let Some(row) = rows.next() else {
+                return Err(Problem::new(
+                    Code::NoSuchDevice,
+                    "The requested device is not listed. Nothing was downloaded.",
+                ));
+            };
+            if rows.next().is_some()
+                || !row["revision"].as_str().is_some_and(valid_session)
+                || revision.is_some_and(|pin| pin != &row["revision"])
+            {
+                return Err(Problem::new(
+                    Code::StaleRevision,
+                    "Check the sessionId and revision in list_devices. Nothing was downloaded.",
+                ));
+            }
+            if !choosing::apk_target(row) {
+                return Err(Problem::new(
+                    Code::WrongTarget,
+                    "Every installUrl target must be an Android emulator. Nothing was downloaded.",
+                ));
+            }
+            Ok(row["revision"].clone())
+        };
+        let revision = check(&arguments["sessionId"], arguments.get("revision"))?;
+        for other in arguments
+            .get("alternatives")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            check(&other["sessionId"], other.get("revision"))?;
+        }
+        arguments.entry("revision").or_insert(revision);
+        Ok(())
+    }
+
     pub(super) async fn connect_booked(
         &self,
         devices: &Arc<Devices>,
@@ -563,6 +643,12 @@ pub(super) async fn attach(
     } = how;
     let made_here = original.is_some();
     let checked = attachment(rest, &booking, receipt).and_then(|attach| {
+        if install.is_some() && !choosing::apk_target(&receipt["device"]) {
+            return Err((
+                Code::WrongTarget,
+                "The booking does not confirm an Android emulator for installUrl. Nothing was attached or installed.",
+            ));
+        }
         if let Some(asked) = &original
             && !fresh::same_terms(receipt, asked.tier.as_ref(), asked.keep_nothing)
         {
@@ -668,6 +754,62 @@ mod tests {
         let arguments = arguments.as_object().unwrap().clone();
         assert!(needed(&arguments), "{arguments:?}");
         plan(arguments, physical, None).map(|plan| (plan.selection, Value::Object(plan.rest)))
+    }
+
+    #[test]
+    fn apk_matches_keep_the_filters_and_require_an_android_emulator() {
+        let install =
+            json!({"installUrl":"https://example.com/app.apk","installSha256":"0".repeat(64)});
+        for mut wanted in [
+            json!({}),
+            json!({"pool":"mobile","require":"tag=ci","model":"Pixel 9"}),
+            json!({"platform":"android","baseline":"notes@2"}),
+            json!({"kind":"emulator","create":true}),
+        ] {
+            let mut request = install.clone();
+            request["match"] = wanted.clone();
+            let (selection, rest) = read(request, false).unwrap();
+            wanted["platform"] = json!("android");
+            wanted["kind"] = json!("emulator");
+            assert_eq!(selection.unwrap(), json!({"match":wanted}));
+            assert_eq!(rest, install);
+        }
+        for wrong in [json!({"platform":"ios"}), json!({"kind":"simulator"})] {
+            let mut request = install.clone();
+            request["match"] = wrong.clone();
+            assert!(read(request, false).is_err());
+            let ordinary = json!({"match":wrong});
+            assert_eq!(read(ordinary.clone(), false).unwrap().0.unwrap(), ordinary);
+        }
+    }
+
+    #[test]
+    fn apk_on_a_pinned_booking_still_checks_the_receipt() {
+        let mut request = json!({"sessionId":"s".repeat(43),"revision":"r".repeat(43),
+            "installUrl":"https://example.com/app.apk"});
+        assert!(!needed(request.as_object().unwrap()));
+        request["bookingId"] = crate::library::booking_id().into();
+        let (selection, rest) = read(request.clone(), false).unwrap();
+        assert!(selection.is_none());
+        let rest = rest.as_object().unwrap();
+        assert!(agrees(rest, &request));
+        request["revision"] = json!("x".repeat(43));
+        assert!(!agrees(rest, &request));
+        request.as_object_mut().unwrap().remove("revision");
+        assert!(read(request, false).is_err());
+    }
+
+    #[test]
+    fn a_phone_server_never_turns_a_virtual_match_into_a_real_claim() {
+        for kind in [json!("simulator"), json!("emulator"), Value::Null, json!(1)] {
+            let request = json!({"match":{"kind":kind, "platform":"android"}});
+            assert!(!reads(request.as_object().unwrap(), true), "{request}");
+            assert!(read(request, true).is_err());
+        }
+        for wanted in [json!({"platform":"android"}), json!({"kind":"device"})] {
+            let (selection, _) = read(json!({"match":wanted}), true).unwrap();
+            assert_eq!(selection.unwrap()["match"]["kind"], choice::REAL_DEVICE);
+        }
     }
 
     #[test]
@@ -989,9 +1131,13 @@ mod tests {
         assert!(read(json!({"match":{"kind":"device"}}), false).is_err());
         let (asked, _) = read(json!({"match":{"platform":"ios"}}), true).unwrap();
         assert_eq!(asked.unwrap()["match"]["kind"], "device");
-        // Whatever the caller names, this server never takes a virtual one.
-        let (asked, _) = read(json!({"match":{"kind":"simulator"}}), true).unwrap();
+        let (asked, _) = read(json!({"match":{"kind":"device"}}), true).unwrap();
         assert_eq!(asked.unwrap()["match"]["kind"], "device");
+        // A conflict cannot authorize either a virtual device or a lab phone.
+        assert_eq!(
+            read(json!({"match":{"kind":"simulator"}}), true).unwrap_err(),
+            "This server claims lab phones only. Check the device kind."
+        );
         assert!(read(json!({"match":{},"serviceTier":{"name":"lean"}}), true).is_err());
         assert!(read(json!({"match":{},"retention":"none"}), true).is_err());
         assert!(read(json!({"match":{},"retention":"kept"}), false).is_err());

@@ -2836,6 +2836,237 @@ mod tests {
         assert!(check(json!({"platform":"android","kind":"emulator"})).is_ok());
     }
 
+    /// Allow the listing and cancellation, but stop at a claim or attach.
+    async fn observe_apk(
+        listener: &tokio::net::TcpListener,
+        requests: &mut Vec<String>,
+        listing: Option<&str>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        loop {
+            let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+            let mut line = String::new();
+            assert!(socket.read_line(&mut line).await.unwrap() > 0);
+            let (status, body) = if line.starts_with("GET /api/v1/devices ") {
+                ("200 OK", listing.unwrap())
+            } else if line.starts_with("POST ") {
+                ("200 OK", "{}")
+            } else {
+                ("403 Forbidden", "{}")
+            };
+            requests.push(line);
+            let mut header = String::new();
+            loop {
+                header.clear();
+                assert!(socket.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+            }
+            let answer = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(answer.as_bytes()).await.unwrap();
+        }
+    }
+
+    #[test]
+    fn apk_direct_pins_are_checked_before_downloading_or_leaving_the_queue() {
+        use crate::download::{tests::Site, trusting};
+        use crate::fleet_mcp::Fleet;
+        use rmcp::model::{CallToolRequestParams, CallToolResponse};
+        use std::sync::atomic::Ordering;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let site = runtime.block_on(Site::start());
+        let access = FleetDeviceAccess {
+            installs: true,
+            private_downloads: true,
+            ..keyboard_access()
+        };
+        let mut devices = Devices::new(&origin, "test", false, access).unwrap();
+        devices.download_tls = Some(trusting(site.certificate.clone()));
+        let fleet = Fleet {
+            client: Arc::new(HttpClient::hub(&origin, "--hub", Some("test")).unwrap()),
+            devices: Some(Arc::new(devices)),
+            permits: Arc::new(tokio::sync::Semaphore::new(2)),
+            standing: Default::default(),
+            connecting: Default::default(),
+            agent: crate::caller::shared(None),
+            suffix: "test".into(),
+            physical: false,
+            screenshots: false,
+            save_flows: false,
+            run: None,
+            baseline: None,
+        };
+        runtime.block_on(async {
+            let (id, revision) = fetched::tests::held();
+            let (other, alt) = ("B".repeat(43), "v".repeat(43));
+            let primary = json!({"sessionId":id,"revision":revision,"platform":"Android","kind":"emulator"});
+            let secondary = json!({"sessionId":other,"revision":alt,"platform":"android","kind":"emulator"});
+            let ios = json!({"sessionId":other,"revision":alt,"platform":"ios","kind":"simulator"});
+            let choices = json!({"sessionId":id,"revision":revision,"waitSeconds":3,
+                "alternatives":[{"sessionId":other,"revision":alt}]});
+            let single = json!({"sessionId":id});
+            let queue = fleet.wait_for_test();
+            for (mut args, rows, code) in [
+                (json!({"sessionId":other,"revision":alt}), json!([ios]), "wrong_target"),
+                (json!({"sessionId":other,"revision":alt,"label":"Test"}), json!([ios]), "wrong_target"),
+                (single.clone(), json!([secondary]), "no_such_device"),
+                (single.clone(), json!([primary,primary]), "stale_revision"),
+                (single.clone(), json!([{"sessionId":id,"revision":revision,"kind":"emulator"}]), "wrong_target"),
+                (json!({"sessionId":id,"revision":alt}), json!([primary]), "stale_revision"),
+                (choices.clone(), json!([primary,ios]), "wrong_target"),
+                (choices.clone(), json!([primary,{"sessionId":other,"revision":revision,"kind":"emulator","platform":"Android"}]), "stale_revision"),
+                (single, json!([primary]), ""),
+                (choices, json!([primary,secondary]), ""),
+            ] {
+                args["installUrl"] = json!(site.address("/app.apk"));
+                let call = CallToolRequestParams::new("connect_device")
+                    .with_arguments(args.as_object().unwrap().clone());
+                let listing = json!({"items":rows}).to_string();
+                let mut requests = Vec::new();
+                let before = site.asked.load(Ordering::SeqCst);
+                let answer = timeout(Duration::from_secs(5), async {
+                    tokio::select! {
+                        reply = fleet.execute(call, CancellationToken::new()) => reply,
+                        () = observe_apk(&listener, &mut requests, Some(&listing)) => unreachable!(),
+                    }
+                }).await.unwrap().unwrap();
+                let CallToolResponse::Complete(answer) = answer else { panic!("missing answer") };
+                assert_eq!(answer.is_error, Some(true));
+                assert_eq!(queue.is_cancelled(), code.is_empty(), "{args}");
+                assert!(requests[0].starts_with("GET /api/v1/devices "));
+                if !code.is_empty() {
+                    assert_eq!(requests.len(), 1);
+                    assert_eq!(site.asked.load(Ordering::SeqCst), before);
+                    assert_eq!(answer.structured_content.unwrap()["code"], code, "{args}");
+                } else {
+                    assert_eq!(site.asked.load(Ordering::SeqCst), before + 1);
+                    assert_eq!(requests.len(), 2);
+                    if args.get("alternatives").is_some() {
+                        assert!(requests[1].contains(&format!("&candidate={id}.{revision}&candidate={other}.{alt} ")));
+                    } else {
+                        assert!(requests[1].starts_with(&format!("GET /api/v1/devices/{id}?revision={revision} ")));
+                    }
+                }
+            }
+
+            let queue = fleet.wait_for_test();
+            let before = site.asked.load(Ordering::SeqCst);
+            let cancelled = CancellationToken::new();
+            cancelled.cancel();
+            let args = json!({"sessionId":id,"installUrl":site.address("/app.apk")});
+            let call = CallToolRequestParams::new("connect_device")
+                .with_arguments(args.as_object().unwrap().clone());
+            let CallToolResponse::Complete(answer) = timeout(Duration::from_secs(5), fleet.execute(call, cancelled)).await.unwrap().unwrap() else {
+                panic!("missing cancellation");
+            };
+            assert_eq!(answer.structured_content.unwrap()["code"], "cancelled");
+            assert!(!queue.is_cancelled());
+            assert_eq!(site.asked.load(Ordering::SeqCst), before);
+        });
+    }
+
+    #[test]
+    fn apk_booking_requires_a_confirmed_emulator_before_attaching() {
+        use crate::download::{tests::Site, trusting};
+        use crate::fleet_mcp::booked;
+
+        // Drop the booking client's own runtime outside the test runtime.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let client = Arc::new(HttpClient::hub(&origin, "--hub", Some("test")).unwrap());
+        runtime.block_on(async {
+            let site = Site::start().await;
+            let access = FleetDeviceAccess {
+                installs: true,
+                private_downloads: true,
+                ..keyboard_access()
+            };
+            let mut devices = Devices::new(&origin, "test", false, access).unwrap();
+            devices.download_tls = Some(trusting(site.certificate.clone()));
+            let cancel = CancellationToken::new();
+            let (id, revision) = fetched::tests::held();
+            let ios = json!({"kind":"simulator","platform":"iOS"});
+            let android = json!({"kind":"emulator","platform":"Android"});
+            for (device, apk, made_here, can_attach) in [
+                (ios.clone(), true, false, false),
+                (
+                    json!({"kind":"physical","platform":"Android"}),
+                    true,
+                    true,
+                    false,
+                ),
+                (json!({"kind":"emulator"}), true, false, false),
+                (Value::Null, true, true, false),
+                (android, true, false, true),
+                (ios, false, false, true),
+            ] {
+                let booking = crate::library::booking_id();
+                let receipt = json!({"sessionId":id,"revision":revision,"device":device});
+                let mut fields = Map::new();
+                if apk {
+                    fields.insert("installUrl".into(), json!(site.address("/app.apk")));
+                }
+                let install = devices.fetch_install(&mut fields, &cancel).await.unwrap();
+                assert_eq!(install.is_some(), apk);
+                let how = booked::How {
+                    rest: fields,
+                    install,
+                    original: made_here.then(Arc::default),
+                };
+                let mut requests = Vec::new();
+                // A compatible receipt reaches the attach endpoint. Stop there, before any transfer.
+                let attach =
+                    booked::attach(&client, &devices, booking.clone(), &receipt, how, &cancel);
+                let result = timeout(Duration::from_secs(5), async {
+                    tokio::select! {
+                        reply = attach => reply,
+                        () = observe_apk(&listener, &mut requests, None) => unreachable!(),
+                    }
+                })
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(result.is_error, Some(true));
+                assert!(!devices.connected().await);
+                if can_attach {
+                    assert_eq!(requests.len(), 1);
+                    assert!(
+                        requests[0].starts_with(&format!("GET /api/v1/bookings/{booking}/attach?"))
+                    );
+                } else {
+                    let content = result.structured_content.unwrap();
+                    assert_eq!(content["code"], "wrong_target", "{content}");
+                    assert_eq!(requests.len(), usize::from(made_here));
+                    if made_here {
+                        assert!(
+                            requests[0]
+                                .starts_with(&format!("POST /api/v1/bookings/{booking}/cancel "))
+                        );
+                    }
+                }
+            }
+        });
+    }
+
     #[tokio::test]
     async fn preload_preserves_an_acknowledged_apk_when_watch_fails_or_is_cancelled() {
         use crate::download::{tests::Site, trusting};

@@ -678,6 +678,12 @@ impl Fleet {
                 if booked::reads(&arguments, self.physical)
                     && devices.replaces_booking(&arguments)?
                 {
+                    if let Err(problem) = self.pin_apk(&mut arguments, &cancel).await {
+                        return Ok(CallToolResponse::Complete(devices::coded(
+                            problem.message(),
+                            &problem.refusal,
+                        )));
+                    }
                     if !self.leave_line(devices).await {
                         return busy();
                     }
