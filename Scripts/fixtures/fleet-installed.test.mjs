@@ -121,10 +121,53 @@ test('seeing an empty field is not enough to send the first key', async () => {
         const calls = []
         await assert.rejects(exerciseTyping(approved, tool => calls.push(tool), (value, options) => {
             assert.equal(value, '')
+            if (options.beforeTap) return
             assert.equal(options.focus, true)
             throw new Error('focus unavailable')
         }), /focus unavailable/)
-        assert.deepEqual(calls, ['launch_app'])
+        assert.deepEqual(calls, approved ? ['launch_app', 'tap'] : ['launch_app'])
+    }
+})
+
+test('the approved profile taps only the ready code field, then waits for keyboard focus', async () => {
+    const empty = { identifier: 'codeField', enabled: true, frame: { width: 80, height: 20 } }
+    const ready = root => fieldVisible({ root }, '', { beforeTap: true })
+    assert.ok(ready(empty))
+    for (const change of [{ enabled: false }, { frame: { width: 0, height: 20 } },
+        { value: 'old' }, { traits: ['secure'] }, { traits: ['focused'] }]) {
+        assert.equal(ready({ ...empty, ...change }), false)
+    }
+    const seen = []
+    await assert.rejects(exerciseTyping(true, (tool, args) => {
+        seen.push([tool, args])
+        if (tool === 'tap') throw new Error('tap uncertain')
+    }, (value, options) => seen.push([value, options])), /tap uncertain/)
+    assert.deepEqual(seen, [
+        ['launch_app', { bundle_id: 'dev.tether.a11yfixture', arguments: ['--check-typing'], terminate_running: true }],
+        ['', { beforeTap: true }], ['tap', { identifier: 'codeField' }],
+    ])
+})
+
+test('a false success observes the delegate without sending another key or logging the reply', async () => {
+    for (const rejected of [true, false]) {
+        const edits = []
+        let checked = 0
+        await assert.rejects(exerciseTyping(true, (tool, args, refusal) => {
+            if (tool !== 'type_text') return
+            edits.push(args.text)
+            return receipt(tool, { status: 0, stdout: 'private reply' }, refusal)
+        }, (expected, options) => {
+            if (!options.marker) return
+            checked++
+            assert.equal(expected, '')
+            assert.equal(options.marker, 'rejectedZeros4')
+            if (!rejected) throw new Error('private observation')
+        }), error => {
+            assert.doesNotMatch(error.message, /private/)
+            return error.message.includes(rejected ? 'delegate rejected all four' : 'could not confirm all four')
+        })
+        assert.equal(checked, 1)
+        assert.deepEqual(edits, ['0000'])
     }
 })
 
@@ -142,11 +185,11 @@ test('each edit is checked before proceeding and a failed observation never repl
     await assert.rejects(exerciseTyping(true, call, (_, { marker } = {}) => {
         if (marker === 'refusedReplacement') throw new Error('lost original value')
     }), /lost original/)
-    assert.deepEqual(calls.slice(1), [
+    assert.deepEqual(calls.slice(2), [
         ['type_text', 'keys', false, true], ['type_text', 'keys', false, false],
         ['type_text', 'direct', true, true],
     ])
     const values = []
     await exerciseTyping(true, call, value => values.push(value))
-    assert.deepEqual(values, ['', '', '1234', '1234', 'đổi', '東京🙂'])
+    assert.deepEqual(values, ['', '', '', '1234', '1234', 'đổi', '東京🙂'])
 })
