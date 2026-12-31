@@ -1464,7 +1464,7 @@ fn a_cleanup_retry_refuses_changed_linked_new_or_missing_entries_before_removing
             }
             _ => unreachable!(),
         }
-        bench.refused(&["leave", "--yes"]);
+        assert!(bench.run(&["leave", "--yes"]).is_err(), "{change}");
         assert!(folder.state().join("slots").is_dir(), "{change}");
         assert!(folder.0.join("join.json").is_file(), "{change}");
         assert!(folder.tokens().is_dir(), "{change}");
@@ -1472,6 +1472,33 @@ fn a_cleanup_retry_refuses_changed_linked_new_or_missing_entries_before_removing
             assert!(token.is_file(), "{change}");
         }
     }
+}
+
+#[test]
+fn a_new_empty_pool_is_preserved_even_if_it_reuses_the_removed_inode() {
+    use std::os::unix::fs::MetadataExt;
+
+    let bench = interrupted_leave("pool");
+    let folder = bench.folder();
+    files::private_folder(&folder.pool()).unwrap();
+    // Simulate immediate inode reuse even on a filesystem that allocated a
+    // different number. Keep the cleanup record itself on its original inode.
+    let path = folder.0.join(".leave.json");
+    let mut receipt: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let pool = receipt["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["path"] == "pool")
+        .unwrap();
+    pool["id"][1] = json!(std::fs::metadata(folder.pool()).unwrap().ino());
+    std::fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+
+    bench.refused(&["leave", "--yes"]);
+    assert!(folder.pool().is_dir());
+    assert!(folder.state().join("slots").is_dir());
+    assert!(folder.token(1).is_file());
+    assert!(path.is_file());
 }
 
 #[test]

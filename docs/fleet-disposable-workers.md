@@ -910,8 +910,11 @@ booking receipt at the hub before leaving. Empty files alone cannot confirm
 a save. Preserve damaged or interrupted files and reconcile the pool before
 retrying leave.
 
-Once the pool is empty, the command records the files it will remove in
-`.leave.json` in the join folder. If removal stops, keep that file and retry
+Once the pool is empty, the command marks the joined directories with an
+extended attribute and records the files it will remove in `.leave.json` in
+the join folder. This lets a retry recognize a newly created folder even
+when the filesystem reuses a directory number. If the filesystem cannot
+save the marks, removal stops. Keep the record and attributes and retry
 `tether-fleet join leave` even if the workers file is already gone. It checks
 that the service is still stopped and that the remaining files match the
 record. If a file changed, inspect the folder before making further changes.
