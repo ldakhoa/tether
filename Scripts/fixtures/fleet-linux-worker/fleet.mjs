@@ -1,6 +1,7 @@
 // The programs of a fleet as this check runs them: the hub, the supervisor of the workers and the
 // command a customer uses, each with an environment and, for a system unit, an account of its own.
 import { spawn } from 'node:child_process'
+import assert from 'node:assert/strict'
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { final, until } from './steps.mjs'
@@ -8,6 +9,19 @@ import { final, until } from './steps.mjs'
 export const APP = 'com.example.lakeside'
 export const LINUX = process.platform === 'linux'
 const SYSTEM_PATH = '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+
+// An unlaunchable app can still be installed. Require a working package
+// manager on this slot and keep the device's inventory out of the logs.
+export async function checkPackages(fleet, { slot, device }, installed) {
+    const serial = await fleet.serial(slot, device)
+    const { status, stdout, stderr } = await fleet.adb(slot,
+        ['-s', serial, 'shell', 'pm', 'list', 'packages'], { logOutput: false })
+    assert.ok(status === 0 && !stderr?.trim(), 'could not list the packages')
+    const packages = stdout.trimEnd().split(/\r?\n/)
+    assert.ok(packages.every(line => /^package:\S+$/.test(line)) && packages.includes('package:android'),
+        'missing Android system package or invalid package list')
+    assert.equal(packages.includes(`package:${APP}`), installed, 'unexpected sample app installation')
+}
 
 /// Runs a program to its end and gives back what it said. Does not judge the exit status.
 export function capture(command, { env, input, seconds = 300, cwd } = {}) {
@@ -74,17 +88,18 @@ export class Fleet {
     }
 
     /// `status` is the exit status the step expects, null for any.
-    async run(command, { status = 0, account, env, ...options } = {}) {
+    async run(command, { status = 0, account, env, logOutput = true, ...options } = {}) {
         const words = account
             ? ['sudo', '-n', '-u', account, 'env', '-i', ...Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`), ...command]
             : command
         // An account of its own may not enter the caller's folder.
         const done = await capture(words, { env: account ? undefined : env, cwd: account ? '/' : undefined, ...options })
+        const output = logOutput ? done.text : ''
         const shown = command.map(word => /^[\w@%+=:,./;-]+$/.test(word) ? word : `'${word}'`).join(' ')
         writeFileSync(join(this.logs, 'commands.log'), this.scrubber.clean(
-            `${new Date().toISOString()} ${account ? `(${account}) ` : ''}$ ${shown}\n${done.text}exit ${done.status ?? done.signal}\n\n`), { flag: 'a' })
+            `${new Date().toISOString()} ${account ? `(${account}) ` : ''}$ ${shown}\n${output}exit ${done.status ?? done.signal}\n\n`), { flag: 'a' })
         if (status !== null && done.status !== status) {
-            throw new Error(`${shown.slice(0, 200)}: exit ${done.status ?? done.signal}, expected ${status}\n${done.text.slice(-1500)}`)
+            throw new Error(`${shown.slice(0, 200)}: exit ${done.status ?? done.signal}, expected ${status}\n${output.slice(-1500)}`)
         }
         return done
     }
@@ -253,15 +268,15 @@ export class Fleet {
 
     /// The slot whose device the hold `name` has. Each slot joined the hub as `slot-<number>`.
     async slotOf(name) {
-        const { host } = await this.json(this.client(['device', 'status', name, '--json']))
+        const { host, state, sessionId, revision, bookingId } = await this.json(this.client(['device', 'status', name, '--json']))
         const slot = Number(/^slot-(\d+)$/.exec(host)?.[1])
-        if (!slot) throw new Error(`the hold ${name} is on ${host}`)
-        return { slot, ...await this.record(slot) }
+        if (!slot) throw new Error(`the hold ${name} is not on a known worker slot`)
+        return { ...await this.record(slot), slot, hold: { host, state, sessionId, revision, bookingId } }
     }
 
     /// The emulator's process for a device: its pid and the ports it was started with.
     async emulator(device) {
-        const { stdout } = await this.run(['ps', '-axww', '-o', 'pid=,rss=,args='])
+        const { stdout } = await this.run(['ps', '-axww', '-o', 'pid=,rss=,args='], { logOutput: false })
         const line = stdout.split('\n').filter(line => line.includes(device) && /qemu-system/.test(line))
             .sort((a, b) => Number(b.trim().split(/\s+/)[1]) - Number(a.trim().split(/\s+/)[1]))[0]
         if (!line) return null
@@ -273,13 +288,24 @@ export class Fleet {
         }
     }
 
+    /// Each worker has a private adb server. Containers use the system adb and their own serial.
+    adb(slot, args, options) {
+        const socket = join(this.state, 'slots', String(slot), 'daemon/FleetWorld/adb.sock')
+        const program = this.sdk ? join(this.sdk, 'platform-tools/adb') : 'adb'
+        return this.run([program, '-L', `localfilesystem:${socket}`, ...args],
+            { env: this.workerEnv, account: this.account, status: null, seconds: this.sdk ? 60 : 30, ...options })
+    }
+
+    async serial(slot, device) {
+        const { console } = await this.emulator(device) ?? {}
+        if (!console) throw new Error(`no emulator runs in slot ${slot}`)
+        return `emulator-${console}`
+    }
+
     /// Runs a command in a shell of the device, through the worker's own adb server.
     async shell({ slot, device }, command) {
-        const socket = join(this.state, 'slots', String(slot), 'daemon/FleetWorld/adb.sock')
-        const { console } = await this.emulator(device) ?? {}
-        if (!console) throw new Error(`no emulator runs ${device}`)
-        return (await this.run([join(this.sdk, 'platform-tools/adb'), '-L', `localfilesystem:${socket}`,
-            '-s', `emulator-${console}`, 'shell', command], { env: this.workerEnv, account: this.account, seconds: 60 })).text.trim()
+        const serial = await this.serial(slot, device)
+        return (await this.adb(slot, ['-s', serial, 'shell', command], { status: 0 })).text.trim()
     }
 
     /// Starts a program that this check keeps running, with its output in a log.
