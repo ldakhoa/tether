@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkDisplay, describeChanges, intervals, motion, scrollReport } from './timing.mjs'
+import { checkCodec, checkDisplay, describeChanges, intervals, motion, scrollReport } from './timing.mjs'
 import { compare, jpegSize, picture, rawAndroid, readAndroid, Screen, units } from './screen.mjs'
 
 test('a raw Android capture has its own size and one complete array of pixels', () => {
@@ -132,6 +132,7 @@ test('orders changes around the first move before rounding and stops at the end 
     for (const moveSent of [undefined, 9, 20]) {
         assert.throws(() => motion(grey, 1, pictures, 1, [{ ...swipes[1], moveSent }]), /first move/)
     }
+    assert.throws(() => motion(grey, 1, pictures, 1, [swipes[0], { ...swipes[1], started: 7 }]), /overlap/)
 })
 
 test('reports the cold first change apart from repeated key pictures, input acceptance and later swipes', () => {
@@ -189,6 +190,16 @@ test('the first reply is timed as it arrives, even if the sender polls later', a
     const screen = await Screen.open('http://127.0.0.1', 'example', 'sample')
     const answer = await screen.touch('begin', [0.5, 0.75])
     assert.deepEqual([answer.sentAt, answer.at, answer.ms, now], [100, 103, 3, 112])
+})
+
+test('a fallback stream cannot stand in for either codec in the comparison', () => {
+    for (const [query, codec, other] of [['', 'h264', 'jpeg'], ['?codec=jpeg&fps=15', 'jpeg', 'h264']]) {
+        const hello = { codec }
+        checkCodec(query, { hello, pictures: [{ codec }] })
+        assert.throws(() => checkCodec(query, { hello: { codec: other }, pictures: [{ codec: other }] }), /codec/)
+        assert.throws(() => checkCodec(query, { hello, pictures: [{ codec }, { codec: other }] }), /codec/)
+        assert.throws(() => checkCodec(query, { hello, pictures: [] }), /codec/)
+    }
 })
 
 test('the timed profiles require the expected display and lavapipe', () => {

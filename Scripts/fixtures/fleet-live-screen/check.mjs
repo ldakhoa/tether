@@ -20,7 +20,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, r
 import { cpus } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { checkDisplay, decodeMotion, describeChanges, scrollReport } from './timing.mjs'
+import { checkCodec, checkDisplay, decodeMotion, describeChanges, scrollReport } from './timing.mjs'
 import { attach } from '../../../Fleet/Client/device.ts'
 import { bookingId, fleetClient } from '../../../Fleet/Client/fleet.ts'
 import { compare, jpegSize, pause, picture, readAndroid, Screen, units } from './screen.mjs'
@@ -415,10 +415,11 @@ try {
         await until('the socket to close', 10, () => screen.closed)
         screen = await until('the next socket', 20, () => Screen.open(origin, token, id, query))
         await screen.until('a picture', 15, () => screen.pictures.length)
+        checkCodec(query, screen)
     }
     await step('JPEG shows the same as H.264, turned and upright', async () => {
         await reopen('?codec=jpeg&fps=10')
-        assert.deepEqual([screen.hello.codec, screen.hello.orientation], ['jpeg', 'landscape_left'])
+        assert.equal(screen.hello.orientation, 'landscape_left')
         await still(screen)
         assert.deepEqual(jpegSize(screen.pictures.at(-1).data), [screen.hello.width, screen.hello.height])
         const sideways = compare(shown(screen, 'turned'), turned).apart
@@ -453,6 +454,7 @@ try {
             for (let i = 1; i <= 3; i++) {
                 await step('repeat the scroll with ' + screen.hello.codec, () => scroll(`warm-${i}`))
             }
+            checkCodec(query, screen)
         }
     }
 

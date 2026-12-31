@@ -2,6 +2,15 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { compare } from './screen.mjs'
 
+// A fallback can still produce perfectly good pictures. It cannot supply
+// the missing side of a JPEG versus H.264 comparison.
+export function checkCodec(query, { hello, pictures }) {
+    const expected = new URLSearchParams(query).get('codec') ?? 'h264'
+    assert.equal(hello.codec, expected, 'the stream chose a different codec')
+    assert.ok(pictures.length > 0 && pictures.every(picture => picture.codec === expected),
+        'expected pictures with the requested codec')
+}
+
 export function checkDisplay(profile, display, gpu) {
     assert.equal(gpu, 'lavapipe', 'Timed scrolls require the lavapipe renderer')
     if (profile === 'phone-live') {
@@ -61,7 +70,8 @@ export function motion(grey, size, pictures, from, swipes) {
     const during = pictures.slice(from)
     // A change after a swipe began can still be part of an earlier animation.
     // Never borrow a change from the next swipe when this one has none.
-    const samples = swipes.map(({ started, moveSent, ended }) => {
+    const samples = swipes.map(({ started, moveSent, ended }, index) => {
+        assert.ok(!index || started >= swipes[index - 1].ended, 'swipe windows must not overlap')
         assert.ok(Number.isFinite(moveSent) && moveSent >= started && moveSent < ended,
             'expected the first move within its swipe')
         const within = picture => picture.at >= started && picture.at < ended
