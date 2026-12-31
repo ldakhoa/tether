@@ -848,13 +848,13 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
     assert.equal(pollAttempts, 2)
     assert.equal(readClicks()[0].dataListKey, `device:${HOST_ID}\n${AVD}`)
 
-    // 5. The demo can grant the stopped tablet before or after Start. The
-    // session bar on the direct link must still offer End Session on reload.
+    // 5. Opening a stopped demo tablet claims it. The session bar can
+    // appear after Start and move that button as the page settles.
     const tablet = `${ORIGIN}/h/demo/?device=FAKE-IPAD`
     const assigned = `${tablet}&session=${BROWSER_SESSION}`
     const other = `${tablet}&session=${OTHER_BROWSER_SESSION}`
     const demo = {
-        href: tablet, startHref: assigned,
+        href: assigned,
         bodyText: 'Fake iPad is yours since 10 AM. End Session',
         dom: [
             startButtonNode('Fake iPad'),
@@ -864,28 +864,41 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
             { tag: 'canvas', attrs: { id: 'screen' }, offsetWidth: 320, offsetHeight: 480 },
         ],
     }
-    const bootDemo = () => checkBrowserBoot({
+    const bootDemo = (until = strictUntil) => checkBrowserBoot({
         origin: ORIGIN,
         invite: 'synthetic-invite',
-        until: strictUntil,
+        until,
         active: async () => true,
         released: async () => true,
     })
-    for (const href of [tablet, assigned]) {
-        resetLogs()
-        writeState({ ...demo, href })
-        await bootDemo()
-        const demoCalls = readCalls()
-        assert.equal(readClicks().length, 1)
-        assert.ok(demoCalls.some(args => args.includes('find') && args.includes('Open Fake iPad on Demo') && args.includes('--exact')))
-        assert.ok(demoCalls.some(args => args.includes('find') && args.includes('End Session')))
-    }
+    resetLogs()
+    writeState({ ...demo, href: tablet })
+    const [start, bar] = demo.dom
+    let waitedForGrant = false
+    await bootDemo(async (label, check) => {
+        if (label === 'target start control') {
+            assert.ok(!await check(), 'the link still lacks the grant')
+            writeState({ ...demo, dom: [start] })
+            assert.ok(!await check(), 'the session bar has not appeared')
+            writeState({ ...demo, dom: [start, { ...bar, children: [{ ...bar.children[0], text: 'Take Control' }] }] })
+            assert.ok(!await check(), 'a spectator cannot start the tablet')
+            assert.equal(readClicks().length, 0)
+            writeState(demo)
+            waitedForGrant = true
+        }
+        return strictUntil(label, check)
+    })
+    assert.ok(waitedForGrant)
+    assert.equal(readClicks().length, 1)
+    const demoCalls = readCalls()
+    assert.ok(demoCalls.some(args => args.includes('find') && args.includes('Open Fake iPad on Demo') && args.includes('--exact')))
+    assert.ok(demoCalls.some(args => args.includes('find') && args.includes('End Session')))
 
     // Never end a different session, even on the same tablet.
     for (const hrefSequence of [
         [assigned, other], [assigned, tablet],
-        [tablet, assigned, other], [tablet, assigned, tablet],
-        [tablet, assigned, assigned.replace('FAKE-IPAD', 'FAKE-IPHONE')],
+        [assigned, assigned, other], [assigned, assigned, tablet],
+        [assigned, assigned, assigned.replace('FAKE-IPAD', 'FAKE-IPHONE')],
     ]) {
         resetLogs()
         writeState({ ...demo, hrefSequence })
@@ -898,12 +911,12 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
     }
 
     // Wait for a usable button and reject wrong or ambiguous links before Start.
-    for (const [search, width] of [['?device=FAKE-IPAD', 0], ['?device=other', 80],
-        [`?device=FAKE-IPAD&session=${BROWSER_SESSION}&session=${OTHER_BROWSER_SESSION}`, 80]]) {
+    for (const [href, width] of [[assigned, 0], [assigned.replace('FAKE-IPAD', 'other'), 80],
+        [`${assigned}&session=${OTHER_BROWSER_SESSION}`, 80]]) {
         resetLogs()
         writeState({
-            href: `${ORIGIN}/h/demo/${search}`,
-            dom: [{ ...startButtonNode('Fake iPad'), offsetWidth: width }],
+            href,
+            dom: [{ ...start, offsetWidth: width }, bar],
         })
         await assert.rejects(checkBrowserBoot({
             origin: ORIGIN, invite: 'synthetic-invite', until: strictUntil,
@@ -913,10 +926,9 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
 
     resetLogs()
     writeState({
-        href: `${ORIGIN}/h/demo/?device=FAKE-IPAD`,
-        startHref: `${ORIGIN}/h/demo/?device=FAKE-IPAD&session=${BROWSER_SESSION}`,
+        href: assigned,
         bodyText: 'private page',
-        dom: [startButtonNode('Fake iPad')],
+        dom: [start, bar],
     })
     await assert.rejects(checkBrowserBoot({
         origin: ORIGIN, invite: 'synthetic-invite', until: strictUntil,

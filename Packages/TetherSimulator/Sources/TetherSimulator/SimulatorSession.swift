@@ -1270,10 +1270,16 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     func pasteField() async -> PasteField? {
         let display = simulatorDisplay?.accessibilityDisplayID ?? 0
+        return await PasteField.read { timeout in
+            await self.scanPasteField(display: display, timeout: timeout)
+        }
+    }
+
+    private func scanPasteField(display: UInt32, timeout: TimeInterval) async -> PasteField.Scan? {
         let reader = accessibilityReader?.connection()
-        return try? await awaitBridge(timeout: .milliseconds(300), operation: "checking paste") { resume in
+        return try? await awaitBridge(timeout: .seconds(timeout) + .milliseconds(50), operation: "checking paste") { resume in
             TSBAccessibility.readTree(
-                of: bridgeDevice, reader: reader, displayID: display, timeout: 0.25, maxElements: 500, maxDepth: 60,
+                of: bridgeDevice, reader: reader, displayID: display, timeout: timeout, maxElements: 500, maxDepth: 60,
                 sampleSize: .zero, nativePoint: nil, samplingPlan: nil, recheck: false, observedVersion: 0
             ) { root, _, truncated, error in
                 guard let root, !truncated, error == nil else { return resume(.success(nil)) }
@@ -1285,7 +1291,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
                     scan.focused(display: display, pid: node.pid, identifier: node.identifier, frame: node.frame,
                                  verified: node.verifiedFieldText, value: node.value, placeholder: node.placeholder)
                 }
-                resume(.success(scan.field))
+                resume(.success(scan))
             }
         }
     }
