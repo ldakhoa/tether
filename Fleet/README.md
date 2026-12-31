@@ -96,7 +96,12 @@ Every suite checks tablet and phone layouts in Chrome. Both current builds
 run three more checks with local demo hosts. They cover a Mac going offline, starting
 and releasing a stopped device, and two browser accounts competing with an MCP
 client and a queued CI job. All three suites exercise keyboard input on disposable
-iOS simulators. The approved profile taps the code field by identifier, as in
+iOS simulators. During the seven-minute readiness check, a timeout listing the
+simulators allows one fresh listing. The check discards the partial response,
+verifies the same guest and requires three new quick responses before continuing.
+It never repeats a boot or an edit.
+
+The approved profile taps the code field by identifier, as in
 the native delegate test. Both profiles wait for three readings of the same
 focused, nonsecure field. The test checks each result before typing again and stops if
 an edit cannot be verified. Check the job log for the runtimes exercised.

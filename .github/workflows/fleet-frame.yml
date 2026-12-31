@@ -213,7 +213,9 @@ jobs:
           ref: ${{ steps.source.outputs.revision }}
           path: candidate
           persist-credentials: false
-      - name: Check runtime selection, evidence and refusal handling
-        run: node --test Scripts/fixtures/fleet-installed.test.mjs
+      - name: Check runtime selection, readiness, evidence and refusal handling
+        run: |
+          node --test Scripts/fixtures/fleet-installed.test.mjs \
+            Scripts/fixtures/keyboard-ready.test.mjs Scripts/fixtures/fleet-simulator.test.mjs
       - name: Build and exercise the staged Release CLI, daemon and dashboard
         run: bash Scripts/fixtures/fleet-installed.sh

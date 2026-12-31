@@ -36,7 +36,11 @@ export function readSimulatorInventory(run = execFileSync, afterBoot = false, no
         inventory = JSON.parse(run('/usr/bin/xcrun', ['simctl', 'list', 'devices', '-j'],
             { timeout, killSignal: 'SIGKILL', stdio: 'pipe' }))
     } catch (error) {
-        if (error.code === 'ETIMEDOUT') throw new Error('Simulator inventory timed out')
+        // Keep the subprocess timeout distinct from a late or malformed reply.
+        // The original error can contain the entire Mac's device listing.
+        if (error.code === 'ETIMEDOUT') {
+            throw Object.assign(new Error('Simulator inventory timed out'), { code: 'ETIMEDOUT' })
+        }
         throw new Error('Cannot read simulator inventory')
     }
     // Under CPU pressure the timeout may itself run late.

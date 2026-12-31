@@ -29,8 +29,23 @@ export async function waitForKeyboardGuest(name, env, {
         if (set !== current) throw new Error('Keyboard simulator set changed')
     }
     let quick = 0
+    let retriedInventory = false
     while (remaining() > 0) {
-        verify(bounded)
+        try {
+            verify(bounded)
+        } catch (error) {
+            // A cold CoreSimulator can stall before the guest responds. Discard
+            // partial output and require a new listing of the same device set.
+            if (error.code !== 'ETIMEDOUT' || retriedInventory) throw error
+            const left = remaining()
+            if (left <= 0) break
+            retriedInventory = true
+            quick = 0
+            console.log('Keyboard simulator inventory timed out. Waiting for one fresh listing.')
+            await wait(Math.min(4000, left))
+            continue
+        }
+        if (remaining() <= 0) break
         const began = now()
         try {
             // A fast launchctl reply does not mean the guest can answer a

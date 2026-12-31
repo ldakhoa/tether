@@ -11,13 +11,22 @@ const env = {
 }
 const target = { name, udid: id, dataPath: `/tmp/set/${id}/data`, state: 'Booted' }
 
-function fixture(times, row = () => target) {
+function fixture(times, row = () => target, listings = []) {
     let elapsed = 0
     const probes = []
+    const budgets = []
     function run(program, args, options) {
         assert.equal(program, '/usr/bin/xcrun')
         if (args[1] === 'list') {
             assert.deepEqual(args, ['simctl', 'list', 'devices', '-j'])
+            budgets.push(options.timeout)
+            const delay = listings.shift() ?? 0
+            if (delay instanceof Error) {
+                elapsed += options.timeout
+                throw delay
+            }
+            if (typeof delay === 'string') return delay
+            elapsed += delay
             return JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-5': [row(probes.length)] } })
         }
         assert.deepEqual(args, ['simctl', 'spawn', id, 'defaults', 'domains'])
@@ -29,13 +38,84 @@ function fixture(times, row = () => target) {
         elapsed += value
     }
     return {
-        probes,
+        probes, budgets,
         start: () => waitForKeyboardGuest(name, env, {
             run, now: () => elapsed, wait: ms => { elapsed += ms },
             sample: () => ({ count: 3, idle: elapsed, total: elapsed * 3 }),
         }),
     }
 }
+
+const stalled = Object.assign(new Error('private details'), {
+    code: 'ETIMEDOUT',
+    stdout: JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-5': [target] } }),
+})
+
+test('a timed-out listing must be replaced before the first probe, within the original budget', async () => {
+    const guest = fixture([100, 100, 100], undefined, [stalled])
+    assert.deepEqual(await guest.start(), { guestMs: 132_300, hostMs: 25_000 })
+    assert.deepEqual(guest.budgets, Array(5).fill(120_000))
+    assert.deepEqual(guest.probes, [15_000, 15_000, 15_000])
+})
+
+test('an inventory timeout breaks a run of quick responses', async () => {
+    const guest = fixture(Array(5).fill(100), undefined, [0, 0, stalled])
+    assert.deepEqual(await guest.start(), { guestMs: 140_500, hostMs: 25_000 })
+    assert.equal(guest.probes.length, 5)
+    assert.equal(guest.budgets.length, 7)
+})
+
+test('only one fresh listing after a timeout, even across successful probes', async () => {
+    const guest = fixture([100], undefined, [stalled, 0, stalled])
+    await assert.rejects(guest.start(), error => {
+        assert.equal(error.code, 'ETIMEDOUT')
+        assert.equal(error.message, 'Simulator inventory timed out')
+        assert.equal(error.stdout, undefined)
+        assert.equal(error.cause, undefined)
+        return true
+    })
+    assert.equal(guest.budgets.length, 3)
+    assert.equal(guest.probes.length, 1)
+})
+
+test('a stalled listing cannot authorize a probe or replace the original device set', async () => {
+    for (const change of [{ name: 'other' }, { state: 'Shutdown' }, { dataPath: `/tmp/other/${id}/data` }]) {
+        const guest = fixture([100], n => n ? { ...target, ...change } : target, [0, stalled])
+        await assert.rejects(guest.start(), /identity changed|Booted|set changed/)
+        assert.equal(guest.budgets.length, 3)
+        assert.equal(guest.probes.length, 1)
+    }
+})
+
+test('a fresh read cannot restart the guest clock or dispatch at its deadline', async () => {
+    const guest = fixture([100, 100], undefined, [119_000, 119_000, stalled, 49_800])
+    await assert.rejects(guest.start(), /readiness timed out/)
+    assert.deepEqual(guest.budgets, [120_000, 120_000, 120_000, 49_800])
+    assert.equal(guest.probes.length, 2)
+})
+
+test('a timeout on the last short read cannot start another inventory', async () => {
+    const guest = fixture([100, 100, 1000], undefined, [119_000, 119_000, 119_000, stalled])
+    await assert.rejects(guest.start(), /readiness timed out/)
+    assert.deepEqual(guest.budgets, [120_000, 120_000, 120_000, 49_800])
+    assert.equal(guest.probes.length, 3)
+})
+
+test('an unrelated error, malformed JSON or a late listing stops without another read', async () => {
+    for (const fault of [new Error('private details'), 'private details', 120_000]) {
+        const guest = fixture([], undefined, [fault])
+        await assert.rejects(guest.start(), /^Error: (Cannot read simulator inventory|Simulator inventory timed out)$/)
+        assert.equal(guest.budgets.length, 1)
+        assert.equal(guest.probes.length, 0)
+    }
+})
+
+test('a timeout on the final identity check after the CPU wait is terminal', async () => {
+    const guest = fixture([100, 100, 100], undefined, [0, 0, 0, stalled])
+    await assert.rejects(guest.start(), /^Error: Simulator inventory timed out$/)
+    assert.equal(guest.budgets.length, 4)
+    assert.equal(guest.probes.length, 3)
+})
 
 test('a slow guest or a probe timeout resets the three consecutive responses', async () => {
     const timeout = Object.assign(new Error(), { code: 'ETIMEDOUT' })
