@@ -164,7 +164,9 @@ def patched(cache):
             raise ValueError(f"{name} of the pinned runtime is not what hot reload expects.")
         texts[name] = text.replace(old, new)
     texts.update({name: (HERE / Path(name).name).read_text() for name in ADDED})
-    copy = cache / "hot/runtime"
+    # Another commit needs a copy of its own, and so does another list of files to change.
+    names = repr((build.RUNTIME_COMMIT, sorted(texts))).encode()
+    copy = cache / "hot" / f"runtime-{hashlib.sha256(names).hexdigest()[:16]}"
     if not copy.exists():
         copy.parent.mkdir(parents=True, exist_ok=True)
         build.run("git", "clone", "--quiet", str(pinned), str(copy))
@@ -193,7 +195,8 @@ class Runtime:
         self.folder = cache / "hot"
         self.kit = self.folder / "kit"
         added = [(HERE / Path(name).name).read_text() for name in ADDED]
-        # Which build this is. Code that is linked for one does not fit another.
+        # Which build this is. Code that is linked for one does not fit another. `patched` names its
+        # copy after some of the same, so the kit never points into an older one.
         self.key = hashlib.sha256(repr((build.RUNTIME_COMMIT, build.MANIFEST, build.SDK, RUNTIME_CHANGES, added, LIBRARIES,
                                         STUB, KIT)).encode()).hexdigest()
         with alone(self.folder):

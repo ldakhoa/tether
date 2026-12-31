@@ -58,11 +58,13 @@ declare its database, which is how edits get to the page:
 ```
 
 For an edit, run `share` again. It prints a list of calls. Send them one after the other, each with
-the tool that writes files to an Artifact's database (`db_write_files` takes them as they are). A page
-that the user has open changes within seconds and keeps its state, so do not update the Artifact
-itself: that reloads the page. Update it, with every file of `$folder` and without the ones that are
-gone, only if you cannot write to its database. Say what changed, and whether the app opened again,
-which `share` tells you.
+the tool that writes files to an Artifact's database (`db_write_files` takes them as they are). If all
+of them succeeded, add `--sent` to the next `share`, which then prints only what is new. If one failed
+or you are not sure, leave `--sent` out: `share` prints everything that the page may lack, also
+without another edit. A page that the user has open changes within seconds and keeps its state, so do
+not update the Artifact itself: that reloads the page. Update it, with every file of `$folder` and
+without the ones that are gone, only if you cannot write to its database. Say what changed, and whether
+the app opened again, which `share` tells you.
 
 When the user is done with changes, or wants to share the app with others, offer a release. It has
 no database and takes no edits, but it is less than half the size:

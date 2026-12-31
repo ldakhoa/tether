@@ -5,7 +5,8 @@ The first run writes a folder for a static host: Tether's page, the page with th
 changed since, and brings the folder up to date. An open page gets the edit in one of two ways:
 
 - a page published as a Claude Artifact reads it from the Artifact's database. The run says which
-  documents to write there, and keeps them in a folder beside the first one;
+  documents to write there, and keeps them in a folder beside the first one. It has them all again
+  the next time, until it is told that they were sent;
 - a page on any other host reads `edits.json` again every few seconds.
 
 hosted.js is the other half.
@@ -29,10 +30,11 @@ DOCUMENT, CALL, FILES = 240 << 10, 900 << 10, 50
 
 
 def documents(state, engine, folder):
-    """Write the parts that the published page does not have, and what the app is made of now.
-    Returns the calls that put them in the database, in this order."""
+    """Write the parts that neither the published page nor its database has, and what the app is made of
+    now. Returns the calls that put them in the database, in this order."""
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
+    state["printed"] = {}
     calls, size = [[]], 0
 
     def add(path, content):
@@ -53,7 +55,7 @@ def documents(state, engine, folder):
         pieces = [code[at:at + DOCUMENT] for at in range(0, len(code), DOCUMENT)]
         for index, data in enumerate(pieces):
             add(f"parts/{state['share']}-{part.number}-{index}", {"data": data})
-        state["sent"][part.number] = len(pieces)
+        state["printed"][part.number] = len(pieces)
     add(f"edits/{state['share']}-{state['version']}", edits(state, engine))
     return calls
 
@@ -66,7 +68,7 @@ def edits(state, engine):
     """What the app is made of. `pieces` counts a part's documents; one without them is in the folder."""
     return dict(share=state["share"], version=state["version"], status="ready", message="", starts=engine.starts,
                 parts=[dict(path=f"/parts/{part.number}", kind=part.kind, forget=part.forget,
-                            pieces=state["sent"].get(part.number, 0)) for part in engine.parts()])
+                            pieces=(state["sent"] | state["printed"]).get(part.number, 0)) for part in engine.parts()])
 
 
 def write_folder(state, engine, folder):
@@ -86,7 +88,15 @@ def write_folder(state, engine, folder):
     (folder / "edits.json").write_text(json.dumps(answer))
 
 
-def share(source, folder, name, device, tether):
+def keep(path, state, engine):
+    """Whole or not at all, so that a run that is stopped does not end the folder's life."""
+    engine.pause()
+    path.with_suffix(".new").write_bytes(pickle.dumps((state, engine)))
+    path.with_suffix(".new").replace(path)
+
+
+def share(source, folder, name, device, tether, sent=False):
+    """`sent` says that the calls of the run before are in the database."""
     source = source.resolve(strict=True)
     key = hashlib.sha256(f"{source}\n{folder}".encode()).hexdigest()[:16]
     kept = build.cache_folder() / "hot/shares" / key
@@ -100,11 +110,16 @@ def share(source, folder, name, device, tether):
             kept.mkdir(parents=True)
             engine = Engine(source, name, kept)
             viewer, notices = engine.start()
-            state = dict(share=secrets.token_hex(6), version=1, runtime=engine.runtime.key,
-                         sent={part.number: 0 for part in engine.parts()})
+            # Which parts are in the published folder (0) or in this many documents, and up to which
+            # version the page can know everything.
+            state = dict(share=secrets.token_hex(6), version=1, delivered=1, runtime=engine.runtime.key,
+                         sent={part.number: 0 for part in engine.parts()}, printed={})
             build.export(viewer, notices, folder, engine.name, device, tether, {"follows": True, "share": state["share"]})
-            calls = []
+            print(folder)
         else:
+            if sent:
+                state["sent"].update(state["printed"])
+                state.update(printed={}, delivered=state["version"])
             before = [part.number for part in engine.parts()], engine.starts
             engine.resume()
             if engine.runtime.key != state["runtime"]:
@@ -112,17 +127,15 @@ def share(source, folder, name, device, tether):
             why = engine.update()
             if ([part.number for part in engine.parts()], engine.starts) == before:
                 print("Nothing changed.", file=sys.stderr)
-                return
-            state["version"] += 1
-            if why:
-                print(f"The app opens again with this edit, because {why}.", file=sys.stderr)
-            calls = documents(state, engine, Path(f"{folder}-edit"))
+            else:
+                state["version"] += 1
+                if why:
+                    print(f"The app opens again with this edit, because {why}.", file=sys.stderr)
     except CompileError as error:
         raise ValueError(str(error)) from None
+    calls = documents(state, engine, Path(f"{folder}-edit")) if state["delivered"] < state["version"] else []
+    keep(kept / "state", state, engine)
+    # Not before: the next run would give the same numbers to other parts.
     write_folder(state, engine, folder)
-    engine.pause()
-    (kept / "state").write_bytes(pickle.dumps((state, engine)))
     if calls:
         print(json.dumps(calls, indent=1))
-    else:
-        print(folder)

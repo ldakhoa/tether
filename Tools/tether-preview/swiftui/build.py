@@ -455,6 +455,8 @@ def main():
     sharing.add_argument("output", type=Path, help="a new folder, or the one that an earlier run wrote")
     sharing.add_argument("--name", help="app name in the title bar (default: the source's name)")
     sharing.add_argument("--device", choices=DEVICES, default="iphone")
+    sharing.add_argument("--sent", action="store_true", help="the calls that the last run printed were all made. "
+                         "Without this, they are printed again with the new ones")
     exporting = commands.add_parser("export", parents=[tether], help="write Tether's page around one build as a folder")
     exporting.add_argument("build_id")
     exporting.add_argument("output", type=Path, help="a folder that does not exist yet")
@@ -474,7 +476,7 @@ def main():
             print(args.output)
         elif args.command == "share":
             from hot.share import share
-            share(args.source, args.output.absolute(), args.name, args.device, args.tether)
+            share(args.source, args.output.absolute(), args.name, args.device, args.tether, args.sent)
         else:
             serve(args.build_id, args.port)
     except (ValueError, OSError) as error:

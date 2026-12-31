@@ -8,6 +8,8 @@ const RETRY_MS = 3000;
 
 /** What the server says about the app: its parts by address, and how often it had to open again. */
 export interface EditsAnswer extends EditNews {
+  /** Another one counts versions and parts from the start again. A shared page has none. */
+  server?: string;
   starts: number;
   parts: { path: string; kind: AppPart['kind']; forget: string[] }[];
 }
@@ -18,16 +20,20 @@ export interface AppFrame { open(): void; send(parts: AppPart[]): void }
 /** Which frame has what. */
 export class EditedApps<Frame extends AppFrame> {
   private starts: number | null = null;
+  private server: string | undefined;
   private parts = new Map<string, AppPart>();
   private frames = new Map<Frame, { has: Set<string>; failed: boolean }>();
 
   /** The parts that still have to be read before `update`. */
   missing(answer: EditsAnswer) {
-    return answer.parts.filter(({ path }) => !this.parts.has(path));
+    return answer.parts.filter(({ path }) => answer.server !== this.server || !this.parts.has(path));
   }
 
   update(answer: EditsAnswer, read: Map<string, string>) {
-    const opened = answer.starts !== this.starts;
+    const another = answer.server !== this.server;
+    const opened = another || answer.starts !== this.starts;
+    if (another) this.parts.clear();
+    this.server = answer.server;
     this.starts = answer.starts;
     this.parts = new Map(answer.parts.map(({ path, kind, forget }) =>
       [path, this.parts.get(path) ?? { kind, forget, code: read.get(path)! }]));
@@ -109,18 +115,19 @@ export function followEdits(log: (news: EditNews) => void) {
   }
 
   async function run() {
-    let version = 0;
+    let version = 0, server: string | undefined;
     while (!stop.signal.aborted) {
       try {
-        const answer = readAnswer(await (await get('/edits?after=' + version)).json());
+        const known = version + (server ? '&server=' + server : '');
+        const answer = readAnswer(await (await get('/edits?after=' + known)).json());
         if (!answer) throw new Error('Unexpected answer.');
-        if (answer.version === version) continue;
+        if (answer.version === version && answer.server === server) continue;
         const read = new Map<string, string>();
         await Promise.all(apps.missing(answer).map(async ({ path }) => { read.set(path, await (await get(path)).text()); }));
         apps.update(answer, read);
         setEditNews(answer);
         if (version) log(answer);
-        version = answer.version;
+        ({ version, server } = answer);
       } catch {
         if (stop.signal.aborted) return;
         // The server may be gone, or a newer edit has already replaced this one.

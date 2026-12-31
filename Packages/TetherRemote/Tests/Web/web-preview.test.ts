@@ -4,7 +4,7 @@ import { uprightToNative } from '../../Web/src/demo/geometry.ts';
 import { selectedDevice, target } from '../../Web/src/preview/agent.ts';
 import { audit, describe, type Snapshot } from '../../Web/src/preview/elements.ts';
 import { display, pictureDensity, pointer, Screen } from '../../Web/src/preview/screen.ts';
-import { EditedApps } from '../../Web/src/preview/followEdits.ts';
+import { EditedApps, type EditsAnswer } from '../../Web/src/preview/followEdits.ts';
 import { editEvent, editNews, firstProblem, onEditNews, readEditNews, setEditNews } from '../../Web/src/preview/edits.ts';
 import { ScreenNetwork } from '../../Web/src/preview/network.ts';
 import { inspectorTabs } from '../../Web/src/lib/tools.ts';
@@ -414,7 +414,7 @@ test('a failed edit is said in one line, and an unexpected answer is no news', (
 });
 
 test('each running app gets the parts it does not have, and opens again only when it must', () => {
-  const answer = (version: number, starts: number, ...parts: number[]) => ({
+  const answer = (version: number, starts: number, ...parts: number[]): EditsAnswer => ({
     version, starts, status: 'ready' as const, message: '',
     parts: parts.map(number => ({ path: '/parts/' + number, kind: 'edit' as const, forget: [] })),
   });
@@ -423,7 +423,7 @@ test('each running app gets the parts it does not have, and opens again only whe
     const got: string[] = [];
     return { got, open() { got.push('open'); }, send(parts: { code: string }[]) { got.push(...parts.map(part => part.code)); } };
   };
-  const update = (next: ReturnType<typeof answer>) => {
+  const update = (next: EditsAnswer) => {
     const missing = apps.missing(next).map(({ path }) => path);
     apps.update(next, new Map(missing.map(path => [path, path.slice(7)])));
     return missing;
@@ -450,4 +450,8 @@ test('each running app gets the parts it does not have, and opens again only whe
   apps.forget(item => item === second);
   apps.waiting(first);
   assert.equal(first.got.at(-1), '5');
+
+  // Its numbers start over, and mean other parts.
+  assert.deepEqual(update({ ...answer(5, 2, 5), server: 'another' }), ['/parts/5']);
+  assert.equal(first.got.at(-1), 'open');
 });

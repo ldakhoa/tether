@@ -56,10 +56,15 @@ class FollowerTests(unittest.TestCase):
     def test_a_visitors_browser_asks_for_what_the_app_is_made_of(self):
         self.follower.screens = None
         with patch("follow.WAIT_SECONDS", 0):
-            self.assertEqual(self.follower.edits(0), dict(version=0, status="ready", message="", starts=0, parts=[]))
+            self.assertEqual(self.follower.edits(0), dict(version=0, status="ready", message="", server=self.follower.id,
+                                                          starts=0, parts=[]))
         self.step(answer(7, (4, "app"), starts=2))
-        self.assertEqual(self.follower.edits(0), dict(version=1, status="ready", message="", starts=2,
-                                                      parts=[dict(path="/parts/4", kind="app", forget=[])]))
+        news = dict(version=1, status="ready", message="", server=self.follower.id, starts=2,
+                    parts=[dict(path="/parts/4", kind="app", forget=[])])
+        self.assertEqual(self.follower.edits(0), news)
+        # A tab that was open before this server started may know the same version of another app.
+        with patch("follow.WAIT_SECONDS", 60):
+            self.assertEqual(self.follower.edits(1, "0" * 16), news)
 
     def test_an_answer_that_is_not_the_runners_changes_nothing(self):
         for changes in (dict(status="other"), dict(version="1"), dict(message=1), dict(starts=None),

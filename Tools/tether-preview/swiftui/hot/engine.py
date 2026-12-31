@@ -226,35 +226,49 @@ class Engine:
     def compile_app(self, files, now):
         build.check_entry(files)
         try:
-            objects = self.compile_version(files, now)
+            objects, module = self.compile_version(files, now)
         except CompileError as error:
             if not self.registers or not self.is_added(str(error)):
                 raise
             self.registers = False
             try:
-                objects = self.compile_version(files, now)
+                objects, module = self.compile_version(files, now)
             except CompileError:
                 self.registers = True
                 raise
-        reason = data = None
-        if self.app:
-            if not plan.takes_over(now):
-                reason = "its delegate or main.swift only runs as it opens"
-            else:
-                try:
-                    data = self.link(objects)
-                except NoRoom as error:
-                    reason = str(error)
-        if data is None:
-            self.starts += 1
-            self.memory, self.table = self.runtime.memory, self.runtime.table
-            data = self.link(objects)
+        try:
+            data, reason = self.link_app(objects, now)
+        except (CompileError, subprocess.CalledProcessError):
+            module[1].wait()
+            shutil.rmtree(module[0])
+            raise
+        # From here on this is the version that runs, and that a patch is for.
+        self.module = module
         forget = plan.forgotten(self.latest, now) if self.latest and not reason else []
         self.app, self.patch = Part(self.next(), "app", data, forget), None
         self.app_symbols = read_module(data)[1]
         self.running, self.touched = now, set()
         self.latest, self.latest_texts = now, self.texts()
         return reason
+
+    def link_app(self, objects, now):
+        """Returns the module, and why the app has to be opened again for it, if it has to. When it
+        cannot be linked, everything stays as it is for the version that runs."""
+        reason = None
+        if self.app:
+            if plan.takes_over(now):
+                try:
+                    return self.link(objects), None
+                except NoRoom as error:
+                    reason = str(error)
+            else:
+                reason = "its delegate or main.swift only runs as it opens"
+        try:
+            data = self.link(objects, first=True)
+        except NoRoom:
+            raise CompileError("The app is too large for the preview.") from None
+        self.starts += 1
+        return data, reason
 
     def is_added(self, message):
         """Whether the compiler stopped at a line that `write` has added to the source."""
@@ -283,6 +297,7 @@ class Engine:
         return [folder / name for name in sorted(texts)]
 
     def compile_version(self, files, now):
+        """Returns the object files, and what `module` is once this version runs."""
         if self.module:
             self.module[1].wait()
         sources = self.write(files, now)
@@ -300,6 +315,11 @@ class Engine:
             # The driver has no use for these itself.
             at = arguments.index(flag)
             arguments[at:at + 2] = ["-Xfrontend", flag, "-Xfrontend", arguments[at + 1]]
+        # An older version's, or from a run that was stopped. The one that a kept engine knows stays
+        # until a later run, because this one may be stopped too.
+        for path in self.work.glob("module*"):
+            if not self.module or path != self.module[0]:
+                shutil.rmtree(path)
         # Nothing waits for the module until a patch needs it.
         imports = self.work / f"module{self.next()}"
         imports.mkdir()
@@ -315,25 +335,24 @@ class Engine:
             written.wait()
             shutil.rmtree(imports)
             raise
-        if self.module:
-            shutil.rmtree(self.module[0])
-        self.compiled, self.module = now, (imports, written)
-        return [Path(f"{place}.o") for place in places.values()]
+        self.compiled = now
+        return [Path(f"{place}.o") for place in places.values()], (imports, written)
 
     def compile(self, command, folder):
         made = subprocess.run(command, capture_output=True, text=True)
         if made.returncode:
             raise CompileError(readable(made.stderr + made.stdout, folder))
 
-    def link(self, objects, symbols=frozenset()):
-        """Link at a fixed address after everything the page already has. (`-shared` writes Swift's
-        relative pointers wrong.) Every module has a stack of its own. `symbols` are what there is
-        beside the runtime's."""
+    def link(self, objects, symbols=frozenset(), first=False):
+        """Link at a fixed address after everything the page already has, which is only the runtime for
+        the `first` module. (`-shared` writes Swift's relative pointers wrong.) Every module has a stack
+        of its own. `symbols` are what there is beside the runtime's."""
         output = self.work / "app.wasm"
+        memory, table = (self.runtime.memory, self.runtime.table) if first else (self.memory, self.table)
         whole = not symbols
         subprocess.run(["wasm-ld", "--no-entry", "--experimental-pic", "--import-memory", "--import-table", "-s",
-                        "--unresolved-symbols=import-dynamic", f"--global-base={self.memory}",
-                        f"--table-base={self.table}", "-z", f"stack-size={1 << 20 if whole else 1 << 18}",
+                        "--unresolved-symbols=import-dynamic", f"--global-base={memory}",
+                        f"--table-base={table}", "-z", f"stack-size={1 << 20 if whole else 1 << 18}",
                         *(["--export-all"] if whole else ["--export=tether_hot_register"]),
                         "--export=__wasm_call_ctors", "--export=__wasm_apply_data_relocs",
                         *map(str, objects), str(self.runtime.start_object), "-o", str(output)],

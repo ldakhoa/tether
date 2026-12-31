@@ -54,8 +54,8 @@ Where the parts come from depends on where the app runs:
   Preview for the parts and posts them to the frame.
 - A shared page does the same, but no server answers it. [share.py](share.py) writes the parts as
   files, and later ones as documents for the database of a Claude Artifact.
-  [hosted.js](../hosted.js) reads both. Only the Artifact's owner can write there, and the code runs
-  in a frame that has no access to the page around it.
+  [hosted.js](../hosted.js) reads both and takes the newer one. Only the Artifact's owner can write
+  there, and the code runs in a frame that has no access to the page around it.
 
 ## How state moves to a whole version
 

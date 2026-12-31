@@ -146,7 +146,8 @@ says so if there is nothing to do. How an open page gets the edit depends on whe
 - **In a Claude Artifact**, the page reads edits from the Artifact's database. Declare one whose
   `parts` and `edits` everyone who may see the page can read and only the owner can write. Every
   later run prints the documents to write there, as a list of calls in their order, and the file that
-  has each one. Do not publish the folder again for an edit: that would reload the page.
+  has each one. They are printed again until a run with `--sent` says that they arrived, so a call
+  that failed is not lost. Do not publish the folder again for an edit: that would reload the page.
 
 The app keeps its state, as with `watch`. Whoever opens the page later starts with the latest edit.
 Use `export` for a finished app that has to load fast.

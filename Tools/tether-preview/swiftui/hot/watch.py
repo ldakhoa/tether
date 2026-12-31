@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from urllib.parse import parse_qs, urlsplit
 
 import build
@@ -92,6 +93,10 @@ def update(engine, state):
         fail(engine, state, f"{Path(error.cmd[0]).name} failed.\n{(error.stderr or b'').decode(errors='replace')[-2000:]}")
     except (CompileError, OSError, ValueError) as error:
         fail(engine, state, str(error))
+    except Exception as error:
+        # The next save has to be read even if this one was too much.
+        traceback.print_exc()
+        fail(engine, state, f"Tether Preview could not load this edit ({type(error).__name__}).")
 
 
 def fail(engine, state, message):

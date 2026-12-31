@@ -12,9 +12,17 @@ import re
 import subprocess
 
 TYPES = {"struct_decl", "class_decl", "enum_decl", "actor_decl", "extension_decl", "protocol"}
-TOKEN = re.compile(rb'[\w$]+|"(?:[^"\\]|\\.)*"|.', re.S)
-# A new member of a type with other conformances could be what satisfies one of them.
+STRING = re.compile(rb'(#*)("""|")')
+TOKEN = re.compile(rb'''
+    0x[\da-f_]+ (\.[\da-f_]+)? (p[+-]?[\d_]+)? | 0[bo][\d_]+ | \d[\d_]* (\.\d[\d_]*)? (e[+-]?[\d_]+)?
+    | (?P<hashes>\#+)/ (\\.|[^\\])*? /(?P=hashes) | / (\\.|[^\\/\n])+ /   # a regular expression
+    | `[^`]+` | \#?[\w$\x80-\xff]+                                        # a name
+    | ((?!//|/\*)[-/=+!*%<>&|^~?.])+                                      # an operator
+    | .''', re.S | re.X | re.I)
+# A new member of a type with other conformances could be what satisfies one of them. In a type that
+# has only these, it has one of the names below, which the compiler otherwise fills in itself.
 PLAIN = {"View", "Identifiable", "Hashable", "Equatable", "Sendable"}
+FILLED_IN = {"==", "hash", "hashValue", "id"}
 
 
 class Whole(Exception):
@@ -58,6 +66,24 @@ def code(text):
     return "\n".join(lines)
 
 
+def token_end(data, at):
+    """Where the token that starts at `at` ends."""
+    opened = STRING.match(data, at)
+    if not opened:
+        return TOKEN.match(data, at).end()
+    at, close, escape = opened.end(), opened[2] + opened[1], b"\\" + opened[1]
+    while not data.startswith(close, at):
+        if data.startswith(escape + b"(", at):
+            # What it inserts is code, which can have strings of its own.
+            at, depth = at + len(escape) + 1, 1
+            while depth:
+                depth += {b"(": 1, b")": -1}.get(data[at:at + 1], 0)
+                at = token_end(data, at)
+        else:
+            at += len(escape) + 1 if data.startswith(escape, at) else 1
+    return at + len(close)
+
+
 def name_of(node):
     name = node.get("name")
     return name.get("base_name", {}).get("name", "") if isinstance(name, dict) else ""
@@ -82,7 +108,7 @@ def declarations(data, nodes, owner):
         if data[start - 1:start] == b"@":
             start -= 1
         # A range ends where its last token starts.
-        return data[start:TOKEN.match(data, node["range"]["end"]).end()].decode()
+        return data[start:token_end(data, node["range"]["end"])].decode()
 
     while at < len(nodes):
         node = nodes[at]
@@ -114,12 +140,15 @@ def declarations(data, nodes, owner):
         elif kind in TYPES:
             name = name_of(node)
             if kind == "extension_decl":
-                name = path = re.search(r"\bextension\s+([\w.]+)", head)[1]
+                name = path = re.search(r"\bextension\s+([\w.]+(?=$|\s*:|\s+where\b)|.+)", head)[1]
             else:
                 path = prefix + name
             made = Declaration("type", head if kind == "extension_decl" else path, text, name, path, head, kind,
                                any(a["_kind"] == "main_type_attr" for a in node.get("attrs", [])),
-                               generic=bool(node.get("generic_params")) or bool(owner and owner.generic), owner=owner)
+                               # `[Item]` and `Item?` are generic too.
+                               generic=bool(node.get("generic_params") or owner and owner.generic
+                                            or not re.fullmatch(r"[\w.]+", path)),
+                               owner=owner)
             made.members = declarations(data, node.get("members", []), made)
             result.append(made)
         else:
@@ -181,6 +210,12 @@ def conformances(files, name):
     return found
 
 
+def may_conform(item, files):
+    """Whether a new member could be what a protocol of its type asks for. The conformance is in the
+    app's module, and does not see what a patch adds."""
+    return item.name in FILLED_IN or bool(item.owner and conformances(files, item.owner.name) - PLAIN)
+
+
 def replaceable(item, files):
     # What makes UIKit's objects ran when they were made. A whole version makes them again.
     if item.owner and any(name.startswith("UI") for name in conformances(files, item.owner.name)):
@@ -239,8 +274,11 @@ def patch(running, now, touched):
                     continue
                 if item.kind == "type":
                     if was is None:
-                        if item.node == "extension_decl" and ":" in item.head:
-                            raise Whole(f"{item.name} conforms to something new")
+                        if item.node == "extension_decl":
+                            if ":" in item.head:
+                                raise Whole(f"{item.name} conforms to something new")
+                            if any(may_conform(member, now) for member in item.members):
+                                raise Whole(f"{item.name} has something new")
                         out.append((where, item, False))
                     elif was.head != item.head:
                         raise Whole(f"the declaration of {item.name} changed")
@@ -251,7 +289,7 @@ def patch(running, now, touched):
                     continue
                 if item.kind != "body" or not replaceable(item, now):
                     raise Whole(f"{item.key} changed")
-                if was is None and item.owner and conformances(now, item.owner.name) - PLAIN:
+                if was is None and may_conform(item, now):
                     raise Whole(f"{item.key} is new")
                 if was:
                     replaced.add((file, item.key))

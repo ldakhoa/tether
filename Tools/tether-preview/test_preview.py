@@ -279,8 +279,10 @@ class AppTests(unittest.TestCase):
 
     def test_a_followed_app_is_there_for_the_visitors_browser(self):
         follower = Mock(parts={"/parts/2": dict(kind="app", code="d2FzbQ==", forget=[])})
-        follower.edits.side_effect = lambda version: dict(version=version + 1)
+        follower.edits.side_effect = lambda version, server=None: dict(
+            dict(server=server) if server else {}, version=version + 1)
         for path, reply in (("/edits?after=4", (200, b'{"version": 5}')), ("/edits", (200, b'{"version": 1}')),
+                            ("/edits?after=4&server=0a", (200, b'{"server": "0a", "version": 5}')),
                             ("/edits?after=x", (200, b'{"version": 1}')), ("/parts/2", (200, b"d2FzbQ==")),
                             ("/parts/3", (404, b""))):
             with self.subTest(path=path):

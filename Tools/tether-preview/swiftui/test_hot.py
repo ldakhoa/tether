@@ -121,6 +121,19 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(plan.Whole, "UIKit"):
             plan.patch(files("class Stay: UIResponder", scene), files("class Stay: UIResponder", scene), set())
 
+    def test_a_member_that_the_compiler_fills_in_otherwise_needs_a_whole_version(self):
+        head = "struct Item: Hashable"
+        equal = ("body", "==", "static func == (a: Item, b: Item) -> Bool { a.id == b.id }")
+        before = app(STATE, name="Item", head=head)
+        with self.assertRaisesRegex(plan.Whole, "is new"):
+            plan.patch(before, app(STATE, equal, name="Item", head=head), set())
+        added = app(equal, name="Item", head="extension Item")[FILE][0]
+        added.key, added.node = added.head, "extension_decl"
+        with self.assertRaisesRegex(plan.Whole, "something new"):
+            plan.patch(before, app(STATE, name="Item", head=head, more=[added]), set())
+        other = ("body", "twice()", "func twice() -> Int { id * 2 }")
+        self.assertEqual(len(plan.patch(before, app(STATE, other, name="Item", head=head), set())[0]), 1)
+
     def test_a_uikit_object_is_made_again(self):
         def screen(text):
             return app(("body", "viewDidLoad()", "override func viewDidLoad() { " + text + " }"),
@@ -148,6 +161,28 @@ class PlanTests(unittest.TestCase):
             path.write_text("struct A {")
             with self.assertRaises(SyntaxError):
                 plan.parse(path, engine.TARGET)
+
+    @unittest.skipUnless(shutil.which("swiftc"), "needs the Swift compiler")
+    def test_an_extension_of_any_type_is_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "App.swift"
+            path.write_text("struct Item {}\nextension [Item] { var total: Int { count } }\n"
+                            "extension Item? { func go() {} }\n"
+                            "extension Item: Hashable {}\nextension Array where Element == Item {}\n")
+            items = plan.parse(path, engine.TARGET)
+            self.assertEqual([(item.path, item.generic) for item in items],
+                             [("Item", False), ("[Item]", True), ("Item?", True), ("Item", False), ("Array", False)])
+            # Nothing registers members of a generic type.
+            self.assertNotIn("[Item]", plan.register(items, 0))
+
+    def test_a_declaration_has_all_of_its_last_token(self):
+        for token in ("1", "1.5", "1_000.25e-3", "0x1.8p3", "0xFF", '""', '"a \\" b"', '"a \\(f("b)", (1))) c"',
+                      '"""\n a "b" \\(1)\n """', '#"a "b" \\#(g("c"))"#', "#/a b\\/#c/#", "name", "é", "`default`", "#line",
+                      "...", "?", ")", "}"):
+            for after in ("\n", " // one", "/* two */", " }"):
+                with self.subTest(token=token, after=after):
+                    data = f"let a = {token}{after}".encode()
+                    self.assertEqual(data[8:plan.token_end(data, 8)].decode(), token)
 
 
 class EngineTests(unittest.TestCase):
@@ -195,6 +230,77 @@ class EngineTests(unittest.TestCase):
             # A change to what others see of a type compiles its users in the same step.
             self.assertIn("Row.swift", written({**app(BODY), other: []}))
 
+    def compiling(self, folder):
+        """An engine whose app runs, with a compiler and a linker that only write files."""
+        made = object.__new__(engine.Engine)
+        made.work, made.registers, made.compiled, made.parsed = Path(folder), False, None, {FILE: (b"1", [])}
+        made.runtime = unittest.mock.Mock(memory=100, table=10, symbols=set())
+        made.arguments = ["-plugin-path", "a", "-load-plugin-executable", "b"]
+        made.count, made.starts, made.memory, made.table = 4, 1, 300, 30
+        old = made.work / "module3"
+        old.mkdir()
+        made.module, made.app, made.patch = (old, engine.Finished(0)), engine.Part(4, "app", b"old"), None
+        made.latest = made.running = app(STATE)
+        made.latest_texts, made.touched, made.app_symbols = {}, set(), set()
+        made.compile = lambda *_: None
+        for change in (unittest.mock.patch.object(engine.build, "check_entry"),
+                       unittest.mock.patch.object(engine.subprocess, "Popen", lambda *_, **__: engine.Finished(0))):
+            change.start()
+            self.addCleanup(change.stop)
+        return made
+
+    def test_a_version_that_does_not_link_leaves_the_one_that_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            made = self.compiling(folder)
+
+            def run(command, **_):
+                (made.work / "app.wasm").write_bytes(b"new")
+
+            before = made.starts, made.memory, made.table, made.module, made.app, made.running
+            with unittest.mock.patch.object(engine.subprocess, "run", run), \
+                    unittest.mock.patch.object(engine, "read_module", return_value=({"lost"}, set(), 500, 50)):
+                # It would have to open again, as an app with a delegate does.
+                with self.assertRaisesRegex(engine.CompileError, "does not have: lost"):
+                    made.compile_app({FILE: FILE}, app(STATE, BODY))
+                self.assertEqual((made.starts, made.memory, made.table, made.module, made.app, made.running), before)
+                self.assertEqual([path.name for path in made.work.glob("module*")], ["module3"])
+                made.runtime.symbols = {"lost"}
+                self.assertIn("only runs as it opens", made.compile_app({FILE: FILE}, app(STATE, BODY)))
+            self.assertEqual((made.starts, made.memory, made.table), (2, 500, 50))
+            self.assertEqual(made.module[0].name, "module6")
+
+    def test_a_run_that_was_stopped_does_not_block_the_next(self):
+        with tempfile.TemporaryDirectory() as folder:
+            made = self.compiling(folder)
+            for name in ("module2", "module5"):
+                (made.work / name).mkdir()
+                (made.work / name / "PreviewApp.swiftmodule").write_text("left over")
+            _, module = made.compile_version({FILE: FILE}, app(STATE))
+            self.assertEqual(module[0].name, "module5")
+            self.assertEqual(list(module[0].iterdir()), [])
+            # The saved state still names the version before, until this run is over.
+            self.assertEqual(sorted(path.name for path in made.work.glob("module*")), ["module3", "module5"])
+
+    def test_another_pinned_runtime_gets_its_own_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache, copies = Path(folder), []
+            pinned = cache / "pinned"
+            pinned.mkdir()
+            (pinned / "a").write_text("x")
+
+            def clone(*command):
+                Path(command[-1]).mkdir()
+
+            with unittest.mock.patch.multiple(runtime, RUNTIME_CHANGES=[("a", "x", "y", 1)], ADDED=()), \
+                    unittest.mock.patch.object(runtime.build, "fetch_runtime", return_value=pinned), \
+                    unittest.mock.patch.object(runtime.build, "run", clone):
+                for commit in ("one", "two", "one"):
+                    with unittest.mock.patch.object(runtime.build, "RUNTIME_COMMIT", commit):
+                        copies.append(runtime.patched(cache))
+            self.assertEqual(copies[0], copies[2])
+            self.assertNotEqual(copies[0], copies[1])
+            self.assertEqual((copies[1] / "a").read_text(), "y")
+
     def test_every_change_to_the_runtime_names_one_place(self):
         for name, old, new, count in runtime.RUNTIME_CHANGES:
             self.assertGreaterEqual(count, 1)
@@ -237,6 +343,11 @@ class WatchTests(unittest.TestCase):
         self.assertEqual((now["parts"], now["starts"]), (self.first["parts"], self.first["starts"]))
         self.assertGreater(now["version"], self.first["version"])
 
+    def test_an_edit_that_breaks_tether_preview_does_not_end_the_watching(self):
+        now = self.update(TypeError("no"))
+        self.assertEqual((now["status"], now["parts"]), ("failed", self.first["parts"]))
+        self.assertIn("TypeError", now["message"])
+
     def test_an_app_that_opens_again_says_why(self):
         now = self.update([engine.Part(3, "app", b"new")], why="there is no room")
         self.assertEqual(now["message"], "The app was opened again, because there is no room.")
@@ -274,10 +385,10 @@ class ShareTests(unittest.TestCase):
         output.mkdir()
         self.more = more
 
-    def run_share(self, *step, why=None):
+    def run_share(self, *step, why=None, sent=False):
         FakeEngine.next, FakeEngine.why = list(step), why
         with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as self.notes:
-            share.share(self.source, self.site, "Stay", "iphone", None)
+            share.share(self.source, self.site, "Stay", "iphone", None, sent)
         return output.getvalue()
 
     def published(self):
@@ -297,8 +408,31 @@ class ShareTests(unittest.TestCase):
         # Whoever publishes the folder again has everything in it.
         self.assertEqual((self.published()["version"], [part["pieces"] for part in self.published()["parts"]]), (2, [0, 0]))
         self.assertEqual(sorted(path.name for path in (self.site / "parts").iterdir()), ["1.txt", "2.txt"])
-        self.assertEqual(self.run_share(first, edit), "")
+        self.assertEqual(self.run_share(first, edit, sent=True), "")
         self.assertIn("Nothing changed", self.notes.getvalue())
+
+    def test_what_may_not_have_arrived_is_printed_again(self):
+        def paths(output):
+            return [item["path"].split("-", 1)[1] for call in json.loads(output) for item in call]
+
+        first, whole, patch = engine.Part(1, "app", b"1"), engine.Part(2, "app", b"2"), engine.Part(3, "edit", b"3")
+        self.run_share(first)
+        self.assertEqual(paths(self.run_share(whole)), ["2-0", "2"])
+        self.assertEqual(paths(self.run_share(whole)), ["2-0", "2"], "also without another edit")
+        self.assertEqual(paths(self.run_share(whole, patch)), ["2-0", "3-0", "3"])
+        self.assertEqual(paths(self.run_share(whole, engine.Part(4, "edit", b"4"), sent=True)), ["4-0", "4"])
+        self.assertEqual([part["pieces"] for part in json.loads(
+            next(Path(f"{self.site}-edit").glob("edits-*")).read_text())["parts"]], [1, 1])
+
+    def test_a_run_that_is_stopped_can_be_repeated(self):
+        first, edit = engine.Part(1, "app", b"1"), engine.Part(2, "edit", b"2")
+        self.run_share(first)
+        with unittest.mock.patch.object(share, "write_folder", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.run_share(first, edit)
+        self.assertEqual(self.published()["version"], 1)
+        self.assertTrue(self.run_share(first, edit))
+        self.assertEqual(self.published()["version"], 2)
 
     def test_no_call_or_document_is_larger_than_the_database_takes(self):
         self.run_share(engine.Part(1, "app", b"wasm"))

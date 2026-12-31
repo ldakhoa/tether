@@ -160,23 +160,26 @@
     };
 
     const database = Promise.resolve(window.claude?.use('db')).catch(() => null);
+    /** The folder can be newer than the database, if it was published again instead. */
+    const readFolder = async () => {
+      const response = await request('edits.json', { cache: 'no-store' });
+      if (response.ok) take(await response.json());
+    };
     /** The page does not wait for a database that is slow to answer, or not there. */
-    const read = Promise.race([pause(5000), database.then(db => db && new Promise(done => {
+    const readDatabase = database.then(db => db && new Promise(done => {
       db.collection('edits').onSnapshot(found => {
         for (const item of found.docs) take(/** @type {Edits} */ (item.data()));
         done(null);
       }, done);
-    }))]);
+    }));
+    const read = Promise.all([readFolder().catch(() => {}), Promise.race([pause(5000), readDatabase])]);
 
     return {
       /** What the app is made of, once that is not `version` any more. */
       async edits(/** @type {number} */ version) {
         await read;
         while (!newest || newest.version === version) {
-          if (!newest || !window.claude) {
-            const response = await request('edits.json', { cache: 'no-store' });
-            if (response.ok) take(await response.json());
-          }
+          if (!newest || !window.claude) await readFolder();
           if (newest?.version === version) await Promise.race([change, pause(2000)]);
           else if (!newest) await pause(2000);
         }
@@ -211,7 +214,8 @@
   window.fetch = async (input, options) => {
     if (input === '/preview.json') return Response.json(source);
     const address = String(/** @type {Request} */ (input)?.url ?? input);
-    if (shared && address.startsWith('/edits?after=')) return Response.json(await shared.edits(Number(address.split('=')[1])));
+    const after = address.match(/^\/edits\?after=(\d+)/);
+    if (shared && after) return Response.json(await shared.edits(Number(after[1])));
     if (shared && address.startsWith('/parts/')) return new Response(await shared.part(address));
     if (address.endsWith('.bin')) return binary(address, options);
     if (input !== '/screen') return request(input, options);

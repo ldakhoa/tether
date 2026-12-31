@@ -9,6 +9,7 @@ import base64
 import http.client
 import json
 import re
+import secrets
 import sys
 import threading
 import time
@@ -26,6 +27,8 @@ class Follower:
         None if they run in the visitors' browsers, which ask for `edits` instead."""
         self.read, self.screens = read, screens
         self.changed = threading.Condition()
+        # Versions and addresses start over with each server, and a tab may outlive one.
+        self.id = secrets.token_hex(8)
         self.version, self.news = 0, dict(version=0, status="ready", message="")
         self.seen, self.starts, self.parts = 0, None, {}
 
@@ -75,9 +78,10 @@ class Follower:
         with self.changed:
             return None if self.version == version else self.news
 
-    def edits(self, version):
-        """The news and what the app is made of. Waits a moment for more than `version`."""
+    def edits(self, version, server=None):
+        """The news and what the app is made of. Waits a moment for more than `version`, unless that is
+        what another `server` said."""
         with self.changed:
-            self.changed.wait_for(lambda: self.version != version, WAIT_SECONDS)
+            self.changed.wait_for(lambda: self.version != version or server not in (None, self.id), WAIT_SECONDS)
             parts = [dict(path=path, kind=part["kind"], forget=part["forget"]) for path, part in self.parts.items()]
-            return dict(self.news, starts=self.starts or 0, parts=parts)
+            return dict(self.news, server=self.id, starts=self.starts or 0, parts=parts)

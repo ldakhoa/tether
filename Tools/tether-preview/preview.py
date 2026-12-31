@@ -247,8 +247,9 @@ class PreviewHandler(BaseHTTPRequestHandler):
         if not follower:
             return None
         if path == "/edits":
-            known = re.fullmatch("after=([0-9]{1,9})", query)
-            return json.dumps(follower.edits(int(known[1]) if known else 0)).encode(), "application/json"
+            known = re.fullmatch("after=([0-9]{1,9})(?:&server=([0-9a-f]{1,32}))?", query)
+            answer = follower.edits(int(known[1]), known[2]) if known else follower.edits(0)
+            return json.dumps(answer).encode(), "application/json"
         part = follower.parts.get(path)
         return part and (part["code"].encode(), "text/plain")
 

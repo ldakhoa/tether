@@ -151,6 +151,14 @@ test('a shared Artifact reads the edits since from its database', async () => {
   assert.equal(await page.part('/parts/3'), 'third', 'a folder that was published again has what the database has not');
 });
 
+test('a shared Artifact that was published again opens its folder if that is newer', async () => {
+  const database = { collection: () => ({
+    onSnapshot: listener => setTimeout(listener, 0, { docs: [{ data: () => edits(2, [part(2, 1)]) }] }),
+  }) };
+  const files = { 'edits.json': edits(3, [part(1), part(3)]) };
+  assert.equal((await (await sharedPage(files, { use: async () => database })).edits(0)).version, 3);
+});
+
 test('a shared Artifact shows the app when its database does not answer', async () => {
   const files = { 'edits.json': edits(1, [part(1)]) };
   for (const use of [async () => null, async () => { throw new Error('refused'); }, () => new Promise(() => {})]) {
