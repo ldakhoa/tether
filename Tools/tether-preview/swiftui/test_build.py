@@ -53,7 +53,7 @@ class BuildTests(unittest.TestCase):
 
     def test_page_text_cannot_leave_its_element(self):
         hostile = "</script><script>alert(1)</script><!--"
-        page = build.page(hostile, "'" + hostile + "'", b"\0asm", {"manifest": hostile}, hostile).decode()
+        page = build.page(hostile, "'" + hostile + "'", build.pack(b"\0asm"), {"manifest": hostile}, hostile).decode()
         self.assertEqual(page.count("</script>"), 5)
         self.assertNotIn("<script>alert", page.replace("<\\/script><script>alert", ""))
         self.assertNotIn("{{", page)
@@ -111,7 +111,8 @@ class BuildTests(unittest.TestCase):
                                "assets/../../up.js": "no", "__main__.py": "no"}.items():
                 bundle.writestr(name, text)
         out = self.folder / "out"
-        build.export(token, out, "</script>Stay", "iphone-duo", self.folder / "tether")
+        files = build.load(self.folder / "builds", token)
+        build.export(*files, out, "</script>Stay", "iphone-duo", self.folder / "tether")
         self.assertEqual(sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()),
                          ["app.html", "assets/a.js", "assets/duo-a.bin.b64.txt", "index.html", "licenses.txt"])
         self.assertEqual(base64.b64decode((out / "assets/duo-a.bin.b64.txt").read_text()), b"shells")
@@ -119,7 +120,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(page.count("</script>"), 3)
         self.assertLess(page.index(token), page.index("src=x"))
         with self.assertRaisesRegex(ValueError, "already exists"):
-            build.export(token, out, "Stay", "ipad", self.folder / "tether")
+            build.export(*files, out, "Stay", "ipad", self.folder / "tether")
 
 
 if __name__ == "__main__":

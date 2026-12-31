@@ -151,13 +151,16 @@ def viewer_page(bundle, portal):
     return page, "text/html", policy
 
 
-def responses(bundle, app, review_token, device=None, screen_token=None, agent=None, *, portal=False, browser=False):
+def responses(bundle, app, review_token, device=None, screen_token=None, agent=None, *, portal=False, browser=False,
+              follows=False):
     kind, name, build, page, policy, notices = app
     config = {"kind": kind, "name": name, "build": build, "reviewToken": review_token}
     if screen_token:
         config["screenToken"] = screen_token
     if agent:
         config["agent"] = agent.setup()
+    if follows:
+        config["follows"] = True
     if device:
         config["device"] = {"iphone": "phone", "iphone-duo": "duo", "ipad": "tablet"}[device]
     files = {
@@ -232,10 +235,22 @@ class PreviewHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.viewer_host() not in self.server.hosts:
             return self.respond(status=403)
-        asset = self.server.files.get(self.path.partition("?")[0])
+        path, _, query = self.path.partition("?")
+        asset = self.server.files.get(path) or self.edits(path, query)
         if not asset:
             return self.respond(status=404)
         self.respond(*asset)
+
+    def edits(self, path, query):
+        """What an app that runs in the visitor's browser is made of, while its source is followed."""
+        follower = getattr(self.server, "follower", None)
+        if not follower:
+            return None
+        if path == "/edits":
+            known = re.fullmatch("after=([0-9]{1,9})", query)
+            return json.dumps(follower.edits(int(known[1]) if known else 0)).encode(), "application/json"
+        part = follower.parts.get(path)
+        return part and (part["code"].encode(), "text/plain")
 
     do_HEAD = do_GET
 
@@ -295,17 +310,14 @@ class PreviewHandler(BaseHTTPRequestHandler):
 
 
 def follow(port, server):
-    """Read later versions of the app from the runner, under the address of this first build."""
+    """Read the app and its later versions from the runner."""
     from follow import Follower
-
-    def install(page, notices):
-        for path, item in (("/simulator", (page, "text/html", SANDBOX)), ("/licenses.txt", (notices, "text/plain", SANDBOX))):
-            server.files[path] = server.files[f"/builds/{server.build}{path}"] = item
-
-    follower = Follower(lambda path, mime: runner_asset(port, path, mime, PAGE_LIMIT),
-                        lambda build: swift_snapshot(port, build), server.screens, install)
-    server.screens.follower = follower
-    follower.start(server.build)
+    follower = Follower(lambda path, mime: runner_asset(port, path, mime, PAGE_LIMIT), server.screens)
+    if server.screens:
+        server.screens.follower = follower
+    else:
+        server.follower = follower
+    follower.start()
 
 
 def serve(args, bundle):
@@ -329,8 +341,7 @@ def serve(args, bundle):
                 raise ValueError("Use a private review directory owned by you (mode 0700).")
         url = portal or f"http://127.0.0.1:{port}"
         server.screen_token = screen_token
-        server.screens = None
-        server.agent = None
+        server.screens = server.agent = server.follower = None
         if screen_token:
             from render import Screens
             # The renderer always uses our own listener, even for an owner portal.
@@ -341,7 +352,8 @@ def serve(args, bundle):
                 server.agent = Agent()
                 print(f"Agent socket    {server.agent.path}", flush=True)
             server.files = responses(bundle, app, token, args.device, screen_token, server.agent,
-                                     portal=bool(portal), browser=args.mode == "browser")
+                                     portal=bool(portal), browser=args.mode == "browser",
+                                     follows=args.follow and args.mode != "live")
             if args.follow:
                 follow(args.swift_port, server)
             print(f"Tether Preview  {url}/", flush=True)
@@ -384,8 +396,8 @@ def parse_args(argv):
         parser.error("Agent access is loopback-only. Use the browser on the Cloud desktop.")
     if args.agent and args.mode != "live":
         parser.error("Use --agent with --live.")
-    if args.follow and (args.mode != "live" or args.swift_port is None):
-        parser.error("Use --follow with --live and --swift-port.")
+    if args.follow and args.swift_port is None:
+        parser.error("Use --follow with --swift-port.")
     if args.mode != "direct" and not args.device:
         args.device = "iphone-duo"
     if (args.swift_port is None) != (args.build_id is None):

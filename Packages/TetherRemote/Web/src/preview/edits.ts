@@ -1,8 +1,7 @@
-// What became of the last edit, while the app's source is followed (build.py watch). The code itself
-// goes from the server to the app and never through this page.
+// What became of the last edit, while the app's source is followed (build.py watch).
 export interface EditNews {
   version: number;
-  status: 'ready' | 'building' | 'failed';
+  status: 'ready' | 'failed';
   message: string;
 }
 
@@ -19,7 +18,7 @@ export function onEditNews(listener: () => void) {
 export function readEditNews(value: unknown): EditNews | null {
   const { version, status, message } = (value ?? {}) as Partial<EditNews>;
   if (typeof version !== 'number' || typeof message !== 'string') return null;
-  return status === 'ready' || status === 'building' || status === 'failed' ? { version, status, message } : null;
+  return status === 'ready' || status === 'failed' ? { version, status, message } : null;
 }
 
 export function setEditNews(next: EditNews) {
@@ -30,7 +29,7 @@ export function setEditNews(next: EditNews) {
 /** The line for the app's log. */
 export function editEvent({ status, message }: EditNews): [string, 'info' | 'error'] {
   if (status === 'failed') return ['Could not build the edit. ' + message, 'error'];
-  return [status === 'building' ? message : 'Loaded the latest edit.', 'info'];
+  return [message || 'Loaded the latest edit.', 'info'];
 }
 
 /** The first line of the compiler's output, as a person would say it. */

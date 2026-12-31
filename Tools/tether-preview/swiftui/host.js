@@ -1,7 +1,7 @@
 // Starts one compiled app inside a page that has everything it needs. The page runs in a sandboxed
 // frame with an opaque origin: reading localStorage throws there and every request is refused.
 import { init } from 'swiftui-app';
-import { startHotReload } from './hot/hot.js';
+import { hotReload } from './hot/hot.js';
 import { isScreen, report, startScreen } from './screen.js';
 import { startViewer } from './viewer.js';
 
@@ -37,12 +37,14 @@ window.fetch = (input, options) => {
   return body === undefined ? request(input, options) : Promise.resolve(new Response(body));
 };
 
-let stopHotReload, stopped = false;
+// Set by build.py: whether the app and its edits are loaded into this page (hot/engine.py).
+const hot = HOT && hotReload(fail);
+let stopped = false;
 
 function fail(error) {
   stopped = true;
   console.error(error);
-  stopHotReload?.(error);
+  if (hot) hot.stop(error);
   status.textContent = 'The app stopped.\n' + (error?.message ?? error);
   document.getElementById('stage').append(status);
   report({ failed: error?.message ?? String(error) });
@@ -58,8 +60,6 @@ window.addEventListener('error', event => {
   if (event.error instanceof WebAssembly.RuntimeError) fail(event.error);
 });
 
-// Set by build.py: whether edits are loaded into this page while the app runs.
-if (HOT) stopHotReload = startHotReload(fail);
 // The app reads its container's size as it starts.
 if (isScreen(location.search)) startScreen();
 else startViewer();
@@ -68,6 +68,7 @@ try {
   const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'));
   const module = await WebAssembly.compile(await new Response(stream).arrayBuffer());
   await init({ module });
+  if (hot) hot.start();
 } catch (error) {
   fail(error);
 }

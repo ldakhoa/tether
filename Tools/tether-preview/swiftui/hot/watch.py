@@ -10,7 +10,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 import build
-from hot.engine import CompileError, Engine, Restart
+from hot.engine import CompileError, Engine
 
 POLL_SECONDS = 0.1
 WAIT_SECONDS = 20
@@ -19,37 +19,25 @@ WAIT_SECONDS = 20
 class State:
     """What to show now. Readers wait for the version after the one they know."""
 
-    def __init__(self):
+    def __init__(self, page):
         self.changed = threading.Condition()
-        self.version = 0
-        self.files, self.modules = {}, {}
-        self.answer = {}
-        self.stopped = None
+        viewer, notices = page
+        self.files = {"/simulator": (viewer, "text/html"), "/licenses.txt": (notices, "text/plain")}
+        self.parts = {}
+        self.answer = {"version": 0, "build": build.build_id(viewer, notices)}
 
-    def set(self, status, message="", page=None, modules=None):
+    def set(self, status, message, engine):
         with self.changed:
-            if page:
-                viewer, notices = page
-                self.files = {"/simulator": (viewer, "text/html"), "/licenses.txt": (notices, "text/plain")}
-                self.answer["build"] = build.build_id(viewer, notices)
-                modules = []
-            if modules is not None:
-                self.modules = {f"/modules/{module.number}": module.data for module in modules}
-                self.answer["modules"] = [
-                    dict(path=f"/modules/{module.number}", isWhole=module.whole, forget=module.forget) for module in modules]
-            self.version += 1
-            self.answer.update(version=self.version, status=status, message=message)
+            parts = {f"/parts/{part.number}": part for part in engine.parts()}
+            self.parts = {path: part.data for path, part in parts.items()}
+            self.answer.update(
+                version=self.answer["version"] + 1, status=status, message=message, starts=engine.starts,
+                parts=[dict(path=path, kind=part.kind, forget=part.forget) for path, part in parts.items()])
             self.changed.notify_all()
-
-    def take_stopped(self):
-        """Whether an app that opened the current build stopped before it could show anything."""
-        with self.changed:
-            build, self.stopped = self.stopped, None
-            return build is not None and build == self.answer["build"]
 
     def after(self, version):
         with self.changed:
-            self.changed.wait_for(lambda: self.version != version, WAIT_SECONDS)
+            self.changed.wait_for(lambda: self.answer["version"] != version, WAIT_SECONDS)
             return json.dumps(self.answer).encode()
 
 
@@ -59,11 +47,8 @@ class Handler(build.Handler):
         if url.path == "/changes":
             known = parse_qs(url.query).get("after", ["0"])[0]
             item = state.after(int(known) if known.isdecimal() else 0), "application/json"
-        elif url.path == "/stopped":
-            state.stopped = parse_qs(url.query).get("build", [None])[0]
-            item = b"{}", "application/json"
-        elif url.path in state.modules:
-            item = state.modules[url.path], "application/wasm"
+        elif url.path in state.parts:
+            item = state.parts[url.path], "application/octet-stream"
         else:
             item = state.files.get(url.path)
         self.answer(item)
@@ -81,13 +66,9 @@ def stamps(source):
 
 
 def follow(engine, state, seen):
-    """Bring the running app up to date after each save. `seen` is from before the first build."""
+    """Bring the running app up to date after each save. `seen` is from before the app was read."""
     while True:
         time.sleep(POLL_SECONDS)
-        if state.take_stopped() and engine.running is not None:
-            engine.reset("the app stopped as it opened")
-            update(engine, state)
-            continue
         now = stamps(engine.source)
         # A save of several files, or in several steps, counts once it is over.
         if now is None or now == seen:
@@ -100,43 +81,35 @@ def follow(engine, state, seen):
 
 
 def update(engine, state):
-    started = time.monotonic()
-
-    def say(text):
-        print(f"{text} ({time.monotonic() - started:.1f} s)", file=sys.stderr, flush=True)
-
+    started, message = time.monotonic(), ""
     try:
-        try:
-            engine.update()
-            state.set("ready", modules=engine.modules())
-            say("Updated the running app")
-        except Restart as reason:
-            print(f"Building again, because {reason}.", file=sys.stderr, flush=True)
-            state.set("building", f"Building again, because {reason}.")
-            state.set("ready", page=engine.start())
-            say("Restarted the app")
-    except CompileError as error:
-        state.set("failed", str(error))
-        print(error, file=sys.stderr, flush=True)
+        why = engine.update()
+        if why:
+            message = f"The app was opened again, because {why}."
+        print(f"{message or 'Updated the running app.'} ({time.monotonic() - started:.1f} s)", file=sys.stderr, flush=True)
+        state.set("ready", message, engine)
     except subprocess.CalledProcessError as error:
-        why = engine.explain() or f"{Path(error.cmd[0]).name} failed. The output of the watch command says why."
-        engine.reset()
-        state.set("failed", why)
-    except (OSError, ValueError) as error:
-        state.set("failed", str(error))
-        print(error, file=sys.stderr, flush=True)
+        fail(engine, state, f"{Path(error.cmd[0]).name} failed.\n{(error.stderr or b'').decode(errors='replace')[-2000:]}")
+    except (CompileError, OSError, ValueError) as error:
+        fail(engine, state, str(error))
+
+
+def fail(engine, state, message):
+    print(message, file=sys.stderr, flush=True)
+    state.set("failed", message, engine)
 
 
 def watch(source, name, port, tether, options):
-    """Build the app, open it in Tether Preview and keep it current until either is stopped."""
+    """Compile the app, open it in Tether Preview and keep it current until either is stopped."""
     if tether and not tether.is_file():
         raise ValueError(f"{tether} is missing. Run make web-preview at the root of the checkout.")
-    engine, state = Engine(source, name), State()
+    engine = Engine(source, name)
     seen = stamps(engine.source)
     try:
-        state.set("ready", page=engine.start())
+        state = State(engine.start())
     except CompileError as error:
         raise ValueError(str(error)) from None
+    state.set("ready", "", engine)
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         server.daemon_threads = True
         server.state = state

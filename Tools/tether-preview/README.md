@@ -148,8 +148,8 @@ compiled to WebAssembly for pricing. It lets you test Tether without the Cloud c
    alive.
 4. Wait for "Loading" to disappear, then tap the app and use **Closed**, **Partially Open** and
    **Open** below the device.
-5. Ask for a change in the same session. Claude builds again and updates the Artifact, so the link
-   stays the same.
+5. Ask for a change in the same session. Claude loads it into the page you have open, and the app
+   stays on its screen with its state. The link stays the same.
 
 In a session on Tether itself, the skill is already there. The first preview takes several minutes.
 A page from Claude has no **Agent** connection and can't save a review for an agent, so describe the

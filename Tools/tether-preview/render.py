@@ -171,12 +171,11 @@ class Screen:
         self.page.mouse.up()
         self.pressed = False
 
-    def load(self, modules, keep):
-        """Put edited code into the app that runs here, with its state if `keep` is set."""
-        for module in modules:
-            self.page.evaluate("""([change, limit]) => Promise.race([window.tetherHot(change), new Promise(
-                (_, reject) => setTimeout(reject, limit, new Error("The app did not start.")))])""",
-                               [dict(module, keep=keep), FIRST_DISPLAY_MS])
+    def load(self, parts):
+        """Start the app that these are the parts of, or put edits into the one that runs here."""
+        self.page.evaluate("""([parts, limit]) => Promise.race([window.tetherHot(parts), new Promise(
+            (_, reject) => setTimeout(reject, limit, new Error("The app did not start.")))])""",
+                           [parts, FIRST_DISPLAY_MS])
 
     def run(self, command, accessibility):
         self.touched = time.monotonic()
@@ -241,7 +240,7 @@ class Screens:
         # Set while the app's source is followed: what a screen that opens has to load, and the
         # settings of each open one, for when it has to open again.
         self.follower = None
-        self.modules = []
+        self.parts = []
         self.settings = {}
         self.departed = {}
         self.tab_lock = threading.Lock()
@@ -356,13 +355,12 @@ class Screens:
                         raise RuntimeError("Close another simulator to free a display.")
                     screens[key] = Screen(browser, self.kind, self.build, self.port,
                                           command["width"], command["height"], tab)
-                    try:
-                        screens[key].load(self.modules, keep=False)
-                    except Exception as error:
-                        # The first build stops before it can take code, or its latest code does. The
-                        # page says so until the runner has built the app again.
-                        print(f"The app stopped ({type(error).__name__}).", file=sys.stderr, flush=True)
-                        self.follower.stopped()
+                    if self.parts:
+                        try:
+                            screens[key].load(self.parts)
+                        except Exception as error:
+                            # It stops as it opens. The page says so until the next edit.
+                            print(f"The app stopped ({type(error).__name__}).", file=sys.stderr, flush=True)
                     if key in self.settings and command["action"] != "settings":
                         screens[key].run(dict(command, **self.settings[key]), self.accessibility)
                 if self.follower and command["action"] == "settings":
@@ -375,23 +373,23 @@ class Screens:
                 print(f"Screen action failed ({type(error).__name__}).", file=sys.stderr, flush=True)
                 result.set_exception(RuntimeError("Could not render this app."))
 
-    def change(self, modules, new):
-        """Load `new` into every open app. One that opens later loads all of `modules`."""
+    def change(self, parts, new):
+        """Load `new` into every open app. One that opens later loads all of `parts`."""
         def load(screens):
-            self.modules = modules
+            self.parts = parts
             for key, screen in list(screens.items()):
                 try:
-                    screen.load(new, keep=True)
+                    screen.load(new)
                 except Exception as error:
                     # The next frame opens it again, with the current code.
                     print(f"Restarting a screen ({type(error).__name__}).", file=sys.stderr, flush=True)
                     screens.pop(key).context.close()
         self.tasks.put(load)
 
-    def restart(self):
-        """Close every app. The next frame opens the build that is installed then."""
+    def restart(self, parts):
+        """Close every app. The next frame opens it again from `parts`."""
         def close(screens):
-            self.modules = []
+            self.parts = parts
             while screens:
                 screens.popitem()[1].context.close()
         self.tasks.put(close)

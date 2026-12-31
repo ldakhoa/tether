@@ -1,40 +1,61 @@
 # Load an edit into the running app
 
 `build.py watch` keeps an app in [Tether Preview](../../README.md) current while its source is
-edited. [The guide](../README.md#see-each-edit-in-the-running-app) says how to use it. This page says
-how it works.
+edited, and `build.py share` does it for a page that others have open. The guide says how to use
+[the first](../README.md#see-each-edit-in-the-running-app) and
+[the second](../README.md#change-a-shared-page-while-it-is-open). This page says how they work.
+
+## The runtime is built once
+
+[runtime.py](runtime.py) builds SwiftUIWeb, the implementation of SwiftUI that draws the app, into a
+page without an app. That takes a few minutes, once for all apps and until the pinned version
+changes. It has every optional part of the runtime and all of Swift's libraries, so that no app and
+no edit needs another build. An app is then only its own code, which
+[engine.py](engine.py) compiles into a WebAssembly module for that page.
 
 ## What an edit becomes
 
 [plan.py](plan.py) reads the source with the compiler's own parser and compares the declarations
-with the ones the app runs. [engine.py](engine.py) then compiles as little as it can.
+with the ones the app runs. Then the engine compiles as little as it can.
 
 | The edit | What is compiled | What the app keeps |
 |---|---|---|
 | Bodies of functions and computed properties, new functions and types | Only those, as `@_dynamicReplacement` | Everything |
-| Anything else in Swift: stored properties, enum cases, the `App`, removed code | The app's module again, not the runtime | State, as described below |
-| Assets and other resources, a part of the runtime the app did not use, an app with an application delegate or `main.swift` | A new build | Nothing. The app restarts |
+| Anything else in Swift: stored properties, enum cases, the `App`, removed code | The files it affects, linked as the app's module again | State, as described below |
+| Assets and other resources | Nothing. The page gets a new list of them | Everything |
+| Anything in an app with an application delegate, a `main.swift` or a UIKit start, unless a patch is enough | The files it affects | Nothing. The app is opened again |
 
 A patch that does not compile is tried as a whole module, whose errors are the ones that are shown.
 The app that runs is not touched until there is code for it.
 
-An app that stopped is opened again with the next edit. If it stops as it starts, no code can be
-loaded into it. Tether Preview then asks for a new build, and the app restarts with the edit.
+An app that stopped is opened again with the next edit. Everything is loaded before the app starts,
+so this also works for an app that stops as it opens.
 
 ## How code gets into a running app
 
-1. The first build has `-enable-implicit-dynamic` and `-enable-private-imports`, so a function can be
-   replaced from another module. The linker exports every symbol. The build uses a copy of the
-   pinned SwiftUIWeb with the changes listed in `RUNTIME_CHANGES` and with
-   [HotReload.swift](HotReload.swift).
-2. `wasm-ld` links each later module at an address after everything the page has already.
+1. The app is compiled with `-enable-implicit-dynamic` and `-enable-private-imports`, so a function
+   can be replaced from another module. The runtime exports every symbol. It is built from a copy of
+   the pinned SwiftUIWeb with the changes listed in `RUNTIME_CHANGES` and with
+   [HotReload.swift](HotReload.swift) and [HotAssets.swift](HotAssets.swift).
+2. `wasm-ld` links each module at an address after everything the page has already.
    [hot.js](hot.js) keeps that memory and that part of the function table free. A relocatable
-   (`-shared`) module does not work: the linker writes Swift's relative pointers wrong there. A
-   module gets a stack of its own for its start.
-3. [watch.py](watch.py) serves the modules on loopback. [follow.py](../../follow.py) in Tether Preview
-   reads them and hands them to each open simulator's page, where `window.tetherHot` starts them. A
-   simulator that opens later gets the first build and at most two modules: the latest whole
-   version and the patch after it.
+   (`-shared`) module does not work: the linker writes Swift's relative pointers wrong there. Each
+   module has a stack of its own.
+3. The app is a list of at most three parts: its assets, the latest whole module and the patch after
+   it. A page that opens later loads them all, and one that is open loads the new ones.
+
+Where the parts come from depends on where the app runs:
+
+- In Live mode, [watch.py](watch.py) serves them on loopback, and [follow.py](../../follow.py) in
+  Tether Preview hands them to the page of each open simulator, which starts them with
+  `window.tetherHot`.
+- In browser mode and with `--direct`, the app runs in a frame of the visitor's tab.
+  [followEdits.ts](../../../../Packages/TetherRemote/Web/src/preview/followEdits.ts) asks Tether
+  Preview for the parts and posts them to the frame.
+- A shared page does the same, but no server answers it. [share.py](share.py) writes the parts as
+  files, and later ones as documents for the database of a Claude Artifact.
+  [hosted.js](../hosted.js) reads both. Only the Artifact's owner can write there, and the code runs
+  in a frame that has no access to the page around it.
 
 ## How state moves to a whole version
 
@@ -53,6 +74,7 @@ These start over:
 
 - Generic types, and types inside a private type, keep their values only while patches are enough.
 - Memory of replaced code is not given back. When the space kept for it is used up, the app is
-  built again and restarts.
-- The first build of each app takes about 1.3 GB in the cache folder, under `hot/apps`. Delete an
-  app's folder there when you are done with it.
+  opened again.
+- A change to a type that most files use, such as the app's model, compiles most files.
+- The cache folder keeps the runtime in `hot/kit`, about 160 MB, and the state of each shared page in
+  `hot/shares`.

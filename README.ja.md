@@ -144,7 +144,7 @@ Fleet では通常、Mac で iOS シミュレータを実行します。別途�
 - **レイアウトを試す。** 文字サイズを変えたり、iPhone Duo シミュレータを折りたたんだり、ビューを 3D で調べたりできます。
 - **テストを繰り返す。** CI で `tether` CLI を使ってアプリをビルドし、ラベルを指定してタップし、スクリーンショットを保存できます。
 - **リモートビルドを確認する。** 手元でビルドし直さずに、ブラウザからクラウド Mac のデバイスを操作できます。
-- **Mac なしで SwiftUI をプレビューする。** クラウドの Claude Code や Codex に頼んでアプリを Tether で開き、ブラウザでタップ、入力、折りたたみを試せます。手元の Linux では、保存した変更が実行中のアプリに読み込まれます。[設定は一度だけ](Tools/tether-preview/README.md)
+- **Mac なしで SwiftUI をプレビューする。** クラウドの Claude Code や Codex に頼んでアプリを Tether で開き、ブラウザでタップ、入力、折りたたみを試せます。Claude Code と手元の Linux では、変更が実行中のアプリにそのまま読み込まれます。[設定は一度だけ](Tools/tether-preview/README.md)
 
 <details open>
 <summary>タップの結果を確認するまでの時間</summary>

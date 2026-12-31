@@ -9,10 +9,10 @@ export function EditNotice() {
   return (
     <div role="status">
       <div className="edit-notice">
-        <strong>{status === 'failed' ? 'Couldn’t Build Your Edit' : 'Building Your App Again'}</strong>
+        <strong>Couldn’t Build Your Edit</strong>
         <p>{firstProblem(message)}</p>
-        {status === 'failed' && <p className="edit-notice-hint">The app keeps running without it. Save a fix to continue.</p>}
-        {status === 'failed' && message.includes('\n') && <details><summary>Compiler Output</summary><pre tabIndex={0}>{message}</pre></details>}
+        <p className="edit-notice-hint">The app keeps running without it. Save a fix to continue.</p>
+        {message.includes('\n') && <details><summary>Compiler Output</summary><pre tabIndex={0}>{message}</pre></details>}
       </div>
     </div>
   );

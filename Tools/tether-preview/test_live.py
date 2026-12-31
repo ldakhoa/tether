@@ -125,7 +125,7 @@ class BrowserTabTests(unittest.TestCase):
     def setUp(self):
         self.host = object.__new__(render.Screens)
         self.host.build = BUILD
-        self.host.departed, self.host.modules, self.host.settings = {}, [], {}
+        self.host.departed, self.host.parts, self.host.settings = {}, [], {}
         self.host.follower = None
         self.host.tab_lock = threading.Lock()
         self.host.watches = threading.BoundedSemaphore(1)

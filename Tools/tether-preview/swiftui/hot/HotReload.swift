@@ -56,11 +56,10 @@ package final class _HotReload {
 
     // MARK: Before new code runs
 
-    func begin(keep: Bool, forget: Set<String>) {
+    func begin(forget: Set<String>) {
         end()
-        isKeeping = keep
+        isKeeping = true
         self.forget = forget
-        guard keep else { return }
         if let appNode { save(appNode, path: "App") }
         runtimes.removeAll { $0.runtime == nil }
         for (index, entry) in runtimes.enumerated() {
@@ -154,11 +153,10 @@ package final class _HotReload {
         forget.contains(owner + "." + (name.hasPrefix("_") ? String(name.dropFirst()) : name))
     }
 
-    func start<A: App>(_: A.Type) {
-        if isKeeping {
-            for (name, value) in values where !forget.contains(name) {
-                if let old = oldValues[name] { value.set(old.get()) }
-            }
+    /// Shows `A` in place of the version that runs.
+    func takeOver<A: App>(_: A.Type) {
+        for (name, value) in values where !forget.contains(name) {
+            if let old = oldValues[name] { value.set(old.get()) }
         }
         guard let runtime = _appRemount?.runtime else { return }
         let apply: @MainActor () -> Void = { [weak runtime] in
@@ -166,6 +164,7 @@ package final class _HotReload {
             runtime?.setNeedsDisplay()
         }
         _appRemount = (runtime, apply)
+        runtime.installWindows(A._windows())
         apply()
     }
 
@@ -737,7 +736,7 @@ private enum _HotEnum {
 
 @MainActor public func _tetherHotMerge<T>(_ old: Any, into value: inout T) { _HotReload.shared.merge(old, into: &value) }
 @MainActor public func _tetherHotMerge(_ old: Any, object: Any) { _HotReload.shared.merge(old, object: object) }
-@MainActor public func _tetherHotStart<A: App>(_ app: A.Type) { _HotReload.shared.start(app) }
+@MainActor public func _tetherHotTakeOver<A: App>(_ app: A.Type) { _HotReload.shared.takeOver(app) }
 
 #if os(WASI)
 // MARK: - What the page calls (hot.js)
@@ -753,9 +752,9 @@ public func _tetherHotPrepare(_ allocate: UInt) {
 /// `forget` lists the stored properties that start over, one on each line.
 @_expose(wasm, "tether_hot_begin")
 @_cdecl("tether_hot_begin")
-public func _tetherHotBegin(_ keep: Bool, _ forget: UnsafePointer<CChar>) {
+public func _tetherHotBegin(_ forget: UnsafePointer<CChar>) {
     let names = Set(String(cString: forget).split(separator: "\n").map(String.init))
-    MainActor.assumeIsolated { _HotReload.shared.begin(keep: keep, forget: names) }
+    MainActor.assumeIsolated { _HotReload.shared.begin(forget: names) }
 }
 
 @_expose(wasm, "tether_hot_replace")

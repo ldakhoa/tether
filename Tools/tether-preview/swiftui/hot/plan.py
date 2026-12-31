@@ -65,8 +65,9 @@ def name_of(node):
 
 def parse(path, target):
     """The declarations in one file."""
+    library = [] if path.name == "main.swift" else ["-parse-as-library"]
     result = subprocess.run(["swiftc", "-frontend", "-dump-parse", "-dump-ast-format", "json", "-target",
-                             target, "-parse-as-library", str(path)], capture_output=True)
+                             target, *library, str(path)], capture_output=True)
     if result.returncode:
         raise SyntaxError(result.stderr.decode(errors="replace"))
     return declarations(path.read_bytes(), json.loads(result.stdout)["items"], None)
@@ -132,6 +133,35 @@ def flat(items):
         yield from flat(item.members)
 
 
+def main(files):
+    """The type that starts the app, or None if that is main.swift."""
+    return next((item for items in files.values() for item in flat(items) if item.main), None)
+
+
+def takes_over(files):
+    """Whether a new version of the app can go on where the one that runs is. One with an application
+    delegate or a main.swift has done things as it opened that nothing repeats."""
+    app = main(files)
+    return bool(app and "App" in conformances(files, app.name)
+                and not any("ApplicationDelegateAdaptor" in item.text for items in files.values() for item in flat(items)))
+
+
+def reached(before, now):
+    """The types whose users have to be compiled again, going by what was edited. A guess that saves
+    time: the compiler finds out by itself what it leaves out."""
+    found = set()
+    for file in set(before) | set(now):
+        old, new = ({item.key: item for item in flat(files.get(file, []))} for files in (before, now))
+        for key in set(old) | set(new):
+            was, item = old.get(key), new.get(key)
+            if was and item and (item.kind == "body" or was.head == item.head and code(was.text) == code(item.text)):
+                continue
+            item = item or was
+            if item.kind != "import" and not (was and item.kind == "type" and was.head == item.head):
+                found.add((item.owner or item).name.split(".")[-1])
+    return found - {""}
+
+
 def unseen(before, now, texts, texts_now):
     """Whether a file changed where its declarations do not show it, or only in their order."""
     def shown(items):
@@ -151,7 +181,10 @@ def conformances(files, name):
     return found
 
 
-def replaceable(item):
+def replaceable(item, files):
+    # What makes UIKit's objects ran when they were made. A whole version makes them again.
+    if item.owner and any(name.startswith("UI") for name in conformances(files, item.owner.name)):
+        return False
     # Only a view's body may become another type while the app runs: the runtime erases it.
     opaque = re.search(r"\bsome\s+(\w+(?:\.\w+)*)", item.head)
     return not (opaque and opaque[1].split(".")[-1] != "View")
@@ -184,6 +217,8 @@ def patch(running, now, touched):
     first version comes back too.
     """
     files, replaced = {}, set()
+    if main(now) and "App" not in conformances(now, main(now).name):
+        raise Whole("a UIKit app shows an edit once it has opened again")
     if set(running) != set(now) and set(running) - set(now):
         raise Whole("a file was removed")
     for file, items in now.items():
@@ -214,7 +249,7 @@ def patch(running, now, touched):
                     continue
                 if was and code(was.text) == code(item.text) and (file, item.key) not in touched:
                     continue
-                if item.kind != "body" or not replaceable(item):
+                if item.kind != "body" or not replaceable(item, now):
                     raise Whole(f"{item.key} changed")
                 if was is None and item.owner and conformances(now, item.owner.name) - PLAIN:
                     raise Whole(f"{item.key} is new")
@@ -312,10 +347,20 @@ def register(items, index):
 
 
 def entry(files):
-    """The file each version of the app gets, through which the page starts it."""
-    app = next((item for items in files.values() for item in flat(items) if item.main), None)
-    start = f"    MainActor.assumeIsolated {{ _tetherHotStart({app.path}.self) }}\n" if app else ""
-    calls = "".join(f"        __hotFile{index}(hot)\n" for index in range(len(files)))
+    """The file each version of the app gets, through which the page runs it."""
+    app = main(files)
+    starts = f"""
+@_expose(wasm, "tether_hot_launch")
+@_cdecl("tether_hot_launch")
+public func __hotLaunch() {{ MainActor.assumeIsolated {{ {app.path}.main() }} }}
+""" if app else ""
+    if takes_over(files):
+        starts += f"""
+@_expose(wasm, "tether_hot_take_over")
+@_cdecl("tether_hot_take_over")
+public func __hotTakeOver() {{ MainActor.assumeIsolated {{ _tetherHotTakeOver({app.path}.self) }} }}
+"""
+    calls = "".join(f"        __hotFile{index}(hot)\n" for index, file in enumerate(files) if file.name != "main.swift")
     return f"""import SwiftUI
 
 @MainActor struct __Hot {{
@@ -335,9 +380,4 @@ public func __hotRegister() {{
         let hot = __Hot()
 {calls}    }}
 }}
-
-@_expose(wasm, "tether_hot_start")
-@_cdecl("tether_hot_start")
-public func __hotStart() {{
-{start}}}
-"""
+{starts}"""
