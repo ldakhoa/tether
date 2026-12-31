@@ -85,9 +85,11 @@ The job prints the product and check commit IDs before it builds.
 | `installed-current-27` | Selected commit | iPhone 17 on iOS 27.0 with Xcode 27.2 |
 | `installed` | Original candidate at `473c632b9` | Same selection as `installed-current` |
 
-The Xcode 27 check stops before building if iOS 27.0 is missing. The macOS 26
-checks prefer iOS 26.3.1 and 27.0. If neither is installed, they report
-the missing versions and exercise the latest compatible installed runtime.
+The Xcode 27 check uses the same developer directory for runtime selection,
+the build and both installed daemons. It stops before building if iOS 27.0
+is missing. The macOS 26 checks prefer iOS 26.3.1 and 27.0. If neither is
+installed, they report the missing versions and exercise the latest
+compatible installed runtime.
 
 The hosted Mac stages the CLI, daemon and dashboard in a temporary directory.
 Every suite checks tablet and phone layouts in Chrome. Both current builds

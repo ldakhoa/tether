@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { exerciseTyping, fieldVisible, receipt, selectRuntimes } from './fleet-installed.mjs'
+import { daemonEnvironment, exerciseTyping, fieldVisible, receipt, selectRuntimes } from './fleet-installed.mjs'
 
 function run(args, input) {
     return spawnSync(process.execPath, [fileURLToPath(new URL('./fleet-installed.mjs', import.meta.url)), ...args],
@@ -51,6 +51,22 @@ test('only the current Release adds the three demo host checks to the two dashbo
     const invalid = helper('browser', 'frame')
     assert.equal(invalid.status, 1)
     assert.equal(invalid.stdout, '')
+})
+
+test('both installed daemons use the selected Xcode without inheriting unrelated settings', () => {
+    const base = { HOME: '/fixture', PATH: '/bin', TMPDIR: '/scratch' }
+    const selected = '/Applications/Xcode Beta.app/Contents/Developer'
+    for (const approved of [false, true]) {
+        const expected = {
+            ...base,
+            TETHER_VIEWPROBE_LIBRARY: '/bin/TetherViewProbe.dylib',
+            TETHER_SIMULATOR_TEXT_APPS: approved ? 'dev.tether.a11yfixture' : 'dev.tether.webfixture',
+        }
+        const env = { ...base, UNRELATED: 'ignored', TETHER_SIMULATOR_TEXT_APPS: 'other' }
+        assert.deepEqual(daemonEnvironment('/bin', approved, env), expected)
+        assert.deepEqual(daemonEnvironment('/bin', approved, { ...env, DEVELOPER_DIR: selected }),
+            { ...expected, DEVELOPER_DIR: selected })
+    }
 })
 
 function runtime(version, extra = {}) {

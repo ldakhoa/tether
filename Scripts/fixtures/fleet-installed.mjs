@@ -180,21 +180,27 @@ async function untilStable(read, count, description, interval = 250) {
     throw new Error(`No stable readback for ${description}`)
 }
 
+// Keep the simulator backend on the Xcode used to select and create the guest.
+export function daemonEnvironment(bin, approved, { HOME, PATH, TMPDIR, DEVELOPER_DIR }) {
+    return {
+        HOME, PATH, TMPDIR, TETHER_VIEWPROBE_LIBRARY: bin + '/TetherViewProbe.dylib',
+        TETHER_SIMULATOR_TEXT_APPS: approved ? bundle : 'dev.tether.webfixture',
+        ...(DEVELOPER_DIR ? { DEVELOPER_DIR } : {}),
+    }
+}
+
 async function profile(work, id, name, approved) {
     const dir = mkdtempSync(work + '/session-')
     const socket = dir + '/local.sock'
     const bin = work + '/install/share/tether/bin'
-    const { HOME, PATH, TMPDIR } = process.env
+    const { PATH } = process.env
     const daemon = launchSimulatorHost(() => spawn(bin + '/tether-daemon', [
         '--socket', socket, '--state-dir', dir, '--platforms', 'ios', '--no-real-devices',
         '--no-device-sound', '--detached', '--offer', id,
         '--allow', 'list_devices,launch_app,describe_ui,type_text,fill' + (approved ? ',tap' : ''),
     ], {
         cwd: dir, stdio: 'ignore',
-        env: {
-            HOME, PATH, TMPDIR, TETHER_VIEWPROBE_LIBRARY: bin + '/TetherViewProbe.dylib',
-            TETHER_SIMULATOR_TEXT_APPS: approved ? bundle : 'dev.tether.webfixture',
-        },
+        env: daemonEnvironment(bin, approved, process.env),
     }))
     const closed = new Promise(resolve => daemon.once('close', resolve))
     let failed = false
