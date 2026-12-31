@@ -28,7 +28,7 @@ export function prepare(app: Source) {
   simulators = initialSimulators(app, '', saved, true);
   if (!saved) {
     for (const model of ['phone', 'duo', 'tablet'] as const) {
-      if (model !== app.device) simulators.items.push(simulator('sim-' + crypto.randomUUID(), model, models[model], app.kind));
+      if (model !== app.device) simulators.items.push(simulator('sim-' + crypto.randomUUID(), model, models[model], app));
     }
   }
   installMemoryStorage({

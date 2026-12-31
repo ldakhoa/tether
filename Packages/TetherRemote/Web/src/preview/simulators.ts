@@ -2,7 +2,7 @@
 // stay together on the preview server. Installation stores just the build ID.
 import { nameProblem, type SimulatorCatalog } from '../lib/newSimulator.ts';
 import type { Device } from '../types.ts';
-import { displaySearch, type DeviceSize, type Source } from './preview.ts';
+import { displaySearch, runnerControls, type DeviceSize, type Source } from './preview.ts';
 
 export const models = { duo: 'iPhone Duo', phone: 'iPhone', tablet: 'iPad' } as const;
 export const previewCatalog: SimulatorCatalog = {
@@ -55,11 +55,11 @@ export function swiftDisplay(search: string) {
   }
 }
 
-export function simulator(id: string, model: string, name: string, kind: Source['kind']): Simulator {
+export function simulator(id: string, model: string, name: string, source: Source): Simulator {
   if (!isModel(model) || nameProblem(name)) throw new Error('Choose a device and a valid simulator name.');
   return {
     id, model, name, phase: 'shutdown', installed: null, folded: false, landscape: model === 'duo',
-    frame: true, generation: 0, search: kind === 'swift' ? swiftPreset(model) : '', launchSearch: '',
+    frame: true, generation: 0, search: runnerControls(source) ? swiftPreset(model) : '', launchSearch: '',
   };
 }
 
@@ -76,8 +76,9 @@ export function startSimulator(sim: Simulator, build: string, search: string): S
   return { ...sim, installed: build, phase: 'running', generation: sim.generation + 1, search: launchSearch, launchSearch };
 }
 
-export function appPath(sim: Simulator) {
+export function appPath(sim: Simulator, source?: Source) {
   if (!sim.installed || sim.phase !== 'running') return null;
+  if (source?.swiftWindow) return '/builds/' + sim.installed + '/window?device=window';
   return (sim.id === 'quick' ? '/simulator' : '/builds/' + sim.installed + '/simulator') + sim.launchSearch;
 }
 
@@ -86,13 +87,14 @@ export function changeSimulator(list: Simulators, id: string, change: Partial<Si
 }
 
 export function simulatorKey(source: Source) {
-  return 'tether.preview.devices.' + source.kind + '.' + source.build + '.' + (source.device ?? 'quick');
+  return 'tether.preview.devices.' + source.kind + '.' + source.build + '.' + (source.device ?? 'quick')
+    + (source.swiftWindow ? '.window' : '');
 }
 
 export function initialSimulators(source: Source, search: string, saved: string | null, live = false): Simulators {
   const model = source.device ?? 'phone';
-  const first = simulator(source.device ? 'initial' : 'quick', model, source.device ? models[model] : 'Quick Preview', source.kind);
-  const initial = startSimulator(first, source.build, source.kind === 'swift' && !source.device ? search : first.search);
+  const first = simulator(source.device ? 'initial' : 'quick', model, source.device ? models[model] : 'Quick Preview', source);
+  const initial = startSimulator(first, source.build, runnerControls(source) && !source.device ? search : first.search);
   const fallback = { selected: initial.id, items: [initial] };
   if (!saved) return fallback;
   try {
@@ -107,12 +109,12 @@ export function initialSimulators(source: Source, search: string, saved: string 
         || typeof record.name !== 'string' || !isModel(record.model)) return fallback;
       seen.add(record.id);
       if (record.id === 'initial' && record.model !== model) return fallback;
-      const sim = simulator(record.id, record.model, record.name, source.kind);
+      const sim = simulator(record.id, record.model, record.name, source);
       sim.landscape = record.landscape === true;
       sim.folded = sim.model === 'duo' && record.folded === true;
       sim.frame = record.frame !== false;
       sim.installed = record.installed === source.build ? source.build : null;
-      if (source.kind === 'swift') {
+      if (runnerControls(source)) {
         if (sim.id === 'quick' && search) sim.search = displaySearch(search);
         else if (typeof record.search === 'string') sim.search = displaySearch(record.search);
         sim.launchSearch = sim.search;

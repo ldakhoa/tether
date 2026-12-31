@@ -3,7 +3,7 @@ import { DevicePlaceholder } from '../components/DevicePlaceholder.tsx';
 import type { FrameLayout } from '../lib/frame.ts';
 import type { Rect, Size } from '../types.ts';
 import { appPath, sidebarDevice, type Simulator } from './simulators.ts';
-import { layoutFor, type Source } from './preview.ts';
+import { layoutFor, runnerControls, type Source } from './preview.ts';
 
 const corners = (values: number[], inset = 0) => values.map(n => Math.max(0, n - inset) + 'px').join(' ');
 
@@ -33,7 +33,7 @@ interface FramesProps {
 export function PreviewFrames({
   items, active, source, space, layout, viewport, viewer, interacting, busy, onLaunch, onLoad, children,
 }: FramesProps) {
-  const swift = source.kind === 'swift';
+  const runnerFrame = runnerControls(source);
   const running = active.phase === 'running';
   const screen = layout.screen;
   const body = layout.bodyCorners ?? [layout.bodyRadius];
@@ -43,7 +43,7 @@ export function PreviewFrames({
       width: running ? Math.max(space.width, layout.body.x * 2 + layout.body.width) : space.width,
       height: running ? Math.max(space.height, layout.body.y * 2 + layout.body.height) : space.height,
     }}>
-      {running && !swift && active.frame && (
+      {running && !runnerFrame && active.frame && (
         <div className="device-body" aria-hidden style={{
           ...box(layout.body), '--band': layout.band + 'px',
           '--body-radius': corners(body), '--glass-radius': corners(body, layout.band),
@@ -51,10 +51,10 @@ export function PreviewFrames({
       )}
       {/* Keep mounted siblings in a stable order. A moved iframe would restart its Wasm app. */}
       {items.map(sim => {
-        const path = appPath(sim);
+        const path = appPath(sim, source);
         if (!path) return null;
         const selected = sim.id === active.id;
-        const size = selected ? viewport : layoutFor(space, swift ? null : sim.model, sim.landscape, sim.frame,
+        const size = selected ? viewport : layoutFor(space, runnerFrame ? null : sim.model, sim.landscape, sim.frame,
           null, null, sim.folded).viewport;
         return (
           <div key={sim.id} className="absolute overflow-clip" data-simulator={sim.id} hidden={!selected}

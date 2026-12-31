@@ -1,154 +1,322 @@
-diff --git a/Packages/TetherRemote/Web/package.json b/Packages/TetherRemote/Web/package.json
-index e78f47e0b..39ba1a096 100644
---- a/Packages/TetherRemote/Web/package.json
-+++ b/Packages/TetherRemote/Web/package.json
-@@ -12,3 +12,3 @@
-     "build": "pnpm run build:remote && pnpm --dir ../../../Fleet/Web run build --outDir ../../Packages/TetherRemote/Sources/TetherRemoteHost/Web/dashboard && node scripts/compress.ts ../Sources/TetherRemoteHost/Web",
--    "build:preview": "tsc -p tsconfig.preview.json && vite build --mode preview && python3 ../../../Tools/tether-preview/build.py",
-+    "build:preview": "tsc -p tsconfig.preview.json && vite build --mode preview && vite build --mode preview-portal && python3 ../../../Tools/tether-preview/build.py",
-     "build:demo": "pnpm run typecheck && vite build --mode demo && node scripts/sizes.ts ../../../build/web-demo",
-diff --git a/Packages/TetherRemote/Web/vite.config.ts b/Packages/TetherRemote/Web/vite.config.ts
-index 1d9358fc8..6c95b17ac 100644
---- a/Packages/TetherRemote/Web/vite.config.ts
-+++ b/Packages/TetherRemote/Web/vite.config.ts
-@@ -68,3 +68,4 @@ function hostPort(): number {
- export default defineConfig(({ command, mode }) => {
--  if (mode === 'demo' || mode === 'preview') {
-+  const portal = mode === 'preview-portal';
-+  if (mode === 'demo' || mode === 'preview' || portal) {
-     const demo = mode === 'demo';
-@@ -73,10 +74,11 @@ export default defineConfig(({ command, mode }) => {
-       plugins: [glassAssets(), tailwindcss(), react(), browserHost(!demo)],
--      // Relative addresses: the folder works from any path of any static host.
--      base: './',
-+      // In the portal the entry module runs inline at /. Static exports still need relative URLs.
-+      base: portal ? '/' : './',
-       publicDir: false,
-       build: {
--        outDir: source(demo ? '../../../build/web-demo' : '../../../build/web-preview'),
-+        outDir: source('../../../build/web-' + mode),
-         emptyOutDir: true,
-         assetsInlineLimit: 0,
--        modulePreload: { polyfill: false },
-+        modulePreload: portal ? false : { polyfill: false },
-+        cssCodeSplit: !portal,
-         license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
-@@ -84,3 +86,6 @@ export default defineConfig(({ command, mode }) => {
-         reportCompressedSize: false,
--        rollupOptions: { input: { index: source(demo ? './demo.html' : './preview.html') } },
-+        rollupOptions: {
-+          input: { index: source(demo ? './demo.html' : './preview.html') },
-+          output: portal ? { codeSplitting: false } : {},
-+        },
-       },
-diff --git a/Tools/tether-preview/build.py b/Tools/tether-preview/build.py
-index 92edab05c..4c14f863c 100644
---- a/Tools/tether-preview/build.py
-+++ b/Tools/tether-preview/build.py
-@@ -4,2 +4,3 @@ import base64
- from pathlib import Path
-+import re
- import tempfile
-@@ -10,2 +11,3 @@ root = here.parents[1]
- site = root / "build" / "web-preview"
-+portal = site.with_name("web-preview-portal")
- target = site.parent / "tether-preview"
-@@ -14,2 +16,22 @@ demo = (here / "lakeside.html").read_bytes().replace(b"{{cabin}}", base64.b64enc
+diff --git a/Packages/TetherRemote/Web/src/preview/PreviewFrames.tsx b/Packages/TetherRemote/Web/src/preview/PreviewFrames.tsx
+index 70c5ebd5b..b5e092432 100644
+--- a/Packages/TetherRemote/Web/src/preview/PreviewFrames.tsx
++++ b/Packages/TetherRemote/Web/src/preview/PreviewFrames.tsx
+@@ -5,3 +5,3 @@ import type { Rect, Size } from '../types.ts';
+ import { appPath, sidebarDevice, type Simulator } from './simulators.ts';
+-import { layoutFor, type Source } from './preview.ts';
++import { layoutFor, runnerControls, type Source } from './preview.ts';
 
+@@ -35,3 +35,3 @@ export function PreviewFrames({
+ }: FramesProps) {
+-  const swift = source.kind === 'swift';
++  const runnerFrame = runnerControls(source);
+   const running = active.phase === 'running';
+@@ -45,3 +45,3 @@ export function PreviewFrames({
+     }}>
+-      {running && !swift && active.frame && (
++      {running && !runnerFrame && active.frame && (
+         <div className="device-body" aria-hidden style={{
+@@ -53,6 +53,6 @@ export function PreviewFrames({
+       {items.map(sim => {
+-        const path = appPath(sim);
++        const path = appPath(sim, source);
+         if (!path) return null;
+         const selected = sim.id === active.id;
+-        const size = selected ? viewport : layoutFor(space, swift ? null : sim.model, sim.landscape, sim.frame,
++        const size = selected ? viewport : layoutFor(space, runnerFrame ? null : sim.model, sim.landscape, sim.frame,
+           null, null, sim.folded).viewport;
+diff --git a/Packages/TetherRemote/Web/src/preview/PreviewInspector.tsx b/Packages/TetherRemote/Web/src/preview/PreviewInspector.tsx
+index 045ac63bd..90447a49d 100644
+--- a/Packages/TetherRemote/Web/src/preview/PreviewInspector.tsx
++++ b/Packages/TetherRemote/Web/src/preview/PreviewInspector.tsx
+@@ -36,3 +36,3 @@ function Appearance() {
+ interface SettingsProps {
+-  swift: boolean;
++  runnerFrame: boolean;
+   target: Simulator;
+@@ -51,3 +51,3 @@ interface SettingsProps {
+ export function PreviewSettings({
+-  swift, target, onFold, changeDevice, landscape, rotate, frame, setFrame, disabled, dimensions, zoomButtons, design,
++  runnerFrame, target, onFold, changeDevice, landscape, rotate, frame, setFrame, disabled, dimensions, zoomButtons, design,
+ }: SettingsProps) {
+@@ -57,3 +57,3 @@ export function PreviewSettings({
+       <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Display">
+-        {swift ? (
++        {runnerFrame ? (
+           <>
+diff --git a/Packages/TetherRemote/Web/src/preview/direct.tsx b/Packages/TetherRemote/Web/src/preview/direct.tsx
+index d8a77ae50..3dd981fd6 100644
+--- a/Packages/TetherRemote/Web/src/preview/direct.tsx
++++ b/Packages/TetherRemote/Web/src/preview/direct.tsx
+@@ -17,3 +17,3 @@ import { models, swiftDisplay } from './simulators.ts';
+ import { useSimulators } from './useSimulators.ts';
+-import { layoutFor, viewerChange, type Sheet, type Source } from './preview.ts';
++import { layoutFor, runnerControls, viewerChange, type Sheet, type Source } from './preview.ts';
+ import icon from '../favicon.png';
+@@ -33,3 +33,3 @@ function Tool({ label, onClick, children, pressed, disabled }: {
+ export function Workspace({ source }: { source: Source }) {
+-  const swift = source.kind === 'swift';
++  const runnerFrame = runnerControls(source);
+   const stage = useRef<HTMLDivElement>(null);
+@@ -95,3 +95,3 @@ export function Workspace({ source }: { source: Source }) {
+
+-  const { viewport, layout } = layoutFor(space, swift ? null : device, landscape, frame, zoom, locked, folded);
++  const { viewport, layout } = layoutFor(space, runnerFrame ? null : device, landscape, frame, zoom, locked, folded);
+   const scale = layout?.scale ?? 1;
+@@ -100,3 +100,3 @@ export function Workspace({ source }: { source: Source }) {
+   const dimensions = viewport.width + ' × ' + viewport.height;
+-  const label = swift ? swiftDisplay(search) : device === 'duo' ? 'iPhone Duo · ' + (folded ? 'Cover' : 'Inner') : models[device];
++  const label = runnerFrame ? swiftDisplay(search) : device === 'duo' ? 'iPhone Duo · ' + (folded ? 'Cover' : 'Inner') : models[device];
+   const sheetKey = [active.id, generation, label, search, dimensions].join('/');
+@@ -126,3 +126,3 @@ export function Workspace({ source }: { source: Source }) {
+   function resize(next: number | null) {
+-    if (swift) lockSize(next === null ? null : viewport);
++    if (runnerFrame) lockSize(next === null ? null : viewport);
+     setZoom(next);
+@@ -132,3 +132,3 @@ export function Workspace({ source }: { source: Source }) {
+     changeTools({ measuring: false });
+-    if (swift) lockSize(viewport);
++    if (runnerFrame) lockSize(viewport);
+     setZoom(null);
+@@ -144,3 +144,3 @@ export function Workspace({ source }: { source: Source }) {
+     if (sheet.notes.length) { showTab('review'); showInspector(true); }
+-    else if (swift) lockSize(null);
++    else if (runnerFrame) lockSize(null);
+   }
+@@ -159,3 +159,3 @@ export function Workspace({ source }: { source: Source }) {
+   useEffect(() => {
+-    if (!swift || !interacting) return;
++    if (!runnerFrame || !interacting) return;
+     const receive = (event: MessageEvent) => {
+@@ -234,8 +234,10 @@ export function Workspace({ source }: { source: Source }) {
+           <div className="capsule titlebar-capsule">
+-            {!swift && device === 'duo' && (
++            {!runnerFrame && device === 'duo' && (
+               <Tool label={folded ? 'Unfold' : 'Fold'} disabled={!interacting} onClick={fold}>
+-                <Icon name={folded ? 'fold-open' : 'fold-closed'} />
++                {/* Keep both glyphs loaded so folding never refetches the SVG over the portal. */}
++                <Icon name="fold-open" className={folded ? 'icon' : 'hidden'} />
++                <Icon name="fold-closed" className={folded ? 'hidden' : 'icon'} />
+               </Tool>
+             )}
+-            {!swift && (
++            {!runnerFrame && (
+               <Tool label="Rotate" disabled={!interacting} onClick={rotate}>
+@@ -305,3 +307,3 @@ export function Workspace({ source }: { source: Source }) {
+             settings={(
+-              <PreviewSettings swift={swift} target={active} onFold={fold} disabled={!interacting} landscape={landscape}
++              <PreviewSettings runnerFrame={runnerFrame} target={active} onFold={fold} disabled={!interacting} landscape={landscape}
+                 rotate={rotate} frame={frame} setFrame={frame => sims.update({ frame })} dimensions={dimensions} zoomButtons={compact && zoomButtons}
+diff --git a/Packages/TetherRemote/Web/src/preview/host.ts b/Packages/TetherRemote/Web/src/preview/host.ts
+index 0ced8f34a..5a9c15ee2 100644
+--- a/Packages/TetherRemote/Web/src/preview/host.ts
++++ b/Packages/TetherRemote/Web/src/preview/host.ts
+@@ -42,3 +42,3 @@ export function startHost(): DemoHostLike {
+       function add(model: string, name: string) {
+-        const sim = simulator('sim-' + crypto.randomUUID(), model, name, source.kind);
++        const sim = simulator('sim-' + crypto.randomUUID(), model, name, source);
+         simulators.items.push(sim);
+diff --git a/Packages/TetherRemote/Web/src/preview/live.ts b/Packages/TetherRemote/Web/src/preview/live.ts
+index a392e1b3b..842c55068 100644
+--- a/Packages/TetherRemote/Web/src/preview/live.ts
++++ b/Packages/TetherRemote/Web/src/preview/live.ts
+@@ -30,3 +30,3 @@ export function prepare(app: Source) {
+     for (const model of ['phone', 'duo', 'tablet'] as const) {
+-      if (model !== app.device) simulators.items.push(simulator('sim-' + crypto.randomUUID(), model, models[model], app.kind));
++      if (model !== app.device) simulators.items.push(simulator('sim-' + crypto.randomUUID(), model, models[model], app));
+     }
+diff --git a/Packages/TetherRemote/Web/src/preview/preview.ts b/Packages/TetherRemote/Web/src/preview/preview.ts
+index 6224c947e..231c44113 100644
+--- a/Packages/TetherRemote/Web/src/preview/preview.ts
++++ b/Packages/TetherRemote/Web/src/preview/preview.ts
+@@ -10,2 +10,4 @@ export interface Source {
+   screenToken?: string;
++  /** Tether sizes the SwiftUI window and the browser delivers input directly. */
++  swiftWindow?: boolean;
+   agent?: { command: string; address: string };
+@@ -14,2 +16,6 @@ export interface Source {
+
++export function runnerControls(source: Source) {
++  return source.kind === 'swift' && !source.swiftWindow;
++}
 +
-+def portal_page():
-+    """Keep the owner's initial viewer load independent of parallel module requests."""
-+    page = (portal / "preview.html").read_text()
-+    page = re.sub(r'<link rel="icon"[^>]*>', '<link rel="icon" href="data:,">', page)
-+    for tag, pattern in (
-+        ('script type="module"', r'<script type="module" crossorigin src="/(assets/[\w.-]+\.js)"></script>'),
-+        ('style', r'<link rel="stylesheet" crossorigin href="/(assets/[\w.-]+\.css)">'),
-+    ):
-+        entry = re.search(pattern, page)
-+        if not entry or len(re.findall(pattern, page)) != 1:
-+            raise ValueError(f"Expected one portal {tag} entry")
-+        content = (portal / entry[1]).read_text()
-+        end = "</" + tag.split()[0]
-+        if end in content.lower():
-+            raise ValueError(f"Unexpected closing tag in portal {tag}")
-+        page = page.replace(entry[0], f"<{tag}>{content}{end}>")
-+    return page
-+
-+
- with tempfile.TemporaryDirectory(dir=site.parent) as directory:
-@@ -18,2 +40,9 @@ with tempfile.TemporaryDirectory(dir=site.parent) as directory:
-     with ZipFile(path, "a", compression=ZIP_DEFLATED) as bundle:
-+        bundle.writestr("portal.html", portal_page())
-+        # The portal uses the same workers, icons and device models as the static export.
-+        for asset in (portal / "assets").iterdir():
-+            if asset.name.startswith(("index-", "style-")):
-+                continue
-+            if asset.read_bytes() != (site / "assets" / asset.name).read_bytes():
-+                raise ValueError(f"Different portal resource: {asset.name}")
-         bundle.write(here / "preview.py", "__main__.py")
+ export type DeviceSize = 'phone' | 'tablet' | 'duo';
+@@ -45,4 +51,4 @@ export function viewerChange(event: Pick<MessageEvent, 'source' | 'origin' | 'da
+
+-// Swift previews include their own device picker and bezel. Give that viewer the
+-// whole stage. A standalone app instead gets the same body and fit as the mirror.
++// Give the complete Swift runner the whole stage. For a window or a standalone
++// app, Tether fits the selected device around it.
+ export function layoutFor(view: Size, device: DeviceSize | null, landscape: boolean,
+diff --git a/Packages/TetherRemote/Web/src/preview/simulators.ts b/Packages/TetherRemote/Web/src/preview/simulators.ts
+index 59f015c18..b1a1b039f 100644
+--- a/Packages/TetherRemote/Web/src/preview/simulators.ts
++++ b/Packages/TetherRemote/Web/src/preview/simulators.ts
+@@ -4,3 +4,3 @@ import { nameProblem, type SimulatorCatalog } from '../lib/newSimulator.ts';
+ import type { Device } from '../types.ts';
+-import { displaySearch, type DeviceSize, type Source } from './preview.ts';
++import { displaySearch, runnerControls, type DeviceSize, type Source } from './preview.ts';
+
+@@ -57,3 +57,3 @@ export function swiftDisplay(search: string) {
+
+-export function simulator(id: string, model: string, name: string, kind: Source['kind']): Simulator {
++export function simulator(id: string, model: string, name: string, source: Source): Simulator {
+   if (!isModel(model) || nameProblem(name)) throw new Error('Choose a device and a valid simulator name.');
+@@ -61,3 +61,3 @@ export function simulator(id: string, model: string, name: string, kind: Source[
+     id, model, name, phase: 'shutdown', installed: null, folded: false, landscape: model === 'duo',
+-    frame: true, generation: 0, search: kind === 'swift' ? swiftPreset(model) : '', launchSearch: '',
++    frame: true, generation: 0, search: runnerControls(source) ? swiftPreset(model) : '', launchSearch: '',
+   };
+@@ -78,4 +78,5 @@ export function startSimulator(sim: Simulator, build: string, search: string): S
+
+-export function appPath(sim: Simulator) {
++export function appPath(sim: Simulator, source?: Source) {
+   if (!sim.installed || sim.phase !== 'running') return null;
++  if (source?.swiftWindow) return '/builds/' + sim.installed + '/window?device=window';
+   return (sim.id === 'quick' ? '/simulator' : '/builds/' + sim.installed + '/simulator') + sim.launchSearch;
+@@ -88,3 +89,4 @@ export function changeSimulator(list: Simulators, id: string, change: Partial<Si
+ export function simulatorKey(source: Source) {
+-  return 'tether.preview.devices.' + source.kind + '.' + source.build + '.' + (source.device ?? 'quick');
++  return 'tether.preview.devices.' + source.kind + '.' + source.build + '.' + (source.device ?? 'quick')
++    + (source.swiftWindow ? '.window' : '');
+ }
+@@ -93,4 +95,4 @@ export function initialSimulators(source: Source, search: string, saved: string
+   const model = source.device ?? 'phone';
+-  const first = simulator(source.device ? 'initial' : 'quick', model, source.device ? models[model] : 'Quick Preview', source.kind);
+-  const initial = startSimulator(first, source.build, source.kind === 'swift' && !source.device ? search : first.search);
++  const first = simulator(source.device ? 'initial' : 'quick', model, source.device ? models[model] : 'Quick Preview', source);
++  const initial = startSimulator(first, source.build, runnerControls(source) && !source.device ? search : first.search);
+   const fallback = { selected: initial.id, items: [initial] };
+@@ -109,3 +111,3 @@ export function initialSimulators(source: Source, search: string, saved: string
+       if (record.id === 'initial' && record.model !== model) return fallback;
+-      const sim = simulator(record.id, record.model, record.name, source.kind);
++      const sim = simulator(record.id, record.model, record.name, source);
+       sim.landscape = record.landscape === true;
+@@ -114,3 +116,3 @@ export function initialSimulators(source: Source, search: string, saved: string
+       sim.installed = record.installed === source.build ? source.build : null;
+-      if (source.kind === 'swift') {
++      if (runnerControls(source)) {
+         if (sim.id === 'quick' && search) sim.search = displaySearch(search);
+diff --git a/Packages/TetherRemote/Web/src/preview/useSimulators.ts b/Packages/TetherRemote/Web/src/preview/useSimulators.ts
+index d9796e061..4f344605d 100644
+--- a/Packages/TetherRemote/Web/src/preview/useSimulators.ts
++++ b/Packages/TetherRemote/Web/src/preview/useSimulators.ts
+@@ -62,3 +62,3 @@ export function useSimulators(source: Source, resetStage: () => void) {
+   function create(model: string, name: string) {
+-    const item = simulator('sim-' + crypto.randomUUID(), model, name, source.kind);
++    const item = simulator('sim-' + crypto.randomUUID(), model, name, source);
+     cancel();
+@@ -100,3 +100,3 @@ export function useSimulators(source: Source, resetStage: () => void) {
+       if (request.signal.aborted) return;
+-      if (current.build !== source.build || current.kind !== source.kind) {
++      if (current.build !== source.build || current.kind !== source.kind || current.swiftWindow !== source.swiftWindow) {
+         log('Reload stopped because the build changed.', 'error', target.id);
+@@ -107,3 +107,3 @@ export function useSimulators(source: Source, resetStage: () => void) {
+       if (!target.installed) {
+-        const result = await fetch(appPath(next)!, {
++        const result = await fetch(appPath(next, source)!, {
+           method: 'HEAD', signal: request.signal, cache: 'no-store', redirect: 'error',
 diff --git a/Tools/tether-preview/preview.py b/Tools/tether-preview/preview.py
-index f5944e34d..1b90a2c23 100644
+index 1b90a2c23..4ec44fbae 100644
 --- a/Tools/tether-preview/preview.py
 +++ b/Tools/tether-preview/preview.py
-@@ -3,2 +3,3 @@
- import argparse
-+import base64
- import hashlib
-@@ -125,3 +126,19 @@ def load_app(args, bundle):
+@@ -28,2 +28,11 @@ TETHER_POLICY = (
+ SANDBOX = "sandbox allow-scripts; connect-src 'none'; base-uri 'none'; form-action 'none'"
++# Window mode has a toolbar outside the app. Give its space to the app at every
++# display size. Only the sandboxed window gets this stylesheet, never Tether.
++WINDOW_STYLE = b"""<style>
++body.simulator.fluid > .preview-toolbar, body > #controls { display:none !important }
++body.simulator.fluid > .preview-stage {
++  position:fixed !important; inset:0 !important; width:100% !important; height:100% !important;
++  padding:0 !important; margin:0 !important;
++}
++</style>"""
+ HTML_POLICY = (
+@@ -142,3 +151,3 @@ def viewer_page(bundle, portal):
 
--def responses(bundle, app, review_token, device=None, screen_token=None, agent=None):
-+def viewer_page(bundle, portal):
-+    if not portal:
-+        return bundle.read("preview.html"), "text/html", TETHER_POLICY
-+    page = bundle.read("portal.html")
-+    policy = TETHER_POLICY
-+    # Hash only the packaged UI. App bytes, names and tokens never enter this document.
-+    for tag, opening in (("script", b'<script type="module">'), ("style", b"<style>")):
-+        _, found, rest = page.partition(opening)
-+        content, closed, _ = rest.partition(f"</{tag}>".encode())
-+        if not found or not content or not closed:
-+            raise ValueError(f"Missing portal {tag}")
-+        digest = base64.b64encode(hashlib.sha256(content).digest()).decode("ascii")
-+        policy = policy.replace(f"{tag}-src 'self'", f"{tag}-src 'self' 'sha256-{digest}'")
-+    return page, "text/html", policy
-+
-+
-+def responses(bundle, app, review_token, device=None, screen_token=None, agent=None, *, portal=False):
+-def responses(bundle, app, review_token, device=None, screen_token=None, agent=None, *, portal=False):
++def responses(bundle, app, review_token, device=None, screen_token=None, agent=None, *, portal=False, browser=False):
      kind, name, build, page, policy, notices = app
-@@ -135,3 +152,3 @@ def responses(bundle, app, review_token, device=None, screen_token=None, agent=N
-     files = {
--        "/": (bundle.read("preview.html"), "text/html", TETHER_POLICY),
-+        "/": viewer_page(bundle, portal),
-         "/preview.json": (json.dumps(config).encode(), "application/json", TETHER_POLICY),
-@@ -178,4 +195,19 @@ class PreviewHandler(BaseHTTPRequestHandler):
-
-+    def viewer_host(self):
-+        """Cloud rewrites Host. Only a verified portal adds an HTTPS entry to hosts."""
-+        hosts = self.headers.get_all("Host", [])
-+        if len(hosts) != 1:
-+            return None
-+        host = hosts[0]
-+        if host != "codex-portals.api.openai.com":
-+            return host
-+        forwarded = self.headers.get_all("X-Forwarded-Host", [])
-+        if len(forwarded) != 1 or self.headers.get_all("X-Forwarded-Proto") != ["https"]:
-+            return None
-+        if self.server.hosts.get(forwarded[0]) != "https://" + forwarded[0]:
-+            return None
-+        return forwarded[0]
-+
-     def do_GET(self):
--        if self.headers.get("Host") not in self.server.hosts:
-+        if self.viewer_host() not in self.server.hosts:
-             return self.respond(status=403)
-@@ -193,3 +225,3 @@ class PreviewHandler(BaseHTTPRequestHandler):
-             return self.respond(status=404)
--        host = self.headers.get("Host")
-+        host = self.viewer_host()
-         header, token = (("X-Tether-Screen", self.server.screen_token) if live or agent
-@@ -272,3 +304,4 @@ def serve(args, bundle):
-                 print(f"Agent socket    {server.agent.path}", flush=True)
--            server.files = responses(bundle, app, token, args.device, screen_token, server.agent)
-+            server.files = responses(bundle, app, token, args.device, screen_token, server.agent,
-+                                     portal=bool(portal))
+@@ -153,5 +162,15 @@ def responses(bundle, app, review_token, device=None, screen_token=None, agent=N
+         "/": viewer_page(bundle, portal),
+-        "/preview.json": (json.dumps(config).encode(), "application/json", TETHER_POLICY),
+         "/simulator": (page, "text/html", policy),
+     }
++    if browser and kind == "swift":
++        # Preserve the original snapshot and its notices at their verified URLs.
++        # The extra stylesheet stays in the same opaque sandbox as the runner.
++        # The Cloud runner omits both head tags. Keep standards mode and apply
++        # the style before the viewer measures the available height.
++        doctype = re.match(br"(?:\xef\xbb\xbf)?\s*<!doctype\s+html\s*>", page, re.IGNORECASE)
++        start = doctype.end() if doctype else 0
++        window = b"".join((page[:start], WINDOW_STYLE, memoryview(page)[start:]))
++        files[f"/builds/{build}/window"] = (window, "text/html", policy)
++        config["swiftWindow"] = True
++    files["/preview.json"] = (json.dumps(config).encode(), "application/json", TETHER_POLICY)
+     if notices:
+@@ -275,3 +294,3 @@ def serve(args, bundle):
+     token = secrets.token_urlsafe(32) if args.reviews else None
+-    screen_token = secrets.token_urlsafe(32) if args.live else None
++    screen_token = secrets.token_urlsafe(32) if args.mode == "live" else None
+     portal = portal_origin(args.portal_status, args.port)
+@@ -295,3 +314,3 @@ def serve(args, bundle):
+         server.agent = None
+-        if args.live:
++        if screen_token:
+             from render import Screens
+@@ -305,3 +324,3 @@ def serve(args, bundle):
+             server.files = responses(bundle, app, token, args.device, screen_token, server.agent,
+-                                     portal=bool(portal))
++                                     portal=bool(portal), browser=args.mode == "browser")
              print(f"Tether Preview  {url}/", flush=True)
+@@ -315,6 +334,3 @@ def serve(args, bundle):
+
+-def main():
+-    if sys.argv[1:2] == ["mcp"]:
+-        from agent import stdio
+-        return stdio()
++def parse_args(argv):
+     parser = argparse.ArgumentParser(description=__doc__)
+@@ -328,5 +344,7 @@ def main():
+     mode = parser.add_mutually_exclusive_group()
+-    mode.add_argument("--live", action="store_true", default=True,
+-                      help="use Tether Live for a trusted app (default, needs Playwright and Chromium)")
+-    mode.add_argument("--direct", action="store_false", dest="live",
++    mode.add_argument("--live", dest="mode", action="store_const", const="live",
++                      help="use the Live renderer for recording and local tools (needs Playwright and Chromium)")
++    mode.add_argument("--browser", dest="mode", action="store_const", const="browser",
++                      help="run the app inside Tether's device frame in your browser (default for owner previews)")
++    mode.add_argument("--direct", dest="mode", action="store_const", const="direct",
+                       help="embed the app directly in a smaller viewer without a screen provider")
+@@ -338,8 +356,10 @@ def main():
+     parser.add_argument("--portal-status", type=Path, help="fresh private status for an owner-only HTTP preview")
+-    args = parser.parse_args()
+-    if args.agent and not args.live:
+-        parser.error("Use --agent with --live.")
++    args = parser.parse_args(argv)
++    if args.mode is None:
++        args.mode = "browser" if args.portal_status else "live"
+     if args.agent and args.portal_status:
+         parser.error("Agent access is loopback-only. Use the browser on the Cloud desktop.")
+-    if args.live and not args.device:
++    if args.agent and args.mode != "live":
++        parser.error("Use --agent with --live.")
++    if args.mode != "direct" and not args.device:
+         args.device = "iphone-duo"
+@@ -350,2 +370,10 @@ def main():
+         parser.error("Use ports from 1024 to 65535.")
++    return args
++
++
++def main():
++    if sys.argv[1:2] == ["mcp"]:
++        from agent import stdio
++        return stdio()
++    args = parse_args(sys.argv[1:])
+     os.umask(0o077)
+@@ -356,3 +384,3 @@ def main():
+     except (ValueError, OSError, http.client.HTTPException, RecursionError) as error:
+-        parser.exit(1, f"Tether Preview: {error}\n")
++        sys.exit(f"Tether Preview: {error}")
+     except KeyboardInterrupt:

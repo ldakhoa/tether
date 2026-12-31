@@ -15,7 +15,7 @@ import { PreviewFrames, screenRadius } from './PreviewFrames.tsx';
 import { PreviewSidebar } from './PreviewSidebar.tsx';
 import { models, swiftDisplay } from './simulators.ts';
 import { useSimulators } from './useSimulators.ts';
-import { layoutFor, viewerChange, type Sheet, type Source } from './preview.ts';
+import { layoutFor, runnerControls, viewerChange, type Sheet, type Source } from './preview.ts';
 import icon from '../favicon.png';
 import './preview.css';
 
@@ -31,7 +31,7 @@ function Tool({ label, onClick, children, pressed, disabled }: {
 }
 
 export function Workspace({ source }: { source: Source }) {
-  const swift = source.kind === 'swift';
+  const runnerFrame = runnerControls(source);
   const stage = useRef<HTMLDivElement>(null);
   const viewer = useRef<HTMLIFrameElement>(null);
   const [space, setSpace] = useState<Size>({ width: 0, height: 0 });
@@ -93,12 +93,12 @@ export function Workspace({ source }: { source: Source }) {
     return () => { if (url) URL.revokeObjectURL(url); };
   }, [tools.comparisonUrl]);
 
-  const { viewport, layout } = layoutFor(space, swift ? null : device, landscape, frame, zoom, locked, folded);
+  const { viewport, layout } = layoutFor(space, runnerFrame ? null : device, landscape, frame, zoom, locked, folded);
   const scale = layout?.scale ?? 1;
   const radius = screenRadius(layout);
   const screen = layout?.screen;
   const dimensions = viewport.width + ' × ' + viewport.height;
-  const label = swift ? swiftDisplay(search) : device === 'duo' ? 'iPhone Duo · ' + (folded ? 'Cover' : 'Inner') : models[device];
+  const label = runnerFrame ? swiftDisplay(search) : device === 'duo' ? 'iPhone Duo · ' + (folded ? 'Cover' : 'Inner') : models[device];
   const sheetKey = [active.id, generation, label, search, dimensions].join('/');
   const layoutName = (active.id === 'quick' || label.startsWith(active.name + ' · ') || label === active.name
     ? '' : active.name + ' · ') + label + search;
@@ -124,13 +124,13 @@ export function Workspace({ source }: { source: Source }) {
   }
 
   function resize(next: number | null) {
-    if (swift) lockSize(next === null ? null : viewport);
+    if (runnerFrame) lockSize(next === null ? null : viewport);
     setZoom(next);
   }
 
   function markUp() {
     changeTools({ measuring: false });
-    if (swift) lockSize(viewport);
+    if (runnerFrame) lockSize(viewport);
     setZoom(null);
     stage.current?.scrollTo(0, 0);
     showTab('review');
@@ -142,7 +142,7 @@ export function Workspace({ source }: { source: Source }) {
   function finishReview() {
     setReviewing(false);
     if (sheet.notes.length) { showTab('review'); showInspector(true); }
-    else if (swift) lockSize(null);
+    else if (runnerFrame) lockSize(null);
   }
 
   const review = usePreviewReview({
@@ -157,7 +157,7 @@ export function Workspace({ source }: { source: Source }) {
   }
 
   useEffect(() => {
-    if (!swift || !interacting) return;
+    if (!runnerFrame || !interacting) return;
     const receive = (event: MessageEvent) => {
       const change = viewerChange(event, viewer.current?.contentWindow ?? null, navigator.userActivation?.isActive);
       if (!change) return;
@@ -232,12 +232,14 @@ export function Workspace({ source }: { source: Source }) {
           </div>
           {!compact && zoomButtons}
           <div className="capsule titlebar-capsule">
-            {!swift && device === 'duo' && (
+            {!runnerFrame && device === 'duo' && (
               <Tool label={folded ? 'Unfold' : 'Fold'} disabled={!interacting} onClick={fold}>
-                <Icon name={folded ? 'fold-open' : 'fold-closed'} />
+                {/* Keep both glyphs loaded so folding never refetches the SVG over the portal. */}
+                <Icon name="fold-open" className={folded ? 'icon' : 'hidden'} />
+                <Icon name="fold-closed" className={folded ? 'hidden' : 'icon'} />
               </Tool>
             )}
-            {!swift && (
+            {!runnerFrame && (
               <Tool label="Rotate" disabled={!interacting} onClick={rotate}>
                 <Icon name="rotate" />
               </Tool>
@@ -303,7 +305,7 @@ export function Workspace({ source }: { source: Source }) {
             launch={() => reload()} quit={() => sims.stop(false)} shutdown={() => sims.stop(true)}
             label={label} dimensions={dimensions} scale={scale} logs={logs}
             settings={(
-              <PreviewSettings swift={swift} target={active} onFold={fold} disabled={!interacting} landscape={landscape}
+              <PreviewSettings runnerFrame={runnerFrame} target={active} onFold={fold} disabled={!interacting} landscape={landscape}
                 rotate={rotate} frame={frame} setFrame={frame => sims.update({ frame })} dimensions={dimensions} zoomButtons={compact && zoomButtons}
                 changeDevice={size => {
                   sims.update({ model: size, folded: false, landscape: size === 'duo' });

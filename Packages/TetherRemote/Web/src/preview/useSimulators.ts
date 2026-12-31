@@ -60,7 +60,7 @@ export function useSimulators(source: Source, resetStage: () => void) {
   }
 
   function create(model: string, name: string) {
-    const item = simulator('sim-' + crypto.randomUUID(), model, name, source.kind);
+    const item = simulator('sim-' + crypto.randomUUID(), model, name, source);
     cancel();
     setList(previous => ({ selected: item.id, items: [...previous.items, item] }));
     log('Created ' + name + '.', 'notice', item.id);
@@ -98,14 +98,14 @@ export function useSimulators(source: Source, resetStage: () => void) {
     try {
       const current = await readSource();
       if (request.signal.aborted) return;
-      if (current.build !== source.build || current.kind !== source.kind) {
+      if (current.build !== source.build || current.kind !== source.kind || current.swiftWindow !== source.swiftWindow) {
         log('Reload stopped because the build changed.', 'error', target.id);
         setError('A different build is available. Save your notes, then refresh this page.');
         return;
       }
       const next = startSimulator(target, source.build, search);
       if (!target.installed) {
-        const result = await fetch(appPath(next)!, {
+        const result = await fetch(appPath(next, source)!, {
           method: 'HEAD', signal: request.signal, cache: 'no-store', redirect: 'error',
         });
         if (request.signal.aborted) return;
