@@ -9,7 +9,7 @@ import { ScreenNetwork } from '../../Web/src/preview/network.ts';
 import { inspectorTabs } from '../../Web/src/lib/tools.ts';
 import { previewEvent, previewRequest, previewTabs, recentEvents } from '../../Web/src/preview/diagnostics.ts';
 import {
-  displaySearch, layoutFor, viewerChange, reviewDocument, type Sheet, type Source,
+  displaySearch, layoutFor, runnerControls, viewerChange, reviewDocument, type Sheet, type Source,
 } from '../../Web/src/preview/preview.ts';
 import {
   appPath, changeSimulator, initialSimulators, simulator, simulatorKey, startSimulator, swiftDisplay,
@@ -120,7 +120,7 @@ test('an app in this page sends no more pixels than are shown or drawn', () => {
 });
 
 test('agents can only act on one selected, running simulator, even with duplicate names', () => {
-  const one = startSimulator(simulator('initial', 'duo', 'Duo', 'swift'), 'a', '');
+  const one = startSimulator(simulator('initial', 'duo', 'Duo', swift), 'a', '');
   const two = { ...one, id: 'sim-11111111-1111-1111-1111-111111111111' };
   const devices = new Map([[one.id, { sim: one }], [two.id, { sim: two }]]);
   for (const name of [undefined, 'Duo', 'missing', two.id]) {
@@ -315,8 +315,31 @@ const cover = '?device=foldable&orientation=portrait&fold=folded';
 const installedPath = '/builds/' + build + '/simulator';
 const simId = 'sim-11111111-2222-4333-8444-555555555555';
 
+test('the same SwiftUI window stays installed across Duo folds and ignores runner display hints', () => {
+  const app: Source = { ...swift, device: 'duo', swiftWindow: true };
+  const initial = initialSimulators(app, '?device=phone', null);
+  const sim = initial.items[0];
+  const path = '/builds/' + build + '/window?device=window';
+  assert.equal(runnerControls(app), false);
+  assert.equal(runnerControls(swift), true);
+  assert.equal(sim.search, '');
+  assert.equal(appPath(sim, app), path);
+  const direct = initialSimulators({ ...swift, device: 'duo' }, '', null);
+  assert.equal(appPath(direct.items[0], swift), installedPath + open);
+  const closed = changeSimulator(initial, sim.id, { folded: true, landscape: false });
+  assert.equal(appPath(closed.items[0], app), path);
+  assert.equal(closed.items[0].generation, sim.generation);
+  const restored = initialSimulators(app, '?device=phone', JSON.stringify(closed)).items[0];
+  assert.equal(restored.folded, true);
+  assert.equal(restored.search, '');
+  assert.equal(appPath(restored, app), path);
+  assert.equal(appPath({ ...sim, phase: 'shutdown' }, app), null);
+  assert.equal(appPath({ ...sim, installed: null }, app), null);
+  assert.notEqual(simulatorKey(app), simulatorKey({ ...app, swiftWindow: false }));
+});
+
 test('a created simulator starts empty and only a launch changes the URL of a live viewer', () => {
-  const off = simulator(simId, 'duo', 'Desk', swift.kind);
+  const off = simulator(simId, 'duo', 'Desk', swift);
   assert.equal(off.installed, null);
   assert.equal(appPath(off), null);
   const live = startSimulator(off, build, off.search);
@@ -331,8 +354,8 @@ test('a created simulator starts empty and only a launch changes the URL of a li
   assert.equal(reloaded.generation, live.generation + 1);
   assert.equal(appPath({ ...reloaded, phase: 'idle' }), null);
   assert.equal(appPath({ ...reloaded, phase: 'shutdown' }), null);
-  assert.throws(() => simulator(simId, 'other', 'Desk', swift.kind));
-  assert.throws(() => simulator(simId, 'duo', '', swift.kind));
+  assert.throws(() => simulator(simId, 'other', 'Desk', swift));
+  assert.throws(() => simulator(simId, 'duo', '', swift));
 });
 
 test('launch presets match the Cloud viewer and leave standalone app URLs alone', () => {
@@ -352,7 +375,7 @@ test('launch presets match the Cloud viewer and leave standalone app URLs alone'
 
 test('a tab restores only its selected running app and cannot substitute another build', () => {
   const initial = initialSimulators(swift, '', null);
-  const off = simulator(simId, 'duo', 'Desk', 'swift');
+  const off = simulator(simId, 'duo', 'Desk', swift);
   const live = startSimulator(off, build, open);
   const saved = { selected: simId, items: [...initial.items, { ...live, search: cover }] };
   const restored = initialSimulators(swift, '', JSON.stringify(saved));

@@ -24,8 +24,10 @@ builds in `~/.cache/tether/swiftui-web`, or in the folder named by `TETHER_SWIFT
 
 In Codex Cloud with the built-in SwiftUI runner, prefer the
 [private Tether viewer](../README.md#open-a-private-preview-on-mobile).
-Give the owner an **Open in Tether** link after checking the portal. Keep
-the runner on loopback. Use Desktop if no owner-only link is available.
+Keep the runner on loopback. Use `--browser` on Tether's separate owner-only
+port so taps and animation run in the user's tab. Check the app inside
+Tether, then give the owner an **Open in Tether** link. Use Live on Desktop
+if no owner-only link is available or the user needs recording or 3D folding.
 For other Linux environments, follow the steps below.
 
 These steps are for a coding agent on Linux that was asked to build an app and launch it on Tether.
@@ -104,8 +106,9 @@ the `App` take longer, because the app's own code is compiled again. A changed p
 its new value. A changed asset or resource builds the app again and restarts it, and reloading the
 tab starts the latest version from its beginning. [How it works](hot/README.md) has the details.
 
-The code is loaded by the server on this computer. An exported page is plain files and can't fetch
-new code, so build and export it again to change it.
+This works in Live mode, where the app runs on this computer. An app that runs in the user's own
+browser gets no new code: not in browser mode, which private Cloud links use, and not in an exported
+page, which is plain files. Build it again to change it there.
 
 ## Share the page without a server
 

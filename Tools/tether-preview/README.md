@@ -1,9 +1,15 @@
 # Tether Preview
 
-Open a SwiftUI web build in [Tether Live](https://tethercli.space/live/). This experiment
-runs the same React app, device frame, bottom toolbar and inspector as the
-[browser client](../../Packages/TetherRemote/Web/README.md). The selected build supplies
-the app on the screen. The browser simulator runs independently of any paired devices.
+Run a SwiftUI web build in Tether on iPhone, iPad or a folding iPhone Duo.
+The private Cloud link runs the app inside the device frame in your browser.
+Taps and animations stay in the tab, so they can continue even when the
+connection slows down. The preview runs independently of any paired devices.
+
+| Mode | Where the app runs | Use it for |
+| --- | --- | --- |
+| `--browser` (default with `--portal-status`) | A sandboxed frame in your tab | Interactive apps and games, Duo cover and inner displays, rotation, zoom and markup |
+| `--live` (default on loopback) | Chromium on the preview computer | [Tether Live](https://tethercli.space/live/) with 3D folding, recording, view inspection and optional local agent access |
+| `--direct` | The complete runner in your tab | The SwiftUI runner's own display controls |
 
 You don't need a Mac to try it with your own SwiftUI app. Ask for it
 [in Codex Cloud](#run-swiftui-in-codex-cloud) or
@@ -19,6 +25,16 @@ skip the build and use its path in the last command.
 
 ```sh
 make web-preview
+python3 build/tether-preview --browser --demo --device iphone-duo
+```
+
+Open the printed URL on the same computer. In [Lakeside](../LakesideDemo/README.md),
+tap **+** to go from $384 to $512. Choose **Fold**, add another night and
+choose **Unfold**. Both displays should show $640. Control-C ends the server.
+
+To try the Live tools with the same sample, run
+
+```sh
 python3 -m venv build/preview-env
 build/preview-env/bin/python -m pip install playwright
 build/preview-env/bin/python build/tether-preview --demo --device iphone-duo
@@ -30,10 +46,8 @@ If the guest already provides Python Playwright and Chromium, use that Python di
 Run only a trusted build on an isolated computer. Live uses Playwright's default Linux
 browser settings. The app has its own disposable browser context and document sandbox.
 
-Open the printed URL on the same computer. In [Lakeside](../LakesideDemo/README.md),
-tap **+** to go from $384 to $512. Use **Partially Open**, **Closed** and **Open**
-on the bottom toolbar. Adding another night on the cover should give $640 on both
-displays. Control-C ends the server. Run `make test-web-preview` to check the package
+In Live, use **Partially Open**, **Closed** and **Open** on the bottom toolbar
+for the same test. Run `make test-web-preview` to check the package
 without a compiler, simulator or paired device.
 
 To work on your own app, [watch its source](swiftui/README.md#see-each-edit-in-the-running-app).
@@ -51,9 +65,9 @@ Installing it locally only makes it available on that computer.
 2. Ask **“Preview my app in Tether on iPhone Duo.”** You can also start from
    an empty project with **“Build me a tip calculator and launch on Tether.”**
 3. Select **Open in Tether** while signed in as the Cloud environment owner.
-   If the link is unavailable or access is denied, use **Desktop → Take over**
-   and select the Tether tab in Chromium. Tap the app and try **Partially Open**,
-   **Closed** and **Open** on the bottom toolbar.
+   Try an action in the app, choose **Fold** and **Unfold**, and check the
+   result. If the link is unavailable or access is denied, use **Desktop →
+   Take over** and select the Tether tab in Chromium.
 
 For an app preview, the Cloud computer needs the SwiftUI preview compiler
 and either an owner-only HTTP preview or Desktop. On first use, the plugin
@@ -147,7 +161,7 @@ limits.
 Open the device sidebar and choose **+ → New Simulator…**. Select **iPhone Duo**,
 **iPhone** or **iPad** with the **Browser · WebAssembly** runtime. Give it a name,
 choose **Create**, then **Start**. Tether installs the selected build and launches it
-in a separate browser context. The launch flags are `--device iphone-duo` (default),
+in its own frame or Live browser context. The launch flags are `--device iphone-duo` (default),
 `--device iphone` and `--device ipad`.
 
 Each running simulator has its own app state. The tab remembers its list of installs
@@ -160,7 +174,7 @@ resize it. On a narrow screen it opens below the app. See
 
 ## Give an agent access
 
-`--agent` is optional and works on loopback only. Keep one visible preview tab.
+`--agent` is optional and works only with Live on loopback. Keep one visible preview tab.
 Use the command in **Agent → Set Up…** or the socket path printed by this server.
 The helper speaks MCP over standard input and output. The standalone Tether CLI
 can use the same socket without launching a device host.
@@ -200,13 +214,16 @@ portal to a private JSON file at `$status` as directed by the skill. Set `previe
 to that HTTP port and run this from the checkout root within 30 seconds.
 
 ```sh
-python3 -I build/tether-preview --live --swift-port "$port" --build-id "$build" \
+python3 -I build/tether-preview --browser --swift-port "$port" --build-id "$build" \
   --name "$name" --device iphone-duo --port "$preview_port" --portal-status "$status"
 ```
 
-Omit `--agent` and remove the status file after launch. Only this explicit mode binds
-beyond loopback. Recheck access and the app before returning the exact HTTPS
-preview link and the unmodified `/licenses.txt` on that origin to its owner.
+Remove the status file after launch. Only a verified `--portal-status` can bind
+beyond loopback. Omit `--agent`. Open the Tether root in the chat's Web preview
+and check the app responds inside the device frame. Recheck access before
+returning the exact HTTPS link and the unmodified `/licenses.txt` on that origin
+to its owner. Use the same command without `--port` or `--portal-status` to
+try browser mode on loopback.
 
 Open the link while signed in as the owner. A new tab starts with fresh app state.
 If sign-in blocks verification, say which checks ran locally. For denied access,
@@ -221,4 +238,4 @@ are blocked. A bare Wasm module needs an HTML host.
 
 For a portable Python-only check, pass `--direct`. This opens a smaller viewer with
 the Swift runner's own controls. It needs Python with zlib and has no Live display
-provider, 3D toolbar or agent socket. Live is the default.
+provider, 3D toolbar or agent socket.
