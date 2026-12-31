@@ -81,13 +81,22 @@ export function receipt(tool, { status, stdout }, refusal) {
     return text
 }
 
-export function fieldVisible({ root, omitted }, expected, marker, preserved = false) {
+export function fieldVisible({ root, omitted }, expected, { marker, preserved, focus } = {}) {
     assert.ok(root && !omitted, 'incomplete accessibility tree')
     const nodes = [root]
     for (const node of nodes) nodes.push(...(node.children ?? []))
     assert.ok(!nodes.some(node => node.identifier === 'unexpectedPaste'), 'paste attempted')
     const fields = nodes.filter(node => node.identifier === 'codeField')
     assert.ok(fields.length <= 1, 'ambiguous code field')
+    if (focus) {
+        // Match the simulator's field check. The code field can appear before
+        // UIKit has given it focus and verified its text for the keyboard.
+        const focused = nodes.filter(node => Array.isArray(node.traits) && node.traits.includes('focused'))
+        const [field] = fields
+        if (!field || focused.length !== 1 || focused[0] !== field || field.enabled !== true ||
+            !field.traits.includes('nonSecure') || field.traits.includes('secure') ||
+            !(field.frame?.width > 0 && field.frame?.height > 0)) return false
+    }
     if (preserved && fields.length) assert.ok(fields[0].value === expected, 'refusal changed the original field')
     return fields.length === 1 && (fields[0].value ?? '') === expected &&
         (!marker || nodes.some(node => node.identifier === marker))
@@ -98,41 +107,41 @@ const focus = 'Focus a field in an app enabled for direct typing on this Mac.'
 export async function exerciseTyping(approved, call, observe) {
     const type = (text, typing, clear, refusal) => call('type_text', { text, typing, clear }, refusal)
     call('launch_app', { bundle_id: bundle, arguments: ['--check-typing', '--open-keyboard'], terminate_running: true })
-    await observe('')
+    await observe('', { focus: true })
     if (approved) {
         // The delegate marks refusedReplacement only after rejecting all four
         // zeros and then seeing a single edit over the original four digits.
         type('0000', 'keys', false, unchanged)
-        await observe('', 'rejectedZeros4')
+        await observe('', { marker: 'rejectedZeros4' })
     }
     type('1234', 'keys', false)
     await observe('1234')
     if (!approved) {
         type('đổi', 'keys', true, 'Typing with keys enters US keyboard characters only. Use auto typing for this text.')
-        await observe('1234', undefined, true)
+        await observe('1234', { preserved: true })
         type('đổi', 'auto', true, focus)
-        await observe('1234', undefined, true)
+        await observe('1234', { preserved: true })
         type('đổi', 'direct', true, 'listed by this Mac\'s operator in TETHER_SIMULATOR_TEXT_APPS. Nothing was typed.')
-        await observe('1234', undefined, true)
+        await observe('1234', { preserved: true })
         call('fill', { fields: [{ identifier: 'codeField', text: 'đổi' }] }, focus)
-        await observe('1234', undefined, true)
+        await observe('1234', { preserved: true })
         return
     }
     type('é0', 'direct', true, unchanged)
-    await observe('1234', 'refusedReplacement', true)
+    await observe('1234', { marker: 'refusedReplacement', preserved: true })
     type('đổi', 'direct', true)
     await observe('đổi')
     type('東京🙂', 'auto', true)
     await observe('東京🙂')
 }
 
-async function untilStable(read, count, description) {
+async function untilStable(read, count, description, interval = 250) {
     const end = performance.now() + 60_000
     let consecutive = 0
     while (performance.now() < end) {
         consecutive = read() ? consecutive + 1 : 0
         if (consecutive === count) return
-        await wait(250)
+        await wait(interval)
     }
     throw new Error(`No stable readback for ${description}`)
 }
@@ -175,10 +184,10 @@ async function profile(work, id, name, approved) {
                 'installed daemon did not isolate the requested simulator')
             return true
         }, 1, 'booted simulator')
-        await exerciseTyping(approved, call, (expected, marker, preserved) => untilStable(() => {
+        await exerciseTyping(approved, call, (expected, options = {}) => untilStable(() => {
             const tree = parse(call('describe_ui', { format: 'json' }))
-            return fieldVisible(tree, expected, marker, preserved)
-        }, 3, marker ?? 'code field'))
+            return fieldVisible(tree, expected, options)
+        }, 3, options.focus ? 'code field focus' : options.marker ?? 'code field', options.focus ? 1000 : 250))
         console.log(approved ? 'Verified delegate refusal, direct replacement and automatic Unicode entry.'
             : 'Verified keys, auto, direct and fill refusals with the original field preserved.')
     } finally {

@@ -93,7 +93,7 @@ test('an unrelated failure, transport error or success cannot satisfy an expecte
 test('readback requires one unchanged field and the actual delegate marker, with no paste', () => {
     const field = { identifier: 'codeField', value: '1234' }
     const marker = { identifier: 'refusedReplacement' }
-    const read = (...children) => fieldVisible({ root: { children } }, '1234', marker.identifier, true)
+    const read = (...children) => fieldVisible({ root: { children } }, '1234', { marker: marker.identifier, preserved: true })
     assert.equal(read(field, marker), true)
     assert.equal(read(field), false)
     assert.equal(read(marker), false)
@@ -103,18 +103,43 @@ test('readback requires one unchanged field and the actual delegate marker, with
     assert.throws(() => fieldVisible({ root: field, omitted: 1 }, '1234'), /incomplete/)
 })
 
+test('seeing an empty field is not enough to send the first key', async () => {
+    const field = {
+        identifier: 'codeField', enabled: true, frame: { width: 80, height: 20 },
+        traits: ['focused', 'nonSecure'],
+    }
+    const ready = (node, ...others) => fieldVisible({ root: { children: [node, ...others] } }, '', { focus: true })
+    assert.equal(ready(field), true)
+    for (const change of [
+        { traits: [] }, { traits: ['focused'] }, { traits: ['nonSecure'] },
+        { traits: ['focused', 'nonSecure', 'secure'] }, { value: '1234' },
+        { enabled: false }, { frame: { width: 0, height: 20 } },
+    ]) assert.equal(ready({ ...field, ...change }), false)
+    assert.equal(ready(field, { identifier: 'other', traits: ['focused'] }), false)
+
+    for (const approved of [false, true]) {
+        const calls = []
+        await assert.rejects(exerciseTyping(approved, tool => calls.push(tool), (value, options) => {
+            assert.equal(value, '')
+            assert.equal(options.focus, true)
+            throw new Error('focus unavailable')
+        }), /focus unavailable/)
+        assert.deepEqual(calls, ['launch_app'])
+    }
+})
+
 test('each edit is checked before proceeding and a failed observation never replays it', async () => {
     const calls = []
     const observe = []
     const call = (tool, args, refusal) => calls.push([tool, args.typing, args.clear, Boolean(refusal)])
-    await exerciseTyping(false, call, (value, _, preserved) => observe.push([value, preserved]))
+    await exerciseTyping(false, call, (value, options) => observe.push([value, options?.preserved]))
     assert.deepEqual(calls.slice(2), [
         ['type_text', 'keys', true, true], ['type_text', 'auto', true, true],
         ['type_text', 'direct', true, true], ['fill', undefined, undefined, true],
     ])
     assert.deepEqual(observe.slice(2), Array(4).fill(['1234', true]))
     calls.length = 0
-    await assert.rejects(exerciseTyping(true, call, (_, marker) => {
+    await assert.rejects(exerciseTyping(true, call, (_, { marker } = {}) => {
         if (marker === 'refusedReplacement') throw new Error('lost original value')
     }), /lost original/)
     assert.deepEqual(calls.slice(1), [
