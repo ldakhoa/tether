@@ -442,8 +442,10 @@ impl Simulation {
             if cmd.stage == Stage::Returning {
                 self.control.rows[i].phase = Phase::Quarantined;
                 // Keep the original cause as well as the failed return.
-                if self.services[i].rollback != Rollback::Unavailable {
-                    self.services[i].rollback = Rollback::Failed;
+                let service = &mut self.services[i];
+                if service.generation == cmd.generation && service.rollback != Rollback::Unavailable
+                {
+                    service.rollback = Rollback::Failed;
                 }
                 if self.control.rows[i].incident.is_none() {
                     self.control.rows[i].incident = Some(reason);
@@ -470,6 +472,12 @@ impl Simulation {
             let row = &mut self.control.rows[i];
             let service = &mut self.services[i];
             if row.phase == Phase::Quarantined {
+                continue;
+            }
+            // The replacement owns its staged bytes and rollback record.
+            if service.generation != row.generation {
+                row.incident.get_or_insert(Incident::Changed);
+                row.phase = Phase::Quarantined;
                 continue;
             }
             service.staged = None;
