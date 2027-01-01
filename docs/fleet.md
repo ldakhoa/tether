@@ -84,6 +84,10 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 | Run `tether-fleet`, for scripts, CI and agents | Yes | Yes | No |
 | Open the fleet page and use a device in a browser | Yes | Yes | Yes |
 
+For an independent [standalone host](standalone.md#windows-11-x64-with-wsl-2),
+a Windows 11 x64 PC can also run the Linux package inside WSL 2 and open the paired
+page in its Windows browser. Both Windows checks run Linux programs in WSL 2.
+
 On Linux, the hub and `tether-fleet` are built from source, and the hub also runs from its
 [container image](fleet-hub.md#in-a-container). From Windows, a script can still call [the hub's
 HTTP API](fleet-api.md).

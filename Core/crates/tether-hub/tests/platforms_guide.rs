@@ -91,10 +91,29 @@ fn the_table_of_systems_offers_windows_the_browser_and_wsl_while_nothing_is_buil
     let workers = "Lend Android emulators to agents and CI";
     let workers = rows.iter().find(|row| row[0] == workers).unwrap();
     assert!(workers[3].starts_with("In [WSL 2]"), "{workers:?}");
-    // Their check is the only one on Windows. The day something is built or published for Windows
-    // itself, the table has to say so.
-    for (file, runner) in runners(&["windows-"]) {
-        assert_eq!(file, "fleet-windows-wsl.yml", "{runner}");
+    // Both Windows runners exercise Linux builds inside WSL. A native Windows build or
+    // another Windows workflow needs its own entry in the platform guide.
+    assert!(
+        section.contains("standalone host")
+            && section.contains("standalone.md#windows-11-x64-with-wsl-2")
+    );
+    let windows = runners(&["windows-"]);
+    assert_eq!(windows.len(), 2, "{windows:?}");
+    for ((file, runner), expected) in windows
+        .iter()
+        .zip(["fleet-windows-wsl.yml", "standalone-linux.yml"])
+    {
+        assert_eq!(file, expected, "{runner}");
+        let workflow = read(&format!(".github/workflows/{file}"));
+        let job = workflow
+            .split_once(&format!("runs-on: {runner}"))
+            .unwrap()
+            .1;
+        assert!(
+            job.contains("wsl @guest") && job.contains("--exec"),
+            "{file}"
+        );
+        assert!(!job.contains("cargo build"), "{file}");
     }
     let package: serde_json::Value =
         serde_json::from_str(&read("Tools/tether-distribution/package.json")).unwrap();
