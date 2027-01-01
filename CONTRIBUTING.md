@@ -262,7 +262,9 @@ package until approval.
   (whole screens and Duo panels);
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;
   `tether-distribution` packages the standalone CLI and browser page for Homebrew and npm;
-  `tether-middleware` mounts the browser page on a development server.
+  `tether-middleware` mounts the browser page on a development server;
+  `tether-preview` runs a SwiftUI app built for the web inside Tether's device frame, with no Mac;
+  `OfflineProbe` is a small app that logs what it can reach, for the offline simulator tests.
 - `Project.swift`, `Tuist.swift`: the Tuist project. Generated `.xcodeproj`/`.xcworkspace` files are
   not committed.
 - `Makefile`: the commands for building, running and checking (`make` lists them), over the

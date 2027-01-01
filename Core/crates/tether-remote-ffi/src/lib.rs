@@ -1229,11 +1229,6 @@ pub fn mirror_view_point_is_on_picture(
 }
 
 #[uniffi::export]
-pub fn mirror_native_to_upright(native: Point, orientation: Orientation) -> Point {
-    geometry::native_to_upright(native, orientation)
-}
-
-#[uniffi::export]
 pub fn mirror_quarter_turns_to_upright(orientation: Orientation) -> u8 {
     orientation.quarter_turns_to_upright()
 }

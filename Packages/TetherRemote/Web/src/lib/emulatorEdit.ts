@@ -9,10 +9,9 @@ import { parseJSON } from './tools.ts';
 export const EDIT_TOOL = 'edit_emulator';
 export const DUPLICATE_TOOL = 'duplicate_emulator';
 
-/** The memory Tether accepts for an emulator, in MB. */
-export const MIN_MEMORY_MB = 512;
+/** The most memory Tether accepts for an emulator, in MB. */
 export const MAX_MEMORY_MB = 65_536;
-/** The processor cores Tether accepts. */
+/** The most processor cores Tether accepts. */
 export const MAX_CORES = 64;
 
 export type BootOption = 'quick' | 'cold';

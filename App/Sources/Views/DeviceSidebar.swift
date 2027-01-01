@@ -745,32 +745,6 @@ struct BackendUnavailableRow: View {
     }
 }
 
-struct EmptyDevicesView: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let problems = model.devices.unavailableBackends
-        ContentUnavailableView {
-            Label(problems.isEmpty ? "No Devices" : "Devices Unavailable", systemImage: "iphone.slash")
-        } description: {
-            if problems.isEmpty {
-                Text("Create a simulator or Android emulator with the + button, or connect a device.")
-            } else {
-                VStack(spacing: 8) {
-                    ForEach(problems) { backend in
-                        if case .unavailable(let reason, let recovery) = backend.availability {
-                            Text(reason)
-                            if let recovery { Text(recovery).font(.callout) }
-                        }
-                    }
-                }
-            }
-        } actions: {
-            Button("Try Again") { Task { await model.devices.reload() } }
-        }
-    }
-}
-
 extension View {
     /// Lets a sidebar row be dragged onto the device canvas, which adds the device where it is
     /// dropped. The drag carries the device's identifier as plain text.

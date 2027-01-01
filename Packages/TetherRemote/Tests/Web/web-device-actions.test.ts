@@ -5,12 +5,8 @@ import {
   UNMUTED_VOLUME,
   assistantButton,
   buttonNote,
-  canColdBoot,
-  canDelete,
   canMute,
   canRequestUnlock,
-  canRename,
-  canWipeData,
   deletePrompt,
   deviceRowMenu,
   eraseCandidate,
@@ -183,24 +179,7 @@ test('while a device starts or stops, everything that would start, change or era
   assert.deepEqual(labels(stopping).slice(0, 3), ['(Open in New Window)', '(Reconnect)', '(Stop Mirroring)']);
 });
 
-test('Rename, Delete, Wipe Data, Cold Boot and the identifier follow the device kind', () => {
-  assert.equal(canRename(emulator(), ALL_TOOLS), true);
-  assert.equal(canRename(emulator({ state: 'booted' }), ALL_TOOLS), true);
-  assert.equal(canRename(simulator({ state: 'shutdown' }), ALL_TOOLS), true);
-  assert.equal(canRename(simulator(), new Set(['edit_emulator'])), false);
-  assert.equal(canRename(phone(), ALL_TOOLS), false);
-  assert.equal(canDelete(simulator(), ALL_TOOLS), true);
-  assert.equal(canDelete(emulator(), ALL_TOOLS), true);
-  assert.equal(canDelete(simulator({ state: 'booting' }), ALL_TOOLS), false);
-  assert.equal(canDelete(phone(), ALL_TOOLS), false);
-  assert.equal(canDelete(simulator(), new Set()), false);
-  assert.equal(canWipeData(emulator(), ALL_TOOLS), true);
-  assert.equal(canWipeData(emulator({ state: 'booted' }), ALL_TOOLS), false);
-  assert.equal(canWipeData(simulator({ state: 'shutdown' }), ALL_TOOLS), false);
-  assert.equal(canWipeData(phone({ platform: 'android', state: 'shutdown' }), ALL_TOOLS), false);
-  assert.equal(canColdBoot(emulator(), ALL_TOOLS), true);
-  assert.equal(canColdBoot(emulator({ canBoot: false }), ALL_TOOLS), false);
-  assert.equal(canColdBoot(simulator({ state: 'shutdown' }), ALL_TOOLS), false);
+test('the identifier is named after the device kind', () => {
   assert.equal(identifierLabel(simulator()), 'UDID');
   assert.equal(identifierLabel(emulator()), 'AVD Name');
   assert.equal(identifierLabel(phone({ platform: 'android' })), 'ADB Serial');

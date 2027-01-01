@@ -13,7 +13,6 @@ export const LOUPE_SIDE = 156;
 /** Device pixels across the loupe at each zoom level, fewest (most enlarged) first. Odd, so one
  *  pixel sits in the middle. */
 export const LOUPE_CELL_COUNTS = [9, 13, 19, 27] as const;
-export const LOUPE_DEFAULT_ZOOM = 1;
 /** Space between the pointer and the loupe. */
 export const LOUPE_POINTER_GAP = 18;
 export const LOUPE_INFO_GAP = 6;

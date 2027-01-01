@@ -115,28 +115,6 @@ export function identifierLabel(device: Pick<Device, 'kind' | 'platform'>): stri
   return device.kind === 'emulator' ? 'AVD Name' : 'ADB Serial';
 }
 
-/** Whether Rename… is offered: a simulator or an Android emulator, running or not, on a host that
- *  offers `rename_simulator`. Greyed out only while the device starts or shuts down. */
-export function canRename(device: Device, tools: ReadonlySet<string>): boolean {
-  return isManaged(device) && tools.has(RENAME_TOOL);
-}
-
-/** Whether Cold Boot is offered: a stopped Android emulator on a host that offers `boot_device`. */
-export function canColdBoot(device: Device, tools: ReadonlySet<string>): boolean {
-  return isAndroidEmulator(device) && device.state === 'shutdown' && device.canBoot && tools.has(BOOT_TOOL);
-}
-
-/** Whether Delete… can be chosen: a simulator or an Android emulator that is not starting or
- *  shutting down. A running one is shut down first, as on the Mac. */
-export function canDelete(device: Device, tools: ReadonlySet<string>): boolean {
-  return isManaged(device) && tools.has(DELETE_TOOL) && !isTransitioning(device);
-}
-
-/** Whether Wipe Data… can be chosen: a shut-down Android emulator. */
-export function canWipeData(device: Device, tools: ReadonlySet<string>): boolean {
-  return isAndroidEmulator(device) && device.state === 'shutdown' && tools.has(WIPE_TOOL);
-}
-
 const isTransitioning = (device: Pick<Device, 'state'>): boolean =>
   device.state === 'booting' || device.state === 'shuttingDown';
 
