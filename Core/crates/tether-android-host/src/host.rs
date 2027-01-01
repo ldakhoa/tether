@@ -1168,10 +1168,11 @@ impl DeviceBackend for AndroidHost {
         Ok(())
     }
 
-    async fn device_registration(&self, id: &str) -> Option<String> {
+    async fn device_registration(&self, id: &str) -> DeviceResult<Option<String>> {
         self.registered_device()
             .filter(|(row, _)| row.id == id)
-            .map(|(_, token)| token)
+            .map(|(_, token)| Some(token))
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))
     }
 
     async fn open_registered_session(

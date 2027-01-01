@@ -3251,9 +3251,10 @@ impl DeviceBackend for FakeBackend {
         Ok(session)
     }
 
-    async fn device_registration(&self, id: &str) -> Option<String> {
+    async fn device_registration(&self, id: &str) -> DeviceResult<Option<String>> {
         self.fake_session(id)
-            .map(|session| session.review_registration())
+            .map(|session| Some(session.review_registration()))
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))
     }
 
     async fn review_check(
@@ -3279,7 +3280,7 @@ impl DeviceBackend for FakeBackend {
             .await
             .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))?;
         let session = self.open_session(id).await?;
-        if !check() || self.device_registration(id).await.as_deref() != Some(registration) {
+        if !check() || self.device_registration(id).await?.as_deref() != Some(registration) {
             return Err(DeviceError::DeviceNotFound(id.into()));
         }
         Ok(session)

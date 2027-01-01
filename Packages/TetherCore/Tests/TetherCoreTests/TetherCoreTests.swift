@@ -180,6 +180,15 @@ import TetherCoreTesting
         await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
             try await registry.boot(id, reviewRegistration: stopped.registration)
         }
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.eraseSimulator(id, reviewRegistration: stopped.registration)
+        }
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.wipeDeviceData(id, reviewRegistration: stopped.registration)
+        }
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.deleteDevice(id, reviewRegistration: stopped.registration)
+        }
         let after = await registry.reviewDevices()
         let replacement = try #require(after.first { $0.device.id == id })
         #expect(replacement.device.state == .shutdown)

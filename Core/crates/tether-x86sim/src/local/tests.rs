@@ -94,7 +94,7 @@ async fn starts_a_simulator_and_controls_that_one_only() {
 async fn a_device_made_anew_at_the_same_path_gets_a_session_of_its_own() {
     let (root, simulators) = setup();
     simulators.boot(WORK).await.unwrap();
-    let registered = simulators.device_registration(WORK).await.unwrap();
+    let registered = simulators.device_registration(WORK).await.unwrap().unwrap();
     assert!(!events(&root).contains("screenshot"));
     let old = simulators
         .open_registered_session(WORK, &registered)
@@ -114,7 +114,7 @@ async fn a_device_made_anew_at_the_same_path_gets_a_session_of_its_own() {
             .await
             .is_err()
     );
-    let next = simulators.device_registration(WORK).await.unwrap();
+    let next = simulators.device_registration(WORK).await.unwrap().unwrap();
     assert_ne!(registered, next);
     assert!(
         simulators
@@ -191,7 +191,7 @@ async fn keys_buttons_and_a_leading_dash_reach_the_launcher_as_commands_it_knows
 #[tokio::test]
 async fn starting_a_selected_folder_preserves_the_identity_but_replacing_it_never_does() {
     let (root, simulators) = setup();
-    let first = simulators.device_registration(WORK).await.unwrap();
+    let first = simulators.device_registration(WORK).await.unwrap().unwrap();
     tether_core::device::with_registration(WORK, &first, simulators.boot(WORK))
         .await
         .unwrap();
@@ -201,7 +201,7 @@ async fn starting_a_selected_folder_preserves_the_identity_but_replacing_it_neve
         .unwrap();
     assert!(session.device().is_booted());
     simulators.shutdown(WORK).await.unwrap();
-    let stopped = simulators.device_registration(WORK).await.unwrap();
+    let stopped = simulators.device_registration(WORK).await.unwrap().unwrap();
     assert_ne!(first, stopped);
     let folder = root.path().join(WORK);
     fs::rename(&folder, root.path().join("retired")).unwrap();

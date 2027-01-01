@@ -1553,7 +1553,7 @@ impl ToolSession {
         let call = self.host.ax_refs.during_call(&device.id, owner, call);
         let registry = &self.host.registry;
         if crate::device::recipient().is_some() {
-            registry.check_recipient(&device.id).await?;
+            registry.check_recipient(device).await?;
         }
         if let Some(script) = self.script.get() {
             let Some((id, token)) = script else {
@@ -1571,9 +1571,8 @@ impl ToolSession {
         }
         if crate::device::recipient().is_none()
             && self.virtual_device.is_none()
-            && device.is_booted()
             && (exact || tool.needs_approval() || matches!(tool, Tool::Batch | Tool::RunSteps))
-            && let Some(token) = registry.device_registration(&device.id).await
+            && let Some(token) = registry.call_registration(device).await?
         {
             // A batch or command list can ask partway through. Pin the whole call
             // before any step waits on a hold, another tool or the person's answer.
@@ -1892,19 +1891,7 @@ impl ToolSession {
         self.check_disk(tool).await?;
         self.require_approval(tool, call, device, note).await?;
         if let Some(device) = device {
-            if tool == Tool::BootDevice
-                && let Some(Some((id, token))) = self.script.get()
-            {
-                if id != &device.id
-                    || self.host.registry.selection_registration(id).await.as_ref() != Some(token)
-                {
-                    return Err(ToolFailure::Failed(
-                        "The script's device changed before startup.".into(),
-                    ));
-                }
-            } else {
-                self.host.registry.check_recipient(&device.id).await?;
-            }
+            self.host.registry.check_recipient(device).await?;
         }
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
@@ -3924,6 +3911,54 @@ mod tests {
     use crate::model::{Rect, UiElement};
     use crate::testing::FakeBackend;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_missing_owner_before_the_prompt_cannot_fall_back_to_an_unbound_approval() {
+        use crate::device::{DeviceBackend, DeviceSession};
+        use crate::model::DeviceResult;
+
+        struct Inventory {
+            seen: AtomicBool,
+            backend: FakeBackend,
+        }
+
+        #[async_trait::async_trait]
+        impl DeviceBackend for Inventory {
+            async fn devices(&self, refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+                if self.seen.swap(true, Ordering::SeqCst) {
+                    return Ok(vec![]);
+                }
+                self.backend.devices(refresh).await
+            }
+            async fn open_session(&self, _: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+                panic!("a missing recipient must never be opened")
+            }
+        }
+
+        struct NoQuestion;
+        #[async_trait::async_trait]
+        impl crate::host::ApprovalProvider for NoQuestion {
+            async fn decide(&self, _: ApprovalRequest) -> ApprovalDecision {
+                panic!("an unverified device must not be offered for approval")
+            }
+        }
+
+        let owner = Arc::new(Inventory {
+            seen: AtomicBool::new(false),
+            backend: FakeBackend::new(),
+        });
+        let host = ToolHost::new(
+            DeviceRegistry::new(vec![owner]),
+            Arc::new(NoQuestion),
+            Arc::new(NoObserver),
+        );
+        let session = ToolSession::new(Arc::new(host), AgentClient::new("Test Agent"));
+        let args = json!({"device":"FAKE-IPHONE", "bundle_id":"com.example.Notes"});
+        let result = session
+            .call("uninstall_app", args.as_object().unwrap())
+            .await;
+        assert!(result.is_err());
+    }
 
     /// Exercise the internal readers without widening the tools offered on pinned connections.
     #[tokio::test(start_paused = true)]

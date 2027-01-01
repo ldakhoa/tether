@@ -151,11 +151,23 @@ pub trait FfiDeviceHost: Send + Sync {
         name: String,
     ) -> Result<FfiDevice, FfiDeviceError>;
     /// Erases all content and settings on a shut-down Apple simulator.
-    async fn erase_simulator(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    async fn erase_simulator(
+        &self,
+        device_id: String,
+        review_registration: Option<String>,
+    ) -> Result<(), FfiDeviceError>;
     /// Deletes the device and everything on it, shutting it down first if it is running.
-    async fn delete_device(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    async fn delete_device(
+        &self,
+        device_id: String,
+        review_registration: Option<String>,
+    ) -> Result<(), FfiDeviceError>;
     /// Erases a stopped Android emulator's apps and data, keeping the emulator and its settings.
-    async fn wipe_device_data(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    async fn wipe_device_data(
+        &self,
+        device_id: String,
+        review_registration: Option<String>,
+    ) -> Result<(), FfiDeviceError>;
     /// Starts a stopped simulator after a restart: slim or full as `slim` says, or, `None`, the
     /// way it ran before (the same slim choice or service tier). With `remember`, `slim` becomes
     /// the way Tether starts it from then on: the person chose it, not an agent.
@@ -711,8 +723,12 @@ impl DeviceBackend for DeviceHostBackend {
         self.open(id, Some(generation.into()), None).await
     }
 
-    async fn device_registration(&self, id: &str) -> Option<String> {
-        self.0.device_registration(id.into()).await
+    async fn device_registration(&self, id: &str) -> DeviceResult<Option<String>> {
+        self.0
+            .device_registration(id.into())
+            .await
+            .map(Some)
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))
     }
 
     async fn review_check(
@@ -767,15 +783,33 @@ impl DeviceBackend for DeviceHostBackend {
     }
 
     async fn erase_simulator(&self, id: &str) -> DeviceResult<()> {
-        Ok(self.0.erase_simulator(id.to_owned()).await?)
+        Ok(self
+            .0
+            .erase_simulator(
+                id.to_owned(),
+                tether_core::device::expected_registration(id)?,
+            )
+            .await?)
     }
 
     async fn delete_device(&self, id: &str) -> DeviceResult<()> {
-        Ok(self.0.delete_device(id.to_owned()).await?)
+        Ok(self
+            .0
+            .delete_device(
+                id.to_owned(),
+                tether_core::device::expected_registration(id)?,
+            )
+            .await?)
     }
 
     async fn wipe_device_data(&self, id: &str) -> DeviceResult<()> {
-        Ok(self.0.wipe_device_data(id.to_owned()).await?)
+        Ok(self
+            .0
+            .wipe_device_data(
+                id.to_owned(),
+                tether_core::device::expected_registration(id)?,
+            )
+            .await?)
     }
 
     async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {

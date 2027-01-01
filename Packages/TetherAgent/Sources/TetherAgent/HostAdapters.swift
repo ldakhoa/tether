@@ -235,19 +235,19 @@ final class RegistryDeviceHost: FfiDeviceHost {
         FfiDevice(try await bridging { try await registry.cloneSimulator(DeviceID(deviceId), name: name) })
     }
 
-    func eraseSimulator(deviceId: String) async throws {
-        try await stopping { try await registry.eraseSimulator(DeviceID(deviceId)) }
+    func eraseSimulator(deviceId: String, reviewRegistration: String? = nil) async throws {
+        try await stopping { try await registry.eraseSimulator(DeviceID(deviceId), reviewRegistration: reviewRegistration) }
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 
-    func deleteDevice(deviceId: String) async throws {
-        try await stopping { try await registry.deleteDevice(DeviceID(deviceId)) }
+    func deleteDevice(deviceId: String, reviewRegistration: String? = nil) async throws {
+        try await stopping { try await registry.deleteDevice(DeviceID(deviceId), reviewRegistration: reviewRegistration) }
         temporary.remove(deviceId)
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 
-    func wipeDeviceData(deviceId: String) async throws {
-        try await stopping { try await registry.wipeDeviceData(DeviceID(deviceId)) }
+    func wipeDeviceData(deviceId: String, reviewRegistration: String? = nil) async throws {
+        try await stopping { try await registry.wipeDeviceData(DeviceID(deviceId), reviewRegistration: reviewRegistration) }
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 

@@ -274,14 +274,10 @@ impl DeviceBackend for LocalSimulators {
         Ok(())
     }
 
-    async fn device_registration(&self, id: &str) -> Option<String> {
-        Some(
-            self.registered(id, None, false)
-                .await
-                .ok()?
-                .registration
-                .clone(),
-        )
+    async fn device_registration(&self, id: &str) -> DeviceResult<Option<String>> {
+        Ok(Some(
+            self.registered(id, None, false).await?.registration.clone(),
+        ))
     }
 
     async fn open_registered_session(

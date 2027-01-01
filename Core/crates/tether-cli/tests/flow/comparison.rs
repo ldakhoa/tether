@@ -517,3 +517,24 @@ fn approval_for_an_install_or_uninstall_cannot_follow_a_reused_id_even_in_a_batc
         }
     }
 }
+
+#[test]
+fn an_approval_must_not_erase_a_replacement_even_if_the_selected_device_was_off() {
+    let replace = Arc::new(ReplaceNamedGuest::default());
+    let world = World::start_with(ApprovalDecision::Deny, |host| {
+        host.approvals = replace.clone()
+    });
+    let mut devices = sample_devices("fake");
+    devices[0].state = DeviceState::Shutdown;
+    devices[1].name = devices[0].name.clone();
+    world.backend.set_devices(devices);
+    let original = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    assert!(replace.target.set(original).is_ok());
+    let result = world.tether(&["call", "erase_device", "--device", "FAKE-IPHONE"]);
+    let titles = replace.titles.lock().unwrap();
+    assert_eq!(titles.len(), 1, "{}", result.stderr);
+    assert!(titles[0].contains("FAKE-IPHONE"));
+    assert_ne!(result.code, 0);
+    assert!(world.backend.wiped().is_empty());
+    assert!(world.backend.power().is_empty());
+}

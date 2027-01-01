@@ -1182,8 +1182,11 @@ pub trait DeviceBackend: Send + Sync {
 
     /// Opaque identity of one continuous registration. Reading the inventory must
     /// never require opening a screen or sending a command to an unselected device.
-    async fn device_registration(&self, _id: &str) -> Option<String> {
-        None
+    /// Only backends without registrations return `Ok(None)`. If an owner
+    /// disappears during lookup, report the error so approval cannot fall
+    /// back to an ordinary lookup by ID.
+    async fn device_registration(&self, _id: &str) -> DeviceResult<Option<String>> {
+        Ok(None)
     }
 
     /// A registration narrows a paired browser's target to one device presence.
@@ -1485,7 +1488,7 @@ impl DeviceRegistry {
         let mut result = HashMap::new();
         for (backend, device) in owners.into_values().flatten() {
             if device.is_booted()
-                && let Some(token) = backend.device_registration(&device.id).await
+                && let Ok(Some(token)) = backend.device_registration(&device.id).await
                 && !token.is_empty()
             {
                 result.insert(device.id, token);
@@ -1512,15 +1515,36 @@ impl DeviceRegistry {
         self.backends[index]
             .device_registration(id)
             .await
+            .ok()?
             .filter(|token| !token.is_empty())
     }
 
-    pub(crate) async fn check_recipient(&self, id: &str) -> DeviceResult<()> {
+    /// The device shown in a question must still be the one selected.
+    pub(crate) async fn call_registration(
+        &self,
+        device: &DeviceDescriptor,
+    ) -> DeviceResult<Option<String>> {
+        let missing = || DeviceError::DeviceNotFound(device.id.clone());
+        let (index, current) = self
+            .unique_owner(&device.id, false)
+            .await?
+            .ok_or_else(missing)?;
+        if &current != device {
+            return Err(missing());
+        }
+        let token = self.backends[index].device_registration(&device.id).await?;
+        if token.as_ref().is_some_and(String::is_empty) {
+            return Err(missing());
+        }
+        Ok(token)
+    }
+
+    pub(crate) async fn check_recipient(&self, device: &DeviceDescriptor) -> DeviceResult<()> {
         if let Some((selected, registration)) = recipient()
-            && (selected != id
-                || self.device_registration(id).await.as_ref() != Some(&registration))
+            && (selected != device.id
+                || self.call_registration(device).await?.as_ref() != Some(&registration))
         {
-            return Err(DeviceError::DeviceNotFound(id.into()));
+            return Err(DeviceError::DeviceNotFound(device.id.clone()));
         }
         Ok(())
     }

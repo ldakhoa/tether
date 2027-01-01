@@ -488,6 +488,7 @@ public actor DeviceRegistry {
     // to a replacement provider or operate over a newly opened session.
     private func performMaintenance(
         _ id: DeviceID, requiring token: UUID? = nil, unlessCopying: Bool = false,
+        reviewRegistration: String? = nil,
         operation: @Sendable (any DeviceBackend) async throws -> Void
     ) async throws {
         let owner = try await backend(owning: id)
@@ -497,7 +498,8 @@ public actor DeviceRegistry {
         maintenance.insert(key)
         defer { maintenance.remove(key) }
         guard let original = exactPresence(id), original.backendID == owner.id,
-              token == nil || token == original.token else {
+              token == nil || token == original.token,
+              reviewRegistration == nil || reviewRegistration == original.reviewID else {
             throw DeviceError.deviceNotFound(id.rawValue)
         }
         await closeSession(for: id)
@@ -521,14 +523,7 @@ public actor DeviceRegistry {
     }
 
     public func shutdown(_ id: DeviceID, reviewRegistration: String? = nil) async throws {
-        if let reviewRegistration {
-            guard let original = exactPresence(id), original.reviewID == reviewRegistration else {
-                throw DeviceError.deviceNotFound(id.rawValue)
-            }
-            try await shutdown(id, requiring: original.token)
-        } else {
-            try await performMaintenance(id) { try await $0.shutdown(id) }
-        }
+        try await performMaintenance(id, reviewRegistration: reviewRegistration) { try await $0.shutdown(id) }
     }
 
     public func shutdown(_ id: DeviceID, requiring token: UUID) async throws {
@@ -701,12 +696,12 @@ public actor DeviceRegistry {
         return copy
     }
 
-    public func eraseSimulator(_ id: DeviceID) async throws {
-        try await performMaintenance(id) { try await $0.eraseSimulator(id) }
+    public func eraseSimulator(_ id: DeviceID, reviewRegistration: String? = nil) async throws {
+        try await performMaintenance(id, reviewRegistration: reviewRegistration) { try await $0.eraseSimulator(id) }
     }
 
-    public func deleteDevice(_ id: DeviceID) async throws {
-        try await performMaintenance(id) { [stops] backend in
+    public func deleteDevice(_ id: DeviceID, reviewRegistration: String? = nil) async throws {
+        try await performMaintenance(id, reviewRegistration: reviewRegistration) { [stops] backend in
             try await backend.deleteDevice(id)
             stops.deleted(id, DeviceStopReason.current)
         }
@@ -714,8 +709,8 @@ public actor DeviceRegistry {
     }
 
     /// Closes the device's session, then asks its backend to erase its apps and data.
-    public func wipeDeviceData(_ id: DeviceID) async throws {
-        try await performMaintenance(id) { try await $0.wipeDeviceData(id) }
+    public func wipeDeviceData(_ id: DeviceID, reviewRegistration: String? = nil) async throws {
+        try await performMaintenance(id, reviewRegistration: reviewRegistration) { try await $0.wipeDeviceData(id) }
     }
 
     /// The settings Edit… shows for a stopped Android emulator.
