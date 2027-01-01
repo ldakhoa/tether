@@ -51,6 +51,39 @@ pub(crate) fn app_for(
     Ok(app)
 }
 
+/// Verify an unpacked simulator app, before asking to install it.
+pub fn simulator_app_id(path: &Path) -> Option<String> {
+    if path.extension()? != "app" {
+        return None;
+    }
+    let info = path.join("Info.plist");
+    if info.metadata().ok()?.len() > MAX_MANIFEST {
+        return None;
+    }
+    let mut fields = fields(
+        &std::fs::read(info).ok()?,
+        &[
+            "CFBundleIdentifier",
+            "CFBundleSupportedPlatforms",
+            "CFBundleExecutable",
+        ],
+    )?;
+    let Field::Text(id) = fields.remove("CFBundleIdentifier")? else {
+        return None;
+    };
+    let Field::Texts(platforms) = fields.remove("CFBundleSupportedPlatforms")? else {
+        return None;
+    };
+    let Field::Text(binary) = fields.remove("CFBundleExecutable")? else {
+        return None;
+    };
+    (exact_app_id(&id)
+        && platforms == ["iPhoneSimulator"]
+        && Path::new(&binary).file_name()? == binary.as_str()
+        && path.join(binary).is_file())
+    .then_some(id)
+}
+
 fn android(path: &Path) -> Result<String, &'static str> {
     let found = entries(path, |name| {
         (name == "AndroidManifest.xml").then_some(MAX_MANIFEST)

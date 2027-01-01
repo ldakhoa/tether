@@ -33,6 +33,10 @@ paired devices. See the tool's README for private mobile access and direct HTML 
 
 ## Devices
 
+Before a local comparison, `tether install-pair Notes.app notes.apk --ios-device SIM --ios-id com.example.Notes --android-device EMU --android-id com.example.notes`
+checks both staged builds and exact virtual targets. Ask for the intended recipients and
+app IDs if missing. Approval is per install. Check for partial success before any retry.
+
 - `list_devices`: `state` (`booted` | `all`), `format` (`text` | `json`). Under the table, a
   note names the simulators whose runtime has no shared cache and those that need a restart to
   use one just built. In JSON, a simulator's entry adds slim and slim_offered (when true),

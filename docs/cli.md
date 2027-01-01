@@ -15,6 +15,15 @@ MCP socket. Its [host checks and setup](fleet-cli.md#check-a-host-locally) work 
 where you run them, not the remote hub. The `tether hub`, `tether flow run --hub` and
 `tether mcp fleet` commands still work.
 
+## Install two local builds
+
+`tether install-pair Notes.app notes.apk --ios-device "$SIM" --ios-id com.example.Notes --android-device "$EMU" --android-id com.example.notes`
+requires two exact IDs. Unset `TETHER_DEVICE` first. Use a local socket. Tether stages private
+copies without symlinks and checks the simulator bundle's platform, executable and ID and
+the APK manifest's package before installing either one. Each device gets its own approval
+request under the host policy. If the second install fails, the first stays installed.
+Inspect the recipients before trying again.
+
 ## A sample of the commands
 
 ```sh

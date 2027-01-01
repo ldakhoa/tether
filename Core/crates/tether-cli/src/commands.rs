@@ -6968,6 +6968,22 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         build: terminate,
     },
     Cmd {
+        name: "install-pair",
+        group: Group::Apps,
+        summary: "Check and install an iPhone simulator app and an Android APK on two exact local targets.",
+        usage: "<app> <apk> --ios-device <id> --ios-id <bundle> --android-device <id> --android-id <package>",
+        options: &[
+            Opt::value("ios-device","id","Exact booted iPhone simulator ID."),
+            Opt::value("ios-id","bundle","Expected iOS bundle identifier."),
+            Opt::value("android-device","id","Exact booted Android emulator ID."),
+            Opt::value("android-id","package","Expected Android application ID."),
+        ],
+        max_positionals: 2,
+        notes: "Both builds are checked before either install. Each install uses the host's approval policy. A refusal stops the operation and leaves earlier installs in place.",
+        example: "tether install-pair Notes.app notes.apk --ios-device SIM --ios-id com.example.Notes --android-device EMU --android-id com.example.notes",
+        build: |_| Ok(Plan::of(Action::InstallPair)),
+    },
+    Cmd {
         name: "install",
         group: Group::Apps,
         summary: "Install a .app, .ipa or .apk from this Mac (asks you in Tether first).",

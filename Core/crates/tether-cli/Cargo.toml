@@ -12,6 +12,8 @@ name = "tether"
 path = "src/main.rs"
 
 [dependencies]
+tempfile = "=3.27.0"
+tether-device-agent = { path = "../tether-device-agent" }
 base64.workspace = true
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 bytes = "=1.12.2"
@@ -38,7 +40,7 @@ tokio-util.workspace = true
 [dev-dependencies]
 async-trait.workspace = true
 tether-core = { workspace = true, features = ["testing"] }
-tempfile = "=3.27.0"
+rawzip = "=0.5.3"
 tether-scratch = { path = "../tether-scratch" }
 tether-service = { path = "../tether-service", features = ["testing"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }

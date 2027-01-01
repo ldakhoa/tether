@@ -91,6 +91,7 @@ impl Group {
 /// What running a command comes down to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    InstallPair,
     Status,
     Flow,
     Connect(Option<String>),

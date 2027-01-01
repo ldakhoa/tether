@@ -211,3 +211,79 @@ fn each_device_rejects_ambiguous_or_stopped_recipients_before_the_first_tap() {
         assert_eq!((taps(&ios), taps(&android), taps(&other)), (0, 0, 0));
     }
 }
+
+#[test]
+fn install_pair_validates_both_before_either_and_asks_for_each_recipient() {
+    let world = World::start_with(ApprovalDecision::Deny, |host| {
+        host.approvals = Arc::new(AskEach)
+    });
+    let [ios, android, other] = fixture(&world);
+    let folder = world.folder();
+    let app = folder.join("Notes.app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(app.join("Notes"), b"fixture").unwrap();
+    std::fs::write(
+        app.join("Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>com.example.Notes</string>
+        <key>CFBundleExecutable</key><string>Notes</string>
+        <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+        </dict></plist>"#,
+    )
+    .unwrap();
+    let mut archive = rawzip::ZipArchiveWriter::new(Vec::new());
+    let entry = archive.new_file("AndroidManifest.xml");
+    let (mut entry, config) = entry.start().unwrap();
+    let mut writer = config.wrap(&mut entry);
+    writer
+        .write_all(&tether_hub_link::axml::manifest_for_tests(&[
+            "com.example.notes",
+        ]))
+        .unwrap();
+    let (_, descriptor) = writer.finish().unwrap();
+    entry.finish(descriptor).unwrap();
+    std::fs::write(folder.join("notes.apk"), archive.finish().unwrap()).unwrap();
+    let args = [
+        "install-pair",
+        "Notes.app",
+        "notes.apk",
+        "--ios-device",
+        "FAKE-IPHONE",
+        "--ios-id",
+        "com.example.Notes",
+        "--android-device",
+        "FAKE-ANDROID",
+        "--android-id",
+        "com.example.notes",
+    ];
+    for (index, wrong) in [
+        (6, "wrong.app"),
+        (10, "wrong.apk"),
+        (4, "Fake iPhone"),
+        (8, "FAKE-IPAD"),
+        (8, "FAKE-IPHONE"),
+    ] {
+        let mut invalid = args;
+        invalid[index] = wrong;
+        assert_ne!(world.tether(&invalid).code, 0);
+        assert!(
+            ios.events().is_empty() && android.events().is_empty() && other.events().is_empty()
+        );
+    }
+    let refused = world.tether(&args);
+    assert_eq!(refused.code, 4, "{} {}", refused.stdout, refused.stderr);
+    assert!(matches!(ios.events().as_slice(), [FakeEvent::Install(_)]));
+    assert!(android.events().is_empty() && other.events().is_empty());
+    let accepted = allow();
+    let [phone, pixel, third] = fixture(&accepted);
+    let mut both = args;
+    let apk = folder.join("notes.apk");
+    both[1] = app.to_str().unwrap();
+    both[2] = apk.to_str().unwrap();
+    let ran = accepted.tether(&both);
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    assert!(matches!(phone.events().as_slice(), [FakeEvent::Install(_)]));
+    assert!(matches!(pixel.events().as_slice(), [FakeEvent::Install(_)]));
+    assert!(third.events().is_empty());
+}
