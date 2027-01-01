@@ -121,5 +121,7 @@ def check_page(message, target, apk):
                     time.sleep(0.5)
                 else:
                     raise TimeoutError(f"Browser install timed out ({result})")
+        # Let pagehide send Goodbye before ChromeDriver tears down the session.
+        request(base + "/url", {"url": "about:blank"})
     finally:
         request(base, method="DELETE")

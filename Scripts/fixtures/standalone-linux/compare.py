@@ -43,8 +43,27 @@ def check(folder, binaries, apk):
         reply = subprocess.run([program, *words], cwd=folder, env=env, capture_output=True,
                                text=True, timeout=240)
         if reply.returncode != expected:
-            raise RuntimeError(f"{words[0]} returned {reply.returncode}, expected {expected}")
+            known = ("paired browser has control", "no launcher activity", "failed launching",
+                     "device not found", "not booted", "timed out", "not installed", "disconnected",
+                     "not responding", "could not read", "could not verify", "not running")
+            detail = (reply.stderr + reply.stdout).lower()
+            reason = next((state for state in known if state in detail), "other")
+            raise RuntimeError(f"{words[0]} returned {reply.returncode}, expected {expected} ({reason})")
         return reply.stdout
+
+    def verify_install(device, handing_off=False):
+        # The Windows driver closing and the WSL host receiving Goodbye are
+        # separate events. Only poll a read refused for that exact reason.
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                apps = call("apps", "--device", device)
+            except RuntimeError as error:
+                if handing_off and "paired browser has control" in str(error) and time.monotonic() < deadline:
+                    continue
+                raise
+            assert "com.example.lakeside" in apps
+            return
 
     def event(host, kind):
         deadline = time.monotonic() + 360
@@ -59,10 +78,27 @@ def check(folder, binaries, apk):
                 return message
         raise TimeoutError(kind)
 
+    def wait_for_listing(device):
+        try:
+            call("wait-for", "Reserve", "--within", "30", "--device", device)
+        except RuntimeError:
+            # Keep the original failure. Log only known states of this disposable
+            # guest, never the device list, raw UI, logs or pairing details.
+            try:
+                screen = call("elements", "--device", device).lower()
+            except (RuntimeError, subprocess.TimeoutExpired):
+                print("Listing failed and the guest UI was unreadable", flush=True)
+            else:
+                known = ("reserve", "view trip", "try again", "sign in", "isn't responding",
+                         "isn’t responding", "keeps stopping", "lock screen", "emergency call")
+                states = [word for word in known if word in screen]
+                print("Listing failed. Visible fixture states", states or ["unknown"], flush=True)
+            raise
+
     def checkout(target):
         call("launch", "com.example.lakeside", "--device", target, "--restart", "--",
              "-LakesideSignedIn", "YES", "-LakesideScenario", "success")
-        call("wait-for", "Reserve", "--within", "30", "--device", target)
+        wait_for_listing(target)
         assert "Reserve" in call("elements", "--device", target)
         call("flow", "run", str(ROOT / "Tools/LakesideDemo/checkout.yaml"), "--device", target)
 
@@ -72,24 +108,37 @@ def check(folder, binaries, apk):
                 "--device", right, "--json"]
 
         def listing(device, scenario):
+            print("Opening listing", "left" if device == left else "right", scenario, flush=True)
             call("launch", "com.example.lakeside", "--device", device, "--restart", "--",
                  "-LakesideSignedIn", "YES", "-LakesideScenario", scenario)
-            call("wait-for", "Reserve", "--within", "30", "--device", device)
+            wait_for_listing(device)
 
         for scenario in ["success", "reject"]:
             listing(left, "success")
             listing(right, scenario)
             run = json.loads(call(*pair, expected=int(scenario == "reject")))
+            assert [case["comparison"]["device_id"] for case in run["flows"]] == [left, right]
             assert run["flows"][0]["status"] == "passed"
+            assert [step["status"] for step in run["flows"][0]["steps"]] == ["passed"] * 4
             if scenario == "success":
                 assert run["flows"][1]["status"] == "passed" and not run["divergences"]
+                assert [step["status"] for step in run["flows"][1]["steps"]] == ["passed"] * 4
+                print("Both emulators passed all four steps", flush=True)
                 continue
             failed = run["flows"][1]
             assert failed["status"] == "failed" and run["divergences"][0]["step"] == 3
+            assert [step["status"] for step in failed["steps"]] == ["passed", "passed", "failed", "not_reached"]
+            print("Right rejected at step three. Left passed", flush=True)
             evidence = folder / failed["artifacts"] / "failure.json"
             listing(right, "success")
-            call("flow", "run", flow, "--device", right, "--after-reset", "--rerun-failed", str(evidence))
+            retried = json.loads(call("flow", "run", flow, "--device", right, "--after-reset",
+                                      "--rerun-failed", str(evidence), "--json"))
+            assert len(retried["flows"]) == 1
+            retry = retried["flows"][0]
+            assert retry["status"] == "passed" and retry["comparison"]["device_id"] == right
+            assert [step["status"] for step in retry["steps"]] == ["passed"] * 4
             assert "View trip" in call("elements", "--device", left)
+            print("Failed-only rerun passed. Left stayed on View trip", flush=True)
 
     def compare():
         flow = folder / "login.yaml"
@@ -128,6 +177,27 @@ def check(folder, binaries, apk):
         call("flow", "run", str(flow), "--device", rejected["comparison"]["device_id"],
              "--rerun-failed", str(original), "--after-reset", expected=2)
         assert not (tablet / "tapped").exists()
+
+        # Replace the directory between real streamed calls in one MCP session.
+        tap = json.dumps({"tool": "tap", "arguments": {"x": 40, "y": 100}})
+        with subprocess.Popen([program, "replay", "-", "--stream", "--device", "Tablet"],
+                              cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as stream:
+            try:
+                print(tap, file=stream.stdin, flush=True)
+                assert select.select([stream.stdout], [], [], 30)[0]
+                first = json.loads(stream.stdout.readline())
+                assert not first.get("isError") and (tablet / "tapped").exists()
+                tablet.rename(folder / "streamed-tablet")
+                tablet.mkdir()
+                (tablet / "running").touch()
+                stdout, _ = stream.communicate(tap + "\n", timeout=30)
+                assert stream.returncode != 0 and json.loads(stdout)["isError"]
+                assert not (tablet / "tapped").exists()
+            finally:
+                if stream.poll() is None:
+                    stream.kill()
+                    stream.wait(timeout=10)
 
     def review_builds():
         # One private home and launcher across daemon launches, with separate build identities.
@@ -174,7 +244,10 @@ def check(folder, binaries, apk):
                     if not attempt:
                         from browser import check_page
                         check_page(page, target, apk)
+                        verify_install(target, handing_off=True)
+                        print("Paired browser installed the APK and reconnected", flush=True)
                         checkout(target)  # Installed by the paired browser.
+                        print("First checkout passed. Restarting after host exit", flush=True)
                         previous = target
                         host.kill()  # Only this test's host. Exercise marker recovery.
                     else:
@@ -183,6 +256,8 @@ def check(folder, binaries, apk):
                         assert other != target
                         for device in [target, other]:
                             call("install", str(apk), "--device", device)
+                            verify_install(device)
+                        print("Recovered with two new emulators. Both installs passed", flush=True)
                         compare_android(target, other)
                         call("shutdown", other)
                         call("shutdown", target)
