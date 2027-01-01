@@ -859,6 +859,8 @@ Review the suggested `next` command in the JSON. An import keeps explicit `--min
 for all pending dropped tests in the same inputs.
 Resume with the same hub address, app, platform and build. If the hub address changes or
 the report lacks upload evidence, preserve the output and use a new `--out` folder.
+If an earlier conversion remains on disk, repeat `--finish-with` for the saved candidate.
+Only a successful replay can replace that flow.
 Check every Swift method separately,
 including typed app declarations and later assignments in setup. Treat missing checks
 and skipped tests as incomplete. Preserve edited candidates and reports for the person.
