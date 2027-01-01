@@ -225,7 +225,8 @@ hinge timeline editor in **Device → Posture**.
 `--save-script` appends the successful call and its arguments as plain text. Potentially sensitive
 input also needs `--save-script-input`. Leave recording off for secrets. Choose the device when
 replaying and use labels or identifiers that will still be valid. Replay asks for the usual
-approvals and stops at the first failure. Only replay files you trust.
+approvals and stops at the first failure. Only replay files you trust. Steps for several devices
+cannot be saved: save them with one `--device` and replay the script on each device.
 
 For an interactive client, `tether replay - --stream` keeps one session open. Send one
 complete tool call per line. Each newline commits that step, and the CLI flushes one JSON
@@ -321,6 +322,27 @@ A run that crosses pages this way may come to a page and leave it again. The res
 tells what that page showed when the run left it (its elements, without refs, because nothing
 can act on them any more), between the commands and the screen the run ends on, so a value on
 a page along the way can still be read. The page the run starts on is not told again.
+
+### The same steps on several devices
+
+Repeat `--device` to run the commands on 2 to 8 booted devices at the same time (the
+`run_on_devices` tool):
+
+```sh
+tether steps login.txt --device 'Test iPhone' --device 'Test Pixel'
+```
+
+Each device gets its own run with the checks above. A device that stops or fails does not end the
+others. The answer starts with one line per device and then has what each one did and its screen.
+The command exits with an error when any device failed. Refs are refused here, because a ref
+belongs to one device's screen.
+
+An agent can also give a device commands of its own, for an app whose identifier or labels differ
+between iOS and Android. Ask it for a goal on several devices in plain words, such as "Log in on
+the iPhone and the Pixel", and it should choose this tool itself: the server's instructions, the
+tool's description and the [agent skill](../Core/crates/tether-cli/skill/tether/SKILL.md) all
+point it there. To run a saved test on several devices, use
+[`tether flow run --each-device`](flows.md#every-file-on-every-device).
 
 ### Handing a goal to a model
 

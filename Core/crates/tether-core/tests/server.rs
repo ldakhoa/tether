@@ -316,12 +316,13 @@ async fn handshake_tools_and_calls() {
         .collect();
     // This test host has no prompt service, so get_alert must stay hidden.
     assert!(!tools.iter().any(|t| t["name"] == "get_alert"));
-    assert_eq!(upfront.len(), 14);
+    assert_eq!(upfront.len(), 15);
     for name in [
         "list_devices",
         "describe_ui",
         "tap",
         "wait_for",
+        "run_on_devices",
         "batch",
         "run_steps",
     ] {

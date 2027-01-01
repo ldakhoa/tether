@@ -301,6 +301,7 @@ impl Executor<'_> {
             | ToolCall::Review(_)
             | ToolCall::Batch { .. }
             | ToolCall::RunSteps { .. }
+            | ToolCall::RunOnDevices { .. }
             | ToolCall::RunGoal { .. }
             | ToolCall::RestartDevice { .. }
             | ToolCall::EraseDevice => {
@@ -1494,6 +1495,7 @@ impl Executor<'_> {
             | ToolCall::Review(_)
             | ToolCall::Batch { .. }
             | ToolCall::RunSteps { .. }
+            | ToolCall::RunOnDevices { .. }
             | ToolCall::RunGoal { .. }
             | ToolCall::Lookin(_)
             | ToolCall::Buffer(_)

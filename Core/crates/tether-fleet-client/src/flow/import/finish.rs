@@ -1050,6 +1050,7 @@ impl Work<'_> {
             secrets: &self.options.secrets,
             artifacts: Path::new(crate::defaults::ARTIFACTS_FOLDER),
             devices: &[],
+            each_device: false,
             stop: None,
         };
         runner::run_fleet(

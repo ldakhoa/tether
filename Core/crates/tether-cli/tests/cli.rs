@@ -265,6 +265,111 @@ fn flow_clear_needs_an_exact_device_before_any_file_and_is_never_retried() {
     assert!(refused.events().is_empty());
 }
 
+/// The sample devices with the iPad booted beside the iPhone.
+fn two_booted() -> World {
+    let world = allow();
+    let mut devices = tether_core::testing::sample_devices("fake");
+    devices[1].state = tether_core::model::DeviceState::Booted;
+    world.backend.set_devices(devices);
+    world
+}
+
+#[test]
+fn each_device_runs_every_file_on_every_device() {
+    let world = two_booted();
+    for (name, app) in [
+        ("notes.yml", "com.example.Notes"),
+        ("settings.yml", "com.apple.Preferences"),
+    ] {
+        std::fs::write(
+            world.folder().join(name),
+            format!("steps: [{{launch: {app}}}]"),
+        )
+        .unwrap();
+    }
+    let both = [
+        "flow",
+        "run",
+        "notes.yml",
+        "settings.yml",
+        "--device",
+        "FAKE-IPHONE",
+        "--device",
+        "FAKE-IPAD",
+        "--each-device",
+        "--json",
+    ];
+    let result = world.tether(&both);
+    assert_eq!(result.code, 0, "{} {}", result.stdout, result.stderr);
+    let report = result.json();
+    let ran: Vec<_> = report["flows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|flow| {
+            assert_eq!(flow["status"], "passed");
+            (
+                flow["file"].as_str().unwrap(),
+                flow["device"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            ("notes.yml", "Fake iPhone"),
+            ("notes.yml", "Fake iPad"),
+            ("settings.yml", "Fake iPhone"),
+            ("settings.yml", "Fake iPad"),
+        ]
+    );
+    for device in ["FAKE-IPHONE", "FAKE-IPAD"] {
+        assert_eq!(
+            world.backend.fake_session(device).unwrap().events(),
+            [
+                FakeEvent::Launch("com.example.Notes".into()),
+                FakeEvent::Launch("com.apple.Preferences".into())
+            ]
+        );
+    }
+    let one = world.tether(&[
+        "flow",
+        "run",
+        "notes.yml",
+        "--device",
+        "FAKE-IPHONE",
+        "--each-device",
+    ]);
+    assert_eq!(one.code, 2);
+    assert!(
+        one.stderr.contains("two or more --device"),
+        "{}",
+        one.stderr
+    );
+}
+
+#[test]
+fn steps_with_several_devices_run_on_all_of_them() {
+    let world = two_booted();
+    let ran = world.tether(&[
+        "steps",
+        "--text",
+        "launch \"com.example.Notes\"",
+        "--device",
+        "FAKE-IPHONE",
+        "--device",
+        "FAKE-IPAD",
+    ]);
+    assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("== Fake iPhone") && ran.stdout.contains("== Fake iPad"));
+    for device in ["FAKE-IPHONE", "FAKE-IPAD"] {
+        assert_eq!(
+            world.backend.fake_session(device).unwrap().events(),
+            [FakeEvent::Launch("com.example.Notes".into())]
+        );
+    }
+}
+
 #[test]
 fn a_filtered_clear_never_runs_or_forces_an_unrelated_flow_to_clear() {
     let world = allow();
