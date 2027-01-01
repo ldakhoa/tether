@@ -276,6 +276,7 @@ bench-web: ## Measure how smoothly the browser page shows video (headless; ARGS=
 .PHONY: test-app
 test-app: $(WORKSPACE) ## The Mac app's unit and snapshot tests
 	$(XCODEBUILD) $(if $(TETHER_CI_BINDINGS),TETHER_CI_BINDINGS="$(TETHER_CI_BINDINGS)") \
+		$(if $(TETHER_CI_COMPILE_CACHE),COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$(TETHER_CI_COMPILE_CACHE)") \
 		SWIFT_SUPPRESS_WARNINGS=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
 
 .PHONY: lint
