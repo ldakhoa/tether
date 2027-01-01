@@ -29,6 +29,7 @@ fn row(letter: &str) -> Value {
 }
 
 struct Hub {
+    listener: Option<Arc<TcpListener>>,
     initial: Option<Vec<Value>>,
     listed: std::sync::atomic::AtomicBool,
     devices: Vec<Value>,
@@ -68,6 +69,7 @@ struct Hub {
 impl Default for Hub {
     fn default() -> Self {
         Self {
+            listener: None,
             initial: None,
             listed: false.into(),
             devices: vec![row("A")],
@@ -525,6 +527,15 @@ impl Hub {
         self.command(world, "run", args, env)
     }
 
+    fn listen(world: &World) -> Arc<TcpListener> {
+        Arc::new(
+            world
+                .runtime
+                .block_on(TcpListener::bind("127.0.0.1:0"))
+                .unwrap(),
+        )
+    }
+
     fn command(
         self,
         world: &World,
@@ -534,10 +545,7 @@ impl Hub {
     ) -> (Ran, Trace) {
         let hub = Arc::new(self);
         let server = hub.clone();
-        let listener = world
-            .runtime
-            .block_on(TcpListener::bind("127.0.0.1:0"))
-            .unwrap();
+        let listener = hub.listener.clone().unwrap_or_else(|| Self::listen(world));
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let (stop, mut done) = oneshot::channel();
         let task = world.runtime.spawn(async move {

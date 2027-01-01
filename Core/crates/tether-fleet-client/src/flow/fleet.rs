@@ -24,11 +24,17 @@ pub(super) struct Build {
     pub id: i64,
     pub bundle: String,
     pub install: bool,
+    pub upload: String,
     platform: String,
 }
 
 impl Build {
-    fn fetch(client: &HttpClient, id: i64, install: bool) -> Result<Self, Problem> {
+    fn fetch(
+        client: &HttpClient,
+        hub: &HubAddress,
+        id: i64,
+        install: bool,
+    ) -> Result<Self, Problem> {
         let bytes = client
             .get_hub(
                 &format!("/api/v1/builds/{id}"),
@@ -61,11 +67,22 @@ impl Build {
                 if matches!(label.as_str(), "Backlog" | "In Progress" | "Rejected") => {}
             _ => return Err("choose an available build whose review is not Done".into()),
         }
+        // Build IDs are local to one hub. Keep the origin out of import reports
+        // and use the binary's own version fields, since review labels can change.
+        let upload = json!([
+            hub.origin(),
+            id,
+            entry["bytes"],
+            entry["uploaded_at"],
+            entry["binary"]["version_name"],
+            entry["binary"]["build_number"],
+        ]);
         Ok(Self {
             id,
             bundle: bundle.into(),
             platform: platform.into(),
             install,
+            upload: crate::skill::digest(upload.to_string().as_bytes()),
         })
     }
 }
@@ -480,7 +497,7 @@ impl Fleet {
             .with_agent_label(agent)
             .for_flow();
         let build = build_id
-            .map(|id| Build::fetch(&client, id, !parsed.has("no-install")))
+            .map(|id| Build::fetch(&client, dialer.address(), id, !parsed.has("no-install")))
             .transpose()?;
         if local
             && platform
