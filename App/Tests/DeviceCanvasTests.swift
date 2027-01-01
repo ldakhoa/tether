@@ -1,7 +1,9 @@
 import AppKit
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
+import TetherAgent
 import TetherCore
 import TetherCoreTesting
 import TetherTheme
@@ -124,18 +126,63 @@ struct DeviceCanvasModelTests {
         #expect(report.flows.last?.failure == nil)
     }
 
-    @Test func comparingUsesOnlyTheBundledClientAndExactLocalTargets() throws {
+    @Test func comparisonRequiresTheLocalListenerToStillBeRunning() async throws {
+        let folder = URL(filePath: "/tmp/tether-canvas-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let socket = folder.appending(path: "mcp.sock")
+        let listener = TetherAgentServer(
+            registry: DeviceRegistry(backends: []), approvals: FixedApprovalProvider(.deny),
+            socketURL: socket, serverVersion: "test"
+        )
+        let stopped = ServerModel(server: listener, address: socket)
+        #expect(stopped.clientEndpoint == .stopped)
+        #expect(CanvasComparison.unavailableReason(stopped.clientEndpoint) != nil)
+        try await listener.start()
+        let active = ServerModel(server: listener, address: socket)
+        #expect(active.clientEndpoint == .listening(socket))
+        #expect(CanvasComparison.unavailableReason(active.clientEndpoint) == nil)
+        await listener.stop()
+        // Even before the observed status updates, dispatch must check the listener.
+        #expect(active.isRunning)
+        #expect(active.clientEndpoint == .stopped)
+        let outcome = try await CanvasComparison.dispatch(
+            endpoint: active.clientEndpoint, file: folder.appending(path: "fixture.yaml"),
+            ids: ["a", "d"], failure: nil, registrations: ["a": "first", "d": "second"]
+        ) { _ in
+            Issue.record("A stopped listener cannot accept a comparison")
+            return ProcessOutcome(status: 1)
+        }
+        #expect(outcome == nil)
+    }
+
+    @Test func comparingUsesOnlyTheBundledClientAndExactLocalTargets() async throws {
         let socket = URL.temporaryDirectory.appending(path: "test.sock")
         let file = URL.temporaryDirectory.appending(path: "fixture.yaml")
         let rows = ["a": "first", "d": "second"]
-        let request = try CanvasComparison.request(socket: socket, file: file, ids: ["a", "d"], failure: nil, registrations: rows)
+        let requests = Mutex<[ProcessRequest]>([])
+        let run: ProcessRunner = { command in
+            requests.withLock { $0.append(command) }
+            return ProcessOutcome(status: 0)
+        }
+        _ = try await CanvasComparison.dispatch(
+            endpoint: .listening(socket), file: file, ids: ["a", "d"], failure: nil, registrations: rows, run: run
+        )
+        _ = try await CanvasComparison.dispatch(
+            endpoint: .listening(socket), file: file, ids: ["d"], failure: "failure.json",
+            registrations: ["d": "second"], run: run
+        )
+        let commands = requests.withLock { $0 }
+        try #require(commands.count == 2)
+        for command in commands {
+            #expect(command.executable == CommandLineToolInstaller.bundledTool(inAppBundle: Bundle.main.bundleURL))
+            #expect(command.arguments.dropFirst(3).prefix(3) == ["--no-launch", "--socket", socket.path(percentEncoded: false)])
+            #expect(!command.inheritEnvironment)
+        }
+        let request = commands[0]
         let snapshot = try #require(request.environment["TETHER_CANVAS_REGISTRATIONS"])
         #expect(try JSONDecoder().decode([String: String].self, from: Data(snapshot.utf8)) == rows)
-        #expect(!request.inheritEnvironment)
         #expect(request.arguments.suffix(6) == ["--device", "a", "--device", "d", "--each-device", "--exact-devices"])
-        let retry = try CanvasComparison.request(
-            socket: socket, file: file, ids: ["d"], failure: "failure.json", registrations: ["d": "second"]
-        )
+        let retry = commands[1]
         #expect(retry.arguments.suffix(5) == ["--device", "d", "--rerun-failed", "failure.json", "--after-reset"])
     }
 

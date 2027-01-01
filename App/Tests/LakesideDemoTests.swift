@@ -45,6 +45,36 @@ struct LakesideDemoTests {
         }
     }
 
+    @Test func theDemoCanvasCannotDispatchToTheDisplayedSocket() async throws {
+        try await withDefaults([DemoContent.canvasKey: true]) { defaults in
+            let demo = AppEnvironment.make(for: Self.app)
+            let server = try #require(demo.agentServer as? FakeAgentServer)
+            server.setStatus(.running(clientCount: 1))
+            let model = ServerModel(server: server, address: demo.serverAddress, defaults: defaults)
+            #expect(model.isRunning)
+            #expect(model.address != nil)
+            #expect(model.clientEndpoint == .unavailable)
+            let reason = try #require(CanvasComparison.unavailableReason(model.clientEndpoint))
+            #expect(reason.contains("demo mode"))
+
+            let devices = try await DemoContent.backend(options: Self.app, defaults: defaults).devices()
+            let phone = try #require(devices.first { $0.isBooted && $0.platform == .iOS && $0.kind == .simulator })
+            let emulator = try #require(devices.first { $0.isBooted && $0.kind == .emulator })
+            let file = URL.temporaryDirectory.appending(path: "comparison.yaml")
+            for failure in [nil, "failure.json"] as [String?] {
+                let ids = failure == nil ? [phone.id, emulator.id] : [emulator.id]
+                let rows = Dictionary(uniqueKeysWithValues: ids.map { ($0.rawValue, "current") })
+                let outcome = try await CanvasComparison.dispatch(
+                    endpoint: model.clientEndpoint, file: file, ids: ids, failure: failure, registrations: rows
+                ) { _ in
+                    Issue.record("A demo comparison must never launch the bundled client")
+                    return ProcessOutcome(status: 1)
+                }
+                #expect(outcome == nil)
+            }
+        }
+    }
+
     @Test(arguments: [false, true])
     func theCanvasDemoChecksTheSelectedEmulator(longContent: Bool) async throws {
         try await withDefaults([DemoContent.canvasKey: true, DemoContent.longContentKey: longContent]) { defaults in

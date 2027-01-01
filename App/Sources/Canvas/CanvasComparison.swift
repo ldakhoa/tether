@@ -63,7 +63,24 @@ struct CanvasComparison: Decodable, Sendable {
         }
     }
 
-    static func request(
+    static func unavailableReason(_ endpoint: ServerModel.ClientEndpoint) -> String? {
+        switch endpoint {
+        case .unavailable: "Device comparison is unavailable in demo mode. Open Tether without --demo to compare devices."
+        case .stopped: "To compare devices, choose Enable MCP Server in Settings ▸ Agents."
+        case .listening: nil
+        }
+    }
+
+    static func dispatch(
+        endpoint: ServerModel.ClientEndpoint, file: URL, ids: [DeviceID], failure: String?,
+        registrations: [String: String], run: ProcessRunner = ProcessRunning.run
+    ) async throws -> ProcessOutcome? {
+        guard case let .listening(socket) = endpoint else { return nil }
+        let command = try request(socket: socket, file: file, ids: ids, failure: failure, registrations: registrations)
+        return await run(command)
+    }
+
+    private static func request(
         socket: URL, file: URL, ids: [DeviceID], failure: String?, registrations: [String: String]
     ) throws -> ProcessRequest {
         let path = file.path(percentEncoded: false)
@@ -104,26 +121,40 @@ struct CanvasComparisonButton: View {
     @State private var busy = false
     @State private var message: String?
 
+    private var unavailableReason: String? {
+        CanvasComparison.unavailableReason(model.server.clientEndpoint)
+    }
+
     var body: some View {
         Button { showing.toggle() } label: {
             Label("Compare Devices", systemImage: "rectangle.split.2x1")
         }
         .buttonStyle(CapsuleIconButtonStyle())
-        .help("Compare Devices")
+        .help(unavailableReason ?? "Compare Devices")
         .popover(isPresented: $showing) {
-            comparison.task {
-                let registry = model.environment.registry
-                for await _ in registry.deviceUpdates() {
-                    let inventory = await registry.reviewDevices()
-                    guard !Task.isCancelled else { return }
-                    rows = inventory.map { .init(device: $0.device, registration: $0.registration, current: $0.current) }
-                    if let confirmed, !attempts.contains(where: { attempt in
-                        guard let id = attempt.comparison?.deviceId else { return false }
-                        return attempt.failure == confirmed && available(DeviceID(id))
-                    }) {
-                        self.confirmed = nil
-                    }
+            if let unavailableReason {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Compare Devices").font(.headline)
+                    Text(unavailableReason).fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(18).frame(width: 320)
+            } else {
+                comparison.task { await observeDevices() }
+            }
+        }
+    }
+
+    private func observeDevices() async {
+        let registry = model.environment.registry
+        for await _ in registry.deviceUpdates() {
+            let inventory = await registry.reviewDevices()
+            guard !Task.isCancelled else { return }
+            rows = inventory.map { .init(device: $0.device, registration: $0.registration, current: $0.current) }
+            if let confirmed, !attempts.contains(where: { attempt in
+                guard let id = attempt.comparison?.deviceId else { return false }
+                return attempt.failure == confirmed && available(DeviceID(id))
+            }) {
+                self.confirmed = nil
             }
         }
     }
@@ -170,7 +201,7 @@ struct CanvasComparisonButton: View {
                 Text("Paste reviewed YAML. Both devices start from their current screens.")
                 TextEditor(text: $source).font(.body.monospaced()).frame(height: 140)
                 Button("Run on Both") { run() }
-                    .disabled(!ready || source.isEmpty || busy || model.environment.serverAddress == nil)
+                    .disabled(!ready || source.isEmpty || busy)
             } else {
                 if let firstDifference { Text("First difference at step \(firstDifference)").bold() }
                 ScrollView {
@@ -225,7 +256,7 @@ struct CanvasComparisonButton: View {
     }
 
     private func run(retry: CanvasComparison.Result? = nil) {
-        guard !busy, let socket = model.environment.serverAddress else { return }
+        guard !busy, unavailableReason == nil else { return }
         let targets: [DeviceID]
         if let retry {
             guard let recipient = retry.comparison else { return }
@@ -267,13 +298,13 @@ struct CanvasComparisonButton: View {
                 registrations[choice.id.rawValue] = choice.registration
             }
             guard registrations.count == targets.count,
-                  let request = try? CanvasComparison.request(
-                    socket: socket, file: file, ids: targets, failure: retry?.failure, registrations: registrations
+                  let outcome = try? await CanvasComparison.dispatch(
+                    endpoint: model.server.clientEndpoint, file: file, ids: targets,
+                    failure: retry?.failure, registrations: registrations
                   ) else {
                 message = "Check the selected devices before starting again."
                 return
             }
-            let outcome = await ProcessRunning.run(request)
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             guard !outcome.timedOut,
