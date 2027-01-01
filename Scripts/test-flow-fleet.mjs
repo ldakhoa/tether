@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { liveTitle } from './fixtures/live-report.mjs'
 import { drill, sustainedSeconds } from './fixtures/fleet-sustained.mjs'
-import { exerciseAndRelease, frameRefusal } from './fixtures/fleet-input/session.mjs'
+import { exerciseAndRelease, frameRefusal, measureTaps } from './fixtures/fleet-input/session.mjs'
 import { iosPreparationBudget, prepare, probe } from './fixtures/fleet-input/timing.mjs'
 import { listening as waitForHub, processClosed } from './fixtures/fleet-listening.mjs'
 import { launchAndroidHost } from './fixtures/android-announcement.mjs'
@@ -2284,25 +2284,10 @@ if (process.env.TETHER_LIVE_FRAME) {
                 endSample = monitorFrame?.()
                 const observe = input ? async check => {
                     const taps = Number(process.env.TETHER_TEST_INPUT_SAMPLES ?? 10)
-                    try {
-                        sample.inputMs = await input.measure(check, () => call(target.sessionId, 'tap', { x: 120, y: 240 }), taps)
-                    } catch (error) {
-                        if (keyboard) {
-                            // The observation is optional. A closed Watch or a
-                            // missing tree must not hide the original tap error.
-                            try {
-                                check()
-                                const tree = JSON.stringify(await call(target.sessionId, 'query_ui_tree'))
-                                context.diagnostic('Pulse controls ' + JSON.stringify({
-                                    field: tree.includes('Pulse input'), target: tree.includes('Fleet timing target'),
-                                    hidden: tree.includes('Pulse keyboard hidden'), shown: tree.includes('Pulse keyboard visible'),
-                                }))
-                            } catch {
-                                context.diagnostic('Pulse controls unavailable after the failed tap')
-                            }
-                        }
-                        throw error
-                    }
+                    sample.inputMs = await measureTaps(input, check, taps, {
+                        call: (name, fields) => call(target.sessionId, name, fields),
+                        platform, keyboard, diagnostic: message => context.diagnostic(message),
+                    })
                     if (keyboard) {
                         const { checkKeyboard, firstIOSRead } = await import('./fixtures/fleet-input/keyboard.mjs')
                         if (iosFrame) {
