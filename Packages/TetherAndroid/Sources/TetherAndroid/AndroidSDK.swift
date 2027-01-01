@@ -233,6 +233,13 @@ public struct AndroidSDK: Sendable, Hashable {
     }
 
     static func runningEmulators(fileManager: FileManager = .default, requireAnnouncements: Bool) -> [RunningEmulator] {
+        discoverEmulators(fileManager: fileManager, requireAnnouncements: requireAnnouncements) ?? []
+    }
+
+    /// An incomplete list cannot prove an AVD is stopped for a wipe or a new launch.
+    static func discoverEmulators(
+        fileManager: FileManager = .default, requireAnnouncements: Bool
+    ) -> [RunningEmulator]? {
         var result: [Int32: RunningEmulator] = [:]
         for directory in discoveryDirectories() {
             let files = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -247,7 +254,7 @@ public struct AndroidSDK: Sendable, Hashable {
         let listeners = EmulatorListener.unadvertised(excluding: Set(result.keys))
         // Console-only guests cannot prove which installation is running. A pinned
         // request must not contact them to disambiguate a name.
-        if requireAnnouncements && !listeners.isEmpty { return [] }
+        if requireAnnouncements && !listeners.isEmpty { return nil }
         return runningEmulators(announced: Array(result.values), listeners: listeners, avdName: EmulatorConsole.avdName(port:))
     }
 

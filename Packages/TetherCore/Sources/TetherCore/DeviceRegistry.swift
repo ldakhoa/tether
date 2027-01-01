@@ -1,6 +1,17 @@
 import Foundation
 import Synchronization
 
+/// The registry may be waiting for approval or closing a session while a
+/// different AVD takes the same name. Backends check this selection against
+/// the installed device at the operation itself, even without another listing.
+public struct EmulatorSelection: Sendable {
+    public let id: DeviceID
+    public let generation: String?
+
+    @TaskLocal static var selected: EmulatorSelection?
+    public static var current: EmulatorSelection? { selected }
+}
+
 public protocol DeviceLifecycleObserver: AnyObject, Sendable {
     func devicesChanged(_ devices: [DeviceDescriptor], closing: DeviceID?)
     /// Called before a new inventory can expose the same ID for another guest.
@@ -66,6 +77,13 @@ public actor DeviceRegistry {
         let backendID: String
         let kind: DeviceKind
         let emulatorGeneration: String?
+
+        func selection(reviewed: Bool) -> EmulatorSelection? {
+            // A reviewed request with no proof must fail closed in the Android
+            // backend. An ordinary, unreviewed console-only guest has no generation.
+            guard kind == .emulator, reviewed || emulatorGeneration != nil else { return nil }
+            return EmulatorSelection(id: DeviceID(id), generation: emulatorGeneration)
+        }
 
         init(_ device: DeviceDescriptor) {
             id = device.id.rawValue
@@ -400,8 +418,11 @@ public actor DeviceRegistry {
             capacity.giveBack(id.rawValue, token: place)
         }
         let began = ContinuousClock.now
+        let selection = exactPresence(id)?.selection(reviewed: reviewRegistration != nil)
         do {
-            try await owner.boot(id, options: options)
+            try await EmulatorSelection.$selected.withValue(selection) {
+                try await owner.boot(id, options: options)
+            }
         } catch {
             // A start that ran out of the time set for it ends in a known state. A device that
             // already ran, or that someone else was starting, is not this start's to stop.
@@ -412,7 +433,9 @@ public actor DeviceRegistry {
             if device?.state == .shutdown, let limit, Self.ranOut(error, after: .now - began, of: limit),
                reviewRegistration == nil || exactPresence(id)?.reviewID == reviewRegistration {
                 let stop = stops.begin(key, .startFailed)
-                try? await owner.shutdown(id)
+                try? await EmulatorSelection.$selected.withValue(selection) {
+                    try await owner.shutdown(id)
+                }
                 stops.end(key, stop, settles: true)
             }
             if case DeviceError.operationFailed(DeviceError.serviceTierNotConfirmed) = error,
@@ -518,7 +541,10 @@ public actor DeviceRegistry {
         }
         let asked = stops.begin(key, DeviceStopReason.current)
         defer { stops.end(key, asked, settles: true) }
-        try await operation(owner)
+        let selection = original.selection(reviewed: reviewRegistration != nil || token != nil)
+        try await EmulatorSelection.$selected.withValue(selection) {
+            try await operation(owner)
+        }
         await refreshAfterChange()
     }
 

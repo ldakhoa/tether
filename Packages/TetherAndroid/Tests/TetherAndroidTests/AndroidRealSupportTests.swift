@@ -755,6 +755,63 @@ struct AndroidAVDCreationTests {
         #expect(!cold.contains("-no-snapshot") && !cold.contains("-no-snapshot-save") && !cold.contains("-wipe-data"))
     }
 
+    @Test func anApprovedEraseCannotFollowTheNameToAnotherAVDWithoutARefresh() async throws {
+        let (sdk, base) = try makeSDK()
+        let files = FileManager.default
+        defer { try? files.removeItem(at: base) }
+        let backend = AndroidBackend(sdk: sdk)
+        let image = try #require(try await backend.catalog().runtimes.first)
+        let created = try await backend.createDevice(
+            name: "TetherTest Reviewed", templateID: "pixel-9", runtimeID: image.id)
+        let id = created.id
+        let registry = DeviceRegistry(backends: [backend])
+        _ = await registry.refresh()
+        let approved = try #require(await registry.reviewDevices().first { $0.device.id == id })
+        #expect(approved.device.state == .shutdown)
+        let generation = try #require(approved.device.emulatorGeneration)
+        let folder = sdk.avdHome.appending(path: "TetherTest_Reviewed.avd")
+        let old = base.appending(path: "original.avd")
+        let data = folder.appending(path: "userdata-qemu.img")
+        try Data("original".utf8).write(to: data)
+
+        // The user is answering the prompt. The pointer, name and config
+        // stay identical, and the registry receives no new inventory.
+        try files.moveItem(at: folder, to: old)
+        try files.copyItem(at: old, to: folder)
+        try Data("replacement".utf8).write(to: data)
+        #expect(AVD.generation(of: folder) != generation)
+        #expect(approved.current())
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.wipeDeviceData(id, reviewRegistration: approved.registration)
+        }
+        #expect(try Data(contentsOf: data) == Data("replacement".utf8))
+        #expect(approved.current())
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.deleteDevice(id, reviewRegistration: approved.registration)
+        }
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.shutdown(id, reviewRegistration: approved.registration)
+        }
+        #expect(approved.current())
+        // Failure recovery must not boot the replacement either. The fixture
+        // SDK has no executable emulator.
+        await #expect(throws: DeviceError.deviceNotFound(id.rawValue)) {
+            try await registry.boot(id, reviewRegistration: approved.registration)
+        }
+        #expect(try Data(contentsOf: data) == Data("replacement".utf8))
+        #expect(try Data(contentsOf: old.appending(path: "userdata-qemu.img")) == Data("original".utf8))
+
+        _ = await registry.refresh()
+        let fresh = try #require(await registry.reviewDevices().first { $0.device.id == id })
+        #expect(fresh.registration != approved.registration)
+        try await registry.wipeDeviceData(id, reviewRegistration: fresh.registration)
+        #expect(!files.fileExists(atPath: data.path))
+        #expect(files.fileExists(atPath: folder.appending(path: "config.ini").path))
+        try await registry.deleteDevice(id, reviewRegistration: fresh.registration)
+        #expect(!files.fileExists(atPath: folder.path))
+        #expect(try Data(contentsOf: old.appending(path: "userdata-qemu.img")) == Data("original".utf8))
+    }
+
     @Test func wipingRemovesTheDataImagesAndSnapshotsAndNothingElse() async throws {
         let (sdk, base) = try makeSDK()
         defer { try? FileManager.default.removeItem(at: base) }

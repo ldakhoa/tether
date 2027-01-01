@@ -352,6 +352,43 @@ public final class AndroidBackend: DeviceBackend {
 
     // MARK: Booting
 
+    /// A cached registry entry is insufficient after an approval or a wait.
+    /// Resolve the pointer again and check the installation before any effect.
+    private func selectedAVD(_ id: DeviceID, in sdk: AndroidSDK) throws -> AVD {
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        if let selection = EmulatorSelection.current {
+            guard selection.id.rawValue.utf8.elementsEqual(id.rawValue.utf8),
+                  avd.name.utf8.elementsEqual(id.rawValue.utf8),
+                  let expected = selection.generation, !expected.isEmpty,
+                  AVD.generation(of: avd.folderURL) == expected else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+        }
+        return avd
+    }
+
+    /// An unannounced guest cannot prove either that it is the target or
+    /// that the target is stopped. Never probe its console to decide.
+    private func lifecycleEmulators(_ id: DeviceID) throws -> [RunningEmulator] {
+        guard let selection = EmulatorSelection.current else { return AndroidSDK.runningEmulators() }
+        _ = try selectedAVD(id, in: sdkOrThrow())
+        guard let running = AndroidSDK.discoverEmulators(requireAnnouncements: true) else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
+        let matches = running.filter { $0.avdName == id.rawValue }
+        guard matches.count <= 1, matches.allSatisfy({ $0.avdGeneration == selection.generation }) else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
+        return running
+    }
+
+    private func verifyTarget(_ emulator: RunningEmulator, for id: DeviceID) throws {
+        guard EmulatorSelection.current != nil else { return }
+        guard emulator.avdName == id.rawValue, try lifecycleEmulators(id).contains(emulator) else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
+    }
+
     public func boot(_ id: DeviceID) async throws {
         try await boot(id, options: BootOptions())
     }
@@ -379,16 +416,17 @@ public final class AndroidBackend: DeviceBackend {
         timeout: Duration = .seconds(300)
     ) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        let avd = try selectedAVD(id, in: sdk)
         if state.withLock({ $0.copying.contains(avd.name) }) {
             throw DeviceError.operationFailed("\(avd.displayName) is being duplicated. Start it once the copy is done.")
         }
-        let emulators = AndroidSDK.runningEmulators()
+        let emulators = try lifecycleEmulators(id)
         if let running = emulators.first(where: { $0.avdName == avd.name }) {
             if coldBoot {
                 throw DeviceError.operationFailed("\(avd.displayName) is already running. Shut it down first to start it with a cold boot.")
             }
             try await waitUntilBooted(running, name: avd.displayName, timeout: timeout) {
+                try verifyTarget(running, for: id)
                 try await AndroidServiceTiers.check(services, over: $0)
             }
             return
@@ -437,15 +475,21 @@ public final class AndroidBackend: DeviceBackend {
                 throw DeviceError.operationFailed("The emulator for \(avd.displayName) stopped while starting: \(Self.logTail(port: port))")
             }
             if ContinuousClock.now > deadline { throw DeviceError.timedOut("\(avd.displayName) to start") }
-            running = AndroidSDK.runningEmulators().first { $0.processID == process.processIdentifier }
+            // Its console may start listening just before its announcement.
+            // Do not mistake that window for an unrelated running device.
+            running = AndroidSDK.runningEmulators(requireAnnouncements: EmulatorSelection.current != nil)
+                .first { $0.processID == process.processIdentifier }
             if running == nil { try await Task.sleep(for: .milliseconds(500)) }
         }
-        let processID = running!.processID
-        try await waitUntilBooted(running!, name: avd.displayName, timeout: deadline - ContinuousClock.now) { adb in
+        guard let running else { throw DeviceError.deviceNotFound(id.rawValue) }
+        try verifyTarget(running, for: id)
+        let processID = running.processID
+        try await waitUntilBooted(running, name: avd.displayName, timeout: deadline - ContinuousClock.now) { adb in
+            try verifyTarget(running, for: id)
             let tier = try await AndroidServiceTiers.prepare(services, over: adb)
             self.state.withLock { $0.tiers[processID] = tier }
         }
-        if idleExit { try owner.verify(running!) }
+        if idleExit { try owner.verify(running) }
         ready = true
     }
 
@@ -526,6 +570,7 @@ public final class AndroidBackend: DeviceBackend {
         process.standardOutput = handle
         process.standardError = handle
         process.standardInput = FileHandle.nullDevice
+        _ = try selectedAVD(DeviceID(avd.name), in: sdk)
         do {
             try process.run()
         } catch {
@@ -616,17 +661,20 @@ public final class AndroidBackend: DeviceBackend {
 
     public func shutdown(_ id: DeviceID) async throws {
         guard !DedicatedEmulator.isWorkerName(id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
-        guard let emulator = AndroidSDK.runningEmulators().first(where: { $0.avdName == id.rawValue }) else { return }
+        guard let emulator = try lifecycleEmulators(id).first(where: { $0.avdName == id.rawValue }) else { return }
         // The console's "kill" lets the emulator save its state and exit; SIGTERM is the fallback.
         if let console = try? EmulatorConsole(port: emulator.consolePort) {
+            defer { console.close() }
+            try verifyTarget(emulator, for: id)
             _ = try? await console.commandAsync("kill")
-            console.close()
         } else {
+            try verifyTarget(emulator, for: id)
             kill(emulator.processID, SIGTERM)
         }
         let deadline = ContinuousClock.now + .seconds(60)
         while kill(emulator.processID, 0) == 0 {
             if ContinuousClock.now > deadline {
+                try verifyTarget(emulator, for: id)
                 kill(emulator.processID, SIGTERM)
                 throw DeviceError.timedOut("the emulator to stop")
             }
@@ -885,17 +933,38 @@ public final class AndroidBackend: DeviceBackend {
     /// Removes the AVD's `<name>.ini` and the `.avd` folder it points to, and nothing else.
     public func deleteDevice(_ id: DeviceID) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        let avd = try selectedAVD(id, in: sdk)
         if state.withLock({ $0.copying.contains(avd.name) }) {
             throw DeviceError.operationFailed("\(avd.displayName) is being duplicated. Delete it once the copy is done.")
         }
-        if AndroidSDK.runningEmulators().contains(where: { $0.avdName == avd.name }) {
+        if try lifecycleEmulators(id).contains(where: { $0.avdName == avd.name }) {
             try await shutdown(id)
+        }
+        try checkStopped(avd, before: "deleting it")
+        guard try selectedAVD(id, in: sdk).folderURL == avd.folderURL else {
+            throw DeviceError.deviceNotFound(id.rawValue)
         }
         guard avd.folderURL.pathExtension == "avd" else {
             throw DeviceError.operationFailed("\(avd.name)'s folder is not an .avd folder; not deleting it.")
         }
+        // Removing the disk can take time. A new pointer written in that
+        // interval belongs to the replacement, even if the name is identical.
+        let pointer = try FileHandle(forReadingFrom: avd.iniURL)
+        defer { try? pointer.close() }
+        var before = stat()
+        guard fstat(pointer.fileDescriptor, &before) == 0 else { throw DeviceError.deviceNotFound(id.rawValue) }
+        let contents = try pointer.readToEnd()
+        func checkPointer() throws {
+            var now = stat()
+            guard lstat(avd.iniURL.path, &now) == 0, before.st_dev == now.st_dev, before.st_ino == now.st_ino,
+                  try Data(contentsOf: avd.iniURL) == contents else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+        }
+        try checkPointer()
+        _ = try selectedAVD(id, in: sdk)
         try FileManager.default.removeItem(at: avd.folderURL)
+        try checkPointer()
         try FileManager.default.removeItem(at: avd.iniURL)
     }
 
@@ -906,18 +975,17 @@ public final class AndroidBackend: DeviceBackend {
     /// folder and any SD card stay. Refused while the emulator runs.
     public func wipeDeviceData(_ id: DeviceID) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
-        if AndroidSDK.runningEmulators().contains(where: { $0.avdName == avd.name })
-            || state.withLock({ $0.booting[avd.name] != nil })
-        {
-            throw DeviceError.operationFailed("\(avd.displayName) is running. Shut it down before wiping its data.")
-        }
+        let avd = try selectedAVD(id, in: sdk)
+        try checkStopped(avd, before: "wiping its data")
         guard avd.folderURL.pathExtension == "avd" else {
             throw DeviceError.operationFailed("\(avd.name)'s folder is not an .avd folder; not wiping it.")
         }
         let fileManager = FileManager.default
-        let names = (try? fileManager.contentsOfDirectory(atPath: avd.folderURL.path)) ?? []
+        let names = try fileManager.contentsOfDirectory(atPath: avd.folderURL.path)
         for name in AndroidAVDFiles.wipedFiles(in: names) {
+            guard try selectedAVD(id, in: sdk).folderURL == avd.folderURL else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
             do {
                 try fileManager.removeItem(at: avd.folderURL.appending(path: name))
             } catch {
@@ -928,7 +996,7 @@ public final class AndroidBackend: DeviceBackend {
 
     /// Refuses an AVD that is running, starting or being copied: its files are in use.
     private func checkStopped(_ avd: AVD, before action: String, allowingCopy: Bool = false) throws {
-        let isRunning = AndroidSDK.runningEmulators().contains { $0.avdName == avd.name }
+        let isRunning = try lifecycleEmulators(DeviceID(avd.name)).contains { $0.avdName == avd.name }
         let (isStarting, isCopying) = state.withLock { ($0.booting[avd.name] != nil, $0.copying.contains(avd.name)) }
         if let refusal = Self.busyRefusal(
             name: avd.displayName, action: action, isRunning: isRunning || isStarting, isCopying: isCopying && !allowingCopy)
