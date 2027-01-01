@@ -87,7 +87,7 @@ interface CanvasPanelProps {
   capturesKeyboard: boolean;
   bootingIds: ReadonlySet<string>;
   shuttingDownIds: ReadonlySet<string>;
-  stoppedMirrorId: string | null;
+  stoppedMirrorIds: ReadonlySet<string>;
   stageMode: StageMode;
   /** The device photos and videos dropped on the canvas go to: the selected one, when it takes them. */
   mediaDeviceId: string | null;
@@ -507,7 +507,7 @@ export function CanvasPanel(props: CanvasPanelProps) {
               capturesKeyboard={props.capturesKeyboard && member.id === selectedId}
               booting={props.bootingIds.has(member.id)}
               shuttingDown={props.shuttingDownIds.has(member.id)}
-              mirrorStopped={props.stoppedMirrorId === member.id}
+              mirrorStopped={props.stoppedMirrorIds.has(member.id)}
               inspecting={member.id === selectedId && props.stageMode === 'inspect'}
               held={member.id === selectedId && props.stageMode !== null}
               unlockButton={member.id === selectedId && props.stageMode === null ? props.unlockButton : null}

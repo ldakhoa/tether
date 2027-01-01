@@ -804,7 +804,8 @@ offered. Control setup is available on the standalone page as described above.
 - **Open in New Window**, for a running device: a second window of the page opens with that device
   selected and mirroring. **Reconnect** and **Stop Mirroring** for the device being mirrored; Stop
   Mirroring stops the picture and leaves the device running, and **Start Mirroring** in its place
-  brings it back.
+  brings it back. A browser remembers this for each real device, so it stays stopped after the page
+  is loaded again; a simulator or emulator stays stopped only while the page is open.
 - **Copy UDID**, **Copy AVD Name** or **Copy ADB Serial**, onto the browser's own clipboard.
 - For a shut-down Apple simulator, **Duplicate…** copies the simulator and its data.
 - For a simulator or an Android emulator: **Rename…**, running or not; **Edit…**, **Duplicate…**

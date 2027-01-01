@@ -221,7 +221,7 @@ export function takeControlStreamStep({
   gridActive,
   canvasActive,
   selectedId,
-  stoppedMirrorId,
+  mirrorStopped,
   cycling,
   mainMirror,
   hasCanvasEngine,
@@ -232,14 +232,14 @@ export function takeControlStreamStep({
   gridActive: boolean;
   canvasActive: boolean;
   selectedId: string | null;
-  stoppedMirrorId: string | null;
+  mirrorStopped: boolean;
   cycling: boolean;
   mainMirror: { deviceId: string | null; status: MirrorStatus } | null;
   hasCanvasEngine: boolean;
   endedStream?: boolean;
 }): TakeControlStreamStep {
   const mainEndedHere = mainMirror?.deviceId === deviceId && mainMirror.status === 'ended';
-  if (deviceState !== 'booted' || cycling || stoppedMirrorId === deviceId) {
+  if (deviceState !== 'booted' || cycling || mirrorStopped) {
     return { main: 'leave', canvasId: null, clearEndedStream: false };
   }
   if (gridActive) {
