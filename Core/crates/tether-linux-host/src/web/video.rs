@@ -22,6 +22,7 @@ struct Output {
     sequence: std::sync::atomic::AtomicU64,
     send: mpsc::Sender<Event>,
     stop: CancellationToken,
+    ended: CancellationToken,
 }
 
 fn orientation(turn: DeviceOrientation) -> Orientation {
@@ -48,6 +49,7 @@ impl Sink for Output {
         self.required(Event::Turn(self.stream, orientation(turn)));
     }
     fn end(&self) {
+        self.ended.cancel();
         self.required(Event::End(self.stream));
     }
     fn picture(&self, _: bool, _: u64, data: &[u8]) {
@@ -67,8 +69,52 @@ impl Sink for Output {
     }
 }
 
-pub struct Mirror {
+/// Only the continuous emulator session that produced a screen authorizes
+/// an upload. A resize needs new geometry for gestures, even on that session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recipient {
     pub id: String,
+    pub registration: String,
+}
+
+pub struct Screen {
+    pub recipient: Recipient,
+    ready: bool,
+    ended: CancellationToken,
+}
+
+impl Screen {
+    pub fn new(id: String, registration: String, ended: CancellationToken) -> Self {
+        Self {
+            recipient: Recipient { id, registration },
+            ready: false,
+            ended,
+        }
+    }
+
+    pub fn resize_from(&mut self, previous: &Self) -> bool {
+        if self.recipient != previous.recipient || previous.ended.is_cancelled() {
+            return false;
+        }
+        self.ready = previous.ready;
+        true
+    }
+
+    pub fn started(&mut self) {
+        self.ready = true;
+    }
+
+    pub fn authorized(&self, registration: &str) -> Option<&Recipient> {
+        (self.ready
+            && !self.ended.is_cancelled()
+            && !registration.is_empty()
+            && self.recipient.registration == registration)
+            .then_some(&self.recipient)
+    }
+}
+
+pub struct Mirror {
+    pub screen: Screen,
     pub pending: Option<u32>,
     pub shape: Option<Shape>,
     pub stream: pictures::Stream,
@@ -89,7 +135,10 @@ impl Mirror {
         }
         let id = request.device_id;
         let session = host.session_now(&id).ok()?;
+        let ended = stop.child_token();
+        let screen = Screen::new(id, session.registration().to_owned(), ended.clone());
         let output = Output {
+            ended,
             stream,
             send,
             stop,
@@ -106,7 +155,7 @@ impl Mirror {
         .await
         .ok()?;
         Some(Self {
-            id,
+            screen,
             pending: Some(request_id),
             shape: None,
             stream,
@@ -114,10 +163,11 @@ impl Mirror {
     }
 
     pub fn format(&mut self, stream_id: u32, shape: Shape) -> HostMessage {
+        self.screen.started();
         self.shape = Some(shape);
         let info = StreamInfo {
             stream_id,
-            device_id: self.id.clone(),
+            device_id: self.screen.recipient.id.clone(),
             codec: VideoCodec::Mjpeg,
             width: shape.width,
             height: shape.height,

@@ -1,7 +1,8 @@
 //! A single bounded, contiguous upload to one named slot. Never use a supplied path.
+use super::video::Recipient;
 use std::{io::Write, path::Path};
 pub struct Upload {
-    pub id: String,
+    pub recipient: Recipient,
     name: String,
     total: u32,
     received: u32,
@@ -11,12 +12,13 @@ impl Upload {
     pub fn append(
         slot: &mut Option<Self>,
         folder: &Path,
-        id: &str,
+        recipient: &Recipient,
         name: String,
         total: u32,
         offset: u32,
         data: Vec<u8>,
     ) -> Result<Option<Self>, ()> {
+        let previous = slot.take();
         if !name.ends_with(".apk")
             || name.len() > 255
             || name.contains(['/', char::from(92)])
@@ -27,12 +29,17 @@ impl Upload {
         {
             return Err(());
         }
-        let mut upload = match slot.take() {
-            Some(u) if u.id == id && u.name == name && u.total == total && u.received == offset => {
+        let mut upload = match previous {
+            Some(u)
+                if &u.recipient == recipient
+                    && u.name == name
+                    && u.total == total
+                    && u.received == offset =>
+            {
                 u
             }
             None if offset == 0 => Self {
-                id: id.into(),
+                recipient: recipient.clone(),
                 name,
                 total,
                 received: 0,
@@ -61,7 +68,55 @@ impl Upload {
 
 #[cfg(test)]
 mod tests {
+    use super::super::video::Screen;
     use super::*;
+    use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn a_resize_keeps_only_the_original_running_emulators_upload() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut slot = None;
+        let mut chunk = |screen: &Screen, live: &str, offset| {
+            Upload::append(
+                &mut slot,
+                folder.path(),
+                screen.authorized(live).ok_or(())?,
+                "fixture.apk".into(),
+                3,
+                offset,
+                vec![offset as u8],
+            )
+        };
+        let screen =
+            |registration: &str, stop| Screen::new("slot".into(), registration.into(), stop);
+        let stop = CancellationToken::new();
+        let mut first = screen("one", stop.child_token());
+        assert!(chunk(&first, "one", 0).is_err());
+        first.started();
+        assert!(chunk(&first, "one", 0).unwrap().is_none());
+        let mut pending = screen("one", stop.child_token());
+        assert!(pending.resize_from(&first));
+        assert!(chunk(&pending, "one", 1).unwrap().is_none());
+        let mut resized = screen("one", stop.child_token());
+        assert!(resized.resize_from(&pending));
+        let full = chunk(&resized, "one", 2).unwrap().unwrap();
+        assert_eq!(std::fs::read(full.path()).unwrap(), [0, 1, 2]);
+        assert!(chunk(&resized, "one", 2).is_err());
+        assert!(chunk(&resized, "two", 0).is_err());
+        assert!(chunk(&resized, "one", 0).unwrap().is_none());
+        let mut replacement = screen("two", stop.child_token());
+        assert!(!replacement.resize_from(&resized));
+        assert!(replacement.authorized("two").is_none());
+        replacement.started();
+        assert!(chunk(&replacement, "two", 1).is_err());
+        assert!(chunk(&resized, "one", 1).is_err());
+        stop.cancel();
+        assert!(chunk(&resized, "one", 0).is_err());
+        assert!(!screen("one", CancellationToken::new()).resize_from(&resized));
+        drop(full);
+        assert_eq!(folder.path().read_dir().unwrap().count(), 0);
+    }
+
     #[test]
     fn chunks_cannot_change_target_or_skip_bytes() {
         let folder = tempfile::tempdir().unwrap();
@@ -70,7 +125,10 @@ mod tests {
             Upload::append(
                 &mut slot,
                 folder.path(),
-                id,
+                &Recipient {
+                    id: id.into(),
+                    registration: "initial".into(),
+                },
                 name.to_owned(),
                 2,
                 offset,

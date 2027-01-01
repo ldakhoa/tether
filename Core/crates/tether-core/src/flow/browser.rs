@@ -25,17 +25,30 @@ struct Request {
     mode: Mode,
     step: Value,
     input: Option<String>,
+    registration: Option<String>,
+}
+
+struct Replay {
+    mode: Mode,
+    step: Step,
+    input: Option<String>,
+    registration: Option<String>,
 }
 
 fn invalid() -> ToolFailure {
     ToolFailure::Invalid("This step cannot be replayed in the browser.".into())
 }
 
-fn parse(arguments: &str) -> Result<(Mode, Step, Option<String>), ToolFailure> {
+fn parse(arguments: &str) -> Result<Replay, ToolFailure> {
     if arguments.len() > 64 * 1024 {
         return Err(invalid());
     }
-    let Request { mode, step, input } = serde_json::from_str(arguments).map_err(|_| invalid())?;
+    let Request {
+        mode,
+        step,
+        input,
+        registration,
+    } = serde_json::from_str(arguments).map_err(|_| invalid())?;
     if step.to_string().contains("${") {
         return Err(invalid());
     }
@@ -111,12 +124,18 @@ fn parse(arguments: &str) -> Result<(Mode, Step, Option<String>), ToolFailure> {
     {
         return Err(invalid());
     }
-    Ok((mode, parsed, input))
+    Ok(Replay {
+        mode,
+        step: parsed,
+        input,
+        registration,
+    })
 }
 
 struct Lease {
     host: Arc<ToolHost>,
     device: String,
+    registration: Option<String>,
     cancel: CancellationToken,
     permitted: Box<dyn Fn() -> bool + Send + Sync>,
 }
@@ -132,6 +151,8 @@ impl DeviceHolds for Lease {
     async fn agent_call(&self, device_id: &str) -> Result<(), String> {
         if device_id == self.device
             && self.active()
+            && (self.registration.is_none()
+                || self.host.registry.device_registration(device_id).await == self.registration)
             && self
                 .host
                 .registry
@@ -194,10 +215,16 @@ impl Driver for Browser {
         }
         args["device"] = json!(self.lease.device);
         let token = self.lease.cancel.clone();
-        let result = tokio::runtime::Handle::current().block_on(with_cancellation(
-            token,
-            self.session.call(tool.name(), args.as_object().unwrap()),
-        ));
+        // spawn_blocking doesn't inherit the page's task-local recipient.
+        let call = self.session.call(tool.name(), args.as_object().unwrap());
+        let result = tokio::runtime::Handle::current().block_on(with_cancellation(token, async {
+            match &self.lease.registration {
+                Some(registration) => {
+                    crate::device::with_registration(&self.lease.device, registration, call).await
+                }
+                None => call.await,
+            }
+        }));
         if tool == Tool::ClearAppData {
             return match result {
                 Ok(output) if !output.is_error => Ok(output.joined_text()),
@@ -236,7 +263,18 @@ pub async fn replay(
     cancel: CancellationToken,
     permitted: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<ToolOutput, ToolFailure> {
-    let (mode, step, input) = parse(&arguments)?;
+    let Replay {
+        mode,
+        step,
+        input,
+        mut registration,
+    } = parse(&arguments)?;
+    if let Some((id, pinned)) = crate::device::recipient() {
+        if id != device || registration.as_ref().is_some_and(|value| value != &pinned) {
+            return Err(invalid());
+        }
+        registration = Some(pinned);
+    }
     let timeout_seconds = if mode != Mode::Check && step.name == "clear_state" {
         175
     } else {
@@ -246,6 +284,7 @@ pub async fn replay(
     let lease = Arc::new(Lease {
         host: host.clone(),
         device: device.clone(),
+        registration,
         cancel: cancel.clone(),
         permitted: Box::new(permitted),
     });

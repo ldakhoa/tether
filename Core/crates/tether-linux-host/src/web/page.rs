@@ -1,6 +1,7 @@
 use super::{
     Site,
     control::Browser,
+    touches::Touches,
     upload::Upload,
     video::{self, Event, Mirror},
 };
@@ -62,7 +63,8 @@ pub struct Page {
     stop: CancellationToken,
     started: Instant,
     interval: Interval,
-    listed: Option<Vec<RemoteDevice>>,
+    version: u16,
+    listed: Option<Vec<RegisteredRemoteDevice>>,
     next_id: u32,
     video: mpsc::Sender<Event>,
     events: mpsc::Receiver<Event>,
@@ -70,7 +72,7 @@ pub struct Page {
     upload: Option<Upload>,
     jobs: HashMap<u32, Job>,
     tasks: JoinSet<(u32, ReplyResult)>,
-    _browser: Browser,
+    touches: Touches,
 }
 
 impl Drop for Page {
@@ -80,13 +82,14 @@ impl Drop for Page {
 }
 
 impl Page {
-    pub fn new(site: Arc<Site>, browser: Browser) -> Self {
+    pub fn new(site: Arc<Site>, browser: Browser, version: u16) -> Self {
         let (video, events) = mpsc::channel(12);
         let mut interval = tokio::time::interval(Duration::from_millis(800));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         Self {
             site,
-            _browser: browser,
+            touches: Touches::new(browser),
+            version,
             interval,
             listed: None,
             next_id: 1,
@@ -101,7 +104,7 @@ impl Page {
         }
     }
 
-    async fn devices(&self) -> Vec<RemoteDevice> {
+    async fn devices(&self) -> Vec<RegisteredRemoteDevice> {
         let mut devices = vec![];
         for (id, host) in &self.site.devices {
             if let Some(d) = host
@@ -111,27 +114,45 @@ impl Page {
                 .into_iter()
                 .find(|d| &d.id == id)
             {
-                devices.push(RemoteDevice {
-                    id: d.id,
-                    name: d.name,
-                    os_version: d.os_version,
-                    model_name: d.model_name,
-                    kind: DeviceKind::Emulator,
-                    platform: DevicePlatform::Android,
-                    can_boot: true,
-                    unavailability_reason: d.unavailability_reason,
-                    state: match d.state {
-                        model::DeviceState::Booted => DeviceState::Booted,
-                        model::DeviceState::Booting => DeviceState::Booting,
-                        model::DeviceState::ShuttingDown => DeviceState::ShuttingDown,
-                        model::DeviceState::Shutdown => DeviceState::Shutdown,
-                        model::DeviceState::Unavailable => DeviceState::Unavailable,
+                let registration_id = host
+                    .session_now(id)
+                    .map(|s| s.registration().to_owned())
+                    .unwrap_or_default();
+                devices.push(RegisteredRemoteDevice {
+                    registration_id,
+                    device: RemoteDevice {
+                        id: d.id,
+                        name: d.name,
+                        os_version: d.os_version,
+                        model_name: d.model_name,
+                        kind: DeviceKind::Emulator,
+                        platform: DevicePlatform::Android,
+                        can_boot: true,
+                        unavailability_reason: d.unavailability_reason,
+                        state: match d.state {
+                            model::DeviceState::Booted => DeviceState::Booted,
+                            model::DeviceState::Booting => DeviceState::Booting,
+                            model::DeviceState::ShuttingDown => DeviceState::ShuttingDown,
+                            model::DeviceState::Shutdown => DeviceState::Shutdown,
+                            model::DeviceState::Unavailable => DeviceState::Unavailable,
+                        },
                     },
                 });
             }
         }
-        devices.sort_by(|a, b| a.id.cmp(&b.id));
+        devices.sort_by(|a, b| a.device.id.cmp(&b.device.id));
         devices
+    }
+
+    fn inventory(&mut self, devices: Vec<RegisteredRemoteDevice>) -> H {
+        self.listed = Some(devices.clone());
+        if self.version >= 16 {
+            H::RegisteredDevices { devices }
+        } else {
+            H::Devices {
+                devices: devices.into_iter().map(|row| row.device).collect(),
+            }
+        }
     }
 
     pub async fn next(&mut self) -> Option<H> {
@@ -141,8 +162,7 @@ impl Page {
                 _ = self.interval.tick(), if self.listed.is_some() => {
                     let devices = self.devices().await;
                     if self.listed.as_ref() != Some(&devices) {
-                        self.listed = Some(devices.clone());
-                        return Some(H::Devices { devices });
+                        return Some(self.inventory(devices));
                     }
                 }
                 result = self.tasks.join_next(), if !self.tasks.is_empty() => {
@@ -173,7 +193,7 @@ impl Page {
             }
             Event::End(stream_id) => {
                 let mirror = self.mirrors.remove(&stream_id)?;
-                self.cancel(&mirror.id);
+                self.cancel(&mirror.screen.recipient.id);
                 if let Some(request) = mirror.pending {
                     return Some(reply(request, failed("The screen did not start.")));
                 }
@@ -186,7 +206,8 @@ impl Page {
     }
 
     fn cancel(&mut self, id: &str) {
-        if self.upload.as_ref().is_some_and(|u| u.id == id) {
+        self.touches.cancel(id);
+        if self.upload.as_ref().is_some_and(|u| u.recipient.id == id) {
             self.upload = None;
         }
         for job in self.jobs.values().filter(|j| j.device == id) {
@@ -194,8 +215,19 @@ impl Page {
         }
     }
 
-    fn shape(&self, id: &str) -> Option<tether_android_host::pictures::Shape> {
-        self.mirrors.values().find(|m| m.id == id)?.shape
+    /// Always re-read the live session. A reused slot or a queued stream end
+    /// must not inherit a previous page's screen, file or authorization.
+    fn live(
+        &self,
+        id: &str,
+    ) -> Option<(&Mirror, Arc<tether_android_host::session::AndroidSession>)> {
+        let mirror = self
+            .mirrors
+            .values()
+            .find(|m| m.screen.recipient.id == id)?;
+        let session = self.site.devices.get(id)?.session_now(id).ok()?;
+        mirror.screen.authorized(session.registration())?;
+        Some((mirror, session))
     }
 
     fn tools(&self) -> Vec<RemoteTool> {
@@ -225,10 +257,18 @@ impl Page {
         args: String,
         file: Option<Upload>,
     ) -> Option<H> {
-        if self.shape(&device).is_none()
-            || self.jobs.contains_key(&request)
-            || self.jobs.values().any(|j| j.device == device)
-        {
+        let recipient = self.live(&device).and_then(|(mirror, _)| {
+            let recipient = &mirror.screen.recipient;
+            let allowed = match &file {
+                Some(upload) => upload.recipient == *recipient && kind == INSTALL,
+                None => mirror.shape.is_some() && kind != INSTALL,
+            };
+            allowed.then(|| recipient.clone())
+        });
+        let Some(recipient) = recipient else {
+            return Some(reply(request, failed("Open the current device screen.")));
+        };
+        if self.jobs.contains_key(&request) || self.jobs.values().any(|j| j.device == device) {
             return Some(reply(
                 request,
                 failed("Open this device and wait for its current operation."),
@@ -245,20 +285,26 @@ impl Page {
             },
         );
         self.tasks.spawn(async move {
-            let answer = execute(host, device, kind, args, file, cancel).await;
+            let call = execute(host, device, kind, args, file, cancel);
+            let answer = tether_core::device::with_registration(
+                &recipient.id,
+                &recipient.registration,
+                call,
+            )
+            .await;
             (request, answer)
         });
         None
     }
 
     pub async fn receive(&mut self, message: C) -> Option<Option<H>> {
+        self.touches.finish_lifts().await;
         let boot = matches!(message, C::Boot { .. });
         let out = match message {
             C::Goodbye { .. } => return None,
             C::SubscribeDevices => {
                 let devices = self.devices().await;
-                self.listed = Some(devices.clone());
-                Some(H::Devices { devices })
+                Some(self.inventory(devices))
             }
             C::Ping {
                 nonce,
@@ -281,7 +327,7 @@ impl Page {
                 let stream = self.next_id;
                 self.next_id = stream.checked_add(1)?;
                 let host = self.site.devices.get(&request.device_id)?;
-                if let Some(mirror) = Mirror::open(
+                if let Some(mut mirror) = Mirror::open(
                     host,
                     request,
                     request_id,
@@ -292,7 +338,19 @@ impl Page {
                 )
                 .await
                 {
-                    self.mirrors.retain(|_, old| old.id != mirror.id);
+                    let id = mirror.screen.recipient.id.clone();
+                    if let Some(old) = self
+                        .mirrors
+                        .iter()
+                        .find(|(_, old)| old.screen.recipient.id == id)
+                        .map(|(key, _)| *key)
+                        && let Some(previous) = self.mirrors.remove(&old)
+                    {
+                        self.touches.cancel(&id);
+                        if !mirror.screen.resize_from(&previous.screen) {
+                            self.cancel(&id);
+                        }
+                    }
                     self.mirrors.insert(stream, mirror);
                     None
                 } else {
@@ -310,7 +368,7 @@ impl Page {
             }
             C::StopStream { stream_id } => {
                 if let Some(m) = self.mirrors.remove(&stream_id) {
-                    self.cancel(&m.id);
+                    self.cancel(&m.screen.recipient.id);
                 }
                 None
             }
@@ -328,6 +386,9 @@ impl Page {
                 {
                     Some(reply(request_id, failed("This device is busy.")))
                 } else {
+                    self.cancel(&device_id);
+                    self.mirrors
+                        .retain(|_, m| m.screen.recipient.id != device_id);
                     self.jobs.insert(
                         request_id,
                         Job {
@@ -359,6 +420,9 @@ impl Page {
             | C::Button { ref device_id, .. } => {
                 let id = device_id.clone();
                 let ok = self.input(&id, message).await.is_some();
+                if !ok {
+                    self.touches.cancel(&id);
+                }
                 (!ok).then_some(H::InputRefused {
                     device_id: id,
                     message: "Input stopped. Check the screen before continuing.".into(),
@@ -395,16 +459,24 @@ impl Page {
                 total_bytes,
                 data,
             } => {
-                if self.shape(&device_id).is_none() {
+                let recipient = self
+                    .live(&device_id)
+                    .filter(|_| {
+                        !self.jobs.contains_key(&request_id)
+                            && !self.jobs.values().any(|job| job.device == device_id)
+                    })
+                    .map(|(mirror, _)| mirror.screen.recipient.clone());
+                let Some(recipient) = recipient else {
+                    self.upload = None;
                     return Some(Some(reply(
                         request_id,
-                        failed("Open the receiving emulator."),
+                        failed("Open the receiving emulator and wait for its current operation."),
                     )));
-                }
+                };
                 match Upload::append(
                     &mut self.upload,
                     &self.site.scratch,
-                    &device_id,
+                    &recipient,
                     file_name,
                     total_bytes,
                     offset,
@@ -428,7 +500,11 @@ impl Page {
                 }
             }
             C::CancelAppUpload { device_id } => {
-                if self.upload.as_ref().is_some_and(|u| u.id == device_id) {
+                if self
+                    .upload
+                    .as_ref()
+                    .is_some_and(|u| u.recipient.id == device_id)
+                {
                     self.upload = None;
                 }
                 for job in self
@@ -451,13 +527,13 @@ impl Page {
         Some(out)
     }
 
-    async fn input(&self, id: &str, message: C) -> Option<()> {
-        let shape = self.shape(id)?;
-        let session = self.site.devices.get(id)?.session_now(id).ok()?;
+    async fn input(&mut self, id: &str, message: C) -> Option<()> {
+        let (mirror, session) = self.live(id)?;
+        let shape = mirror.shape?;
         match message {
             C::Touches { touches, .. } => {
                 let points = video::points(shape, &touches)?;
-                session.send_touches(&points).await.ok()
+                self.touches.send(id, session, &points).await
             }
             C::Text { text, .. } if text.len() <= 64 * 1024 => session.type_text(&text).await.ok(),
             C::Button { button, .. } => session

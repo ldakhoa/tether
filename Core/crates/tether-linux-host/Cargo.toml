@@ -31,5 +31,8 @@ tether-mcp = { path = "../tether-mcp" }
 tether-x86sim = { path = "../tether-x86sim" }
 tokio = { workspace = true, features = ["signal"] }
 
+[dev-dependencies]
+tether-core = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

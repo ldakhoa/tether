@@ -1,6 +1,7 @@
 //! Optional local page for the Android-only host. One ephemeral host identity per run.
 mod control;
 mod page;
+mod touches;
 mod upload;
 mod video;
 use super::android::Instance;
@@ -40,9 +41,9 @@ type Sockets = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 type Body = Full<Bytes>;
 type Devices = HashMap<String, Arc<AndroidHost>>;
 const TIMEOUT: Duration = Duration::from_secs(12);
-// Version 9 has authenticated direct control, MJPEG and app upload. Device sessions
-// introduced later require a host that can also offer a watch-only grant.
-const VERSION: VersionRange = VersionRange { min: 9, max: 9 };
+// Keep direct control for the one paired browser. Version 16 also carries
+// device registrations, independent of the optional shared-host session book.
+const VERSION: VersionRange = VersionRange { min: 9, max: 16 };
 
 struct Site {
     root: PathBuf,
@@ -319,8 +320,8 @@ async fn connected(mut socket: Sockets, site: Arc<Site>) -> Option<()> {
                             trusted.push(client);
                             site.gate.close();
                         }
-                        HostEvent::Established { .. } => {
-                            page = Some(page::Page::new(site.clone(), site.control.take()?));
+                        HostEvent::Established { version, .. } => {
+                            page = Some(page::Page::new(site.clone(), site.control.take()?, version));
                         }
                         HostEvent::Message(message) => {
                             if let Some(reply) = page.as_mut()?.receive(message).await? {
@@ -405,6 +406,9 @@ mod tests {
         assert!(connect("https://example.com".into()).await.is_err());
         let mut identity = None;
         for attempt in 0..2 {
+            let mut client = client.clone();
+            let expected = if attempt == 0 { 9 } else { 16 };
+            client.versions.max = expected;
             let (mut socket, _) = connect(format!("http://127.0.0.1:{port}")).await.unwrap();
             let mut wire = match identity.take() {
                 Some(paired) => ClientConnection::connect(client.clone(), paired),
@@ -430,11 +434,17 @@ mod tests {
                             identity = Some(host);
                         }
                         ClientEvent::Established { version, .. } => {
-                            assert_eq!(version, 9);
+                            assert_eq!(version, expected);
                             assert!(site.control.take().is_none());
                             wire.send(&ClientMessage::SubscribeDevices).unwrap();
                         }
                         ClientEvent::Message(HostMessage::Devices { devices }) => {
+                            assert_eq!(expected, 9);
+                            assert!(devices.is_empty());
+                            listed = true;
+                        }
+                        ClientEvent::Message(HostMessage::RegisteredDevices { devices }) => {
+                            assert_eq!(expected, 16);
                             assert!(devices.is_empty());
                             listed = true;
                         }
