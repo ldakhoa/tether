@@ -55,6 +55,7 @@ import {
 } from './lib/tools.ts';
 import { INSECURE_CONTEXT_MESSAGE, takePairingCode } from './lib/transport.ts';
 import { GridPanel } from './components/GridPanel.tsx';
+import { Comparison } from './lib/comparisonState.ts';
 import { CanvasPanel } from './components/CanvasPanel.tsx';
 import type { CanvasEngine, CanvasHandle, CanvasZoomState } from './components/CanvasPanel.tsx';
 import { useCanvasModel } from './components/canvasModel.ts';
@@ -394,6 +395,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
   const [reviewHost, setReviewHost] = useState<string | null>(null);
   /** The connected Mac's identifier, once the page knows it: the canvas is kept per Mac. */
   const [hostId, setHostId] = useState<string | null>(null);
+  const comparison = useMemo(() => new Comparison(hostId), [hostId]);
   const [devices, setDevices] = useState<Device[]>([]);
   const [devicesReady, setDevicesReady] = useState(false);
   const [chosenId, setSelectedId] = useState(() => readSelection());
@@ -3707,6 +3709,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
             />
           ) : canvasActive ? (
             <CanvasPanel
+              comparison={comparison}
               model={canvas}
               devices={devices}
               connection={connectionRef.current}

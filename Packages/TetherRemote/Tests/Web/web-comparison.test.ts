@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { compare, pin, readChecks } from '../../Web/src/lib/comparison.ts';
+import { Comparison } from '../../Web/src/lib/comparisonState.ts';
+import { compare, currentTarget, pin, readChecks } from '../../Web/src/lib/comparison.ts';
 
 const file = readFileSync(new URL('../../../../Tools/LakesideDemo/checkout.yaml', import.meta.url), 'utf8');
 const steps = readChecks(file);
 function fixture() {
   const devices = ['ios', 'android', 'other'].map(id => ({
-    id, name: id, kind: id === 'android' ? 'emulator' : 'simulator',
+    id, name: 'Test Phone', registrationId: id + '-first', kind: id === 'android' ? 'emulator' : 'simulator',
     platform: id === 'android' ? 'android' : 'ios', state: 'booted',
   }));
   const taps: string[] = [];
@@ -33,7 +34,7 @@ function fixture() {
   };
   const pair = devices.slice(0, 2).map(d => pin(link, d));
   const run = (targets = pair) => compare(link, () => devices, steps, targets, new AbortController().signal);
-  return { run, pair, flags, taps, grants, link };
+  return { run, pair, flags, taps, grants, link, devices };
 }
 
 test('every step and grant is checked before either device receives input', async () => {
@@ -59,11 +60,14 @@ test('a failed assertion can restart from the listing with only the original tar
   assert.equal(right.retry, true);
   assert.equal(left.retry, false);
   f.flags.reject = false;
-  const [next] = await f.run([right.target]);
+  const confirmed = currentTarget(right.target, f.link, f.devices);
+  assert.ok(confirmed);
+  const [next] = await f.run([confirmed]);
   assert.ok(next.results.every(r => r.status === 'passed'));
   assert.deepEqual(f.taps, ['ios', 'android', 'android']);
   f.link.config.storageKey = 'replacement';
-  await assert.rejects(f.run([right.target]));
+  await assert.rejects(f.run([confirmed]));
+  assert.equal(currentTarget(right.target, f.link, f.devices), null);
 });
 
 test('takeover stops the affected run without repeating an uncertain tap', async () => {
@@ -74,4 +78,128 @@ test('takeover stops the affected run without repeating an uncertain tap', async
   assert.ok(right.results.some(r => r.status === 'stopped'));
   assert.equal(right.retry, false);
   assert.equal(f.taps.filter(id => id === 'android').length, 1);
+});
+
+test('a comparison requires a registration and never saves a control grant in the results', async () => {
+  const f = fixture();
+  assert.throws(() => pin(f.link, { ...f.devices[0], registrationId: undefined }));
+  assert.throws(() => pin(f.link, { ...f.devices[1], registrationId: ' ' }));
+  const [left, right] = await f.run();
+  assert.equal(left.target.name, right.target.name);
+  assert.notEqual(left.target.id, right.target.id);
+  assert.equal('grant' in left.target, false);
+  assert.equal('grant' in right.target, false);
+});
+
+test('preflight and every action carry the same device registration', async () => {
+  const f = fixture();
+  const original = f.link.request;
+  const sent = [];
+  f.link.request = async build => {
+    const message = build(1);
+    const { mode, registration } = JSON.parse(message.argumentsJson);
+    sent.push([mode, message.deviceId, registration]);
+    return original(() => message);
+  };
+  await f.run();
+  assert.ok(sent.some(([mode]) => mode === 'check'));
+  assert.ok(sent.some(([mode]) => mode === 'verify'));
+  for (const [, id, registration] of sent) assert.equal(registration, id + '-first');
+});
+
+function page(f) {
+  const state = new Comparison(f.link.config.storageKey);
+  state.show(true);
+  state.choose(0, f.devices[0]);
+  state.choose(1, f.devices[1]);
+  state.edit(file);
+  return state;
+}
+
+test('reconnect retains both cards and the reviewed flow but requires fresh control and confirmation', async () => {
+  const f = fixture();
+  const state = page(f);
+  const run = (retry?, confirmation?) => state.run(f.link, () => f.devices, retry, confirmation);
+  await run();
+  const [left, right] = state.getSnapshot().attempts;
+  const before = currentTarget(right.target, f.link, f.devices);
+  f.link.isConnected = false;
+  f.grants.clear();
+  state.stop();
+  assert.equal(currentTarget(right.target, f.link, f.devices), null);
+  assert.deepEqual(state.getSnapshot().choices.map(c => c.id), ['ios', 'android']);
+  assert.equal(state.getSnapshot().source, file);
+  assert.deepEqual(state.getSnapshot().attempts, [left, right]);
+  f.link.isConnected = true;
+  assert.equal(currentTarget(right.target, f.link, f.devices), null);
+  f.grants.set('android', 'new-control');
+  await run(right, before);
+  await run(right);
+  assert.equal(currentTarget(right.target, f.link, [f.devices[0]]), null);
+  const fresh = currentTarget(right.target, f.link, f.devices);
+  assert.ok(fresh);
+  f.devices[1].registrationId = 'replacement';
+  assert.equal(currentTarget(right.target, f.link, f.devices), null);
+  await run(right, fresh);
+  f.devices[1].registrationId = 'android-first';
+  f.link.config.storageKey = 'another';
+  await run(right, fresh);
+  assert.deepEqual(f.taps, ['ios', 'android']);
+  f.link.config.storageKey = 'test-host';
+  f.flags.reject = false;
+  await Promise.all([run(right, fresh), run(right, fresh)]);
+  await run(right, fresh);
+  const attempts = state.getSnapshot().attempts;
+  assert.deepEqual(f.taps, ['ios', 'android', 'android']);
+  assert.equal(attempts.length, 3);
+  assert.equal(attempts[0], left);
+  assert.equal(attempts[1].retry, false);
+  assert.ok(attempts[2].results.every(r => r.status === 'passed'));
+});
+
+test('disconnect after a sibling finishes preserves its pass and never repeats an uncertain tap', async () => {
+  const f = fixture();
+  const state = page(f);
+  const original = f.link.request;
+  const finished = Promise.withResolvers();
+  f.link.request = async build => {
+    const message = build(1);
+    const { mode, step } = JSON.parse(message.argumentsJson);
+    const reply = await original(() => message);
+    if (mode === 'verify' && message.deviceId === 'ios' && step.visible?.label === 'You’re booked!') {
+      setImmediate(() => finished.resolve());
+    }
+    if (mode === 'verify' && message.deviceId === 'android' && step.tap) {
+      await finished.promise;
+      f.link.isConnected = false;
+      state.stop();
+      f.link.isConnected = true;
+      f.grants.set('android', 'fresh');
+    }
+    return reply;
+  };
+  await state.run(f.link, () => f.devices);
+  const [left, right] = state.getSnapshot().attempts;
+  assert.ok(left.results.every(r => r.status === 'passed'));
+  assert.equal(right.retry, false);
+  assert.deepEqual(right.results.map(r => r.status), ['passed', 'stopped', 'not reached', 'not reached']);
+  await state.run(f.link, () => f.devices);
+  assert.deepEqual(f.taps, ['ios', 'android']);
+});
+
+test('a replacement before run refuses the whole pair and a failed retry cannot be repeated', async () => {
+  const f = fixture();
+  const state = page(f);
+  f.devices[0].registrationId = 'other';
+  await state.run(f.link, () => f.devices);
+  assert.deepEqual(f.taps, []);
+  state.choose(0, f.devices[0]);
+  await state.run(f.link, () => f.devices);
+  const failure = state.getSnapshot().attempts[1];
+  const current = currentTarget(failure.target, f.link, f.devices);
+  await state.run(f.link, () => f.devices, failure, current);
+  const failedAgain = state.getSnapshot().attempts[2];
+  assert.equal(failedAgain.retry, false);
+  await state.run(f.link, () => f.devices, failedAgain, current);
+  assert.deepEqual(f.taps, ['ios', 'android', 'android']);
 });

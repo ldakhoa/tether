@@ -5,10 +5,11 @@ import type { Device } from '../types.ts';
 
 type Selector = { id: string } | { label: string; exact?: boolean; within?: number };
 type Check = { action: 'visible' | 'absent' | 'tap'; target: Selector };
-export type Target = { platform: string; id: string; name: string; grant: string; host: string; registration?: string };
+type Recipient = { platform: string; id: string; name: string; host: string; registration: string };
+export type Target = Recipient & { grant: string };
 export type Result = { status: 'passed' | 'failed' | 'not reached' | 'stopped'; ms?: number };
-export type Attempt = { target: Target; results: Result[]; retry: boolean };
-type Link = Pick<Connection, 'isConnected' | 'sessionAccess' | 'config' | 'request'>;
+export type Attempt = { target: Recipient; results: Result[]; retry: boolean };
+export type Link = Pick<Connection, 'isConnected' | 'sessionAccess' | 'config' | 'request'>;
 
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -44,18 +45,24 @@ export function virtual(device: Device) {
 export function pin(link: Link, device: Device): Target {
   const grant = link.sessionAccess?.controlKey(device.id);
   const host = link.config?.storageKey;
-  if (!virtual(device) || !link.isConnected || !grant || !host || device.state !== 'booted') {
+  if (!virtual(device) || !device.registrationId?.trim() || !link.isConnected || !grant || !host || device.state !== 'booted') {
     throw new Error('Wait for control of both running devices.');
   }
   return { platform: device.platform, id: device.id, name: device.name, grant, host, registration: device.registrationId };
 }
 
-export function sameTarget(target: Target, link: Link, devices: Device[]) {
+/** Match a result to a current registration before asking for a fresh
+ * confirmation. A new hold must never continue a step already in flight. */
+export function currentTarget(target: Recipient, link: Link, devices: Device[]): Target | null {
   const found = devices.filter(d => d.id === target.id);
-  return found.length === 1 && virtual(found[0]) && found[0].state === 'booted'
-    && found[0].platform === target.platform && found[0].registrationId === target.registration && found[0].name === target.name
-    && link.isConnected && link.config?.storageKey === target.host
-    && link.sessionAccess?.controlKey(target.id) === target.grant;
+  if (found.length !== 1 || found[0].platform !== target.platform || found[0].registrationId !== target.registration
+    || found[0].name !== target.name || link.config?.storageKey !== target.host) return null;
+  try { return pin(link, found[0]); } catch { return null; }
+}
+
+export function sameTarget(target: Target, link: Link, devices: Device[]) {
+  const current = currentTarget(target, link, devices);
+  return current !== null && current.grant === target.grant;
 }
 
 /** All checks must pass host validation on every recipient before the first real operation.
@@ -68,8 +75,10 @@ export async function compare(link: Link, devices: () => Device[], checks: Check
     if (!valid(target)) throw new Error('Control changed.');
     let pending: number | undefined;
     const stop = () => {
-      if (pending !== undefined) {
+      if (pending !== undefined && link.isConnected && link.config?.storageKey === target.host
+        && link.sessionAccess?.controlKey(target.id) === target.grant) {
         const requestId = pending;
+        pending = undefined;
         void link.request(id => callToolMessage(id, target.id, 'flow_cancel', { requestId })).catch(() => {});
       }
     };
@@ -79,7 +88,7 @@ export async function compare(link: Link, devices: () => Device[], checks: Check
       const reply = await link.request(id => {
         if (!valid(target)) throw new Error('Control changed.');
         pending = id;
-        return callToolMessage(id, target.id, 'flow_step', { mode, step: { [step.action]: step.target } });
+        return callToolMessage(id, target.id, 'flow_step', { mode, registration: target.registration, step: { [step.action]: step.target } });
       });
       if (!valid(target) || reply.type !== 'tool' || reply.isError || reply.truncated) throw new Error('Stopped.');
       return parseJSON<{ status: string; kind?: string; elapsed_ms?: number }>(reply, 'step');
@@ -96,14 +105,15 @@ export async function compare(link: Link, devices: () => Device[], checks: Check
   if (!targets.every(valid)) throw new Error('Control changed.');
   return Promise.all(targets.map(async target => {
     const results: Result[] = checks.map(() => ({ status: 'not reached' }));
-    const attempt: Attempt = { target, results, retry: false };
+    const { id, name, platform, registration, host } = target;
+    const attempt: Attempt = { target: { id, name, platform, registration, host }, results, retry: false };
     for (const [i, step] of checks.entries()) {
       try {
         const answer = await run(target, step, 'verify');
         if (answer.status !== 'passed' && answer.status !== 'failed') throw new Error('Stopped.');
         results[i] = { status: answer.status, ms: answer.elapsed_ms };
         if (answer.status === 'failed') {
-          attempt.retry = answer.kind === 'product' && step.action !== 'tap';
+          attempt.retry = targets.length === 2 && answer.kind === 'product' && step.action !== 'tap';
           break;
         }
       } catch {

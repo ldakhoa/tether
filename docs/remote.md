@@ -455,8 +455,12 @@ up to 100 `tap`, `visible` and `absent` steps with an `id` or `label`. The host 
 every step for both selections before input. The results show the first difference and
 each step's duration. **Inspect** reveals the device on the canvas. After a failed check,
 put just that device back on the starting screen and confirm the reset to run it again.
-Closing a running comparison stops it. Losing control ends that attempt.
-Keep the page open to keep the results. For the full YAML grammar, private failure files
+Each result shows the exact device ID. Closing a running comparison stops it. Losing
+control stops that device’s attempt. A disconnect never replays input. The open page
+keeps both results, including a completed sibling, while it reconnects to the same host.
+Regain control of the original device and confirm its reset again before a single retry.
+A replacement with the same ID cannot take the retry. Reloading the page clears the results.
+For the full YAML grammar, private failure files
 or JUnit output, use [the command line](flows.md).
 
 The Several Devices button in the title bar lays several devices side by side on one dotted
