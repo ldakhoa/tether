@@ -93,7 +93,21 @@ jobs:
           node-version: 26
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
+      # Only main saves, when someone starts this workflow there. Each branch's own cache would push
+      # the ones that every pull request reads out of the repository's allowance.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: github.ref != 'refs/heads/main'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: fleet-android-containers-${{ matrix.machine }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          restore-keys: |
+            fleet-android-containers-${{ matrix.machine }}-${{ hashFiles('rust-toolchain.toml') }}-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: github.ref == 'refs/heads/main'
         with:
           path: |
             ~/.cargo/registry/index

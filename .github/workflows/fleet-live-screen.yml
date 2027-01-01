@@ -92,7 +92,21 @@ jobs:
         run: JAVA_HOME="${JAVA_HOME_17_X64:?}" Scripts/build-android-agent.sh --force
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
+      # Only main saves, when someone starts this workflow there. Each branch's own cache would push
+      # the ones that every pull request reads out of the repository's allowance.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: github.ref != 'refs/heads/main'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: fleet-live-screen-optimized-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          restore-keys: |
+            fleet-live-screen-optimized-${{ hashFiles('rust-toolchain.toml') }}-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: github.ref == 'refs/heads/main'
         with:
           path: |
             ~/.cargo/registry/index

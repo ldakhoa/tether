@@ -144,10 +144,10 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
 
-      # A pull request's own cache would serve no other branch, and a few of them fill the
-      # repository's allowance. Pull requests read the one that linux-cache saves on main.
+      # A branch's own cache would serve no other branch, and a few of them fill the repository's
+      # allowance. Only main saves one. Pull requests read the one that linux-cache saves.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: github.event_name == 'pull_request'
+        if: github.ref != 'refs/heads/main'
         with:
           path: |
             ~/.cargo/registry/index
@@ -159,7 +159,7 @@ jobs:
             core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main'
         with:
           path: |
             ~/.cargo/registry/index
