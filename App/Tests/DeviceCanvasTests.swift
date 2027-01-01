@@ -141,15 +141,36 @@ struct DeviceCanvasModelTests {
 
     @Test func aComparisonChecksTheWholePairBeforeAddingEitherDevice() {
         let (devices, canvas) = make()
+        let rows = Self.list.map { CanvasComparison.Row(device: $0, registration: $0.id.rawValue, current: { true }) }
+        func start(_ id: DeviceID, registration: String? = nil) {
+            let second = CanvasComparison.Choice(id: id, registration: registration ?? id.rawValue)
+            canvas.startComparison([rows[0].choice, second], rows: rows)
+        }
         for second: DeviceID in ["a", "c", "missing"] {
-            canvas.startComparison(["a", second])
+            start(second)
             #expect(canvas.members.isEmpty)
         }
         #expect(canvas.comparisonPair(["a", "f"])?.filter { !$0.isBooted }.map(\.id) == ["f"])
-        canvas.startComparison(["a", "d"])
+        start("f", registration: "previous")
+        start("d", registration: "previous")
+        #expect(canvas.members.isEmpty)
+        start("d")
         #expect(canvas.members == ["a", "d"])
         devices.apply(Self.list.filter { $0.id != "d" })
         #expect(canvas.comparisonPair(["a", "d"]) == nil)
+    }
+
+    @Test func aStoppedSelectionSurvivesOnlyTheSameRegistrationStarting() {
+        let stopped = CanvasComparison.Row(device: Self.device("a", state: .shutdown), registration: "first", current: { true })
+        let choice = stopped.choice
+        let running = CanvasComparison.Row(device: Self.device("a"), registration: "first", current: { true })
+        let stale = CanvasComparison.Row(device: Self.device("a"), registration: "first", current: { false })
+        let replacement = CanvasComparison.Row(device: Self.device("a"), registration: "second", current: { true })
+        #expect(stopped.matches(choice))
+        #expect(running.matches(choice))
+        #expect(!stale.matches(choice))
+        #expect(!replacement.matches(choice))
+        #expect(replacement.matches(replacement.choice))
     }
 
     @Test func showingAnEmptyCanvasTakesUpToFourRunningDevicesInSidebarOrder() {

@@ -155,6 +155,9 @@ pub struct ToolSession {
     notice: Mutex<Option<Arc<dyn CallerNotice>>>,
     /// This connection's runs of `watch_frame` calls, each one activity entry.
     watching: WatchRuns,
+    /// A script connection captures its only possible recipient during the handshake.
+    /// A failed lookup cannot become a successful one halfway through the script.
+    script: OnceLock<Option<(String, String)>>,
     /// Set by [`ToolSession::installs_sent_file`].
     sent_file: OnceLock<String>,
     /// Set by [`ToolSession::allow_lease_operation`]: the hold's file, and the one call that may
@@ -381,6 +384,18 @@ impl ToolSession {
         &self.host
     }
 
+    pub(crate) async fn bind_script(&self, selector: Option<&str>) {
+        let registry = &self.host.registry;
+        let selected = match registry.resolve(selector).await {
+            Ok(device) => registry
+                .selection_registration(&device.id)
+                .await
+                .map(|token| (device.id, token)),
+            Err(_) => None,
+        };
+        let _ = self.script.set(selected);
+    }
+
     pub fn new(host: Arc<ToolHost>, client: AgentClient) -> Self {
         let owner = host.temporary.new_owner();
         let watching = WatchRuns::new(host.observer.clone());
@@ -399,6 +414,7 @@ impl ToolSession {
             terminal: Mutex::new(None),
             notice: Mutex::new(None),
             watching,
+            script: OnceLock::new(),
             sent_file: OnceLock::new(),
             lease_file: OnceLock::new(),
             reached_device: tokio::sync::watch::Sender::new(false),
@@ -1538,12 +1554,29 @@ impl ToolSession {
         let registry = &self.host.registry;
         if crate::device::recipient().is_some() {
             registry.check_recipient(&device.id).await?;
-        } else if self.virtual_device.is_none()
+        }
+        if let Some(script) = self.script.get() {
+            let Some((id, token)) = script else {
+                return Err(ToolFailure::Failed(
+                    "Could not verify the script's original device.".into(),
+                ));
+            };
+            if id != &device.id || registry.selection_registration(id).await.as_ref() != Some(token)
+            {
+                return Err(ToolFailure::Failed(
+                    "The script's device changed. Check it before starting again.".into(),
+                ));
+            }
+            return crate::device::with_registration(id, token, call).await;
+        }
+        if crate::device::recipient().is_none()
+            && self.virtual_device.is_none()
             && device.is_booted()
-            && (exact || matches!(tool, Tool::InstallApp | Tool::ClearAppData))
+            && (exact || tool.needs_approval() || matches!(tool, Tool::Batch | Tool::RunSteps))
             && let Some(token) = registry.device_registration(&device.id).await
         {
-            // An ordinary installation can also wait on a person before opening its session.
+            // A batch or command list can ask partway through. Pin the whole call
+            // before any step waits on a hold, another tool or the person's answer.
             return crate::device::with_registration(&device.id, &token, call).await;
         }
         call.await
@@ -1859,7 +1892,19 @@ impl ToolSession {
         self.check_disk(tool).await?;
         self.require_approval(tool, call, device, note).await?;
         if let Some(device) = device {
-            self.host.registry.check_recipient(&device.id).await?;
+            if tool == Tool::BootDevice
+                && let Some(Some((id, token))) = self.script.get()
+            {
+                if id != &device.id
+                    || self.host.registry.selection_registration(id).await.as_ref() != Some(token)
+                {
+                    return Err(ToolFailure::Failed(
+                        "The script's device changed before startup.".into(),
+                    ));
+                }
+            } else {
+                self.host.registry.check_recipient(&device.id).await?;
+            }
         }
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
@@ -2644,10 +2689,10 @@ impl ToolSession {
             tool: tool.name().to_owned(),
             title: match device {
                 Some(device)
-                    if crate::device::recipient().is_some()
-                        && self.host.registry.devices(false).await.iter().any(|other| {
-                            other.id != device.id && other.name.eq_ignore_ascii_case(&device.name)
-                        }) =>
+                    if self.host.registry.devices(false).await.iter().any(|other| {
+                        other.id != device.id
+                            && other.name.to_lowercase() == device.name.to_lowercase()
+                    }) =>
                 {
                     format!("{} [{}]", approval.title, device.id)
                 }

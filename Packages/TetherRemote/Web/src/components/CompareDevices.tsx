@@ -5,7 +5,7 @@ import { CANVAS_LIMIT } from '../lib/canvas.ts';
 import type { Connection } from '../lib/connection.ts';
 import { currentTarget, sameTarget, virtual } from '../lib/comparison.ts';
 import type { Attempt, Target } from '../lib/comparison.ts';
-import type { Comparison } from '../lib/comparisonState.ts';
+import { matchesChoice, type Comparison } from '../lib/comparisonState.ts';
 import { DialogHeader, DialogError, useModal } from '../ui/MacDialog.tsx';
 import { MacCheckbox } from '../ui/MacControls.tsx';
 import { useSessions } from './Sessions.tsx';
@@ -17,7 +17,7 @@ type Props = {
   link: Connection;
   booting: ReadonlySet<string>;
   add: (device: Device, start: boolean) => void;
-  boot: (device: Device) => void;
+  boot: (device: Device, registration: string) => void;
   inspect: (id: string) => void;
 };
 
@@ -41,13 +41,14 @@ export function CompareDevices(props: Props) {
   }, [reset, link, selected]);
 
   const options = devices.filter(virtual);
-  const pair = options.filter(d => ids.includes(d.id));
-  const complete = pair.length === 2 && ids.every(id => devices.filter(d => d.id === id).length === 1);
-  const replaced = choices.some(c => c.registrationId && !pair.some(d => d.id === c.id && d.registrationId === c.registrationId));
+  const pair = comparison.pair(link, devices) ?? [];
+  const complete = pair.length === 2;
+  const unregistered = choices.some(c => c.id && !c.registrationId?.trim());
+  const changed = choices.map(c => !!c.id && !options.some(d => matchesChoice(c, d)));
+  const replaced = changed.some(Boolean) && !unregistered;
   const fits = members.length + pair.filter(d => !included(d.id)).length <= CANVAS_LIMIT;
   const controls = (id: string) => included(id) && link.isConnected && link.sessionAccess?.controlKey(id);
-  const unregistered = pair.some(d => d.state === 'booted' && !d.registrationId?.trim());
-  const ready = complete && !replaced && !unregistered && pair.every(d => controls(d.id) && d.state === 'booted');
+  const ready = complete && pair.every(d => controls(d.id) && d.state === 'booted');
   const stopped = pair.filter(d => d.state === 'shutdown');
   const locked = busy || attempts.length > 0;
   const allowed = complete && stopped.length > 0 && pair.every(d => controls(d.id)
@@ -70,7 +71,7 @@ export function CompareDevices(props: Props) {
           subtitle="Choose two simulators or emulators. Each device starts from its current screen." />
         {ids.map((id, i) => <label key={i} className="flex items-center gap-2">
           Device {i + 1}
-          <select className="min-w-0 flex-1 rounded-md bg-control p-1" value={id} disabled={locked}
+          <select className="min-w-0 flex-1 rounded-md bg-control p-1" value={changed[i] ? '' : id} disabled={locked}
             onChange={e => comparison.choose(i, options.find(d => d.id === e.target.value))}>
             <option value="">Choose a device…</option>
             {options.map(d => <option key={d.id} value={d.id} disabled={ids[1 - i] === d.id}>
@@ -79,17 +80,17 @@ export function CompareDevices(props: Props) {
           </select>
         </label>)}
         {replaced && <p role="status">{locked ? 'A device changed. Its original result is read-only.' : 'A device changed. Choose the pair again.'}</p>}
-        {unregistered && !replaced && <p role="status">The host cannot verify this device. Update the host and reconnect.</p>}
+        {unregistered && !replaced && <p role="status">Choose the device again once the host can verify it. If needed, start it on the canvas or update the host.</p>}
         {complete && !pair.every(d => included(d.id)) ?
           <button className="push-button" disabled={!fits || busy || replaced} onClick={() => {
-            if (complete && fits) pair.filter(d => !included(d.id)).forEach(d => props.add(d, false));
+            if (fits) comparison.pair(link, devices)?.filter(d => !included(d.id)).forEach(d => props.add(d, false));
           }}>{fits ? 'Add Pair to Canvas' : 'Make room on the canvas'}</button> :
           complete && pair.some(d => !controls(d.id)) ?
             pair.filter(d => !controls(d.id)).map(d =>
               <button key={d.id} className="push-button" disabled={busy || replaced}
-                onClick={() => props.add(d, false)}>Request Control of {d.name} · {d.id}</button>) :
+                onClick={() => { if (comparison.pair(link, devices)) props.add(d, false); }}>Request Control of {d.name} · {d.id}</button>) :
           complete && !ready && !locked && !replaced && !unregistered && <button className="push-button" disabled={!allowed || locked}
-            onClick={() => { if (allowed) stopped.forEach(props.boot); }}>
+            onClick={() => { if (allowed) comparison.start(link, latest.current, props.booting, props.boot); }}>
             {allowed ? stopped.length === 2 ? 'Start Both' : 'Start ' + stopped[0].name + ' · ' + stopped[0].id : 'Waiting for control or startup…'}
           </button>}
         <label>YAML steps with tap, visible or absent by ID or label

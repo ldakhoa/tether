@@ -34,7 +34,7 @@ Use names from `tether tools`. Omit arguments for a tool that takes none. Give t
 
 With replay - --stream, send one complete JSON object followed by a newline per step. Each line runs before reading the next, with the same session and approvals. Output is always JSON Lines. Earlier steps can already have run when a later line fails. An unterminated line is rejected.
 
-Scripts use one recipient. Multi-device steps cannot be recorded or replayed. Only replay scripts you trust. Arguments are plain text. Recording potentially sensitive input such as typed text also requires --save-script-input. Leave off --save-script for secrets."#,
+Scripts use one recipient. The current host checks its identity from connection through the last step, including while waiting for approval. Choose again if the device changes. Multi-device steps cannot be recorded or replayed. Only replay scripts you trust. Arguments are plain text. Recording potentially sensitive input such as typed text also requires --save-script-input. Leave off --save-script for secrets."#,
     example: "tether tap \"Sign In\" --save-script login.jsonl\n  tether replay login.jsonl --device \"Test iPhone\"",
     build: |parsed| {
         let path = parsed
@@ -322,7 +322,7 @@ pub(crate) fn replay(
     if steps.is_empty() {
         return Err(Failure::new(exit::USAGE, "The script contains no steps."));
     }
-    let mut session = Session::open(options)?;
+    let mut session = Session::open_script(options, device)?;
     let total = steps.len();
     // Check all tools before the first side effect. For newer tools the server's own
     // validator is authoritative, as with `tether call`.
@@ -406,7 +406,7 @@ fn prepare_step(
 fn stream_steps(options: &Options, device: Option<&str>) -> Result<i32, Failure> {
     let mut input = io::stdin().lock().take(MAX_BYTES + 1);
     let mut output = io::stdout().lock();
-    let mut session = Session::open(options)?;
+    let mut session = Session::open_script(options, device)?;
     let mut line = String::new();
     let mut number = 0;
     let mut executed = false;

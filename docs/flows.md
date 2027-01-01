@@ -7,7 +7,9 @@ approval prompts as `tether tap`. Start with a booted device and the app already
 reset the device or clear app data automatically.
 
 On the Mac canvas, choose **Compare Devices**, select both devices and add or start
-the pair. A failed start leaves the other device running. Once both are ready, paste
+the pair. A failed start leaves the other device running. If the Mac replaces a device
+after you choose it, choose it again before starting or running the pair. Its earlier
+result stays read-only, even when the replacement uses the same ID. Once both are ready, paste
 a reviewed YAML flow and choose **Run on Both**. The app runs its bundled command
 through its own local agent socket. **Inspect** reveals the chosen device. After
 resetting a failed fixture, confirm the reset to rerun from step one. The private

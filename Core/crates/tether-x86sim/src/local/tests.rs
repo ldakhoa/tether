@@ -187,3 +187,30 @@ async fn keys_buttons_and_a_leading_dash_reach_the_launcher_as_commands_it_knows
         ]
     );
 }
+
+#[tokio::test]
+async fn starting_a_selected_folder_preserves_the_identity_but_replacing_it_never_does() {
+    let (root, simulators) = setup();
+    let first = simulators.device_registration(WORK).await.unwrap();
+    tether_core::device::with_registration(WORK, &first, simulators.boot(WORK))
+        .await
+        .unwrap();
+    let session = simulators
+        .open_registered_session(WORK, &first)
+        .await
+        .unwrap();
+    assert!(session.device().is_booted());
+    simulators.shutdown(WORK).await.unwrap();
+    let stopped = simulators.device_registration(WORK).await.unwrap();
+    assert_ne!(first, stopped);
+    let folder = root.path().join(WORK);
+    fs::rename(&folder, root.path().join("retired")).unwrap();
+    fs::create_dir(&folder).unwrap();
+    assert!(
+        tether_core::device::with_registration(WORK, &stopped, simulators.boot(WORK))
+            .await
+            .is_err()
+    );
+    assert!(!folder.join("running").exists());
+    assert_eq!(events(&root).matches("\"start\"").count(), 1);
+}

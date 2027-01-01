@@ -434,3 +434,104 @@ fn saving_typed_step_commands_requires_consent() {
     ]);
     assert_eq!(tap.code, 0, "{}", tap.stderr);
 }
+
+#[derive(Default)]
+struct ReplaceAfterStep {
+    phone: std::sync::OnceLock<Arc<tether_core::testing::FakeSession>>,
+    after: &'static str,
+}
+
+impl tether_core::host::ServerObserver for ReplaceAfterStep {
+    fn status_changed(&self, _: tether_core::host::ServerStatus) {}
+
+    fn activity(&self, activity: tether_core::host::AgentActivity) {
+        if activity.tool == self.after
+            && activity.outcome == tether_core::host::ActivityOutcome::Succeeded
+        {
+            self.phone
+                .get()
+                .unwrap()
+                .set_emulator_generation("replacement");
+        }
+    }
+}
+
+#[test]
+fn regular_and_streamed_replay_keep_the_first_registration_for_every_step() {
+    use tether_core::model::TouchPhase;
+    for stream in [false, true] {
+        for selector in [None, Some("Fake iPhone"), Some("FAKE-IPHONE")] {
+            let observer = Arc::new(ReplaceAfterStep {
+                after: "tap",
+                ..Default::default()
+            });
+            let world = World::start_with(ApprovalDecision::AllowOnce, |host| {
+                host.observer = observer.clone()
+            });
+            let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+            assert!(observer.phone.set(phone.clone()).is_ok());
+            let mut args = vec!["replay", "-"];
+            if stream {
+                args.push("--stream");
+            }
+            if let Some(device) = selector {
+                args.extend(["-d", device]);
+            }
+            let mut child = cli(&world.socket, &args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let tap = r#"{"tool":"tap","arguments":{"x":40,"y":100}}"#;
+            writeln!(child.stdin.take().unwrap(), "{tap}\n{DEVICES}\n{tap}").unwrap();
+            let result = child.wait_with_output().unwrap();
+            let taps = phone
+                .touches()
+                .iter()
+                .filter(|(phase, _)| *phase == TouchPhase::Began)
+                .count();
+            assert_eq!(
+                taps,
+                1,
+                "{args:?}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(!result.status.success(), "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn the_script_selects_before_a_host_only_first_line_even_through_the_http_bridge() {
+    for remote in [false, true] {
+        let observer = Arc::new(ReplaceAfterStep {
+            after: "list_devices",
+            ..Default::default()
+        });
+        let world = World::start_with(ApprovalDecision::AllowOnce, |host| {
+            host.observer = observer.clone()
+        });
+        let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+        assert!(observer.phone.set(phone.clone()).is_ok());
+        fs::write(world.folder().join("steps"), format!("{DEVICES}\n{HOME}")).unwrap();
+        let result = if remote {
+            let url = format!("http://{}", world.bridge());
+            world.tether(&[
+                "--url",
+                &url,
+                "--auth-token",
+                TOKEN,
+                "replay",
+                "steps",
+                "-d",
+                "Fake iPhone",
+            ])
+        } else {
+            world.tether(&["replay", "steps", "-d", "Fake iPhone"])
+        };
+        assert_ne!(result.code, 0);
+        assert!(result.stderr.contains("Step 2 of 2"));
+        assert!(phone.events().is_empty());
+    }
+}

@@ -233,10 +233,14 @@ hinge timeline editor in **Device → Posture**.
 
 `--save-script` appends the successful call and its arguments as plain text. Potentially sensitive
 input, including `type` and `fill` inside `steps`, also needs `--save-script-input`. Leave
-recording off for secrets. Scripts take one recipient at replay time. Recording and both forms
-of replay refuse `run_on_devices` and embedded recipient lists. Run multi-device commands
-directly. Use labels or identifiers that will still be valid. Replay asks for the usual
-approvals and stops at the first failure. Only replay files you trust.
+recording off for secrets. Recording and both forms of replay refuse `run_on_devices` and
+embedded recipient lists. Run multi-device commands directly.
+
+The current host checks the selected device when replay connects, including for streamed
+input. Replacing it stops the script, even if the replacement uses its name and ID. This
+also applies to an action waiting for approval inside a batch. When names match, check
+the ID in the prompt. Use labels or identifiers that will still be valid. Replay asks for
+the usual approvals and stops at the first failure. Only replay files you trust.
 
 For an interactive client, `tether replay - --stream` keeps one session open. Send one
 complete tool call per line. Each newline commits that step, and the CLI flushes one JSON

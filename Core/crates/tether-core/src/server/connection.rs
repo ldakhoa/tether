@@ -49,6 +49,9 @@ pub const RUNNING_METHOD: &str = "tether/running-devices";
 /// Shuts down one device of that list. The parameters are [`StopRequest`].
 pub const STOP_METHOD: &str = "tether/shutdown-device";
 
+/// Opt a script connection into one recipient, captured before the first step.
+pub const SCRIPT_RECIPIENT: &str = "dev.tether/script-recipient";
+
 /// Process-local registrations, for explicit device selection on this host.
 pub const REGISTRATIONS_METHOD: &str = "tether/device-registrations";
 
@@ -296,6 +299,16 @@ impl ServerHandler for Connection {
             || request.capabilities.clone(),
             &context.peer,
         )?;
+        if let Some(script) = request
+            .capabilities
+            .experimental
+            .as_ref()
+            .and_then(|caps| caps.get(SCRIPT_RECIPIENT))
+        {
+            self.session
+                .bind_script(script.get("device").and_then(|value| value.as_str()))
+                .await;
+        }
         context.peer.set_peer_info(request);
         result.instructions = Some(self.instructions());
         result.meta.get_or_insert_with(Default::default).insert(

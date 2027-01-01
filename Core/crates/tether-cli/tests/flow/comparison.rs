@@ -445,3 +445,75 @@ fn a_replacement_cannot_inherit_approval_for_clear_state() {
     assert!(ios.events().is_empty() && other.events().is_empty());
     assert!(!android.events().is_empty());
 }
+
+#[derive(Default)]
+struct ReplaceNamedGuest {
+    target: std::sync::OnceLock<Arc<FakeSession>>,
+    titles: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ApprovalProvider for ReplaceNamedGuest {
+    async fn decide(&self, request: ApprovalRequest) -> ApprovalDecision {
+        assert_eq!(request.device_id.as_deref(), Some("FAKE-IPHONE"));
+        self.titles.lock().unwrap().push(request.title);
+        self.target.get().unwrap().set_emulator_generation("new");
+        ApprovalDecision::AllowOnce
+    }
+}
+
+#[test]
+fn approval_for_an_install_or_uninstall_cannot_follow_a_reused_id_even_in_a_batch() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = folder.path().join("Fixture.app");
+    std::fs::create_dir(&app).unwrap();
+    for (tool, args) in [
+        ("install_app", json!({"path":app})),
+        ("uninstall_app", json!({"bundle_id":"com.example.Notes"})),
+    ] {
+        for batch in [false, true] {
+            let replace = Arc::new(ReplaceNamedGuest::default());
+            let world = World::start_with(ApprovalDecision::Deny, |host| {
+                host.approvals = replace.clone()
+            });
+            let mut devices = sample_devices("fake");
+            devices[1].state = DeviceState::Booted;
+            devices[1].name = devices[0].name.clone();
+            world.backend.set_devices(devices);
+            let original = world.backend.fake_session("FAKE-IPHONE").unwrap();
+            assert!(replace.target.set(original.clone()).is_ok());
+            let (name, arguments) = if batch {
+                ("batch", json!({"steps":[{"tool":tool,"arguments":args}]}))
+            } else {
+                (tool, args.clone())
+            };
+            let result = world.tether(&[
+                "call",
+                name,
+                "--device",
+                "FAKE-IPHONE",
+                "--args",
+                &arguments.to_string(),
+            ]);
+            let titles = replace.titles.lock().unwrap();
+            assert_eq!(
+                titles.len(),
+                1,
+                "{name} {tool}: {} {}",
+                result.stdout,
+                result.stderr
+            );
+            assert!(titles[0].contains("FAKE-IPHONE"), "{}", titles[0]);
+            assert_ne!(result.code, 0, "{name} {tool}");
+            assert!(original.events().is_empty(), "{name} {tool}");
+            assert!(
+                world
+                    .backend
+                    .fake_session("FAKE-IPAD")
+                    .unwrap()
+                    .events()
+                    .is_empty()
+            );
+        }
+    }
+}

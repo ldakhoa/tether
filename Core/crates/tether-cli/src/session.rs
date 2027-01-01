@@ -198,6 +198,10 @@ impl Session {
     }
 
     pub fn open_remote(url: RemoteUrl, options: &Options) -> Result<Self, Failure> {
+        Self::start_client(Self::remote_client(url, options)?, options)
+    }
+
+    fn remote_client(url: RemoteUrl, options: &Options) -> Result<Client, Failure> {
         let token = remote_connect::token(options.auth_token.as_deref()).ok_or_else(|| {
             Failure::new(
                 exit::USAGE,
@@ -205,15 +209,30 @@ impl Session {
             )
         })?;
         let authorization = remote_connect::authorization(&token)?;
-        let client = Client::remote(url, authorization, options.verbose)
-            .map_err(|error| failure_of(error, "the handshake", options.timeout))?;
-        Self::start_client(client, options)
+        Client::remote(url, authorization, options.verbose)
+            .map_err(|error| failure_of(error, "the handshake", options.timeout))
     }
 
     pub fn open_local(options: &Options) -> Result<Self, Failure> {
         let context = context(options);
         let stream = tether_mcp::connect(&context).map_err(unreachable)?;
         Self::start(stream, options)
+    }
+
+    /// Only the host can resolve a selector and retain a registration across
+    /// tools, including through an HTTP bridge. Never write it to the script.
+    pub(crate) fn open_script(options: &Options, device: Option<&str>) -> Result<Self, Failure> {
+        let client = match remote_connect::target(options)? {
+            Some(url) => Self::remote_client(url, options)?,
+            None => Self::local_client(
+                tether_mcp::connect(&context(options)).map_err(unreachable)?,
+                options,
+            ),
+        };
+        let mut params = initialize_params(client.can_ask(), options.agent.as_deref());
+        params["capabilities"]["experimental"][tether_core::server::connection::SCRIPT_RECIPIENT] =
+            json!({"device": device});
+        Self::initialize(client, options.timeout, params)
     }
 
     pub(crate) fn open_replay(options: &Options) -> Result<Self, Failure> {
@@ -243,11 +262,15 @@ impl Session {
         stream: std::os::unix::net::UnixStream,
         options: &Options,
     ) -> Result<Self, Failure> {
+        Self::start_client(Self::local_client(stream, options), options)
+    }
+
+    fn local_client(stream: std::os::unix::net::UnixStream, options: &Options) -> Client {
         let mut client = Client::new(stream, options.verbose);
         if crate::terminal::available() {
             client.set_asker(Box::new(crate::terminal::Tty));
         }
-        Self::start_client(client, options)
+        client
     }
 
     fn start_client(client: Client, options: &Options) -> Result<Self, Failure> {

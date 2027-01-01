@@ -141,7 +141,14 @@ impl AndroidSession {
     }
 
     /// Asks the device for its screen and Android version and opens the session.
-    pub async fn open(mut parts: SessionParts) -> Result<Self, DeviceError> {
+    pub async fn open(parts: SessionParts) -> Result<Self, DeviceError> {
+        Self::open_registered(parts, uuid::Uuid::new_v4().to_string()).await
+    }
+
+    pub(crate) async fn open_registered(
+        mut parts: SessionParts,
+        registration: String,
+    ) -> Result<Self, DeviceError> {
         parts.adb = parts.adb.gated(parts.gate.clone());
         let probe = check(
             &parts.adb,
@@ -168,7 +175,7 @@ impl AndroidSession {
         // `wm size` reports the physical size, which does not turn with the screen.
         let (native_width, native_height) = (width, height);
         Ok(Self {
-            registration: uuid::Uuid::new_v4().to_string(),
+            registration,
             descriptor: parts.descriptor,
             adb: parts.adb,
             serial: parts.serial,

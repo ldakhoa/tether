@@ -449,7 +449,10 @@ save the samples in recordings, flow steps or logs. A browser and host need prot
 
 **Compare Devices** on the directly paired canvas runs a short YAML flow on two chosen
 iPhone simulators or Android emulators. Add the pair, get control of both, then start the
-stopped devices. If only one boot fails, start that device again. Paste the
+stopped devices. If only one boot fails, start that device again. Selection includes
+the host’s registration even before a device starts. If the host cannot verify it, start
+the device on the canvas and choose it again. A replacement with the same ID requires a
+new selection before either device can receive input. Paste the
 [Lakeside example](../Tools/LakesideDemo/checkout.yaml) from the listing screen, or use
 up to 100 `tap`, `visible` and `absent` steps with an `id` or `label`. The host checks
 every step for both selections before input. The results show the first difference and

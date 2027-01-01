@@ -333,9 +333,11 @@ final class DeviceListModel {
     }
 
     /// Starts a device, slim when `startsSlim` says so.
-    func boot(_ id: DeviceID, slim: Bool? = nil) {
+    func boot(_ id: DeviceID, slim: Bool? = nil, reviewRegistration: String? = nil) {
         let options = BootOptions(slim: slim ?? startsSlim(id))
-        perform(on: id, failure: "Could not start the device") { try await $0.boot(id, options: options) }
+        perform(on: id, failure: "Could not start the device") {
+            try await $0.boot(id, options: options, reviewRegistration: reviewRegistration)
+        }
     }
 
     /// Starts a stopped Android emulator without the state it saved when it last shut down.

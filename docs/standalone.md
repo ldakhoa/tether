@@ -106,7 +106,10 @@ agent work. Check the screen before retrying anything interrupted by a handoff.
 
 Use Auto or MJPEG video. Open a running device for touch, buttons, text, inspection or
 a [comparison](remote.md#the-canvas). For APK upload, the host checks the file type,
-chunk order, recipient and package manifest. Pairing grants no install approval.
+chunk order, recipient and package manifest. Resizing the same screen during upload
+keeps the transfer on the original emulator session. Closing the screen, disconnecting
+or replacing the session cancels a pending upload and releases active touches. Check
+the device before repeating an interrupted install. Pairing grants no install approval.
 Only on an isolated host where every caller and the paired browser is trusted, start with
 `--allow install_app` to authorize uploads for that run. Otherwise use the CLI for a
 prompted install before pairing. Keep browser assets beside `bin`. Omit `--port`

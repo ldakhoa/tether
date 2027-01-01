@@ -91,7 +91,11 @@ pub trait FfiDeviceHost: Send + Sync {
     /// Why nothing that fills the disk may begin now; None while there is room.
     async fn disk_shortage(&self) -> Option<String>;
     /// Returns once the device is booted.
-    async fn boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    async fn boot(
+        &self,
+        device_id: String,
+        review_registration: Option<String>,
+    ) -> Result<(), FfiDeviceError>;
     async fn services_match(
         &self,
         device_id: String,
@@ -104,8 +108,16 @@ pub trait FfiDeviceHost: Send + Sync {
         profile: String,
     ) -> Result<(), FfiDeviceError>;
     /// Starts a stopped Android emulator without its saved state and returns once it is booted.
-    async fn cold_boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
-    async fn shutdown(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    async fn cold_boot(
+        &self,
+        device_id: String,
+        review_registration: Option<String>,
+    ) -> Result<(), FfiDeviceError>;
+    async fn shutdown(
+        &self,
+        device_id: String,
+        review_registration: Option<String>,
+    ) -> Result<(), FfiDeviceError>;
     async fn device_registration(&self, device_id: String) -> Option<String>;
     async fn review_registration(
         &self,
@@ -152,6 +164,7 @@ pub trait FfiDeviceHost: Send + Sync {
         device_id: String,
         slim: Option<bool>,
         remember: bool,
+        review_registration: Option<String>,
     ) -> Result<(), FfiDeviceError>;
     /// Refuses a start `boot_as` would refuse because of the way it asks for, for a caller about
     /// to shut the simulator down first.
@@ -646,7 +659,13 @@ impl DeviceBackend for DeviceHostBackend {
     }
 
     async fn boot(&self, id: &str) -> DeviceResult<()> {
-        Ok(self.0.boot(id.to_owned()).await?)
+        Ok(self
+            .0
+            .boot(
+                id.to_owned(),
+                tether_core::device::expected_registration(id)?,
+            )
+            .await?)
     }
 
     async fn services_match(&self, id: &str, profile: &str, running: bool) -> DeviceResult<bool> {
@@ -661,11 +680,23 @@ impl DeviceBackend for DeviceHostBackend {
     }
 
     async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
-        Ok(self.0.cold_boot(id.to_owned()).await?)
+        Ok(self
+            .0
+            .cold_boot(
+                id.to_owned(),
+                tether_core::device::expected_registration(id)?,
+            )
+            .await?)
     }
 
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
-        Ok(self.0.shutdown(id.to_owned()).await?)
+        Ok(self
+            .0
+            .shutdown(
+                id.to_owned(),
+                tether_core::device::expected_registration(id)?,
+            )
+            .await?)
     }
 
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
@@ -752,7 +783,15 @@ impl DeviceBackend for DeviceHostBackend {
     }
 
     async fn boot_as(&self, id: &str, slim: Option<bool>, remember: bool) -> DeviceResult<()> {
-        Ok(self.0.boot_as(id.to_owned(), slim, remember).await?)
+        Ok(self
+            .0
+            .boot_as(
+                id.to_owned(),
+                slim,
+                remember,
+                tether_core::device::expected_registration(id)?,
+            )
+            .await?)
     }
 
     async fn check_boot_as(&self, id: &str, slim: Option<bool>) -> DeviceResult<()> {

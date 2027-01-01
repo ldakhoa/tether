@@ -1579,12 +1579,14 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
     syncMirror(devicesRef.current, id);
   }, [compact, syncMirror, chooseSelection, canvas, openSingle]);
 
-  const bootDevice = useCallback(async (device: Device) => {
+  const bootDevice = useCallback(async (device: Device, registration?: string) => {
     const connection = connectionRef.current;
     if (!connection) return;
     setBootingIds((prev) => new Set(prev).add(device.id));
     try {
-      await connection.request((requestId) => ({ type: 'boot', requestId, deviceId: device.id }));
+      await connection.request(requestId => registration === undefined
+        ? { type: 'boot', requestId, deviceId: device.id }
+        : callToolMessage(requestId, device.id, 'flow_boot', { registration }));
     } catch (error) {
       setBootingIds((prev) => {
         const next = new Set(prev);
@@ -3734,7 +3736,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
               onOpenAlone={openAlone}
               onAdd={(device, start, at) => addToCanvasRef.current(device, start, at)}
               onRemove={(id) => removeFromCanvasRef.current(id)}
-              onBoot={(device) => void bootDevice(device)}
+              onBoot={(device, registration) => void bootDevice(device, registration)}
               onStartMirroring={(device) => runRowActionRef.current(device, 'reconnect')}
               onEngine={canvasEngine}
               onSelectedMirrorChange={publishMirror}

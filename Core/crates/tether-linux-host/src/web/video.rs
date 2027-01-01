@@ -6,7 +6,7 @@ use tether_android_host::{
 };
 use tether_core::{model, orientation::DeviceOrientation};
 use tether_remote::*;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 pub enum Event {
@@ -80,6 +80,7 @@ pub struct Recipient {
 pub struct Screen {
     pub recipient: Recipient,
     ready: bool,
+    formatted: watch::Sender<bool>,
     ended: CancellationToken,
 }
 
@@ -88,6 +89,7 @@ impl Screen {
         Self {
             recipient: Recipient { id, registration },
             ready: false,
+            formatted: watch::channel(false).0,
             ended,
         }
     }
@@ -97,11 +99,22 @@ impl Screen {
             return false;
         }
         self.ready = previous.ready;
+        self.formatted = previous.formatted.clone();
+        self.formatted.send_replace(false);
         true
     }
 
     pub fn started(&mut self) {
         self.ready = true;
+        if !self.ended.is_cancelled() {
+            self.formatted.send_replace(true);
+        }
+    }
+
+    /// A flow can wait for a resize of a previously authorized screen. Closing
+    /// or replacing the last matching mirror drops the sender and refuses it.
+    pub fn format_ready(&self) -> watch::Receiver<bool> {
+        self.formatted.subscribe()
     }
 
     pub fn authorized(&self, registration: &str) -> Option<&Recipient> {
@@ -223,6 +236,39 @@ pub fn points(shape: Shape, touches: &[TouchPoint]) -> Option<Vec<model::TouchPo
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn only_a_format_from_the_same_uninterrupted_screen_can_resume_a_waiter() {
+        let screen =
+            |token: &str| Screen::new("slot".into(), token.into(), CancellationToken::new());
+        let mut first = screen("one");
+        assert!(first.authorized("one").is_none());
+        first.started();
+        let mut resized = screen("one");
+        assert!(resized.resize_from(&first));
+        drop(first);
+        let mut waiting = resized.format_ready();
+        assert!(!*waiting.borrow());
+        let mut again = screen("one");
+        assert!(again.resize_from(&resized));
+        drop(resized);
+        assert!(!*waiting.borrow());
+        again.started();
+        assert!(waiting.wait_for(|ready| *ready).await.is_ok());
+
+        let mut last = screen("one");
+        assert!(last.resize_from(&again));
+        drop(again);
+        let mut other = screen("two");
+        assert!(!other.resize_from(&last));
+        other.started();
+        assert!(!*waiting.borrow());
+        last.ended.cancel();
+        last.started();
+        assert!(last.authorized("one").is_none());
+        drop(last);
+        assert!(waiting.wait_for(|ready| *ready).await.is_err());
+    }
+
     #[test]
     fn touches_are_native_points_and_invalid_samples_fail_closed() {
         let shape = Shape {

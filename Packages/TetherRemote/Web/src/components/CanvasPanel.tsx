@@ -105,7 +105,7 @@ interface CanvasPanelProps {
   /** `at` is the canvas point a device dragged from the sidebar was dropped on. */
   onAdd: (device: Device, start: boolean, at?: Point) => void;
   onRemove: (id: string) => void;
-  onBoot: (device: Device) => void;
+  onBoot: (device: Device, registration?: string) => void;
   onStartMirroring: (device: Device) => void;
   onEngine: (id: string, engine: CanvasEngine | null) => void;
   /** The selected device's mirror changed: its status, its shape or how it is turned. */

@@ -107,17 +107,9 @@ impl Page {
     async fn devices(&self) -> Vec<RegisteredRemoteDevice> {
         let mut devices = vec![];
         for (id, host) in &self.site.devices {
-            if let Some(d) = host
-                .devices(false)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .find(|d| &d.id == id)
+            if let Some((d, registration_id)) =
+                host.registered_device().filter(|(d, _)| &d.id == id)
             {
-                let registration_id = host
-                    .session_now(id)
-                    .map(|s| s.registration().to_owned())
-                    .unwrap_or_default();
                 devices.push(RegisteredRemoteDevice {
                     registration_id,
                     device: RemoteDevice {
@@ -257,10 +249,15 @@ impl Page {
         args: String,
         file: Option<Upload>,
     ) -> Option<H> {
+        let mut pending_format = None;
         let recipient = self.live(&device).and_then(|(mirror, _)| {
             let recipient = &mirror.screen.recipient;
             let allowed = match &file {
                 Some(upload) => upload.recipient == *recipient && kind == INSTALL,
+                None if kind == FLOW && mirror.shape.is_none() => {
+                    pending_format = Some(mirror.screen.format_ready());
+                    true
+                }
                 None => mirror.shape.is_some() && kind != INSTALL,
             };
             allowed.then(|| recipient.clone())
@@ -285,6 +282,16 @@ impl Page {
             },
         );
         self.tasks.spawn(async move {
+            if let Some(mut ready) = pending_format {
+                let resumed = tokio::select! {
+                    _ = cancel.cancelled() => false,
+                    result = tokio::time::timeout(Duration::from_secs(10), ready.wait_for(|value| *value)) =>
+                        matches!(result, Ok(Ok(_))),
+                };
+                if !resumed || cancel.is_cancelled() {
+                    return (request, failed("The screen stopped during resize."));
+                }
+            }
             let call = execute(host, device, kind, args, file, cancel);
             let answer = tether_core::device::with_registration(
                 &recipient.id,
@@ -299,6 +306,31 @@ impl Page {
 
     pub async fn receive(&mut self, message: C) -> Option<Option<H>> {
         self.touches.finish_lifts().await;
+        let (message, selected) = match message {
+            C::CallTool {
+                request_id,
+                device_id,
+                tool,
+                arguments_json,
+            } if tool == "flow_boot" => {
+                let Some(registration) =
+                    serde_json::from_str::<HashMap<String, String>>(&arguments_json)
+                        .ok()
+                        .filter(|args| args.len() == 1)
+                        .and_then(|mut args| args.remove("registration"))
+                else {
+                    return Some(Some(reply(request_id, failed("Choose the device again."))));
+                };
+                (
+                    C::Boot {
+                        request_id,
+                        device_id,
+                    },
+                    Some(registration),
+                )
+            }
+            other => (other, None),
+        };
         let boot = matches!(message, C::Boot { .. });
         let out = match message {
             C::Goodbye { .. } => return None,
@@ -381,7 +413,16 @@ impl Page {
                 device_id,
             } => {
                 let host = self.site.devices.get(&device_id)?.clone();
-                if self.jobs.contains_key(&request_id)
+                if let Some(token) = &selected
+                    && (token.is_empty()
+                        || !host.registered_device().is_some_and(|(row, registration)| {
+                            row.id == device_id
+                                && row.state == model::DeviceState::Shutdown
+                                && *token == registration
+                        }))
+                {
+                    Some(reply(request_id, failed("Choose the device again.")))
+                } else if self.jobs.contains_key(&request_id)
                     || self.jobs.values().any(|j| j.device == device_id)
                 {
                     Some(reply(request_id, failed("This device is busy.")))
@@ -398,14 +439,16 @@ impl Page {
                         },
                     );
                     self.tasks.spawn(async move {
-                        let result = if boot {
-                            host.boot(&device_id).await
+                        let ok = if let Some(token) = selected {
+                            host.start_selected(&device_id, Some(&token)).await.is_ok()
+                        } else if boot {
+                            host.boot(&device_id).await.is_ok()
                         } else {
-                            host.shutdown(&device_id).await
+                            host.shutdown(&device_id).await.is_ok()
                         };
                         (
                             request_id,
-                            if result.is_ok() {
+                            if ok {
                                 ReplyResult::Done
                             } else {
                                 failed("Power change failed. Check this device.")

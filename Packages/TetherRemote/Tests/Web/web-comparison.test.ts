@@ -203,3 +203,61 @@ test('a replacement before run refuses the whole pair and a failed retry cannot 
   await state.run(f.link, () => f.devices, failedAgain, current);
   assert.deepEqual(f.taps, ['ios', 'android', 'android']);
 });
+
+test('a stopped choice never adopts the registration of a replacement after boot or reconnect', async () => {
+  for (const registrationId of ['android-first', '', undefined]) {
+    const f = fixture();
+    Object.assign(f.devices[1], { state: 'shutdown', registrationId, canBoot: true });
+    const state = page(f);
+    f.link.isConnected = false;
+    state.stop();
+    Object.assign(f.devices[1], { state: 'booted', registrationId: 'replacement' });
+    f.link.isConnected = true;
+    f.grants.set('android', 'fresh-control');
+    await state.run(f.link, () => f.devices);
+    assert.deepEqual(f.taps, []);
+    assert.equal(state.getSnapshot().attempts.length, 0);
+    state.choose(1, f.devices[1]);
+    await state.run(f.link, () => f.devices);
+    assert.deepEqual(f.taps, ['ios', 'android']);
+  }
+});
+
+test('a comparison starts only the selected stopped registration, with the whole pair under control', async () => {
+  const f = fixture();
+  Object.assign(f.devices[1], { state: 'shutdown', canBoot: true });
+  const state = page(f);
+  const boots: string[][] = [];
+  const start = () => state.start(f.link, f.devices, new Set(), (d, token) => boots.push([d.id, token]));
+  f.devices[1].registrationId = 'replacement';
+  start();
+  f.devices[1].registrationId = 'android-first';
+  f.grants.delete('ios');
+  start();
+  f.grants.set('ios', 'returned');
+  f.link.config.storageKey = 'different';
+  start();
+  f.link.config.storageKey = 'test-host';
+  f.devices[0].registrationId = 'replacement';
+  start();
+  assert.deepEqual(boots, []);
+  state.choose(0, f.devices[0]);
+  start();
+  assert.deepEqual(boots, [['android', 'android-first']]);
+  f.devices[1].state = 'booted';
+  await state.run(f.link, () => f.devices);
+  assert.deepEqual(f.taps, ['ios', 'android']);
+});
+
+test('an unverified choice cannot borrow a registration from a later inventory for boot or control', () => {
+  const f = fixture();
+  Object.assign(f.devices[1], { state: 'shutdown', registrationId: undefined, canBoot: true });
+  const state = page(f);
+  f.devices[1].registrationId = 'later';
+  assert.equal(state.pair(f.link, f.devices), null);
+  state.start(f.link, f.devices, new Set(), () => assert.fail('unconfirmed start'));
+  state.choose(1, f.devices[1]);
+  assert.ok(state.pair(f.link, f.devices));
+  f.devices[1].name = 'Different name';
+  assert.equal(state.pair(f.link, f.devices), null);
+});

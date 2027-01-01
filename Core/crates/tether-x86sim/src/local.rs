@@ -54,9 +54,25 @@ impl LocalSimulators {
             return Err(failure("The simulator inventory names a device twice."));
         }
         self.sessions.lock().await.retain(|id, phone| {
-            phones
+            let Some(row) = phones
                 .iter()
-                .any(|row| &row.id == id && row.is_alive() && phone.matches(row))
+                .find(|row| &row.id == id && phone.matches(row))
+            else {
+                return false;
+            };
+            if phone.descriptor.state == DeviceState::Shutdown {
+                // A script may reserve the stopped folder before asking to boot it.
+                // Refresh the description without changing the pinned directory.
+                if row.is_ready() {
+                    let Some(phone) = Arc::get_mut(phone) else {
+                        return false;
+                    };
+                    phone.descriptor.state = DeviceState::Booted;
+                }
+                row.state == "off" || row.is_alive()
+            } else {
+                row.is_alive()
+            }
         });
         *listed = Some((Instant::now(), phones.clone()));
         Ok(phones)
@@ -71,7 +87,7 @@ impl LocalSimulators {
         measure: bool,
     ) -> DeviceResult<Arc<LocalPhone>> {
         let listed = self.find(id, false).await?;
-        if !listed.is_alive() {
+        if !listed.is_alive() && (measure || listed.state != "off") {
             return Err(DeviceError::NotBooted(listed.name));
         }
         let mut sessions = self.sessions.lock().await;
@@ -231,12 +247,14 @@ impl DeviceBackend for LocalSimulators {
 
     async fn boot(&self, id: &str) -> DeviceResult<()> {
         let listed = self.find(id, true).await?;
-        let phone = LocalPhone::new(&self.launcher, &listed)?;
+        let token = tether_core::device::expected_registration(id)?;
+        let phone = self.registered(id, token.as_deref(), false).await?;
         if !listed.is_ready() {
             // The launcher returns before the home screen is there.
             phone.phone(&["start"], 180).await?;
             phone.phone(&["wait", "home", "150"], 165).await?;
         }
+        drop(phone);
         if !self.find(id, true).await?.is_ready() {
             return Err(failure("The simulator did not become ready for input."));
         }
@@ -246,7 +264,8 @@ impl DeviceBackend for LocalSimulators {
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
         let listed = self.find(id, true).await?;
         if listed.state != "off" {
-            let phone = LocalPhone::new(&self.launcher, &listed)?;
+            let token = tether_core::device::expected_registration(id)?;
+            let phone = self.registered(id, token.as_deref(), false).await?;
             phone.phone(&["stop"], 60).await?;
         }
         self.sessions.lock().await.remove(id);

@@ -360,8 +360,16 @@ public actor DeviceRegistry {
         return device.isSlim && device.serviceTier == tier
     }
 
-    public func boot(_ id: DeviceID, options: BootOptions = BootOptions()) async throws {
+    public func boot(_ id: DeviceID, options: BootOptions = BootOptions(), reviewRegistration: String? = nil) async throws {
         let owner = try await backend(owning: id)
+        // A browser start can wait its turn. Check after the last suspension before boot.
+        if let reviewRegistration {
+            guard let entry = exactPresence(id), entry.reviewID == reviewRegistration,
+                  entry.kind == .simulator || entry.kind == .emulator,
+                  entry.report.withLock({ $0?.state }) == .shutdown else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+        }
         let key = id.rawValue.lowercased()
         try checkNotStarting(key)
         var options = options
@@ -395,7 +403,8 @@ public actor DeviceRegistry {
             let limit = if let slim { timeouts.limit(for: device?.kind ?? .simulator, slim: slim) } else {
                 [timeouts.ios, timeouts.slim].compactMap(\.self).min()
             }
-            if device?.state == .shutdown, let limit, Self.ranOut(error, after: .now - began, of: limit) {
+            if device?.state == .shutdown, let limit, Self.ranOut(error, after: .now - began, of: limit),
+               reviewRegistration == nil || exactPresence(id)?.reviewID == reviewRegistration {
                 let stop = stops.begin(key, .startFailed)
                 try? await owner.shutdown(id)
                 stops.end(key, stop, settles: true)
@@ -418,7 +427,10 @@ public actor DeviceRegistry {
             // The start is over, so a tier that was not certain while it lasted is now.
             let found = follow(backend, from: device.backendID, first: false)
             if !found.isEmpty { updates.send(inventory) }
-            if self.wasShutDown(prior), let entry = exactPresence(id) { startedHere[id] = Start(registration: entry) }
+            if self.wasShutDown(prior), let entry = exactPresence(id),
+               reviewRegistration == nil || entry.reviewID == reviewRegistration {
+                startedHere[id] = Start(registration: entry)
+            }
         }
     }
 
@@ -508,8 +520,15 @@ public actor DeviceRegistry {
         }
     }
 
-    public func shutdown(_ id: DeviceID) async throws {
-        try await performMaintenance(id) { try await $0.shutdown(id) }
+    public func shutdown(_ id: DeviceID, reviewRegistration: String? = nil) async throws {
+        if let reviewRegistration {
+            guard let original = exactPresence(id), original.reviewID == reviewRegistration else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            try await shutdown(id, requiring: original.token)
+        } else {
+            try await performMaintenance(id) { try await $0.shutdown(id) }
+        }
     }
 
     public func shutdown(_ id: DeviceID, requiring token: UUID) async throws {

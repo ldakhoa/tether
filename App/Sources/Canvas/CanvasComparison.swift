@@ -6,6 +6,26 @@ import TetherTheme
 /// Use the bundled CLI and the app's own socket. The CLI owns parsing, holds, approvals,
 /// private evidence and the single-use failure receipt. Never build a shell command.
 struct CanvasComparison: Decodable, Sendable {
+    /// The picker tag includes the registration, so an inventory refresh cannot
+    /// silently select a new owner of an old ID, even while the device is off.
+    struct Choice: Hashable, Sendable {
+        let id: DeviceID
+        let registration: String
+        static let empty = Choice(id: "", registration: "")
+    }
+
+    struct Row: Identifiable, Sendable {
+        let device: DeviceDescriptor
+        let registration: String
+        let current: @Sendable () -> Bool
+        var id: DeviceID { device.id }
+        var choice: Choice { Choice(id: id, registration: registration) }
+
+        func matches(_ selected: Choice) -> Bool {
+            !registration.isEmpty && choice == selected && current()
+        }
+    }
+
     struct Result: Decodable, Sendable {
         struct Target: Decodable, Sendable {
             let deviceId: String
@@ -72,7 +92,9 @@ struct CanvasComparisonButton: View {
     let canvas: DeviceCanvasModel
     @Environment(AppModel.self) private var model
     @State private var showing = false
-    @State private var ids: [DeviceID] = ["", ""]
+    @State private var choices: [CanvasComparison.Choice] = [.empty, .empty]
+    @State private var rows: [CanvasComparison.Row] = []
+    private var ids: [DeviceID] { choices.map(\.id) }
     @State private var source = ""
     @State private var file: URL?
     @State private var attempts: [CanvasComparison.Result] = []
@@ -88,27 +110,60 @@ struct CanvasComparisonButton: View {
         }
         .buttonStyle(CapsuleIconButtonStyle())
         .help("Compare Devices")
-        .popover(isPresented: $showing) { comparison }
+        .popover(isPresented: $showing) {
+            comparison.task {
+                let registry = model.environment.registry
+                for await _ in registry.deviceUpdates() {
+                    let inventory = await registry.reviewDevices()
+                    guard !Task.isCancelled else { return }
+                    rows = inventory.map { .init(device: $0.device, registration: $0.registration, current: $0.current) }
+                    if let confirmed, !attempts.contains(where: { attempt in
+                        guard let id = attempt.comparison?.deviceId else { return false }
+                        return attempt.failure == confirmed && available(DeviceID(id))
+                    }) {
+                        self.confirmed = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private var listed: [CanvasComparison.Row] {
+        let visible = canvas.comparisonChoices
+        return rows.filter { visible.contains($0.device) && $0.current() && !$0.registration.isEmpty }
+    }
+
+    private func available(_ id: DeviceID) -> Bool {
+        guard canvas.contains(id), let choice = choices.first(where: { $0.id == id }) else { return false }
+        return listed.contains { $0.device.isBooted && $0.matches(choice) }
     }
 
     private var comparison: some View {
-        let pair = canvas.comparisonPair(ids)
+        let options = listed
+        let changed = choices.contains { selected in
+            selected != .empty && !options.contains { $0.matches(selected) }
+        }
+        let pair = changed ? nil : canvas.comparisonPair(ids)
         let ready = pair?.allSatisfy { $0.isBooted && canvas.contains($0.id) } == true
         let stopped = pair?.filter { !$0.isBooted } ?? []
         return VStack(alignment: .leading, spacing: 12) {
             Text("Compare Devices").font(.headline)
             ForEach(ids.indices, id: \.self) { index in
-                Picker("Device \(index + 1)", selection: $ids[index]) {
-                    Text("Choose…").tag(DeviceID(""))
-                    ForEach(canvas.comparisonChoices) { device in
-                        Text("\(device.name) · \(device.id.rawValue) · \(device.state.rawValue)")
-                            .tag(device.id).disabled(device.id == ids[1 - index])
+                Picker("Device \(index + 1)", selection: $choices[index]) {
+                    Text("Choose…").tag(CanvasComparison.Choice.empty)
+                    if choices[index] != .empty && !options.contains(where: { $0.matches(choices[index]) }) {
+                        Text("Choose again…").tag(choices[index]).disabled(true)
+                    }
+                    ForEach(options) { row in
+                        Text("\(row.device.name) · \(row.id.rawValue) · \(row.device.state.rawValue)")
+                            .tag(row.choice).disabled(row.id == ids[1 - index])
                     }
                 }.disabled(file != nil || busy)
             }
+            if changed { Text(file == nil ? "A device changed. Choose it again." : "A device changed. Its result is read-only.") }
             if !ready && file == nil {
-                Button(stopped.count == 1 ? "Start \(stopped[0].name)" : stopped.isEmpty ? "Add Pair" : "Start Both") {
-                    canvas.startComparison(ids)
+                Button(stopped.count == 1 ? "Start \(stopped[0].name) · \(stopped[0].id.rawValue)" : stopped.isEmpty ? "Add Pair" : "Start Both") {
+                    canvas.startComparison(choices, rows: listed)
                 }.disabled(pair == nil || busy)
             }
             if file == nil {
@@ -142,16 +197,17 @@ struct CanvasComparisonButton: View {
 
     @ViewBuilder private func result(_ attempt: CanvasComparison.Result, index: Int) -> some View {
         let id = attempt.comparison.map { DeviceID($0.deviceId) } ?? ids[index]
-        let available = canvas.contains(id) && canvas.comparisonChoices.contains { $0.id == id && $0.isBooted }
+        let current = available(id)
         HStack {
             Text("\(attempt.device ?? id.rawValue) · \(attempt.status)").bold()
             if index >= 2 { Text("Rerun") }
             Spacer()
             Button("Inspect") {
+                guard available(id) else { return }
                 showing = false
                 canvas.select(id)
                 canvas.reveal(id)
-            }.disabled(!available || busy)
+            }.disabled(!current || busy)
         }
         Text(id.rawValue).font(.caption.monospaced()).textSelection(.enabled)
         ForEach(attempt.steps.indices, id: \.self) { i in
@@ -159,12 +215,12 @@ struct CanvasComparisonButton: View {
             Text("\(i + 1). \(step.status.replacingOccurrences(of: "_", with: " ")) · \(step.durationMs) ms")
                 .monospacedDigit()
         }
-        if let failure = attempt.failure, !consumed.contains(failure) {
+        if current, let failure = attempt.failure, !consumed.contains(failure) {
             Toggle("I reset this fixture", isOn: Binding(
                 get: { confirmed == failure }, set: { confirmed = $0 ? failure : nil }
             ))
             Button("Rerun from Step One") { run(retry: attempt) }
-                .disabled(busy || !available || confirmed != failure)
+                .disabled(busy || !current || confirmed != failure)
         }
     }
 
@@ -174,13 +230,12 @@ struct CanvasComparisonButton: View {
         if let retry {
             guard let recipient = retry.comparison else { return }
             let id = DeviceID(recipient.deviceId)
-            guard let failure = retry.failure, confirmed == failure, canvas.contains(id),
-                  canvas.comparisonChoices.contains(where: { $0.id == id && $0.isBooted }),
+            guard let failure = retry.failure, confirmed == failure, available(id),
                   consumed.insert(failure).inserted else { return }
             targets = [id]
             confirmed = nil
         } else {
-            guard file == nil, canvas.comparisonPair(ids)?.allSatisfy({ $0.isBooted && canvas.contains($0.id) }) == true,
+            guard file == nil, canvas.comparisonPair(ids) != nil, ids.allSatisfy(available),
                   !source.isEmpty, source.utf8.count <= 1_048_576 else {
                 message = "Choose two running devices and a YAML flow up to 1 MB."
                 return
@@ -199,14 +254,17 @@ struct CanvasComparisonButton: View {
             targets = ids
         }
         guard let file else { return }
+        let selected = choices.filter { targets.contains($0.id) }
         busy = true
         message = nil
         Task {
             defer { busy = false }
             let rows = await model.environment.registry.reviewDevices()
             var registrations: [String: String] = [:]
-            for row in rows where targets.contains(row.device.id) && row.device.isBooted && row.current() {
-                registrations[row.device.id.rawValue] = row.registration
+            for choice in selected where rows.contains(where: {
+                $0.device.id == choice.id && $0.registration == choice.registration && $0.device.isBooted && $0.current()
+            }) {
+                registrations[choice.id.rawValue] = choice.registration
             }
             guard registrations.count == targets.count,
                   let request = try? CanvasComparison.request(

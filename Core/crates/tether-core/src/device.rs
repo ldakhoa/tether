@@ -45,6 +45,16 @@ pub(crate) fn recipient() -> Option<(String, String)> {
     RECIPIENT.try_with(Clone::clone).ok()
 }
 
+/// Backends that start a stopped device must check the selected registration
+/// again at the transition to starting, after any queued work.
+pub fn expected_registration(id: &str) -> DeviceResult<Option<String>> {
+    match recipient() {
+        Some((selected, _)) if selected != id => Err(DeviceError::DeviceNotFound(id.into())),
+        Some((_, registration)) => Ok(Some(registration)),
+        None => Ok(None),
+    }
+}
+
 /// Runs `future` with `token` as the call's cancellation token (see [`pause`]).
 pub async fn with_cancellation<F: Future>(token: CancellationToken, future: F) -> F::Output {
     CALL_CANCELLATION.scope(token, future).await
@@ -1485,8 +1495,18 @@ impl DeviceRegistry {
     }
 
     pub async fn device_registration(&self, id: &str) -> Option<String> {
+        self.registration_for(id, false).await
+    }
+
+    /// A script may start the device it selected while stopped. A comparison
+    /// or a failure receipt still requires a running registration.
+    pub(crate) async fn selection_registration(&self, id: &str) -> Option<String> {
+        self.registration_for(id, true).await
+    }
+
+    async fn registration_for(&self, id: &str, allow_stopped: bool) -> Option<String> {
         let (index, device) = self.unique_owner(id, false).await.ok()??;
-        if !device.is_booted() {
+        if !(device.is_booted() || (allow_stopped && device.state == DeviceState::Shutdown)) {
             return None;
         }
         self.backends[index]

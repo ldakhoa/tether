@@ -1,9 +1,16 @@
 import type { Device } from '../types.ts';
-import { compare, pin, readChecks, sameTarget } from './comparison.ts';
+import { compare, pin, readChecks, sameTarget, virtual } from './comparison.ts';
 import type { Attempt, Link, Target } from './comparison.ts';
 import { LiveStore } from './liveStore.ts';
 
-type Choice = Pick<Device, 'id' | 'registrationId'>;
+type Choice = { id: string } & Partial<Pick<Device, 'registrationId' | 'platform' | 'name'>>;
+
+/** The selection is a snapshot, even when the device is still off. Neither
+ * a later boot nor reconnecting can supply a missing registration. */
+export function matchesChoice(choice: Choice, device: Device) {
+  return !!choice.registrationId?.trim() && choice.registrationId === device.registrationId
+    && choice.id === device.id && choice.name === device.name && choice.platform === device.platform && virtual(device);
+}
 type State = {
   open: boolean;
   choices: Choice[];
@@ -34,8 +41,27 @@ export class Comparison extends LiveStore<State> {
   choose(index: number, device?: Device) {
     const state = this.getSnapshot();
     if (state.busy || state.attempts.length) return;
-    const choice = { id: device?.id ?? '', registrationId: device?.state === 'booted' ? device.registrationId : undefined };
+    const choice = { id: device?.id ?? '', registrationId: device?.registrationId, platform: device?.platform, name: device?.name };
     this.set({ ...state, choices: state.choices.map((old, i) => index === i ? choice : old), error: null });
+  }
+
+  pair(link: Link, devices: Device[]) {
+    if (!this.host || !link.isConnected || this.host !== link.config?.storageKey) return null;
+    const pair: Device[] = [];
+    for (const choice of this.getSnapshot().choices) {
+      const found = devices.filter(d => d.id === choice.id);
+      if (found.length !== 1 || !matchesChoice(choice, found[0])) return null;
+      pair.push(found[0]);
+    }
+    return pair.length === 2 && pair[0].id !== pair[1].id ? pair : null;
+  }
+
+  start(link: Link, devices: Device[], booting: ReadonlySet<string>, boot: (device: Device, registration: string) => void) {
+    const pair = this.pair(link, devices);
+    const { busy, attempts } = this.getSnapshot();
+    if (busy || attempts.length || !pair || !pair.every(d => link.sessionAccess?.controlKey(d.id) && !booting.has(d.id)
+      && (d.state === 'booted' || (d.state === 'shutdown' && d.canBoot)))) return;
+    for (const d of pair) if (d.state === 'shutdown') boot(d, d.registrationId!);
   }
 
   edit(source: string) {
@@ -62,11 +88,9 @@ export class Comparison extends LiveStore<State> {
           || retry.target.registration !== confirmed.registration || retry.target.platform !== confirmed.platform) throw new Error();
         targets = [confirmed];
       } else {
-        targets = state.choices.map(choice => {
-          const found = devices().filter(d => choice.id === d.id);
-          if (found.length !== 1 || (choice.registrationId && found[0].registrationId !== choice.registrationId)) throw new Error();
-          return pin(link, found[0]);
-        });
+        const pair = this.pair(link, devices());
+        if (!pair) throw new Error();
+        targets = pair.map(d => pin(link, d));
       }
       // Consume before any asynchronous work. A lost answer cannot repeat input.
       const attempts = state.attempts.map(old => old === retry ? { ...old, retry: false } : old);

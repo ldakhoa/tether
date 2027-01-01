@@ -203,10 +203,15 @@ final class DeviceCanvasModel {
     }
 
     /// Validate both choices before touching either, including when retrying a failed boot.
-    func startComparison(_ ids: [DeviceID]) {
-        guard let pair = comparisonPair(ids) else { return }
+    func startComparison(_ choices: [CanvasComparison.Choice], rows: [CanvasComparison.Row]) {
+        guard let pair = comparisonPair(choices.map(\.id)),
+              zip(pair, choices).allSatisfy({ device, choice in
+                  rows.contains { $0.device == device && $0.matches(choice) }
+              }) else { return }
         for device in pair { add(device.id) }
-        for device in pair where device.state == .shutdown { devices.boot(device.id) }
+        for (device, choice) in zip(pair, choices) where device.state == .shutdown {
+            devices.boot(device.id, reviewRegistration: choice.registration)
+        }
     }
 
     /// Starts a stopped simulator or emulator and puts it on the canvas.

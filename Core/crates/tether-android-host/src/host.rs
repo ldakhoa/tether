@@ -167,7 +167,11 @@ pub enum HostState {
     },
 }
 
+#[derive(Clone)]
 struct Prepared {
+    // Reserve the registration for this start before publishing the stopped row.
+    // A failed start may be retried. A completed stop retires the registration.
+    registration: String,
     avd: Avd,
     spec: AvdSpec,
     /// The host chose the GPU mode, so a start that fails with the GPU tries the CPU.
@@ -204,7 +208,7 @@ struct Stuck {
 enum Phase {
     Empty,
     /// The row of the device that starts, once it is one a client may know.
-    Starting(Option<Box<DeviceDescriptor>>),
+    Starting(Option<Arc<Prepared>>),
     Prepared(Arc<Prepared>),
     Running(Box<Held>),
     /// A device that shuts down and keeps its files.
@@ -400,6 +404,15 @@ impl AndroidHost {
             // Collects what is left of the emulator that ended by itself.
             self.power_off(id).await?;
         }
+        self.start_selected(id, None).await
+    }
+
+    /// A comparison may start only the stopped registration the page selected.
+    pub async fn start_selected(
+        &self,
+        id: &str,
+        registration: Option<&str>,
+    ) -> Result<Lease, HostError> {
         let prepared = {
             let mut phase = self.inner.phase();
             self.inner.check_admitted()?;
@@ -410,7 +423,10 @@ impl AndroidHost {
                 }
                 _ => return Err(DeviceError::DeviceNotFound(id.into()).into()),
             };
-            *phase = Phase::Starting(Some(Box::new(prepared.row(DeviceState::Booting))));
+            if registration.is_some_and(|token| token != prepared.registration) {
+                return Err(DeviceError::DeviceNotFound(id.into()).into());
+            }
+            *phase = Phase::Starting(Some(prepared.clone()));
             prepared
         };
         let start = self.inner.clone().start_prepared(prepared);
@@ -420,11 +436,18 @@ impl AndroidHost {
     /// Ends the sessions of the running device and shuts it down; its files stay. Only for a
     /// device made with [`AndroidHost::prepare`].
     pub async fn power_off(&self, id: &str) -> Result<(), HostError> {
+        self.stop_selected(id, None).await
+    }
+
+    async fn stop_selected(&self, id: &str, registration: Option<&str>) -> Result<(), HostError> {
         let (held, prepared) = {
             let mut phase = self.inner.phase();
             let prepared = match &*phase {
                 Phase::Prepared(prepared) if prepared.avd.name == id => return Ok(()),
                 Phase::Running(held) if held.lease.id == id => {
+                    if registration.is_some_and(|token| token != held.session.registration()) {
+                        return Err(DeviceError::DeviceNotFound(id.into()).into());
+                    }
                     held.prepared.clone().ok_or_else(|| {
                         HostError::from(DeviceError::Unsupported("shutting down".into()))
                     })?
@@ -559,7 +582,7 @@ impl Phase {
     fn is(&self, id: &str) -> bool {
         match self {
             Self::Empty | Self::Starting(None) => false,
-            Self::Starting(Some(row)) => row.id == id,
+            Self::Starting(Some(prepared)) => prepared.avd.name == id,
             Self::Prepared(prepared) | Self::Stopping(prepared) => prepared.avd.name == id,
             Self::Running(held) => held.lease.id == id,
             Self::Ending(ending) => ending == id,
@@ -677,7 +700,10 @@ impl Inner {
             Ok(emulator) => emulator,
             Err((error, _)) => return Err(error),
         };
-        match self.open_session(&emulator, &spec).await {
+        match self
+            .open_session(&emulator, &spec, uuid::Uuid::new_v4().to_string())
+            .await
+        {
             Ok((lease, session, descriptor)) => {
                 let held = Held {
                     prepared: None,
@@ -747,6 +773,7 @@ impl Inner {
             gpu: spec.gpu,
         };
         self.set(Phase::Prepared(Arc::new(Prepared {
+            registration: uuid::Uuid::new_v4().to_string(),
             avd,
             spec,
             automatic: request.gpu.is_none(),
@@ -777,7 +804,10 @@ impl Inner {
             attempt = self.launch(&prepared.avd, &spec).await;
         }
         let (error, emulator) = match attempt {
-            Ok(emulator) => match self.open_session(&emulator, &spec).await {
+            Ok(emulator) => match self
+                .open_session(&emulator, &spec, prepared.registration.clone())
+                .await
+            {
                 Ok((lease, session, _)) => {
                     // Shutting down waits for this start and then deletes the device.
                     self.set(Phase::Running(Box::new(Held {
@@ -813,6 +843,8 @@ impl Inner {
         } = *held;
         end_session(&lease.id, &session).await;
         self.halt(&lease.id, Some(emulator)).await?;
+        let mut prepared = prepared;
+        Arc::make_mut(&mut prepared).registration = uuid::Uuid::new_v4().to_string();
         self.set(Phase::Prepared(prepared));
         Ok(())
     }
@@ -927,6 +959,7 @@ impl Inner {
         &self,
         emulator: &Emulator,
         spec: &AvdSpec,
+        registration: String,
     ) -> Result<(Lease, Arc<AndroidSession>, DeviceDescriptor), HostError> {
         let serial = emulator.serial();
         let release = self
@@ -941,18 +974,21 @@ impl Inner {
             .unwrap_or_default();
         let descriptor = descriptor(&emulator.avd_name, spec, &release);
         let dex = self.options.agent_dex.clone().or_else(reader::locate_dex);
-        let session = AndroidSession::open(SessionParts {
-            descriptor: descriptor.clone(),
-            adb: self.client.clone(),
-            serial: serial.clone(),
-            grpc_port: Some(emulator.grpc_port()),
-            grpc_token: Some(emulator.grpc_token().await?),
-            console_port: Some(emulator.console_port()),
-            console_token: self.world.console_token(),
-            touch_by_input: false,
-            agent_dex: dex,
-            gate: Gate::new(Some(emulator.verify()?)),
-        })
+        let session = AndroidSession::open_registered(
+            SessionParts {
+                descriptor: descriptor.clone(),
+                adb: self.client.clone(),
+                serial: serial.clone(),
+                grpc_port: Some(emulator.grpc_port()),
+                grpc_token: Some(emulator.grpc_token().await?),
+                console_port: Some(emulator.console_port()),
+                console_token: self.world.console_token(),
+                touch_by_input: false,
+                agent_dex: dex,
+                gate: Gate::new(Some(emulator.verify()?)),
+            },
+            registration,
+        )
         .await?;
         let lease = Lease {
             id: emulator.avd_name.clone(),
@@ -1062,28 +1098,53 @@ fn device_name(model: &str, release: &str) -> String {
     }
 }
 
-#[async_trait]
-impl DeviceBackend for AndroidHost {
-    async fn devices(&self, _refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
-        Ok(match &mut *self.inner.phase() {
+impl AndroidHost {
+    /// Read the descriptor and the registration in a single turn under the phase lock.
+    pub fn registered_device(&self) -> Option<(DeviceDescriptor, String)> {
+        Some(match &mut *self.inner.phase() {
             // An emulator that ended by itself is listed as what it is: not running.
             Phase::Running(held) => {
                 let ended = held.emulator.has_exited();
-                vec![match &held.prepared {
-                    Some(prepared) if ended => prepared.row(DeviceState::Shutdown),
-                    _ => held.descriptor.clone(),
-                }]
+                match &held.prepared {
+                    Some(prepared) if ended => (prepared.row(DeviceState::Shutdown), String::new()),
+                    _ => (
+                        held.descriptor.clone(),
+                        held.session.registration().to_owned(),
+                    ),
+                }
             }
-            Phase::Prepared(prepared) => vec![prepared.descriptor.clone()],
-            Phase::Starting(Some(row)) => vec![(**row).clone()],
-            Phase::Stopping(prepared) => vec![prepared.row(DeviceState::ShuttingDown)],
-            _ => Vec::new(),
+            Phase::Prepared(p) => (p.descriptor.clone(), p.registration.clone()),
+            Phase::Starting(Some(p)) => (p.row(DeviceState::Booting), p.registration.clone()),
+            Phase::Stopping(p) => (p.row(DeviceState::ShuttingDown), String::new()),
+            _ => return None,
         })
+    }
+}
+
+#[async_trait]
+impl DeviceBackend for AndroidHost {
+    async fn devices(&self, _refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+        Ok(self
+            .registered_device()
+            .map(|(device, _)| device)
+            .into_iter()
+            .collect())
     }
 
     /// A device that runs already stays as it is: a worker hands out devices it has started, and
     /// their holder may still ask for a boot.
     async fn boot(&self, id: &str) -> DeviceResult<()> {
+        if let Some(token) = tether_core::device::expected_registration(id)? {
+            if self
+                .session_now(id)
+                .is_ok_and(|s| s.registration() == token)
+                && self.verify_running(id).is_ok()
+            {
+                return Ok(());
+            }
+            self.start_selected(id, Some(&token)).await?;
+            return Ok(());
+        }
         if !self.crashed(id) && self.verify_running(id).is_ok() {
             return Ok(());
         }
@@ -1093,17 +1154,24 @@ impl DeviceBackend for AndroidHost {
 
     /// Every start here is one without a saved state.
     async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
-        self.power_on(id).await?;
+        if let Some(token) = tether_core::device::expected_registration(id)? {
+            self.start_selected(id, Some(&token)).await?;
+        } else {
+            self.power_on(id).await?;
+        }
         Ok(())
     }
 
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
-        self.power_off(id).await?;
+        let selected = tether_core::device::expected_registration(id)?;
+        self.stop_selected(id, selected.as_deref()).await?;
         Ok(())
     }
 
     async fn device_registration(&self, id: &str) -> Option<String> {
-        Some(self.session_now(id).ok()?.registration().to_owned())
+        self.registered_device()
+            .filter(|(row, _)| row.id == id)
+            .map(|(_, token)| token)
     }
 
     async fn open_registered_session(
@@ -1331,6 +1399,13 @@ mod tests {
         let made = host.prepare(&request(), Some(fill)).await.unwrap();
         let id = made.descriptor.id.clone();
         assert_eq!(host.state(), HostState::Prepared { id: id.clone() });
+        let (selected, token) = host.registered_device().unwrap();
+        assert_eq!(selected, made.descriptor);
+        assert!(!token.is_empty());
+        assert!(matches!(
+            host.start_selected(&id, Some("replaced")).await,
+            Err(HostError::Device(DeviceError::DeviceNotFound(_)))
+        ));
         let rows = host.devices(true).await.unwrap();
         assert_eq!(rows, vec![made.descriptor.clone()]);
         assert_eq!(rows[0].state, DeviceState::Shutdown);
@@ -1353,6 +1428,7 @@ mod tests {
                 seen = host.devices(true).await.unwrap();
                 seen.retain(|row| row.state == DeviceState::Booting);
             }
+            assert_eq!(host.registered_device().unwrap().1, token);
             // Nobody else starts, stops or takes it meanwhile.
             assert!(host.power_on(&id).await.is_err());
             assert!(host.power_off(&id).await.is_err());
@@ -1362,6 +1438,7 @@ mod tests {
         let error = started.unwrap_err().to_string();
         assert!(error.contains("did not prove its ports"), "{error}");
         assert_eq!(seen[0].id, id);
+        assert_eq!(host.registered_device().unwrap().1, token);
         assert_eq!(host.state(), HostState::Prepared { id: id.clone() });
         assert_eq!(fs::read(&saved).unwrap(), b"saved");
         assert!(host.inner.world.read_markers().is_empty());
@@ -1417,7 +1494,19 @@ mod tests {
         assert!(process.is_alive());
         let error = host.cold_boot(&id).await.unwrap_err().to_string();
         assert!(error.contains("is not stopped"), "{error}");
+        let running = host.registered_device().unwrap().1;
+        assert!(
+            tether_core::device::with_registration(&id, "other", host.shutdown(&id))
+                .await
+                .is_err()
+        );
+        assert!(process.is_alive());
         host.power_off(&id).await.unwrap();
+        assert_ne!(host.registered_device().unwrap().1, running);
+        assert!(matches!(
+            host.start_selected(&id, Some(&running)).await,
+            Err(HostError::Device(DeviceError::DeviceNotFound(_)))
+        ));
         assert_eq!(host.state(), HostState::Prepared { id });
     }
 
