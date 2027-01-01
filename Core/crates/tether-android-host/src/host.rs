@@ -1874,20 +1874,38 @@ mod tests {
 
     #[tokio::test]
     async fn losing_the_entire_record_never_turns_a_replacement_into_a_legacy_avd() {
-        lost_owner(false).await;
+        lost_owner(Loss::Record).await;
     }
 
     #[tokio::test]
     async fn replacing_the_private_home_never_turns_a_replacement_into_a_legacy_avd() {
-        lost_owner(true).await;
+        lost_owner(Loss::Home).await;
     }
 
-    async fn lost_owner(replace_home: bool) {
+    #[tokio::test]
+    async fn losing_home_and_run_keeps_a_replacement_through_repeated_recovery() {
+        lost_owner(Loss::HomeAndRun).await;
+    }
+
+    #[tokio::test]
+    async fn the_earlier_runtime_marker_still_requires_the_missing_proof() {
+        lost_owner(Loss::EarlierHome).await;
+    }
+
+    enum Loss {
+        Record,
+        Home,
+        HomeAndRun,
+        EarlierHome,
+    }
+
+    async fn lost_owner(loss: Loss) {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().join("world");
         let host = host(folder.path(), Duration::from_secs(1));
         let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
         let home = host.inner.world.home();
+        let run = host.inner.world.run();
         let avd = host.inner.world.avd_home().join(format!("{id}.avd"));
         let pointer = avd.with_extension("ini");
         let original_pointer = fs::read(&pointer).unwrap();
@@ -1896,11 +1914,24 @@ mod tests {
         fs::create_dir(&avd).unwrap();
         let saved = avd.join("userdata.img");
         fs::write(&saved, "keep").unwrap();
-        if replace_home {
-            fs::rename(&home, folder.path().join("original-home")).unwrap();
-            crate::world::private_folder(&home).unwrap();
-        } else {
-            fs::remove_dir_all(home.join(format!(".tether-avd-{id}"))).unwrap();
+        let marker = format!(".tether-requires-owner-{id}");
+        let mut required = root.join(&marker);
+        match loss {
+            Loss::EarlierHome => {
+                let earlier = run.join(marker);
+                fs::rename(&required, &earlier).unwrap();
+                required = earlier;
+                fs::remove_dir_all(home).unwrap();
+            }
+            Loss::Record => fs::remove_dir_all(home.join(format!(".tether-avd-{id}"))).unwrap(),
+            Loss::Home => {
+                fs::rename(&home, folder.path().join("original-home")).unwrap();
+                crate::world::private_folder(&home).unwrap();
+            }
+            Loss::HomeAndRun => {
+                fs::remove_dir_all(home).unwrap();
+                fs::remove_dir_all(run).unwrap();
+            }
         }
         for _ in 0..2 {
             let (world, recovery) = World::open(&root).unwrap();
@@ -1908,6 +1939,7 @@ mod tests {
             assert_eq!(recovery.kept.as_slice(), std::slice::from_ref(&id));
             assert!(world.retire(&id).result.is_err());
             assert!(world.delete_avd(&id).is_err());
+            assert!(required.is_file());
             assert_eq!(fs::read(&pointer).unwrap(), original_pointer);
             assert_eq!(fs::read(&saved).unwrap(), b"keep");
         }
@@ -1915,26 +1947,26 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_forgets_the_requirement_only_after_retiring_the_original() {
-        for earlier_record in [false, true] {
+        for version in ["durable", "runtime", "identity-only"] {
             let folder = tempfile::tempdir().unwrap();
             let host = host(folder.path(), Duration::from_secs(1));
             let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
-            let required = host
-                .inner
-                .world
-                .run()
-                .join(format!(".tether-requires-owner-{id}"));
+            let root = folder.path().join("world");
+            let marker = format!(".tether-requires-owner-{id}");
+            let required = root.join(&marker);
+            let earlier = host.inner.world.run().join(&marker);
             let proof = host.inner.world.home().join(format!(".tether-avd-{id}"));
-            assert!(required.is_file() && proof.is_dir());
+            assert!(required.is_file() && proof.is_dir() && !earlier.exists());
             drop(host);
-            if earlier_record {
-                // The first version wrote the identity alone.
-                fs::remove_file(&required).unwrap();
+            match version {
+                "runtime" => fs::rename(&required, &earlier).unwrap(),
+                "identity-only" => fs::remove_file(&required).unwrap(),
+                _ => {}
             }
-            let (world, recovery) = World::open(&folder.path().join("world")).unwrap();
+            let (world, recovery) = World::open(&root).unwrap();
             assert_eq!(recovery.deleted, [id]);
             assert!(world.worker_avds().is_empty());
-            assert!(!required.exists() && !proof.exists());
+            assert!(!required.exists() && !earlier.exists() && !proof.exists());
         }
     }
 

@@ -5,6 +5,7 @@
 //! ```text
 //! <root>/            0700, owned by the user running the worker
 //!   worker.lock      held (flock) while a worker uses the folder
+//!   .tether-requires-owner-<name>  requires the prepared AVD's identity even after HOME is lost
 //!   home/            HOME of the adb server and the emulators: the adb key, the console token
 //!   home/.android/   ANDROID_USER_HOME and ANDROID_EMULATOR_HOME
 //!   avd/             ANDROID_AVD_HOME: only the worker's own virtual devices
@@ -44,6 +45,12 @@ pub fn is_worker_avd_name(name: &str) -> bool {
         .strip_prefix(TEST_AVD_PREFIX)
         .or_else(|| name.strip_prefix(AVD_PREFIX));
     rest.is_some_and(|uuid| uuid::Uuid::parse_str(uuid).is_ok() && uuid.len() == 36)
+}
+
+/// A private, empty file at the world root. Its presence requires ownership
+/// evidence for this AVD. It never grants permission to delete anything.
+pub fn owner_requirement(name: &str) -> String {
+    format!(".tether-requires-owner-{name}")
 }
 
 /// What a worker starts and must be able to stop after a crash.

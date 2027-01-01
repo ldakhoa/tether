@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{World, is_worker_avd_name};
+use super::{World, is_worker_avd_name, owner_requirement};
 use crate::HostError;
 use crate::avd::Avd;
 
@@ -106,16 +106,24 @@ impl World {
         self.home().join(format!(".tether-avd-{name}"))
     }
 
-    // This private slot directory is separate from both HOME and the AVD.
-    // Its marker only requires proof. It never authorizes deletion.
-    fn required_marker(&self, name: &str) -> PathBuf {
-        self.run().join(format!(".tether-requires-owner-{name}"))
+    // Early builds put the requirement in XDG_RUNTIME_DIR. Read that
+    // location for compatibility, but write only to the durable slot root.
+    fn requirements(&self, name: &str) -> [PathBuf; 2] {
+        let file = owner_requirement(name);
+        [self.run().join(&file), self.root.join(file)]
+    }
+
+    fn unrecorded(&self, name: &str) -> bool {
+        self.requirements(name).iter().all(|path| {
+            path.symlink_metadata()
+                .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        })
     }
 
     /// Reserve a record before creating any files. An incomplete record must
     /// never be mistaken for a device made before ownership was recorded.
     pub(crate) fn reserve_avd(&self, name: &str) -> Result<(), HostError> {
-        if !is_worker_avd_name(name) {
+        if !is_worker_avd_name(name) || !self.unrecorded(name) {
             return Err(changed());
         }
         DirBuilder::new()
@@ -125,8 +133,9 @@ impl World {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(self.required_marker(name))?
+            .open(self.root.join(owner_requirement(name)))?
             .sync_all()?;
+        File::open(&self.root)?.sync_all()?;
         Ok(())
     }
 
@@ -168,13 +177,10 @@ impl World {
         let live = held.as_ref().filter(|files| files.owner.name == name);
         let dir = self.ownership_dir(name);
         match dir.symlink_metadata() {
-            Err(e) if e.kind() == ErrorKind::NotFound && live.is_none() => {
-                // Replacing HOME can lose the entire record. Only the absence of
-                // both independent entries admits the older Fleet recovery path.
-                return match self.required_marker(name).symlink_metadata() {
-                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-                    _ => Err(changed()),
-                };
+            Err(e)
+                if e.kind() == ErrorKind::NotFound && live.is_none() && self.unrecorded(name) =>
+            {
+                return Ok(None);
             }
             Ok(meta) if meta.is_dir() && meta.mode() & 0o077 == 0 => {}
             _ => return Err(changed()),
@@ -196,10 +202,13 @@ impl World {
         let dir = self.ownership_dir(name);
         fs::remove_file(dir.join("identity"))?;
         fs::remove_dir(dir)?;
-        // A previously recorded installation may predate the independent marker.
-        match fs::remove_file(self.required_marker(name)) {
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
+        // Remove the durable requirement last. A recorded installation may
+        // also predate either location and have just the identity.
+        for path in self.requirements(name) {
+            match fs::remove_file(path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
         }
         let mut held = self.prepared.lock().unwrap_or_else(|p| p.into_inner());
         if held.as_ref().is_some_and(|files| files.owner.name == name) {
