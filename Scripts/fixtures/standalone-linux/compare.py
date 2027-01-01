@@ -117,6 +117,32 @@ def check(folder, binaries, apk):
             (folder / f"device-a64-{slug}/tapped").unlink()
         assert json.loads(call(*pair))["divergences"] == []
 
+    def review_builds():
+        # One private home and launcher across daemon launches, with separate build identities.
+        for variant in ["dev.tether.Tether.debug", "dev.tether.Tether"]:
+            env["TETHER_BUNDLE_ID"] = variant
+            with subprocess.Popen(args, env=env, cwd=folder, stdout=subprocess.PIPE, bufsize=0) as host:
+                try:
+                    event(host, "ready")
+                    call("boot", "Work")
+                    assert "r1" not in call("call", "list_reviews")
+                    note = {"text": "Move the button", "shapes": [
+                        {"kind": "rect", "frame": {"x": 20, "y": 90, "width": 50, "height": 20}}
+                    ]}
+                    call("call", "save_review", "--device", "Work", "--args", json.dumps({"notes": [note]}))
+                    assert "r1" in call("call", "list_reviews")
+                    reviews = folder / "Library/Application Support" / variant / "Reviews"
+                    assert (reviews / "r1/screen-1.png").is_file()
+                    call("shutdown", "Work")
+                finally:
+                    host.terminate()
+                    host.wait(timeout=30)
+                assert host.returncode == 0
+        del env["TETHER_BUNDLE_ID"]
+
+    if not apk:
+        review_builds()
+
     previous = None
     for attempt in range(2 if apk else 1):
         if apk and attempt:

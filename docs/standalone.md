@@ -75,6 +75,10 @@ tether wait-for "View trip" --device "$ID"
 tether shutdown "$ID"
 ```
 
+On Linux the build identity determines where saved reviews, their screenshots and cached
+files live. Debug and Release keep separate histories, even with the same home directory.
+The slot state directory does not change the build identity.
+
 Shutdown retains the slot’s data until the host exits. Stopping the host releases the
 private emulators. Restart with the same state folder and slot names to recover owned
 processes after a crash. Recovery requires proof of ownership. A fresh host issues new IDs.

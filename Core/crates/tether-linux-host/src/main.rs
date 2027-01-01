@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde_json::json;
 use tether_core::device::{DeviceBackend, DeviceRegistry};
 use tether_core::host::NoObserver;
+use tether_core::review::ReviewStore;
 use tether_core::server::AgentServer;
 use tether_core::tools::ToolHost;
 use tether_mcp::AppIdentity;
@@ -105,6 +106,7 @@ async fn serve(options: Options) -> Result<(), String> {
         }),
         Arc::new(NoObserver),
     );
+    configure_storage(&mut host, &identity, &home);
     host.headless = true;
     let control = Arc::new(web::Control::default());
     if options.web_port.is_some() {
@@ -148,6 +150,13 @@ async fn serve(options: Options) -> Result<(), String> {
     drop(page);
     server.stop().await;
     android::stop(&instances).await
+}
+
+// Reviews include screens. Keep their history and cached files in the same build
+// as the socket even when a caller supplies a custom slot state directory.
+fn configure_storage(host: &mut ToolHost, identity: &AppIdentity, home: &Path) {
+    host.paths.caches = identity.caches_folder(home);
+    host.reviews = ReviewStore::shared(identity.reviews_folder(home));
 }
 
 /// Makes the state folder, or checks that nobody else can read what goes through it.
@@ -227,5 +236,35 @@ async fn gone(supervisor: Option<libc::pid_t>) {
             return;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_build_owns_its_review_and_cache_folders() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let release = AppIdentity::release();
+        let debug = AppIdentity::resolving(Some("dev.tether.Tether.debug"));
+        let build = |identity: &AppIdentity| {
+            let mut host = ToolHost::new(
+                DeviceRegistry::new(Vec::new()),
+                Arc::new(Approvals {
+                    allowed: Default::default(),
+                }),
+                Arc::new(NoObserver),
+            );
+            configure_storage(&mut host, identity, home);
+            assert_eq!(host.reviews.root(), identity.reviews_folder(home));
+            assert_eq!(host.paths.caches, identity.caches_folder(home));
+            host
+        };
+        let first = build(&debug);
+        let second = build(&release);
+        assert_ne!(first.reviews.root(), second.reviews.root());
+        assert_ne!(first.paths.caches, second.paths.caches);
     }
 }
