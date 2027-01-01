@@ -535,3 +535,95 @@ fn the_script_selects_before_a_host_only_first_line_even_through_the_http_bridge
         assert!(phone.events().is_empty());
     }
 }
+
+#[test]
+fn steps_for_several_devices_are_not_saved_and_never_ignore_the_replay_device() {
+    let world = two_booted();
+    let launch = "launch \"com.example.Notes\"";
+    let pair = ["--device", "FAKE-IPHONE", "--device", "FAKE-IPAD"];
+    let launches = |device: &str| world.backend.fake_session(device).unwrap().events().len();
+
+    let save = ["steps", "--text", launch, "--save-script", "steps"];
+    let saved = world.tether(&[&save[..], &pair].concat());
+    assert_eq!(saved.code, 2, "{}", saved.stderr);
+    assert!(saved.stderr.contains("several devices"), "{}", saved.stderr);
+    assert!(!world.folder().join("steps").exists());
+
+    let step = json!({"tool": "run_on_devices", "arguments": {
+        "commands": launch,
+        "devices": [{"device": "FAKE-IPHONE"}, {"device": "FAKE-IPAD"}],
+    }});
+    fs::write(world.folder().join("steps"), format!("{HOME}\n{step}")).unwrap();
+    let replay = ["replay", "steps"];
+    for refused in [
+        world.tether(&[&replay[..], &["--device", "FAKE-IPAD"]].concat()),
+        run(&world.socket, &replay, &[("TETHER_DEVICE", "FAKE-IPAD")]),
+    ] {
+        assert_eq!(refused.code, 2, "{}", refused.stderr);
+        assert!(refused.stderr.contains("Step 2 of 2 (run_on_devices)"));
+        assert!(refused.stderr.contains("TETHER_DEVICE"));
+    }
+    assert_eq!((launches("FAKE-IPHONE"), launches("FAKE-IPAD")), (0, 0));
+
+    fs::write(world.folder().join("steps"), step.to_string()).unwrap();
+    let ran = run(&world.socket, &replay, &[("TETHER_DEVICE", "")]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!((launches("FAKE-IPHONE"), launches("FAKE-IPAD")), (1, 1));
+}
+
+#[test]
+fn an_explicit_group_cannot_be_mixed_streamed_or_extended_by_a_recorder() {
+    let world = two_booted();
+    let file = world.folder().join("compare.jsonl");
+    let group = json!({"tool":"run_on_devices","arguments":{
+        "devices":[{"device":"FAKE-IPHONE"},{"device":"FAKE-IPAD"}],
+        "commands": r#"launch "com.example.Notes""#
+    }})
+    .to_string();
+    for script in [
+        format!("{DEVICES}\n{group}"),
+        format!("{group}\n{HOME}"),
+        format!("{group}\n{group}"),
+    ] {
+        fs::write(&file, script).unwrap();
+        let result = run(
+            &world.socket,
+            &["replay", "compare.jsonl"],
+            &[("TETHER_DEVICE", "")],
+        );
+        assert_eq!(result.code, 2, "{}", result.stderr);
+        assert!(result.stderr.contains("Replay it alone"));
+    }
+
+    let mut child = cli(&world.socket, &["replay", "-", "--stream"])
+        .env_remove("TETHER_DEVICE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{group}").unwrap();
+    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(2));
+
+    fs::write(&file, &group).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let append = world.tether(&[
+        "press",
+        "home",
+        "-d",
+        "FAKE-IPHONE",
+        "--save-script",
+        "compare.jsonl",
+    ]);
+    assert_ne!(append.code, 0);
+    assert!(
+        append.stderr.contains("several devices"),
+        "{}",
+        append.stderr
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), group);
+    for id in ["FAKE-IPHONE", "FAKE-IPAD"] {
+        let session = world.backend.fake_session(id).unwrap();
+        assert!(session.events().is_empty() && session.touches().is_empty());
+    }
+}

@@ -941,9 +941,19 @@ branches, loops and multiple checks on one line separately, then split the sourc
 A Swift method needs a check of its own. Shared setup alone cannot establish a pass.
 Review skipped or conditional methods, early exits, expected failures, extended Swift
 strings, interpolation and ambiguous comments manually. Check the app in each setup and test. A later
-`.init(bundleIdentifier:)` can replace the original selection. A saved replay or candidate
-requires the same app, platform, build and source checks. If the earlier report lacks that
-evidence, keep it for review and start a fresh import with a different `--out`.
+`.init(bundleIdentifier:)` can replace the original selection.
+
+Resume a saved replay or candidate with the same hub address, app, platform, build and
+source checks. The report stores a digest of the normalized hub address, build ID, file
+size and, when available, upload time and version numbers from the binary. Editing review
+labels leaves these values unchanged. The digest identifies the upload by its metadata.
+It cannot detect a replacement file with identical metadata. If the hub address changes
+or an earlier report lacks this evidence, keep the old output for review and start a
+fresh import with a different `--out`.
+
+If you converted a file and later added a step that needs help, the earlier flow stays
+in place until the new one passes replay. Repeat `--finish-with` to resume a saved
+candidate. Running the old flow cannot verify the new steps.
 
 | State | Meaning | What the same command does next |
 | --- | --- | --- |

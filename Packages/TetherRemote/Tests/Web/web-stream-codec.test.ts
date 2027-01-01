@@ -252,6 +252,8 @@ test('Mirror decodes MJPEG without WebCodecs and falls back to MJPEG when H.264 
       receive: () => events.splice(0),
       takeOutgoing: () => new Uint8Array(),
       free() {},
+      ping() {},
+      sendFeedback() {},
       frameDisplayed() {},
       frameSkipped: (streamId: number, size: number) => skipped.push({ streamId, size }),
       frameDropped: () => false,
@@ -266,6 +268,7 @@ test('Mirror decodes MJPEG without WebCodecs and falls back to MJPEG when H.264 
       host: () => ({ hostId: 'test-host' }),
       renameHost() {},
     } as never);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     connection.start();
     const socket = await opening;
     const deliver = (...batch: Array<Record<string, unknown>>) => {
@@ -310,8 +313,10 @@ test('Mirror decodes MJPEG without WebCodecs and falls back to MJPEG when H.264 
       { type: 'videoFrame', streamId: 10, keyframe: true, captureTimeUs: 3000, parameterSets: [], data: new Uint8Array([0xff, 0xd8, 3, 3, 3]) },
     );
     assert.deepEqual(skipped, [{ streamId: 10, size: 4 }]);
+    // The connection can send its first ping while the bitmap is still pending.
+    t.mock.timers.tick(100);
     pendingBitmapResolve?.();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setImmediate(resolve));
     for (const cb of [...frames.values()]) {
       frames.clear();
       cb(performance.now() + 50);

@@ -871,7 +871,11 @@ only after its exact bytes pass on a second, single-use device.
 Review the suggested `next` command in the JSON. An import keeps explicit `--minutes` and
 `--limit` values and omits `--yes`. A dropped test's suggestion includes `--accept-dropped`
 for all pending dropped tests in the same inputs.
-Resume with the same app, platform and build. Check every Swift method separately,
+Resume with the same hub address, app, platform and build. If the hub address changes or
+the report lacks upload evidence, preserve the output and use a new `--out` folder.
+If an earlier conversion remains on disk, repeat `--finish-with` for the saved candidate.
+Only a successful replay can replace that flow.
+Check every Swift method separately,
 including typed app declarations and later assignments in setup. Treat missing checks
 and skipped tests as incomplete. Preserve edited candidates and reports for the person.
 
@@ -886,7 +890,9 @@ even with `--overwrite`, an incomplete conversion leaves earlier YAML in place.
 
 `tether flow check <file.yaml>…` checks every file offline. `tether flow run <file.yaml>…` runs
 them in order on one booted device. Repeat `--device <id>` to distribute independent files across
-up to six distinct devices. Each file runs once. Use `--json` or `--junit <path>` for reports.
+up to six distinct devices, where each file runs once. Add `--each-device` to run every file on
+every `--device` instead, for the same test on iOS and Android (two to six devices, not with
+`--hub`). Use `--json` or `--junit <path>` for reports.
 Pass only environment names to `--secret <name>`, never private values. A product failure exits 1;
 otherwise a setup, device or reporting error exits 2.
 A file may use Tether's step names or the camel-case ones (`tapOn`, `inputText`, `openUrl`, …),

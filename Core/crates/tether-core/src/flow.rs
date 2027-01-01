@@ -451,12 +451,16 @@ fn rotation_confirmed(requested: &str, reply: &str) -> bool {
 }
 
 fn retry(deadline: Instant) -> bool {
-    let remaining = deadline.saturating_duration_since(Instant::now());
+    retry_with(deadline, Instant::now, std::thread::sleep)
+}
+
+fn retry_with(deadline: Instant, now: impl Fn() -> Instant, sleep: impl FnOnce(Duration)) -> bool {
+    let remaining = deadline.saturating_duration_since(now());
     if remaining.is_zero() {
         return false;
     }
-    std::thread::sleep(remaining.min(Duration::from_millis(200)));
-    Instant::now() < deadline
+    sleep(remaining.min(Duration::from_millis(200)));
+    now() < deadline
 }
 
 fn screen_point(

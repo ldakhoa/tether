@@ -238,6 +238,9 @@ beside `device` narrows the choice, and `"create": false` in it keeps Macs from 
 `system` names it. It needs a hub with the feature `booking-borrow`, and the download one with
 `booking-download`.
 
+Use `{"device":"apple/iphone-17"}` to require that exact model key in the Mac's report or
+catalog. A display label alone cannot satisfy a key. A name such as `iPad` matches a family.
+
 For one certain device, call `list_devices`. Choose a free simulator or emulator and
 pass its `sessionId` to `connect_device` and all subsequent device calls. When the list
 includes a `revision`, also pass it to `connect_device`. If the hub has seen the device

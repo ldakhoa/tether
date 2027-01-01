@@ -244,6 +244,27 @@ test('failure navigation follows the right attempt after a shorter retry and a r
   assert.deepEqual(await failure(), ['Flow 1 · Attempt 2', '1']);
 });
 
+test('a viewer joining at step 2 can still jump to its failure after a successful retry', async t => {
+  const page = await grid(t, () => ({ json: { items: [feed(1)] } }));
+  await active(page, '1');
+  await page.getByRole('button', { name: 'Watch Phone 1 on Studio' }).click();
+  await page.evaluate(() => {
+    const socket = window.sockets[0];
+    socket.emit({ state: 'live' });
+    socket.emit({ flow: 1, step: 2, action: 'tap', status: 'failed' });
+    for (const step of [1, 2]) {
+      socket.emit({ flow: 1, step, action: 'tap', status: 'running' });
+      socket.emit({ flow: 1, step, action: 'tap', status: 'passed' });
+    }
+  });
+  const activity = page.getByRole('region', { name: 'Agent Activity' });
+  await activity.getByText('Flow 1 · Attempt 2', { exact: true }).waitFor();
+  await activity.getByRole('button', { name: 'Jump to last failure' }).click();
+  const failed = activity.locator('[data-status="failed"]:focus');
+  assert.equal(await failed.getAttribute('data-step'), '2');
+  assert.equal(await failed.evaluate(row => row.closest('details').querySelector('summary').textContent), 'Flow 1');
+});
+
 test('a hidden grid drops a pending decode and checks access before resuming', async t => {
   let allowed = true;
   const page = await grid(t, () => allowed ? { json: { items: [feed(1)] } } : { status: 403 });

@@ -233,8 +233,13 @@ hinge timeline editor in **Device → Posture**.
 
 `--save-script` appends the successful call and its arguments as plain text. Potentially sensitive
 input, including `type` and `fill` inside `steps`, also needs `--save-script-input`. Leave
-recording off for secrets. Recording and both forms of replay refuse `run_on_devices` and
-embedded recipient lists. Run multi-device commands directly.
+recording off for secrets. To record steps for several devices, save one device's
+commands and choose the recipient each time you replay them.
+
+A hand-written `run_on_devices` call names its own recipients. It can be the only
+step in a regular replay with no `--device` or `TETHER_DEVICE`. The host verifies
+each selection before sending commands. Recording, appending to that file, mixing
+it with other steps and streaming it are refused.
 
 The current host checks the selected device when replay connects, including for streamed
 input. The script can restart that device and continue when the host verifies the same

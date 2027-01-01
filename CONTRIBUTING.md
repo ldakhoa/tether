@@ -211,9 +211,10 @@ package until approval.
   demo app to a PNG, `screenshots.sh` retakes the whole set), `DemoScreens/` (pictures of the
   Lakeside sample app, `Tools/LakesideDemo`, that the demo's devices show, and the accessibility
   elements on them), `Screenshots/` (demo-mode images, whose devices all show Lakeside,
-  `browser-dark.webp`, which shows the browser page's own demo, and
+  `browser-dark.webp`, which shows the browser page's own demo,
   `agent-sign-in.webp`, the recording `Tools/LakesideDemo/record.sh` makes of a simulator
-  created for it; `README.md` shows them and the landing page shows crops of them).
+  created for it, and `preview-hot-reload.webp`, a recording of Tether Preview's page while
+  edits of Lakeside are saved; `README.md` shows them and the landing page shows crops of them).
 - `Packages/`: Swift packages the app and standalone daemon link, one per concern: `TetherCore`
   (device model, sessions, identity, and how a live mirror's frames are shown), `TetherSimulator`,
   `TetherAndroid`, `TetherPhysical` (real devices and the input driver), `TetherAgent` (the bridge
@@ -250,10 +251,11 @@ package until approval.
 - `Fleet/`: the Fleet hub's React dashboard (`Fleet/Web`) and browser ownership tests. See
   [Fleet/README.md](Fleet/README.md).
 - `iOS/`: the iOS companion app (`TetherMobile`), with its own Tuist project and UI tests.
-- `docs/`: the guides indexed in [docs/README.md](docs/README.md) — core guides (`architecture.md`,
-  `cli.md`, `devices.md`, `inspecting.md`, `remote.md`, `standalone.md`), YAML flows and webhooks
-  (`flows.md`, `run-videos.md`, `review-hooks.md`), offline simulator tests (`simulator-network.md`),
-  and Tether Fleet (`team-simulators.md`, `fleet.md`, and `fleet-*.md`).
+- `docs/`: the guides, one file each, indexed in [docs/README.md](docs/README.md). Guides for Tether
+  Fleet are `team-simulators.md`, `fleet.md` and `fleet-*.md`. A new guide needs a line in the
+  index, which `Scripts/check-doc-links.mjs` checks. To show it on the Fleet website too, add it to
+  [Tools/fleet-docs](Tools/fleet-docs/README.md). Keep a guide's file name and headings when you
+  can: the apps, the command-line tools and the website link to them.
 - `Tools/`: `make-icon.swift` draws the app icon (the iOS variant goes to `Design/AppIcon/`);
   `LakesideDemo` is the sample app used in screenshots and the tour;
   `AgentEval` replays mistakes that coding agents make in this repository and scores a change to
@@ -265,6 +267,8 @@ package until approval.
   `SimulatorSandbox` shows what an app in a simulator reaches on the Mac, with and without a sandbox;
   `BaselineTiming` compares how fast a lease gets a device from a recipe and from a saved device;
   `fleet-docs` builds the VitePress documentation site for Tether Fleet;
+  `tether-preview` opens a SwiftUI app in Tether without a Mac, and holds its compiler and the
+  Claude Code and Codex plugins;
   `panel-preview` builds the optional helper that starts and stops CoreDevice display streams
   (whole screens and Duo panels);
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;

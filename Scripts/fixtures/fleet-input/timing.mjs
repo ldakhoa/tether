@@ -181,14 +181,21 @@ export function prepare(directory, platform, name, env = process.env, run = exec
 
 // Retain only the first matching arrival time, even if the MCP reply comes later.
 export function probe(decode, now = () => performance.now(), sleep = delay) {
-    let expected = 'blue'
+    // Count only the frames already decoded while waiting for this transition.
+    // Never keep images or arbitrary decoder output in the failure report.
+    const observation = (tap, expected) => ({ tap, expected, acknowledged: false, blue: 0, red: 0, other: 0 })
+    let sample = observation(0, 'blue')
     let arrived, failure
     function receive(data) {
         if (arrived !== undefined || failure) return
         const timestamp = now()
         try {
             assert.ok(data.byteLength <= 1024 * 1024)
-            if (decode(Buffer.from(data)) === expected) arrived = timestamp
+            const color = decode(Buffer.from(data))
+            if (color === 'blue') sample.blue++
+            else if (color === 'red') sample.red++
+            else sample.other++
+            if (color === sample.expected) arrived = timestamp
         } catch {
             failure = new Error('Invalid Watch image')
         }
@@ -197,7 +204,7 @@ export function probe(decode, now = () => performance.now(), sleep = delay) {
         for (;;) {
             check()
             if (failure) throw failure
-            if ((arrived ?? now()) - start >= 10000) throw new Error('Missing ' + expected + ' Watch frame')
+            if ((arrived ?? now()) - start >= 10000) throw new Error('Missing ' + sample.expected + ' Watch frame')
             if (arrived !== undefined) return arrived - start
             await sleep(20)
         }
@@ -211,10 +218,11 @@ export function probe(decode, now = () => performance.now(), sleep = delay) {
             // reduce phase locking with periodic Watch snapshots.
             await sleep(count === 10 ? 350 : 251 + 2 * ((index * 37) % 100))
             check()
-            expected = index % 2 ? 'blue' : 'red'
+            sample = observation(index + 1, index % 2 ? 'blue' : 'red')
             arrived = undefined
             const start = now()
             await tap()
+            sample.acknowledged = true
             try {
                 samples.push(+(await wait(check, start)).toFixed(2))
             } catch (cause) {
@@ -226,5 +234,5 @@ export function probe(decode, now = () => performance.now(), sleep = delay) {
         }
         return samples
     }
-    return { receive, measure, keyboardEvents: decode.keyboardEvents }
+    return { receive, measure, observation: () => ({ ...sample }), keyboardEvents: decode.keyboardEvents }
 }

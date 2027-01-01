@@ -82,7 +82,8 @@ function flowAttempt(items: Map<string, TimelineStep>, event: Step) {
   if (!attempt || (event.step === 1 && event.status === 'running' && attempt.firstFinished)) {
     attempt = { number: (attempt?.number ?? 0) + 1, firstFinished: false };
   }
-  if (event.step === 1 && event.status !== 'running') attempt.firstFinished = true;
+  // A viewer can join after step 1 finished and see only a later step.
+  if (event.step > 1 || event.status !== 'running') attempt.firstFinished = true;
   return attempt;
 }
 

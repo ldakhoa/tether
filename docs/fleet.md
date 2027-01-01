@@ -27,50 +27,16 @@ To **use** a fleet from Linux or macOS without installing the host, see the
 
 ## Guides
 
-- [Lend and borrow devices](fleet-lend-and-borrow.md): start here. One command lends a Mac's
-  simulators and emulators, one gets a device of your own by its name, and one gives it back.
-- [Share simulators with your team](team-simulators.md): set up a first fleet or join one, and
-  test a build.
-- [Running the hub](fleet-hub.md): start the hub, its settings, HTTPS and the container image.
-- [Adding and watching Macs](fleet-macs.md): connect Macs, share real devices and read each Mac's
-  load.
-- [Adding people](fleet-people.md): invite members with accounts or shared invitations.
-- [Builds and reviews](fleet-builds.md): upload builds from CI, test them and review the results.
-- [Flow runs](fleet-runs.md): read run reports and start suites from an agent or the command line.
-- [Device control for agents and CI](fleet-device-control.md): let agents control virtual devices,
-  limit them by pool and watch them.
-- [Files and ports of a held device](fleet-files-and-ports.md): keep files on the Mac for one hold,
-  copy them into apps, photos and installs, and reach a development server from the device.
-- [The lease channel](fleet-lease-channel.md): the format of the second connection of a hold, for a
-  program that opens it itself, with a Node.js example.
-- [Capacity and single-use workers](fleet-disposable-workers.md): limit simultaneous workers and
-  run clean, disposable ones.
-- [Using a device in the browser](fleet-sessions.md): open a device, one person per device, and
-  what happens when a Mac is full.
-- [Offline tests on iPhone and iPad simulators](simulator-network.md): block new external
-  connections in a fleet browser session with the optional Mac filter.
-- [Connect agents and CI to a fleet](fleet-agents.md): the short path from a working fleet to an
-  agent or a CI job.
-- [A tool with its own remote protocol](fleet-gateway.md): let another device automation tool use
-  the fleet through `tether-gateway`.
-- [Your own rule for who gets a device](fleet-admission.md): a small program that refuses or
-  reorders claims, and two limits that need none.
-- [Operating a fleet](fleet-operations.md): services, backups, upgrades and removal.
-- [Fleet alerts](fleet-alerts.md): tell Slack or a webhook when a Mac or a booking needs a person.
-- [Fleet configuration reference](fleet-configuration.md): every option, variable, state file and
-  fixed limit of the hub, a Mac and the `tether-fleet` client.
-- [The hub's HTTP API](fleet-api.md): every route a script can call, with its callers, fields and
-  replies.
-- [Troubleshoot a fleet](fleet-troubleshooting.md): what each message means and what to do, from
-  the hub to a flow run.
-- [Fleet security](fleet-security.md): who is trusted with what, credentials, what the hub can see,
-  and limits.
-- [Trusted reverse proxies](fleet-proxy.md): what the hub trusts when it runs behind a proxy.
-- [The `tether-fleet` client](fleet-cli.md): use a fleet from Linux or macOS without the host.
-- [Running a flow](flows.md): write and run automated flows, on one device or across a fleet.
-- [Videos on flow reports](run-videos.md): attach a silent video to each flow in a report.
-- [Review webhooks](review-hooks.md): notify a service when a build's review changes.
-- [Remote control](remote.md): the browser page of a single Mac, without a hub.
+Choose the one that matches what you want to do:
+
+- **Lend a Mac's devices to yourself or your agents:** [Lend and borrow devices](fleet-lend-and-borrow.md).
+- **Join a team's fleet, or set up the first one:** [Share simulators with your team](team-simulators.md).
+- **Connect an agent or a CI job:** [Connect agents and CI to a fleet](fleet-agents.md).
+- **Add more Macs:** [Adding and watching Macs](fleet-macs.md).
+- **Keep the hub running:** [Operating a fleet](fleet-operations.md).
+- **Fix a problem:** [Troubleshoot a fleet](fleet-troubleshooting.md).
+
+[All Fleet guides](README.md#tether-fleet)
 
 ## What each system can do
 

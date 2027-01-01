@@ -1103,9 +1103,14 @@ fn completed(file: &WorkersFile, slot: u8, record: &SlotRecord) -> SlotRecord {
     record
 }
 
+enum StateLocks {
+    Held(Vec<DirLock>),
+    Busy(&'static str),
+}
+
 /// The locks of a worker's state folder and of its simulators, which say that no process uses
 /// them. A worker that never got as far as its state folder left nothing to lock.
-fn state_locks(file: &WorkersFile, slot: u8) -> Result<Vec<DirLock>, String> {
+fn try_state_locks(file: &WorkersFile, slot: u8) -> Result<StateLocks, String> {
     let state = file.daemon_state(slot);
     let mut locks = Vec::new();
     for (path, what) in [
@@ -1117,12 +1122,19 @@ fn state_locks(file: &WorkersFile, slot: u8) -> Result<Vec<DirLock>, String> {
         {
             continue;
         }
-        locks.push(
-            DirLock::try_take(path)?
-                .ok_or_else(|| format!("A process holds slot {slot}'s {what}."))?,
-        );
+        let Some(lock) = DirLock::try_take(path)? else {
+            return Ok(StateLocks::Busy(what));
+        };
+        locks.push(lock);
     }
-    Ok(locks)
+    Ok(StateLocks::Held(locks))
+}
+
+fn state_locks(file: &WorkersFile, slot: u8) -> Result<Vec<DirLock>, String> {
+    match try_state_locks(file, slot)? {
+        StateLocks::Held(locks) => Ok(locks),
+        StateLocks::Busy(what) => Err(format!("A process holds slot {slot}'s {what}.")),
+    }
 }
 
 /// The caller holds the supervisor's slot. Take the state locks before the
@@ -1391,10 +1403,17 @@ pub fn after_restart(
 /// True when a slot that nobody runs on holds nothing at all: no guest, no cleanup marker and no
 /// pool record or preparation folder naming its state. The caller holds the slot.
 pub fn left_nothing(file: &WorkersFile, slot: u8, guests: &dyn Guests) -> bool {
-    let Ok(_locks) = state_locks(file, slot) else {
-        return false;
-    };
-    clear_storage(file, slot, guests)
+    check_empty(file, slot, guests) == Some(true)
+}
+
+/// Only lock contention warrants another supervisor pass. Unreadable storage
+/// needs inspection just like a guest left behind.
+pub(super) fn check_empty(file: &WorkersFile, slot: u8, guests: &dyn Guests) -> Option<bool> {
+    match try_state_locks(file, slot) {
+        Ok(StateLocks::Busy(_)) => None,
+        Ok(StateLocks::Held(_locks)) => Some(clear_storage(file, slot, guests)),
+        Err(_) => Some(false),
+    }
 }
 
 fn clear_storage(file: &WorkersFile, slot: u8, guests: &dyn Guests) -> bool {

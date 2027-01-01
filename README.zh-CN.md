@@ -35,7 +35,7 @@
 
 收到 Fleet 邀请后，可以直接[在浏览器里加入团队](docs/team-simulators.md#join-your-team)，无需安装。
 
-**没有 Mac？** 让云端的 Codex 或 Claude Code 构建一个 SwiftUI 应用或游戏，并在 Tether 中打开。它在浏览器里运行，不需要 Mac、连接设备、下载或 Fleet。[给智能体的步骤](Tools/tether-preview/swiftui/README.md#from-a-cloud-session)
+**没有 Mac？** 让云端的 Codex 或 Claude Code 构建一个 SwiftUI 应用或游戏，并在 Tether 中打开。它在浏览器里运行，不需要 Mac、连接设备、下载或 Fleet。[了解 Tether Preview](#tether-preview) · [给智能体的步骤](Tools/tether-preview/swiftui/README.md#from-a-cloud-session)
 
 安装 Tether for Mac 需要搭载 **Apple 芯片、运行 macOS 26 或更高版本的 Mac**。[下载 Tether](https://github.com/ldakhoa/tether/releases/latest) 并拖到「应用程序」文件夹，或用 Homebrew 安装。
 
@@ -65,6 +65,22 @@ Tether 在 Mac 应用和浏览器中都能以最高 **60 fps** 镜像设备屏�
 </picture>
 
 在画布上同时显示[四台演示设备](docs/benchmarks.md#in-the-app)时，Mac 应用每秒向 macOS 提交 **60 帧** 用于显示。 在[单独使用一台 iPhone 模拟器的测试](docs/benchmarks.md#the-browser-page)中，从点击到同一台 Mac 上的 Chrome 显示结果，耗时中位数为 **28 毫秒**。
+
+## Tether Preview
+
+**没有 Mac，也能在浏览器中构建和使用 SwiftUI 应用。**
+
+Tether 把 Swift 源代码编译成 WebAssembly，并在浏览器标签页里的 iPhone、iPad 或 iPhone Duo 上打开应用。借助热重载，每次修改都会载入正在运行的应用。大多数修改会让应用停留在当前界面，并保留状态。
+
+![Lakeside 在 Tether Preview 的 iPhone 上运行。修改源代码后，按钮颜色改变，出现选择入住晚数的控件，按钮上也显示晚数。应用保留了已选的 5 晚。](App/Screenshots/preview-hot-reload.webp)
+
+应用运行时，先后保存了三次源代码修改。画面为实时录制。
+
+- **Claude Code 网页版：** [添加一次插件](Tools/tether-preview/claude-plugin/README.md#set-up-once)，然后说 “Preview my app in Tether on iPhone Duo.”
+- **Codex Cloud：** 要使用热重载，请让 Codex [设置 Tether 自己的编译器](Tools/tether-preview/swiftui/README.md#set-up-once)，并使用 `--browser` 运行 [`build.py watch`](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app)。[Tether Preview 插件](Tools/tether-preview/README.md#with-the-tether-preview-plugin)也能打开应用，但它使用 Codex 的编译器，每次修改都需要重新构建。
+- **自己的 Linux 电脑：** [设置编译器](Tools/tether-preview/swiftui/README.md#set-up-once)，然后[监视源代码](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app)。
+
+应用界面由独立实现的 SwiftUI 绘制，不是 Apple 的 SwiftUI，只支持部分 API。暂不支持 Swift 软件包依赖和包含多个 target 的项目。发布前，请在模拟器中检查应用。[全部限制](Tools/tether-preview/swiftui/README.md#limits)
 
 ## Tether Fleet
 
@@ -145,7 +161,7 @@ Fleet 默认在 Mac 上运行 iOS 模拟器。单独安装启动器后，智能�
 - **同时操作多台设备。** 让智能体在 iOS 和 Android 上登录，它会同时在两台设备上执行。
 - **重复执行测试。** 在 CI 中用 `tether` CLI 构建应用、按标签点击并保存截图。
 - **查看远程构建。** 在浏览器中操作云端 Mac 上的设备，无需在本地重新构建应用。
-- **没有 Mac 也能预览 SwiftUI。** 让云端的 Claude Code 或 Codex 在 Tether 中打开你的应用，然后在浏览器里点击、输入和折叠。在 Claude Code 和自己的 Linux 电脑上，每次修改都会载入正在运行的应用。[只需设置一次](Tools/tether-preview/README.md)
+- **没有 Mac 也能预览 SwiftUI。** 让云端的 Claude Code 或 Codex 在 [Tether Preview](#tether-preview) 中打开你的应用。你可以在浏览器里点击、输入和折叠。在 Claude Code 中，或在 Codex Cloud 和 Linux 上使用 Tether 自己的编译器时，热重载会把每次修改载入正在运行的应用。
 
 <details open>
 <summary>确认一次点击需要多长时间？</summary>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { anchorsOf, checkLinks, isGuide, linksOf, slug } from '../check-doc-links.mjs'
+import { anchorsOf, checkLinks, isGuide, linksOf, missingFromIndex, slug } from '../check-doc-links.mjs'
 
 function check(files, guides = Object.keys(files).filter(isGuide)) {
     return checkLinks({ tracked: Object.keys(files), files: guides, read: file => files[file] })
@@ -52,4 +52,16 @@ test('only guides and READMEs are checked', () => {
     assert.ok(isGuide('README.ja.md') && isGuide('docs/fleet.md') && isGuide('Tools/fleet-docs/README.md'))
     assert.ok(isGuide('Packages/TetherRemote/Web/README.md') && isGuide('Core/README.md'))
     assert.ok(!isGuide('Core/crates/x/README.md') && !isGuide('docs/sub/a.md') && !isGuide('CLAUDE.md'))
+})
+
+test('a guide the index does not link is reported, and a link to one of its sections counts', () => {
+    const files = {
+        'docs/README.md': '# Guides\n[a](a.md) [b](b.md#part) [core](../Core/README.md)\n```\n[c](c.md)\n```',
+        'docs/a.md': '[c](c.md)',
+        'docs/b.md': '## Part',
+        'docs/c.md': '',
+        'docs/examples/d.md': '',
+        'Core/README.md': '',
+    }
+    assert.deepEqual(missingFromIndex({ tracked: Object.keys(files), read: file => files[file] }), ['docs/c.md'])
 })

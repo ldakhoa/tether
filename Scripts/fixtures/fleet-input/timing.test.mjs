@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { exerciseAndRelease, measureTaps } from './session.mjs'
 import { fixtureBuildLimit, iosPreparationBudget, prepare, probe } from './timing.mjs'
 
 const name = 'TetherTest-Flow-abcdef12-123'
@@ -393,6 +394,70 @@ test('uses first matching arrival before decode or acknowledgement', async () =>
         advance(90)
     })
     assert.deepEqual(samples, Array(10).fill(16))
+})
+
+test('a missed iOS tap reports only Watch counts and releases without starting a cold tree read', async () => {
+    for (const [frames, blue, other] of [[[], 0, 0], [['blue', 'private response', 'blue'], 2, 1]]) {
+        const input = fake()
+        input.receive('blue')
+        const calls = [], notes = []
+        const run = () => measureTaps(input, check, 10, {
+            platform: 'ios', keyboard: true, diagnostic: line => notes.push(line),
+            call(name, fields) {
+                calls.push(name)
+                if (name !== 'tap') throw Error('tree still running after client timeout')
+                assert.deepEqual(fields, { x: 120, y: 240 })
+                for (const frame of frames) input.receive(frame)
+            },
+        })
+        await assert.rejects(exerciseAndRelease(run, () => calls.push('disconnect')),
+            { message: 'Missing red Watch frame after tap 1' })
+        assert.deepEqual(calls, ['tap', 'disconnect'])
+        assert.deepEqual(notes, ['Pulse Watch ' + JSON.stringify({
+            tap: 1, expected: 'red', acknowledged: true, blue, red: 0, other,
+        })])
+    }
+})
+
+test('a matching Watch frame cannot turn a lost iOS tap reply into success', async () => {
+    const input = fake()
+    input.receive('blue')
+    const lost = Error('lost reply')
+    const notes = [], calls = []
+    const run = () => measureTaps(input, check, 10, {
+        platform: 'ios', keyboard: true, diagnostic: line => notes.push(line),
+        call(name) {
+            calls.push(name)
+            if (calls.length === 1) {
+                input.receive('red')
+                return
+            }
+            input.receive('blue')
+            throw lost
+        },
+    })
+    await assert.rejects(exerciseAndRelease(run, () => calls.push('disconnect')), error => error === lost)
+    assert.deepEqual(calls, ['tap', 'tap', 'disconnect'])
+    assert.deepEqual(notes, ['Pulse Watch ' + JSON.stringify({
+        tap: 2, expected: 'blue', acknowledged: false, blue: 1, red: 0, other: 0,
+    })])
+})
+
+test('an Android tap failure still reports the fixture controls without the tree', async () => {
+    const input = fake()
+    input.receive('blue')
+    const calls = [], notes = []
+    await assert.rejects(measureTaps(input, check, 10, {
+        platform: 'android', keyboard: true, diagnostic: line => notes.push(line),
+        call(name) {
+            calls.push(name)
+            if (name === 'query_ui_tree') return 'Pulse input Fleet timing target Pulse keyboard hidden private'
+        },
+    }), /Missing red Watch frame after tap 1/)
+    assert.deepEqual(calls, ['tap', 'query_ui_tree'])
+    assert.deepEqual(notes, ['Pulse controls ' + JSON.stringify({
+        field: true, target: true, hidden: true, shown: false,
+    })])
 })
 
 test('no replay on missing color, closed Watch, invalid frame or ambiguous reply', async () => {
