@@ -232,8 +232,10 @@ Elements** for hardware typing, key sequences and two-finger gestures. The Mac a
 hinge timeline editor in **Device → Posture**.
 
 `--save-script` appends the successful call and its arguments as plain text. Potentially sensitive
-input also needs `--save-script-input`. Leave recording off for secrets. Choose the device when
-replaying and use labels or identifiers that will still be valid. Replay asks for the usual
+input, including `type` and `fill` inside `steps`, also needs `--save-script-input`. Leave
+recording off for secrets. Scripts take one recipient at replay time. Recording and both forms
+of replay refuse `run_on_devices` and embedded recipient lists. Run multi-device commands
+directly. Use labels or identifiers that will still be valid. Replay asks for the usual
 approvals and stops at the first failure. Only replay files you trust.
 
 For an interactive client, `tether replay - --stream` keeps one session open. Send one

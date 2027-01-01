@@ -34,7 +34,7 @@ Use names from `tether tools`. Omit arguments for a tool that takes none. Give t
 
 With replay - --stream, send one complete JSON object followed by a newline per step. Each line runs before reading the next, with the same session and approvals. Output is always JSON Lines. Earlier steps can already have run when a later line fails. An unterminated line is rejected.
 
-Only replay scripts you trust. Arguments are plain text. Recording potentially sensitive input such as typed text also requires --save-script-input. Leave off --save-script for secrets."#,
+Scripts use one recipient. Multi-device steps cannot be recorded or replayed. Only replay scripts you trust. Arguments are plain text. Recording potentially sensitive input such as typed text also requires --save-script-input. Leave off --save-script for secrets."#,
     example: "tether tap \"Sign In\" --save-script login.jsonl\n  tether replay login.jsonl --device \"Test iPhone\"",
     build: |parsed| {
         let path = parsed
@@ -53,6 +53,11 @@ Only replay scripts you trust. Arguments are plain text. Recording potentially s
 };
 
 pub(crate) fn check_options(parsed: &Parsed, plan: &Plan) -> Result<(), &'static str> {
+    if parsed.values("device").len() > 1
+        && (parsed.has("save-script") || matches!(plan.action, Action::Replay(_)))
+    {
+        return Err(ONE_DEVICE);
+    }
     match parsed.value("save-script") {
         None if parsed.has("save-script-input") => {
             Err("--save-script-input requires --save-script")
@@ -89,6 +94,17 @@ fn read_script(reader: impl Read) -> io::Result<String> {
     Ok(text)
 }
 
+const ONE_DEVICE: &str = "Scripts use one recipient. Run multi-device commands directly instead.";
+
+// A script gets its recipient at replay time. Rebinding the outer device argument
+// cannot redirect the per-device command lists inside run_on_devices.
+fn check_recipient(tool: &str, arguments: &Map<String, Value>) -> Result<(), &'static str> {
+    if tool == Tool::RunOnDevices.name() || arguments.contains_key("devices") {
+        return Err(ONE_DEVICE);
+    }
+    Ok(())
+}
+
 fn parse(text: &str) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
     for (index, line) in text.lines().enumerate() {
@@ -115,6 +131,8 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
         {
             return Err(format!("line {number}: invalid tool name"));
         }
+        check_recipient(&step.tool, &step.arguments)
+            .map_err(|error| format!("line {number}: {error}"))?;
         if step.arguments.contains_key("device") {
             return Err(format!(
                 "line {number}: omit device and use --device on replay"
@@ -167,7 +185,17 @@ impl<'a> Recording<'a> {
         let Some(path) = parsed.value("save-script") else {
             return Ok(None);
         };
-        if !parsed.has("save-script-input") && sensitive(arguments) {
+        check_recipient(name, arguments).map_err(|message| Failure::new(exit::USAGE, message))?;
+        // Let the command parser recognize typed input even inside a multiline string.
+        // If this client cannot parse the commands, it cannot vouch for their contents.
+        let typed = || match Tool::from_name(name) {
+            Some(tool @ (Tool::RunSteps | Tool::RunGoal)) => {
+                ParsedCall::parse(tool, arguments, Path::new("/"))
+                    .map_or(true, |parsed| parsed.call.carries_typed_text())
+            }
+            _ => false,
+        };
+        if !parsed.has("save-script-input") && (sensitive(arguments) || typed()) {
             return Err(Failure::new(
                 exit::USAGE,
                 "This call may contain sensitive input. Omit --save-script or add --save-script-input to save the input in plain text.",

@@ -339,3 +339,98 @@ fn streaming_replay_stops_at_a_denial_and_rejects_file_input() {
     assert_eq!(reply["isError"], true);
     assert!(world.events().is_empty());
 }
+
+#[test]
+fn scripts_cannot_capture_or_replay_multiple_recipients() {
+    let world = two_booted();
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    let tablet = world.backend.fake_session("FAKE-IPAD").unwrap();
+    let args = json!({"devices":[{"device":"FAKE-IPHONE"},{"device":"FAKE-IPAD"}],
+                      "commands":"tap #sign-in"})
+    .to_string();
+    let script = format!(r#"{{"tool":"run_on_devices","arguments":{args}}}"#);
+    let path = world.folder().join("compare.jsonl");
+    for mut call in [
+        vec![
+            "steps",
+            "--text",
+            "tap #sign-in",
+            "-d",
+            "FAKE-IPHONE",
+            "-d",
+            "FAKE-IPAD",
+        ],
+        vec!["call", "run_on_devices", "--args", &args],
+    ] {
+        call.extend(["--save-script", "compare.jsonl", "--save-script-input"]);
+        assert_eq!(world.tether(&call).code, 2);
+        assert!(!path.exists());
+    }
+    fs::write(&path, format!("{HOME}\n{script}\n")).unwrap();
+    assert_eq!(
+        world
+            .tether(&["replay", "compare.jsonl", "-d", "FAKE-IPHONE"])
+            .code,
+        2
+    );
+    let mut child = cli(
+        &world.socket,
+        &["replay", "-", "--stream", "-d", "FAKE-IPHONE"],
+    )
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{script}").unwrap();
+    assert_eq!(child.wait_with_output().unwrap().status.code(), Some(2));
+    assert!(phone.events().is_empty() && tablet.events().is_empty());
+    assert!(phone.touches().is_empty() && tablet.touches().is_empty());
+}
+
+#[test]
+fn saving_typed_step_commands_requires_consent() {
+    let world = allow();
+    let path = world.folder().join("commands.jsonl");
+    for args in [
+        [
+            "steps",
+            "--text",
+            r#"type "sample-input""#,
+            "--save-script",
+            "commands.jsonl",
+        ],
+        [
+            "steps",
+            "--text",
+            r#"fill #email "sample-input""#,
+            "--save-script",
+            "commands.jsonl",
+        ],
+    ] {
+        let refused = world.tether(&args);
+        assert_eq!(refused.code, 2);
+        assert!(refused.stderr.contains("--save-script-input"));
+        assert!(!refused.stderr.contains("sample-input"));
+        assert!(!path.exists());
+    }
+    assert!(world.events().is_empty());
+    let ran = world.tether(&[
+        "steps",
+        "--text",
+        r#"type "sample-input""#,
+        "--save-script",
+        "commands.jsonl",
+        "--save-script-input",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(fs::read_to_string(&path).unwrap().contains("sample-input"));
+    let tap = world.tether(&[
+        "steps",
+        "--text",
+        "tap #sign-in",
+        "--save-script",
+        "commands.jsonl",
+    ]);
+    assert_eq!(tap.code, 0, "{}", tap.stderr);
+}
