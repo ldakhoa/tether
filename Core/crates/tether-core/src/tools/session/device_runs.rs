@@ -96,7 +96,9 @@ impl ToolSession {
             .collect();
         let calls = arguments
             .iter()
-            .map(|arguments| Box::pin(self.call(Tool::RunSteps.name(), arguments)) as Run<'_>)
+            .map(|arguments| {
+                Box::pin(self.call_with_target(Tool::RunSteps.name(), arguments, true)) as Run<'_>
+            })
             .collect();
         let results = all(calls).await;
 

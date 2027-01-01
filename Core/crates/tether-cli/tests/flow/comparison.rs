@@ -59,6 +59,10 @@ fn taps(session: &FakeSession) -> usize {
 fn each_device_checkout_and_explicit_failed_only_rerun() {
     let world = allow();
     let [ios, android, other] = fixture(&world);
+    let mut stale = BOTH.to_vec();
+    stale[7] = "Test Pixel";
+    stale.push("--exact-devices");
+    assert_ne!(world.tether(&stale).code, 0);
     let counts = || (taps(&ios), taps(&android), taps(&other));
     for reject in [false, true] {
         listing(&ios, false);
@@ -185,4 +189,25 @@ fn each_device_checks_targets_and_approval_independently() {
     assert_eq!(ran.json()["flows"][1]["problem"]["kind"], "environment");
     assert!(!ios.events().is_empty());
     assert!(android.events().is_empty() && other.events().is_empty());
+}
+
+#[test]
+fn each_device_rejects_ambiguous_or_stopped_recipients_before_the_first_tap() {
+    let world = allow();
+    let [ios, android, other] = fixture(&world);
+    listing(&ios, false);
+    for state in [DeviceState::Booted, DeviceState::Shutdown] {
+        let mut devices = sample_devices("fake");
+        devices[1].state = state;
+        devices[1].name = devices[0].name.clone();
+        world.backend.set_devices(devices);
+        let mut args = BOTH.to_vec();
+        args[7] = if state == DeviceState::Booted {
+            "Fake iPhone"
+        } else {
+            "FAKE-IPAD"
+        };
+        assert_ne!(world.tether(&args).code, 0);
+        assert_eq!((taps(&ios), taps(&android), taps(&other)), (0, 0, 0));
+    }
 }

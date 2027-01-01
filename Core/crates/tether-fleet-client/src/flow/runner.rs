@@ -133,6 +133,7 @@ pub struct Options<'a> {
     pub devices: &'a [String],
     /// Every file runs on every local device, so each result names its own.
     pub each_device: bool,
+    pub exact_devices: bool,
     /// Ends a run on local devices early. A fleet has its own.
     pub stop: Option<&'a CancellationToken>,
 }
@@ -582,6 +583,12 @@ impl<'a> Runner<'a> {
         let mut targets = Vec::new();
         for query in requested {
             let device = Self::select(&devices, query)?;
+            if run.exact_devices
+                && (query != Some(device.id.as_str())
+                    || !matches!(device.kind.as_str(), "simulator" | "emulator"))
+            {
+                return Err("Choose the exact booted simulator or emulator IDs.".into());
+            }
             if clearing
                 && (query != Some(device.id.as_str())
                     || !matches!(device.kind.as_str(), "simulator" | "emulator"))
@@ -600,6 +607,9 @@ impl<'a> Runner<'a> {
             targets.push(device);
         }
         let instance = session.instance().map(str::to_owned);
+        if run.each_device && instance.is_none() {
+            return Err("Update the local host to compare exact devices.".into());
+        }
         let mut first = Some(session);
         targets
             .into_iter()
@@ -647,6 +657,16 @@ impl<'a> Runner<'a> {
 
     fn select(devices: &[sidebar::Row], query: Option<&str>) -> Result<sidebar::Row, String> {
         let requested = query.map(|query| query.trim().to_lowercase());
+        if let Some(query) = &requested
+            && (query.is_empty()
+                || devices
+                    .iter()
+                    .filter(|device| device.id.to_lowercase() == *query)
+                    .count()
+                    > 1)
+        {
+            return Err("Use a nonempty, unique device ID.".into());
+        }
         let by_id = requested.as_ref().and_then(|query| {
             devices
                 .iter()

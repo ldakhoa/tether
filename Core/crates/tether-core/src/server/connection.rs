@@ -372,9 +372,14 @@ impl ServerHandler for Connection {
         let token = context.ct.clone();
         let session = self.session.clone();
         let name = request.name.to_string();
+        let exact = context
+            .meta
+            .get("dev.tether/exactDevice")
+            .and_then(|value| value.as_bool())
+            == Some(true);
         let arguments = request.arguments.unwrap_or_default();
         let call = with_cancellation(token.clone(), async move {
-            session.call(&name, &arguments).await
+            session.call_with_target(&name, &arguments, exact).await
         });
         tokio::pin!(call);
         let outcome = tokio::select! {

@@ -126,6 +126,7 @@ fn run(machine: &Arc<Mutex<Machine>>, flows: &[Flow], stop: Option<&Cancellation
         artifacts: artifacts.path(),
         devices: &[],
         each_device: false,
+        exact_devices: false,
         stop,
     };
     execute(

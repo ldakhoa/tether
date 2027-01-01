@@ -273,6 +273,10 @@ pub const OPTIONS: &[Opt] = &[
         "Confirm that you reset the failed device for --rerun-failed.",
     ),
     Opt::flag(
+        "exact-devices",
+        "With --each-device, require exact booted simulator or emulator IDs, never names.",
+    ),
+    Opt::flag(
         "each-device",
         "Run every file on every --device, at the same time, instead of sharing the files out between them. Not with --hub.",
     ),
@@ -827,6 +831,7 @@ pub fn run(
             ),
             devices: parsed.values("device"),
             each_device: parsed.has("each-device"),
+            exact_devices: parsed.has("exact-devices"),
             stop: stop.as_ref(),
         };
         if let Some(fleet) = fleet {

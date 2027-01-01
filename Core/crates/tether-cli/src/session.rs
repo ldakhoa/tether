@@ -35,7 +35,8 @@ impl LocalSession for Session {
     }
 
     fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
-        self.call(name, arguments)
+        let exact = self.instance().is_some() && arguments.contains_key("device");
+        self.announced_call(name, arguments, exact)
     }
 
     fn hang_up_handle(&self) -> Option<std::os::unix::net::UnixStream> {
@@ -289,6 +290,15 @@ impl Session {
 
     /// Calls a tool and returns its result as received (`content`, maybe `isError`).
     pub fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
+        self.announced_call(name, arguments, false)
+    }
+
+    fn announced_call(
+        &mut self,
+        name: &str,
+        arguments: Map<String, Value>,
+        exact: bool,
+    ) -> Result<Value, Failure> {
         if name == "request_user" {
             eprintln!("Waiting for the person…");
         }
@@ -298,7 +308,7 @@ impl Session {
         // The server says when it asks someone, so a call it refuses, or answers without a
         // question, prints only its answer.
         self.client.announces_questions = true;
-        let result = self.call_quietly(name, arguments);
+        let result = self.tool_request(name, arguments, exact);
         self.client.announces_questions = false;
         result
     }
@@ -310,6 +320,15 @@ impl Session {
         name: &str,
         arguments: Map<String, Value>,
     ) -> Result<Value, Failure> {
+        self.tool_request(name, arguments, false)
+    }
+
+    fn tool_request(
+        &mut self,
+        name: &str,
+        arguments: Map<String, Value>,
+        exact: bool,
+    ) -> Result<Value, Failure> {
         if name == "unlock_device"
             && unlock_action(&arguments) == Some("enter")
             && self.client.is_remote()
@@ -320,12 +339,12 @@ impl Session {
             ));
         }
         let timeout = self.timeout;
+        let mut params = json!({"name": name, "arguments": arguments});
+        if exact {
+            params["_meta"] = json!({"dev.tether/exactDevice":true});
+        }
         self.client
-            .request(
-                "tools/call",
-                json!({"name": name, "arguments": arguments}),
-                timeout,
-            )
+            .request("tools/call", params, timeout)
             .map_err(|e| failure_of(e, &format!("the call to {name}"), timeout))
     }
 }

@@ -1046,6 +1046,7 @@ impl Work<'_> {
             artifacts: Path::new(crate::defaults::ARTIFACTS_FOLDER),
             devices: &[],
             each_device: false,
+            exact_devices: false,
             stop: None,
         };
         runner::run_fleet(

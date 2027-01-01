@@ -19,6 +19,9 @@ pub(super) struct Target {
 }
 
 pub(super) fn validate(p: &Parsed, mode: Option<&str>) -> Result<(), String> {
+    if p.has("exact-devices") && !p.has("each-device") {
+        return Err("use --exact-devices with --each-device".into());
+    }
     let retry = p.value("rerun-failed").is_some();
     if retry != p.has("after-reset")
         || (retry

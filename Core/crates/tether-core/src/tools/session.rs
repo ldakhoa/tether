@@ -1315,6 +1315,17 @@ impl ToolSession {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<ToolOutput, ToolFailure> {
+        self.call_with_target(name, arguments, false).await
+    }
+
+    /// A flow already resolved the user's selector. A vanished ID must never
+    /// resolve a second time as some other device's display name.
+    pub(crate) async fn call_with_target(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+        exact: bool,
+    ) -> Result<ToolOutput, ToolFailure> {
         let _span = crate::trace::call(name);
         let mut recorder = ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
         if self.unlisted.load(Ordering::Relaxed) {
@@ -1457,6 +1468,21 @@ impl ToolSession {
                     return Err(Self::finish_failure(&mut recorder, error, false));
                 }
             }
+        } else if exact && parsed.needs_device() {
+            let id = parsed
+                .device
+                .as_deref()
+                .ok_or_else(|| ToolFailure::Invalid("Missing exact device ID.".into()))?;
+            Some(
+                self.host
+                    .registry
+                    .exact_device(id)
+                    .await
+                    .filter(|device| device.is_booted())
+                    .ok_or_else(|| {
+                        ToolFailure::Denied("The selected device is no longer available.".into())
+                    })?,
+            )
         } else if parsed.needs_device() {
             match self.host.registry.resolve(parsed.device.as_deref()).await {
                 Ok(device) => Some(device),
