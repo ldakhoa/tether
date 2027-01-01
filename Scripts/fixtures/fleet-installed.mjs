@@ -241,7 +241,8 @@ async function profile(work, id, name, approved) {
 async function exercise(work, name, runtime) {
     assert.ok(process.platform === 'darwin' && process.arch === 'arm64' &&
         process.env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'manual hosted Mac check only')
-    await waitForKeyboardGuest(name, process.env)
+    const { guestMs, hostMs } = await waitForKeyboardGuest(name, process.env, { settleBeforeProbes: true })
+    console.log(`The guest passed the probes in ${guestMs} ms and the final host CPU check took ${hostMs} ms.`)
     const id = process.env.TETHER_SIM_UDID
     const inventory = readSimulatorInventory(execFileSync, true)
     simulatorSet(inventory, { id, name, firstBoot: false })
