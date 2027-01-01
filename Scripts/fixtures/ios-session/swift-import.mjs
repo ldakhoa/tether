@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { suiteDiagnostics } from '../fleet-diagnostics.mjs'
 
 const file = 'SignInTests.swift'
 const launch = { launch: { bundle_id: 'com.example.LakesideDemo' } }
@@ -22,6 +23,7 @@ async function reviewMethods(directory, start) {
     copyFileSync(new URL(file, import.meta.url), join(directory, file))
     const draft = start('tether-fleet', ['flow', 'import', '--from', 'xcuitest', file, '--json'])
     await draft.done
+    assert.ok(!draft.processError, 'Could not collect the Swift proposals')
     assert.equal(draft.exitCode, 1, 'The Swift proposals must need review')
     const { flows, complete } = JSON.parse(draft.output)
     assert.equal(complete, false, 'The mixed import must remain incomplete')
@@ -46,7 +48,8 @@ async function reviewMethods(directory, start) {
             assert.ok(review.items.some(item => item.reason === 'unsupported-assertion' &&
                 lines[item.origin.line - 1]?.trim() === 'XCTAssertFalse(app.staticTexts["sign_in_error"].exists)'))
         }
-        return { test, report, verified, flow: `.tether/flows/${stem}.yaml`, original, checksum: review.checksum }
+        const actions = steps?.map(step => Object.keys(step)[0])
+        return { test, actions, report, verified, flow: `.tether/flows/${stem}.yaml`, original, checksum: review.checksum }
     })
     assert.equal(new Set(reviews.map(one => one.checksum)).size, reviews.length)
     return reviews
@@ -71,29 +74,70 @@ function checkCopy(directory, { test, verified }) {
         'The verified copy must match the complete reviewed flow for ' + test)
 }
 
-async function replayMethod({ directory, origin, control, start, until, progress, retire }, target, build, review) {
-    const { report, verified, checksum } = review
+// CLI text, including parse errors and step evidence, can carry private details.
+// Only label a failure when its report and action prefix match the reviewed method.
+function failureStage(result, flow, actions) {
+    if (result?.release_unconfirmed === true) return 'release unconfirmed'
+    if (!flow || !Array.isArray(flow.steps)) return 'no matching step report'
+    const kind = flow.problem?.kind
+    const reason = kind === 'environment' || kind === 'product' ? ' (' + kind + ')' : ''
+    for (const [i, step] of flow.steps.entries()) {
+        if (i >= actions.length || step?.name !== actions[i]) return 'unexpected step report'
+        if (step.status === 'failed') return `failed step ${i + 1} ${actions[i]}${reason}`
+        if (step.status !== 'passed') return 'unexpected step report'
+    }
+    return (flow.steps.length ? `after ${flow.steps.length} passed steps` : 'before first step') + reason
+}
+
+function checkReplay(replay, { test, report, verified, actions }, progress) {
+    let result
+    try {
+        result = JSON.parse(replay.output)
+    } catch {
+        // The process can exit before emitting a complete report.
+    }
+    const flows = result?.flows
+    const flow = Array.isArray(flows) && flows.length === 1 && flows[0]?.file === report ? flows[0] : null
+    if (replay.exitCode !== 0 || replay.signalCode || result?.exit_code !== 0 || !flow ||
+        flow.status !== 'passed' || result.release_unconfirmed !== undefined || result.promoted !== verified) {
+        const status = suiteDiagnostics(replay.errors)
+        if (status.length) progress('Swift CLI status ' + status.join(', '))
+        progress('Swift replay diagnostics ' + test + ' ' + failureStage(result, flow, actions))
+        assert.fail('Expected the reviewed proposal to pass with a confirmed replay of the reviewed report')
+    }
+    const complete = flow.problem === undefined && flow.attempts === undefined && flow.flaky === undefined &&
+        Array.isArray(flow.steps) && flow.steps.length === actions.length &&
+        actions.every((name, i) => flow.steps[i]?.name === name && flow.steps[i].status === 'passed')
+    assert.ok(complete, 'Expected all reviewed steps to pass in order for ' + test)
+}
+
+async function replayMethod(options, target, build, review) {
+    const { directory, origin, control, start, until, progress, retire, now = () => performance.now() } = options
+    const { report, checksum } = review
+    const deadline = now() + 600_000
     const replay = start('tether-fleet', [
         'flow', 'run', report, '--promote-import', file, '--reviewed-import', checksum,
         '--hub', origin, '--session', target.sessionId, '--build', String(build), '--capabilities', 'single_use',
         '--admission-timeout', '240', '--no-record', '--json',
     ], { TETHER_HUB_API_TOKEN: control.token })
-    await until('Swift import replay of ' + review.test, () => replay.exitCode !== null || replay.signalCode !== null, 6000)
-    await replay.done
-    if (replay.exitCode !== 0) {
-        // Report only a known stage. CLI diagnostics can include identifiers or captures.
-        const stages = ['cannot verify build', 'permission', 'boot', 'install', 'launch', 'sign_in_title',
-            'sign_in_error', 'release', 'reviewed', 'timed out']
-        const log = (replay.errors + replay.output).toLowerCase()
-        progress('Swift replay diagnostics ' + stages.filter(word => log.includes(word)).join(', '))
+    // A process can exit while its report is still in the pipes. Keep the same
+    // ten-minute budget through close, including time spent starting the CLI.
+    const label = 'Swift import replay of ' + review.test
+    let state
+    replay.done.then(() => { state = 'closed' }, () => { state = 'error' })
+    try {
+        await until(label, () => {
+            if (now() >= deadline) throw new Error('Timed out waiting for ' + label)
+            return state
+        }, 6000)
+    } finally {
+        if (!state) {
+            replay.stdout.destroy()
+            replay.stderr.destroy()
+        }
     }
-    assert.equal(replay.exitCode, 0, 'Expected the reviewed proposal to pass on the private iPhone')
-    const result = JSON.parse(replay.output)
-    assert.equal(result.flows.length, 1)
-    assert.equal(result.flows[0].status, 'passed')
-    assert.ok(result.flows[0].file === report && result.exit_code === 0 && result.release_unconfirmed === undefined,
-        'Expected a confirmed replay of the reviewed report')
-    assert.equal(result.promoted, verified)
+    assert.ok(state === 'closed' && !replay.processError, 'Could not collect the report for ' + review.test)
+    checkReplay(replay, review, progress)
     await retire()
     checkCopy(directory, review)
     progress('Verified ' + review.test + ' and removed its private iPhone')
