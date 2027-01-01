@@ -183,7 +183,7 @@ fn asset(path: &str) -> Option<(&str, &'static str)> {
     if file.starts_with('.')
         || !file
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.@".contains(&b))
     {
         return None;
     }
@@ -475,5 +475,9 @@ mod tests {
             assert!(asset(name).is_none());
         }
         assert_eq!(asset("/assets/test.wasm").unwrap().1, "application/wasm");
+        assert_eq!(
+            asset("/assets/empty-state@2x-test.png").unwrap().1,
+            "image/png"
+        );
     }
 }
