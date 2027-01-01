@@ -9,7 +9,7 @@ const run = promisify(execFile)
 
 // A new emulator can reuse the console port of a guest that just retired.
 // Never resume the comparison on another boot, even if the old port returns.
-export function pinEmulator({ pid, port }, find) {
+export function pinEmulator({ pid, port }, find, name = 'dashboard') {
     let lost
     return () => {
         if (!lost) {
@@ -18,7 +18,7 @@ export function pinEmulator({ pid, port }, find) {
             if (current && current.pid === pid && current.port === port) return current
             lost = current ? 'replaced' : 'missing'
         }
-        throw Error('dashboard emulator ' + lost)
+        throw Error(name + ' emulator ' + lost)
     }
 }
 

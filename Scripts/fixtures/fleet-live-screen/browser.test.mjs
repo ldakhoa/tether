@@ -335,6 +335,33 @@ test('a port change or loss of the selected emulator ends the comparison', () =>
     assert.throws(missing, /^Error: dashboard emulator missing$/)
 })
 
+test('the first hold cannot follow a new boot on the same console port', () => {
+    const first = { pid: '11', port: 5500 }
+    const second = { ...first, pid: '12' }
+    let active = first
+    const held = pinEmulator(first, () => active, 'held')
+    assert.equal(held(), first)
+    active = second
+    assert.throws(held, /^Error: held emulator replaced$/)
+    const dashboard = pinEmulator(second, () => active)
+    assert.equal(dashboard(), second)
+    active = first
+    assert.throws(held, /^Error: held emulator replaced$/)
+    assert.throws(dashboard, /^Error: dashboard emulator replaced$/)
+})
+
+test('a lost first guest stays missing even if the original port and process return', () => {
+    const first = { pid: '11', port: 5500 }
+    let found = false
+    const held = pinEmulator(first, () => {
+        if (!found) throw Error('private process detail')
+        return first
+    }, 'held')
+    assert.throws(held, /^Error: held emulator missing$/)
+    found = true
+    assert.throws(held, /^Error: held emulator missing$/)
+})
+
 test('a lost guest and failed cleanup do not hide the last screen comparison', async t => {
     const closed = []
     const { run, actions } = browser(t, { end: [pair(drawer)],
