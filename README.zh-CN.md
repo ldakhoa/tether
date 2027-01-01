@@ -45,7 +45,7 @@ brew install --cask ldakhoa/tether/tether
 
 打开 Tether，在侧边栏选择模拟器或已连接的真机。你可以直接在镜像画面上点击、滑动和输入文字。
 
-如果只用浏览器页面，安装命令行工具即可。它们不需要 Mac 应用，也适合远程 Mac 和 CI 环境。[了解如何在没有 Mac 应用时使用 Tether](docs/standalone.md)。早期版本也可以[在 Linux 上](docs/standalone.md#on-linux)显示并控制 iOS 模拟器。
+如果只用浏览器页面，安装命令行工具即可。它们不需要 Mac 应用，也适合远程 Mac 和 CI 环境。[了解如何在没有 Mac 应用时使用 Tether](docs/standalone.md)。早期版本也可以[在 Linux 上](docs/standalone.md#on-linux)用同样的页面显示并控制 iOS 模拟器。
 
 ```sh
 brew tap ldakhoa/tether

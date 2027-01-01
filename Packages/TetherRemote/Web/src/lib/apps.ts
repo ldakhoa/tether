@@ -2,6 +2,7 @@
 
 import type { Device } from '../types.ts';
 import { isAndroidEmulator, isIOSSimulator } from './deviceActions.ts';
+import { hostComputer } from './host.ts';
 import type { InstalledAppEntry } from './tools.ts';
 
 export type AppScope = 'all' | 'developer' | 'removable' | 'apple';
@@ -28,7 +29,7 @@ export function canUninstall(app: InstalledAppEntry, tools: ReadonlySet<string>)
 
 /** The host asks its person before it uninstalls anything, and the answer may take a while. */
 export function uninstallWaitingMessage(appName: string): string {
-  return `Uninstalling ${appName}: allow it on the Mac.`;
+  return `Uninstalling ${appName}: allow it on the ${hostComputer()}.`;
 }
 
 export function uninstalledMessage(appName: string): string {

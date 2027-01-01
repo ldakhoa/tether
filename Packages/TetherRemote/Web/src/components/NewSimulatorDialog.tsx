@@ -29,6 +29,7 @@ import {
   unavailableReason,
 } from '../lib/newSimulator.ts';
 import type { NewDevicePlatform, NewSimulatorForm, SimulatorCatalog } from '../lib/newSimulator.ts';
+import { hostComputer, isLinuxHost } from '../lib/host.ts';
 import { replyText } from '../lib/tools.ts';
 import { MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
@@ -154,12 +155,12 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated, pre
       <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
         <DialogHeader id="new-simulator-title" title={labels.title} subtitle={previewCatalog || browserPreview
           ? 'Runs in this browser tab. Start it to install and launch the current build.'
-          : 'Made on the Mac, shut down until you start it'} />
+          : `Made on the ${hostComputer()}, shut down until you start it`} />
 
         {catalogState.name === 'loading' && (
           <p className="flex items-center gap-2 text-[12px] text-secondary">
             <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
-            {browserPreview ? 'Reading device types…' : 'Reading the device types on the Mac…'}
+            {browserPreview ? 'Reading device types…' : `Reading the device types on the ${hostComputer()}…`}
           </p>
         )}
         {catalogState.name === 'failed' && (
@@ -178,7 +179,8 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated, pre
 
         {catalog && platforms.length === 0 && (
           <p className="text-[12px] text-secondary">
-            No installed OS can run a simulator. Install one in Xcode › Settings › Components on the Mac.
+            {isLinuxHost() ? 'No iOS is installed for x86Sim yet. Install one with x86Sim.'
+              : 'No installed OS can run a simulator. Install one in Xcode › Settings › Components on the Mac.'}
           </p>
         )}
 

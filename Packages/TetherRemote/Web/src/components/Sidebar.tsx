@@ -289,6 +289,8 @@ type SidebarProps = {
   hostName: string;
   /** Whether a fleet hub serves the page: the Mac's own prompts to connect a device do not apply. */
   fleet?: boolean;
+  /** Whether a real device can be connected to the host, so an empty Devices section says how. */
+  plugsInDevices?: boolean;
   devices: Device[];
   selectedId: string | null;
   liveId: string | null;
@@ -323,6 +325,7 @@ type SidebarProps = {
 export function Sidebar({
   hostName,
   fleet = false,
+  plugsInDevices = !fleet,
   local,
   rowInfo,
   devices,
@@ -370,9 +373,9 @@ export function Sidebar({
 
   const sections = useMemo(
     () => (devices.length
-      ? arrangeDeviceSections(devices, { query: filter, group: groupFilter, order: sortOrder, fleet })
+      ? arrangeDeviceSections(devices, { query: filter, group: groupFilter, order: sortOrder, plugsInDevices })
       : []),
-    [devices, filter, groupFilter, sortOrder, fleet],
+    [devices, filter, groupFilter, sortOrder, plugsInDevices],
   );
 
   function updateSortOrder(next: DeviceSortOrder) {

@@ -18,8 +18,10 @@ serde_json.workspace = true
 tempfile = "=3.27.0"
 tether-core.workspace = true
 tether-mcp = { path = "../tether-mcp" }
+tether-web-host = { path = "../tether-web-host" }
 tether-x86sim = { path = "../tether-x86sim" }
 tokio = { workspace = true, features = ["signal"] }
+tokio-util.workspace = true
 
 [lints]
 workspace = true

@@ -3,6 +3,7 @@
 //! simulators of a separately installed x86sim launcher.
 mod approvals;
 mod options;
+mod page;
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -12,15 +13,17 @@ use std::time::Duration;
 
 use serde_json::json;
 use tether_core::device::{DeviceBackend, DeviceRegistry};
-use tether_core::host::{NoObserver, RecordingService};
+use tether_core::host::RecordingService;
 use tether_core::server::AgentServer;
 use tether_core::tools::ToolHost;
 use tether_mcp::AppIdentity;
+use tether_web_host::Feed;
 use tether_x86sim::{LocalSimulators, Recordings};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
 
 use approvals::Approvals;
-use options::Options;
+use options::{Options, Wanted};
 
 /// Names the launcher when it is not on the PATH as `x86sim`.
 const LAUNCHER_VARIABLE: &str = "TETHER_X86SIM";
@@ -82,27 +85,65 @@ async fn serve(options: Options) -> Result<(), String> {
         .iter()
         .map(|simulators| simulators.clone() as Arc<dyn DeviceBackend>)
         .collect();
-    let mut host = ToolHost::new(
-        DeviceRegistry::new(backends),
-        Arc::new(Approvals {
-            allowed: options.allow,
-        }),
-        Arc::new(NoObserver),
-    );
+
+    let page = match page::open(&options.web, &executable, scratch.path().to_owned()).await {
+        // Agents can work without the page nobody asked for by name.
+        Err(problem) if options.web.wanted == Wanted::IfInstalled => {
+            eprintln!("tether-linux-daemon: {problem}");
+            None
+        }
+        page => page?,
+    };
+    let access = page.as_ref().map(tether_web_host::Page::access);
+    let feed = Arc::new(Feed::new(&page::agent_setup(
+        &executable,
+        &socket,
+        &identity,
+    )));
+    let attended = page::attended(options.detached);
+    let approvals = Approvals::new(options.allow, attended, move |line| {
+        if options.json {
+            println!("{}", json!({"event": "approval", "message": line}));
+        } else {
+            println!("{line}");
+        }
+    });
+    if attended {
+        approvals.read_answers();
+    }
+
+    let mut host = ToolHost::new(DeviceRegistry::new(backends), approvals, feed.clone());
     host.headless = true;
-    host.recording = simulators.map(|simulators| {
+    host.browser = access
+        .clone()
+        .map(|access| access as Arc<dyn tether_core::browser_host::BrowserHost>);
+    host.recording = simulators.as_ref().map(|simulators| {
         let movies = home.join("Videos").join("Tether");
-        Arc::new(Recordings::new(simulators, movies)) as Arc<dyn RecordingService>
+        Arc::new(Recordings::new(simulators.clone(), movies)) as Arc<dyn RecordingService>
     });
     let server = AgentServer::starting(host, socket, env!("CARGO_PKG_VERSION"));
     server.start().await.map_err(|error| error.to_string())?;
     announce(options.json, server.socket_path(), launcher.as_deref());
+
+    let stop = CancellationToken::new();
+    let serving = page.map(|page| {
+        let screens = Arc::new(page::SimulatorScreens(simulators));
+        tokio::spawn(page.serve(server.host().clone(), feed, screens, stop.clone()))
+    });
+    if let Some(access) = &access {
+        page::announce(access, &options.web, options.json)?;
+    }
 
     let supervisor = environment(SUPERVISOR_VARIABLE).and_then(|text| text.parse().ok());
     tokio::select! {
         _ = interrupt.recv() => {}
         _ = terminate.recv() => {}
         () = gone(supervisor) => {}
+    }
+    stop.cancel();
+    if let Some(serving) = serving {
+        // Long enough for the browsers to hear that the host stops.
+        let _ = tokio::time::timeout(Duration::from_secs(2), serving).await;
     }
     server.stop().await;
     Ok(())

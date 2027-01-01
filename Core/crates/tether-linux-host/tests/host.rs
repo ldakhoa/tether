@@ -1,11 +1,14 @@
 //! The host as `tether serve` and an agent meet it: its own process, a socket and a made-up
 //! launcher.
+#![cfg(target_os = "linux")]
+
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -32,7 +35,8 @@ fn daemon(root: &Path, path: &str) -> Command {
     command
 }
 
-fn start(root: &Path, allow: &[&str]) -> Host {
+/// Starts the host, which has said where it listens.
+fn start(root: &Path, arguments: &[&str]) -> (Host, BufReader<ChildStdout>) {
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
     // A link and no copy: Linux refuses to run a file that a test on another thread still has open
@@ -43,13 +47,12 @@ fn start(root: &Path, allow: &[&str]) -> Host {
     );
     symlink(fixture, bin.join("x86sim")).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let mut host = Host(daemon(root, &path).args(allow).spawn().unwrap());
+    let mut host = Host(daemon(root, &path).args(arguments).spawn().unwrap());
     let mut line = String::new();
-    BufReader::new(host.0.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    let mut says = BufReader::new(host.0.stdout.take().unwrap());
+    says.read_line(&mut line).unwrap();
     assert!(line.contains("mcp.sock"), "{line}");
-    host
+    (host, says)
 }
 
 struct Agent {
@@ -109,7 +112,7 @@ impl Agent {
 #[test]
 fn an_agent_starts_a_simulator_and_taps_on_it() {
     let root = tempfile::tempdir().unwrap();
-    let mut host = start(root.path(), &[]);
+    let (mut host, _says) = start(root.path(), &[]);
     let mut agent = Agent::connect(root.path());
     let (_, devices) = agent.call("list_devices", json!({}));
     assert!(devices.contains("Work") && devices.contains("Tablet"));
@@ -147,6 +150,49 @@ fn an_agent_starts_a_simulator_and_taps_on_it() {
 }
 
 #[test]
+fn the_browser_page_is_served_with_a_private_link() {
+    let root = tempfile::tempdir().unwrap();
+    let page = root.path().join("page");
+    fs::create_dir(&page).unwrap();
+    fs::write(page.join("index.html"), "<title>Tether</title>").unwrap();
+    let web_root = page.to_str().unwrap();
+    let options = [
+        "--json",
+        "--web",
+        "--session-pair",
+        "--web-port",
+        "0",
+        "--allow",
+        "start_browser_pairing",
+    ];
+    let (_host, mut says) = start(
+        root.path(),
+        &[&options[..], &["--web-root", web_root]].concat(),
+    );
+    let mut line = String::new();
+    says.read_line(&mut line).unwrap();
+    let pairing: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(pairing["event"], "pairing");
+    let (port, code) = (pairing["port"].as_str(), pairing["code"].as_str());
+    let (port, code) = (port.unwrap(), code.unwrap());
+    assert_eq!(
+        pairing["url"],
+        format!("http://localhost:{port}/#pair={code}")
+    );
+
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    write!(stream, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.ends_with("<title>Tether</title>"), "{answer}");
+
+    // `tether remote browser` asks for the same link over the agents' socket.
+    let mut agent = Agent::connect(root.path());
+    let (ok, link) = agent.call("start_browser_pairing", json!({}));
+    assert!(ok && link.contains(code), "{link}");
+}
+
+#[test]
 fn a_wrong_launcher_or_option_stops_the_host_with_a_reason() {
     let root = tempfile::tempdir().unwrap();
     let missing = daemon(root.path(), "/nowhere")
@@ -155,10 +201,14 @@ fn a_wrong_launcher_or_option_stops_the_host_with_a_reason() {
         .unwrap();
     assert_eq!(missing.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("TETHER_X86SIM"));
-    let page = daemon(root.path(), "/nowhere")
-        .arg("--web")
-        .output()
-        .unwrap();
-    assert_eq!(page.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&page.stderr).contains("--no-web"));
+    let refused = |argument: &str| {
+        let host = daemon(root.path(), "/nowhere").arg(argument).output();
+        let host = host.unwrap();
+        (host.status.code(), String::from_utf8(host.stderr).unwrap())
+    };
+    // No page is installed beside this program.
+    let (code, message) = refused("--web");
+    assert!(code == Some(1) && message.contains("--no-web"), "{message}");
+    let (code, message) = refused("--network");
+    assert!(code == Some(2) && message.contains("ssh -L"), "{message}");
 }

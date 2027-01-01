@@ -3131,8 +3131,10 @@ dependencies = [
  "tempfile",
  "tether-core",
  "tether-mcp",
+ "tether-web-host",
  "tether-x86sim",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -3259,6 +3261,29 @@ dependencies = [
  "tempfile",
  "tether-components",
  "tether-service",
+]
+
+[[package]]
+name = "tether-web-host"
+version = "0.9.0"
+dependencies = [
+ "async-trait",
+ "base64",
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "image",
+ "serde_json",
+ "tempfile",
+ "tether-core",
+ "tether-remote",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "uuid",
 ]
 
 [[package]]

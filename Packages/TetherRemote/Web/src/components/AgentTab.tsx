@@ -9,6 +9,7 @@ import {
   NO_AGENTS, emptyActivityText, serverStatusText, timingText, visibleEntries,
 } from '../lib/agents.ts';
 import type { AgentActivity, AgentServerInfo, AgentStore, AgentsState } from '../lib/agents.ts';
+import { isLinuxHost } from '../lib/host.ts';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { JevSettings, type JevProps } from './JevSettings.tsx';
@@ -21,8 +22,9 @@ export function useAgents(store: AgentStore | null): AgentsState {
   return useSyncExternalStore(store?.subscribe ?? noStore, store?.getSnapshot ?? noAgents);
 }
 
-const SWITCH_NOTE = browserPreview ? 'Start or stop agent access with Tether Preview.'
-  : 'Only the person at the Mac can turn the MCP server on or off.';
+const switchNote = () => (browserPreview ? 'Start or stop agent access with Tether Preview.'
+  : isLinuxHost() ? 'The MCP server runs as long as Tether does.'
+  : 'Only the person at the Mac can turn the MCP server on or off.');
 
 /** "MCP Server", its status, and its switch, which a browser cannot change. */
 export function McpServerRow({ server }: { server: AgentServerInfo }) {
@@ -37,7 +39,7 @@ export function McpServerRow({ server }: { server: AgentServerInfo }) {
           <span id="agent-server-status" className="truncate select-text" title={status}>{status}</span>
         </span>
       </div>
-      <MacTooltip label={SWITCH_NOTE}>
+      <MacTooltip label={switchNote()}>
         <span className="flex-none">
           <MacSwitch
             id="agent-server-switch"

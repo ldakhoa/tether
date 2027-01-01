@@ -250,7 +250,7 @@ pub fn plan(
         return Err(Failure::new(
             exit::FAILED,
             if cfg!(target_os = "linux") {
-                "could not find tether-daemon for Linux; put tether-linux-daemon beside this command or set TETHER_DAEMON."
+                "could not find tether-daemon for Linux; run `make standalone`, put tether-linux-daemon beside this command or set TETHER_DAEMON."
             } else {
                 "could not find tether-daemon; run `make standalone` (or `Scripts/build-standalone.sh`) or set TETHER_DAEMON."
             },

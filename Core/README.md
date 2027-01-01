@@ -38,6 +38,8 @@ Core/
                                 period, the load limit and the agents' cap
   crates/tether-linux-host      `tether-linux-daemon`, what `tether serve` runs on Linux: tether-core's
                                 tools over the same socket (docs/standalone.md#on-linux)
+  crates/tether-web-host        serves the browser page there, and answers it: devices, live pictures,
+                                input and the tools of its panels
   crates/tether-x86sim          iOS simulators on Linux through a separately installed x86sim: the
                                 ones a person keeps, and the session tether-fleet's workers use
   crates/tether-scratch         temporary folders for the tests, removed when the test program ends

@@ -12,6 +12,7 @@ import { finishPass, inputNames, replayFlow } from '../lib/flowReplay.ts';
 import type { Pass, Progress, ReplayNetwork, StepResult, Verification } from '../lib/flowReplay.ts';
 import type { FrameSource, Mismatch } from '../lib/flowPictures.ts';
 import { tapReasons } from '../lib/flowTaps.ts';
+import { hostComputer } from '../lib/host.ts';
 import { actionName, PictureDifference, StepImage, stepTitle } from './FlowPictures.tsx';
 import { description } from './ExpectedChanges.tsx';
 
@@ -228,7 +229,7 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
         The runner books a single-use device and releases it for deletion afterwards. This browser session stays open.</p>
       <code className="block select-all break-all rounded-lg bg-control p-2">{freshCommand}</code>
       {!installsBuild && <p>The test app must already be on the image. To install a build, open it in Fleet before capturing.</p>}
-      {clear && <p className="text-error">The saved steps also clear app data after approval on the Mac.</p>}
+      {clear && <p className="text-error">The saved steps also clear app data after approval on the {hostComputer()}.</p>}
       <p>Check the result in the terminal. This separate run cannot mark the current session as verified.</p>
     </> : <p role="alert">The selected build or device is no longer available. Review the flow in Edit.</p>}
     <div className="flex flex-wrap justify-end gap-2">
@@ -269,7 +270,7 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
     )}
     {network && <p>{network.kind === 'emulator' ? 'Replay turns off airplane mode on this emulator.' : 'Replay releases this session’s offline filter.'} This happens before the first step, even if you later stop replay.</p>}
     {simulatorKeyboard && launch.trim() && <p>Before the first step, replay resets the simulator’s keyboard to its first language for new apps. Stopping won’t undo this.</p>}
-    {clear && <p className="text-error">After approval on the Mac, this pass stops the app and permanently clears its data before launch. Stopping replay cannot undo this.</p>}
+    {clear && <p className="text-error">After approval on the {hostComputer()}, this pass stops the app and permanently clears its data before launch. Stopping replay cannot undo this.</p>}
     {names.length > 0 ? <p>Use test values only. They go to the focused field and may appear on screen. Only values marked Keep as Text are saved in YAML. ID matching and change suggestions are off for this run.</p>
       : observe && <p>Review observed changes after Match. After Verify, you can include them as checks in Preview YAML. If Verify can’t find a target, the page reads the screen for similar IDs.</p>}
     <div key={clear ? 'clear' : 'keep'} ref={fields} className="flex max-h-48 flex-col gap-2 overflow-auto" onInput={event => {
@@ -308,7 +309,7 @@ export function ReplayFlow({ authorize, mode, connection, screen, capture, selec
       : `${title} ${status}${status === 'failed' ? ` at step ${progress.index + 1}` : ''}.`}</p>
     <progress aria-label="Steps completed" className="mac-progress w-full" max={actions.length} value={results.size} />
     {matching && status === 'passed' && excluded.length > 0 && <SkippedTaps capture={capture} excluded={excluded} keep={keep} onChange={setKeep} />}
-    {running && clear && progress.phase === 'running' && progress.index === 0 && <p>Check the Mac for a request to clear app data.</p>}
+    {running && clear && progress.phase === 'running' && progress.index === 0 && <p>Check the {hostComputer()} for a request to clear app data.</p>}
     <ol className="flex max-h-64 flex-col gap-2 overflow-auto">
       {[...results].reverse().map(([index, result]) => (
         <li key={index} className="border-b border-separator pb-1.5">

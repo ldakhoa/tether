@@ -23,6 +23,7 @@ members = [
     "crates/tether-scratch",
     "crates/tether-service",
     "crates/tether-update",
+    "crates/tether-web-host",
     "crates/tether-x86sim",
     "crates/uniffi-bindgen-swift",
 ]

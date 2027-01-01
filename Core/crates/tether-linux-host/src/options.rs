@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use tether_core::tools::Tool;
 use tether_core::tools::catalog::parse_allow;
+use tether_web_host::DEFAULT_PORT;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -14,9 +15,42 @@ pub struct Options {
     pub allow: BTreeSet<String>,
     pub state_dir: Option<PathBuf>,
     pub json: bool,
+    /// Nobody reads this host's terminal.
+    pub detached: bool,
+    pub web: Web,
 }
 
-const NO_PAGE: &str = "The browser page is not available on Linux yet. Use --no-web.";
+/// The browser page, as `--web` and the options after it ask for it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Web {
+    pub wanted: Wanted,
+    /// Print a private link when the host starts.
+    pub pair: bool,
+    /// The folder with the built page, when it is not the one beside this program.
+    pub root: Option<PathBuf>,
+    /// Serve only the endpoints, for a page that another web server has.
+    pub api_only: bool,
+    port: Option<u16>,
+    /// Host names a proxy on this computer may use for the page.
+    pub hosts: Vec<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+pub enum Wanted {
+    #[default]
+    No,
+    /// When the page is installed.
+    IfInstalled,
+    Yes,
+}
+
+impl Web {
+    pub fn port(&self) -> u16 {
+        self.port.unwrap_or(DEFAULT_PORT)
+    }
+}
+
+const LOCAL_ONLY: &str = "On Linux the browser page is reachable from this computer only. Forward its port with ssh -L, or use --tunnel, or --allow-host with a proxy of your own.";
 
 impl Options {
     pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
@@ -34,11 +68,35 @@ impl Options {
                 "--state-dir" => options.state_dir = Some(value()?.into()),
                 "--allow" => options.allow = allowed(&value()?)?,
                 "--json" => options.json = true,
-                // Nothing to do: this host never asks in a terminal of its own, has no real
-                // devices, and has no page that could be available.
-                "--detached" | "--no-real-devices" | "--session-web-if-available" => {}
-                "--web" | "--web-port" | "--web-root" | "--web-api-only" | "--network"
-                | "--tailscale" | "--allow-host" | "--session-pair" => return Err(NO_PAGE.into()),
+                "--detached" => options.detached = true,
+                // This host has no real devices to leave out.
+                "--no-real-devices" => {}
+                "--session-web-if-available" => {
+                    options.web.pair = true;
+                    if options.web.wanted == Wanted::No {
+                        options.web.wanted = Wanted::IfInstalled;
+                    }
+                }
+                "--web" => options.web.wanted = Wanted::Yes,
+                "--session-pair" => options.web.pair = true,
+                "--web-port" => {
+                    let text = value()?;
+                    let port = text.parse().map_err(|_| {
+                        format!("--web-port must be a number from 0 to 65535, not {text}.")
+                    })?;
+                    options.web.port = Some(port);
+                }
+                "--web-root" => options.web.root = Some(value()?.into()),
+                "--web-api-only" => options.web.api_only = true,
+                "--allow-host" => {
+                    let names = value()?;
+                    let names = names.split(',').map(str::trim);
+                    options
+                        .web
+                        .hosts
+                        .extend(names.filter(|name| !name.is_empty()).map(str::to_owned));
+                }
+                "--network" | "--tailscale" => return Err(LOCAL_ONLY.into()),
                 "--demo" => {
                     return Err("The demo devices are not available on Linux yet.".into());
                 }
@@ -52,6 +110,9 @@ impl Options {
                 }
                 other => return Err(format!("{other} is not available on Linux yet.")),
             }
+        }
+        if options.web.api_only && options.web.root.is_some() {
+            return Err("--web-api-only serves no page, so it does not go with --web-root.".into());
         }
         Ok(options)
     }
@@ -100,7 +161,35 @@ mod tests {
             Vec::from_iter(served.allow),
             ["install_app", "write_app_file", "write_app_file:source"]
         );
-        assert!(parse(&["--detached", "--socket", "/tmp/t/mcp.sock"]).is_ok());
+        assert_eq!(served.web.wanted, Wanted::IfInstalled);
+        assert!(served.web.pair);
+        assert_eq!(served.web.port(), DEFAULT_PORT);
+
+        let helper = parse(&["--detached", "--socket", "/tmp/t/mcp.sock"]).unwrap();
+        assert!(helper.detached);
+        assert_eq!(helper.web, Web::default());
+    }
+
+    #[test]
+    fn takes_the_options_of_the_browser_page() {
+        let web = parse(&[
+            "--web",
+            "--session-pair",
+            "--web-port",
+            "0",
+            "--web-root",
+            "/opt/tether/web",
+            "--allow-host",
+            "phones.example.com, lab.example.com",
+        ])
+        .unwrap()
+        .web;
+        assert_eq!(web.wanted, Wanted::Yes);
+        assert!(web.pair && !web.api_only);
+        assert_eq!(web.port(), 0);
+        assert_eq!(web.root, Some("/opt/tether/web".into()));
+        assert_eq!(web.hosts, ["phones.example.com", "lab.example.com"]);
+        assert!(parse(&["--web", "--web-api-only"]).unwrap().web.api_only);
     }
 
     #[test]
@@ -117,7 +206,13 @@ mod tests {
     #[test]
     fn refuses_what_it_cannot_do() {
         for (arguments, words) in [
-            (&["--web", "--session-pair"][..], "--no-web"),
+            (&["--web", "--network"][..], "ssh -L"),
+            (&["--web", "--tailscale"], "ssh -L"),
+            (&["--web-port", "70000"], "0 to 65535"),
+            (
+                &["--web", "--web-api-only", "--web-root", "/w"],
+                "--web-root",
+            ),
             (&["--demo"], "demo"),
             (&["--real-devices"], "Real devices"),
             (&["--hub", "https://fleet.example.com"], "tether-fleet join"),

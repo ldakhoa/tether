@@ -261,7 +261,7 @@ const device = (id: string, kind: Device['kind']) => ({ id, name: id, kind, plat
 test('a fleet’s sidebar lists no empty Devices section, which the Mac’s own page keeps to say how to connect one', () => {
   const simulators = [device('sim-a', 'simulator'), device('sim-b', 'simulator')];
   assert.deepEqual(arrangeDeviceSections(simulators).map(section => section.id), ['physical', 'simulator']);
-  assert.deepEqual(arrangeDeviceSections(simulators, { fleet: true }).map(section => section.id), ['simulator']);
+  assert.deepEqual(arrangeDeviceSections(simulators, { plugsInDevices: false }).map(section => section.id), ['simulator']);
   // A connected device is listed in both, and nothing changes while the person filters.
   const mixed = [device('phone', 'physical'), ...simulators];
   for (const fleet of [false, true]) {
@@ -270,7 +270,7 @@ test('a fleet’s sidebar lists no empty Devices section, which the Mac’s own 
   }
   // Choosing Devices on a Mac with none: the Mac lists the empty section, a fleet says nothing matches.
   assert.deepEqual(arrangeDeviceSections(simulators, { group: 'physical' }).map(section => section.id), ['physical']);
-  assert.deepEqual(arrangeDeviceSections(simulators, { group: 'physical', fleet: true }), []);
+  assert.deepEqual(arrangeDeviceSections(simulators, { group: 'physical', plugsInDevices: false }), []);
 });
 
 test('under a fleet, no device chosen asks to choose one, never to connect one', () => {

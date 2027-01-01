@@ -15,6 +15,7 @@ import type {
   Size,
   TreeElement,
 } from '../types.ts';
+import { offeredByLinux } from './host.ts';
 
 /** The first protocol version that carries tool calls. */
 export const TOOLS_PROTOCOL_VERSION = 2;
@@ -198,9 +199,9 @@ export function availableTabs(tools: readonly Pick<RemoteTool, 'name'>[] | undef
     names.has(tab.tool)
     || (tab.id === 'logs' && canReadReports(names))
     || (tab.id === 'actions' && canRunAppActions(names))
-    // Also shown by a Tether host that leaves network capture out (turned off on the host), so
-    // the tab can say why.
-    || (tab.id === 'network' && names.has('describe_ui'))
+    // Also shown by a Mac that leaves network capture out (turned off there), so the tab can say
+    // why. Tether on Linux has none to turn on.
+    || (tab.id === 'network' && names.has('describe_ui') && !offeredByLinux(tools))
   )).map((tab) => tab.id);
 }
 

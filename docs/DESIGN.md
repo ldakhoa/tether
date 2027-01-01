@@ -161,8 +161,8 @@ say which.
 - **Fleet dashboard:** about many devices and people. It answers first which devices are free, who
   has the others and what is waiting for you. Opening a device leads to the browser page.
 - **Linux window:** the Mac window's sidebar, screen and inspector, in the browser page's colours,
-  as no system controls are shared by every Linux desktop. It shows no control for what the Linux
-  host can't do yet.
+  as no system controls are shared by every Linux desktop. It shows no control for what it
+  can't do yet. The browser page does more there.
 - **iPhone and iPad app:** for looking in and stepping in, away from the desk.
 
 ## Pictures of Tether

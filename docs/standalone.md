@@ -32,34 +32,29 @@ commands after step 1 then run from `build/standalone/bin`.
 
 ## On Linux
 
-Tether also runs on x86-64 Linux, as an early build from source. A window shows your iPhone and iPad
-simulators and takes your clicks and typing, and the `tether` command and MCP agents control the
-same ones. The simulators run through [x86Sim](https://github.com/x86sim/x86sim), a separate
-project. Tether supplies neither x86Sim nor Apple's simulator runtimes. Check that your use of them
-is authorized under the applicable Apple agreements.
+Tether also runs on x86-64 Linux, as an early build from source. It serves the same
+[browser page](remote.md) as a Mac, for your iPhone and iPad simulators, and the `tether` command and
+MCP agents control the same ones. The simulators run through
+[x86Sim](https://github.com/x86sim/x86sim), a separate project. Tether supplies neither x86Sim nor
+Apple's simulator runtimes. Check that your use of them is authorized under the applicable Apple
+agreements.
 
-Install x86Sim and create a simulator with it first. Then build Tether with
-[rustup](https://rustup.rs) from the repository root:
+Install x86Sim with an iOS runtime first. Then build Tether from the repository root, with
+[rustup](https://rustup.rs), Node.js 22.18+ and [pnpm](https://pnpm.io/installation):
 
 ```sh
-(cd Core && cargo build --release -p tether-cli -p tether-mcp -p tether-linux-host)
-(cd Linux && cargo build --release)
-export PATH="$PWD/Core/target/release:$PWD/Linux/target/release:$PATH"
-tether-window
+rustup toolchain install --no-self-update
+rustup target add wasm32-unknown-unknown
+make standalone
+export PATH="$PWD/build/standalone/bin:$PATH"
+tether serve
 ```
 
-The window needs `libxkbcommon0`, and `libwayland-client0` on Wayland or `libxkbcommon-x11-0` on X11
-(package names on Debian and Ubuntu). It starts Tether's host, `tether-linux-daemon`, when none is
-running, and follows the desktop's light or dark setting.
+If the page needs a matching `wasm-bindgen-cli`, the build prints the command that installs it.
 
-- **Click and drag** to tap and swipe. The wheel scrolls.
-- **Type** to write in the field that has the focus. Ctrl acts as the device's Command key, and
-  Ctrl+Shift+H goes Home. Tab leaves the screen for the next control.
-
-The host keeps running after you close the window, so that agents stay connected. To stop it, run
-`pkill -f tether-linux-daemon`.
-
-Without the window, `tether serve` runs the same host in a terminal. Then, in another one:
+Open the link that `tether serve` prints. It stays private to you, and the terminal asks before a
+page or an agent does something that needs your approval. Press Control-C to stop. In another
+terminal:
 
 ```sh
 tether devices
@@ -69,23 +64,45 @@ tether tap @e1 --settle
 ```
 
 The host looks for `x86sim` on your PATH. If it is elsewhere, such as an AppImage, set
-`TETHER_X86SIM` to its full path. To connect an agent, register `Core/target/release/tether-mcp`
+`TETHER_X86SIM` to its full path. To connect an agent, register `build/standalone/bin/tether-mcp`
 as in [Connect an MCP agent](#4-connect-an-mcp-agent-without-tetherapp). It starts the host when
-needed.
+needed, without the page.
 
 | On Linux | |
 | --- | --- |
-| Works | Screenshots, accessible elements, touch, keyboard, buttons and rotation. Starting, creating, duplicating, renaming, erasing and deleting simulators. Installing and launching apps, their files and preferences. Appearance, text size, contrast, language, time zone, location and routes, status bar, Face ID and Touch ID, push notifications and permissions. Logs, crash reports and recording |
-| Not yet in the window | Long press and pinch, what an agent is doing, video smoother than a run of screenshots, and the Mac app's inspectors beyond the list of elements. The `tether` command and agents can use the rest |
-| Not yet | The browser page, real iPhones and iPads, Android devices, network capture, `--demo`, joining a fleet |
+| Works | Live screen, touch, keyboard, buttons and rotation. Starting, creating, duplicating, renaming, erasing and deleting simulators. Installing and launching apps, their files and preferences. Appearance, text size, contrast, language, time zone, location and routes, status bar, Face ID and Touch ID, push notifications and permissions. Logs, crash reports, accessibility audit, visual reviews and recording |
+| Not yet | Real iPhones and iPads, Android devices, network capture, web views, an app's own views in the View Inspector, the device's sound, `--demo`, `--network`, `--tailscale`, joining a fleet |
 | x86Sim can't | Simulate a camera, change notification permissions, list delivered notifications, edit contacts, color blended or misaligned layers, set the Liquid Glass tint |
 
-Recordings need `ffmpeg` and go to `~/Videos/Tether`.
+Recordings need `ffmpeg`. They go to `~/Videos/Tether`, and the page also downloads the ones it
+started. The video is a run of JPEG pictures, made by the processor.
+
+The page is reachable from the same computer only. To open it from another one, forward its port with
+`ssh -L 48632:localhost:48632 <computer>`, or put an HTTPS proxy in front of it and name its host with
+`--allow-host`.
+
+The page's shortcuts are the Mac's. On a keyboard without a Command key, hold the Super key instead,
+unless the desktop takes that combination for itself.
 
 An app in the simulator is not isolated from your machine or its network, and x86Sim receives typed
 text as a command argument, which other programs on the machine can read. Only run builds you trust
 and keep secrets out of test input. Simulators that a [Fleet worker](fleet-disposable-workers.md#experimental-single-use-iphone-worker)
 made on the same machine are not listed.
+
+### The Linux window
+
+`tether-window`, which `make standalone` also builds, is a small native window with the list of
+simulators, the screen and its elements. It needs `libxkbcommon0`, and `libwayland-client0` on
+Wayland or `libxkbcommon-x11-0` on X11 (package names on Debian and Ubuntu). It starts Tether's host,
+`tether-linux-daemon`, when none is running, and follows the desktop's light or dark setting.
+
+- **Click and drag** to tap and swipe. The wheel scrolls.
+- **Type** to write in the field that has the focus. Ctrl acts as the device's Command key, and
+  Ctrl+Shift+H goes Home. Tab leaves the screen for the next control.
+
+Long press, pinch, recording and the settings are in the browser page only. A host that the window
+started keeps running after you close it, so that agents stay connected, and serves no page. To stop
+it, run `pkill -f tether-linux-daemon`.
 
 To lend Android emulators from a Linux machine to a team, use
 [`tether-fleet`](fleet-disposable-workers.md#workers-on-a-linux-machine) instead.

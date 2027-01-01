@@ -31,3 +31,9 @@ export const CONNECT_DEVICE = {
   text: 'Plug in an iPhone, iPad or Android device, unlock it and trust this Mac when it asks.\n'
     + 'To use a simulator or emulator instead, add one with the + button.',
 } as const;
+
+/** The same for a host on Linux, which has simulators only. */
+export const CHOOSE_SIMULATOR = {
+  title: 'Choose a Simulator',
+  text: 'Choose a simulator in the sidebar, or add one with the + button.',
+} as const;
