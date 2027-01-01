@@ -10,7 +10,8 @@ function fixture(platform, initial, failure, focusReads, typedReads, typeMs = 0)
         if (failure === 'type-closed' && actions.at(-1) === 'type_text') throw new Error('closed')
     }
     async function call(name, args, timeout) {
-        assert.equal(timeout, platform === 'ios' && name === 'type_text' ? 60000 : undefined)
+        if (name === 'query_ui_tree') assert.ok(Number.isInteger(timeout) && timeout > 0 && timeout <= 10000)
+        else assert.equal(timeout, platform === 'ios' && name === 'type_text' ? 60000 : undefined)
         if (name === 'query_ui_tree') {
             const sample = actions.length === 1 ? focusReads?.shift()
                 : actions.at(-1) === 'type_text' ? typedReads?.shift() : undefined
@@ -22,6 +23,10 @@ function fixture(platform, initial, failure, focusReads, typedReads, typeMs = 0)
             const tree = { label: 'Pulse input', value, status: 'Pulse keyboard ' + state }
             tree.readout = 'Pulse value [' + value + ']'
             if (platform === 'ios' && actions.length && failure !== 'unfocused' && sample?.focused !== false) tree.readout += ' focused'
+            if (failure === 'focused-before-tap' && !actions.length) tree.readout += ' focused'
+            if (failure === 'blurred-before-typing' && actions.at(-1) === 'toggle_keyboard' && visible) {
+                tree.readout = 'Pulse value []'
+            }
             if (failure === 'suggestion') tree.suggestion = '827146'
             if (failure === 'blurred' && value) tree.readout = 'Pulse value [' + value + ']'
             if (pending) {
@@ -52,7 +57,7 @@ function fixture(platform, initial, failure, focusReads, typedReads, typeMs = 0)
             if (failure === 'extra') value += '1'
         } else assert.fail('unexpected action')
     }
-    return { actions, run: () => checkKeyboard(platform, call, check, ms => { time += ms }, () => time) }
+    return { actions, run: () => checkKeyboard(platform, call, check, { sleep: ms => { time += ms }, now: () => time }) }
 }
 
 test('reads text and both keyboard states through the original lease', async () => {
@@ -161,7 +166,7 @@ test('identifies a late tree reply without logging the screen or accepting a lat
             return 'Pulse input Pulse keyboard hidden Pulse value [] unrelated private text'
         }
         await assert.rejects(
-            checkKeyboard('ios', query, () => {}, ms => { elapsed += ms }, () => elapsed),
+            checkKeyboard('ios', query, () => {}, { sleep: ms => { elapsed += ms }, now: () => elapsed }),
             error => {
                 const prefix = 'Pulse did not confirm an empty field. Tree read ' + (first ? 1 : 2) +
                     ' took ' + (first ? 10000 : 9800) + ' ms and reached the 10000 ms deadline. '
@@ -190,7 +195,8 @@ test('a late Android echo cannot authorize dismissal or repeat typing', async ()
         elapsed = 10000
         return 'Pulse input Pulse keyboard visible Pulse value [827146] private text'
     }
-    await assert.rejects(checkKeyboard('android', send, () => {}, ms => { elapsed += ms }, () => elapsed), error => {
+    const clock = { sleep: ms => { elapsed += ms }, now: () => elapsed }
+    await assert.rejects(checkKeyboard('android', send, () => {}, clock), error => {
         assert.match(error.message, /typed text.*read 2.*9800 ms/)
         assert.doesNotMatch(error.message, /private|827|Pulse input/)
         const { previous, late } = JSON.parse(error.message.slice(error.message.indexOf('{')))
@@ -252,12 +258,93 @@ test('iOS rejects late focus or confirmation even if the field matches and the k
     }
 })
 
+test('iOS requires an unfocused baseline and focused readback before typing', async () => {
+    for (const [failure, expected] of [
+        ['focused-before-tap', []],
+        ['blurred-before-typing', ['tap', 'toggle_keyboard']],
+    ]) {
+        const { actions, run } = fixture('ios', false, failure)
+        await assert.rejects(run(), /Pulse did not confirm|already focused/)
+        assert.deepEqual(actions, expected)
+    }
+})
+
+test('each tree read has only the time left after the previous observation and wait', async () => {
+    let elapsed = 0
+    const timeouts = [], waits = []
+    const read = (name, fields, timeout) => {
+        assert.equal(name, 'query_ui_tree')
+        timeouts.push(timeout)
+        elapsed += timeouts.length === 1 ? 9799 : 1
+        return 'unrelated screen'
+    }
+    const sleep = ms => { waits.push(ms); elapsed += ms }
+    await assert.rejects(checkKeyboard('ios', read, () => {}, { sleep, now: () => elapsed }), /confirm an empty field/)
+    assert.deepEqual(timeouts, [10000, 1])
+    assert.deepEqual(waits, [200])
+    assert.equal(elapsed, 10000)
+})
+
+test('a poll delay cannot outlast the observation or trigger another read', async () => {
+    let elapsed = 0, count = 0
+    const read = () => { elapsed += 9999; count++; return 'unrelated screen' }
+    const sleep = ms => { elapsed += ms }
+    await assert.rejects(checkKeyboard('ios', read, () => {}, { sleep, now: () => elapsed }), /confirm an empty field/)
+    assert.equal(elapsed, 10000)
+    assert.equal(count, 1)
+})
+
+test('a focus read refusal reports its remaining time without repeating the tap or exposing the tree', async () => {
+    for (const later of [false, true]) {
+        let elapsed = 0, reads = 0
+        const reports = [], actions = []
+        const refusal = new Error('device refused')
+        const send = (name, fields, timeout) => {
+            if (name !== 'query_ui_tree') return actions.push(name)
+            if (!actions.length) return 'Pulse input Pulse keyboard hidden Pulse value []'
+            if (later && ++reads === 1) {
+                elapsed += 9799
+                return 'Pulse input private page text'
+            }
+            assert.equal(timeout, later ? 1 : 10000)
+            elapsed += later ? 1 : 10526
+            throw refusal
+        }
+        const run = checkKeyboard('ios', send, () => {}, {
+            sleep: ms => { elapsed += ms }, now: () => elapsed, onReadFailure: data => reports.push(data),
+        })
+        await assert.rejects(run, error => error === refusal)
+        assert.deepEqual(actions, ['tap'])
+        assert.deepEqual(reports, [{
+            stage: 'focus state', reads: later ? 2 : 1, timeoutMs: later ? 1 : 10000,
+            elapsedMs: later ? 10000 : 10526,
+            previous: later ? { field: true, shown: false, hidden: false, matched: false, focused: false,
+                empty: false, digits: false } : null,
+        }])
+    }
+})
+
+test('a focus read cannot start if checking Watch leaves less than one millisecond', async () => {
+    let now = 0, afterTap = 0
+    const calls = []
+    const send = name => {
+        calls.push(name)
+        return 'Pulse input Pulse keyboard hidden Pulse value []'
+    }
+    const check = () => {
+        if (calls.at(-1) === 'tap' && ++afterTap === 2) now += 9999.5
+    }
+    await assert.rejects(checkKeyboard('ios', send, check, { now: () => now }), /confirm focus state/)
+    assert.deepEqual(calls, ['query_ui_tree', 'tap'])
+})
+
 test('a cold iOS accessibility read must find the unused Pulse field on the same Watch', async () => {
     const valid = 'Pulse input Pulse keyboard hidden Pulse value [] extra private text'
     for (const [tree, elapsed, failure] of [
         [valid, 12345], [{ label: valid }, 59999],
         [valid, 60000, /deadline/], [valid, 60001, /deadline/],
         [valid.replace('[]', '[1]'), 1, /Pulse/],
+        [valid.replace('[]', '[] focused'), 1, /Pulse/],
         [valid.replace('Pulse input', 'other'), 1, /Pulse/],
         [valid.replace('hidden', 'visible'), 1, /Pulse/],
         [valid + ' Pulse keyboard visible', 1, /Pulse/],
