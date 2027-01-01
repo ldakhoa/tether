@@ -1873,6 +1873,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn losing_the_entire_record_never_turns_a_replacement_into_a_legacy_avd() {
+        lost_owner(false).await;
+    }
+
+    #[tokio::test]
+    async fn replacing_the_private_home_never_turns_a_replacement_into_a_legacy_avd() {
+        lost_owner(true).await;
+    }
+
+    async fn lost_owner(replace_home: bool) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("world");
+        let host = host(folder.path(), Duration::from_secs(1));
+        let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
+        let home = host.inner.world.home();
+        let avd = host.inner.world.avd_home().join(format!("{id}.avd"));
+        let pointer = avd.with_extension("ini");
+        let original_pointer = fs::read(&pointer).unwrap();
+        drop(host);
+        fs::rename(&avd, folder.path().join("original")).unwrap();
+        fs::create_dir(&avd).unwrap();
+        let saved = avd.join("userdata.img");
+        fs::write(&saved, "keep").unwrap();
+        if replace_home {
+            fs::rename(&home, folder.path().join("original-home")).unwrap();
+            crate::world::private_folder(&home).unwrap();
+        } else {
+            fs::remove_dir_all(home.join(format!(".tether-avd-{id}"))).unwrap();
+        }
+        for _ in 0..2 {
+            let (world, recovery) = World::open(&root).unwrap();
+            assert!(recovery.deleted.is_empty());
+            assert_eq!(recovery.kept.as_slice(), std::slice::from_ref(&id));
+            assert!(world.retire(&id).result.is_err());
+            assert!(world.delete_avd(&id).is_err());
+            assert_eq!(fs::read(&pointer).unwrap(), original_pointer);
+            assert_eq!(fs::read(&saved).unwrap(), b"keep");
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_forgets_the_requirement_only_after_retiring_the_original() {
+        for earlier_record in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let host = host(folder.path(), Duration::from_secs(1));
+            let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
+            let required = host
+                .inner
+                .world
+                .run()
+                .join(format!(".tether-requires-owner-{id}"));
+            let proof = host.inner.world.home().join(format!(".tether-avd-{id}"));
+            assert!(required.is_file() && proof.is_dir());
+            drop(host);
+            if earlier_record {
+                // The first version wrote the identity alone.
+                fs::remove_file(&required).unwrap();
+            }
+            let (world, recovery) = World::open(&folder.path().join("world")).unwrap();
+            assert_eq!(recovery.deleted, [id]);
+            assert!(world.worker_avds().is_empty());
+            assert!(!required.exists() && !proof.exists());
+        }
+    }
+
+    #[test]
+    fn recovery_still_retires_an_original_fleet_avd_with_or_without_a_process_marker() {
+        use crate::world::{Marker, MarkerKind};
+
+        for marked in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let host = host(folder.path(), Duration::from_secs(1));
+            let world = &host.inner.world;
+            let id = avd::new_name(true);
+            // The original Fleet writer creates this exact config and pointer.
+            let avd = avd::create(world, &id, &host.inner.spec(&request()).unwrap()).unwrap();
+            if marked {
+                let marker = Marker::new(MarkerKind::Emulator, &id, &host.sdk().emulator_folder());
+                world.write_marker(&marker).unwrap();
+            }
+            drop(host);
+            let (world, recovery) = World::open(&folder.path().join("world")).unwrap();
+            assert!(recovery.kept.is_empty());
+            assert_eq!(recovery.deleted, [id]);
+            assert!(world.read_markers().is_empty());
+            assert!(!avd.folder.exists() && !avd.folder.with_extension("ini").exists());
+        }
+    }
+
+    #[tokio::test]
     async fn a_device_that_cannot_be_filled_leaves_nothing() {
         let folder = tempfile::tempdir().unwrap();
         let host = host(folder.path(), Duration::from_secs(1));

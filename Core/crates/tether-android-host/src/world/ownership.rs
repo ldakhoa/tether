@@ -106,6 +106,12 @@ impl World {
         self.home().join(format!(".tether-avd-{name}"))
     }
 
+    // This private slot directory is separate from both HOME and the AVD.
+    // Its marker only requires proof. It never authorizes deletion.
+    fn required_marker(&self, name: &str) -> PathBuf {
+        self.run().join(format!(".tether-requires-owner-{name}"))
+    }
+
     /// Reserve a record before creating any files. An incomplete record must
     /// never be mistaken for a device made before ownership was recorded.
     pub(crate) fn reserve_avd(&self, name: &str) -> Result<(), HostError> {
@@ -115,6 +121,12 @@ impl World {
         DirBuilder::new()
             .mode(0o700)
             .create(self.ownership_dir(name))?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(self.required_marker(name))?
+            .sync_all()?;
         Ok(())
     }
 
@@ -156,7 +168,14 @@ impl World {
         let live = held.as_ref().filter(|files| files.owner.name == name);
         let dir = self.ownership_dir(name);
         match dir.symlink_metadata() {
-            Err(e) if e.kind() == ErrorKind::NotFound && live.is_none() => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound && live.is_none() => {
+                // Replacing HOME can lose the entire record. Only the absence of
+                // both independent entries admits the older Fleet recovery path.
+                return match self.required_marker(name).symlink_metadata() {
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                    _ => Err(changed()),
+                };
+            }
             Ok(meta) if meta.is_dir() && meta.mode() & 0o077 == 0 => {}
             _ => return Err(changed()),
         }
@@ -177,6 +196,11 @@ impl World {
         let dir = self.ownership_dir(name);
         fs::remove_file(dir.join("identity"))?;
         fs::remove_dir(dir)?;
+        // A previously recorded installation may predate the independent marker.
+        match fs::remove_file(self.required_marker(name)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
         let mut held = self.prepared.lock().unwrap_or_else(|p| p.into_inner());
         if held.as_ref().is_some_and(|files| files.owner.name == name) {
             *held = None;
