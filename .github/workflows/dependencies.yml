@@ -1,5 +1,5 @@
-# Looks for known flaws in what Tether is built from: the Rust crates in Core/Cargo.lock, against
-# the RustSec advisory database, and the npm packages that end up in the two browser pages. It
+# Looks for known flaws in what Tether is built from: the Rust crates in Core/Cargo.lock and
+# Linux/Cargo.lock, against the RustSec advisory database, and the npm packages that end up in the two browser pages. It
 # also checks that the workflows name the actions they run by commit.
 #
 # It runs when a lockfile or a workflow changes and once a week, because an advisory can appear
@@ -13,6 +13,7 @@ on:
     paths:
       - "Core/Cargo.lock"
       - "Core/.cargo/audit.toml"
+      - "Linux/Cargo.lock"
       - "Fleet/Web/pnpm-lock.yaml"
       - "Packages/TetherRemote/Web/pnpm-lock.yaml"
       - ".github/workflows/**"
@@ -64,6 +65,9 @@ jobs:
       # unmaintained or was withdrawn: those are listed in its output.
       - name: Look up every crate in the lockfile
         working-directory: Core
+        run: cargo audit
+      - name: Look up every crate of the Linux window
+        working-directory: Linux
         run: cargo audit
 
   packages:

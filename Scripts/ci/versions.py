@@ -64,6 +64,13 @@ def render(root, data, plugin=False):
     for member in members:
         replace(lock, rf'^name = "{re.escape(member)}"\nversion = "', [stable],
                 SEMVER + r'(?="\n(?!source = ))')
+    # The Linux window is a workspace of its own that uses some of those crates.
+    replace("Linux/Cargo.toml", r'^\[package\]\nname = "tether-window"\n(?:.+\n)*?version = "', [stable])
+    lock = "Linux/Cargo.lock"
+    for member in ["tether-window", *members]:
+        if f'name = "{member}"' in (files.get(lock) or (root / lock).read_text()):
+            replace(lock, rf'^name = "{re.escape(member)}"\nversion = "', [stable],
+                    SEMVER + r'(?="\n(?!source = ))')
     return files
 
 

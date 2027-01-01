@@ -181,7 +181,8 @@ import { canInspectViews } from './lib/viewInspector.ts';
 import { MacTooltipProvider } from './ui/MacTooltip.tsx';
 import { errorMessage } from './types.ts';
 import { forPeople, inputRefusedNotice } from './lib/wording.ts';
-import { CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/selection.ts';
+import { offeredByLinux, rememberHost } from './lib/host.ts';
+import { CHOOSE_SIMULATOR, CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/selection.ts';
 import { AgentStore } from './lib/agents.ts';
 import { openURL, openURLRefusal, openedMessage } from './lib/openURL.ts';
 import { canToggleKeyboard, toggleKeyboard } from './lib/keyboardToggle.ts';
@@ -415,6 +416,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
   const [bootingIds, setBootingIds] = useState(() => new Set<string>());
   const [shuttingDownIds, setShuttingDownIds] = useState(() => new Set<string>());
   const [offeredTools, setOfferedTools] = useState<RemoteTool[]>([]);
+  const [linuxHost, setLinuxHost] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(() => readToolsOpen());
   // The host's agent activity (Agent tab, MCP pill), and a tab the pill asked the inspector for.
   const [agentStore, setAgentStore] = useState<AgentStore | null>(null);
@@ -1128,6 +1130,8 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
             }
             if (!cancelled && session === toolsSession) {
               setOfferedTools(offered);
+              setLinuxHost(offeredByLinux(offered));
+              rememberHost(offered);
             }
           }
         }),
@@ -1948,6 +1952,8 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
     } else if (showsConnectDevice(devices.length, Boolean(selectedDevice))) {
       if (fleet) {
         ({ title, text } = FLEET_CHOOSE_DEVICE);
+      } else if (linuxHost) {
+        ({ title, text } = CHOOSE_SIMULATOR);
       } else {
         title = CONNECT_DEVICE.title;
         text = CONNECT_DEVICE.text;
@@ -1958,7 +1964,8 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
         ({ title, text } = FLEET_NO_DEVICES);
       } else {
         title = 'No Devices';
-        text = 'Devices appear here when Tether finds simulators, emulators or connected devices.';
+        text = linuxHost ? 'Simulators appear here when Tether finds them.'
+          : 'Devices appear here when Tether finds simulators, emulators or connected devices.';
       }
     } else if (cover) {
       device = selectedDevice;
@@ -3438,6 +3445,7 @@ function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
         {!booked && <Sidebar
           hostName={hostName}
           fleet={fleet}
+          plugsInDevices={!fleet && !linuxHost}
           devices={devices}
           selectedId={selectedId}
           liveId={mirrorView.status === 'live' ? mirrorView.deviceId : null}

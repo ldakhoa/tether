@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build independent bin/ (with driver/, the test runner's project) and web/ distributions in
-# build/standalone.
+# build/standalone. On Linux bin/ holds the host for Linux, its window and the command-line tools.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -29,7 +29,18 @@ mkdir -p build/standalone
 staging="$(mktemp -d "$PWD/build/.standalone.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 
-if [[ "$mode" != --web-only ]]; then
+if [[ "$mode" != --web-only && "$(uname -s)" == Linux ]]; then
+    flags=(--locked -j "${JOBS:-8}")
+    if [[ "$configuration" == release ]]; then flags+=(--release); fi
+    core_target="${CARGO_TARGET_DIR:-$PWD/Core/target}"
+    window_target="${CARGO_TARGET_DIR:-$PWD/Linux/target}"
+    (cd Core && cargo build "${flags[@]}" -p tether-cli -p tether-mcp -p tether-linux-host)
+    (cd Linux && cargo build "${flags[@]}")
+    mkdir "$staging/bin"
+    cp "$core_target/$configuration/"{tether,tether-mcp,tether-linux-daemon} \
+       "$window_target/$configuration/tether-window" "$staging/bin/"
+    if [[ "$configuration" == release ]]; then strip --strip-debug "$staging/bin/"*; fi
+elif [[ "$mode" != --web-only ]]; then
     source Scripts/lib/rust-bindings.sh
     Scripts/build-core.sh "${binding_flags[@]+${binding_flags[@]}}"
     # The remote Fleet client, built with the same flags and target as the tools above.
@@ -102,7 +113,7 @@ fi
 
 if [[ "$mode" != --cli-only && -d "$web_source" ]]; then
     Scripts/build-remote-core.sh --web-only
-    ditto Packages/TetherRemote/Sources/TetherRemoteHost/Web "$staging/web"
+    cp -R Packages/TetherRemote/Sources/TetherRemoteHost/Web "$staging/web"
 fi
 
 # Replace only the parts that were requested and built successfully.

@@ -23,7 +23,13 @@ pub const NO_LAUNCH_KEY: &str = "TETHER_MCP_NO_LAUNCH";
 pub const OPEN_COMMAND_KEY: &str = "TETHER_MCP_OPEN_COMMAND";
 /// Path to the standalone `tether-daemon` executable, used when running without `Tether.app`.
 pub const DAEMON_ENVIRONMENT_KEY: &str = "TETHER_DAEMON";
-pub const DAEMON_NAME: &str = "tether-daemon";
+/// On Linux the host is a program of its own (`tether-linux-host`), under its own name so that a
+/// Mac that builds the whole workspace never takes it for the Mac's.
+pub const DAEMON_NAME: &str = if cfg!(target_os = "linux") {
+    "tether-linux-daemon"
+} else {
+    "tether-daemon"
+};
 pub const LAUNCHED_BY_AGENT_ARGUMENT: &str = "--launched-by-agent";
 /// Tether runs headless: no window, Dock icon or menu bar item, and its MCP server always on.
 pub const HEADLESS_ARGUMENT: &str = "--headless";
@@ -114,7 +120,7 @@ pub fn app_bundle(executable: &Path) -> Option<PathBuf> {
 
 /// Finds the standalone `tether-daemon` executable, when installed outside an app bundle.
 ///
-/// Search order: `TETHER_DAEMON`, sibling `tether-daemon` beside `executable`, then `PATH`.
+/// Search order: `TETHER_DAEMON`, sibling [`DAEMON_NAME`] beside `executable`, then `PATH`.
 pub fn standalone_daemon(
     executable: &Path,
     environment: impl Fn(&str) -> Option<String>,

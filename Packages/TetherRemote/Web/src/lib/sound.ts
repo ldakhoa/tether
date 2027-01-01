@@ -15,6 +15,7 @@
 // sound catches up instead of drifting behind the picture; when nothing is left to play, the next
 // packet starts the buffer again.
 
+import { isLinuxHost } from './host.ts';
 import type { Connection } from './connection.ts';
 import { LiveStore } from './liveStore.ts';
 import type { Device } from '../types.ts';
@@ -153,7 +154,10 @@ export interface SpeakerInput {
 
 export const SPEAKER_WORDS = {
   oldHost: 'This host’s Tether is too old to send sound. Update it to hear its devices.',
-  hostOff: 'This host sends no sound. Whoever runs it can turn on Let Browsers Hear Devices in Tether’s Remote settings, or start tether serve with --device-sound.',
+  get hostOff() {
+    return isLinuxHost() ? 'Tether on Linux sends no sound.'
+      : 'This host sends no sound. Whoever runs it can turn on Let Browsers Hear Devices in Tether’s Remote settings, or start tether serve with --device-sound.';
+  },
   noDecoder: 'This browser cannot play the device’s sound: it has no Opus decoder (WebCodecs, on an https or localhost page).',
   needsClick: 'Sound is on and starts with your next click on the page: browsers play nothing before one.',
   heldByOther: (name: string) => `Only the person using ${name} hears it.`,

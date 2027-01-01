@@ -22,6 +22,8 @@ PREFIX ?= $(HOME)/.local
 ARGS ?=
 
 HEAVY := Scripts/heavy.sh
+# For the commands that also run on Linux, where heavy.sh does not.
+ON_MAC_HEAVY := $(if $(filter Darwin,$(shell uname -s)),$(HEAVY))
 WEB := Packages/TetherRemote/Web
 PREVIEW_LAYOUT := Tools/tether-preview/layout-mcp
 # Skips whole-program optimization of the Rust libraries (see Scripts/lib/rust-bindings.sh).
@@ -115,13 +117,13 @@ remote-core: ## Build the remote protocol, Swift bindings and browser client
 
 .PHONY: standalone standalone-cli standalone-web web-demo install-cli
 standalone: ## Build the standalone CLI and browser assets
-	JOBS=$(JOBS) $(HEAVY) Scripts/build-standalone.sh $(BINDINGS_FLAG)
+	JOBS=$(JOBS) $(ON_MAC_HEAVY) Scripts/build-standalone.sh $(BINDINGS_FLAG)
 
 standalone-cli: ## Build only the standalone daemon and command-line tools
-	JOBS=$(JOBS) $(HEAVY) Scripts/build-standalone.sh --cli-only $(BINDINGS_FLAG)
+	JOBS=$(JOBS) $(ON_MAC_HEAVY) Scripts/build-standalone.sh --cli-only $(BINDINGS_FLAG)
 
 standalone-web: ## Build only the standalone browser assets
-	$(HEAVY) Scripts/build-standalone.sh --web-only
+	$(ON_MAC_HEAVY) Scripts/build-standalone.sh --web-only
 
 .PHONY: web-client
 web-client: ## Build the browser pages and WebAssembly without the Swift bindings
@@ -149,7 +151,7 @@ test-preview-layout: ## Check the preview's layout server against the browser cl
 install-cli: standalone-cli ## Install the CLI and MCP tools into PREFIX (default ~/.local)
 	$(HEAVY) Scripts/install-standalone.sh --prefix "$(PREFIX)"
 
-FLEET_HEAVY := $(if $(filter Darwin,$(shell uname -s)),$(HEAVY))
+FLEET_HEAVY := $(ON_MAC_HEAVY)
 ifeq ($(origin FLEET_TARGET),command line)
 FLEET_TARGET_ARG := --target "$(FLEET_TARGET)"
 FLEET_TARGET_PATH := $(FLEET_TARGET)/
@@ -287,8 +289,18 @@ lint: ## Clippy with warnings as errors, the Rust formatting check, the links in
 .PHONY: fmt
 fmt: ## Format the Rust code
 	cd Core && cargo fmt --all
+	cd Linux && cargo fmt
 
 ##@ iOS app, release and tools
+
+# heavy.sh serializes work on a Mac and needs its lockf, so nothing here goes through it.
+.PHONY: linux-window
+linux-window: ## On Linux: build Tether's window and its host, then test and lint the window
+	cd Core && cargo build --release --locked -j $(JOBS) -p tether-linux-host
+	cd Linux && cargo build --release --locked -j $(JOBS)
+	cd Linux && cargo test --locked -j $(JOBS)
+	cd Linux && cargo clippy --locked -j $(JOBS) --all-targets -- -D warnings
+	cd Linux && cargo fmt --check
 
 .PHONY: ios
 ios: $(REMOTE_FRAMEWORK) ## Write the iOS app's Xcode workspace

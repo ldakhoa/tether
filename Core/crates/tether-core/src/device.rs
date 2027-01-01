@@ -147,6 +147,26 @@ pub enum TypingRoute {
     Keys,
 }
 
+/// Where the finger goes that opens a part of the system on a display of `size` points without a
+/// Home button; `None` for an action that is no swipe.
+pub fn edge_swipe(action: SystemAction, size: Size) -> Option<(Point, Point)> {
+    match action {
+        SystemAction::ControlCenter => Some((
+            Point::new(size.width - 24.0, 1.0),
+            Point::new(size.width - 24.0, size.height * 0.4),
+        )),
+        SystemAction::NotificationCenter => Some((
+            Point::new(size.width * 0.3, 1.0),
+            Point::new(size.width * 0.3, size.height * 0.6),
+        )),
+        SystemAction::Spotlight => Some((
+            Point::new(size.width / 2.0, size.height * 0.4),
+            Point::new(size.width / 2.0, size.height * 0.6),
+        )),
+        SystemAction::Shake | SystemAction::ToggleMute => None,
+    }
+}
+
 /// An open connection to one running device.
 #[async_trait]
 pub trait DeviceSession: Send + Sync {
@@ -481,25 +501,9 @@ pub trait DeviceSession: Send + Sync {
     /// Control Center, Notification Center and Spotlight are opened with the edge swipes a
     /// finger would use, on devices without a Home button. The rest are unsupported.
     async fn perform(&self, action: SystemAction) -> DeviceResult<()> {
-        let Some(size) = self.display_info().map(|info| info.point_size()) else {
+        let size = self.display_info().map(|info| info.point_size());
+        let Some((from, to)) = size.and_then(|size| edge_swipe(action, size)) else {
             return Err(DeviceError::Unsupported(action.raw_name().into()));
-        };
-        let (from, to) = match action {
-            SystemAction::ControlCenter => (
-                Point::new(size.width - 24.0, 1.0),
-                Point::new(size.width - 24.0, size.height * 0.4),
-            ),
-            SystemAction::NotificationCenter => (
-                Point::new(size.width * 0.3, 1.0),
-                Point::new(size.width * 0.3, size.height * 0.6),
-            ),
-            SystemAction::Spotlight => (
-                Point::new(size.width / 2.0, size.height * 0.4),
-                Point::new(size.width / 2.0, size.height * 0.6),
-            ),
-            SystemAction::Shake | SystemAction::ToggleMute => {
-                return Err(DeviceError::Unsupported(action.raw_name().into()));
-            }
         };
         self.swipe(from, to, Duration::from_millis(300)).await
     }

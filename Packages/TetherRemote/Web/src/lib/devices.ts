@@ -149,8 +149,9 @@ function matchesQuery(device: Device, words: string[]): boolean {
 /**
  * Arranges sidebar sections with query filtering, group filter, and sort order, matching
  * Tether Mac's `SidebarArrangement`. The Mac always lists Devices, so that its "No devices" row can
- * say to connect one; under a fleet hub (`fleet`) nobody plugs a device into a Mac they sit at, so
- * a Devices section with nothing in it is left out.
+ * say to connect one. Under a fleet hub nobody plugs a device into a Mac they sit at, and a host on
+ * Linux has simulators only: without `plugsInDevices` a Devices section with nothing in it is left
+ * out.
  */
 export function arrangeDeviceSections(
   devices: Device[],
@@ -158,7 +159,7 @@ export function arrangeDeviceSections(
     query = '',
     group = 'all' as DeviceGroupFilter,
     order = 'recent' as DeviceSortOrder,
-    fleet = false,
+    plugsInDevices = true,
   } = {},
 ): DeviceSection[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -176,7 +177,7 @@ export function arrangeDeviceSections(
     }))
     .filter((section) => (
       section.id === 'physical'
-        ? (section.devices.length > 0 || (!fleet && !filtering))
+        ? (section.devices.length > 0 || (plugsInDevices && !filtering))
         : section.devices.length > 0
     ));
 

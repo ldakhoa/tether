@@ -584,7 +584,15 @@ pub fn encode_screenshot(
         .ok_or_else(|| DeviceError::OperationFailed("screencap returned no image.".into()))?;
     let image = image::load_from_memory_with_format(&png[start..], Codec::Png)
         .map_err(|_| DeviceError::OperationFailed("screencap returned no image.".into()))?;
-    let native = turn(image, turns_to_native);
+    encode_picture(turn(image, turns_to_native), request, scale)
+}
+
+/// Like [`encode_screenshot`], of a picture that is already decoded and in the native orientation.
+pub fn encode_picture(
+    native: DynamicImage,
+    request: &ScreenshotRequest,
+    scale: f64,
+) -> DeviceResult<EncodedScreenshot> {
     let native_points = Size::new(
         f64::from(native.width()) / scale,
         f64::from(native.height()) / scale,

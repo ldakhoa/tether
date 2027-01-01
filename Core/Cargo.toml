@@ -13,6 +13,7 @@ members = [
     "crates/tether-h264-wasm",
     "crates/tether-hub",
     "crates/tether-hub-link",
+    "crates/tether-linux-host",
     "crates/tether-mcp",
     "crates/tether-net",
     "crates/tether-reach",
@@ -22,6 +23,8 @@ members = [
     "crates/tether-scratch",
     "crates/tether-service",
     "crates/tether-update",
+    "crates/tether-web-host",
+    "crates/tether-x86sim",
     "crates/uniffi-bindgen-swift",
 ]
 

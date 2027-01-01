@@ -7,6 +7,7 @@ import { Check, Copy } from 'lucide-react';
 import { DialogHeader, useModal } from '../ui/MacDialog.tsx';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AgentStore } from '../lib/agents.ts';
+import { hostComputer } from '../lib/host.ts';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { useAgents } from './AgentTab.tsx';
 
@@ -45,7 +46,7 @@ export function AgentSetupDialog({ store }: { store: AgentStore }) {
         <DialogHeader id="agent-setup-title" title="Connect an Agent"
           subtitle={browserPreview
             ? 'Connect a local agent to the simulator you select in this tab.'
-            : 'Set up the agent on the Mac this page is connected to so it can use that Mac’s devices.'} />
+            : `Set up the agent on the ${hostComputer()} this page is connected to so it can use that ${hostComputer()}’s devices.`} />
 
         {chosen ? (
           <>

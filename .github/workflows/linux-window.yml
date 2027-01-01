@@ -1,0 +1,56 @@
+# Lints and tests the Linux window. It is a Cargo workspace of its own, so the Core workflow does not
+# reach it. Its tests need no display.
+name: Linux window
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "Linux/**"
+      - "Core/Cargo.toml"
+      - "Core/crates/tether-core/**"
+      - "Core/crates/tether-mcp/**"
+      - "Core/crates/tether-reach/**"
+      - "rust-toolchain.toml"
+      - ".github/workflows/linux-window.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-window-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  window:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: Linux
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Linux/target
+          key: linux-window-${{ hashFiles('rust-toolchain.toml', 'Linux/Cargo.lock') }}
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked

@@ -4,6 +4,7 @@
 import type { Device } from '../types.ts';
 import { errorMessage } from '../types.ts';
 import type { Connection } from './connection.ts';
+import { hostComputer } from './host.ts';
 
 export const MAX_APP_BYTES = 512 * 1024 * 1024;
 /** What the host lists among a browser's tools while it takes app files. Not a tool to call. */
@@ -148,7 +149,7 @@ export async function installApps(
         report({
           text: step.kind === 'sending'
             ? `${sending} · ${step.percent}%`
-            : `Installing ${file.name}${which} on ${device.name}. If the Mac asks, allow it there.`,
+            : `Installing ${file.name}${which} on ${device.name}. If the ${hostComputer()} asks, allow it there.`,
           running: true,
         });
       }, signal);

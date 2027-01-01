@@ -1,0 +1,27 @@
+[package]
+name = "tether-linux-host"
+description = "The standalone host of a Linux machine: serves its iOS simulators to `tether` and to agents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tether-linux-daemon"
+path = "src/main.rs"
+
+[dependencies]
+async-trait.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+tempfile = "=3.27.0"
+tether-core.workspace = true
+tether-mcp = { path = "../tether-mcp" }
+tether-web-host = { path = "../tether-web-host" }
+tether-x86sim = { path = "../tether-x86sim" }
+tokio = { workspace = true, features = ["signal"] }
+tokio-util.workspace = true
+
+[lints]
+workspace = true

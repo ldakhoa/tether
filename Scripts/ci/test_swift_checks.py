@@ -149,7 +149,7 @@ class Selection(unittest.TestCase):
                  "Scripts/fixtures/fleet-listening.test.mjs", ".github/workflows/fleet-image.yml",
                  "Fleet/Tests/hub.mjs", "Core/crates/tether-hub/web/index.html", "Core/README.md",
                  "Tools/tether-distribution/hub/Dockerfile", "Packages/TetherRemote/Tests/Web/a.test.ts",
-                 "Scripts/check-rules.mjs"]
+                 "Scripts/check-rules.mjs", "Linux/src/main.rs", "Linux/Cargo.lock"]
         self.assertEqual(self.targets(*files), [])
         self.assertEqual(self.targets(*files, "App/Sources/Pane.swift"), ["app"])
         self.assertEqual(self.targets(*files, "Packages/TetherCore/Tests/A.swift"), ["packages"])

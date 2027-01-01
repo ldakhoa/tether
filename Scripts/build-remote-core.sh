@@ -148,9 +148,12 @@ fi
 # missing: the stamp holds a fingerprint of every input's path, size and modification time.
 WEB_BUILD_STAMP="$BUILD_DIR/remote-web-page.stamp"
 web_fingerprint() {
+    # macOS and GNU `stat` name the same three values differently.
+    local format=(-f '%N %z %m')
+    if [[ "$(uname -s)" == Linux ]]; then format=(-c '%n %s %Y'); fi
     (cd "$ROOT" && find Packages/TetherRemote/Web Packages/TetherWebShared Fleet/Web \
         \( -name node_modules -o -path Fleet/Web/dist \) -prune -o -type f ! -name .DS_Store -print0 \
-        | LC_ALL=C sort -z | xargs -0 stat -f '%N %z %m' | shasum -a 256 | awk '{print $1}')
+        | LC_ALL=C sort -z | xargs -0 stat "${format[@]}" | shasum -a 256 | awk '{print $1}')
 }
 # shellcheck source=lib/web-dependencies.sh
 source "$ROOT/Scripts/lib/web-dependencies.sh"

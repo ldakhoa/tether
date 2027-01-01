@@ -3,7 +3,7 @@
 You can run the `tether` CLI, `tether-mcp`, `tether-daemon` and the paired browser UI completely
 independently without installing or opening `Tether.app`. The host needs macOS 26 or later and
 Xcode for iOS simulators. Homebrew and npm ship Apple silicon binaries. For an Intel host, see
-[Intel Macs](#intel-macs).
+[Intel Macs](#intel-macs). An early host with fewer features runs [on Linux](#on-linux).
 
 What the browser page does is in [Remote control](remote.md), and the commands are in
 [The `tether` command](cli.md).
@@ -29,6 +29,83 @@ with [`tether update`](fleet-operations.md#update-tether), which restarts it too
 [standalone installation guide](../Tools/tether-distribution/README.md) has the details and how a
 release is packaged. To build the same tools from source instead, follow the steps below; the
 commands after step 1 then run from `build/standalone/bin`.
+
+## On Linux
+
+Tether also runs on x86-64 Linux, as an early build from source. It serves the same
+[browser page](remote.md) as a Mac, for your iPhone and iPad simulators, and the `tether` command and
+MCP agents control the same ones. The simulators run through
+[x86Sim](https://github.com/x86sim/x86sim), a separate project. Tether supplies neither x86Sim nor
+Apple's simulator runtimes. Check that your use of them is authorized under the applicable Apple
+agreements.
+
+Install x86Sim with an iOS runtime first. Then build Tether from the repository root, with
+[rustup](https://rustup.rs), Node.js 22.18+ and [pnpm](https://pnpm.io/installation):
+
+```sh
+rustup toolchain install --no-self-update
+rustup target add wasm32-unknown-unknown
+make standalone
+export PATH="$PWD/build/standalone/bin:$PATH"
+tether serve
+```
+
+If the page needs a matching `wasm-bindgen-cli`, the build prints the command that installs it.
+
+Open the link that `tether serve` prints. It stays private to you, and the terminal asks before a
+page or an agent does something that needs your approval. Press Control-C to stop. In another
+terminal:
+
+```sh
+tether devices
+tether boot "Work iPhone"
+tether elements --refs
+tether tap @e1 --settle
+```
+
+The host looks for `x86sim` on your PATH. If it is elsewhere, such as an AppImage, set
+`TETHER_X86SIM` to its full path. To connect an agent, register `build/standalone/bin/tether-mcp`
+as in [Connect an MCP agent](#4-connect-an-mcp-agent-without-tetherapp). It starts the host when
+needed, without the page.
+
+| On Linux | |
+| --- | --- |
+| Works | Live screen, touch, keyboard, buttons and rotation. Starting, creating, duplicating, renaming, erasing and deleting simulators. Installing and launching apps, their files and preferences. Appearance, text size, contrast, language, time zone, location and routes, status bar, Face ID and Touch ID, push notifications and permissions. Logs, crash reports, accessibility audit, visual reviews and recording |
+| Not yet | Real iPhones and iPads, Android devices, network capture, web views, an app's own views in the View Inspector, the device's sound, `--demo`, `--network`, `--tailscale`, joining a fleet |
+| x86Sim can't | Simulate a camera, change notification permissions, list delivered notifications, edit contacts, color blended or misaligned layers, set the Liquid Glass tint |
+
+Recordings need `ffmpeg`. They go to `~/Videos/Tether`, and the page also downloads the ones it
+started. The video is a run of JPEG pictures, made by the processor.
+
+The page is reachable from the same computer only. To open it from another one, forward its port with
+`ssh -L 48632:localhost:48632 <computer>`, or put an HTTPS proxy in front of it and name its host with
+`--allow-host`.
+
+The page's shortcuts are the Mac's. On a keyboard without a Command key, hold the Super key instead,
+unless the desktop takes that combination for itself.
+
+An app in the simulator is not isolated from your machine or its network, and x86Sim receives typed
+text as a command argument, which other programs on the machine can read. Only run builds you trust
+and keep secrets out of test input. Simulators that a [Fleet worker](fleet-disposable-workers.md#experimental-single-use-iphone-worker)
+made on the same machine are not listed.
+
+### The Linux window
+
+`tether-window`, which `make standalone` also builds, is a small native window with the list of
+simulators, the screen and its elements. It needs `libxkbcommon0`, and `libwayland-client0` on
+Wayland or `libxkbcommon-x11-0` on X11 (package names on Debian and Ubuntu). It starts Tether's host,
+`tether-linux-daemon`, when none is running, and follows the desktop's light or dark setting.
+
+- **Click and drag** to tap and swipe. The wheel scrolls.
+- **Type** to write in the field that has the focus. Ctrl acts as the device's Command key, and
+  Ctrl+Shift+H goes Home. Tab leaves the screen for the next control.
+
+Long press, pinch, recording and the settings are in the browser page only. A host that the window
+started keeps running after you close it, so that agents stay connected, and serves no page. To stop
+it, run `pkill -f tether-linux-daemon`.
+
+To lend Android emulators from a Linux machine to a team, use
+[`tether-fleet`](fleet-disposable-workers.md#workers-on-a-linux-machine) instead.
 
 ## 1. Build the standalone tools
 
