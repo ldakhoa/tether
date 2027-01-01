@@ -110,7 +110,7 @@ export function CompareDevices(props: Props) {
           </button>}
         <label>YAML steps with tap, visible or absent by ID or label
           <textarea className="mt-1 block w-full rounded-lg bg-control p-2 font-mono" rows={6} spellCheck={false}
-            placeholder={'steps:\n  - visible: {id: reserve}\n  - tap: {id: reserve}\n  - visible: {label: View trip, exact: true}'}
+            placeholder={'steps:\n  - visible: {label: Reserve, exact: true}\n  - tap: {label: Reserve, exact: true}\n  - visible: {label: View trip, exact: true}'}
             disabled={locked} value={source} onChange={e => { edit(e.target.value); report(null); }} />
         </label>
         {different >= 0 && <strong>First difference at step {different + 1}</strong>}

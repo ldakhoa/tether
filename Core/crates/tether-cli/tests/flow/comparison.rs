@@ -33,18 +33,38 @@ fn fixture(world: &World) -> [Arc<FakeSession>; 3] {
 }
 
 fn listing(session: &FakeSession, reject: bool) {
-    let page = |label: &str, id: &str| {
-        UiElement::new("Application", Rect::new(0., 0., 402., 874.)).children(vec![
-            UiElement::new("Button", Rect::new(20., 200., 200., 60.))
-                .identifier(id)
-                .label(label),
-        ])
+    use tether_core::device::DeviceSession;
+    let element = |label: &str, id: &str, y: f64| {
+        let resource = if session.device().platform == DevicePlatform::Android {
+            format!("com.example.lakeside:id/{id}")
+        } else {
+            id.to_owned()
+        };
+        UiElement::new("Button", Rect::new(20., y, 200., 60.))
+            .identifier(resource)
+            .label(label)
     };
-    session.set_ui_tree(page("Reserve", "reserve"));
-    session.set_tree_after_tap(page(
-        if reject { "Try again" } else { "View trip" },
-        "outcome_action",
-    ));
+    let page = UiElement::new("Application", Rect::new(0., 0., 402., 874.));
+    session.set_ui_tree(
+        page.clone()
+            .children(vec![element("Reserve", "reserve", 200.)]),
+    );
+    session.set_tree_after_tap(page.children(vec![
+        element(
+            if reject {
+                "Booking failed"
+            } else {
+                "You’re booked!"
+            },
+            "outcome_title",
+            100.,
+        ),
+        element(
+            if reject { "Try again" } else { "View trip" },
+            "outcome_action",
+            200.,
+        ),
+    ]));
 }
 
 fn taps(session: &FakeSession) -> usize {

@@ -21,7 +21,7 @@ function fixture() {
       const { mode, step } = JSON.parse(argumentsJson);
       let result = { status: 'passed', elapsed_ms: 1 };
       if (mode === 'check') {
-        result.status = flags.invalid && deviceId === 'android' && step.visible?.id === 'outcome_action' ? 'invalid' : 'ready';
+        result.status = flags.invalid && deviceId === 'android' && step.visible?.label === 'You’re booked!' ? 'invalid' : 'ready';
       } else if (step.tap) {
         taps.push(deviceId);
         if (flags.takeover && deviceId === 'android') grants.delete('android');

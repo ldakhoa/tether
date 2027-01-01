@@ -115,7 +115,7 @@ Comparisons disable automatic retries. For example, put both Lakeside apps on th
 English, with the local success scenario and confirmation off. Use the IDs from `tether devices`.
 
 ```sh
-tether flow run Tools/LakesideDemo/checkout.yaml --device "$IOS" --device "$ANDROID" --each-device --json
+tether flow run Tools/LakesideDemo/checkout.yaml --device "$IOS" --device "$ANDROID" --each-device --exact-devices --json
 ```
 
 Repeat with both apps reset to the listing and only Android set to reject. The check for

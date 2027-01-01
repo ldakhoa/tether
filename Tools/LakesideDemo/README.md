@@ -191,6 +191,22 @@ Tether's `open_url` changes the state without a relaunch. On the iOS simulator i
 Any other pair shows "Email or password is incorrect."; empty fields show "Enter your email and
 password."
 
+## Compare a checkout
+
+Start with a simulator and an emulator on the listing in English. Use the local success
+scenario with confirmation off. [checkout.yaml](checkout.yaml) checks **Reserve**, taps
+it once, then checks **View trip** and **You’re booked!**. Both outcomes have an
+`outcome_title`, so its presence alone says nothing about success. The two platforms
+share the visible labels. Android resource IDs also include the app package.
+
+With explicitly selected running devices, [install the two builds](../../docs/cli.md#install-two-local-builds)
+using `com.example.LakesideDemo` for iOS and `com.example.lakeside` for Android.
+On a simulator that takes launch arguments, use `-LakesideSignedIn YES` to start
+on the listing. On x86Sim, sign in with the synthetic account in the app.
+[Compare the two runs](../../docs/flows.md#every-file-on-every-device), then repeat with
+`-LakesideScenario reject` on Android alone. After checking the Android failure, bring
+only that app back to the listing with `-LakesideScenario success` and rerun its failure.
+
 ## Labels and identifiers
 
 Every control has the same label on both platforms and an identifier: the accessibility identifier
