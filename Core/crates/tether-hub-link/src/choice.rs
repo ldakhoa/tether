@@ -395,6 +395,32 @@ mod tests {
     }
 
     #[test]
+    fn a_device_key_requires_the_exact_reported_model() {
+        use crate::names::{Model, Unfound};
+
+        let key = "apple/iphone-17";
+        let pro = json!({"platform":"iOS","model":"iPhone 17 Pro",
+            "traits":{"modelKey":"apple/iphone-17-pro"}});
+        let label = json!({"platform":"iOS","model":key,"declared":{"modelKey":key}});
+        let phone = json!({"platform":"iOS","model":"iPhone 17","traits":{"modelKey":key}});
+        let mut asked = wanted(json!({"device":key})).unwrap();
+        let names = asked.names.as_mut().unwrap();
+        for row in [&pro, &label] {
+            let model = Model::of(row).unwrap();
+            assert!(matches!(names.find(&[model], None), Err(Unfound::Model(_))));
+        }
+        let all = [&pro, &label, &phone].map(|row| Model::of(row).unwrap());
+        names.find(&all, None).unwrap();
+        assert!(asked.matches(&phone));
+        assert!(!asked.matches(&pro));
+        assert!(!asked.matches(&label));
+
+        let mut short = wanted(json!({"device":"17 Pro"})).unwrap();
+        short.names.as_mut().unwrap().find(&all, None).unwrap();
+        assert!(short.matches(&pro));
+    }
+
+    #[test]
     fn a_name_matches_once_its_model_was_found() {
         let row = json!({"platform": "iOS", "kind": "simulator", "model": "iPhone 17 Pro",
             "osVersion": "27.1", "traits": {"modelKey": "apple/iphone-17-pro"}});
