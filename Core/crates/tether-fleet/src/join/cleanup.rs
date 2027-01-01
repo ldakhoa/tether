@@ -45,6 +45,23 @@ pub(super) fn lock(folder: &Folder) -> Result<Option<store::DirLock>, String> {
         .ok_or_else(|| BUSY.into())
 }
 
+// A concurrent spawn can hold a copy until exec. Closing our descriptor alone
+// would leave a retry blocked after this inventory has been dropped.
+struct CleanupLock(Rc<File>);
+
+impl CleanupLock {
+    fn take(file: &Rc<File>) -> Result<Self, Errno> {
+        flock(file.as_ref(), FlockOperation::NonBlockingLockExclusive)?;
+        Ok(Self(Rc::clone(file)))
+    }
+}
+
+impl Drop for CleanupLock {
+    fn drop(&mut self) {
+        let _ = flock(self.0.as_ref(), FlockOperation::Unlock);
+    }
+}
+
 // Draining can write another event and replace an unfinished spool file. Check
 // before stopping the service, before draining and again in the locked inventory.
 pub(super) fn check_events(folder: &Folder) -> Result<(), String> {
@@ -53,11 +70,12 @@ pub(super) fn check_events(folder: &Folder) -> Result<(), String> {
     // Check in that order and keep its retry lock until both checks are done.
     let _retry = match private_dir(&pool, Path::new(SAVE_ENDS)) {
         Ok(dir) => {
-            flock(&dir, FlockOperation::NonBlockingLockExclusive).map_err(|_| PENDING)?;
-            if !entry_names(&dir)?.is_empty() {
+            let dir = Rc::new(File::from(dir));
+            let lock = CleanupLock::take(&dir).map_err(|_| PENDING)?;
+            if !entry_names(dir.as_ref())?.is_empty() {
                 return Err(PENDING.into());
             }
-            Some(dir)
+            Some(lock)
         }
         Err(Errno::NOENT) => None,
         Err(_) => return Err(PENDING.into()),
@@ -230,6 +248,7 @@ struct Step {
     parent: Rc<File>,
     // Both directories and file locks stay held through the final removal.
     held: Option<Rc<File>>,
+    _lock: Option<CleanupLock>,
 }
 
 impl Step {
@@ -301,6 +320,7 @@ fn inspect(root: &Rc<File>, pass: Pass) -> Result<Vec<Step>, String> {
         };
         let name = Path::new(path.file_name().ok_or(CHANGED)?);
         let mut held = None;
+        let mut lock = None;
         if entry.changed.is_none() || pass != Pass::Check {
             let opened = if entry.changed.is_none() {
                 private_dir(&**parent, name)
@@ -316,10 +336,12 @@ fn inspect(root: &Rc<File>, pass: Pass) -> Result<Vec<Step>, String> {
             if id(&fstat(&opened).map_err(|_| CHANGED)?) != entry.id {
                 return Err(CHANGED.into());
             }
+            let file = Rc::new(File::from(opened));
             if pass == Pass::Resume || (pass == Pass::Leave && kind(&path)? != Kind::Guarded) {
-                flock(&opened, FlockOperation::NonBlockingLockExclusive).map_err(|_| BUSY)?;
+                // A busy child can end this visit before the parent gets a step.
+                lock = Some(CleanupLock::take(&file).map_err(|_| BUSY)?);
             }
-            held = Some(Rc::new(File::from(opened)));
+            held = Some(file);
         }
         if entry.changed.is_none() {
             let dir = held.as_ref().ok_or(CHANGED)?;
@@ -342,6 +364,7 @@ fn inspect(root: &Rc<File>, pass: Pass) -> Result<Vec<Step>, String> {
             entry,
             parent: parent.clone(),
             held,
+            _lock: lock,
         });
         Ok(())
     }
@@ -498,5 +521,31 @@ impl Pending {
         // Anything else in the top-level folder is not ours.
         let _ = std::fs::remove_dir(&folder.0);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_releases_its_locks_even_if_a_child_inherited_the_open_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        store::ensure_dir(&state).unwrap();
+        store::write_private(&state.join("status.json"), b"{}").unwrap();
+        let root = Rc::new(File::open(temp.path()).unwrap());
+        let steps = inspect(&root, Pass::Resume).unwrap();
+        // A child between fork and exec shares the same open file descriptions.
+        let inherited: Vec<_> = steps
+            .iter()
+            .map(|step| step.held.as_ref().unwrap().try_clone().unwrap())
+            .collect();
+        assert_eq!(inherited.len(), 2);
+        assert!(matches!(inspect(&root, Pass::Resume), Err(e) if e == BUSY));
+        drop(steps);
+        let retry = inspect(&root, Pass::Resume).unwrap();
+        assert_eq!(retry.len(), 2);
+        drop(inherited);
     }
 }
