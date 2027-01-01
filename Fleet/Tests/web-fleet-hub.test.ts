@@ -1877,6 +1877,26 @@ test('Watch keeps failures in their own flow attempts after a shorter retry and 
     [[groups[0].id, 2], [groups[1].id, 1]]);
 });
 
+test('Watch keeps the first failure seen by a viewer who missed step 1', () => {
+  const { context, socket } = watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const first = { flow: 1, step: 1, action: 'tap', status: 'running' };
+  const second = { ...first, step: 2 };
+  socket.emit({ ...second, status: 'failed' });
+  socket.emit(first);
+  socket.emit({ ...first, point: [0.3, 0.7] });
+  socket.emit({ ...first, status: 'passed' });
+  socket.emit(second);
+  socket.emit({ ...second, status: 'passed' });
+  const { groups, failure, received } = context.latest;
+  assert.equal(received, 3);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].rows[0].status, 'failed');
+  assert.equal(groups[1].rows[1].status, 'passed');
+  assert.equal(failure.id, groups[0].id);
+  assert.equal(failure.step, 2);
+});
+
 test('Watch coalesces interrupted and non-flow updates without creating retries', async () => {
   const { context, socket } = await watchPage();
   vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);

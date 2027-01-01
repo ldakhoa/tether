@@ -95,6 +95,25 @@ test('Live Grid keeps failures across flow attempts and coalesces repeated and d
   assert.equal(received, 6);
 });
 
+test('Live Grid keeps a failure seen after joining mid-flow when the retry passes', () => {
+  const items = new Map();
+  let received = 0;
+  const send = (step: number, status: string) => {
+    const view = timeline(items, activity({ flow: 1, action: 'tap', step, status })!, received);
+    received = view.received;
+    return view;
+  };
+  send(2, 'failed');
+  send(1, 'running');
+  send(1, 'running');
+  send(1, 'passed');
+  send(2, 'running');
+  const { groups, targets } = send(2, 'passed');
+  assert.equal(received, 3);
+  assert.deepEqual(groups.map(group => group.rows.map(row => row.status)), [['failed'], ['passed', 'passed']]);
+  assert.deepEqual(targets, [{ id: groups[0].id, step: 2 }]);
+});
+
 test('Live Grid bounds flow attempts even after their first steps leave the timeline', () => {
   const items = new Map();
   const send = (step: number, status: string) => timeline(items, activity({ flow: 2, action: 'tap', step, status })!);
