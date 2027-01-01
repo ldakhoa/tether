@@ -2,6 +2,7 @@
 // touch targets, contrast, images, duplicate labels and largest text size with live issue
 // highlights on the mirrored screen, and the screen-reader navigator (ReadingOrder.tsx).
 
+import { browserPreview } from '../lib/browserPreview.ts';
 import { AlertCircle, AlertTriangle, Check, CheckCircle2, Contrast, Copy, Info, Loader2, Scan, Type } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { screenChanged } from '../lib/screenCheck.ts';
@@ -87,7 +88,7 @@ export function AccessibilityTab({ callTool, toolNames, fallbackScreen, android,
   const [section, setSection] = useState<'audit' | 'reader' | 'elements'>('audit');
   // The navigator is made when first asked for, and kept so it holds its place.
   const [readerOpened, setReaderOpened] = useState(false);
-  const reader = android ? 'TalkBack' : 'VoiceOver';
+  const reader = browserPreview ? 'Reading Order' : android ? 'TalkBack' : 'VoiceOver';
   const [checksLargestText, setChecksLargestText] = useState(false);
   const [checksContrast, setChecksContrast] = useState(true);
   const [auditing, setAuditing] = useState(false);
@@ -210,20 +211,22 @@ export function AccessibilityTab({ callTool, toolNames, fallbackScreen, android,
         />
         {section === 'audit' && (
           <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Audit options">
-            <div className="flex items-center justify-between gap-2 min-h-[36px] py-1">
-              <MacTooltip label="Temporarily switches to the largest accessibility text size, audits, and restores it">
-                <span className="inline-flex items-center gap-2 text-[12px] text-primary" data-lg-ignore="">
-                  <Type className="w-[15px] h-[15px] text-secondary" strokeWidth={1.75} aria-hidden />
-                  Largest Text Size
-                </span>
-              </MacTooltip>
-              <MacSwitch
-                ariaLabel="Check with largest text size"
-                checked={checksLargestText}
-                disabled={auditing}
-                onCheckedChange={setChecksLargestText}
-              />
-            </div>
+            {!browserPreview && (
+              <div className="flex items-center justify-between gap-2 min-h-[36px] py-1">
+                <MacTooltip label="Temporarily switches to the largest accessibility text size, audits, and restores it">
+                  <span className="inline-flex items-center gap-2 text-[12px] text-primary" data-lg-ignore="">
+                    <Type className="w-[15px] h-[15px] text-secondary" strokeWidth={1.75} aria-hidden />
+                    Largest Text Size
+                  </span>
+                </MacTooltip>
+                <MacSwitch
+                  ariaLabel="Check with largest text size"
+                  checked={checksLargestText}
+                  disabled={auditing}
+                  onCheckedChange={setChecksLargestText}
+                />
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-2 min-h-[36px] py-1">
               <span className="inline-flex items-center gap-2 text-[12px] text-primary" data-lg-ignore="">

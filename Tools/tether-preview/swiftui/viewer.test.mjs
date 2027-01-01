@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { gzipSync } from 'node:zlib';
+import { displaySearch } from '../../../Packages/TetherRemote/Web/src/preview/preview.ts';
+import { chord, edit, framesFromPage, isScreen } from './screen.js';
+import { choose, fitScale, readLayout, screenSize, toggleFold, writeLayout } from './viewer.js';
+
+test('a layout survives the reload that Tether performs', () => {
+  for (const layout of [
+    { device: 'phone', landscape: false, folded: false },
+    { device: 'tablet', landscape: true, folded: false },
+    { device: 'foldable', landscape: true, folded: true },
+  ]) assert.deepEqual(readLayout(displaySearch(writeLayout(layout))), layout);
+  assert.equal(readLayout('?device=toaster').device, 'phone');
+});
+
+test('rotation and folding change the size of the screen', () => {
+  assert.deepEqual(screenSize(readLayout('?orientation=landscapeLeft')), { width: 874, height: 402 });
+  assert.deepEqual(screenSize(readLayout('?device=foldable&orientation=landscapeLeft&fold=open')),
+    { width: 951, height: 669 });
+  assert.deepEqual(screenSize(readLayout('?device=foldable&orientation=portrait&fold=folded')),
+    { width: 466, height: 678 });
+});
+
+test('the foldable uses the layouts that Tether starts and names', () => {
+  const open = choose('foldable');
+  assert.equal(writeLayout(open), '?device=foldable&orientation=landscapeLeft&fold=open');
+  assert.equal(writeLayout(toggleFold(open)), '?device=foldable&orientation=portrait&fold=folded');
+  assert.deepEqual(toggleFold(toggleFold(open)), open);
+  assert.equal(writeLayout(choose('tablet')), '?device=tablet&orientation=portrait');
+});
+
+test('a phone gets the whole page unless a device was chosen', () => {
+  assert.equal(writeLayout(readLayout('', 390)), '?device=window');
+  assert.equal(readLayout('', 1200).device, 'phone');
+  assert.equal(readLayout('?device=foldable', 390).device, 'foldable');
+  assert.equal(readLayout(displaySearch('?device=window'), 1200).device, 'window');
+});
+
+test('only the page that Tether opens for a simulator hides its own controls', () => {
+  assert.equal(isScreen('?screen'), true);
+  assert.equal(isScreen(displaySearch('?device=phone&screen=1')), false);
+});
+
+test('keys reach the app as the keyboard events they stand for', () => {
+  assert.deepEqual(chord('cmd+shift+a'),
+    { key: 'A', code: 'KeyA', bubbles: true, cancelable: true, metaKey: true, shiftKey: true });
+  assert.equal(chord('Space').key, ' ');
+  assert.equal(chord('delete').key, 'Backspace');
+  assert.throws(() => chord('hyper+a'));
+  assert.throws(() => chord('f13'));
+});
+
+test('typing replaces the selection and deletes whole characters', () => {
+  assert.deepEqual(edit('Hello', 1, 4, 'u'), { value: 'Huo', caret: 2 });
+  assert.deepEqual(edit('a👍', 3, 3, null), { value: 'a', caret: 1 });
+  assert.deepEqual(edit('abc', 0, 2, null), { value: 'c', caret: 0 });
+  assert.deepEqual(edit('abc', 0, 0, null), { value: 'abc', caret: 0 });
+});
+
+test('a device fits its space without growing past its real size', () => {
+  assert.equal(fitScale({ width: 400, height: 800 }, { width: 2000, height: 2000 }), 1);
+  assert.equal(fitScale({ width: 400, height: 800 }, { width: 400, height: 400 }), 0.5);
+});
+
+test('the page around the app sets the pace of its animation', () => {
+  const asked = [], ran = [];
+  const parent = { postMessage: message => asked.push(message.type) };
+  let deliver;
+  const app = { parent, performance: { timeOrigin: 1000 }, reportError: error => ran.push(error.message),
+    addEventListener: (_, listener) => { deliver = listener; } };
+  framesFromPage(app);
+  const frame = time => deliver({ source: parent, data: { type: 'tether:frame', time } });
+
+  app.requestAnimationFrame(time => { ran.push(time); app.requestAnimationFrame(next => ran.push(next)); });
+  const dropped = app.requestAnimationFrame(() => ran.push('dropped'));
+  app.requestAnimationFrame(() => { throw new Error('broken'); });
+  app.cancelAnimationFrame(dropped);
+  assert.deepEqual(asked, ['tether:frame'], 'one request for all that wait');
+  deliver({ source: {}, data: { type: 'tether:frame', time: 0 } });
+  assert.deepEqual(ran, [], 'only the page around it counts');
+  frame(1016);
+  assert.deepEqual(ran, [16, 'broken'], 'what a frame asks for waits for the next one');
+  assert.equal(asked.length, 2);
+  frame(1032);
+  assert.deepEqual(ran, [16, 'broken', 32]);
+  assert.equal(asked.length, 2, 'a still app asks for nothing');
+});
+
+const packed = text => gzipSync(text).toString('base64');
+const part = (number, pieces = 0) => ({ path: '/parts/' + number, kind: 'edit', forget: [], pieces });
+const edits = (version, parts, share = 'mine') => ({ share, version, status: 'ready', message: '', starts: 1, parts });
+
+/** Tether's page as share.py writes it, up to the addresses that followEdits.ts asks for. */
+async function sharedPage(files, claude) {
+  const window = {
+    claude,
+    fetch: async address => {
+      const found = files[address];
+      return found === undefined ? new Response(null, { status: 404 })
+        : new Response(typeof found === 'string' ? found : JSON.stringify(found));
+    },
+  };
+  runInNewContext(await readFile(new URL('hosted.js', import.meta.url), 'utf8'), {
+    window, Response, Blob, DecompressionStream, Uint8Array, atob, btoa, addEventListener() {},
+    setTimeout: (done, time) => setTimeout(done, time / 100),
+    document: { getElementById: () => ({ textContent: JSON.stringify({ build: 'b', follows: true, share: 'mine' }) }) },
+    Element: { prototype: {} },
+  });
+  return {
+    edits: async version => (await window.fetch('/edits?after=' + version)).json(),
+    part: async path => atob(await (await window.fetch(path)).text()),
+  };
+}
+
+test('a shared page on any host reads the edits from its folder', async () => {
+  const files = { 'edits.json': edits(1, [part(1)]), 'parts/1.txt': packed('first'), 'parts/2.txt': packed('second') };
+  const page = await sharedPage(files);
+  assert.equal((await page.edits(0)).version, 1);
+  assert.equal(await page.part('/parts/1'), 'first');
+  const next = page.edits(1);
+  files['edits.json'] = edits(2, [part(1), part(2)]);
+  assert.equal((await next).version, 2);
+  assert.equal(await page.part('/parts/2'), 'second');
+  await assert.rejects(page.part('/parts/3'), /newer edit/);
+});
+
+test('a shared Artifact reads the edits since from its database', async () => {
+  const documents = { 'edits/other-9': edits(9, [], 'other'), 'edits/mine-2': edits(2, [part(1), part(2, 2)]) };
+  const code = packed('second'.repeat(20));
+  documents['parts/mine-2-0'] = { data: code.slice(0, 16) };
+  documents['parts/mine-2-1'] = { data: code.slice(16) };
+  const snapshot = path => ({ exists: path in documents, data: () => documents[path] });
+  let changed;
+  const all = () => ({ docs: Object.keys(documents).filter(path => path.startsWith('edits/')).map(snapshot) });
+  const database = {
+    doc: path => ({ get: async () => snapshot(path) }),
+    collection: () => ({ onSnapshot(listener) { changed = () => listener(all()); setTimeout(changed); } }),
+  };
+  const files = { 'edits.json': edits(1, [part(1)]), 'parts/1.txt': packed('first'), 'parts/3.txt': packed('third') };
+  const page = await sharedPage(files, { use: async () => database });
+  assert.equal((await page.edits(0)).version, 2, 'opens with the latest edit, not with the app as it was published');
+  assert.equal(await page.part('/parts/1'), 'first');
+  assert.equal(await page.part('/parts/2'), 'second'.repeat(20));
+  const next = page.edits(2);
+  documents['edits/mine-3'] = edits(3, [part(1), part(3, 1)]);
+  changed();
+  assert.equal((await next).version, 3);
+  assert.equal(await page.part('/parts/3'), 'third', 'a folder that was published again has what the database has not');
+});
+
+test('a shared Artifact that was published again opens its folder if that is newer', async () => {
+  const database = { collection: () => ({
+    onSnapshot: listener => setTimeout(listener, 0, { docs: [{ data: () => edits(2, [part(2, 1)]) }] }),
+  }) };
+  const files = { 'edits.json': edits(3, [part(1), part(3)]) };
+  assert.equal((await (await sharedPage(files, { use: async () => database })).edits(0)).version, 3);
+});
+
+test('a shared Artifact shows the app when its database does not answer', async () => {
+  const files = { 'edits.json': edits(1, [part(1)]) };
+  for (const use of [async () => null, async () => { throw new Error('refused'); }, () => new Promise(() => {})]) {
+    assert.equal((await (await sharedPage(files, { use })).edits(0)).version, 1);
+  }
+});

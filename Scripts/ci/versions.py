@@ -53,6 +53,7 @@ def render(root, data, plugin=False):
     replace("Project.swift", '"CURRENT_PROJECT_VERSION": "', [str(data["stableBuild"]), "1"], r"\d+")
     replace("iOS/Project.swift", '^let version = "', [stable])
     replace("Fleet/Client/fleet.ts", "export const CLIENT = 'fleet-node/", [stable])
+    replace("Tools/tether-preview/claude-plugin/.claude-plugin/plugin.json", '"version": "', [stable])
     replace("server.json", '"version": "', [stable, stable])
     replace("Core/Cargo.toml", r'^\[workspace\.package\]\nversion = "', [stable])
     # Cargo records registry and git packages with a source line, even at the same version.

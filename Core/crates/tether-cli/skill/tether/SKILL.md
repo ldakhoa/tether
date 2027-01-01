@@ -11,7 +11,7 @@ The person sees your actions in the Tether window. Work in small, predictable st
 Use the tools named below as `mcp__tether__<name>` in Claude Code or on the `tether` server elsewhere.
 Keep commands, approvals, device selections and element references on that channel throughout the task.
 If the tools are missing, tell the person. Never switch between Stable and Nightly or use another route to the device.
-See `reference.md` beside this file for each tool's arguments.
+See `reference.md` for tool arguments and “Browser previews” for the separate `tether-preview` SwiftUI and WebAssembly experiment.
 
 ## 1. Find a device and boot it
 
@@ -175,7 +175,7 @@ Request visual feedback with `request_review` (`message`, `device`). To edit sav
 
 1. `network_start` asks the person first, then records the device's HTTP and HTTPS traffic.
    Simulators and Android emulators are routed automatically. For a phone, or an emulator that
-   cannot trust the certificate itself, `network_status` says what is missing: relay it.
+   cannot trust the certificate itself, `network_status` says what is missing: relay it. A phone's proxy has a password, new for each capture: give it only to the person at the phone.
 2. Do the thing in the app, then `network_requests` lists what was recorded, oldest first.
    Narrow it with `url_contains`, `method` or `status` (`"404"`, `"4xx"` or `"error"`). Pass
    `after_id` to see only what is new since your last look.

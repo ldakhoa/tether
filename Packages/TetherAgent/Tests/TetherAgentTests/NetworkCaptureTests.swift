@@ -28,6 +28,7 @@ extension ProxySuites {
             #expect(status.isCapturing)
             #expect(status.routing == .automatic)
             #expect(status.proxyHost == "127.0.0.1")
+            #expect(status.proxyCredentials == nil)
             #expect(status.certificateDownloadURL == nil)
             let port = try #require(status.proxyPort)
 
@@ -274,7 +275,39 @@ extension ProxySuites {
             #expect(data.starts(with: Data("-----BEGIN CERTIFICATE-----".utf8)))
             try await updates.wait { $0.contains { $0.hasDownloadedCertificate } }
             #expect(await service.status(for: session.device.id).hasDownloadedCertificate)
+
+            // Only a client with the password gets anything through. The page asked for is the
+            // proxy's own, by its address on the network, so nothing leaves this Mac.
+            let credentials = try #require(status.proxyCredentials)
+            #expect(credentials.user == "tether")
+            let page = "http://\(host):\(port)/"
+            #expect(try await Self.curl(page, proxyPort: port) == "407")
+            #expect(try await Self.curl(page, proxyPort: port, user: "tether:wrong") == "407")
+            #expect(!(await service.status(for: session.device.id)).hasSeenTraffic)
+            #expect(try await Self.curl(page, proxyPort: port, user: "tether:\(credentials.password)") == "200")
+            #expect(await service.status(for: session.device.id).hasSeenTraffic)
+
+            // Starting again while it runs keeps the password; a new capture has a new one.
+            #expect(try await service.startCapture(on: session).proxyCredentials == credentials)
             try await service.stopCapture(deviceID: session.device.id)
+            #expect(await service.status(for: session.device.id).proxyCredentials == nil)
+            let next = try #require(try await service.startCapture(on: session).proxyCredentials)
+            #expect(next.password != credentials.password)
+            try await service.stopCapture(deviceID: session.device.id)
+        }
+
+        /// The status `url` answers with through the proxy on `proxyPort`.
+        private static func curl(_ url: String, proxyPort: Int, user: String? = nil) async throws -> String {
+            let process = Process()
+            process.executableURL = URL(filePath: "/usr/bin/curl")
+            process.arguments = ["-q", "-s", "-m", "10", "-o", "/dev/null", "-w", "%{http_code}", "--noproxy", "",
+                                 "-x", "http://127.0.0.1:\(proxyPort)"] + (user.map { ["-U", $0] } ?? []) + [url]
+            let output = Pipe()
+            process.standardOutput = output
+            try process.run()
+            let data = try output.fileHandleForReading.readToEnd() ?? Data()
+            process.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
         }
 
         // MARK: Traffic

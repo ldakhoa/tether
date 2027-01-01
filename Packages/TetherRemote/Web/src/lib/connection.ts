@@ -103,6 +103,8 @@ export interface VideoFrameMessage {
   captureTimeUs: number;
   parameterSets: Uint8Array[];
   data: Uint8Array<ArrayBuffer>;
+  /** The picture itself, when the app runs in this page and nothing had to encode it. `data` is then empty. */
+  picture?: ImageBitmap;
 }
 
 /** What a device looks like beyond its name (protocol version 17). */

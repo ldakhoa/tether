@@ -6,8 +6,8 @@
 // Emulator for the ones that are shut down.
 
 import { ArrowUpDown, ChevronDown, Plus, Settings } from 'lucide-react';
-import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, Ref } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent, ReactNode, Ref } from 'react';
 import type { ConnectionState, Device } from '../types.ts';
 import {
   DEVICE_STATUS_LABELS,
@@ -28,9 +28,6 @@ import { MacContextMenu, MacMenu, MacMenuGroup, MacMenuItem, MacMenuNote, MacMen
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
 import { Icon } from './Icon.tsx';
-import { RequestMark, RequestMarks } from './RequestCard.tsx';
-import { useSessionClock, useSessions } from './Sessions.tsx';
-import { sessionLabel } from '../lib/sessions.ts';
 
 /** Simulators listed before "Show N More", matching Mac's `DeviceSidebar.simulatorLimit`. */
 const SIMULATOR_LIMIT = 5;
@@ -104,13 +101,21 @@ function heldNote(actions: DeviceAction[]): string | undefined {
   return undefined;
 }
 
-function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
+interface RowInfo {
+  sessionText?: string | null;
+  needs?: string;
+  mark?: ReactNode;
+}
+
+function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions, info, local }: {
   device: Device;
   selected: boolean;
   liveId: string | null;
   onSelect: (id: string) => void;
   onBoot: (device: Device) => void;
   actions: DeviceAction[];
+  info?: RowInfo;
+  local: boolean;
 }) {
   const status = deviceStatus(device, liveId);
   const stateText = device.state === 'unavailable' && device.unavailabilityReason
@@ -118,10 +123,7 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
     : device.state === 'booting' && device.unavailabilityReason?.trim()
       ? startingText(device)
       : describeState(device);
-  // Who holds the device, on a Mac that keeps one person per device.
-  const sessions = useSessions();
-  const sessionText = sessionLabel(sessions, device.id, useSessionClock(sessions), device.state !== 'unavailable');
-  const needs = useContext(RequestMarks).get(device.id);
+  const { sessionText, needs, mark } = info ?? {};
   const details = [needs, describeDevice(device), stateText, status === 'live' ? DEVICE_STATUS_LABELS.live : '', sessionText]
     .filter(Boolean)
     .join(' · ');
@@ -138,7 +140,7 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
       aria-current={selected ? 'true' : undefined}
       title={details}
       aria-label={`${device.name}, ${details}`}
-      draggable
+      draggable={!local}
       onDragStart={(event) => {
         // The canvas takes a row dropped on it; nothing else on the page does.
         event.dataTransfer.setData(DEVICE_DRAG_TYPE, device.id);
@@ -170,7 +172,7 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
       <span
         className="flex items-center gap-1.5 text-[11px] tabular-nums whitespace-nowrap text-secondary"
       >
-        <RequestMark deviceId={device.id} />
+        {mark}
         {device.osVersion ?? ''}
       </span>
     </button>
@@ -283,7 +285,7 @@ function ConnectionBanner({ connectionState, onRetryNow, onOpenPairing }: {
   );
 }
 
-interface SidebarProps {
+type SidebarProps = {
   hostName: string;
   /** Whether a fleet hub serves the page: the Mac's own prompts to connect a device do not apply. */
   fleet?: boolean;
@@ -292,9 +294,8 @@ interface SidebarProps {
   liveId: string | null;
   onSelect: (id: string) => void;
   onBoot: (device: Device) => void;
-  connectionState: ConnectionState;
-  onRetryNow: () => void;
-  onOpenPairing: () => void;
+  /** Per-device session text and request marks from the current host. */
+  rowInfo?: (device: Device) => RowInfo;
   /** Opens the New Simulator sheet; absent when Tether does not let this browser make one. */
   onNewSimulator?: () => void;
   /** What a device row's context menu offers. */
@@ -307,11 +308,23 @@ interface SidebarProps {
   sidebarRef: Ref<HTMLElement>;
   hideButtonRef: Ref<HTMLButtonElement>;
   onResizeStart?: (event: React.PointerEvent<HTMLDivElement>) => void;
-}
+} & ({
+  local: true;
+  connectionState?: never;
+  onRetryNow?: never;
+  onOpenPairing?: never;
+} | {
+  local?: false;
+  connectionState: ConnectionState;
+  onRetryNow: () => void;
+  onOpenPairing: () => void;
+});
 
 export function Sidebar({
   hostName,
   fleet = false,
+  local,
+  rowInfo,
   devices,
   selectedId,
   liveId,
@@ -333,8 +346,8 @@ export function Sidebar({
   const listRef = useRef<HTMLUListElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState('');
-  const [sortOrder, setSortOrder] = useState<DeviceSortOrder>(() => readSortOrder());
-  const [groupFilter, setGroupFilter] = useState<DeviceGroupFilter>(() => readGroupFilter());
+  const [sortOrder, setSortOrder] = useState<DeviceSortOrder>(() => local ? 'recent' : readSortOrder());
+  const [groupFilter, setGroupFilter] = useState<DeviceGroupFilter>(() => local ? 'simulator' : readGroupFilter());
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => readCollapsed());
   const [showsAllSimulators, setShowsAllSimulators] = useState(false);
 
@@ -364,6 +377,7 @@ export function Sidebar({
 
   function updateSortOrder(next: DeviceSortOrder) {
     setSortOrder(next);
+    if (local) return;
     try { localStorage.setItem(SORT_KEY, next); } catch { /* ignore */ }
   }
 
@@ -421,7 +435,7 @@ export function Sidebar({
       >
         <header className="flex flex-none items-center gap-2 h-[52px] pl-3.5 pr-2.5">
           <div className="flex flex-1 items-center gap-2 min-w-0">
-            {connectionState.name === 'connected' && (
+            {connectionState?.name === 'connected' && (
               <span
                 className="w-2 h-2 rounded-full bg-success flex-none"
                 title={connectionState.message || `Connected to ${hostName}`}
@@ -509,6 +523,8 @@ export function Sidebar({
                           onSelect={onSelect}
                           onBoot={onBoot}
                           actions={deviceActions?.(device) ?? []}
+                          info={rowInfo?.(device)}
+                          local={Boolean(local)}
                         />
                       ))
                       : <EmptyPhysicalRow selected={selectedId === NO_DEVICES_ROW} onSelect={onSelect} />}
@@ -538,11 +554,11 @@ export function Sidebar({
           {devices.length > 0 ? 'No matching devices.' : 'No Devices'}
         </p>
 
-        <ConnectionBanner
+        {!local && <ConnectionBanner
           connectionState={connectionState}
           onRetryNow={onRetryNow}
           onOpenPairing={onOpenPairing}
-        />
+        />}
 
         {/* Bottom Filter (⌘F) pill + Sort & Show menu, matching macOS DeviceSidebar */}
         <footer className="flex flex-none items-center gap-1.5 px-2.5 py-2.5 border-t border-separator">
@@ -564,7 +580,7 @@ export function Sidebar({
                     aria-label="Sort and Show"
                     title="Sort and Show"
                     className={`sidebar-sort grid place-items-center flex-none w-5 h-5 pointer-coarse:w-7 pointer-coarse:h-7 rounded-full border-0 bg-transparent transition-colors hover:bg-hover ${
-                      groupFilter !== 'all' ? 'text-accent' : 'text-secondary hover:text-primary'
+                      !local && groupFilter !== 'all' ? 'text-accent' : 'text-secondary hover:text-primary'
                     }`}
                   >
                     <ArrowUpDown className="w-3.5 h-3.5" strokeWidth={1.9} aria-hidden />
@@ -574,16 +590,16 @@ export function Sidebar({
                 <MacMenuRadioGroup
                   label="Sort By"
                   value={sortOrder}
-                  options={SORT_OPTIONS}
+                  options={local ? SORT_OPTIONS.filter(item => item.value !== 'osVersion') : SORT_OPTIONS}
                   onValueChange={updateSortOrder}
                 />
-                <MacMenuSeparator />
-                <MacMenuRadioGroup
+                {!local && <MacMenuSeparator />}
+                {!local && <MacMenuRadioGroup
                   label="Show"
                   value={groupFilter}
                   options={GROUP_OPTIONS}
                   onValueChange={updateGroupFilter}
-                />
+                />}
               </MacMenu>
             )}
           />

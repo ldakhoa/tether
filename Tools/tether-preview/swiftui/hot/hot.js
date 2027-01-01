@@ -1,0 +1,133 @@
+// Loads the app, and then each edit to it, into this page, which starts with the runtime alone.
+// engine.py makes the modules and gives each a place in memory and in the function table, after what
+// the page already has.
+
+// The same numbers as in engine.py.
+const ROOM_PAGES = 2048, ROOM_TABLE = 200_000;
+
+/** `fail` shows that the app stopped. Call `start` once the runtime runs, `stop` if anything fails. */
+export function hotReload(fail) {
+  let running, stop;
+  const started = new Promise(resolve => { running = resolve; });
+  const stopped = new Promise((_, reject) => { stop = reject; });
+  stopped.catch(() => {});
+  const shown = new Promise(resolve => document.addEventListener('swiftuiwebready', resolve, { once: true }));
+  const instantiate = WebAssembly.instantiate;
+  let runtime, app;
+  WebAssembly.instantiate = async (source, imports) => {
+    const result = await instantiate(source, imports);
+    WebAssembly.instantiate = instantiate;
+    runtime = (result.instance ?? result).exports;
+    // Before the runtime allocates anything, so that these addresses are never its own.
+    runtime.memory.grow(ROOM_PAGES);
+    runtime.__indirect_function_table.grow(ROOM_TABLE);
+    return result;
+  };
+
+  /** `around` has what a patch uses of the app it is for. */
+  async function link(bytes, around = {}) {
+    const table = runtime.__indirect_function_table;
+    const module = await WebAssembly.compile(bytes);
+    const imports = {
+      env: { memory: runtime.memory, __indirect_function_table: table, __stack_pointer: runtime.__stack_pointer },
+      'GOT.mem': {}, 'GOT.func': {},
+    };
+    for (const { module: from, name } of WebAssembly.Module.imports(module)) {
+      if (name in imports[from]) continue;
+      const found = around[name] ?? runtime[name];
+      if (!found) throw new Error('Missing from the running app: ' + name);
+      if (from === 'env') { imports.env[name] = found; continue; }
+      let address = found.value;
+      if (from === 'GOT.func') {
+        address = table.grow(1);
+        table.set(address, found);
+      }
+      imports[from][name] = new WebAssembly.Global({ value: 'i32', mutable: true }, address);
+    }
+    const { exports } = await instantiate(module, imports);
+    exports.__wasm_apply_data_relocs?.();
+    exports.__wasm_call_ctors();
+    return exports;
+  }
+
+  /** `forget` names what starts over. The rest of the state is noted, for what comes next. */
+  function begin(forget) {
+    const text = new TextEncoder().encode(forget.join('\n') + '\0');
+    const at = runtime.malloc(text.length);
+    new Uint8Array(runtime.memory.buffer, at, text.length).set(text);
+    runtime.tether_hot_begin(at);
+    runtime.free(at);
+  }
+
+  const frame = () => new Promise(done => requestAnimationFrame(done));
+
+  const bytes = code => Uint8Array.from(atob(code), character => character.charCodeAt(0));
+
+  function keepAssets(code) {
+    window.__swiftuiwebAssets = JSON.parse(new TextDecoder().decode(bytes(code)));
+  }
+
+  async function load({ kind, code, forget }) {
+    if (kind === 'assets') {
+      keepAssets(code);
+      runtime.tether_hot_assets();
+      return;
+    }
+    const made = await link(bytes(code), kind === 'edit' ? app : {});
+    begin(forget);
+    if (kind === 'app') runtime.tether_hot_replace();
+    made.tether_hot_register();
+    if (kind === 'app') {
+      app = made;
+      made.tether_hot_take_over();
+    }
+    runtime.tether_hot_apply();
+    // Rows that a lazy container makes as it lays out look for their state too.
+    await frame();
+    await frame();
+    runtime.tether_hot_end();
+  }
+
+  /** The first parts are the whole app. Everything is in place before it starts, so that a patch also
+      mends an app that stops as it opens. */
+  async function open(parts) {
+    await started;
+    const allocate = runtime.__indirect_function_table.grow(1);
+    runtime.__indirect_function_table.set(allocate, runtime.swift_allocObject);
+    runtime.tether_hot_prepare(allocate);
+    for (const { kind, code } of parts) {
+      if (kind === 'assets') {
+        keepAssets(code);
+        continue;
+      }
+      const made = await link(bytes(code), app);
+      made.tether_hot_register();
+      if (kind === 'app') app = made;
+    }
+    // A main.swift is its module's own start.
+    if (app.tether_hot_launch) app.tether_hot_launch();
+    else app.__main_argc_argv(0, 0);
+    await shown;
+  }
+
+  async function take(parts) {
+    if (!app) return open(parts);
+    for (const part of parts) await load(part);
+  }
+
+  // One after the other. An app that stopped takes nothing more: whoever shows it opens it again.
+  let last = Promise.resolve();
+  window.tetherHot = parts => last = last.catch(() => {}).then(() => Promise.race([stopped, take(parts)]))
+    .catch(error => { fail(error); throw error; });
+
+  function start() {
+    running();
+    if (parent === window) return;  // render.py calls `tetherHot` itself.
+    // The messages are described in Tether's preview/appScreen.ts.
+    addEventListener('message', ({ source, data }) => {
+      if (source === parent && data?.type === 'tether:load') window.tetherHot(data.parts).catch(() => {});
+    });
+    parent.postMessage({ type: 'tether:waiting' }, '*');
+  }
+  return { start, stop };
+}

@@ -1,6 +1,7 @@
 // The Agent tab, as the Mac's: the MCP server row, a way to connect an agent while none is
 // connected, and the Activity list with Clear. Its rows are also the MCP pill's popover's.
 
+import { browserPreview } from '../lib/browserPreview.ts';
 import { DestructiveButton } from '../ui/MacControls.tsx';
 import { Trash2, CircleCheck, CircleX, Hand, LoaderCircle } from 'lucide-react';
 import { useSyncExternalStore } from 'react';
@@ -20,7 +21,8 @@ export function useAgents(store: AgentStore | null): AgentsState {
   return useSyncExternalStore(store?.subscribe ?? noStore, store?.getSnapshot ?? noAgents);
 }
 
-const SWITCH_NOTE = 'Only the person at the Mac can turn the MCP server on or off.';
+const SWITCH_NOTE = browserPreview ? 'Start or stop agent access with Tether Preview.'
+  : 'Only the person at the Mac can turn the MCP server on or off.';
 
 /** "MCP Server", its status, and its switch, which a browser cannot change. */
 export function McpServerRow({ server }: { server: AgentServerInfo }) {

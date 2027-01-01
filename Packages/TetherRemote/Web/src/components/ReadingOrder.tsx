@@ -2,6 +2,7 @@
 // the order VoiceOver (TalkBack) would read it, outlines the element on the mirrored screen, taps
 // it, and reads it aloud with the browser's voice.
 
+import { browserPreview } from '../lib/browserPreview.ts';
 import {
   ArrowLeftToLine, ArrowRightToLine, ChevronLeft, ChevronRight, ChevronsDown, ChevronsUp, Info,
   Pointer, RotateCw, Type, Volume2, VolumeX,
@@ -168,8 +169,9 @@ export function ReadingOrder({ active, reader, callTool, onTap, onHighlightChang
     >
       <p className="flex items-start gap-1.5 px-1 text-[11px] leading-relaxed text-secondary">
         <Info className="w-3.5 h-3.5 flex-none mt-px" strokeWidth={1.8} aria-hidden />
-        Reproduces {reader} from the accessibility tree; it isn’t the real {reader}, and an app that
-        sets its own reading order may be read differently.
+        {browserPreview
+          ? 'Follows the visible elements in browser order. A native screen reader may use a different order.'
+          : <>Reproduces {reader} from the accessibility tree. An app that sets its own reading order may be read differently.</>}
       </p>
 
       {error && (

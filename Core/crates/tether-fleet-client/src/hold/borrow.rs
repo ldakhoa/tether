@@ -13,8 +13,8 @@ use tether_hub_link::names;
 use tether_hub_link::refusal::Code;
 
 use super::client::{
-    self, LONGEST_LEASE, NAME_VARIABLE, OPTIONS, Outcome, PRUNE_AFTER, Shell, clean, clock,
-    summary, time_left, usage, variables,
+    self, EXIT_WAIT, LONGEST_LEASE, NAME_VARIABLE, OPTIONS, Outcome, PRUNE_AFTER, Shell, clean,
+    clock, name_taken, summary, time_left, usage, variables,
 };
 use super::exit;
 use super::holder::{Config, USUAL_CEILING, process_start};
@@ -300,7 +300,8 @@ fn wanted(parsed: &Parsed) -> Result<Match, Problem> {
 
 /// A free name for a hold that got none: the variable's, else what the device is.
 fn name_for(store: &Store, wanted: &Match) -> Result<String, Problem> {
-    if let Some(name) = variable().filter(|name| valid_name(name) && !store.alive(name)) {
+    let free = |name: &String| valid_name(name) && !name_taken(store, name, EXIT_WAIT);
+    if let Some(name) = variable().filter(free) {
         return Ok(name);
     }
     let what = match (&wanted.device, &wanted.platform) {
@@ -360,7 +361,7 @@ fn take(
         if !valid_name(name) {
             return Err(usage(name_rule()));
         }
-        if store.alive(name) {
+        if name_taken(&store, name, EXIT_WAIT) {
             return Err(usage(format!(
                 "{name} is held already. Give it back with {} return {name}, or choose another --name.",
                 crate::command_name()

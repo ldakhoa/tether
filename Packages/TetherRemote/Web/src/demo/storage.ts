@@ -70,10 +70,11 @@ export interface Seeds {
   tab?: string | null;
   /** The device to open on. */
   deviceId?: string;
+  hostName?: string;
 }
 
 /** What the page's storage holds as the demo opens. */
-export function seededStorage({ theme = null, tab = null, deviceId = SELECTED_DEVICE_ID }: Seeds = {}): MemoryStorage {
+export function seededStorage({ theme = null, tab = null, deviceId = SELECTED_DEVICE_ID, hostName = HOST_NAME }: Seeds = {}): MemoryStorage {
   const storage = new MemoryStorage();
   storage.setItem('tether.remote.v1', JSON.stringify({
     clientId: CLIENT_ID,
@@ -81,7 +82,7 @@ export function seededStorage({ theme = null, tab = null, deviceId = SELECTED_DE
     privateKey: base64(new Uint8Array(32)),
     publicKey: base64(new Uint8Array(32)),
     hosts: {
-      [HOST_ID]: { name: HOST_NAME, publicKey: base64(HOST_PUBLIC_KEY), pairedAt: '2026-01-01T00:00:00.000Z' },
+      [HOST_ID]: { name: hostName, publicKey: base64(HOST_PUBLIC_KEY), pairedAt: '2026-01-01T00:00:00.000Z' },
     },
   }));
   // As if the visitor had chosen it on an earlier visit.
@@ -94,9 +95,9 @@ export function seededStorage({ theme = null, tab = null, deviceId = SELECTED_DE
 }
 
 /** Puts in-memory storage in place of the browser's, for the whole page. */
-export function installMemoryStorage(): void {
+export function installMemoryStorage(seeds?: Seeds): void {
   const request = requestedRequest();
-  const local = seededStorage({
+  const local = seededStorage(seeds ?? {
     theme: requestedTheme(), tab: requestedTab(), deviceId: request ? deviceForRequest(request) : requestedUnlock() ? IPHONE_ID : SELECTED_DEVICE_ID,
   });
   for (const [name, value] of [['localStorage', local], ['sessionStorage', new MemoryStorage()]] as const) {

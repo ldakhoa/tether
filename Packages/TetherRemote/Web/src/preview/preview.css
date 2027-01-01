@@ -1,0 +1,97 @@
+/* Tether's normal page supplies the title bar, inspector, device and tool surfaces. */
+.preview-workspace {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.preview-bar {
+  min-height: var(--titlebar-height);
+  border-bottom: 1px solid var(--separator);
+  background: var(--window-background);
+}
+
+.preview-bar .glass-button[aria-expanded=true] {
+  color: var(--accent-text);
+}
+
+.preview-stage {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: var(--canvas-background);
+}
+
+.preview-stage iframe {
+  display: block;
+  border: 0;
+  transform-origin: top left;
+  background: white;
+}
+
+.preview-stage #measure-layer {
+  touch-action: none;
+}
+
+.preview-footer {
+  color: var(--secondary-text);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  min-height: 36px;
+  padding-bottom: 4px;
+}
+
+.preview-footer span + span::before {
+  content: '·';
+  margin-right: 8px;
+}
+
+.preview-workspace #review-overlay > div:nth-child(2) > div {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+@media (max-width: 560px) {
+  .preview-bar {
+    padding-inline: 8px;
+    gap: 5px;
+  }
+  .preview-bar .titlebar-capsule .capsule-button {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+/* Where the page's other messages are, clear of the controls below the device. */
+.edit-notice {
+  position: fixed;
+  top: calc(var(--titlebar-height) + 10px + env(safe-area-inset-top));
+  left: 50%;
+  z-index: 14;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: max-content;
+  max-width: min(460px, calc(100% - 32px));
+  padding: 10px 14px;
+  border: 0.5px solid var(--popover-border);
+  border-radius: var(--radius-banner);
+  background: var(--popover-background);
+  box-shadow: var(--popover-shadow);
+  font-size: var(--text-callout);
+  overflow-wrap: anywhere;
+  transform: translateX(-50%);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+
+.edit-notice :is(summary, .edit-notice-hint) {
+  color: var(--secondary-text);
+  font-size: var(--text-caption);
+}
+
+.edit-notice pre {
+  max-height: 40vh;
+  margin-top: 4px;
+  overflow: auto;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: var(--text-caption);
+}

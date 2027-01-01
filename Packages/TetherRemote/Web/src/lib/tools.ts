@@ -43,6 +43,38 @@ export const TABS: readonly InspectorTab[] = [
   { id: 'review', title: 'Review', icon: 'review', tool: 'save_review' },
 ];
 
+export type VisibleInspectorTab = Pick<InspectorTab, 'id' | 'title' | 'icon'>;
+
+/** Both hosts use the same tab labels, icons and ordering. */
+export function inspectorTabs(toolTabIds: readonly string[], {
+  hasSelection, hasReports = false, agentsAvailable = false, buildReview = false,
+}: { hasSelection: boolean; hasReports?: boolean; agentsAvailable?: boolean; buildReview?: boolean }) {
+  const list: VisibleInspectorTab[] = [];
+  const byId = new Map(TABS.map((t) => [t.id, t]));
+  const pushTool = (id: string) => {
+    if (!toolTabIds.includes(id)) return;
+    const spec = byId.get(id);
+    if (!spec) return;
+    const title = id === 'logs' && !hasReports ? 'Logs' : spec.title;
+    list.push({ id: spec.id, title, icon: spec.icon });
+  };
+  if (buildReview) list.push({ id: 'build-review', title: 'Build Review', icon: 'review' });
+  pushTool('settings');
+  if (hasSelection) {
+    list.push({ id: 'info', title: 'Info', icon: 'info' });
+  }
+  pushTool('apps');
+  pushTool('logs');
+  pushTool('actions');
+  pushTool('accessibility');
+  pushTool('webviews');
+  pushTool('network');
+  // Last, as on the Mac (Agent, then Review).
+  if (agentsAvailable) list.push({ id: 'agent', title: 'Agent', icon: 'sparkle' });
+  pushTool('review');
+  return list;
+}
+
 export interface DiagnosticReportSummary {
   id: string;
   name: string;
