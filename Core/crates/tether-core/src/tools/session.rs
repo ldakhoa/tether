@@ -2643,7 +2643,12 @@ impl ToolSession {
             client: self.client(),
             tool: tool.name().to_owned(),
             title: match device {
-                Some(device) if crate::device::recipient().is_some() => {
+                Some(device)
+                    if crate::device::recipient().is_some()
+                        && self.host.registry.devices(false).await.iter().any(|other| {
+                            other.id != device.id && other.name.eq_ignore_ascii_case(&device.name)
+                        }) =>
+                {
                     format!("{} [{}]", approval.title, device.id)
                 }
                 _ => approval.title.clone(),

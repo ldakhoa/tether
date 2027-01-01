@@ -336,7 +336,7 @@ a page along the way can still be read. The page the run starts on is not told a
 ### The same steps on several devices
 
 Repeat `--device` to run the commands on 2 to 8 booted devices at the same time (the
-`run_on_devices` tool). Check the exact ID in each approval, especially when names match.
+`run_on_devices` tool). When names match, check the exact ID in each approval.
 A device that disappears and returns under the same ID needs a new run.
 
 ```sh
