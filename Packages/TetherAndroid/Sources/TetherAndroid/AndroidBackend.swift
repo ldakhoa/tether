@@ -367,24 +367,21 @@ public final class AndroidBackend: DeviceBackend {
         return avd
     }
 
-    /// An unannounced guest cannot prove either that it is the target or
-    /// that the target is stopped. Never probe its console to decide.
-    private func lifecycleEmulators(_ id: DeviceID) throws -> [RunningEmulator] {
+    private func lifecycleEmulators(
+        _ id: DeviceID, for purpose: AndroidSDK.Discovery.Purpose = .completeInventory
+    ) throws -> [RunningEmulator] {
         guard let selection = EmulatorSelection.current else { return AndroidSDK.runningEmulators() }
+        guard let generation = selection.generation else { throw DeviceError.deviceNotFound(id.rawValue) }
+        let found = AndroidSDK.discoverEmulators()
         _ = try selectedAVD(id, in: sdkOrThrow())
-        guard let running = AndroidSDK.discoverEmulators(requireAnnouncements: true) else {
-            throw DeviceError.deviceNotFound(id.rawValue)
-        }
-        let matches = running.filter { $0.avdName == id.rawValue }
-        guard matches.count <= 1, matches.allSatisfy({ $0.avdGeneration == selection.generation }) else {
-            throw DeviceError.deviceNotFound(id.rawValue)
-        }
-        return running
+        return try found.verified(for: id, generation: generation, purpose: purpose)
     }
 
-    private func verifyTarget(_ emulator: RunningEmulator, for id: DeviceID) throws {
+    private func verifyTarget(
+        _ emulator: RunningEmulator, for id: DeviceID, purpose: AndroidSDK.Discovery.Purpose = .completeInventory
+    ) throws {
         guard EmulatorSelection.current != nil else { return }
-        guard emulator.avdName == id.rawValue, try lifecycleEmulators(id).contains(emulator) else {
+        guard emulator.avdName == id.rawValue, try lifecycleEmulators(id, for: purpose).contains(emulator) else {
             throw DeviceError.deviceNotFound(id.rawValue)
         }
     }
@@ -661,20 +658,22 @@ public final class AndroidBackend: DeviceBackend {
 
     public func shutdown(_ id: DeviceID) async throws {
         guard !DedicatedEmulator.isWorkerName(id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
-        guard let emulator = try lifecycleEmulators(id).first(where: { $0.avdName == id.rawValue }) else { return }
+        guard let emulator = try lifecycleEmulators(id, for: .shutdown).first(where: { $0.avdName == id.rawValue }) else {
+            return
+        }
         // The console's "kill" lets the emulator save its state and exit; SIGTERM is the fallback.
         if let console = try? EmulatorConsole(port: emulator.consolePort) {
             defer { console.close() }
-            try verifyTarget(emulator, for: id)
+            try verifyTarget(emulator, for: id, purpose: .shutdown)
             _ = try? await console.commandAsync("kill")
         } else {
-            try verifyTarget(emulator, for: id)
+            try verifyTarget(emulator, for: id, purpose: .shutdown)
             kill(emulator.processID, SIGTERM)
         }
         let deadline = ContinuousClock.now + .seconds(60)
         while kill(emulator.processID, 0) == 0 {
             if ContinuousClock.now > deadline {
-                try verifyTarget(emulator, for: id)
+                try verifyTarget(emulator, for: id, purpose: .shutdown)
                 kill(emulator.processID, SIGTERM)
                 throw DeviceError.timedOut("the emulator to stop")
             }
