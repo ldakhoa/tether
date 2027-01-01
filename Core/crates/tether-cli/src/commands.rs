@@ -4584,7 +4584,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "boot-avd",
                 "name",
-                "Boot an installed Android emulator on startup (repeat for multiple emulators).",
+                "On Linux, boot a private emulator with slot=profile@image (left=phone@android-35). On Mac, name an installed emulator. Repeat for several.",
             ),
             Opt::value(
                 "allow",

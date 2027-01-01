@@ -45,7 +45,7 @@ brew install --cask ldakhoa/tether/tether
 
 Tether を開き、サイドバーでシミュレータ、エミュレータ、または接続した実機を選びます。ミラー画面で直接クリック、スワイプ、文字入力ができます。
 
-ブラウザ版だけを使う場合は、コマンドラインツールをインストールします。Mac アプリは不要なので、リモートの Mac や CI にも向いています。[Mac アプリなしで Tether を使う方法](docs/standalone.md)。初期段階のビルドは [Linux でも](docs/standalone.md#on-linux) iOS シミュレータを操作できます。
+ブラウザ版だけを使う場合は、コマンドラインツールをインストールします。Mac アプリは不要なので、リモートの Mac や CI にも向いています。[Mac アプリなしで Tether を使う方法](docs/standalone.md)。初期段階のビルドは [Linux でも](docs/standalone.md#on-linux) 専用の Android エミュレータと iOS シミュレータを操作できます。
 
 ```sh
 brew tap ldakhoa/tether

@@ -1,6 +1,7 @@
 //! The standalone host on Linux. `tether serve` runs it, and `tether-mcp` starts it when an agent
 //! connects. It serves the same tools over the same socket as the host on a Mac, for the iOS
-//! simulators of a separately installed x86sim launcher.
+//! simulators of an optional x86sim launcher and private Android emulators.
+mod android;
 mod approvals;
 mod options;
 
@@ -61,6 +62,11 @@ async fn serve(options: Options) -> Result<(), String> {
         .state_dir
         .unwrap_or_else(|| identity.support_folder(&home).join("standalone"));
 
+    if options.check_android {
+        android::check_installation(&state, &options.slots)?;
+        println!("Android SDK, x86-64 image and KVM available.");
+        return Ok(());
+    }
     // Before anything is written, so that a signal cannot leave the socket or the folder behind.
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|error| error.to_string())?;
     let mut terminate = signal(SignalKind::terminate()).map_err(|error| error.to_string())?;
@@ -71,8 +77,13 @@ async fn serve(options: Options) -> Result<(), String> {
         .tempdir_in(&state)
         .map_err(|error| format!("Cannot create a folder for screenshots: {error}"))?;
 
-    let launcher = find_launcher(environment)?;
-    let backends: Vec<Arc<dyn DeviceBackend>> = launcher
+    let launcher = if options.android_only {
+        None
+    } else {
+        find_launcher(environment)?
+    };
+    let instances = android::prepare(&state, &options.slots).await?;
+    let mut backends: Vec<Arc<dyn DeviceBackend>> = launcher
         .iter()
         .map(|program| {
             Arc::new(LocalSimulators::new(
@@ -81,6 +92,11 @@ async fn serve(options: Options) -> Result<(), String> {
             )) as Arc<dyn DeviceBackend>
         })
         .collect();
+    backends.extend(
+        instances
+            .iter()
+            .map(|instance| instance.host.clone() as Arc<dyn DeviceBackend>),
+    );
     let mut host = ToolHost::new(
         DeviceRegistry::new(backends),
         Arc::new(Approvals {
@@ -90,9 +106,13 @@ async fn serve(options: Options) -> Result<(), String> {
     );
     host.headless = true;
     let server = AgentServer::starting(host, socket, env!("CARGO_PKG_VERSION"));
-    server.start().await.map_err(|error| error.to_string())?;
+    if let Err(error) = server.start().await {
+        android::stop(&instances).await?;
+        return Err(error.to_string());
+    }
     announce(options.json, server.socket_path(), launcher.as_deref());
 
+    let _boots = android::boot(&instances, options.json);
     let supervisor = environment(SUPERVISOR_VARIABLE).and_then(|text| text.parse().ok());
     tokio::select! {
         _ = interrupt.recv() => {}
@@ -100,7 +120,7 @@ async fn serve(options: Options) -> Result<(), String> {
         () = gone(supervisor) => {}
     }
     server.stop().await;
-    Ok(())
+    android::stop(&instances).await
 }
 
 /// Makes the state folder, or checks that nobody else can read what goes through it.
@@ -165,9 +185,7 @@ fn announce(json: bool, socket: &Path, launcher: Option<&Path>) {
     println!("Agents:     {}", socket.display());
     match launcher {
         Some(program) => println!("Simulators: {}", program.display()),
-        None => println!(
-            "Simulators: none. Install x86sim, or name it in {LAUNCHER_VARIABLE}, and start again."
-        ),
+        None => println!("iOS simulators: none."),
     }
 }
 

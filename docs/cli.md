@@ -343,6 +343,10 @@ tool's description and the [agent skill](../Core/crates/tether-cli/skill/tether/
 point it there. To run a saved test on several devices, use
 [`tether flow run --each-device`](flows.md#every-file-on-every-device).
 
+On x86-64 Linux, `tether serve --no-web --android-only --boot-avd left=phone@android-35`
+starts a [private Android emulator](standalone.md#private-android-emulators). Wait for the boot
+result and use the exact ID with `--device`.
+
 ### Handing a goal to a model
 
 `tether goal` (the `run_goal` tool) takes a goal in words instead of commands. Tether reads the

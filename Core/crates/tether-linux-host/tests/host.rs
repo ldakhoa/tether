@@ -43,7 +43,13 @@ fn start(root: &Path, allow: &[&str]) -> Host {
     );
     symlink(fixture, bin.join("x86sim")).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let mut host = Host(daemon(root, &path).args(allow).spawn().unwrap());
+    let mut host = Host(
+        daemon(root, &path)
+            .arg("--json")
+            .args(allow)
+            .spawn()
+            .unwrap(),
+    );
     let mut line = String::new();
     BufReader::new(host.0.stdout.take().unwrap())
         .read_line(&mut line)
@@ -161,4 +167,25 @@ fn a_wrong_launcher_or_option_stops_the_host_with_a_reason() {
         .unwrap();
     assert_eq!(page.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&page.stderr).contains("--no-web"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn missing_sdk_stops_before_discovery_or_adb() {
+    let root = tempfile::tempdir().unwrap();
+    for args in [
+        &["--check-android"][..],
+        &["--android-only", "--boot-avd", "left=phone@android-35"][..],
+    ] {
+        let output = daemon(root.path(), "/usr/bin")
+            .env("TETHER_X86SIM", "/missing")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains("ANDROID_HOME"), "{message}");
+        assert!(!message.contains("TETHER_X86SIM"));
+        assert!(!root.path().join("mcp.sock").exists());
+    }
 }

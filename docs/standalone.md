@@ -38,11 +38,64 @@ command and MCP agents control iPhone and iPad simulators that run through
 Apple's simulator runtimes. Check that your use of them is authorized under the applicable Apple
 agreements.
 
+### Private Android emulators
+
+Use a Linux account with read and write access to KVM, the Android SDK platform tools,
+emulator and an installed x86-64 system image. No hub, account with a service, Mac, x86Sim
+or desktop is required. The check installs nothing.
+
+```sh
+Scripts/build-standalone-linux.sh
+export PATH="$PWD/build/standalone-linux/bin:$PATH"
+tether-linux-daemon --check-android --boot-avd left=phone@android-35
+tether serve --no-web --android-only --boot-avd left=phone@android-35 --boot-avd right=tablet@android-35
+```
+
+Choose one slot per private emulator. Use a short lowercase name, a profile (`phone`,
+`small-phone`, `phone-live`, `pixel-9` or `tablet`) and optionally an installed image after
+`@`. Omit `--android-only` to also list local x86Sim devices. These slots never open a
+personal AVD or use the ordinary adb server. Guest networking is blocked.
+
+The ready event means the socket accepts commands. Wait for each Android boot result
+before using that device. If one fails, inspect the reason and use `tether boot "$ID"`
+for just that prepared device. In another terminal, set `ID` to its exact ID and use
+the same socket for the CLI and `tether-mcp`. Approve an install in the calling terminal.
+With no one available to ask, the host refuses it. Only use `--allow install_app` when
+every caller of that socket is trusted to install software.
+
+```sh
+tether devices
+tether install "$APK" --device "$ID"
+tether launch com.example.lakeside --device "$ID" --restart -- -LakesideSignedIn YES
+tether wait-for --id reserve --within 30 --device "$ID"
+tether elements --device "$ID"
+tether tap --id reserve --device "$ID"
+tether wait-for "View trip" --device "$ID"
+tether shutdown "$ID"
+```
+
+Shutdown retains the slot’s data until the host exits. Stopping the host releases the
+private emulators. Restart with the same state folder and slot names to recover owned
+processes after a crash. Recovery requires proof of ownership. A fresh host issues new IDs.
+Use `python3 Scripts/fixtures/standalone-linux/compare.py build/standalone-linux/bin` for
+a synthetic launcher check without KVM.
+
+### Windows 11 x64 with WSL 2
+
+Use the Linux package inside an x86-64 WSL 2 distribution. Keep its state, SDK, APK and
+socket in the distribution’s Linux filesystem. Set `ANDROID_HOME` there. Check nested
+virtualization with `test -c /dev/kvm`, `"$ANDROID_HOME/emulator/emulator" -accel-check`
+and the diagnostic above. Windows must expose hardware virtualization to the guest.
+Run the same commands inside WSL. Native Windows and a Windows browser connection are
+not supported by this package.
+
+### Optional iOS simulators
+
 Install x86Sim and create a simulator with it first. Then build Tether with
 [rustup](https://rustup.rs) from the repository root:
 
 ```sh
-(cd Core && cargo build --release -p tether-cli -p tether-mcp -p tether-linux-host)
+(cd Core && cargo build --locked -j 4 --release -p tether-cli -p tether-mcp -p tether-linux-host)
 export PATH="$PWD/Core/target/release:$PATH"
 tether serve
 ```
@@ -64,8 +117,8 @@ needed.
 | On Linux | |
 | --- | --- |
 | Works | List, start and stop simulators, screenshots, accessible elements, taps, swipes, text, and installing, launching and removing simulator builds |
-| Not yet | The browser page and any window, real iPhones and iPads, Android devices, recording, logs, network capture, `--demo`, joining a fleet |
-| Limits | Portrait only. Text can't start with a dash. Create and delete simulators in x86Sim |
+| Not yet | The browser page and any window, real iPhones and iPads, connected Android phones, recording, logs, network capture, `--demo`, joining a fleet |
+| Limits | Portrait only for x86Sim. Create and delete simulators in x86Sim |
 
 An app in the simulator is not isolated from your machine or its network, and x86Sim receives typed
 text as a command argument, which other programs on the machine can read. Only run builds you trust

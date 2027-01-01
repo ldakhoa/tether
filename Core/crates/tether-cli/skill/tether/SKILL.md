@@ -16,7 +16,7 @@ See `reference.md` for tool arguments and “Browser previews” for the separat
 ## 1. Find a device and boot it
 
 1. `list_devices` shows each id, name, kind, platform, OS version and state. Use `state="booted"` for running devices.
-2. With one booted device you can omit `device`. With several, pass its id or name on every call. An id is unambiguous. When the person names several devices or platforms, or all of them, use `run_on_devices` (section 3) without being asked to.
+2. On standalone Linux, wait for the requested private Android slot to boot and use its exact ID. With one booted device you can omit `device`. With several, pass its id or name on every call. An id is unambiguous. When the person names several devices or platforms, or all of them, use `run_on_devices` (section 3) without being asked to.
 3. If the device you need is shut down, `boot_device` it; it returns when the device is ready (`cold_boot` starts an
    Android emulator without its saved state, if that is stuck). Boot only what the task needs and leave a device the
    person already had running as it was. `shutdown_device` is for a device you booted and are done with, if the task is over. `restart_device` turns one off and on; `erase_device` (which asks) empties it. When `list_devices` notes a simulator whose runtime has no shared cache, it runs with several times the memory and starts slowly; say so, and `build_shared_cache` (which asks; minutes, about 4 GB) only when the person wants it.

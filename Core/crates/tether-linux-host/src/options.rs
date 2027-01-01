@@ -14,6 +14,9 @@ pub struct Options {
     pub allow: BTreeSet<String>,
     pub state_dir: Option<PathBuf>,
     pub json: bool,
+    pub android_only: bool,
+    pub check_android: bool,
+    pub slots: Vec<crate::android::Slot>,
 }
 
 const NO_PAGE: &str = "The browser page is not available on Linux yet. Use --no-web.";
@@ -30,6 +33,15 @@ impl Options {
                     .ok_or_else(|| format!("{argument} needs a value."))
             };
             match argument.as_str() {
+                "--check-android" => options.check_android = true,
+                "--android-only" => options.android_only = true,
+                "--boot-avd" => {
+                    let slot = crate::android::Slot::parse(&value()?)?;
+                    if options.slots.iter().any(|s| s.name == slot.name) {
+                        return Err("Give each Android slot once.".into());
+                    }
+                    options.slots.push(slot);
+                }
                 "--socket" => options.socket = Some(value()?.into()),
                 "--state-dir" => options.state_dir = Some(value()?.into()),
                 "--allow" => options.allow = allowed(&value()?)?,
@@ -52,6 +64,9 @@ impl Options {
                 }
                 other => return Err(format!("{other} is not available on Linux yet.")),
             }
+        }
+        if options.android_only && options.slots.is_empty() && !options.check_android {
+            return Err("Select a private emulator with --boot-avd left=phone@android-35.".into());
         }
         Ok(options)
     }
@@ -118,6 +133,8 @@ mod tests {
     fn refuses_what_it_cannot_do() {
         for (arguments, words) in [
             (&["--web", "--session-pair"][..], "--no-web"),
+            (&["--android-only"], "--boot-avd"),
+            (&["--boot-avd", "a=tablet", "--boot-avd", "a=phone"], "once"),
             (&["--demo"], "demo"),
             (&["--real-devices"], "Real devices"),
             (&["--hub", "https://fleet.example.com"], "tether-fleet join"),

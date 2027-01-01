@@ -3129,6 +3129,7 @@ dependencies = [
  "libc",
  "serde_json",
  "tempfile",
+ "tether-android-host",
  "tether-core",
  "tether-mcp",
  "tether-x86sim",

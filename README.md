@@ -45,7 +45,7 @@ brew install --cask ldakhoa/tether/tether
 
 Open Tether and select a simulator, emulator or connected device in the sidebar. Click, swipe and type directly in the mirror.
 
-To use only the browser page, install the command-line tools. They need no Mac app, so they also suit a remote Mac or CI. [More about Tether without the Mac app](docs/standalone.md). An early build controls iOS simulators [on Linux](docs/standalone.md#on-linux).
+To use only the browser page, install the command-line tools. They need no Mac app, so they also suit a remote Mac or CI. [More about Tether without the Mac app](docs/standalone.md). An early build controls private Android emulators and iOS simulators [on Linux](docs/standalone.md#on-linux).
 
 ```sh
 brew tap ldakhoa/tether
