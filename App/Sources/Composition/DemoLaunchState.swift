@@ -30,7 +30,8 @@ import TetherCore
 ///   can't be photographed). `-DemoAndroid YES -DemoSelect "Pixel 9"` gives the demo one.
 ///   Photograph it with `-DemoSnapshotWindow sheet`.
 /// - `-DemoNetworkMode proxy` opens the Network tab on the proxy's requests instead of app
-///   metrics.
+///   metrics. `-DemoNetworkMode setup -DemoSelect "Test iPhone"` connects the demo's real iPhone
+///   with capture on and its three setup steps still to do.
 /// - `-DemoRequest passcode|unlock|turn` shows a request for the person on the selected device: a
 ///   passcode prompt nobody waits for, a locked device, or an agent's own request. Only a real
 ///   device or an Android emulator takes a passcode (`-DemoAndroid running -DemoSelect "Pixel 9"`).
@@ -82,9 +83,9 @@ enum DemoLaunchState {
         return defaults.string(forKey: targetAppSearchKey) ?? ""
     }
 
-    /// Whether `-DemoNetworkMode proxy` opens the Network tab on the proxy.
+    /// Whether `-DemoNetworkMode` opens the Network tab on the proxy.
     static func networkStartsOnProxy(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
-        !options.isTestHost && defaults.string(forKey: networkModeKey)?.lowercased() == "proxy"
+        !options.isTestHost && ["proxy", "setup"].contains(defaults.string(forKey: networkModeKey)?.lowercased())
     }
 
     /// The appearance `-DemoAppearance` names, if any.

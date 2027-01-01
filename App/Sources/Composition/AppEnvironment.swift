@@ -240,10 +240,13 @@ final class AppEnvironment {
     private static func demoNetworkCapture(lakeside: Bool) -> FakeNetworkCaptureService {
         let service = FakeNetworkCaptureService()
         if lakeside {
-            for device in Lakeside.devices() + [Lakeside.duo(), Lakeside.watch(), Lakeside.emulator()] {
+            let setsUpPhone = DemoContent.wantsNetworkSetup()
+            for device in Lakeside.devices() + [Lakeside.duo(), Lakeside.watch(), Lakeside.emulator()]
+            where !(setsUpPhone && device.id == Lakeside.phoneID) {
                 LakesideContent.loadTraffic(
                     into: service, for: device.id, platform: device.platform == .android ? "android" : "ios")
             }
+            if setsUpPhone { service.loadSamplePhoneSetup(for: Lakeside.phoneID) }
             return service
         }
         for device in FakeBackend.sampleDevices() where device.isBooted {

@@ -16,11 +16,11 @@ use std::time::SystemTime;
 
 use tether_net::{
     Bind, Body, BodyPart, CaptureStatus, CertificateTrust, Conditions, Engine, EngineConfig, Event,
-    Header, Request, RequestKind, RequestState,
+    Header, ProxyCredentials, Request, RequestKind, RequestState,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::network::{FfiNetworkQuery, FfiNetworkSelection};
+use crate::network::{FfiNetworkProxyCredentials, FfiNetworkQuery, FfiNetworkSelection};
 
 // MARK: Runtime
 
@@ -382,6 +382,9 @@ pub enum FfiNetworkEngineError {
     /// The conditions' values are out of range; the message says which.
     #[error("{message}")]
     InvalidConditions { message: String },
+    /// The proxy cannot ask for this user name and password; the message says why.
+    #[error("{message}")]
+    InvalidCredentials { message: String },
 }
 
 impl From<tether_net::Error> for FfiNetworkEngineError {
@@ -498,6 +501,31 @@ impl FfiNetworkEngine {
         Ok(on_net_runtime(
             async move { engine.start_with_port(&device_id, bind.into(), port).await },
         )
+        .await?)
+    }
+
+    /// Like `start`, but the proxy serves only clients that send these credentials: for a proxy
+    /// that other devices on the network can reach. Its page with the certificate stays open.
+    /// When the device is already captured with other credentials, the proxy is reopened.
+    pub async fn start_protected(
+        &self,
+        device_id: String,
+        bind: FfiNetworkEngineBind,
+        port: Option<u16>,
+        credentials: FfiNetworkProxyCredentials,
+    ) -> Result<u16, FfiNetworkEngineError> {
+        let credentials =
+            ProxyCredentials::new(credentials.user, credentials.password).map_err(|message| {
+                FfiNetworkEngineError::InvalidCredentials {
+                    message: message.into(),
+                }
+            })?;
+        let engine = self.engine.clone();
+        Ok(on_net_runtime(async move {
+            engine
+                .start_protected(&device_id, bind.into(), port, credentials)
+                .await
+        })
         .await?)
     }
 
@@ -658,4 +686,69 @@ impl FfiNetworkEngine {
 
 fn to_usize(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    fn credentials(user: &str, password: &str) -> FfiNetworkProxyCredentials {
+        FfiNetworkProxyCredentials {
+            user: user.into(),
+            password: password.into(),
+        }
+    }
+
+    /// The status line of the proxy's answer to `head`.
+    async fn answer(port: u16, head: &str) -> String {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut bytes = vec![0; 256];
+        let count = stream.read(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes[..count]).into_owned();
+        text.lines().next().unwrap_or_default().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_protected_proxy_asks_for_its_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = FfiNetworkEngine::new(FfiNetworkEngineConfig {
+            data_dir: dir.path().to_string_lossy().into_owned(),
+            max_requests_per_device: None,
+            max_body_bytes: None,
+            max_total_body_bytes_per_device: None,
+        })
+        .unwrap();
+        let start = |credentials| {
+            engine.start_protected(
+                "D".into(),
+                FfiNetworkEngineBind::Loopback,
+                Some(0),
+                credentials,
+            )
+        };
+        assert!(matches!(
+            start(credentials("tether", "")).await,
+            Err(FfiNetworkEngineError::InvalidCredentials { .. })
+        ));
+        assert!(!engine.status("D".into()).is_capturing);
+
+        let port = start(credentials("tether", "madeuppassword"))
+            .await
+            .unwrap();
+        let refused = answer(
+            port,
+            "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+        )
+        .await;
+        assert!(refused.contains(" 407 "), "{refused}");
+        assert!(engine.requests("D".into()).is_empty());
+        let setup = answer(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
+        assert!(setup.contains(" 200 "), "{setup}");
+        engine.stop("D".into()).await;
+    }
 }

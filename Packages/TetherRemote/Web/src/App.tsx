@@ -1,9 +1,11 @@
 // Top-level Tether Remote browser application: wires the WebAssembly protocol session, live
 // mirror, input controller, responsive sidebar, toolbar, debugging tools and dialogs together.
 
+import { browserPreview } from './lib/browserPreview.ts';
 import { DeviceGlyphLight } from '../../../TetherWebShared/DeviceGlyph.tsx';
 import { EMULATOR, takeOpening } from './lib/bookedScreen.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { usePanelWidth } from './ui/usePanelWidth.ts';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { LogOut } from 'lucide-react';
@@ -29,7 +31,7 @@ import { keepDebugOptions } from './lib/simulatorTools.ts';
 import { formatBytes } from './lib/network.ts';
 import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
 import { ScreenUnlockButton, UnlockButton } from './components/PasscodeKeypad.tsx';
-import { RequestCard, RequestMarks } from './components/RequestCard.tsx';
+import { RequestCard, RequestMark, RequestMarks } from './components/RequestCard.tsx';
 import { DEVICE_REQUESTS_TOOL, RequestFeed, requestMarks, shownRequest, type RequestCall } from './lib/deviceRequests.ts';
 import { RequestNotifier, type NotificationClass } from './lib/requestNotifications.ts';
 import { LockWatch, PASSCODE_KEYPAD_TOOL, canUseKeypad } from './lib/passcodeKeypad.ts';
@@ -100,6 +102,7 @@ import { readThemeSettings, setPageTheme } from './lib/pageTheme.ts';
 import type { ThemeMode } from './lib/pageTheme.ts';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Stage } from './components/Stage.tsx';
+import { DEFAULT_DESIGN_TOOLS } from './components/DesignSurface.tsx';
 import { AppInstallLayer, useAppInstall } from './components/AppInstall.tsx';
 import { RecordingLayer, useSessionRecording } from './components/SessionRecording.tsx';
 import { useManualCapture } from './components/useManualCapture.ts';
@@ -186,7 +189,7 @@ import { ACTING_SHORTCUTS, hasOpenDialog, keyboardPlace, shortcutAvailable, shor
 import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
 import { pageSessions, SessionBar, SessionLayer, useEnding, useEndedHere, useEndedStreams, useSessionCleanup, useSessionClock, useSessions, useTakingOverDevices } from './components/Sessions.tsx';
-import { deviceControlState, endedStays, heldCover, heldReason, mayShow, shownDevices, streamStep, takeControlStreamStep } from './lib/sessions.ts';
+import { deviceControlState, endedStays, heldCover, heldReason, mayShow, sessionLabel, shownDevices, streamStep, takeControlStreamStep } from './lib/sessions.ts';
 import type {
   AccessibilitySeverity,
   ConnectionState,
@@ -233,12 +236,6 @@ const DESIGN_TOOLS_KEY = 'tether.remote.designTools';
 const SIDEBAR_WIDTH_KEY = 'tether.remote.sidebarWidth';
 const INSPECTOR_WIDTH_KEY = 'tether.remote.inspectorWidth';
 const SCREENSHOT_FRAME_KEY = 'tether.remote.screenshotFrame';
-const SIDEBAR_MIN = 200;
-const SIDEBAR_MAX = 380;
-const SIDEBAR_DEFAULT = 248;
-const INSPECTOR_MIN = 272;
-const INSPECTOR_MAX = 480;
-const INSPECTOR_DEFAULT = 304;
 /** Below this width the sidebar leaves the window and opens over the canvas, as a popover. */
 const COMPACT_LAYOUT = '(max-width: 699px)';
 /**
@@ -304,20 +301,7 @@ function readScreenshotFrame(): boolean {
 }
 
 function readDesignTools(): DesignToolsState {
-  const defaults: DesignToolsState = {
-    showGrid: false,
-    gridSpacing: 8,
-    gridColor: '#0a84ff',
-    gridOpacity: 0.35,
-    showRulers: false,
-    measuring: false,
-    magnifying: false,
-    comparisonUrl: null,
-    comparisonName: '',
-    comparisonOpacity: 0.5,
-    comparisonBlend: 'normal',
-    comparisonVisible: true,
-  };
+  const defaults = DEFAULT_DESIGN_TOOLS;
   try {
     const raw = localStorage.getItem(DESIGN_TOOLS_KEY);
     if (!raw) return defaults;
@@ -335,15 +319,6 @@ function readDesignTools(): DesignToolsState {
   }
 }
 
-function readClampedWidth(key: string, fallback: number, min: number, max: number) {
-  try {
-    const raw = Number(localStorage.getItem(key));
-    return Number.isFinite(raw) && raw >= min && raw <= max ? raw : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 /** "iPhone 17 Pro 2026-12-05 at 14.03.27.png" */
 function screenshotName(deviceName: string) {
   return `${captureName(deviceName)}.png`;
@@ -355,11 +330,16 @@ function followVisibility(listener: () => void): () => void {
 }
 const isPageVisible = () => document.visibilityState !== 'hidden';
 
-export function App() {
-  return management ? <FleetDeviceDialog target={management} pairingCode={initialPairingCode} /> : <RemoteApp />;
+interface AppProps {
+  onFrozenReview?: (deviceId: string, image: string) => void;
+  onSelection?: (deviceId: string | null, held: boolean) => void;
 }
 
-function RemoteApp() {
+export function App(props: AppProps = {}) {
+  return management ? <FleetDeviceDialog target={management} pairingCode={initialPairingCode} /> : <RemoteApp {...props} />;
+}
+
+function RemoteApp({ onFrozenReview, onSelection }: AppProps) {
   // DOM refs for Mirror & focus management.
   const stageRef = useRef<HTMLDivElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
@@ -514,12 +494,8 @@ function RemoteApp() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [screenshotFrame, setScreenshotFrame] = useState(readScreenshotFrame);
   const streamCodecRef = useRef(streamCodec);
-  const [sidebarWidth, setSidebarWidth] = useState(
-    () => readClampedWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX),
-  );
-  const [inspectorWidth, setInspectorWidth] = useState(
-    () => readClampedWidth(INSPECTOR_WIDTH_KEY, INSPECTOR_DEFAULT, INSPECTOR_MIN, INSPECTOR_MAX),
-  );
+  const [sidebarWidth, resizeSidebar] = usePanelWidth('sidebar', SIDEBAR_WIDTH_KEY);
+  const [inspectorWidth, resizeInspector] = usePanelWidth('inspector', INSPECTOR_WIDTH_KEY);
   const [zoomState, setZoomState] = useState<{ mode: 'fit' | number; canZoomIn: boolean; canZoomOut: boolean }>({
     mode: 'fit',
     canZoomIn: true,
@@ -555,6 +531,10 @@ function RemoteApp() {
     : stagePicker ? 'inspect'
     : designTools.measuring ? 'measure' : designTools.magnifying ? 'magnify' : null;
   const stageModeRef = useRef(stageMode);
+  useLayoutEffect(() => {
+    onSelection?.(selectedId, stageMode !== null);
+    return () => onSelection?.(null, true);
+  }, [onSelection, selectedId, stageMode]);
   stageModeRef.current = stageMode;
   useLayoutEffect(() => {
     inputRef.current?.setHeld(stageMode !== null);
@@ -1830,15 +1810,16 @@ function RemoteApp() {
     focusStage();
   }, [focusStage]);
 
-  const recordingDevice = fleet && liveDevice
+  const recordInBrowser = fleet || browserPreview;
+  const recordingDevice = recordInBrowser && liveDevice
     && mayShow(sessionsSnapshot.byDevice.get(liveDevice.id)) ? liveDevice : null;
   const browserRecording = useSessionRecording(connectionRef.current, recordingDevice, canvasActive, sharedBuild);
-  const canRecord = fleet || (toolNameSet.has('start_recording') && toolNameSet.has('stop_recording'));
+  const canRecord = recordInBrowser || (toolNameSet.has('start_recording') && toolNameSet.has('stop_recording'));
   const readyToRecord = recordingDevice && mirrorView.deviceId === recordingDevice.id && mirrorView.status === 'live'
     && (buildId === null || build || buildDetails.error);
-  const recordingBusy = fleet ? browserRecording.saving || (browserRecording.startedAt === null && !readyToRecord)
+  const recordingBusy = recordInBrowser ? browserRecording.saving || (browserRecording.startedAt === null && !readyToRecord)
     : hostRecordingBusy;
-  const isRecordingSelected = fleet ? browserRecording.startedAt !== null || Boolean(browserRecording.notice?.preparing)
+  const isRecordingSelected = recordInBrowser ? browserRecording.startedAt !== null || Boolean(browserRecording.notice?.preparing)
     : Boolean(recording && selectedId && recording.deviceId === selectedId);
   useEffect(() => {
     if (connectionState.name !== 'connected' && recording) {
@@ -1876,7 +1857,7 @@ function RemoteApp() {
     }
   }, [recording, showToast]);
 
-  const toggleRecording = fleet
+  const toggleRecording = recordInBrowser
     ? () => browserRecording.toggle(mirrorRef.current, inputRef.current)
     : toggleHostRecording;
 
@@ -2306,6 +2287,12 @@ function RemoteApp() {
       });
     return () => { cancelled = true; };
   }, [reviewActive, reviewFrozenUrl, reviewEditingReviewId, selectedId, reviewOwner, currentReviewSnapshot, showToast, endReview]);
+
+  useEffect(() => {
+    if (selectedId && reviewActive && !reviewEditingReviewId && reviewFrozenUrl) {
+      onFrozenReview?.(selectedId, reviewFrozenUrl);
+    }
+  }, [selectedId, reviewActive, reviewEditingReviewId, reviewFrozenUrl, onFrozenReview]);
 
   const startReview = useCallback((request: PendingReviewRequest | null = reviewPending) => {
     const conn = connectionRef.current;
@@ -3181,31 +3168,6 @@ function RemoteApp() {
     }
   }, [showToast]);
 
-  const startPanelResize = useCallback((side: 'sidebar' | 'inspector', event: ReactPointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const startX = event.clientX;
-    const initial = side === 'sidebar' ? sidebarWidth : inspectorWidth;
-    const min = side === 'sidebar' ? SIDEBAR_MIN : INSPECTOR_MIN;
-    const max = side === 'sidebar' ? SIDEBAR_MAX : INSPECTOR_MAX;
-    const storageKey = side === 'sidebar' ? SIDEBAR_WIDTH_KEY : INSPECTOR_WIDTH_KEY;
-    const apply = side === 'sidebar' ? setSidebarWidth : setInspectorWidth;
-
-    const onMove = (moveEvent: globalThis.PointerEvent) => {
-      const delta = side === 'sidebar' ? moveEvent.clientX - startX : startX - moveEvent.clientX;
-      const next = Math.min(max, Math.max(min, Math.round(initial + delta)));
-      apply(next);
-      try { localStorage.setItem(storageKey, String(next)); } catch { /* ignore */ }
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  }, [sidebarWidth, inspectorWidth]);
-
   // Global keyboard shortcuts matching the Mac app (⌥⌘I toggle inspector, ⌘+/⌘−/⌘0/⌘1 zoom).
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -3336,6 +3298,7 @@ function RemoteApp() {
     deviceName: selectedDevice.name,
     decoding: decoding({
       codec: mirrorView.info?.codec ?? null,
+      direct: mirrorView.info?.direct,
       preference: streamCodec,
       secure: globalThis.isSecureContext !== false,
       webCodecs: hasWebCodecs(),
@@ -3431,11 +3394,12 @@ function RemoteApp() {
       pendingPosture={pendingFoldPosture}
       capturingScreenshot={capturingScreenshot}
       canRecord={canRecord}
+      sessionRecordingShortcut={fleet}
       canGoBack={canGoBack}
       recording={isRecordingSelected}
       recordingBusy={recordingBusy}
-      recordingStartedAt={fleet ? browserRecording.startedAt : recording?.startedAt ?? null}
-      onDiscardRecording={fleet ? browserRecording.discard : undefined}
+      recordingStartedAt={recordInBrowser ? browserRecording.startedAt : recording?.startedAt ?? null}
+      onDiscardRecording={recordInBrowser ? browserRecording.discard : undefined}
       onPressButton={pressButton}
       unlocking={unlocking}
       onRequestUnlock={hasKeypad ? undefined : askAtMac}
@@ -3486,13 +3450,18 @@ function RemoteApp() {
             ? () => setNewSimulatorOpen(true)
             : undefined}
           deviceActions={deviceActions}
+          rowInfo={device => ({
+            needs: marks.get(device.id),
+            mark: <RequestMark deviceId={device.id} />,
+            sessionText: sessionLabel(sessionsSnapshot, device.id, sessionNow, device.state !== 'unavailable'),
+          })}
           shown={sidebarShown}
           compact={compact}
           onHide={() => showSidebar(false)}
           onOpenSettings={() => setSettingsOpen(true)}
           sidebarRef={sidebarRef}
           hideButtonRef={hideSidebarButtonRef}
-          onResizeStart={(event) => startPanelResize('sidebar', event)}
+          onResizeStart={resizeSidebar}
         />}
 
         <main className="relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
@@ -3861,7 +3830,7 @@ function RemoteApp() {
           onStagePicker={setStagePicker}
           onHighlightChange={handleHighlightChange}
           onTapScreen={tapScreen}
-          onResizeStart={(event) => startPanelResize('inspector', event)}
+          onResizeStart={resizeInspector}
           agents={agentStore}
           tabRequest={toolsTabRequest}
           reviewOwner={reviewOwner}

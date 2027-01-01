@@ -61,6 +61,18 @@ export function hasOpenDialog(page: Pick<Document, 'querySelector'>): boolean {
   return page.querySelector('dialog[open], [aria-modal="true"]') !== null;
 }
 
+/** Whether what has the focus takes typing of its own, so the device must not have it. */
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  // Disabling a dialog's submit button can move focus to the body. Escape
+  // and paste still belong to the open dialog until it closes.
+  if (hasOpenDialog(target.ownerDocument)) return true;
+  return target.isContentEditable || !!target.closest(
+    'input, textarea, select, dialog[open], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], ' +
+    '[role="combobox"], [role="listbox"], [role="menu"], button[aria-expanded]',
+  );
+}
+
 export function shortcutFor(
   event: Pick<KeyboardEvent, 'code' | 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
   sessionRecording = false,

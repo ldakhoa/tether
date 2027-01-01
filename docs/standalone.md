@@ -255,6 +255,14 @@ Safari and `WKWebView`. If a runtime does not allow that setting, Tether falls b
 `URLSession` in apps launched after capture starts, without Safari or web views. Relaunch an app
 if its requests are missing. Stop capture or quit the daemon to restore the simulator's proxy.
 
+On an iPhone or iPad, a person sets the proxy under Settings › Wi-Fi and trusts the certificate.
+`tether network status`, like the app's Network tab, lists the steps with the address to enter and,
+for Authentication, the username `tether` and a password. The proxy of a real device listens on the
+local network and refuses every client without that password, so nobody else there can send traffic
+through this Mac. The password is new each time capture starts: enter it again after stopping and starting. The
+page with the certificate opens without it. An app that does not answer a proxy's request for a
+password cannot connect while the proxy is set.
+
 Paired browsers are not given capture unless the host is started with
 `--browser-network-capture`: what it records includes the passwords and tokens apps send.
 

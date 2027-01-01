@@ -20,7 +20,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import { MacTooltip, MacTooltipGroup } from '../ui/MacTooltip.tsx';
-import { isEditableTarget } from '../lib/input.ts';
+import { isEditableTarget } from '../lib/shortcuts.ts';
 import { DestructiveButton, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacMenu, MacMenuCheckboxItem } from '../ui/MacMenu.tsx';
 import {
@@ -62,7 +62,9 @@ interface ReviewOverlayProps {
   submitting: boolean;
   onToolChange: (tool: ReviewTool) => void;
   onColorChange: (hex: string) => void;
-  onToggleSnap: () => void;
+  onToggleSnap?: () => void;
+  /** Keep a sandboxed preview visible under the drawing surface without reading its pixels. */
+  livePreview?: boolean;
   onUndo: () => void;
   onSelectNote: (id: string | null, openEditor?: boolean) => void;
   onAddShape: (shape: ReviewShape, explicitElements?: ReviewElementAnchor[]) => void;
@@ -146,6 +148,7 @@ export function ReviewOverlay({
   onToolChange,
   onColorChange,
   onToggleSnap,
+  livePreview = false,
   onUndo,
   onSelectNote,
   onAddShape,
@@ -227,7 +230,7 @@ export function ReviewOverlay({
           event.stopPropagation();
           onToolChange(toolMap[k]);
           if (addingToNoteId) onCancelAddRegion();
-        } else if (k === 's') {
+        } else if (k === 's' && onToggleSnap) {
           event.preventDefault();
           event.stopPropagation();
           onToggleSnap();
@@ -396,7 +399,7 @@ export function ReviewOverlay({
           borderRadius: screenRadius,
         }}
       >
-        {frozenDataUrl ? (
+        {livePreview ? null : frozenDataUrl ? (
           <img
             src={frozenDataUrl}
             alt="Frozen device screen"
@@ -740,19 +743,21 @@ export function ReviewOverlay({
                   </Popover.Portal>
                 </Popover.Root>
 
-                <MacTooltip label="Snap to Elements" shortcut="S" side="top">
-                  <button
-                    type="button"
-                    aria-label="Snap to Elements"
-                    aria-pressed={snapToElements}
-                    className={`grid place-items-center w-[30px] h-[30px] rounded-full border-0 transition-colors ${
-                      snapToElements ? 'bg-accent text-white' : 'bg-transparent text-primary hover:bg-hover'
-                    }`}
-                    onClick={onToggleSnap}
-                  >
-                    <Crosshair className="w-3.5 h-3.5" strokeWidth={1.9} />
-                  </button>
-                </MacTooltip>
+                {onToggleSnap && (
+                  <MacTooltip label="Snap to Elements" shortcut="S" side="top">
+                    <button
+                      type="button"
+                      aria-label="Snap to Elements"
+                      aria-pressed={snapToElements}
+                      className={`grid place-items-center w-[30px] h-[30px] rounded-full border-0 transition-colors ${
+                        snapToElements ? 'bg-accent text-white' : 'bg-transparent text-primary hover:bg-hover'
+                      }`}
+                      onClick={onToggleSnap}
+                    >
+                      <Crosshair className="w-3.5 h-3.5" strokeWidth={1.9} />
+                    </button>
+                  </MacTooltip>
+                )}
 
                 <MacTooltip label="Undo" shortcut="⌘Z" side="top">
                   <button
@@ -812,7 +817,8 @@ export function ReviewOverlay({
 
         <div className="pointer-events-none px-2.5 py-0.5 rounded-full bg-black/55 text-white/90 text-[11px] backdrop-blur-md">
           <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-400 mr-1.5 align-middle" />
-          Paused for review{addingToNoteId ? ' · draw another region for selected note' : ''}
+          {livePreview ? 'Live preview · input paused' : 'Paused for review'}
+          {addingToNoteId ? ' · draw another region for selected note' : ''}
         </div>
       </div>
 

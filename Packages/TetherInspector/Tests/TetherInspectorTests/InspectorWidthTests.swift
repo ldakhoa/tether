@@ -213,6 +213,17 @@ import TetherInspectorTesting
         #expect(detail.fits, "Network request: \(detail)")
     }
 
+    @Test func networkSetupGuide() async {
+        let service = FakeNetworkCaptureService(defaultRouting: .manual)
+        let model = NetworkModel(session: longSession(), service: service)
+        service.loadSamplePhoneSetup(for: model.deviceID)
+        model.apply(await service.status(for: model.deviceID))
+        #expect(model.isSetupGuideVisible)
+        #expect(model.status.proxyCredentials == FakeNetworkCaptureService.sampleCredentials)
+        let widths = await widths(of: NetworkTab(model: model))
+        #expect(widths.fits, "Network setup: \(widths)")
+    }
+
     @Test func buildTab() async {
         let session = longSession()
         let store = InMemoryBuildSettingsStore([

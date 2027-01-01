@@ -790,8 +790,8 @@ headers and body (`<` and `>` change sides), with at most 8 KB of a body. `u` co
 `y` the request as a cURL command, both through the terminal as Info's `c` does; the command holds
 the headers as sent, credentials included. `x` asks where to save the capture as a HAR file
 (Return for the Downloads folder), `c` clears it, `h` shows what to set on a phone whose proxy is
-set by hand, and `n` opens Network Conditions: the Mac's presets, and latency, download and upload
-limits, failure rate and hosts typed one at a time.
+set by hand, the proxy's password included, and `n` opens Network Conditions: the Mac's presets, and
+latency, download and upload limits, failure rate and hosts typed one at a time.
 
 When connected to the Mac app, `tether watch` and `tether network conditions` can change
 conditions only on a capture the agents started or took over with `tether network start`.

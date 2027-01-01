@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lakeside</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; font:16px/1.35 -apple-system,system-ui,sans-serif; color:#152b23; background:#fafaf7 }
+  main { min-height:100vh; display:grid; grid-template-rows:minmax(240px,1fr) auto }
+  header { background:#316656 url(data:image/webp;base64,{{cabin}}) center/cover; position:relative }
+  button { font:inherit; color:inherit; cursor:pointer; -webkit-tap-highlight-color:transparent }
+  #save { position:absolute; top:max(56px,6vh); right:22px; background:#fffc; border:0; border-radius:50%; width:44px; height:44px; display:grid; place-items:center; color:#152b23 }
+  svg { width:22px; fill:none; stroke:currentColor; stroke-width:1.7 }
+  #save[aria-pressed=true] svg { fill:#db4d46; color:#db4d46 }
+  section { background:#fafaf7; margin-top:-32px; position:relative; border-radius:32px 32px 0 0; padding:30px 26px 38px }
+  h1 { font-size:32px; line-height:1.1; margin:0; letter-spacing:-1.3px }
+  p { margin:8px 0 20px; color:#5d6d65 }
+  strong { font-weight:650 }
+  .row { display:flex; align-items:center; gap:10px; justify-content:space-between }
+  .stepper { display:flex; align-items:center; gap:12px; font-weight:600; font-variant-numeric:tabular-nums }
+  .stepper button { width:36px; height:36px; border:1px solid #c3cec7; border-radius:50%; background:none; font-size:21px; line-height:1 }
+  button:disabled { opacity:.35; cursor:default }
+  .price { margin-top:20px; border-top:1px solid #d4ddd6; padding-top:20px; font-size:15px }
+  output { font-size:24px; font-weight:650; letter-spacing:-.6px }
+  #book { font-weight:600; font-size:17px; margin-top:20px; width:100%; padding:16px; border-radius:18px; color:white; background:#135c45; border:0 }
+  #book:active { background:#0a392b }
+  [hidden] { display:none !important }
+  @media (min-width:700px), (orientation:landscape) {
+    main { grid-template-columns:1fr 1fr; grid-template-rows:auto }
+    section { max-width:470px; width:100%; align-self:center; justify-self:center; margin:0; padding:clamp(24px,5vw,60px) }
+    #save { top:32px }
+  }
+</style>
+<main>
+  <header role="group" aria-label="Lakeside cabin">
+    <button id="save" aria-label="Save cabin" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21 3 12C-2 5 6 -1 12 6 18 -1 26 5 21 12Z"/></svg>
+    </button>
+  </header>
+  <section>
+    <h1>Lakeside Cabin</h1>
+    <p>Dolomites, Italy &nbsp; · &nbsp; ★ 4.9</p>
+    <div class="row" id="stay">
+      <strong>Nights</strong>
+      <div class="stepper">
+        <button id="less" aria-label="Remove night">−</button>
+        <span id="count">3</span>
+        <button id="more" aria-label="Add night">+</button>
+      </div>
+    </div>
+    <div class="row price">
+      <span id="summary"></span>
+      <output aria-label="Total"></output>
+    </div>
+    <button id="book">Reserve</button>
+  </section>
+</main>
+<script>
+  // The sample runs a Swift price calculation in WebAssembly. See Rates.swift.
+  const code = 'AGFzbQEAAAABCQFgBH9/f38BfwMCAQAEBQFwAQEBBQMBAAIHEgIGbWVtb3J5AgAFdG90YWwAAAoJAQcAIAEgAGwLCyECAEGAgAQLAgMAAEGCgAQLEF70xK1Gde0OmiFeFjMaRLk=';
+  const module = new WebAssembly.Module(Uint8Array.from(atob(code), c => c.charCodeAt(0)));
+  const { total } = new WebAssembly.Instance(module).exports;
+  const el = id => document.getElementById(id);
+  let nights = 3;
+  let booked = false;
+  function render() {
+    el('count').textContent = nights;
+    el('less').disabled = nights === 1;
+    el('more').disabled = nights === 14;
+    el('summary').textContent = '$128 × ' + nights + (nights === 1 ? ' night' : ' nights');
+    document.querySelector('output').textContent = '$' + total(128, nights);
+    document.querySelector('h1').textContent = booked ? 'You’re booked!' : 'Lakeside Cabin';
+    el('stay').hidden = booked;
+    el('book').textContent = booked ? 'Edit stay' : 'Reserve';
+  }
+  el('save').onclick = () => el('save').setAttribute('aria-pressed', String(el('save').getAttribute('aria-pressed') !== 'true'));
+  el('less').onclick = () => { nights--; render(); };
+  el('more').onclick = () => { nights++; render(); };
+  el('book').onclick = () => { booked = !booked; render(); };
+  render();
+</script>
+</html>
