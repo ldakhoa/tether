@@ -184,6 +184,10 @@ tries again at least once a minute. Over USB with camera access it is the screen
 where the mirror stays until the connection changes. When a locked device sends no picture, the
 stream starts as soon as the device is unlocked.
 
+A mirror keeps the device's screen on. **Stop Mirroring**, in the device's context menu, ends it,
+and Tether remembers that for each real device: it stays stopped when the device connects again and
+when Tether opens again, until you choose **Start Mirroring** or **Reconnect**.
+
 Without the display stream, over USB the mirror is the live screen stream macOS offers for
 connected iPhones and iPads, about 60 frames a second, which macOS puts behind camera access and
 asks about once. Over Wi-Fi, or without that access, the mirror is a series of screenshots and much

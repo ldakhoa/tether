@@ -133,7 +133,8 @@ paired devices. See the tool's README for private mobile access and direct HTML 
 
 - `select_device`: `device`. Selects it in Tether's sidebar.
 - `start_mirroring`, `stop_mirroring`, `reconnect_mirroring`: `device`. Booted devices only;
-  stopping leaves the device running.
+  stopping leaves the device running. A real device stays stopped when it connects again and when
+  Tether opens again, until its mirror is started or reconnected.
 - `get_tether_settings`: no arguments. The settings this Tether has that an agent may read, one JSON
   line each (key, title, Settings pane, value, accepted values, and the choices for a choice setting), and
   the keys only the person changes.

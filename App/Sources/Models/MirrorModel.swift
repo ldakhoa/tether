@@ -18,7 +18,7 @@ final class MirrorModel {
         case connecting
         case live
         case failed(String)
-        /// The person chose Stop Mirroring.
+        /// Stop Mirroring was chosen, now or the last time this real device was connected.
         case stopped
     }
 
@@ -89,15 +89,22 @@ final class MirrorModel {
     private let usbMirror: @MainActor () -> USBMirrorPreference
     /// What Send Clipboard reads and Get Clipboard writes.
     private let clipboard: any TextClipboard
+    /// Told when the mirror is stopped (true) and when it is started (false).
+    private let stoppedDidChange: @MainActor (Bool) -> Void
 
+    /// - Parameter startsStopped: waits for Start Mirroring instead of connecting when a window
+    ///   shows the device.
     init(
         device: DeviceDescriptor,
         registry: DeviceRegistry,
         recorder: (any RecordingService)? = nil,
         copiesScreenshotsToClipboard: @escaping @MainActor () -> Bool = { false },
         usbMirror: @escaping @MainActor () -> USBMirrorPreference = { .default },
-        clipboard: (any TextClipboard)? = nil
+        clipboard: (any TextClipboard)? = nil,
+        startsStopped: Bool = false,
+        stoppedDidChange: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
+        self.stoppedDidChange = stoppedDidChange
         self.clipboard = clipboard ?? MemoryClipboard()
         self.deviceID = device.id
         self.device = device
@@ -105,6 +112,7 @@ final class MirrorModel {
         self.recorder = recorder
         self.copiesScreenshotsToClipboard = copiesScreenshotsToClipboard
         self.usbMirror = usbMirror
+        if startsStopped { phase = .stopped }
     }
 
     isolated deinit {
@@ -249,6 +257,7 @@ final class MirrorModel {
 
     func connect() {
         guard session == nil, connectTask == nil else { return }
+        stoppedDidChange(false)
         phase = .connecting
         let registry = registry
         let id = deviceID
@@ -301,9 +310,11 @@ final class MirrorModel {
     }
 
     /// Stops showing the device. The session stays open for agents.
-    func stopMirroring() {
+    /// - Parameter remembered: whether a real device stays stopped the next time it connects.
+    func stopMirroring(remembered: Bool = true) {
         detach()
         phase = .stopped
+        if remembered { stoppedDidChange(true) }
     }
 
     private func attach(_ session: any DeviceSession) {
