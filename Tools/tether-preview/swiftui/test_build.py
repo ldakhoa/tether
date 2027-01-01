@@ -4,6 +4,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -111,6 +112,8 @@ class BuildTests(unittest.TestCase):
         self.write("App/Assets.xcassets/Group.xcassets/Contents.json")
         self.write("App/Model.xcdatamodeld/Model.xcdatamodel/contents")
         source = self.write("App/App.swift", "extension Color {\n    static let brand = Color(\"brand\")\n}\n"
+                            "extension ShapeStyle where Self == Color {\n    static var sky: Color {\n        Color(\"sky\")\n    }\n"
+                            "    static var sand: Color {\n        Color(\"sand\")\n    }\n}\n"
                             "struct Theme {\n    static let sea = 1\n}\n").parent
         tools = []
 
@@ -118,6 +121,7 @@ class BuildTests(unittest.TestCase):
             tools.append([Path(part).name for part in command])
             Path(command[2 if "Asset" in command[0] else 1]).write_text(
                 "extension SwiftUI.Color {\n    static var brand: SwiftUI.Color { .init(brand) }\n"
+                "    static var sky: SwiftUI.Color { .init(sky) }\n    static var sand: SwiftUI.Color { .init(sand) }\n"
                 "    static var sea: SwiftUI.Color { .init(sea) }\n}\n")
 
         with unittest.mock.patch.object(build, "generator", lambda _, name: Path(name)), \
@@ -129,8 +133,7 @@ class BuildTests(unittest.TestCase):
             ["AssetSymbolsGen", "--extensions", "TetherAssetSymbolsGen.swift", "Assets.xcassets"],
             ["CoreDataModelGen", "TetherCoreDataModelGen.swift", "PreviewApp", "Model.xcdatamodeld"]])
         colors = made[Path("TetherAssetSymbolsGen.swift")].read_text()
-        self.assertNotIn("brand", colors)
-        self.assertIn("static var sea", colors)
+        self.assertEqual(re.findall(r"static var (\w+)", colors), ["sea"])
 
     def test_the_runtime_is_used_with_the_patch(self):
         self.write("pinned/Sources/A.swift", "one\ntwo\n")

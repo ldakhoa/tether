@@ -143,7 +143,22 @@ def read_source(path):
 # it reads, and their kinds.
 GENERATORS = {"AssetSymbolsGen": (["--extensions"], [], {".xcassets"}),
               "CoreDataModelGen": ([], ["PreviewApp"], {".xcdatamodeld", ".xcdatamodel", ".xcmappingmodel"})}
-COLORS = re.compile(r"^[ \t]*(?:\w+\s+)*extension\s+(?:SwiftUI\.)?(?:Color|ShapeStyle)\b[^{]*\{(.*?)^[ \t]*\}", re.M | re.S)
+COLORS = re.compile(r"^[ \t]*(?:\w+\s+)*extension\s+(?:SwiftUI\.)?(?:Color|ShapeStyle)\b[^{]*\{", re.M)
+BRACE = re.compile(r"[{}]")
+STATIC = re.compile(r"\bstatic\s+(?:let|var)\s+`?(\w+)")
+
+
+def own_colors(text):
+    """The names that a source file gives to colors itself."""
+    names = set()
+    for start in COLORS.finditer(text):
+        end, depth = start.end(), 1
+        for brace in BRACE.finditer(text, start.end()):
+            end, depth = brace.start(), depth + (1 if brace[0] == "{" else -1)
+            if not depth:
+                break
+        names.update(STATIC.findall(text, start.end(), end))
+    return names
 
 
 def generator(runtime, name):
@@ -173,8 +188,7 @@ def generated_sources(runtime, source, files, folder):
     symbols = made.get(Path("TetherAssetSymbolsGen.swift"))
     if symbols:
         # An app may have its own `Color.brand` for the catalog's color of that name.
-        own = {name for path in files.values() for body in COLORS.findall(path.read_text(errors="replace"))
-               for name in re.findall(r"\bstatic\s+(?:let|var)\s+`?(\w+)", body)}
+        own = set().union(*(own_colors(path.read_text(errors="replace")) for path in files.values()))
         text = symbols.read_text()
         symbols.write_text(re.sub(r"^ *static var `?(\w+)`?: SwiftUI\.Color .*\n",
                                   lambda line: "" if line[1] in own else line[0], text, flags=re.M))
