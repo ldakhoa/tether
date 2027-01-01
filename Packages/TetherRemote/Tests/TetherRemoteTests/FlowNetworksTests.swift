@@ -66,7 +66,8 @@ struct FlowNetworksTests {
         }
 
         func hold(_ owner: String) async throws {
-            try #require(await sessions.claimAgent(device, owner: owner) == .granted)
+            let claim = await sessions.claimAgent(device, owner: owner)
+            try #require(claim == .granted, "Expected a grant for the \(owner) hold")
         }
 
         func ask(_ request: FlowNetworks.Request, _ owner: String = "first") async -> FlowNetworks.State? {
@@ -88,9 +89,10 @@ struct FlowNetworksTests {
         let fixture = try await Fixture()
         try await fixture.hold("first")
         #expect(await fixture.ask(.offline)?.offline == true)
-        await fixture.sessions.agentDone(fixture.device, agent: .agent(name: "first"))
+        try #require(await fixture.sessions.agentDone(fixture.device, agent: .agent(name: "first")))
         try await eventually("the simulator is online") { !fixture.filter.isOffline }
-        // The next hold starts with a filter of its own.
+        // The filter can close before the session finishes cleaning up the first hold.
+        try #require(await fixture.sessions.finishedCleanup(of: fixture.device))
         try await fixture.hold("second")
         #expect(await fixture.ask(.offline, "second") == .init(wasOffline: false, offline: true))
         // A late request of the hold before neither works nor ends the block of this one.
