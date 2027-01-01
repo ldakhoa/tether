@@ -26,6 +26,10 @@ pub(crate) fn flow_connector(mut options: Options) -> Connector {
 }
 
 impl LocalSession for Session {
+    fn instance(&self) -> Option<&str> {
+        self.server_info["_meta"]["dev.tether/host"].as_str()
+    }
+
     fn require(&self, name: &str) -> Result<(), Failure> {
         self.require(name).map(|_| ())
     }

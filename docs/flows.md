@@ -43,7 +43,8 @@ tether flow run flows/*.yaml --device 'Test iPhone' --device 'Test iPad' --junit
 
 Each selected file runs **once by default**, not once per device. The first goes to the first device, the
 second to the second, and so on, cycling in argument order. Each device has its own connection and
-runs one file at a time. The report stays in file order. All device names and ids must resolve to
+runs one file at a time. To run every file on all of them, add
+[`--each-device`](#every-file-on-every-device). The report stays in file order. All device names and ids must resolve to
 distinct booted devices before any action starts, even when there are fewer files than devices.
 The usual holds and approval prompts still apply. There is no automatic retry on another device.
 
@@ -81,6 +82,44 @@ JUnit keeps one case with `failure type="flaky"` for a recovery and lists attemp
 An updated hub shows the attempt history and counts flaky flows within failures. A shared video
 covers the attempts in order. Step links refer to the first attempt. Use the play icon next
 to each attempt to [review a retry](run-videos.md#review-a-failure) in the recording.
+
+### Every file on every device
+
+Add `--each-device` to run every selected file on each `--device`, at the same time:
+
+```sh
+tether flow run login.yaml --device 'Test iPhone' --device 'Test Pixel' --each-device --junit results.xml
+```
+
+The report has a result for each file on each device, and JUnit has a suite per device. A failure
+on one device does not stop the others. A file left out by its tags is listed as skipped once per
+device. The same file runs everywhere, so it has to find its elements by identifiers or labels that
+all the devices share. When an app has a different `app_id` on iOS and
+Android, write a file per platform and run each on its own device. `--each-device` needs two to six `--device` options and does not work with
+`--hub`.
+
+The JSON `divergences` array gives the first differing step per file and each device’s status.
+A step that never ran is `not_reached`, or `skipped` for a filtered flow. Its duration is zero.
+Comparisons disable automatic retries. For example, put both Lakeside apps on the listing in
+English, with the local success scenario and confirmation off. Use the IDs from `tether devices`.
+
+```sh
+tether flow run Tools/LakesideDemo/checkout.yaml --device "$IOS" --device "$ANDROID" --each-device --json
+```
+
+Repeat with both apps reset to the listing and only Android set to reject. The check for
+**View trip** fails on Android. Inspect that device and its private failure folder before
+doing anything else. Reset just that fixture to success, then run from step one.
+
+```sh
+tether flow run Tools/LakesideDemo/checkout.yaml --device "$ANDROID" --rerun-failed "$FAILURE_DIR/failure.json" --after-reset --json
+```
+
+The reset flag is your confirmation. Tether never resets the app for you. One product failure
+permits one attempt on the same running host, unchanged device and file. A started attempt
+uses up that choice even if the connection drops. The new report links to the original failure.
+Keep both reports private. Flows with private inputs, variables, launch defaults, explicit
+typing mode or data clearing need a fresh review and cannot use this shortcut.
 
 ## Run on a fleet
 

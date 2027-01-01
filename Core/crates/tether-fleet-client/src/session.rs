@@ -9,6 +9,9 @@ pub enum Mode {
 }
 
 pub trait LocalSession: Send {
+    fn instance(&self) -> Option<&str> {
+        None
+    }
     fn require(&self, name: &str) -> Result<(), Failure>;
     fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure>;
     fn hang_up_handle(&self) -> Option<std::os::unix::net::UnixStream>;

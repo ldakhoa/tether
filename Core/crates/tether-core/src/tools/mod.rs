@@ -209,6 +209,8 @@ impl HostPaths {
 
 /// What every connection of one server shares.
 pub struct ToolHost {
+    /// Per-host nonce. A restarted server must never inherit a local comparison.
+    pub(crate) instance: uuid::Uuid,
     pub registry: DeviceRegistry,
     pub approvals: Arc<dyn ApprovalProvider>,
     pub handoff: Option<Arc<dyn HandoffProvider>>,
@@ -314,6 +316,7 @@ impl ToolHost {
             crate::identity::AppIdentity::release().reviews_folder(&paths.home),
         );
         Self {
+            instance: uuid::Uuid::new_v4(),
             registry,
             approvals,
             handoff: None,

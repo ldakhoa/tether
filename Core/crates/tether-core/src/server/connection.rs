@@ -230,6 +230,7 @@ pub fn mcp_tool(tool: Tool) -> rmcp::model::Tool {
             | Tool::LaunchApp
             | Tool::Batch
             | Tool::RunSteps
+            | Tool::RunOnDevices
             | Tool::GetAlert
     ) {
         let mut meta = rmcp::model::MetaObject::new();
@@ -279,6 +280,10 @@ impl ServerHandler for Connection {
         )?;
         context.peer.set_peer_info(request);
         result.instructions = Some(self.instructions());
+        result.meta.get_or_insert_with(Default::default).insert(
+            "dev.tether/host".into(),
+            self.session.host().instance.to_string().into(),
+        );
         Ok(result)
     }
 

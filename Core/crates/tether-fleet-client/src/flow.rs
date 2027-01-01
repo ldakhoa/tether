@@ -1,3 +1,4 @@
+mod comparison;
 mod fleet;
 mod format;
 mod import;
@@ -263,6 +264,19 @@ pub const OPTIONS: &[Opt] = &[
         "Distribute files over 1 to 16 free fleet devices. Requires --build or --platform.",
     ),
     Opt::value(
+        "rerun-failed",
+        "failure.json",
+        "Repeat a failed comparison from step one on its exact --device after resetting the fixture.",
+    ),
+    Opt::flag(
+        "after-reset",
+        "Confirm that you reset the failed device for --rerun-failed.",
+    ),
+    Opt::flag(
+        "each-device",
+        "Run every file on every --device, at the same time, instead of sharing the files out between them. Not with --hub.",
+    ),
+    Opt::value(
         "service-tier",
         "stock|lean|slim",
         "Choose services for this fleet run (iOS/iPadOS 18.5+, and Android emulators whose Mac offers it). Restarts a running device if its profile differs.",
@@ -354,6 +368,7 @@ pub const OPTIONS: &[Opt] = &[
 pub fn validate(parsed: &Parsed) -> Result<(), String> {
     import::Promotion::validate(parsed)?;
     let mode = parsed.positionals.first().map(String::as_str);
+    comparison::validate(parsed, mode)?;
     if mode == Some("schema") {
         let options = OPTIONS
             .iter()
@@ -411,6 +426,15 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
             || !matches!(typing, "auto" | "direct" | "keys"))
     {
         return Err("use --typing once with flow run, as auto, direct or keys".into());
+    }
+    if parsed.has("each-device")
+        && (mode != Some("run")
+            || parsed.value("hub").is_some()
+            || parsed.values("device").len() < 2)
+    {
+        return Err(
+            "use --each-device with flow run and two or more --device, without --hub".into(),
+        );
     }
     if parsed.has("share-video") && (mode != Some("run") || parsed.has("no-record")) {
         return Err("--share-video requires flow run with fleet reporting".into());
@@ -542,7 +566,16 @@ pub fn run(
     let (defaults_files, flow_paths): (Vec<&String>, Vec<&String>) = parsed.positionals[1..]
         .iter()
         .partition(|path| launch_defaults::is_defaults_file(path));
-    let paths: Vec<String> = flow_paths.into_iter().cloned().collect();
+    // Files go to the devices in turn, so a file named once per device in a row reaches each.
+    let copies = if parsed.has("each-device") {
+        parsed.values("device").len()
+    } else {
+        1
+    };
+    let paths: Vec<String> = flow_paths
+        .into_iter()
+        .flat_map(|path| std::iter::repeat_n(path.clone(), copies))
+        .collect();
     let paths = &paths[..];
     let setup_error = |index: Option<usize>, message: String| {
         let mut cases: Vec<_> = paths.iter().map(|path| Case::skipped(path)).collect();
@@ -619,9 +652,20 @@ pub fn run(
     let launch = fleet.as_ref().and_then(fleet::Fleet::bundle);
     let mut flows = Vec::new();
     let mut secrets = Bindings::new();
+    // Each target must see precisely the same reviewed source, even if the file changes.
+    let mut source = String::new();
     for (index, path) in paths.iter().enumerate() {
         let input = match &mut promotion {
             Some(promotion) => promotion.parse(fleet.as_ref()),
+            None if copies > 1 => {
+                if index % copies == 0 {
+                    source = match std::fs::read_to_string(path) {
+                        Ok(text) => text,
+                        Err(error) => return setup_error(Some(index), error.to_string()),
+                    };
+                }
+                Flow::parse(path, &source, &variables)
+            }
             None => Flow::read(path, &variables, launch),
         };
         match input {
@@ -705,6 +749,9 @@ pub fn run(
                     .is_some_and(|defaults| defaults.has_environment())
                 || flow.steps.iter().any(|step| step.secret().is_some())
         });
+    if let Err(error) = comparison::prepare(parsed, &flows, &mut cases, private) {
+        return setup_error(None, error);
+    }
     let reporting = if fleet.is_some() {
         // Nothing of a run with retention none reaches the hub.
         run_token.filter(|_| !parsed.has("no-record") && parsed.value("retention").is_none())
@@ -779,6 +826,7 @@ pub fn run(
                     .unwrap_or(crate::defaults::ARTIFACTS_FOLDER),
             ),
             devices: parsed.values("device"),
+            each_device: parsed.has("each-device"),
             stop: stop.as_ref(),
         };
         if let Some(fleet) = fleet {
@@ -786,6 +834,9 @@ pub fn run(
         } else {
             runner::execute(&flows, &mut cases, globals, options, &mut recording);
         }
+    }
+    for (case, flow) in cases.iter_mut().zip(&flows) {
+        case.complete_steps(flow);
     }
     report::finish_run(&cases, globals.json, parsed, recording, promotion)
 }

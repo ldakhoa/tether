@@ -136,6 +136,23 @@ impl Command {
         }
     }
 
+    /// Whether the command names an element by a ref, which means something on one device only.
+    pub fn names_a_ref(&self) -> bool {
+        matches!(
+            self,
+            Self::Tap(Target::Ref(_))
+                | Self::Fill(Target::Ref(_), _)
+                | Self::Wait {
+                    target: Target::Ref(_),
+                    ..
+                }
+                | Self::Scroll {
+                    until: Some(Target::Ref(_)),
+                    ..
+                }
+        )
+    }
+
     /// The element that must be on the screen, enabled, for the command to make sense there:
     /// what `tap` and `fill` act on. `scroll … until` and `wait` name what they look for, which
     /// need not be there yet.

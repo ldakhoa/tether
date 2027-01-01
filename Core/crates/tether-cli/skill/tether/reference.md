@@ -416,6 +416,16 @@ paired devices. See the tool's README for private mobile access and direct HTML 
   refs for that device fail with
   stale_ref. Call `describe_ui` again when the device is back. If no call was refused or
   withheld, earlier refs can still work.
+- `run_on_devices`: `devices`* (2 to 8 objects, each with `device`*, an id or name, and optionally
+  `commands` of its own), `commands` (for every device without its own). Runs `run_steps` commands
+  on all the devices at the same time. Each device's run is a `run_steps` call: the same commands,
+  approvals, page checks and rules for a device a person holds. Before anything is sent, every line
+  for every device is read and every device is looked up, so a line that is not a command, a device
+  that is missing, shut down or named twice, or a ref in the shared commands refuses the whole call.
+  After that the devices do not wait for each other, and one that stops or fails does not end the
+  others. The first block has a line per device with how its run ended; then comes a block per
+  device with what `run_steps` returns, screen and refs included. The result is an error when the
+  run of any device failed. Read each device's line, and never repeat commands that ran.
 - `run_goal`: `goal`* (what to do, in words; say what to report back, and name what a slow step
   ends on: the model may wait only for what the goal or a screen names), `app` (launched first),
   `max_steps` (the most replies the model may write, 1 to 40, default 15), `save` (an absolute
@@ -803,7 +813,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether views`, `tether views tree [--root id] [--depth n]`, `tether views attributes <id>`, `tether views image [id…] [-o file]`, `tether views find [--class c] [--text t]`, `tether views modify <id> <attribute> <value>` (each takes `--bundle-id`) | `lookin_status`, `lookin_hierarchy`, `lookin_view_attributes`, `lookin_view_image`, `lookin_find_views`, `lookin_modify_view` |
 | `tether builds [--scheme s] [--project p] [--since 7d] [--result r] [--limit n]` | `build_history` |
 | `tether batch <file.json \| ->` | `batch` |
-| `tether steps <file \| ->`, `tether steps --text <commands>` | `run_steps` |
+| `tether steps <file \| ->`, `tether steps --text <commands>` | `run_steps`; with `--device` given 2 to 8 times, `run_on_devices` |
 | `tether goal <goal> [--app a] [--max-steps n] [--save file] [--agent claude-code\|codex\|antigravity]` | `run_goal` |
 | `tether unlock --device <device>` | `unlock_device` |
 | `tether unlock --device <device> --enter`, `--remember` or `--remember-without-touch-id` | `unlock_device` with `enter`; the person types the passcode in this terminal |
@@ -1238,6 +1248,10 @@ ID. It does not offer the fleet report tools. Respect the person's holds and app
 executes the selected files through the same tools. Use `--include-tags`, `--exclude-tags`,
 `--within <seconds>`, `--var NAME=value` for non-secret values, `--secret NAME` to allow a private
 input from the environment, `--json` for step results and `--junit <path>` for a CI report.
+Repeating `--device` distributes files. With `--each-device`, each target gets every file.
+Check `divergences` and step status. After the person resets the failed fixture, rerun only
+that product failure with the original file, `--device <exact-id> --rerun-failed <failure.json> --after-reset`.
+Do not retry uncertain input or change targets after a restart.
 Flow exit codes are 0 for success, 1 for product failures and 2 for other failures. The failure
 artifacts can include private screenshots. Never publish them without permission.
 

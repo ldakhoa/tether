@@ -19,6 +19,7 @@ use super::tether_app::TetherCall;
 use super::watch::WatchRuns;
 use super::{Content, STOPPED_AT_LIMIT, Tool, ToolFailure, ToolHost, ToolOutput, steps};
 
+mod device_runs;
 mod goal_runner;
 #[cfg(test)]
 mod lease_tests;
@@ -1573,6 +1574,7 @@ impl ToolSession {
                 self.batch(steps, device, *return_ui, work.as_ref()).await
             }
             ToolCall::RunSteps { lines } => self.run_steps(lines, device, &context).await,
+            ToolCall::RunOnDevices { runs } => self.run_on_devices(runs).await,
             ToolCall::RunGoal {
                 goal,
                 app,

@@ -131,6 +131,8 @@ pub struct Options<'a> {
     pub secrets: &'a Bindings,
     pub artifacts: &'a Path,
     pub devices: &'a [String],
+    /// Every file runs on every local device, so each result names its own.
+    pub each_device: bool,
     /// Ends a run on local devices early. A fleet has its own.
     pub stop: Option<&'a CancellationToken>,
 }
@@ -163,10 +165,36 @@ pub fn execute(
         .into_iter()
         .map(|runner| (runner, Vec::new()))
         .collect();
+    let names: Vec<String> = queues
+        .iter()
+        .map(|(runner, _)| {
+            let device = &runner.driver.device;
+            let shared = |(other, _): &&(Runner<'_>, _)| other.driver.device.name == device.name;
+            if queues.iter().filter(shared).count() > 1 {
+                format!("{} ({})", device.name, device.id)
+            } else {
+                device.name.clone()
+            }
+        })
+        .collect();
+    for (index, case) in cases.iter_mut().enumerate() {
+        let slot = index % queues.len();
+        let driver = &queues[slot].0.driver;
+        if options.each_device || case.original.is_some() || options.devices.len() == 1 {
+            case.device = Some(names[slot].clone());
+        }
+        if let Err(message) =
+            super::comparison::bind(case, &driver.device, driver.session.instance())
+        {
+            case.fail(Problem::environment(message));
+            recording.result(index, case, None, None);
+            return;
+        }
+    }
     let mut slot = 0;
     for (index, (flow, case)) in flows.iter().zip(cases).enumerate() {
         queues[slot].1.push((index, flow, case));
-        if !flow.skip {
+        if options.each_device || !flow.skip {
             slot = (slot + 1) % queues.len();
         }
     }
@@ -511,6 +539,7 @@ impl<Control: Driver> Runner<'_, Control> {
             None
         };
         self.finish_network(case);
+        case.complete_steps(flow);
         if case.problem.is_some() {
             case.save_failure(artifacts, index, screenshot.as_ref());
         }
@@ -570,15 +599,22 @@ impl<'a> Runner<'a> {
             }
             targets.push(device);
         }
+        let instance = session.instance().map(str::to_owned);
         let mut first = Some(session);
         targets
             .into_iter()
             .take(selected)
             .map(|device| {
-                let session = match first.take() {
+                let mut session = match first.take() {
                     Some(session) => session,
                     None => connect(Mode::Additional).map_err(|failure| failure.message)?,
                 };
+                if (run.each_device || run.devices.len() > 1)
+                    && (instance.as_deref() != session.instance()
+                        || Self::select(&Self::devices(&mut session)?, Some(&device.id))? != device)
+                {
+                    return Err("Host or device changed before starting. No steps ran.".into());
+                }
                 if clearing {
                     session
                         .require(Tool::ClearAppData.name())

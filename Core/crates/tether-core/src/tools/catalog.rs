@@ -75,6 +75,7 @@ pub enum Tool {
     UnlockDevice,
     Batch,
     RunSteps,
+    RunOnDevices,
     RunGoal,
     LookinStatus,
     LookinHierarchy,
@@ -185,7 +186,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 162] = [
+    pub const ALL: [Self; 163] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -252,6 +253,7 @@ impl Tool {
         Self::UnlockDevice,
         Self::Batch,
         Self::RunSteps,
+        Self::RunOnDevices,
         Self::RunGoal,
         Self::LookinStatus,
         Self::LookinHierarchy,
@@ -467,6 +469,7 @@ impl Tool {
             Self::UnlockDevice => "unlock_device",
             Self::Batch => "batch",
             Self::RunSteps => "run_steps",
+            Self::RunOnDevices => "run_on_devices",
             Self::RunGoal => "run_goal",
             Self::LookinStatus => "lookin_status",
             Self::LookinHierarchy => "lookin_hierarchy",
@@ -890,6 +893,7 @@ impl Tool {
             Self::UnlockDevice => super::unlock::TITLE,
             Self::Batch => "Batch",
             Self::RunSteps => "Run steps",
+            Self::RunOnDevices => "Run on devices",
             Self::RunGoal => "Run goal",
             Self::LookinStatus => "View inspection status",
             Self::LookinHierarchy => "View hierarchy",
@@ -1146,6 +1150,9 @@ impl Tool {
             }
             Self::RunSteps => {
                 "Run text commands, one per line, on one device, each as a call of its tool: tap <target>, fill <target> \"<text>\", type \"<text>\", back, hide_keyboard, scroll <down|up|left|right> [until <target>], wait <target> [value \"<text>\"] [gone], alert <accept|dismiss|\"label\">, launch \"<bundle id or name>\". A target is #identifier, @eN or a \"label\". Write the commands for the screen you see: the run stops when a command other than back or launch leaves that page, or when the next tap or fill finds its element missing or disabled, and a failed command stops it. wait <target> names something the next page shows: it also runs after a command that left the page, and the commands after it run on the page it ends on. Wait only for what you have seen on this device, because a wait that times out fails the run; the result shows every value, so no wait is needed to check one. Use wait … gone only for something known to disappear, such as a spinner. Returns a line per command, the text of pages it passed, and the screen with refs."
+            }
+            Self::RunOnDevices => {
+                "Run text commands on 2 to 8 booted devices at the same time, and get each one's result and screen with refs in one answer. Use it whenever the person names several devices or platforms, or all of them (\"log in on iOS and Android\", \"try this on every simulator\"), instead of doing one device after the other. The commands are those of run_steps, with the same approvals and page checks on each device. Give commands once for every device, and a device its own commands where its app id, labels or identifiers differ, as they often do between iOS and Android. A ref belongs to one device's screen, so it goes only in that device's own commands. To see the screens first, launch the app with it: launch \"<bundle id or name>\". A device that stops or fails does not end the others. Go on from the screen each one returns, and never repeat commands that ran."
             }
             Self::RunGoal => {
                 "Give a small model a goal on one device. It uses run_steps commands and returns a status (done, handoff, step_limit, failed, declined, taken or model_error), the answer, commands and final screen with refs. After done you also get text for replay with run_steps. With app, launches it first. Each command has the same approvals, activity and page checks as run_steps. Use it for unfamiliar screens. Use run_steps for known actions. Include the account, values to type and what to report. The model runs in your own command-line program on your subscription, so the text of each screen goes to its vendor. The goal has ten minutes from taking the device turn. On timeout there is no screen. Check what ran before continuing and never repeat uncertain input."
@@ -2640,6 +2647,34 @@ impl Tool {
                 )])),
                 &["commands"],
             ),
+            Self::RunOnDevices => object(
+                props(&[
+                    (
+                        "devices",
+                        json!({
+                            "type": "array",
+                            "description": "The devices to run on, 2 to 8, each once.",
+                            "minItems": 2,
+                            "maxItems": 8,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "device": string("Id or name of a booted device from list_devices."),
+                                    "commands": string("This device's own commands, used instead of the shared ones."),
+                                },
+                                "required": ["device"],
+                            },
+                        }),
+                    ),
+                    (
+                        "commands",
+                        string(
+                            "The commands for every device without its own, one per line as in run_steps, such as:\nlaunch \"com.example.Notes\"\nfill #email \"someone@example.com\"\ntap \"Sign In\"\nEvery line for every device is read first: if one is not a command, nothing runs.",
+                        ),
+                    ),
+                ]),
+                &["devices"],
+            ),
             Self::RunGoal => object(
                 with_device(props(&[
                     (
@@ -2835,13 +2870,13 @@ fn array(items: Value, description: &str) -> Value {
 /// this text, so it holds the advice an agent needs first and leaves out what the tool names and
 /// descriptions already say.
 pub fn instructions() -> &'static str {
-    "Tether controls iOS devices and simulators and Android emulators. With several booted, pass device (see list_devices). Coordinates are display points from the top left.\n\
+    "Tether controls iOS devices and simulators and Android emulators. With several booted, pass device (see list_devices); for a task on several (iOS and Android), use run_on_devices. Coordinates are display points from the top left.\n\
      \n\
      Find controls with describe_ui with refs=true and interactive_only=true, and tap by ref. Refs go stale, so refresh them. A label or identifier you have already seen works too. For one ambiguous control use tap with intent; on a handoff, inspect fresh refs and clarify or replan.\n\
      \n\
      An action with return_ui=true returns the next screen with fresh refs, so do not call describe_ui again. Use wait_for only for something already seen or documented: the tapped control's new value or state, or that control being gone. If the next screen is unknown, use return_ui without wait_for and read what came back. Never guess labels or identifiers of screens you have not seen. A timeout can follow a delivered action: read the screen it returns and never repeat the action blindly.\n\
      \n\
-     Make few calls. Put known steps in one batch: {\"steps\": [{\"tool\": \"tap\", \"arguments\": {\"ref\": \"@e2\"}}], \"return_ui\": true} (when for a step that may not apply, repeat_until for repeats). Use fill for forms. Take a screenshot only when the elements do not answer the question.\n\
+     Make few calls. Put known steps in one batch: {\"steps\": [{\"tool\": \"tap\", \"arguments\": {\"ref\": \"@e2\"}}], \"return_ui\": true}. Use fill for forms. Take a screenshot only when the elements do not answer the question.\n\
      \n\
      Sign in with an account the task gives you. For other sign-ins, purchases, Face ID, a captcha or needs_person, call request_user and wait. Unlock with unlock_device. Read prompts with get_alert and answer with handle_alert. For web content on a simulator, find a tap point with inspect_webview_element; page JavaScript needs approval.\n\
      \n\

@@ -142,6 +142,7 @@ Ask your agent to reproduce a checkout bug. Watch each tap in the mirror and fol
 - **Mark up the screen.** Pin a note to a button and send your agent the screenshot with the exact element highlighted.
 - **Debug beside the mirror.** Inspect requests, logs and crashes as you reproduce a problem.
 - **Test different layouts.** Change text size, fold an iPhone Duo simulator or inspect a view in 3D.
+- **Use several devices at once.** Ask your agent to log in on iOS and Android. It runs the steps on both at the same time.
 - **Repeat a test.** Use the `tether` CLI to build your app, tap by label and save a screenshot in CI.
 - **Check a remote build.** Control devices on a cloud Mac from your browser without rebuilding the app locally.
 - **Preview SwiftUI without a Mac.** Ask Claude Code or Codex in the cloud to open your app in Tether, then tap, type and fold it in a browser. In Claude Code and on your own Linux computer, each edit loads into the running app. [Set it up once](Tools/tether-preview/README.md)

@@ -1,0 +1,6 @@
+name: Reserve a stay
+steps:
+  - visible: {id: reserve}
+  - tap: {id: reserve}
+  - visible: {label: View trip, exact: true, within: 3}
+  - visible: {id: outcome_action}

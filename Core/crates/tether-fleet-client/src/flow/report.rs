@@ -40,11 +40,15 @@ pub(super) struct Attempt {
 
 #[derive(Serialize)]
 pub struct Case {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) comparison: Option<super::comparison::Target>,
+    #[serde(skip)]
+    pub(super) original: Option<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) attempts: Vec<Attempt>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     flaky: bool,
-    file: String,
+    pub(super) file: String,
     name: String,
     pub status: &'static str,
     pub duration_ms: u128,
@@ -79,6 +83,8 @@ impl Case {
 
     pub fn skipped(path: &str) -> Self {
         Self {
+            comparison: None,
+            original: None,
             attempts: Vec::new(),
             flaky: false,
             file: path.into(),
@@ -173,6 +179,20 @@ impl Case {
             problem.message = format!("step {number} ({}): {}", step.name, problem.message);
         }
         self.problem = Some(problem);
+    }
+
+    pub(super) fn complete_steps(&mut self, flow: &Flow) {
+        if self.comparison.is_some() {
+            for step in &flow.steps[self.steps.len()..] {
+                self.steps.push(StepResult {
+                    name: step.name.clone(),
+                    duration_ms: 0,
+                    status: if flow.skip { "skipped" } else { "not_reached" },
+                    evidence: Evidence::default(),
+                    note: None,
+                });
+            }
+        }
     }
 
     pub fn save_failure(&mut self, root: &Path, index: usize, screenshot: Option<&Value>) {
@@ -576,8 +596,12 @@ pub(super) fn finish_run(
             }
         }
     }
+    let divergences = super::comparison::differences(cases, parsed);
     if as_json {
         let mut report = json!({"flows":cases, "exit_code":code});
+        if parsed.has("each-device") {
+            report["divergences"] = json!(divergences);
+        }
         if let Some(path) = promoted {
             report["promoted"] = json!(path);
         }
@@ -602,6 +626,12 @@ pub(super) fn finish_run(
         }
         render::print_json(&report);
     } else {
+        for difference in divergences {
+            println!(
+                "{} first differs at step {} ({})",
+                difference.file, difference.step, difference.name
+            );
+        }
         for case in cases {
             if let Some(device) = &case.device {
                 print!("[{device}] ");
@@ -611,6 +641,17 @@ pub(super) fn finish_run(
                 if case.flaky { "flaky" } else { case.status },
                 case.name
             );
+            if case.comparison.is_some() {
+                for (i, step) in case.steps.iter().enumerate() {
+                    println!(
+                        "  {}. {} — {} ({} ms)",
+                        i + 1,
+                        step.name,
+                        step.status,
+                        step.duration_ms
+                    );
+                }
+            }
             for (index, attempt) in case.attempts.iter().enumerate() {
                 eprintln!(
                     "  Attempt {}: {} ({} ms)",
