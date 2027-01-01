@@ -9,7 +9,7 @@ const run = promisify(execFile)
 
 // A new emulator can reuse the console port of a guest that just retired.
 // Never resume the comparison on another boot, even if the old port returns.
-export function pinEmulator({ pid, port }, find) {
+export function pinEmulator({ pid, port }, find, name = 'dashboard') {
     let lost
     return () => {
         if (!lost) {
@@ -18,7 +18,7 @@ export function pinEmulator({ pid, port }, find) {
             if (current && current.pid === pid && current.port === port) return current
             lost = current ? 'replaced' : 'missing'
         }
-        throw Error('dashboard emulator ' + lost)
+        throw Error(name + ' emulator ' + lost)
     }
 }
 
@@ -165,7 +165,10 @@ export async function dashboard({ origin, password, until, readDevice, decode, r
         const settled = async (label, seconds, home, moved) => {
             const values = pair => pair ? pair.map(n => n.toFixed(1)).join(', ') : 'n/a'
             let result, previous, complete = 0, matching = 0, last = 'no pair'
+            let alone = 0, movementAlone
             const reads = new Map()
+            const report = () => readSummary(reads) +
+                (alone ? `, browser alone ${alone}, last movement ${movementAlone}` : '')
             try {
                 result = await observe(label, seconds, async remaining => {
                     const read = (name, work) => sample(reads, remaining, name, work)
@@ -179,9 +182,18 @@ export async function dashboard({ origin, password, until, readDevice, decode, r
                         capture(),
                         read('browser read', () => request('/element/' + canvas[element] + '/screenshot', undefined, 'GET', remaining())),
                     ])
-                    if (!device || !png) return
+                    if (!png || (!device && !home)) return
                     const shown = await read('browser decode', () => decode(Buffer.from(png, 'base64'), 'png', remaining))
                     if (!shown) return
+                    if (!device) {
+                        // Chrome may have settled since the last pair. A browser
+                        // sample alone never confirms movement or permits input.
+                        const change = compare(shown, home.shown).apart.toFixed(1)
+                        remaining()
+                        movementAlone = change
+                        alone++
+                        return
+                    }
                     const { apart, spread } = compare(shown, device)
                     const contrast = Math.min(spread, compare(device, shown).spread)
                     const changes = from => [compare(device, from.device).apart, compare(shown, from.shown).apart]
@@ -204,9 +216,9 @@ export async function dashboard({ origin, password, until, readDevice, decode, r
                 let target = 'guest present'
                 try { guest() } catch { target = 'guest lost' }
                 throw Error(`${label} took more than ${seconds} s (${complete} complete, ${matching} matching, ` +
-                    `last ${last}, ${target}, ${readSummary(reads)})`)
+                    `last ${last}, ${target}, ${report()})`)
             }
-            if ([...reads.values()].some(r => r.failed)) say(`Recovered ${label} (${readSummary(reads)})`)
+            if ([...reads.values()].some(r => r.failed)) say(`Recovered ${label} (${report()})`)
             return result
         }
         const home = await settled('the same launcher in the browser and Android', 25)

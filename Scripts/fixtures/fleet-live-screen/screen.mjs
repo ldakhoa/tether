@@ -75,6 +75,24 @@ export function rawAndroid(bytes) {
     return { input, pixels: bytes.subarray(16) }
 }
 
+// A missing target and a guest command failure can have similar lengths.
+// Match the entire diagnostic for this serial without copying it into a report.
+function captureStage(args, failure) {
+    if (failure.killed || failure.code !== 1 || failure.stdout?.length !== 0 || failure.stderr?.length > 128) {
+        return 'adb'
+    }
+    const index = args.indexOf('-s')
+    const serial = args[index + 1]
+    if (index < 0 || !/^emulator-\d+$/.test(serial)) return 'adb'
+    const message = failure.stderr?.toString()
+    for (const source of ['adb', 'error']) {
+        if (message === `${source}: device '${serial}' not found\n`) return 'transport missing'
+        if (message === `${source}: device offline\n`) return 'transport offline'
+    }
+    if (/^Failed to take screenshot\. Status: -?\d+\nCapturing failed\.\n$/.test(message)) return 'screencap'
+    return 'adb'
+}
+
 // The binary shell uses separate stdout, stderr and exit status packets.
 // exec-out merges diagnostics into the pixels and loses the remote exit status.
 export async function readAndroid(adb, env, remaining) {
@@ -84,9 +102,10 @@ export async function readAndroid(adb, env, remaining) {
     try {
         output = await run(program, args, { env, encoding: 'buffer', maxBuffer: 1 << 26, timeout })
     } catch (failure) {
-        // An execFile error includes the command and its output. Keep only counts.
+        // An execFile error includes the command and its output. Keep only labels and counts.
         const status = failure.killed ? 'stopped' : Number.isInteger(failure.code) ? 'exit ' + failure.code : 'failed'
-        const error = captureError('adb', 'Android capture ' + status + ' (' + (failure.stdout?.length ?? 0) +
+        const stage = captureStage(args, failure)
+        const error = captureError(stage, 'Android capture ' + status + ' (' + (failure.stdout?.length ?? 0) +
             ' bytes of output, ' + (failure.stderr?.length ?? 0) + ' bytes of diagnostics)')
         error.killed = failure.killed
         throw error
