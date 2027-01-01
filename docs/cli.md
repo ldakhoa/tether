@@ -225,7 +225,8 @@ hinge timeline editor in **Device → Posture**.
 `--save-script` appends the successful call and its arguments as plain text. Potentially sensitive
 input also needs `--save-script-input`. Leave recording off for secrets. Choose the device when
 replaying and use labels or identifiers that will still be valid. Replay asks for the usual
-approvals and stops at the first failure. Only replay files you trust.
+approvals and stops at the first failure. Only replay files you trust. Steps for several devices
+cannot be saved: save them with one `--device` and replay the script on each device.
 
 For an interactive client, `tether replay - --stream` keeps one session open. Send one
 complete tool call per line. Each newline commits that step, and the CLI flushes one JSON

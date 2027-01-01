@@ -30,7 +30,7 @@ pub(crate) const REPLAY: Cmd = Cmd {
   {"tool":"tap","arguments":{"label":"Sign In"}}
   {"tool":"press_button","arguments":{"button":"home"}}
 
-Use names from `tether tools`. Omit arguments for a tool that takes none. Give the device at replay time with --device or TETHER_DEVICE. Use - to read standard input. Scripts can be up to 16 MiB. Each step goes through normal approval. --json prints an array of tool results.
+Use names from `tether tools`. Omit arguments for a tool that takes none. Give the device at replay time with --device or TETHER_DEVICE. A run_on_devices step names its own devices, so neither can be used with it. Use - to read standard input. Scripts can be up to 16 MiB. Each step goes through normal approval. --json prints an array of tool results.
 
 With replay - --stream, send one complete JSON object followed by a newline per step. Each line runs before reading the next, with the same session and approvals. Output is always JSON Lines. Earlier steps can already have run when a later line fails. An unterminated line is rejected.
 
@@ -152,6 +152,12 @@ fn sensitive(arguments: &Map<String, Value>) -> bool {
     })
 }
 
+/// Whether the tool's own arguments say which devices it acts on, so that the one device chosen
+/// for a replay cannot apply to it.
+fn names_its_devices(tool: &str) -> bool {
+    Tool::from_name(tool) == Some(Tool::RunOnDevices)
+}
+
 pub(crate) struct Recording<'a> {
     path: &'a str,
     file: Option<File>,
@@ -167,6 +173,12 @@ impl<'a> Recording<'a> {
         let Some(path) = parsed.value("save-script") else {
             return Ok(None);
         };
+        if names_its_devices(name) {
+            return Err(Failure::new(
+                exit::USAGE,
+                "--save-script cannot save a call that runs on several devices, because a script leaves the device to replay. Save the steps with one --device, then replay the script on each device.",
+            ));
+        }
         if !parsed.has("save-script-input") && sensitive(arguments) {
             return Err(Failure::new(
                 exit::USAGE,
@@ -348,6 +360,15 @@ fn prepare_step(
     let schema = session
         .require(&step.tool)
         .map_err(|failure| Failure::new(failure.code, format!("{context}: {}", failure.message)))?;
+    if device.is_some() && names_its_devices(&step.tool) {
+        return Err(Failure::new(
+            exit::USAGE,
+            format!(
+                "{context} ({}) names its own devices, so --device and TETHER_DEVICE cannot choose one for it. Replay without them, or use run_steps in the script.",
+                step.tool
+            ),
+        ));
+    }
     if let Some(device) = device
         && has_property(schema, "device")
     {

@@ -875,7 +875,9 @@ even with `--overwrite`, an incomplete conversion leaves earlier YAML in place.
 
 `tether flow check <file.yaml>…` checks every file offline. `tether flow run <file.yaml>…` runs
 them in order on one booted device. Repeat `--device <id>` to distribute independent files across
-up to six distinct devices. Each file runs once. Use `--json` or `--junit <path>` for reports.
+up to six distinct devices, where each file runs once. Add `--each-device` to run every file on
+every `--device` instead, for the same test on iOS and Android (two to six devices, not with
+`--hub`). Use `--json` or `--junit <path>` for reports.
 Pass only environment names to `--secret <name>`, never private values. A product failure exits 1;
 otherwise a setup, device or reporting error exits 2.
 A file may use Tether's step names or the camel-case ones (`tapOn`, `inputText`, `openUrl`, …),
