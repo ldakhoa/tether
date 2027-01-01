@@ -70,13 +70,56 @@ def check_page(message, target, apk):
               return !!document.querySelector('#stage[data-live=true]:not([hidden]) #screen:not([hidden])');
             """)
             if not attempt:
-                script("""
+                if not script("""
+                  const stage = document.querySelector('#stage[data-live=true]:not([hidden])');
+                  const row = document.querySelector('button[data-device-id][aria-current=true]');
+                  if (!stage || row?.dataset.deviceId !== arguments[1]) return false;
+                  if (document.querySelector('#app-install-notice')) return false;
+                  // The page dismisses success after six seconds. Record the result in
+                  // Chrome before the next driver request crosses from WSL to Windows.
+                  window.tetherApkResult = 'waiting for drop';
+                  const observer = new MutationObserver(() => {
+                    const notice = document.querySelector('#app-install-notice p');
+                    if (!notice) return;
+                    const text = notice.textContent;
+                    if (notice.getAttribute('role') === 'alert') {
+                      // Keep page text, device names and host errors out of the logs.
+                      const reasons = [
+                        ['current operation', 'recipient busy'],
+                        ['select a running device', 'no selection'],
+                        ['open the receiving emulator', 'stream stopped'],
+                        ['turned off', 'installation unavailable'],
+                        ['install was refused', 'host refused or Android failed'],
+                        ['complete apk', 'upload chunks rejected'],
+                        ['valid app id', 'invalid manifest'],
+                        ['connection to tether was lost', 'disconnected']
+                      ];
+                      window.tetherApkResult = reasons.find(([word]) => text.toLowerCase().includes(word))?.[1]
+                        ?? 'upload refused';
+                    } else if (text.startsWith('Installed LakesideDemo.apk on ')) {
+                      window.tetherApkResult = 'installed';
+                    } else {
+                      window.tetherApkResult = text.startsWith('Installing ') ? 'installing' : 'uploading';
+                      return;
+                    }
+                    observer.disconnect();
+                  });
+                  observer.observe(document.body, {subtree:true, childList:true, characterData:true});
                   const transfer = new DataTransfer();
                   const data = Uint8Array.from(atob(arguments[0]), x => x.charCodeAt(0));
                   transfer.items.add(new File([data], 'LakesideDemo.apk'));
-                  document.querySelector('#stage').dispatchEvent(new DragEvent('drop',
+                  return !stage.dispatchEvent(new DragEvent('drop',
                     {bubbles:true, cancelable:true, dataTransfer:transfer}));
-                """, base64.b64encode(apk.read_bytes()).decode())
-                wait_for("browser install", "return document.body.innerText.includes('Installed LakesideDemo.apk on ')")
+                """, base64.b64encode(apk.read_bytes()).decode(), target):
+                    raise RuntimeError("Browser did not accept the drop on the selected live device")
+                for _ in range(180):
+                    result = script("return window.tetherApkResult")
+                    if result == "installed":
+                        break
+                    if result not in ("waiting for drop", "uploading", "installing"):
+                        raise RuntimeError(f"Browser install failed ({result})")
+                    time.sleep(0.5)
+                else:
+                    raise TimeoutError(f"Browser install timed out ({result})")
     finally:
         request(base, method="DELETE")

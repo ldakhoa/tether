@@ -99,6 +99,7 @@ jobs:
           name: standalone-programs
           path: ${{ runner.temp }}
       - name: Start a disposable distribution with nested virtualization
+        timeout-minutes: 15
         env:
           HOST: ${{ runner.environment }}
         run: |
@@ -107,16 +108,24 @@ jobs:
           wsl --set-default-version 2
           wsl --install --no-launch --distribution $env:DISTRO
           $PSNativeCommandUseErrorActionPreference = $true
+          wsl --version
+          wsl --list --verbose
+      - name: Unpack the Linux programs and prepare the WSL account
+        timeout-minutes: 15
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $root = '-d', $env:DISTRO, '-u', 'root', '--cd', $env:RUNNER_TEMP, '--exec'
           wsl @root mkdir /opt/standalone
           wsl @root tar -xzf standalone.tar.gz -C /opt/standalone --no-same-owner
           wsl @root bash /opt/standalone/Scripts/fixtures/fleet-windows-wsl/prepare.sh keeper
           wsl --terminate $env:DISTRO
-      - name: Check the same package with the SDK and state in WSL 2
+      - name: Install the Android SDK and check KVM inside WSL 2
+        timeout-minutes: 20
+        run: wsl -d $env:DISTRO --cd /opt/standalone --exec bash Scripts/fixtures/fleet-windows-wsl/sdk.sh
+      - name: Check the same package with Windows Chrome and Android in WSL 2
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $guest = '-d', $env:DISTRO, '--cd', '/opt/standalone', '--exec'
-          wsl @guest bash Scripts/fixtures/fleet-windows-wsl/sdk.sh
           $binary = Join-Path $env:CHROMEWEBDRIVER 'chromedriver.exe'
           $driver = Start-Process -FilePath $binary -ArgumentList '--port=48642' -PassThru -NoNewWindow
           try {
