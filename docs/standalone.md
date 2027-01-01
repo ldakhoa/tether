@@ -79,9 +79,13 @@ On Linux the build identity determines where saved reviews, their screenshots an
 files live. Debug and Release keep separate histories, even with the same home directory.
 The slot state directory does not change the build identity.
 
-Shutdown retains the slot’s data until the host exits. Stopping the host releases the
-private emulators. Restart with the same state folder and slot names to recover owned
-processes after a crash. Recovery requires proof of ownership. A fresh host issues new IDs.
+Shutdown retains the slot’s data until the host exits. If just the emulator exits,
+run `tether devices` and `tether boot "$ID"` to start the same slot with its apps.
+A command queued before the exit expires. Stopping the host releases the private
+emulators. After a host crash, restart with the same state folder and slot names to
+recover owned processes. A fresh host issues new IDs. If the prepared AVD folder or
+its pointer was replaced, cleanup leaves the files for inspection. Check the private
+slot folder before trying that slot again.
 Use `python3 Scripts/fixtures/standalone-linux/compare.py build/standalone-linux/bin` for
 a synthetic launcher check without KVM.
 

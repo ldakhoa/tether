@@ -67,6 +67,39 @@ def check(folder, binaries, apk):
             assert "com.example.lakeside" in apps
             return
 
+    def recover_exited_guest(host, device):
+        # Only this fixture's private right-hand guest. Pin the child before
+        # checking its parent, launch time and AVD so PID reuse is harmless.
+        if not apk or os.getenv("GITHUB_ACTIONS") != "true" or not device.startswith("TetherTest-Fleet-CI-"):
+            raise RuntimeError("Expected a disposable hosted emulator")
+        slot = folder / "state/android-right"
+        disk = slot / "avd" / (device + ".avd")
+        original = disk.stat()
+        marker = json.loads((slot / "markers" / ("emulator-" + device + ".json")).read_text())
+        child = marker["process"]
+        pid = child["pid"]
+        descriptor = os.pidfd_open(pid)
+        try:
+            proc = Path("/proc") / str(pid)
+            fields = (proc / "stat").read_text().rsplit(") ", 1)[1].split()
+            command = (proc / "cmdline").read_bytes().split(b"\0")
+            if (marker["name"] != device or host.poll() is not None or int(fields[1]) != host.pid
+                    or int(fields[19]) != child["started"] or b"-avd" not in command
+                    or command[command.index(b"-avd") + 1] != device.encode()):
+                raise RuntimeError("Cannot confirm the disposable emulator belongs to this test")
+            signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+            if not select.select([descriptor], [], [], 60)[0]:
+                raise TimeoutError("The disposable emulator did not exit")
+        finally:
+            os.close(descriptor)
+        # Each command starts a fresh client with no cached registration.
+        for action in ["boot", "shutdown", "boot"]:
+            call(action, device)
+            assert os.path.samestat(original, disk.stat())
+            if action == "boot":
+                verify_install(device)
+        print("Fresh boot, shutdown and boot recovered the exited emulator and its app", flush=True)
+
     def event(host, kind):
         deadline = time.monotonic() + 360
         while time.monotonic() < deadline:
@@ -330,6 +363,7 @@ def check(folder, binaries, apk):
                         check_failed_erase(other)
                         verify_install(other)
                         print("Unsupported erase restored the same Android emulator", flush=True)
+                        recover_exited_guest(host, other)
                         call("shutdown", other)
                 else:
                     compare()

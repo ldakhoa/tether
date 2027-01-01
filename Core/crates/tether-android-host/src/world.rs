@@ -27,8 +27,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+mod ownership;
 use crate::HostError;
 use crate::process::ProcessIdentity;
+pub(crate) use ownership::AvdFiles;
 
 /// The prefix of every virtual device a worker creates. Test runs on a shared machine use the
 /// `TetherTest-` form, which the repository's emulator scripts accept.
@@ -139,6 +141,8 @@ pub struct World {
     root: PathBuf,
     /// Holds the `flock`.
     lock: File,
+    // Retain the open files through ending, stuck and retried cleanup.
+    prepared: std::sync::Mutex<Option<std::sync::Arc<AvdFiles>>>,
 }
 
 impl Drop for World {
@@ -200,6 +204,7 @@ impl World {
         let world = Self {
             root: root.to_owned(),
             lock,
+            prepared: Default::default(),
         };
         let check = || {
             if !still_owned() {
@@ -446,9 +451,15 @@ impl World {
             )))
         } else {
             let folder = self.avd_home().join(format!("{name}.avd"));
-            crate::container::remove_left(&folder, name, check)
-                .and_then(|()| check())
-                .and_then(|()| self.delete_avd(name))
+            self.owner(name)
+                .and_then(|owner| {
+                    // A prepared emulator cannot become a container while we wait.
+                    if owner.is_none() {
+                        crate::container::remove_left(&folder, name, check)?;
+                    }
+                    check()?;
+                    self.delete_owned(name, owner)
+                })
                 .and_then(|()| match &marker {
                     Some(marker) => self.remove_marker(marker),
                     None => {
@@ -504,19 +515,41 @@ impl World {
                 "{name} is not a virtual device a worker made."
             )));
         }
+        self.delete_owned(name, self.owner(name)?)
+    }
+
+    fn delete_owned(&self, name: &str, owner: Option<ownership::Owner>) -> Result<(), HostError> {
         let folder = self.avd_home().join(format!("{name}.avd"));
+        let pointer = folder.with_extension("ini");
+        if let Some(expected) = &owner {
+            // Check both before touching either and check the pointer again
+            // after removing a potentially large disk image.
+            expected.check_pointer(&pointer)?;
+        }
         match fs::symlink_metadata(&folder) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                fs::remove_file(&folder)?;
+            Ok(meta) => {
+                if let Some(expected) = &owner {
+                    expected.check_folder(&folder)?;
+                }
+                if meta.is_dir() {
+                    fs::remove_dir_all(&folder)?;
+                } else {
+                    // A legacy symlink is unlinked without following it.
+                    fs::remove_file(&folder)?;
+                }
             }
-            Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&folder)?,
-            Ok(_) => fs::remove_file(&folder)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        match fs::remove_file(self.avd_home().join(format!("{name}.ini"))) {
+        if let Some(expected) = &owner {
+            expected.check_pointer(&pointer)?;
+        }
+        match fs::remove_file(&pointer) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
+        }
+        if owner.is_some() {
+            self.forget_avd(name)?;
         }
         for log in fs::read_dir(self.logs()).into_iter().flatten().flatten() {
             if log
