@@ -18,6 +18,49 @@ use crate::orientation::DeviceOrientation;
 use crate::settings::*;
 use crate::user_defaults::{DefaultsDomain, DomainContents, DomainKind};
 
+/// A clock for synchronous switch polling, scoped to the test on this thread.
+/// Reads and taps take no time unless the fake device advances the clock.
+pub mod switch_clock {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        static TIME: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+
+    pub fn paused<T>(run: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TIME.set(None);
+            }
+        }
+
+        assert!(TIME.get().is_none());
+        TIME.set(Some(Instant::now()));
+        let _reset = Reset;
+        run()
+    }
+
+    pub fn advance(duration: Duration) {
+        TIME.set(Some(
+            TIME.get().expect("pause the switch clock first") + duration,
+        ));
+    }
+
+    pub(crate) fn now() -> Instant {
+        TIME.get().unwrap_or_else(Instant::now)
+    }
+
+    pub(crate) fn sleep(duration: Duration) {
+        if TIME.get().is_some() {
+            advance(duration);
+        } else {
+            std::thread::sleep(duration);
+        }
+    }
+}
+
 /// A 1×1 PNG. The fake reports the sizes a real screenshot would have.
 pub const TINY_PNG: [u8; 68] = [
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
