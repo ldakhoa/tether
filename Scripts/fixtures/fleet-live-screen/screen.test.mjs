@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { checkDisplay, describeChanges, intervals, motion, scrollReport } from './timing.mjs'
-import { compare, jpegSize, picture, rawAndroid, readAndroid, Screen, units } from './screen.mjs'
+import { androidIssue, compare, jpegSize, picture, rawAndroid, readAndroid, Screen, units } from './screen.mjs'
 
 test('a raw Android capture has its own size and one complete array of pixels', () => {
     const pixels = Buffer.from(Array.from({ length: 24 }, (_, i) => i))
@@ -54,6 +54,31 @@ test('Android readback keeps binary output separate and requires one complete su
     const expired = new Error('expired before capture')
     await assert.rejects(read(frame, 0, () => { throw expired }), error => error === expired)
     assert.equal(calls, 6)
+})
+
+test('only an exact error for the selected Android transport identifies a missing emulator', async () => {
+    const missing = "adb: device 'emulator-5600' not found\n"
+    const guest = 'Failed to take screenshot. Status: -1\nCapturing failed.\n'
+    const cases = [
+        [missing, 'transport missing'], [missing.replace('adb:', 'error:'), 'transport missing'],
+        ['adb: device offline\n', 'transport offline'], [guest, 'screencap'],
+        [missing.replace('5600', '5602'), 'adb'], ['x'.repeat(missing.length), 'adb'],
+        [missing + 'private', 'adb'], [guest + 'private', 'adb'],
+        [missing, 'adb', 7], [missing, 'adb', 1, 'partial'],
+    ]
+    for (const [message, stage, status = 1, partial = ''] of cases) {
+        const command = (...args) => [process.execPath, '-e',
+            'process.stderr.write(process.env.NOTE); process.stdout.write(process.env.DATA);' +
+            'process.exitCode = Number(process.env.STATUS)', '--', '-s', 'emulator-5600', ...args]
+        const env = { NOTE: message, DATA: partial, STATUS: String(status) }
+        await assert.rejects(readAndroid(command, env, () => 5000), error => {
+            assert.equal(androidIssue(error).stage, stage)
+            assert.ok(error.message.includes(message.length + ' bytes of diagnostics'))
+            assert.doesNotMatch(error.message, /560[02]|private|partial|Status:|emulator|NOTE/)
+            assert.equal(error.cause, undefined)
+            return true
+        })
+    }
 })
 
 test('stopped Android capture discards partial stdout and preserves the deadline signal', async () => {
