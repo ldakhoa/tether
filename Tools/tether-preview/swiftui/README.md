@@ -28,6 +28,9 @@ Keep the runner on loopback. Use `--browser` on Tether's separate owner-only
 port so taps and animation run in the user's tab. Check the app inside
 Tether, then give the owner an **Open in Tether** link. Use Live on Desktop
 if no owner-only link is available or the user needs recording or 3D folding.
+The built-in runner takes no edits while the app runs. For hot reload,
+[set up Tether's compiler](#set-up-once) and run
+[`build.py watch`](#see-each-edit-in-the-running-app) with `--browser` instead.
 For other Linux environments, follow the steps below.
 
 These steps are for a coding agent on Linux that was asked to build an app and launch it on Tether.
