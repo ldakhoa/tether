@@ -164,6 +164,17 @@ impl Command {
     }
 }
 
+impl Command {
+    /// The command written out without the text it types, which may be a password.
+    pub(crate) fn without_typed_text(&self) -> String {
+        match self {
+            Self::Fill(target, _) => format!("fill {target} (text hidden)"),
+            Self::Type(_) => "type (text hidden)".into(),
+            _ => self.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for Command {
     /// The command written out again in its canonical form.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -225,7 +236,7 @@ pub fn parse(tool: &str, text: &str) -> Result<Vec<Line>, ToolFailure> {
             Ok(None) => {}
             Err(reason) => wrong.push(format!(
                 "line {number} ({}) {reason}",
-                quote(&shorten(raw.trim(), 60))
+                quote(&shown_line(raw, 60))
             )),
         }
     }
@@ -488,6 +499,17 @@ pub fn quote(text: &str) -> String {
     }
     quoted.push('"');
     quoted
+}
+
+/// A line that could not be read, as a refusal quotes it: without what follows `fill` or `type`,
+/// which may hold a password.
+pub(crate) fn shown_line(raw: &str, limit: usize) -> String {
+    let line = raw.trim();
+    let word = line.split_whitespace().next().unwrap_or_default();
+    if matches!(word.to_ascii_lowercase().as_str(), "fill" | "type") && word.len() < line.len() {
+        return format!("{word} …");
+    }
+    shorten(line, limit)
 }
 
 fn shorten(text: &str, limit: usize) -> String {

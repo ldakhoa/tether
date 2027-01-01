@@ -239,7 +239,7 @@ async fn fill_by_refs_types_into_both_fields_after_the_keyboard_moved_the_second
     assert_eq!(
         text,
         format!(
-            "Filled {email} TextField \"Email\" with \"ab\".\nFilled {password} SecureTextField \"Password\" with \"cd\"."
+            "Filled {email} TextField \"Email\" with \"ab\".\nFilled {password} SecureTextField \"Password\" with hidden text."
         )
     );
     assert_eq!(

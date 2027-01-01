@@ -290,7 +290,8 @@ The commands are `tap <target>`, `fill <target> "<text>"`, `type "<text>"`, `bac
 `alert <accept|dismiss|"button label">` and `launch "<bundle id or app name>"`. A target is
 `#identifier`, a ref such as `@e3` from the last screen read, or a `"quoted label"`; quoted text
 takes `\"`, `\\` and `\n`. Blank lines, Markdown fences and leading bullets or numbers are
-ignored. Every line is read before anything runs: one line that is not a command refuses the
+ignored. The result repeats the text of a `fill` or `type` only when it went into a field that is
+not for a password, and writes `(text hidden)` otherwise. Every line is read before anything runs: one line that is not a command refuses the
 whole text, and nothing is done. Each command runs as the tool it stands for, with that tool's
 approvals and its entry in the activity feed, and consecutive fills go out as one fill.
 
@@ -508,7 +509,9 @@ On iPhone and iPad simulators, `describe_ui` marks the focused text input with `
 For native fields with an identifier, `nonSecure` means Tether could also verify the complete
 text or confirm the field was empty. A missing trait is not permission to read the field.
 Secure text fields have the `secure` trait and no value. `fill` still replaces their contents
-unless you request `clear: false`.
+unless you request `clear: false`. Results never repeat what was typed into one: they say
+`hidden text` instead, also when the device does not tell which field took the text and a secure
+field is on the screen.
 
 The host keeps refs and diff baselines for up to 64 recently used devices. After a device
 is deleted, reset or dropped from that cache, run `tether elements --refs` again. The first

@@ -298,10 +298,9 @@ impl<'a> ReplyRun<'a> {
             Ok(None) => Ok(()),
             Err(reason) => {
                 self.stop_here();
-                let shown: String = raw.trim().chars().take(80).collect();
                 self.note = Some(format!(
                     "Line {number} of your reply ({}) {reason}; it and the lines after it did not run. Reply with commands only.",
-                    step_text::quote(&shown)
+                    step_text::quote(&step_text::shown_line(raw, 80))
                 ));
                 Ok(())
             }

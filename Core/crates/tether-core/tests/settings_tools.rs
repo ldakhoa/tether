@@ -937,6 +937,40 @@ async fn type_text_names_the_field_a_device_says_is_focused() {
 }
 
 #[tokio::test]
+async fn type_text_hides_what_may_have_gone_into_a_password_field() {
+    let h = Harness::new(vec![]);
+    let form = |focused: Option<&str>| {
+        let field = |role: &str, label: &str, y: f64| {
+            let field = UiElement::new(role, Rect::new(24.0, y, 354.0, 44.0)).label(label);
+            if focused == Some(label) {
+                field.traits(&["focused"])
+            } else {
+                field
+            }
+        };
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            field("TextField", "Email", 200.0),
+            field("SecureTextField", "Password", 270.0),
+        ])
+    };
+    h.phone().set_ui_tree(form(Some("Password")));
+    let text = h.text("type_text", json!({"text": "hunter2"})).await;
+    assert_eq!(text, "Typed hidden text into SecureTextField \"Password\".");
+
+    // The device does not say which field took the text, and it may be the password's.
+    h.phone().set_ui_tree(form(None));
+    let text = h.text("type_text", json!({"text": "hunter2"})).await;
+    assert!(
+        text.starts_with("Sent the keystrokes for hidden text, but no field's value changed"),
+        "{text}"
+    );
+
+    h.phone().set_ui_tree(form(Some("Email")));
+    let text = h.text("type_text", json!({"text": "ada"})).await;
+    assert_eq!(text, "Typed \"ada\" into TextField \"Email\".");
+}
+
+#[tokio::test]
 async fn type_text_confirms_from_the_screen_when_the_device_cannot_report_focus() {
     let h = Harness::new(vec![]);
     h.phone().set_ui_tree(form(false));

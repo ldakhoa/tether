@@ -300,6 +300,8 @@ paired devices. See the tool's README for private mobile access and direct HTML 
   They stop if the replacement requires a paste blocked by sync or a direct edit blocked
   by the app list or sandbox. Check the field after any later failure. Earlier fields in
   a `fill` may already have changed.
+  Like `type_text` and `run_steps`, it answers `hidden text` or `(text hidden)` in place of text
+  that went, or may have gone, into a password field. That is not an error; do not type it again.
 - `press_key`: `sequence` (up to 200 keys, e.g. `["cmd+a","delete","tab"]`) or `key` (return, escape, tab, space, delete, an arrow, home, end, pageup,
   pagedown or one character), `modifiers` (`shift`, `control`, `option`, `command`).
   `key: ime_action` takes no modifiers. It invokes the focused field's action on Android 11+

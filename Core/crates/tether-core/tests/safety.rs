@@ -282,7 +282,7 @@ async fn a_batch_step_that_types_is_masked_like_the_call() {
 }
 
 #[tokio::test]
-async fn a_failed_fill_keeps_the_typed_text_out_of_the_list_but_tells_the_agent() {
+async fn a_failed_fill_keeps_a_password_out_of_the_list_and_the_result() {
     let h = Harness::new(vec![]);
     let size = Size::new(402.0, 874.0);
     h.phone().set_ui_tree(
@@ -302,9 +302,10 @@ async fn a_failed_fill_keeps_the_typed_text_out_of_the_list_but_tells_the_agent(
         )
         .await
         .unwrap_err();
-    // The agent gets the whole failure, including what was filled before it.
+    // The agent gets the whole failure, with what was filled before it, but not the password.
     assert!(
-        matches!(&failure, ToolFailure::Failed(m) if m.contains("hunter2")),
+        matches!(&failure, ToolFailure::Failed(m)
+            if m.contains("Filled \"Password\" with hidden text.") && !m.contains("hunter2")),
         "{failure:?}"
     );
     let entry = h.feed.finished().last().unwrap().clone();

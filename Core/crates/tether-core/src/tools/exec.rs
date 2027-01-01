@@ -95,6 +95,9 @@ const GESTURE_ASK_INTERVAL: Duration = Duration::from_millis(250);
 pub(super) struct CallReport {
     /// What the call sent so far, as a receipt that names nothing read from the screen.
     sent: std::sync::Mutex<Option<String>>,
+    /// Which of a fill's fields, counted from 0, are known to take no secret: a caller may repeat
+    /// what was typed into these only. `type_text` has the one field 0.
+    plain_fields: std::sync::Mutex<std::collections::BTreeSet<usize>>,
     pub(super) before_input: OnceLock<String>,
     pub(super) withheld: OnceLock<String>,
     /// The sentence that ended the call when the device's holder refused it or its start partway,
@@ -109,6 +112,22 @@ pub(super) struct CallReport {
 }
 
 impl CallReport {
+    fn takes_plain_text(&self, field: usize) {
+        self.plain_fields
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(field);
+    }
+
+    /// Whether the text typed into this field may be repeated. Not when the call ended before it
+    /// found out what kind of field it is.
+    pub(super) fn may_repeat_text(&self, field: usize) -> bool {
+        self.plain_fields
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&field)
+    }
+
     pub(super) fn action(&self) -> Option<String> {
         self.sent_now().clone()
     }
@@ -2069,7 +2088,7 @@ impl Executor<'_> {
         let mut lines = Vec::new();
         for (index, field) in fields.iter().enumerate() {
             let result: Result<String, ToolFailure> = async {
-                let (point, name, needs_clear) = match &field.target {
+                let (point, name, needs_clear, secret) = match &field.target {
                     TapTarget::Ref(reference) => {
                         // A ref takes the checks a tap by ref takes; its point is the confirmed one.
                         let found = self
@@ -2077,7 +2096,12 @@ impl Executor<'_> {
                             .await?;
                         let name =
                             format!("{reference} {}", ui::display_name_with_role(&found.element));
-                        (found.point, name, needs_clearing(&found.element))
+                        let field = &found.element;
+                        // Without the screen, a control that is no text field may pass the text
+                        // on to a secure one.
+                        let secret =
+                            !ui::is_text_field(field) || ui::may_take_a_secret(Some(field), field);
+                        (found.point, name, needs_clearing(field), secret)
                     }
                     TapTarget::Element(query) => {
                         let (tree, _) = tree_with_element_at_rest(session, query).await?;
@@ -2090,6 +2114,7 @@ impl Executor<'_> {
                             element.center(),
                             element_name(element, query),
                             needs_clearing(element),
+                            ui::may_take_a_secret(Some(element), &tree),
                         )
                     }
                     TapTarget::Point(_) | TapTarget::RefAt(..) | TapTarget::ElementAt(..) => {
@@ -2098,6 +2123,9 @@ impl Executor<'_> {
                         ));
                     }
                 };
+                if !secret {
+                    self.report.takes_plain_text(index);
+                }
                 self.before_input(device_id).await?;
                 session.tap(point).await?;
                 self.report
@@ -2120,7 +2148,7 @@ impl Executor<'_> {
                 session.type_text(&field.text).await?;
                 Ok(format!(
                     "Filled {name} with {}.",
-                    format::quoted(&field.text, 60)
+                    shown_text(&field.text, secret)
                 ))
             }
             .await;
@@ -2891,14 +2919,22 @@ async fn scroll(
     )))
 }
 
+/// Typed text as a result repeats it. Text that may be a secret is not repeated: results are kept
+/// in agents' transcripts and logs.
+fn shown_text(text: &str, secret: bool) -> String {
+    if secret {
+        "hidden text".into()
+    } else {
+        format::quoted(text, 60)
+    }
+}
+
 /// Whether a field holds something a clear has to remove. A secure field does not show what
 /// it holds, so it is cleared whenever it reports no value.
 fn needs_clearing(element: &UiElement) -> bool {
     match element.value.as_deref() {
         Some(value) => !value.is_empty(),
-        None => {
-            element.role == "SecureTextField" || element.traits.iter().any(|name| name == "secure")
-        }
+        None => ui::is_secure_field(element),
     }
 }
 
@@ -3117,7 +3153,6 @@ async fn type_text(
         session.type_text_routed(text, typing).await?;
     }
     report.sent_so_far(sent.to_owned());
-    let shown = format::quoted(text, 60);
     let after = match (&before, text.is_empty()) {
         (Some(_), false) => session.ui_tree().await.ok(),
         _ => None,
@@ -3128,10 +3163,22 @@ async fn type_text(
         }
         _ => false,
     };
-    let focused_name = before
-        .as_ref()
-        .and_then(ui::focused)
-        .map(ui::display_name_with_role);
+    let focused = before.as_ref().and_then(ui::focused);
+    let changed = match (&before, &after) {
+        (Some(before), Some(after)) => ui::changed_value(before, after),
+        _ => None,
+    };
+    let target = focused.or(changed.as_ref().map(|(element, _)| *element));
+    let secret = before.is_none()
+        || [&before, &after]
+            .into_iter()
+            .flatten()
+            .any(|screen| ui::may_take_a_secret(target, screen));
+    if !secret {
+        report.takes_plain_text(0);
+    }
+    let shown = shown_text(text, secret);
+    let focused_name = focused.map(ui::display_name_with_role);
     let sentence = if clear && text.is_empty() {
         match focused_name {
             Some(name) => format!("Cleared {name}."),
@@ -3141,8 +3188,8 @@ async fn type_text(
         format!("Typed {shown} into {name}.")
     } else if text.is_empty() {
         "Typed nothing: the text was empty.".to_owned()
-    } else if let (Some(before), Some(after)) = (&before, &after) {
-        match ui::changed_value(before, after) {
+    } else if before.is_some() && after.is_some() {
+        match changed {
             Some((element, value)) => format!(
                 "Typed {shown}: {} now holds {}.",
                 ui::display_name_with_role(element),
