@@ -299,7 +299,9 @@ Both wrappers stop the test devices; remove your disposable devices afterwards.
   it are for. A page the run came to and left is one its caller never saw, so the result tells
   what it showed (`ax_refs::page_text`, no refs or frames) before the screen the run ends on.
   The parser and the runner are kept apart from the tool so that other callers can drive the
-  same commands.
+  same commands. `run_on_devices` (`tools/session/device_runs.rs`) reads the commands for every
+  device first and then makes one `run_steps` call per device at the same time, so holds, approvals
+  and feed entries are those of each device, and gathers the results in one answer.
 - **Goals.** `run_goal` drives the same commands from a model. `tether_core::goal` holds the
   setting (`Goals`, off by default, shared by the server's connections), the table of the three
   agents it runs for (`SOURCES`: the client name each sends, its program, model

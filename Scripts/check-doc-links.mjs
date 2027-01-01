@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Checks that every relative link in the tracked guides and READMEs resolves to a tracked file,
 // and that every `#anchor` into a Markdown file matches a heading (GitHub's slug rules) or an
-// explicit `<a id>` / `<a name>` there. Prints `file:line: broken link <target>` for each failure
-// and exits 1. Run from anywhere: `node Scripts/check-doc-links.mjs`. No dependencies.
+// explicit `<a id>` / `<a name>` there, and that `docs/README.md` links every guide in `docs/`.
+// Prints `file:line: broken link <target>` or the missing guide for each failure and exits 1.
+// Run from anywhere: `node Scripts/check-doc-links.mjs`. No dependencies.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -133,18 +134,28 @@ export function checkLinks({ tracked, files, read }) {
     return failures
 }
 
+// The guides in `docs/` that the index, `docs/README.md`, does not link.
+export function missingFromIndex({ tracked, read }) {
+    const index = 'docs/README.md'
+    const linked = new Set(linksOf(read(index)).map(({ target }) => path.posix.join('docs', target.split('#')[0])))
+    return tracked.filter(file => /^docs\/[^/]+\.md$/.test(file) && file !== index && !linked.has(file))
+}
+
 function main() {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
         .split('\0')
         .filter(Boolean)
     const files = tracked.filter(isGuide)
-    const failures = checkLinks({ tracked, files, read: file => readFileSync(path.join(root, file), 'utf8') })
+    const read = file => readFileSync(path.join(root, file), 'utf8')
+    const failures = checkLinks({ tracked, files, read })
+    const missing = missingFromIndex({ tracked, read })
     for (const { file, line, target } of failures) console.log(`${file}:${line}: broken link ${target}`)
     if (failures.length > 0) {
         console.error(`${failures.length} broken link${failures.length === 1 ? '' : 's'} in ${files.length} files`)
-        process.exit(1)
     }
+    for (const file of missing) console.error(`${file}: add a line for this guide to docs/README.md`)
+    if (failures.length > 0 || missing.length > 0) process.exit(1)
     console.log(`Checked the links in ${files.length} files.`)
 }
 

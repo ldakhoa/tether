@@ -260,6 +260,10 @@ pub const OPTIONS: &[Opt] = &[
         "count",
         "Distribute files over 1 to 16 free fleet devices. Requires --build or --platform.",
     ),
+    Opt::flag(
+        "each-device",
+        "Run every file on every --device, at the same time, instead of sharing the files out between them. Not with --hub.",
+    ),
     Opt::value(
         "service-tier",
         "stock|lean|slim",
@@ -408,6 +412,15 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
     {
         return Err("use --typing once with flow run, as auto, direct or keys".into());
     }
+    if parsed.has("each-device")
+        && (mode != Some("run")
+            || parsed.value("hub").is_some()
+            || parsed.values("device").len() < 2)
+    {
+        return Err(
+            "use --each-device with flow run and two or more --device, without --hub".into(),
+        );
+    }
     if parsed.has("share-video") && (mode != Some("run") || parsed.has("no-record")) {
         return Err("--share-video requires flow run with fleet reporting".into());
     }
@@ -538,7 +551,16 @@ pub fn run(
     let (defaults_files, flow_paths): (Vec<&String>, Vec<&String>) = parsed.positionals[1..]
         .iter()
         .partition(|path| launch_defaults::is_defaults_file(path));
-    let paths: Vec<String> = flow_paths.into_iter().cloned().collect();
+    // Files go to the devices in turn, so a file named once per device in a row reaches each.
+    let copies = if parsed.has("each-device") {
+        parsed.values("device").len()
+    } else {
+        1
+    };
+    let paths: Vec<String> = flow_paths
+        .into_iter()
+        .flat_map(|path| std::iter::repeat_n(path.clone(), copies))
+        .collect();
     let paths = &paths[..];
     let setup_error = |index: Option<usize>, message: String| {
         let mut cases: Vec<_> = paths.iter().map(|path| Case::skipped(path)).collect();
@@ -766,6 +788,7 @@ pub fn run(
                     .unwrap_or(crate::defaults::ARTIFACTS_FOLDER),
             ),
             devices: parsed.values("device"),
+            each_device: parsed.has("each-device"),
             stop: stop.as_ref(),
         };
         if let Some(fleet) = fleet {
