@@ -246,6 +246,38 @@ export function parseFleetDeviceRoute(href, { origin, hostId, deviceId, requireS
     return { hostId: decodedHost, deviceId: devices[0], sessionId: sessions[0] }
 }
 
+// Runs inside the disposable demo page. The session bar and the device frame
+// can move Start after it becomes visible. Never dispatch a second click.
+async function tabletStart(selector, owned) {
+    const href = location.href
+    if (location.pathname !== '/h/demo/' || document.readyState !== 'complete'
+        || !new URL(href).searchParams.has('session')) return false
+    const button = document.querySelector(selector)
+    const ready = () => location.href === href && document.querySelectorAll(selector).length === 1
+        && document.querySelector(selector) === button && owned(document, selector)
+    function position() {
+        if (!ready()) return
+        const { x, y, width, height } = button.getBoundingClientRect()
+        if (width > 0 && height > 0 && button.contains(document.elementFromPoint(x + width / 2, y + height / 2))) {
+            return [x, y, width, height].join(',')
+        }
+    }
+    const before = position()
+    if (!before) return false
+    for (let frame = 0; frame < 2; frame++) {
+        await new Promise(done => requestAnimationFrame(done))
+        if (position() !== before) return false
+    }
+    document.addEventListener('click', event => {
+        document.__fleetStart = event.isTrusted && button.contains(event.target) && ready()
+        if (!document.__fleetStart) {
+            event.preventDefault()
+            event.stopImmediatePropagation()
+        }
+    }, { capture: true, once: true })
+    return href
+}
+
 export async function checkBrowserBoot({ origin, invite, until, active, released, liveName, hostId, deviceId, interrupt }) {
     const name = liveName ?? 'Fake iPad'
     let expectedOrigin = origin
@@ -284,6 +316,7 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
         }
         const start = '#stage-button[title="Start ' + name + '"]'
         const readLocation = () => qa.evaluate('location.href')
+        let readyLocation
         try {
             await until('target start control', () => {
                 if (interrupt) {
@@ -300,11 +333,9 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
                     parseFleetDeviceRoute(href, { origin: expectedOrigin, hostId, deviceId, requireSession: false })
                     return qa.evaluate('!!document.querySelector(' + JSON.stringify(start) + ')') ? true : undefined
                 }
-                // Opening a stopped tablet claims it. The session bar shifts
-                // Start when it appears. Wait for both before the single click.
-                return qa.evaluate(`location.pathname === '/h/demo/' && document.readyState === 'complete'
-                    && new URL(location.href).searchParams.has('session')
-                    && (${showsOwnedScreen.toString()})(document, ${JSON.stringify(start)})`)
+                readyLocation = qa.evaluate(`(${tabletStart.toString()})(
+                    ${JSON.stringify(start)}, ${showsOwnedScreen.toString()})`)
+                return Boolean(readyLocation)
             })
         } catch (error) {
             if (interrupt && /^(unexpected|ambiguous|invalid) browser boot/.test(error?.message ?? '')) throw error
@@ -318,7 +349,7 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             })`)
             throw new Error('Browser boot state ' + JSON.stringify(flags), { cause: error })
         }
-        const demoSession = () => parseFleetDeviceRoute(readLocation(), {
+        const demoSession = (href = readLocation()) => parseFleetDeviceRoute(href, {
             origin, hostId: 'demo', deviceId: 'FAKE-IPAD',
         }).sessionId
         let memberId, startingSession
@@ -338,7 +369,8 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             }
         } else {
             startingSession = demoSession()
-            assert.ok(startingSession, 'Lost the demo tablet session before Start')
+            assert.ok(startingSession && demoSession(readyLocation) === startingSession,
+                'Lost the demo tablet session before Start')
         }
         qa.run(['click', start])
         if (interrupt) {
@@ -355,8 +387,22 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
             return await interrupt({ hostId, deviceId, memberId, sessionId, readSessionId })
         }
         const picture = () => qa.evaluate(ownedScreen)
+        let clicked = false, busy = false, refused = false
         try {
-            await until('QA boot and picture', picture)
+            await until('QA boot and picture', () => {
+                // The failure toast disappears before the picture timeout.
+                const state = qa.evaluate(`({
+                    clicked: document.__fleetStart === true,
+                    busy: !!document.querySelector('#stage-message')?.querySelector('.placeholder-spinner'),
+                    refused: document.querySelector('#toast')?.innerText.startsWith('Fake iPad did not start.') === true,
+                    picture: ${ownedScreen},
+                })`)
+                clicked = state.clicked
+                busy ||= state.busy
+                refused ||= state.refused
+                if (!clicked || refused) throw new Error('The demo tablet did not accept Start')
+                return state.picture
+            })
         } catch (cause) {
             // Do not retry Start. Record only fixed flags, never the URL, the
             // session identifier or page text.
@@ -366,7 +412,12 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
                 bar: !!document.querySelector('#session-bar')?.offsetWidth,
                 start: !!document.querySelector(${JSON.stringify(start)}),
             })`)
-            throw new Error('Tablet picture state ' + JSON.stringify(flags), { cause })
+            let heldWithMarker = null, sameSession = false
+            try { sameSession = demoSession() === startingSession } catch { /* invalid route */ }
+            try { heldWithMarker = Boolean(await active()) } catch { /* keep the picture failure */ }
+            throw new Error('Tablet picture state ' + JSON.stringify({
+                ...flags, clicked, busy, refused, sameSession, heldWithMarker,
+            }), { cause })
         }
         await until('active marker and hold', active)
         const session = demoSession()

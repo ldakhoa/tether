@@ -110,7 +110,13 @@ The hosted Mac stages the CLI, daemon and dashboard in a temporary directory.
 Every suite checks tablet and phone layouts in Chrome. Both current builds
 run three more checks with local demo hosts. They cover a Mac going offline, starting
 and releasing a stopped device, and two browser accounts competing with an MCP
-client and a queued CI job. All three suites exercise keyboard input on disposable
+client and a queued CI job. The stopped tablet check waits for an unobstructed
+Start button in the same position across two animation frames. It clicks once,
+checks the session and shutdown marker through reload, then ends that session.
+On failure, the picture check reports whether the click reached Start, the page
+showed a start failure and the active device still had its marker.
+
+All three suites exercise keyboard input on disposable
 iOS simulators. During the seven-minute readiness check, a timeout listing the
 simulators allows one fresh listing. The check discards the partial response,
 verifies the same guest and requires three new quick responses before continuing.
