@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
-import { listening } from './fleet-listening.mjs'
+import { listening, processClosed } from './fleet-listening.mjs'
 
 function child() {
     const hub = Object.assign(new EventEmitter(), {
@@ -15,6 +15,21 @@ function detached(hub) {
     assert.equal(hub.stderr.listenerCount('data'), 1)
     assert.deepEqual(hub.eventNames(), [])
 }
+
+test('an early child error stays private and cleanup waits for the pipes to close', async () => {
+    const hub = child()
+    let closed = false
+    const done = processClosed(hub).then(() => { closed = true })
+    const startup = listening(hub, 500)
+    hub.emit('error', new Error('private arguments'))
+    await assert.rejects(startup, /^Error: Loopback hub startup failed to spawn after \d+ ms$/)
+    assert.equal(closed, false)
+    assert.equal(hub.processError, true)
+    hub.emit('close')
+    await done
+    assert.equal(closed, true)
+    detached(hub)
+})
 
 test('hub readiness uses the complete loopback port, including output received before waiting', async () => {
     const hub = child()

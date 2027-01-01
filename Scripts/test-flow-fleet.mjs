@@ -3,7 +3,7 @@ import { liveTitle } from './fixtures/live-report.mjs'
 import { drill, sustainedSeconds } from './fixtures/fleet-sustained.mjs'
 import { exerciseAndRelease, frameRefusal } from './fixtures/fleet-input/session.mjs'
 import { iosPreparationBudget, prepare, probe } from './fixtures/fleet-input/timing.mjs'
-import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
+import { listening as waitForHub, processClosed } from './fixtures/fleet-listening.mjs'
 import { launchAndroidHost } from './fixtures/android-announcement.mjs'
 import { launchSimulatorHost } from './fixtures/fleet-simulator.mjs'
 import {
@@ -203,6 +203,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             if (child.errors !== undefined) checkedText(tokens, 'process stderr', child.errors)
         }
         if (cleanupError) throw cleanupError
+        if (children.some(child => child.processError)) throw new Error('Fleet test process error')
     })
     function start(binary, args, variables = {}) {
         const binaries = binary === 'tether-fleet' ? 'build/fleet/bin' : 'build/standalone/bin'
@@ -224,7 +225,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         child.errors = ''
         child.stdout.on('data', data => { child.output += data })
         child.stderr.on('data', data => { child.errors += data })
-        child.done = once(child, 'close')
+        child.done = processClosed(child)
         children.push(child)
         return child
     }
