@@ -152,6 +152,44 @@ test('launcher failures distinguish the command and raw frame without disclosing
     assert.deepEqual(actions, [])
 })
 
+test('a browser return alone cannot close the Back check when Android disappears', async t => {
+    const command = (...args) => [process.execPath, '-e',
+        'process.stderr.write("adb: device \'emulator-5600\' not found\\n"); process.exitCode = 1',
+        '--', '-s', 'emulator-5600', ...args]
+    const { run, actions } = browser(t, {
+        end: [pair(home, drawer), pair(home)],
+        afterBack: (stage, index) => {
+            if (stage !== 'android' || !index) return
+            if (index <= 2) return readAndroid(command, {}, () => 5000)
+            rawAndroid(Buffer.alloc(8))
+        },
+    })
+    await assert.rejects(run(), error => {
+        assert.match(error.message, /Back returns.*1 complete, 0 matching.*movement 0\.0, 6\.0/)
+        assert.match(error.message, /transport missing 2.*header 37/)
+        assert.match(error.message, /browser alone 39, last movement 0\.0/)
+        assert.doesNotMatch(error.message, /5600|process|not found/)
+        return true
+    })
+    assert.deepEqual(actions, ['swipe', 'back'])
+})
+
+test('an unpaired browser return breaks the sequence even when both comparisons around it match', async t => {
+    let reads = 0
+    const { run, actions, reports } = browser(t, {
+        afterBack: (stage, index) => {
+            if (stage !== 'android') return
+            reads++
+            if (index === 1) rawAndroid(Buffer.alloc(8))
+        },
+    })
+    await run()
+    assert.equal(reads, 4)
+    assert.equal(reports.length, 1)
+    assert.match(reports[0], /Recovered Back returns.*header 1.*browser alone 1, last movement 0\.0/)
+    assert.deepEqual(actions, ['swipe', 'back'])
+})
+
 test('the first matching frame can precede a settled launcher, drawer and return', async t => {
     const { run, actions } = browser(t, { start: [pair(boot), pair(home)],
         open: [pair(home), pair(drawer)], end: [pair(drawer), pair(home)] })
@@ -295,6 +333,33 @@ test('a port change or loss of the selected emulator ends the comparison', () =>
     assert.throws(moved, /replaced/)
     const missing = pinEmulator(original, () => { throw Error('private process detail') })
     assert.throws(missing, /^Error: dashboard emulator missing$/)
+})
+
+test('the first hold cannot follow a new boot on the same console port', () => {
+    const first = { pid: '11', port: 5500 }
+    const second = { ...first, pid: '12' }
+    let active = first
+    const held = pinEmulator(first, () => active, 'held')
+    assert.equal(held(), first)
+    active = second
+    assert.throws(held, /^Error: held emulator replaced$/)
+    const dashboard = pinEmulator(second, () => active)
+    assert.equal(dashboard(), second)
+    active = first
+    assert.throws(held, /^Error: held emulator replaced$/)
+    assert.throws(dashboard, /^Error: dashboard emulator replaced$/)
+})
+
+test('a lost first guest stays missing even if the original port and process return', () => {
+    const first = { pid: '11', port: 5500 }
+    let found = false
+    const held = pinEmulator(first, () => {
+        if (!found) throw Error('private process detail')
+        return first
+    }, 'held')
+    assert.throws(held, /^Error: held emulator missing$/)
+    found = true
+    assert.throws(held, /^Error: held emulator missing$/)
 })
 
 test('a lost guest and failed cleanup do not hide the last screen comparison', async t => {

@@ -240,12 +240,19 @@ function createFixtureDocument(nodes = [], bodyText = '') {
 
     const elements = nodes.map(spec => {
         const attrs = new Map(Object.entries(spec.attrs ?? {}))
+        let measured = false
         const el = {
             tagName: (spec.tag ?? 'button').toUpperCase(),
             inDisabledFieldset: Boolean(spec.inDisabledFieldset),
             offsetWidth: spec.offsetWidth ?? 0,
             offsetHeight: spec.offsetHeight ?? 0,
             innerText: spec.text ?? '',
+            getBoundingClientRect() {
+                const x = measured && spec.moving ? 32 : 0
+                measured = true
+                return { x, y: 0, width: el.offsetWidth, height: el.offsetHeight }
+            },
+            contains(node) { return node === el || node?.parent === el },
             querySelector(sel) { return createFixtureDocument(spec.children).querySelector(sel) },
             get disabled() { return attrs.has('disabled') },
             getAttribute(name) { return attrs.has(name) ? String(attrs.get(name)) : null },
@@ -256,6 +263,12 @@ function createFixtureDocument(nodes = [], bodyText = '') {
     })
     return {
         readyState: 'complete',
+        elementFromPoint() {
+            const index = elements.findIndex(el => el.getAttribute('id') === 'stage-button')
+            if (index < 0 || nodes[index].covered) return null
+            return { parent: elements[index] }
+        },
+        addEventListener() {},
         querySelectorAll(sel) { return elements.filter(el => matchesSelectorList(el, sel)) },
         querySelector(sel) { return elements.find(el => matchesSelectorList(el, sel)) ?? null },
         body: { innerText: bodyText },
@@ -372,12 +385,13 @@ if (args.includes('eval')) {
             persist();
         }
         const document = createFixtureDocument(domNodes, state.bodyText ?? '');
+        document.__fleetStart = state.startDelivered;
         const location = new URL(href);
         const fetch = async () => ({
             ok: !state.offline,
             json: async () => ({ member_id: state.memberId }),
         });
-        Promise.resolve(vm.runInNewContext(input, { document, location, fetch, URL }))
+        Promise.resolve(vm.runInNewContext(input, { document, location, fetch, URL, requestAnimationFrame: fn => fn() }))
             .then(value => process.stdout.write(JSON.stringify(value ?? null)));
     });
 } else if (args.includes('click') && !args.includes('find')) {
@@ -410,6 +424,10 @@ if (args.includes('eval')) {
         persist();
     } else if (state.startHref && target.getAttribute('id') === 'stage-button') {
         state.href = state.startHref;
+        persist();
+    } else if (target.getAttribute('id') === 'stage-button') {
+        state.startDelivered = !state.miss;
+        if (state.afterStart) state.dom = state.afterStart;
         persist();
     }
     process.stdout.write('ok');
@@ -861,9 +879,11 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
             { tag: 'div', attrs: { id: 'session-bar' }, children: [
                 { tag: 'button', text: 'End Session', offsetWidth: 90, offsetHeight: 28 },
             ] },
-            { tag: 'canvas', attrs: { id: 'screen' }, offsetWidth: 320, offsetHeight: 480 },
         ],
     }
+    const [start, bar] = demo.dom
+    const canvas = { tag: 'canvas', attrs: { id: 'screen' }, offsetWidth: 320, offsetHeight: 480 }
+    demo.afterStart = [bar, canvas]
     const bootDemo = (until = strictUntil) => checkBrowserBoot({
         origin: ORIGIN,
         invite: 'synthetic-invite',
@@ -873,7 +893,6 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
     })
     resetLogs()
     writeState({ ...demo, href: tablet })
-    const [start, bar] = demo.dom
     let waitedForGrant = false
     await bootDemo(async (label, check) => {
         if (label === 'target start control') {
@@ -893,6 +912,40 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
     const demoCalls = readCalls()
     assert.ok(demoCalls.some(args => args.includes('find') && args.includes('Open Fake iPad on Demo') && args.includes('--exact')))
     assert.ok(demoCalls.some(args => args.includes('find') && args.includes('End Session')))
+
+    // A hit on a child of Start counts. Neither an overlay nor a moving
+    // button should receive the one click, even with the right session.
+    for (const dom of [
+        [{ ...start, covered: true }, bar],
+        [{ ...start, moving: true }, bar],
+        [start, start, bar],
+    ]) {
+        resetLogs()
+        writeState({ ...demo, dom })
+        await assert.rejects(bootDemo())
+        assert.equal(readClicks().length, 0)
+    }
+
+    resetLogs()
+    writeState({ ...demo, hrefSequence: [other] })
+    await assert.rejects(bootDemo(), /session before Start/)
+    assert.equal(readClicks().length, 0)
+
+    // The initial hold is real even if Start is missed or the host refuses it.
+    const toast = { tag: 'div', attrs: { id: 'toast' }, text: 'Fake iPad did not start. private reason' }
+    for (const [state, reason] of [
+        [{ miss: true, afterStart: [bar, canvas] }, '"clicked":false'],
+        [{ afterStart: [start, bar, toast] }, '"refused":true'],
+    ]) {
+        resetLogs()
+        writeState({ ...demo, ...state })
+        await assert.rejects(bootDemo(), error => {
+            assert.doesNotMatch(error.message, /private reason|device=|session=/)
+            return error.message.includes(reason) && error.message.includes('"sameSession":true')
+        })
+        assert.equal(readClicks().length, 1)
+        assert.ok(!readCalls().some(args => args.includes('reload') || args.includes('End Session')))
+    }
 
     // Never end a different session, even on the same tablet.
     for (const hrefSequence of [
@@ -935,8 +988,11 @@ test('checkBrowserBoot pins host and device before Start across React and fallba
     }), error => {
         assert.doesNotMatch(error.message, /private page|device=|session=/)
         return error.message.includes('"session":true') && error.message.includes('"canvas":false')
+            && error.message.includes('"clicked":true') && error.message.includes('"refused":false')
+            && error.message.includes('"heldWithMarker":null')
     })
     assert.equal(readClicks().length, 1)
+    assert.ok(!readCalls().some(args => args.includes('reload') || args.includes('End Session')))
 
     // 6. Disabled Open controls (native disabled, aria-disabled="true", <fieldset disabled>, disabled fallback)
     //    never click and fail closed even if a caller's until does not throw on undefined.

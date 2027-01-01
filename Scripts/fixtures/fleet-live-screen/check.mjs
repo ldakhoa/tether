@@ -107,25 +107,31 @@ function emulator() {
     }
     throw new Error('no emulator of this check runs')
 }
-let guest = emulator
+let guest
+let holding = false
 const adb = (...args) => {
     const { port } = guest()
     return [join(sdk, 'platform-tools/adb'), '-L', `localfilesystem:${join(state, 'slots/1/daemon/FleetWorld/adb.sock')}`,
         '-s', `emulator-${port}`, ...args]
 }
+// A failed command can include its arguments and the partial response.
+const activity = async (query, remaining) => {
+    const [program, ...args] = adb('exec-out', query)
+    const { stdout } = await run(program, args, { env, timeout: remaining ? remaining() : 120_000 })
+        .catch(() => { throw Error('activity unavailable') })
+    guest()
+    return stdout
+}
 /// The activity in front, without the numbers that Android gives it.
 const resumed = async remaining => {
-    const [program, ...args] = adb('exec-out', 'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity')
-    const said = remaining
-        ? (await run(program, args, { env, timeout: remaining() })).stdout
-        : await command(program, ...args)
-    return said.match(/ u0 (\S+)/)?.[1] ?? assert.fail(`no activity in front: ${said}`)
+    const said = await activity('dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity', remaining)
+    return said.match(/ u0 (\S+)/)?.[1] ?? assert.fail('no activity in front')
 }
 /// What Android has in front and how it holds the screen, for the log of a failed step.
 const front = async () => {
-    const [program, ...args] = adb('exec-out', 'dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity; ' +
+    const said = await activity('dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity; ' +
         "dumpsys window displays | grep -E 'Display: |mCurrentRotation|mUserRotation|mLastOrientation|mCurrentFocus|mDisplayFrozen'")
-    return (await command(program, ...args)).trim().replace(/\s+/g, ' ')
+    return said.trim().replace(/\s+/g, ' ')
 }
 /// Seconds of processor time a process has used.
 const processor = pid => {
@@ -157,7 +163,14 @@ function shown(screen, name) {
 /// gives a device that was turned to the left as the person holds it.
 function screencap() {
     const [program, ...args] = adb('exec-out', 'screencap -p')
-    return checkedPng(execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000 }))
+    let png
+    try {
+        png = execFileSync(program, args, { env, maxBuffer: 1 << 26, timeout: 30_000, stdio: 'pipe' })
+    } catch {
+        throw Error('Android screenshot unavailable')
+    }
+    guest()
+    return checkedPng(png)
 }
 function checkedPng(png) {
     assert.ok(png.subarray(1, 4).toString() === 'PNG' && png.subarray(-8, -4).toString() === 'IEND', 'incomplete Android screenshot')
@@ -181,7 +194,9 @@ const readDevice = remaining => readAndroid(adb, env, remaining)
 async function captureAndroid(remaining, turn = '') {
     // Keep PNG compression on a busy emulator out of the 15 s comparison.
     const { input, pixels } = await readDevice(remaining)
-    return decode(pixels, input, remaining, turn)
+    const image = await decode(pixels, input, remaining, turn)
+    guest()
+    return image
 }
 /// Until the screen stands still.
 const still = async screen => {
@@ -261,6 +276,10 @@ try {
         for (const [tool, args] of [['boot_device'], ['launch_app', { bundle_id: 'com.android.settings' }]]) {
             const done = await device.call(tool, args)
             assert.equal(done.status, 'done', `${tool}: ${JSON.stringify(done)}`)
+            if (tool === 'boot_device') {
+                guest = pinEmulator(emulator(), emulator, 'held')
+                holding = true
+            } else guest()
         }
     })
 
@@ -289,10 +308,10 @@ try {
 
     if (measure || profile === 'phone-live') {
         const display = await command(...adb('exec-out', 'wm size; wm density'))
-        checkDisplay(profile, display, emulator().gpu)
+        checkDisplay(profile, display, guest().gpu)
     }
     const scroll = async (sample, query = '') => {
-        const { pid, gpu } = emulator()
+        const { pid, gpu } = guest()
         if (measure) await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings reset'))
         const [began, used, from] = [performance.now(), processor(pid), screen.pictures.length]
         const answers = []
@@ -315,9 +334,11 @@ try {
         const seconds = (performance.now() - began) / 1000
         const during = screen.pictures.slice(from)
         const emulatorCpu = (processor(pid) - used) / seconds
+        guest()
         let changes = ''
         if (measure) {
             const stats = await command(...adb('exec-out', 'dumpsys gfxinfo com.android.settings'))
+            guest()
             const pictures = screen.pictures.slice(0, from + during.length)
             const visible = decodeMotion({ query, hello: screen.hello, pictures }, from, swipes, WIDE, HIGH)
             const report = scrollReport({
@@ -466,8 +487,10 @@ try {
 
     // --- The end of the hold ---
     await step('the hold ends in the middle of a drag, and the next device is a new one', async () => {
-        const before = emulator().pid
+        const before = guest().pid
         await screen.touch('begin', [0.5, 0.5])
+        guest()
+        holding = false
         await device.close()
         await until('the end of the screen', 20, () => screen.ended && screen.closed)
         assert.equal(screen.ended.code, 'hold_ended')
@@ -556,8 +579,8 @@ try {
     say(`FAIL  ${error.stack}${error.cause ? `\n${error.cause}` : ''}`)
     // The original socket belongs to the first hold. After Chrome closes,
     // Android may already be retiring the second device.
-    if (guest === emulator) {
-        say(`      in front: ${await front().catch(({ message }) => message)}`)
+    if (holding) {
+        say(`      in front: ${await front().catch(() => 'activity unavailable')}`)
         say(`      messages: ${JSON.stringify(screen?.messages.filter(one => one.type !== 'accepted').slice(-8))}`)
     }
 }
