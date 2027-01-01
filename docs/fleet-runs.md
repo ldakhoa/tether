@@ -48,8 +48,9 @@ including Viewers. A watch link alone is not a sign-in. The view is silent and c
 claim a device or take over a session. Blue marks show delivered touches and swipes, not proof
 of their effect.
 Expand a flow under **Agent Activity** to see its steps. Each tab keeps the latest 100 steps
-received since opening. When a flow starts step 1 again after it finished, Watch shows a
-separate attempt. Use **Jump to last failure** and the arrow keys to revisit earlier failures,
+received since opening. Once the tab sees step 1 finish or receives an update for a later
+step, a new start at step 1 appears as a separate attempt. This keeps failures you saw after
+joining midway through a flow. Use **Jump to last failure** and the arrow keys to revisit earlier failures,
 even after a successful retry. Attempt numbers count retries seen in this tab while the flow
 remains in the last 100 steps. See the run report for the full result.
 

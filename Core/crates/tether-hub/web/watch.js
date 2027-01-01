@@ -291,8 +291,8 @@ const connectWatchDashboard = (() => {
       && point.every(value => Number.isFinite(value) && value >= 0 && value <= 1);
   }
 
-  // Retries reuse the flow number. Only a new start after step 1 finished
-  // proves a retry. Gesture updates and interrupted steps can still be running.
+  // Retries reuse the flow number. A viewer joining at a later step already
+  // knows the flow got past step 1. Repeated points on step 1 are still one step.
   function flowGroup(source, event) {
     let group;
     // The last retained row identifies the latest attempt, even if its
@@ -306,7 +306,7 @@ const connectWatchDashboard = (() => {
       const title = `Flow ${event.flow}` + (attempt === 1 ? '' : ` · Attempt ${attempt}`);
       group = { id, title, source, attempt, rows: new Map() };
     }
-    if (event.step === 1 && event.status !== 'running') group.firstFinished = true;
+    if (event.step > 1 || event.status !== 'running') group.firstFinished = true;
     return group;
   }
 
