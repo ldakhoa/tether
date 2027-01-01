@@ -10,47 +10,35 @@ For Tether viewport sizes, hinge behavior or control geometry, use the
 compiler, desktop or device. Do not use the layout service to open a preview.
 
 For an app preview, use the current Cloud computer and the user's real app. Default to **iPhone Duo**
-unless they choose **iPhone** or **iPad**. Keep the SwiftUI runner on loopback.
-Keep the original preview running until its replacement works.
+unless they choose **iPhone** or **iPad**. Tether's own compiler builds the app and loads each saved
+edit into it while it runs, so the user keeps their place. Use it unless the user asks for the
+environment's built-in compiler or Tether's cannot be installed here.
 
-## Compile the app
+## Choose the source
 
-1. When asked to build a new app or game and launch on Tether, implement it
-   in SwiftUI first. For an existing app, identify the target from the project. Use the same Swift files as the
-   Xcode target, excluding tests and other targets. Ask which target only when
-   there are several plausible apps. Reuse an unchanged working preview.
-2. Use the current **iPhone and iPad apps and games** skill from Cloud Environment
-   and its runner instructions. Check this computer's capabilities. Follow that
-   skill to build the target and start its verified runner with a free loopback
-   port outside the configured HTTP preview ports. Omit portal options.
-   Keep its terminal, port and 64-character build ID.
-   For edits, use a new runner while the previous version is still visible.
-3. If that skill, the compiler or the build is unavailable, give the specific
-   reason. Keep the user's sources. Never fetch or recreate the compiler, replace
-   the app with a sample, or treat an HTML imitation as a successful preview.
+When asked to build a new app or game and launch on Tether, implement it in SwiftUI first, with one
+`@main` App in one Swift file or one folder. For an existing app, identify the target from the
+project and use that target's own source folder, without tests and other targets. Ask which target
+only when there are several plausible apps. Set `app` to the absolute path of that file or folder.
+Never replace the app with a sample or an HTML imitation. Reuse a working preview of the same app.
 
-## Start Tether
+## Set up Tether
 
 Use the [setup helper](scripts/prepare.py) in **this installed skill**. When the
 skill is only available through a provider, [load its files](references/hosted.md)
 on the Cloud computer first. Explain the first build before running it.
 The helper fetches the public ldakhoa/tether source from GitHub at commit
-`e1adf480323188246080583ada3d65e60a24c353`, verifies the revision and the
-included browser mode patch, applies the patch and runs `make web-preview`
+`75b57851549fb933f10626a26067a4a2605aebe1`, verifies the revision and runs `make web-preview`
 with locked dependencies from npm. It needs Git,
-Make, Node.js 22.18+ and pnpm or npm. If pnpm is absent it uses npm to
-run pnpm 10.33.0. These services see ordinary package download requests.
-Never send the user's app to them. Respect the computer's network settings
-and permissions. If setup is blocked, report the missing access or tool.
+Make, Python 3.10+, Node.js 22.18+ and pnpm or npm. If pnpm is absent it uses npm to
+run pnpm 10.33.0. Then it installs the compiler: Swift and its WebAssembly SDK from swift.org,
+checked against Swift's signing keys and a checksum, and SwiftUIWeb from GitHub at a fixed commit.
+These services see ordinary download requests. Never send the user's app to them.
+Respect the computer's network settings and permissions.
 
 Use a fresh private writable cache outside the app for this Cloud task.
-Reuse the same absolute cache path in additional terminals and for edits.
-
-Use Python 3.10+ on this computer. Only Tether Live needs Playwright and Chromium.
-Set `skill` to the skill directory, `port` and `build` to the runner's values,
-`name` to the app name, and `device` to `iphone-duo`, `iphone` or `ipad`.
-Prepare Tether before checking the portal. Keep the printed executable path
-for a separate long-lived terminal.
+Reuse the same absolute cache path in additional terminals.
+Set `skill` to the skill directory.
 
 ```sh
 umask 077
@@ -61,17 +49,44 @@ preview=$(python3 -I "$skill/scripts/prepare.py") || exit 1
 printf '%s\n' "$preview"
 ```
 
+## Compile and follow the app
+
+Set `port` to a free loopback port outside the configured HTTP preview ports, `name` to the app name
+and `device` to `iphone-duo`, `iphone` or `ipad`. Run this in a separate long-lived terminal with
+the same cache variables, and leave it running for as long as the user works on the app.
+
+```sh
+exec python3 -I "$skill/scripts/prepare.py" --cached-only --watch "$app" \
+  --runner-port "$port" --name "$name" --device "$device" --browser
+```
+
+The first run installs Swift and builds the SwiftUI runtime. Allow 15 minutes and do not stop it
+early. It is ready when it prints a Tether URL, which is a loopback viewer for your own checks.
+Then read the 64-character build ID. It stays the same while this command runs, also after edits.
+
+```sh
+build=$(python3 -I -c 'import json, sys, urllib.request as u
+print(json.load(u.urlopen(f"http://127.0.0.1:{sys.argv[1]}/changes", timeout=30))["build"])' "$port")
+```
+
+If the source does not compile, fix the Swift files and run the command again. If the compiler
+cannot be installed, or the command stops for a reason that is not in the app's source, tell the
+user why and [use the built-in compiler](references/built-in-compiler.md). Say that each edit then
+needs a new build and starts the app again. Never work around a blocked host.
+
 ## Choose the viewer address
 
-Prefer an owner-only HTTP preview for **Tether**, separate from the runner.
+The commands below open more viewers of the app that the compiler follows. `--follow` is what loads
+the edits, so keep it in each of them. Prefer an owner-only HTTP preview for **Tether**, separate
+from the compiler's port, which stays on loopback.
 Use `--browser` so the signed-in browser runs the app inside Tether's device
 frame. Taps and animation stay in the tab. Use loopback for a Desktop or
 local-only request, recording, 3D folding, review handoff, local agent access
 or when no suitable portal is available. Never change access settings.
 
 1. Follow Cloud runtime's service preview checks. Get fresh `environment_status`.
-   Choose a free, configured owner-only HTTP port (prefer 3000). For edits,
-   leave occupied ports alone. Use a second port or test locally.
+   Choose a free, configured owner-only HTTP port (prefer 3000). Leave occupied
+   ports alone. Use a second port or test locally.
    If no portal qualifies, skip steps 2–3 and use the loopback variant below.
 2. With umask 077, write a new private JSON file outside the project at
    `status`. Copy `environment_id`, `observations_current`, any `portals_error`
@@ -81,16 +96,17 @@ or when no suitable portal is available. Never change access settings.
    from another terminal once the server prints its URL or fails.
 
 ```sh
-exec python3 -I "$preview" --browser --swift-port "$port" --build-id "$build" \
+exec python3 -I "$preview" --browser --follow --swift-port "$port" --build-id "$build" \
   --name "$name" --device "$device" --port "$preview_port" --portal-status "$status"
 ```
 
-For Desktop, start Live on a free loopback port. Add `--agent` only for
+For Desktop, start Live on a free loopback port. Only Live needs Playwright and Chromium.
+Without them, use the loopback viewer that the compiler opened. Add `--agent` only for
 requested local agent access or `--reviews` with a fresh private directory
 for review handoff. Keep the terminal ID, viewer port and build ID.
 
 ```sh
-exec python3 -I "$preview" --live --swift-port "$port" --build-id "$build" \
+exec python3 -I "$preview" --live --follow --swift-port "$port" --build-id "$build" \
   --name "$name" --device "$device"
 ```
 
@@ -114,9 +130,23 @@ exec python3 -I "$preview" --live --swift-port "$port" --build-id "$build" \
   Tell the user **Desktop → Take over** and how to select the Tether tab.
   Never bypass sign-in or certificate errors. If Desktop is unavailable,
   report the limitation. Never offer the runner URL as the viewer.
-- Keep notices available under **Info** and follow the compiler skill's source
-  delivery guidance. This SwiftUI subset runs in WebAssembly. Native builds
-  and signing need Xcode.
+- Keep notices available under **Info**. SwiftUIWeb, an independent implementation of part of
+  SwiftUI, draws the app in WebAssembly. Say what is missing or looks different. Swift packages,
+  more than one target and network access are not supported. Native builds and signing need Xcode.
+
+## Change the app
+
+Edit the same Swift files and assets and save them. Do not build again, restart anything or send a
+new link: open viewers load the edit within seconds, and the app keeps its screen and state.
+Read the compiler's terminal after each edit.
+
+- **Updated the running app** means that the edit is in. Check it in a viewer. If the line says that
+  the app was opened again, tell the user that its state started over.
+- A compiler error leaves the app as it was, and the viewer shows the first error. Fix the source
+  and save again.
+- If the compiler's terminal has ended, for example after the computer slept, run its command again
+  with the same cache, read the build ID again and restart the viewers. This takes seconds, because
+  the runtime is already built.
 
 For a requested layout check, keep this preview running and follow the
 [measurement instructions](references/layout.md). A normal preview needs

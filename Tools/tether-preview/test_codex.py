@@ -4,9 +4,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import package_codex as package
@@ -103,11 +104,10 @@ class CodexPreviewTests(unittest.TestCase):
             self.assertEqual(config["mcpServers"], {"tether-layout": {
                 "url": "https://tethercli.space/mcp", "extensions": {"com.openai": {"auth": {"type": "none"}}}}})
             hosted = plugin.read(package.SKILL + "/references/hosted.md")
-            for filename in ("prepare.py", "measure.py", "profiles.json", "portal.patch"):
+            for filename in ("prepare.py", "measure.py", "profiles.json"):
                 self.assertIn(("scripts/" + filename).encode(), hosted)
             plugin.extractall(self.plugin)
         setup = helper(self.skill)
-        self.assertEqual(setup.digest(setup.PORTAL_PATCH.read_bytes()), setup.PATCH_SHA256)
         self.assertEqual(setup.REVISION,
                          json.loads((self.skill / "scripts/profiles.json").read_bytes())["revision"])
 
@@ -186,7 +186,7 @@ class CodexPreviewTests(unittest.TestCase):
             self.assertEqual([command[1] for command in commands], ["init", "remote", "fetch", "rev-parse"])
             self.assertEqual(commands[2][-1], setup.REVISION)
             for call in run.call_args_list:
-                self.assertEqual(call.kwargs["cwd"].parent, self.cache)
+                self.assertTrue(call.kwargs["cwd"].is_relative_to(self.cache))
                 self.assertFalse({"GIT_DIR", "MAKEFILES"} & call.kwargs["env"].keys())
         self.assertEqual(list(self.cache.iterdir()), [])
 
@@ -221,6 +221,46 @@ class CodexPreviewTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed"):
                 setup.prepare(self.cache, cached_only=True)
             self.assertEqual(build.call_count, 1)
+
+    def test_watch_installs_the_compiler_once_and_runs_the_pinned_source(self):
+        setup = helper(package.PLUGIN / package.SKILL)
+        program = self.cache / "tether-preview"
+        folder = self.cache / "source/Tools/tether-preview/swiftui"
+        folder.mkdir(parents=True)
+        (folder / "build.py").write_bytes((package.HERE / "swiftui/build.py").read_bytes())
+        answers = {"rev-parse": setup.REVISION, "status": ""}
+
+        def run(args, **_):
+            return Mock(stdout=answers.get(args[1], "") if args[0] == "git" else None)
+
+        with patch.dict(os.environ, NODE_OPTIONS="--require app.js", PYTHONPATH="app"), \
+                patch.object(setup.subprocess, "run", side_effect=run) as ran, \
+                patch.object(setup.shutil, "which", return_value="swift"), patch.object(setup.os, "execve") as execve:
+            for _ in range(2):
+                setup.watch(program, Path("/app"), ["--runner-port", "4101", "--browser"])
+            installs = [call for call in ran.call_args_list if call.args[0] == [str(folder / "setup-linux.sh")]]
+            self.assertEqual(len(installs), 1)
+            _, command, env = execve.call_args.args
+            self.assertEqual(command[3:], [str(folder / "build.py"), "watch", "/app", "--tether", str(program),
+                                           "--runner-port", "4101", "--browser"])
+            self.assertFalse({"NODE_OPTIONS", "PYTHONPATH"} & env.keys())
+            self.assertTrue(env["PATH"].startswith(env["TETHER_SWIFT_HOME"]))
+            execve.reset_mock()
+            for changed in ({"rev-parse": "0" * 40}, {"status": " M build.py"}):
+                with patch.dict(answers, changed), self.assertRaisesRegex(ValueError, "source changed"):
+                    setup.watch(program, Path("/app"), [])
+            execve.assert_not_called()
+
+    def test_skill_follows_edits_in_every_viewer(self):
+        skill = package.PLUGIN / package.SKILL
+        text = (skill / "SKILL.md").read_text()
+        viewers = [line for line in text.splitlines() if line.startswith('exec python3 -I "$preview"')]
+        self.assertEqual(len(viewers), 2)
+        for line in viewers:
+            self.assertIn(" --follow ", line)
+        self.assertIn('--watch "$app"', text)
+        for link in re.findall(r"\]\(((?:scripts|references)/[^)]+)\)", text):
+            self.assertIn(f"{package.SKILL}/{link}", package.FILES)
 
 
 reader = helper(package.PLUGIN / package.SKILL, "measure")

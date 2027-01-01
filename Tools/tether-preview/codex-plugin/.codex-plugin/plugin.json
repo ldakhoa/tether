@@ -1,7 +1,7 @@
 {
   "name": "tether-preview",
-  "version": "0.12.0",
-  "description": "Preview a SwiftUI app in Codex Cloud and check how its controls fit Tether's folding iPhone Duo.",
+  "version": "0.13.0",
+  "description": "Preview a SwiftUI app in Codex Cloud, see each edit in the running app, and check how its controls fit Tether's folding iPhone Duo.",
   "author": {
     "name": "Tether contributors",
     "url": "https://github.com/ldakhoa/tether"
@@ -21,8 +21,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Tether Preview",
-    "shortDescription": "Preview SwiftUI and check fit",
-    "longDescription": "Build and try a SwiftUI app in Tether on iPhone, iPad or a folding iPhone Duo. With the layout tools, check which controls overlap, which would move offscreen and how far to move them. You can check proposed bounds without a project. For measurements from a running app, allow local agent access and choose whether to send numeric geometry to the layout service. The service cannot operate a device. Use a Codex Cloud computer with the SwiftUI preview compiler and Python 3.10 or later. The private link runs your app in the browser. Live on Cloud Desktop also needs Playwright and Chromium. Browser previews support a subset of SwiftUI. Native builds and signing require Xcode. The first app preview builds a fixed public Tether revision from GitHub with locked dependencies from npm. It requires network access, Git, Make, Node.js 22.18+ and pnpm or npm.",
+    "shortDescription": "Try SwiftUI with hot reload",
+    "longDescription": "Build and try a SwiftUI app in Tether on iPhone, iPad or a folding iPhone Duo. Ask for a change and the edit loads into the running app, which keeps its screen and state. With the layout tools, check which controls overlap, which would move offscreen and how far to move them. You can check proposed bounds without a project. For measurements from a running app, allow local agent access and choose whether to send numeric geometry to the layout service. The service cannot operate a device. Use a Codex Cloud computer with Ubuntu 24.04 or Debian 13 and Python 3.10 or later. The private link runs your app in the browser. Live on Cloud Desktop also needs Playwright and Chromium. Browser previews support a subset of SwiftUI. Native builds and signing require Xcode. The first app preview sets up a fixed public Tether revision and SwiftUI runtime from GitHub, the Swift compiler from swift.org and locked dependencies from npm, which takes several minutes. It requires network access, Git, Make, Node.js 22.18+ and pnpm or npm. If the compiler cannot be installed, the plugin uses the one in the environment, without hot reload.",
     "developerName": "Tether contributors",
     "category": "Developer Tools",
     "capabilities": [
@@ -96,7 +96,7 @@
         }
       },
       "publication": {
-        "release_notes": "Private Cloud links now run the app in your browser inside Tether. Taps and animation no longer wait for screen images from the Cloud computer. Fold the Duo and keep your place in the app. Cloud Desktop still offers Live recording and 3D folding. The optional layout tools are unchanged."
+        "release_notes": "Ask for a change and see it in the app you have open. Each edit now loads into the running app within seconds and keeps its screen and state, on the private link and on Cloud Desktop. If an edit does not compile, the app keeps running and Tether shows the error. The first preview sets up Tether's own SwiftUI compiler, which takes several minutes. The optional layout tools are unchanged."
       }
     }
   }
