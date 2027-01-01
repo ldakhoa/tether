@@ -83,7 +83,23 @@ impl ToolSession {
     }
 
     async fn run_each(&self, runs: &[DeviceRun]) -> Result<ToolOutput, ToolFailure> {
+        let registry = &self.host.registry;
+        let mut initial = registry.device_registrations().await?;
         let targets = self.run_targets(runs).await?;
+        let mut registrations = Vec::with_capacity(targets.len());
+        for device in &targets {
+            let Some(token) = initial.remove(&device.id) else {
+                return Err(ToolFailure::Failed(
+                    "Cannot verify this device. Nothing was done.".into(),
+                ));
+            };
+            if registry.device_registration(&device.id).await.as_ref() != Some(&token) {
+                return Err(ToolFailure::Failed(
+                    "Device changed. Nothing was done.".into(),
+                ));
+            }
+            registrations.push(token);
+        }
         let arguments: Vec<Map<_, _>> = runs
             .iter()
             .zip(&targets)
@@ -96,8 +112,10 @@ impl ToolSession {
             .collect();
         let calls = arguments
             .iter()
-            .map(|arguments| {
-                Box::pin(self.call_with_target(Tool::RunSteps.name(), arguments, true)) as Run<'_>
+            .zip(targets.iter().zip(&registrations))
+            .map(|(arguments, (device, token))| {
+                let call = self.call_with_target(Tool::RunSteps.name(), arguments, true);
+                Box::pin(crate::device::with_registration(&device.id, token, call)) as Run<'_>
             })
             .collect();
         let results = all(calls).await;

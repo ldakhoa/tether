@@ -117,6 +117,18 @@ def check(folder, binaries, apk):
             (folder / f"device-a64-{slug}/tapped").unlink()
         assert json.loads(call(*pair))["divergences"] == []
 
+        # A freshly created simulator can have the same ID and listed attributes.
+        (folder / "device-a64-work/tapped").unlink()
+        rejected = json.loads(call(*pair, expected=1))["flows"][1]
+        original = folder / rejected["artifacts"] / "failure.json"
+        tablet = folder / "device-a64-tablet"
+        tablet.rename(folder / "previous-tablet")
+        tablet.mkdir()
+        (tablet / "running").touch()
+        call("flow", "run", str(flow), "--device", rejected["comparison"]["device_id"],
+             "--rerun-failed", str(original), "--after-reset", expected=2)
+        assert not (tablet / "tapped").exists()
+
     def review_builds():
         # One private home and launcher across daemon launches, with separate build identities.
         for variant in ["dev.tether.Tether.debug", "dev.tether.Tether"]:

@@ -3285,6 +3285,7 @@ dependencies = [
  "tether-core",
  "tokio",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]

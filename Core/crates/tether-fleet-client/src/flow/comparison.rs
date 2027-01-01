@@ -15,6 +15,8 @@ pub(super) struct Target {
     binding: String,
     eligible: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    receipt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     previous: Option<String>,
 }
 
@@ -89,6 +91,8 @@ pub(super) fn prepare(
                 || report["problem"]["kind"] != "product"
                 || !target.eligible
                 || target.binding.is_empty()
+                || target.receipt.is_none()
+                || target.previous.is_some()
                 || target.source_sha256 != flow.source_sha256
                 || target.device_id != p.values("device")[0]
                 || report["file"] != flow.file
@@ -105,6 +109,7 @@ pub(super) fn prepare(
                 source_sha256: flow.source_sha256.clone(),
                 binding: String::new(),
                 eligible,
+                receipt: None,
                 previous: None,
             }
         });
@@ -112,14 +117,26 @@ pub(super) fn prepare(
     Ok(())
 }
 
-pub(super) fn bind(case: &mut Case, row: &Row, host: Option<&str>) -> Result<(), String> {
+pub(super) fn bind(
+    case: &mut Case,
+    row: &Row,
+    session: &mut dyn crate::session::LocalSession,
+) -> Result<(), String> {
     let Some(target) = case.comparison.as_mut() else {
         return Ok(());
     };
-    let binding = host
-        .map(|nonce| digest(format!("{nonce}:{row:?}").as_bytes()))
-        .unwrap_or_default();
-    if let Some(path) = &case.original {
+    let (host, registration) = session
+        .instance()
+        .zip(session.registration())
+        .ok_or("Cannot verify this host and recipient. No steps ran.")?;
+    let binding = digest(
+        format!(
+            "{host}:{registration}:{row:?}:{}:{}",
+            case.source_sha256, case.file
+        )
+        .as_bytes(),
+    );
+    if case.original.is_some() {
         if target.binding != binding
             || row.id != target.device_id
             || row.platform != target.platform
@@ -127,13 +144,28 @@ pub(super) fn bind(case: &mut Case, row: &Row, host: Option<&str>) -> Result<(),
             return Err("Host or device changed since the comparison. No steps ran.".into());
         }
         // Consume before step one. A crash or a lost reply cannot turn into a second attempt.
-        fs::File::create_new(path.with_file_name("rerun-started"))
-            .map_err(|_| "Cannot claim this failure for rerun. Check whether it already ran.")?;
+        let claim = target
+            .receipt
+            .take()
+            .ok_or("Missing the host's failure receipt.")?;
+        session
+            .receipt(&binding, Some(&claim))
+            .ok_or("Cannot claim this failure for rerun. Check whether it already ran.")?;
+        target.eligible = false;
     }
     target.device_id.clone_from(&row.id);
     target.platform.clone_from(&row.platform);
     target.binding = binding;
     Ok(())
+}
+
+impl Target {
+    pub(super) fn issue(&mut self, issue: impl FnOnce(&str) -> Option<String>) {
+        if self.eligible && self.previous.is_none() {
+            self.receipt = issue(&self.binding);
+            self.eligible = self.receipt.is_some();
+        }
+    }
 }
 
 #[derive(Serialize)]

@@ -101,15 +101,25 @@ pub fn run(p: &Parsed, g: &Globals) -> Result<i32, Failure> {
     for s in &sessions {
         s.require("install_app")?;
     }
+    let registrations = sessions[0].registrations()?;
     let list = rows(&mut sessions[0])?;
     let selected = [
         recipient(&list, ios, "simulator", "iOS")?,
         recipient(&list, android, "emulator", "android")?,
     ];
+    for (session, device) in sessions.iter_mut().zip(&selected) {
+        let expected = registrations
+            .get(&device.id)
+            .ok_or_else(|| invalid("Cannot verify the selected recipient."))?;
+        session.pin(&device.id, expected)?;
+    }
     for (i, (session, target)) in sessions.iter_mut().zip(&selected).enumerate() {
         let now = rows(session)?;
+        let current = session.registrations()?;
         for d in &selected[i..] {
-            if recipient(&now, &d.id, &d.kind, &d.platform)? != *d {
+            if recipient(&now, &d.id, &d.kind, &d.platform)? != *d
+                || current.get(&d.id) != registrations.get(&d.id)
+            {
                 return Err(invalid(
                     "Recipient changed. Check the devices before continuing.",
                 ));

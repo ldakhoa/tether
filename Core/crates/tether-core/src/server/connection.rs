@@ -49,8 +49,26 @@ pub const RUNNING_METHOD: &str = "tether/running-devices";
 /// Shuts down one device of that list. The parameters are [`StopRequest`].
 pub const STOP_METHOD: &str = "tether/shutdown-device";
 
-/// The methods answered on the Mac's own socket only. The HTTP bridge refuses them.
-pub const LOCAL_METHODS: [&str; 2] = [RUNNING_METHOD, STOP_METHOD];
+/// Process-local registrations, for explicit device selection on this host.
+pub const REGISTRATIONS_METHOD: &str = "tether/device-registrations";
+
+/// Issue or atomically consume a local failed-comparison receipt.
+pub const RECEIPT_METHOD: &str = "tether/comparison-receipt";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiptRequest {
+    binding: String,
+    claim: Option<String>,
+}
+
+/// The methods answered on the host's own socket only. The HTTP bridge refuses them.
+pub const LOCAL_METHODS: [&str; 4] = [
+    RUNNING_METHOD,
+    STOP_METHOD,
+    REGISTRATIONS_METHOD,
+    RECEIPT_METHOD,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StopRequest {
@@ -342,6 +360,41 @@ impl ServerHandler for Connection {
         {
             return Ok(CustomResult::new(serde_json::json!({"devices": devices})));
         }
+        if request.method == RECEIPT_METHOD {
+            let receipt = request
+                .params_as::<ReceiptRequest>()
+                .ok()
+                .flatten()
+                .and_then(|args| {
+                    self.session
+                        .host()
+                        .receipts
+                        .issue_or_claim(
+                            args.binding,
+                            args.claim
+                                .map(|value| uuid::Uuid::parse_str(&value))
+                                .transpose()
+                                .ok()?,
+                        )
+                        .map(|receipt| receipt.to_string())
+                })
+                .ok_or_else(|| {
+                    McpError::invalid_params("This failure is no longer available for retry.", None)
+                })?;
+            return Ok(CustomResult::new(serde_json::json!({"receipt": receipt})));
+        }
+        if request.method == REGISTRATIONS_METHOD {
+            let registrations = self
+                .session
+                .host()
+                .registry
+                .device_registrations()
+                .await
+                .map_err(|_| McpError::internal_error("Cannot verify the device list.", None))?;
+            return Ok(CustomResult::new(
+                serde_json::json!({"devices": registrations}),
+            ));
+        }
         if request.method == STOP_METHOD {
             let Ok(Some(stop)) = request.params_as::<StopRequest>() else {
                 return Err(McpError::invalid_params(
@@ -378,8 +431,22 @@ impl ServerHandler for Connection {
             .and_then(|value| value.as_bool())
             == Some(true);
         let arguments = request.arguments.unwrap_or_default();
-        let call = with_cancellation(token.clone(), async move {
-            session.call_with_target(&name, &arguments, exact).await
+        let registration = context.meta.get("dev.tether/registration");
+        let call = with_cancellation(token.clone(), async {
+            let run = session.call_with_target(&name, &arguments, exact);
+            if let Some(token) = registration {
+                let Some((id, token)) = arguments
+                    .get("device")
+                    .and_then(|value| value.as_str())
+                    .zip(token.as_str())
+                    .filter(|(_, token)| exact && !token.is_empty())
+                else {
+                    return Err(ToolFailure::Invalid("Select one registered device.".into()));
+                };
+                crate::device::with_registration(id, token, run).await
+            } else {
+                run.await
+            }
         });
         tokio::pin!(call);
         let outcome = tokio::select! {

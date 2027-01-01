@@ -53,8 +53,49 @@ impl LocalSimulators {
         if !phones.iter().all(|phone| seen.insert(phone.id.clone())) {
             return Err(failure("The simulator inventory names a device twice."));
         }
+        self.sessions.lock().await.retain(|id, phone| {
+            phones
+                .iter()
+                .any(|row| &row.id == id && row.is_alive() && phone.matches(row))
+        });
         *listed = Some((Instant::now(), phones.clone()));
         Ok(phones)
+    }
+
+    // Opening the directory pins its inode. Do not measure the display until a
+    // caller actually opens a session on this device.
+    async fn registered(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+        measure: bool,
+    ) -> DeviceResult<Arc<LocalPhone>> {
+        let listed = self.find(id, false).await?;
+        if !listed.is_alive() {
+            return Err(DeviceError::NotBooted(listed.name));
+        }
+        let mut sessions = self.sessions.lock().await;
+        let phone = match sessions.get(id).filter(|phone| phone.matches(&listed)) {
+            Some(phone) if expected.is_none_or(|token| token == phone.registration) => {
+                phone.clone()
+            }
+            _ if expected.is_some() => return Err(DeviceError::DeviceNotFound(id.into())),
+            _ => {
+                let phone = Arc::new(LocalPhone::new(&self.launcher, &listed)?);
+                if !phone.available() {
+                    return Err(DeviceError::DeviceNotFound(id.into()));
+                }
+                sessions.insert(id.to_owned(), phone.clone());
+                phone
+            }
+        };
+        if measure {
+            let session = Session(phone.clone());
+            if session.display_info().is_none() {
+                session.measure().await?;
+            }
+        }
+        Ok(phone)
     }
 
     async fn find(&self, id: &str, refresh: bool) -> DeviceResult<Listed> {
@@ -118,6 +159,7 @@ fn describe(phone: &Listed) -> Option<DeviceDescriptor> {
 }
 
 struct LocalPhone {
+    registration: String,
     launcher: Launcher,
     descriptor: DeviceDescriptor,
     path: PathBuf,
@@ -127,8 +169,13 @@ struct LocalPhone {
 }
 
 impl LocalPhone {
+    fn matches(&self, row: &Listed) -> bool {
+        self.available() && self.path == row.path && self.name() == row.name
+    }
+
     fn new(launcher: &Launcher, listed: &Listed) -> DeviceResult<Self> {
         Ok(Self {
+            registration: uuid::Uuid::new_v4().to_string(),
             launcher: launcher.clone(),
             descriptor: describe(listed)
                 .ok_or_else(|| DeviceError::DeviceNotFound(listed.id.clone()))?,
@@ -166,6 +213,9 @@ impl Phone for LocalPhone {
     }
 
     async fn phone(&self, args: &[&str], seconds: u64) -> DeviceResult<Vec<u8>> {
+        if !self.available() {
+            return Err(DeviceError::DeviceNotFound(self.descriptor.id.clone()));
+        }
         let mut command = vec!["--phone", path_text(&self.path)?];
         command.extend_from_slice(args);
         self.launcher.run(&command, seconds, None).await
@@ -205,24 +255,28 @@ impl DeviceBackend for LocalSimulators {
         Ok(())
     }
 
+    async fn device_registration(&self, id: &str) -> Option<String> {
+        Some(
+            self.registered(id, None, false)
+                .await
+                .ok()?
+                .registration
+                .clone(),
+        )
+    }
+
+    async fn open_registered_session(
+        &self,
+        id: &str,
+        registration: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        Ok(Arc::new(Session(
+            self.registered(id, Some(registration), true).await?,
+        )))
+    }
+
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
-        let listed = self.find(id, false).await?;
-        if !listed.is_alive() {
-            return Err(DeviceError::NotBooted(listed.name));
-        }
-        let mut sessions = self.sessions.lock().await;
-        if let Some(phone) = sessions.get(id)
-            && phone.available()
-            && phone.name() == listed.name
-            && phone.path == listed.path
-        {
-            return Ok(Arc::new(Session(phone.clone())));
-        }
-        let phone = Arc::new(LocalPhone::new(&self.launcher, &listed)?);
-        let session = Session(phone.clone());
-        session.measure().await?;
-        sessions.insert(id.into(), phone);
-        Ok(Arc::new(session))
+        Ok(Arc::new(Session(self.registered(id, None, true).await?)))
     }
 }
 

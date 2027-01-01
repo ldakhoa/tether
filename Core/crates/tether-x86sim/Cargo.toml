@@ -16,6 +16,7 @@ tether-android-host = { path = "../tether-android-host" }
 tether-core.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

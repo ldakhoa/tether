@@ -18,13 +18,13 @@ struct CanvasComparison: Decodable, Sendable {
         struct Problem: Decodable, Sendable { let kind: String }
         let device: String?
         let status: String
-        let comparison: Target
+        let comparison: Target?
         let steps: [Step]
         let problem: Problem?
         let artifacts: String?
 
         var failure: String? {
-            guard status == "failed", comparison.eligible, problem?.kind == "product",
+            guard status == "failed", comparison?.eligible == true, problem?.kind == "product",
                   let artifacts else { return nil }
             return URL(filePath: artifacts).appending(path: "failure.json").path(percentEncoded: false)
         }
@@ -33,7 +33,19 @@ struct CanvasComparison: Decodable, Sendable {
     let flows: [Result]
     let divergences: [Difference]?
 
-    static func request(socket: URL, file: URL, ids: [DeviceID], failure: String?) -> ProcessRequest {
+    /// Private flows omit recipient metadata entirely. The CLI labels them
+    /// in selection order and they cannot create a failure receipt.
+    func matches(_ ids: [DeviceID]) -> Bool {
+        guard flows.count == ids.count else { return false }
+        return flows.enumerated().allSatisfy { index, flow in
+            if let target = flow.comparison { return target.deviceId == ids[index].rawValue }
+            return ids.count == 2 && flow.device == "Device \(index + 1)"
+        }
+    }
+
+    static func request(
+        socket: URL, file: URL, ids: [DeviceID], failure: String?, registrations: [String: String]
+    ) throws -> ProcessRequest {
         let path = file.path(percentEncoded: false)
         var arguments = ["flow", "run", path, "--no-launch", "--socket", socket.path(percentEncoded: false),
                          "--artifacts", file.deletingLastPathComponent().appending(path: "results").path(percentEncoded: false),
@@ -44,9 +56,13 @@ struct CanvasComparison: Decodable, Sendable {
         } else {
             arguments += ["--each-device", "--exact-devices"]
         }
+        let snapshot = try JSONEncoder().encode(registrations)
         return ProcessRequest(
             executable: CommandLineToolInstaller.bundledTool(inAppBundle: Bundle.main.bundleURL),
-            arguments: arguments, environment: ["HOME": URL.homeDirectory.path(percentEncoded: false)],
+            arguments: arguments, environment: [
+                "HOME": URL.homeDirectory.path(percentEncoded: false),
+                "TETHER_CANVAS_REGISTRATIONS": String(decoding: snapshot, as: UTF8.self)
+            ],
             timeout: .seconds(600), inheritEnvironment: false
         )
     }
@@ -105,7 +121,7 @@ struct CanvasComparisonButton: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(attempts.indices, id: \.self) { i in
-                            result(attempts[i], rerun: i >= 2)
+                            result(attempts[i], index: i)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(maxHeight: 300)
@@ -124,12 +140,12 @@ struct CanvasComparisonButton: View {
         .padding(18).frame(width: 420)
     }
 
-    @ViewBuilder private func result(_ attempt: CanvasComparison.Result, rerun: Bool) -> some View {
-        let id = DeviceID(attempt.comparison.deviceId)
+    @ViewBuilder private func result(_ attempt: CanvasComparison.Result, index: Int) -> some View {
+        let id = attempt.comparison.map { DeviceID($0.deviceId) } ?? ids[index]
         let available = canvas.contains(id) && canvas.comparisonChoices.contains { $0.id == id && $0.isBooted }
         HStack {
             Text("\(attempt.device ?? id.rawValue) · \(attempt.status)").bold()
-            if rerun { Text("Rerun") }
+            if index >= 2 { Text("Rerun") }
             Spacer()
             Button("Inspect") {
                 showing = false
@@ -137,6 +153,7 @@ struct CanvasComparisonButton: View {
                 canvas.reveal(id)
             }.disabled(!available || busy)
         }
+        Text(id.rawValue).font(.caption.monospaced()).textSelection(.enabled)
         ForEach(attempt.steps.indices, id: \.self) { i in
             let step = attempt.steps[i]
             Text("\(i + 1). \(step.status.replacingOccurrences(of: "_", with: " ")) · \(step.durationMs) ms")
@@ -155,7 +172,8 @@ struct CanvasComparisonButton: View {
         guard !busy, let socket = model.environment.serverAddress else { return }
         let targets: [DeviceID]
         if let retry {
-            let id = DeviceID(retry.comparison.deviceId)
+            guard let recipient = retry.comparison else { return }
+            let id = DeviceID(recipient.deviceId)
             guard let failure = retry.failure, confirmed == failure, canvas.contains(id),
                   canvas.comparisonChoices.contains(where: { $0.id == id && $0.isBooted }),
                   consumed.insert(failure).inserted else { return }
@@ -181,17 +199,28 @@ struct CanvasComparisonButton: View {
             targets = ids
         }
         guard let file else { return }
-        let request = CanvasComparison.request(socket: socket, file: file, ids: targets, failure: retry?.failure)
         busy = true
         message = nil
         Task {
             defer { busy = false }
+            let rows = await model.environment.registry.reviewDevices()
+            var registrations: [String: String] = [:]
+            for row in rows where targets.contains(row.device.id) && row.device.isBooted && row.current() {
+                registrations[row.device.id.rawValue] = row.registration
+            }
+            guard registrations.count == targets.count,
+                  let request = try? CanvasComparison.request(
+                    socket: socket, file: file, ids: targets, failure: retry?.failure, registrations: registrations
+                  ) else {
+                message = "Check the selected devices before starting again."
+                return
+            }
             let outcome = await ProcessRunning.run(request)
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             guard !outcome.timedOut,
                   let report = try? decoder.decode(CanvasComparison.self, from: Data(outcome.standardOutput.utf8)),
-                  report.flows.map({ $0.comparison.deviceId }) == targets.map(\.rawValue) else {
+                  report.matches(targets) else {
                 message = "Could not confirm the run. Check the flow, devices and approvals before starting again."
                 return
             }

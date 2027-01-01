@@ -131,7 +131,10 @@ tether flow run Tools/LakesideDemo/checkout.yaml --device "$ANDROID" --rerun-fai
 
 The reset flag is your confirmation. Tether never resets the app for you. One product failure
 permits one attempt on the same running host, unchanged device and file. A started attempt
-uses up that choice even if the connection drops. The new report links to the original failure.
+uses up that choice even if the connection drops. Copies of `failure.json` share one claim.
+The host keeps up to 4,096 unclaimed receipts in memory. A host restart, eviction or device
+replacement invalidates a receipt even if the new device uses the same ID and name.
+The new report links to the original failure.
 Keep both reports private. Flows with private inputs, variables, launch defaults, explicit
 typing mode or data clearing need a fresh review and cannot use this shortcut.
 

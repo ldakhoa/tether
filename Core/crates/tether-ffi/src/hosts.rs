@@ -106,6 +106,7 @@ pub trait FfiDeviceHost: Send + Sync {
     /// Starts a stopped Android emulator without its saved state and returns once it is booted.
     async fn cold_boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
     async fn shutdown(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    async fn device_registration(&self, device_id: String) -> Option<String>;
     async fn review_registration(
         &self,
         device_id: String,
@@ -679,6 +680,10 @@ impl DeviceBackend for DeviceHostBackend {
         self.open(id, Some(generation.into()), None).await
     }
 
+    async fn device_registration(&self, id: &str) -> Option<String> {
+        self.0.device_registration(id.into()).await
+    }
+
     async fn review_check(
         &self,
         id: &str,
@@ -691,7 +696,7 @@ impl DeviceBackend for DeviceHostBackend {
         Some(Arc::new(move || check.registration.current()))
     }
 
-    async fn open_review_session(
+    async fn open_registered_session(
         &self,
         id: &str,
         registration: &str,

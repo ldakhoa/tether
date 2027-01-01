@@ -16,7 +16,8 @@ use crate::statefile::{ServerState, ServerSwitch, read_state, write_state};
 use crate::tools::ToolHost;
 
 pub use connection::{
-    CAPACITY_METHOD, LOCAL_METHODS, RUNNING_METHOD, SERVER_NAME, STOP_METHOD, StopRequest, mcp_tool,
+    CAPACITY_METHOD, LOCAL_METHODS, RECEIPT_METHOD, REGISTRATIONS_METHOD, RUNNING_METHOD,
+    SERVER_NAME, STOP_METHOD, StopRequest, mcp_tool,
 };
 pub use socket::{MAX_SOCKET_PATH, SocketError};
 

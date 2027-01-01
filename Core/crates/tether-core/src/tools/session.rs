@@ -1534,7 +1534,19 @@ impl ToolSession {
         } else {
             &self.refs
         };
-        self.host.ax_refs.during_call(&device.id, owner, call).await
+        let call = self.host.ax_refs.during_call(&device.id, owner, call);
+        let registry = &self.host.registry;
+        if crate::device::recipient().is_some() {
+            registry.check_recipient(&device.id).await?;
+        } else if self.virtual_device.is_none()
+            && device.is_booted()
+            && (exact || matches!(tool, Tool::InstallApp | Tool::ClearAppData))
+            && let Some(token) = registry.device_registration(&device.id).await
+        {
+            // An ordinary installation can also wait on a person before opening its session.
+            return crate::device::with_registration(&device.id, &token, call).await;
+        }
+        call.await
     }
 
     async fn call_on(
@@ -1846,6 +1858,9 @@ impl ToolSession {
         // Before a person is asked, and again after they took their time to answer.
         self.check_disk(tool).await?;
         self.require_approval(tool, call, device, note).await?;
+        if let Some(device) = device {
+            self.host.registry.check_recipient(&device.id).await?;
+        }
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
         }
@@ -2627,7 +2642,12 @@ impl ToolSession {
             id: uuid::Uuid::new_v4().to_string(),
             client: self.client(),
             tool: tool.name().to_owned(),
-            title: approval.title.clone(),
+            title: match device {
+                Some(device) if crate::device::recipient().is_some() => {
+                    format!("{} [{}]", approval.title, device.id)
+                }
+                _ => approval.title.clone(),
+            },
             detail: Some(approval.detail.clone()),
             device_id: device.map(|d| d.id.clone()),
             erases_data: tool.erases_data(),

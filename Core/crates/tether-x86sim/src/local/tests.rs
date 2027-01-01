@@ -94,7 +94,12 @@ async fn starts_a_simulator_and_controls_that_one_only() {
 async fn a_device_made_anew_at_the_same_path_gets_a_session_of_its_own() {
     let (root, simulators) = setup();
     simulators.boot(WORK).await.unwrap();
-    let old = simulators.open_session(WORK).await.unwrap();
+    let registered = simulators.device_registration(WORK).await.unwrap();
+    assert!(!events(&root).contains("screenshot"));
+    let old = simulators
+        .open_registered_session(WORK, &registered)
+        .await
+        .unwrap();
     let folder = root.path().join(WORK);
     fs::rename(&folder, root.path().join("moved")).unwrap();
     fs::create_dir(&folder).unwrap();
@@ -103,7 +108,24 @@ async fn a_device_made_anew_at_the_same_path_gets_a_session_of_its_own() {
         old.tap(Point::new(40., 100.)).await,
         Err(DeviceError::Cancelled)
     );
-    let new = simulators.open_session(WORK).await.unwrap();
+    assert!(
+        simulators
+            .open_registered_session(WORK, &registered)
+            .await
+            .is_err()
+    );
+    let next = simulators.device_registration(WORK).await.unwrap();
+    assert_ne!(registered, next);
+    assert!(
+        simulators
+            .open_registered_session(WORK, &registered)
+            .await
+            .is_err()
+    );
+    let new = simulators
+        .open_registered_session(WORK, &next)
+        .await
+        .unwrap();
     new.tap(Point::new(40., 100.)).await.unwrap();
     assert_eq!(events(&root).matches("\"tap\"").count(), 1);
 }

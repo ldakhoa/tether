@@ -113,13 +113,29 @@ struct DeviceCanvasModelTests {
         try body(defaults)
     }
 
-    @Test func comparingUsesOnlyTheBundledClientAndExactLocalTargets() {
+    @Test func aPrivateComparisonUsesOnlySelectionOrderAndNeverOffersARetry() throws {
+        let report = try JSONDecoder().decode(CanvasComparison.self, from: Data("""
+            {"flows":[{"device":"Device 1","status":"passed","steps":[]},
+                      {"device":"Device 2","status":"failed","problem":{"kind":"product"},
+                       "artifacts":"test","steps":[]}]}
+            """.utf8))
+        #expect(report.matches(["a", "d"]))
+        #expect(!report.matches(["d"]))
+        #expect(report.flows.last?.failure == nil)
+    }
+
+    @Test func comparingUsesOnlyTheBundledClientAndExactLocalTargets() throws {
         let socket = URL.temporaryDirectory.appending(path: "test.sock")
         let file = URL.temporaryDirectory.appending(path: "fixture.yaml")
-        let request = CanvasComparison.request(socket: socket, file: file, ids: ["a", "d"], failure: nil)
+        let rows = ["a": "first", "d": "second"]
+        let request = try CanvasComparison.request(socket: socket, file: file, ids: ["a", "d"], failure: nil, registrations: rows)
+        let snapshot = try #require(request.environment["TETHER_CANVAS_REGISTRATIONS"])
+        #expect(try JSONDecoder().decode([String: String].self, from: Data(snapshot.utf8)) == rows)
         #expect(!request.inheritEnvironment)
         #expect(request.arguments.suffix(6) == ["--device", "a", "--device", "d", "--each-device", "--exact-devices"])
-        let retry = CanvasComparison.request(socket: socket, file: file, ids: ["d"], failure: "failure.json")
+        let retry = try CanvasComparison.request(
+            socket: socket, file: file, ids: ["d"], failure: "failure.json", registrations: ["d": "second"]
+        )
         #expect(retry.arguments.suffix(5) == ["--device", "d", "--rerun-failed", "failure.json", "--after-reset"])
     }
 

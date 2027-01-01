@@ -9,7 +9,7 @@ use tether_mcp::Context;
 use crate::client::{Client, RpcError};
 use crate::remote_connect::{self, RemoteUrl};
 
-use tether_fleet_client::session::{Connector, LocalSession, Mode};
+use tether_fleet_client::session::{Connector, LocalSession, Mode, Registrations};
 pub use tether_fleet_client::session::{Failure, exit};
 
 pub(crate) fn flow_connector(mut options: Options) -> Connector {
@@ -26,6 +26,56 @@ pub(crate) fn flow_connector(mut options: Options) -> Connector {
 }
 
 impl LocalSession for Session {
+    fn registrations(&mut self) -> Result<Registrations, Failure> {
+        let mut response = self.local(tether_core::server::REGISTRATIONS_METHOD, json!({}))?;
+        serde_json::from_value(response["devices"].take()).map_err(|_| {
+            Failure::new(
+                exit::REFUSED,
+                "Cannot verify the local device registrations.",
+            )
+        })
+    }
+
+    fn pin(&mut self, id: &str, expected: &str) -> Result<(), Failure> {
+        // The bundled client inherits only HOME and this optional restriction
+        // from the Mac canvas. A replacement during client startup cannot opt in.
+        let canvas_matches = std::env::var_os("TETHER_CANVAS_REGISTRATIONS").is_none_or(|value| {
+            value
+                .to_str()
+                .and_then(|json| serde_json::from_str::<Registrations>(json).ok())
+                .is_some_and(|rows| rows.get(id).map(String::as_str) == Some(expected))
+        });
+        if !canvas_matches
+            || expected.is_empty()
+            || self.recipient.is_some()
+            || self.registrations()?.get(id).map(String::as_str) != Some(expected)
+        {
+            return Err(Failure::new(
+                exit::REFUSED,
+                "Recipient changed. Check the devices before continuing.",
+            ));
+        }
+        self.recipient = Some((id.to_owned(), expected.to_owned()));
+        Ok(())
+    }
+
+    fn receipt(&mut self, binding: &str, claim: Option<&str>) -> Option<String> {
+        self.recipient.as_ref()?;
+        let response = self
+            .local(
+                tether_core::server::RECEIPT_METHOD,
+                json!({"binding":binding, "claim":claim}),
+            )
+            .ok()?;
+        let value = response["receipt"].as_str()?;
+        (!value.is_empty() && claim.is_none_or(|expected| expected == value))
+            .then(|| value.to_owned())
+    }
+
+    fn registration(&self) -> Option<&str> {
+        self.recipient.as_ref().map(|(_, token)| token.as_str())
+    }
+
     fn instance(&self) -> Option<&str> {
         self.server_info["_meta"]["dev.tether/host"].as_str()
     }
@@ -48,6 +98,7 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 pub struct Session {
     client: Client,
+    recipient: Option<(String, String)>,
     pub server_info: Value,
     pub tools: Vec<Value>,
     pub timeout: Duration,
@@ -234,6 +285,7 @@ impl Session {
         }
         Ok(Self {
             client,
+            recipient: None,
             server_info,
             tools,
             timeout,
@@ -342,6 +394,15 @@ impl Session {
         let mut params = json!({"name": name, "arguments": arguments});
         if exact {
             params["_meta"] = json!({"dev.tether/exactDevice":true});
+            if let Some((id, token)) = &self.recipient {
+                if params["arguments"]["device"].as_str() != Some(id.as_str()) {
+                    return Err(Failure::new(
+                        exit::REFUSED,
+                        "The selected recipient changed.",
+                    ));
+                }
+                params["_meta"]["dev.tether/registration"] = json!(token);
+            }
         }
         self.client
             .request("tools/call", params, timeout)

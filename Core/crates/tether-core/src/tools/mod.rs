@@ -33,6 +33,7 @@ mod pending_file;
 mod person_input;
 mod picker;
 pub mod reach;
+mod receipts;
 pub mod remote;
 pub mod restore;
 pub mod review;
@@ -211,6 +212,7 @@ impl HostPaths {
 pub struct ToolHost {
     /// Per-host nonce. A restarted server must never inherit a local comparison.
     pub(crate) instance: uuid::Uuid,
+    pub(crate) receipts: receipts::Receipts,
     pub registry: DeviceRegistry,
     pub approvals: Arc<dyn ApprovalProvider>,
     pub handoff: Option<Arc<dyn HandoffProvider>>,
@@ -317,6 +319,7 @@ impl ToolHost {
         );
         Self {
             instance: uuid::Uuid::new_v4(),
+            receipts: Default::default(),
             registry,
             approvals,
             handoff: None,

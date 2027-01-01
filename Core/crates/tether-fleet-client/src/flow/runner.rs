@@ -67,6 +67,10 @@ trait Driver {
         Err(Problem::environment(flow::NETWORK_UNSUPPORTED))
     }
 
+    fn issue_receipt(&mut self, _binding: &str) -> Option<String> {
+        None
+    }
+
     fn connection_loss(&self) -> Option<&'static str> {
         None
     }
@@ -150,7 +154,8 @@ pub fn execute(
         .iter()
         .any(|flow| !flow.skip && flow.clear_targets().next().is_some());
     let network = (flows.iter()).any(|flow| !flow.skip && flow.has_network_steps());
-    let runners = match Runner::open(globals, &options, selected, clearing, network) {
+    let comparing = cases.iter().any(|case| case.compared);
+    let runners = match Runner::open(globals, &options, selected, clearing, network, comparing) {
         Ok(runners) => runners,
         Err(message) => {
             for (index, case) in cases.iter_mut().enumerate() {
@@ -180,12 +185,11 @@ pub fn execute(
         .collect();
     for (index, case) in cases.iter_mut().enumerate() {
         let slot = index % queues.len();
-        let driver = &queues[slot].0.driver;
+        let driver = &mut queues[slot].0.driver;
         if case.comparison.is_some() {
             case.device = Some(names[slot].clone());
         }
-        if let Err(message) =
-            super::comparison::bind(case, &driver.device, driver.session.instance())
+        if let Err(message) = super::comparison::bind(case, &driver.device, driver.session.as_mut())
         {
             case.fail(Problem::environment(message));
             recording.result(index, case, None, None);
@@ -541,6 +545,14 @@ impl<Control: Driver> Runner<'_, Control> {
         };
         self.finish_network(case);
         case.complete_steps(flow);
+        if case
+            .problem
+            .as_ref()
+            .is_some_and(|failure| failure.kind == "product")
+            && let Some(target) = &mut case.comparison
+        {
+            target.issue(|binding| self.driver.issue_receipt(binding));
+        }
         if case.problem.is_some() {
             case.save_failure(artifacts, index, screenshot.as_ref());
         }
@@ -568,9 +580,15 @@ impl<'a> Runner<'a> {
         selected: usize,
         clearing: bool,
         network: bool,
+        comparing: bool,
     ) -> Result<Vec<Self>, String> {
         let connect = globals.local.as_ref().ok_or("Fleet runs require a hub.")?;
         let mut session = connect(Mode::First).map_err(|failure| failure.message)?;
+        let registrations = if comparing {
+            Some(session.registrations().map_err(|failure| failure.message)?)
+        } else {
+            None
+        };
         let devices = Self::devices(&mut session)?;
         let requested = if run.devices.is_empty() {
             vec![globals.device.as_deref()]
@@ -607,7 +625,7 @@ impl<'a> Runner<'a> {
             targets.push(device);
         }
         let instance = session.instance().map(str::to_owned);
-        if run.each_device && instance.is_none() {
+        if comparing && instance.is_none() {
             return Err("Update the local host to compare exact devices.".into());
         }
         let mut first = Some(session);
@@ -619,11 +637,19 @@ impl<'a> Runner<'a> {
                     Some(session) => session,
                     None => connect(Mode::Additional).map_err(|failure| failure.message)?,
                 };
-                if (run.each_device || run.devices.len() > 1)
+                if (comparing || run.devices.len() > 1)
                     && (instance.as_deref() != session.instance()
                         || Self::select(&Self::devices(&mut session)?, Some(&device.id))? != device)
                 {
                     return Err("Host or device changed before starting. No steps ran.".into());
+                }
+                if let Some(registrations) = &registrations {
+                    let expected = registrations
+                        .get(&device.id)
+                        .ok_or("Cannot verify this device. No steps ran.")?;
+                    session
+                        .pin(&device.id, expected)
+                        .map_err(|error| error.message)?;
                 }
                 if clearing {
                     session
@@ -741,6 +767,10 @@ impl Local {
 }
 
 impl Driver for Local {
+    fn issue_receipt(&mut self, binding: &str) -> Option<String> {
+        self.session.receipt(binding, None)
+    }
+
     const CAN_BATCH: bool = true;
     const HOLD_ENDS_OFFLINE: bool = false;
 

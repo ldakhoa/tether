@@ -84,6 +84,15 @@ fn each_device_checkout_and_explicit_failed_only_rerun() {
     stale.push("--exact-devices");
     assert_ne!(world.tether(&stale).code, 0);
     let counts = || (taps(&ios), taps(&android), taps(&other));
+    for registrations in [r#"{"FAKE-IPHONE":"retired"}"#, "invalid"] {
+        let refused = run(
+            &world.socket,
+            BOTH,
+            &[("TETHER_CANVAS_REGISTRATIONS", registrations)],
+        );
+        assert_ne!(refused.code, 0);
+        assert_eq!(counts(), (0, 0, 0));
+    }
     for reject in [false, true] {
         listing(&ios, false);
         listing(&android, reject);
@@ -151,6 +160,12 @@ fn each_device_checkout_and_explicit_failed_only_rerun() {
         assert_ne!(replacement.tether(&args).code, 0);
         assert_eq!(taps(&new_android), 0);
         assert_eq!(counts(), (2, 2, 0));
+        let archived = world.folder().join("archive");
+        std::fs::create_dir(&archived).unwrap();
+        let copy = archived.join("failure.json");
+        std::fs::copy(&file, &copy).unwrap();
+        let mut second = args;
+        second[6] = copy.to_str().unwrap();
         let rerun = world.tether(&args);
         assert_eq!(rerun.code, 0, "{} {}", rerun.stdout, rerun.stderr);
         assert_eq!(rerun.json()["flows"][0]["device"], "Test Pixel");
@@ -159,6 +174,8 @@ fn each_device_checkout_and_explicit_failed_only_rerun() {
             4
         );
         assert_ne!(world.tether(&args).code, 0);
+        listing(&android, false);
+        assert_ne!(world.tether(&second).code, 0);
         assert_eq!(counts(), (2, 3, 0));
         assert_eq!(std::fs::read(file).unwrap(), saved);
         assert_eq!(other.tree_reads(), 0);
@@ -306,4 +323,125 @@ fn install_pair_validates_both_before_either_and_asks_for_each_recipient() {
     assert!(matches!(phone.events().as_slice(), [FakeEvent::Install(_)]));
     assert!(matches!(pixel.events().as_slice(), [FakeEvent::Install(_)]));
     assert!(third.events().is_empty());
+
+    let replace = Arc::new(ReplaceDuringApproval::default());
+    let interrupted = World::start_with(ApprovalDecision::Deny, |host| {
+        host.approvals = replace.clone()
+    });
+    let [phone, pixel, third] = fixture(&interrupted);
+    assert!(replace.0.set(phone.clone()).is_ok());
+    assert_ne!(interrupted.tether(&both).code, 0);
+    assert!(phone.events().is_empty() && pixel.events().is_empty() && third.events().is_empty());
+}
+
+#[test]
+fn same_host_replacement_cannot_take_the_failed_checkout() {
+    let world = allow();
+    let [ios, android, other] = fixture(&world);
+    listing(&ios, false);
+    listing(&android, true);
+    let original = world.tether(BOTH).json();
+    let file = world
+        .folder()
+        .join(original["flows"][1]["artifacts"].as_str().unwrap())
+        .join("failure.json");
+    listing(&android, false);
+    android.set_emulator_generation("new-installation");
+    let result = world.tether(&[
+        "flow",
+        "run",
+        "checkout.yaml",
+        "--device",
+        "FAKE-ANDROID",
+        "--after-reset",
+        "--rerun-failed",
+        file.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(result.code, 0);
+    assert_eq!((taps(&ios), taps(&android), taps(&other)), (1, 1, 0));
+}
+
+#[derive(Default)]
+struct IdenticalNames(std::sync::Mutex<Vec<(String, String)>>);
+#[async_trait]
+impl ApprovalProvider for IdenticalNames {
+    async fn decide(&self, request: ApprovalRequest) -> ApprovalDecision {
+        let id = request.device_id.unwrap();
+        let allow = request.title.contains("FAKE-IPAD");
+        self.0.lock().unwrap().push((id, request.title));
+        if allow {
+            ApprovalDecision::AllowOnce
+        } else {
+            ApprovalDecision::Deny
+        }
+    }
+}
+
+#[test]
+fn approval_identifies_exactly_one_of_two_identically_named_devices() {
+    let prompts = Arc::new(IdenticalNames::default());
+    let world = World::start_with(ApprovalDecision::Deny, |host| {
+        host.approvals = prompts.clone()
+    });
+    let mut devices = sample_devices("fake");
+    devices[1].state = DeviceState::Booted;
+    for device in &mut devices[..2] {
+        device.name = "Same Name".into();
+    }
+    world.backend.set_devices(devices);
+    std::fs::write(
+        world.folder().join("checkout.yaml"),
+        "app_id: com.example.Notes\nsteps: [clear_state]",
+    )
+    .unwrap();
+    let mut args = BOTH.to_vec();
+    args[7] = "FAKE-IPAD";
+    let result = world.tether(&args).json();
+    let seen = prompts.0.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for (id, title) in seen.iter() {
+        assert!(title.contains("Same Name") && title.contains(id), "{title}");
+    }
+    assert_eq!(result["flows"][0]["status"], "failed");
+    assert_eq!(result["flows"][1]["status"], "passed");
+    assert!(world.events().is_empty());
+    assert_eq!(
+        world.backend.fake_session("FAKE-IPAD").unwrap().events(),
+        [FakeEvent::ClearAppData("com.example.Notes".into())]
+    );
+}
+
+#[derive(Default)]
+struct ReplaceDuringApproval(std::sync::OnceLock<Arc<FakeSession>>);
+#[async_trait]
+impl ApprovalProvider for ReplaceDuringApproval {
+    async fn decide(&self, request: ApprovalRequest) -> ApprovalDecision {
+        if request.device_id.as_deref() == Some("FAKE-IPHONE") {
+            self.0
+                .get()
+                .unwrap()
+                .set_emulator_generation("different-device");
+        }
+        ApprovalDecision::AllowOnce
+    }
+}
+
+#[test]
+fn a_replacement_cannot_inherit_approval_for_clear_state() {
+    let replace = Arc::new(ReplaceDuringApproval::default());
+    let world = World::start_with(ApprovalDecision::Deny, |host| {
+        host.approvals = replace.clone()
+    });
+    let [ios, android, other] = fixture(&world);
+    assert!(replace.0.set(ios.clone()).is_ok());
+    std::fs::write(
+        world.folder().join("checkout.yaml"),
+        "app_id: com.example.Notes\nsteps: [clear_state, launch]",
+    )
+    .unwrap();
+    let ran = world.tether(BOTH);
+    assert_ne!(ran.code, 0);
+    assert!(ios.events().is_empty() && other.events().is_empty());
+    assert!(!android.events().is_empty());
 }

@@ -183,6 +183,11 @@ final class RegistryDeviceHost: FfiDeviceHost {
         func current() -> Bool { check() }
     }
 
+    func deviceRegistration(deviceId: String) async -> String? {
+        let rows = await registry.reviewDevices()
+        return rows.first { $0.device.id.rawValue == deviceId && $0.current() }?.registration
+    }
+
     func reviewRegistration(deviceId: String, registration: String) async -> FfiReviewCheck? {
         guard let check = await registry.reviewCheck(for: DeviceID(deviceId), registration: registration) else { return nil }
         return FfiReviewCheck(registration: ReviewRegistration(check))

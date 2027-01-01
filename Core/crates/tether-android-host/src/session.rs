@@ -86,6 +86,7 @@ struct State {
 
 /// An open emulator.
 pub struct AndroidSession {
+    registration: String,
     descriptor: DeviceDescriptor,
     adb: Adb,
     serial: String,
@@ -129,6 +130,11 @@ impl Drop for AndroidSession {
 }
 
 impl AndroidSession {
+    /// A fresh start of a retained Android slot owns a new input connection.
+    pub fn registration(&self) -> &str {
+        &self.registration
+    }
+
     /// The adb services of this device, which end with the session.
     pub fn services(&self) -> DeviceServices {
         DeviceServices::new(self.adb.clone(), self.serial.clone())
@@ -162,6 +168,7 @@ impl AndroidSession {
         // `wm size` reports the physical size, which does not turn with the screen.
         let (native_width, native_height) = (width, height);
         Ok(Self {
+            registration: uuid::Uuid::new_v4().to_string(),
             descriptor: parts.descriptor,
             adb: parts.adb,
             serial: parts.serial,

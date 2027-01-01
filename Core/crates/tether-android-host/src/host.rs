@@ -1102,6 +1102,22 @@ impl DeviceBackend for AndroidHost {
         Ok(())
     }
 
+    async fn device_registration(&self, id: &str) -> Option<String> {
+        Some(self.session_now(id).ok()?.registration().to_owned())
+    }
+
+    async fn open_registered_session(
+        &self,
+        id: &str,
+        registration: &str,
+    ) -> DeviceResult<Arc<dyn DeviceSession>> {
+        let session = self.session_now(id)?;
+        if session.registration() != registration {
+            return Err(DeviceError::DeviceNotFound(id.into()));
+        }
+        Ok(session)
+    }
+
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
         match &*self.inner.phase() {
             Phase::Running(held) if held.lease.id == id => {

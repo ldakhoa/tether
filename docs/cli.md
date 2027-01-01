@@ -336,7 +336,8 @@ a page along the way can still be read. The page the run starts on is not told a
 ### The same steps on several devices
 
 Repeat `--device` to run the commands on 2 to 8 booted devices at the same time (the
-`run_on_devices` tool):
+`run_on_devices` tool). Check the exact ID in each approval, especially when names match.
+A device that disappears and returns under the same ID needs a new run.
 
 ```sh
 tether steps login.txt --device 'Test iPhone' --device 'Test Pixel'

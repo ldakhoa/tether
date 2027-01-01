@@ -5,6 +5,7 @@
 //! backend (Android over adb, say) only implements primitives. A backend that can do better
 //! natively (the Swift simulator backend's `tap`, for example) overrides the gesture.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +27,22 @@ tokio::task_local! {
     /// The cancellation token of the tool call running on this task, if any. Gestures watch it
     /// so that a cancelled call lifts its fingers instead of leaving them on the screen.
     static CALL_CANCELLATION: CancellationToken;
+
+    /// A resolved recipient for this call, including its nested batches and approval waits.
+    /// Only narrows dispatch. The usual permissions, holds and approval still apply.
+    static RECIPIENT: (String, String);
+}
+
+/// Keep every session opened by this call on the same device presence. Scope the
+/// future, not the connection, since parallel calls can have different recipients.
+pub async fn with_registration<F: Future>(id: &str, registration: &str, future: F) -> F::Output {
+    RECIPIENT
+        .scope((id.to_owned(), registration.to_owned()), future)
+        .await
+}
+
+pub(crate) fn recipient() -> Option<(String, String)> {
+    RECIPIENT.try_with(Clone::clone).ok()
 }
 
 /// Runs `future` with `token` as the call's cancellation token (see [`pause`]).
@@ -1153,6 +1170,12 @@ pub trait DeviceBackend: Send + Sync {
     /// caches what it opens.
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>>;
 
+    /// Opaque identity of one continuous registration. Reading the inventory must
+    /// never require opening a screen or sending a command to an unselected device.
+    async fn device_registration(&self, _id: &str) -> Option<String> {
+        None
+    }
+
     /// A registration narrows a paired browser's target to one device presence.
     /// It never replaces the usual device, approval or session checks.
     async fn review_check(&self, _id: &str, _registration: &str) -> Option<ReviewCheck> {
@@ -1160,7 +1183,7 @@ pub trait DeviceBackend: Send + Sync {
     }
 
     /// Check the registration again inside the backend before opening the device.
-    async fn open_review_session(
+    async fn open_registered_session(
         &self,
         id: &str,
         _registration: &str,
@@ -1428,7 +1451,58 @@ impl DeviceRegistry {
     }
 
     pub async fn session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+        if let Some((selected, registration)) = recipient() {
+            if selected != id {
+                return Err(DeviceError::DeviceNotFound(id.into()));
+            }
+            return self.registered_session(id, &registration).await;
+        }
         self.backend_owning(id).await?.open_session(id).await
+    }
+
+    /// Capture registrations before resolving a set of recipients. Read each
+    /// inventory once and exclude conflicting IDs, including case aliases.
+    pub(crate) async fn device_registrations(&self) -> DeviceResult<HashMap<String, String>> {
+        let mut owners = HashMap::new();
+        for backend in &self.backends {
+            for device in backend.devices(false).await? {
+                owners
+                    .entry(device.id.to_lowercase())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some((backend, device)));
+            }
+        }
+        let mut result = HashMap::new();
+        for (backend, device) in owners.into_values().flatten() {
+            if device.is_booted()
+                && let Some(token) = backend.device_registration(&device.id).await
+                && !token.is_empty()
+            {
+                result.insert(device.id, token);
+            }
+        }
+        Ok(result)
+    }
+
+    pub async fn device_registration(&self, id: &str) -> Option<String> {
+        let (index, device) = self.unique_owner(id, false).await.ok()??;
+        if !device.is_booted() {
+            return None;
+        }
+        self.backends[index]
+            .device_registration(id)
+            .await
+            .filter(|token| !token.is_empty())
+    }
+
+    pub(crate) async fn check_recipient(&self, id: &str) -> DeviceResult<()> {
+        if let Some((selected, registration)) = recipient()
+            && (selected != id
+                || self.device_registration(id).await.as_ref() != Some(&registration))
+        {
+            return Err(DeviceError::DeviceNotFound(id.into()));
+        }
+        Ok(())
     }
 
     pub(crate) async fn review_check(&self, id: &str, registration: &str) -> Option<ReviewCheck> {
@@ -1439,14 +1513,14 @@ impl DeviceRegistry {
             .await
     }
 
-    pub(crate) async fn review_session(
+    pub(crate) async fn registered_session(
         &self,
         id: &str,
         registration: &str,
     ) -> DeviceResult<Arc<dyn DeviceSession>> {
         self.backend_owning(id)
             .await?
-            .open_review_session(id, registration)
+            .open_registered_session(id, registration)
             .await
     }
 
