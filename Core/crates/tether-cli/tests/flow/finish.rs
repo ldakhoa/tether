@@ -1044,6 +1044,114 @@ fn a_saved_candidate_and_success_require_the_original_hub_and_upload() {
 }
 
 #[test]
+fn a_saved_replay_can_replace_a_flow_converted_before_the_source_had_gaps() {
+    const FLOW: &str = ".tether/flows/main.yaml";
+    const REPORT: &str = ".tether/import/main.report.json";
+    const CANDIDATE: &str = ".tether/import/main.candidate.yaml";
+    let world = allow();
+    let original = same_hub(&world);
+    let source = "appId: com.example.Notes\n---\n- launchApp\n- tapOn: {id: open}\n- assertVisible: {id: home, timeout: 1000}\n";
+    file(&world, "main.yml", source);
+    let imported = world.tether(&["flow", "import", "--from", "maestro", "main.yml", "--json"]);
+    assert_eq!(imported.code, 0, "{} {}", imported.stdout, imported.stderr);
+    let prior = read(&world, FLOW);
+    assert!(prior.contains("home"));
+
+    file(
+        &world,
+        "main.yml",
+        &format!("{source}- takeScreenshot: old\n"),
+    );
+    let program = agent(
+        &world,
+        &[
+            r#"{"step":{"tap":{"id":"open"}}}"#,
+            r#"{"step":{"visible":{"id":"home","within":1}},"covers":[5]}"#,
+            DONE,
+        ],
+    );
+    let run = |device| {
+        finish(
+            device,
+            &world,
+            "maestro",
+            "main.yml",
+            &program,
+            &["--yes"],
+            &[],
+        )
+    };
+    let mut interrupted = original();
+    interrupted.close = "disconnect_device";
+    let (captured, _) = run(interrupted);
+    assert_eq!(captured.code, 1, "{} {}", captured.stdout, captured.stderr);
+    assert_eq!(captured.json()["units"][0]["state"], "captured");
+    let candidate = read(&world, CANDIDATE);
+    assert!(candidate.contains("home"));
+    assert_eq!(read(&world, FLOW), prior);
+    let saved = read(&world, REPORT);
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved).unwrap()["output"]["retained"],
+        true
+    );
+
+    // An ordinary resume must still warn about stale output.
+    let offline = world.tether(&[
+        "flow", "import", "--from", "maestro", "main.yml", "--resume",
+    ]);
+    assert_eq!(offline.code, 2, "{} {}", offline.stdout, offline.stderr);
+    assert_eq!(read(&world, REPORT), saved);
+    let (refused, trace) = run(hub());
+    assert_eq!(refused.code, 2);
+    assert!(refused.stderr.contains("--out"));
+    assert!(trace.actions().is_empty());
+    assert_eq!(read(&world, REPORT), saved);
+    assert_eq!(read(&world, FLOW), prior);
+    assert_eq!(read(&world, CANDIDATE), candidate);
+    assert_eq!(starts(&world), 1);
+
+    let (replayed, trace) = run(original());
+    assert_eq!(replayed.code, 0, "{} {}", replayed.stdout, replayed.stderr);
+    assert_eq!(replayed.json()["units"][0]["state"], "finished");
+    assert_eq!(
+        trace
+            .actions()
+            .iter()
+            .filter(|a| a.ends_with(":hold"))
+            .count(),
+        1
+    );
+    assert_eq!(read(&world, FLOW), candidate);
+    assert!(!world.folder().join(CANDIDATE).exists());
+    let published = read(&world, REPORT);
+
+    let (again, trace) = run(original());
+    assert_eq!(again.code, 0, "{} {}", again.stdout, again.stderr);
+    assert_eq!(again.json()["units"][0]["state"], "finished");
+    assert!(trace.actions().is_empty());
+    assert_eq!(read(&world, REPORT), published);
+    assert_eq!(read(&world, FLOW), candidate);
+    assert_eq!(starts(&world), 1);
+
+    // The finish and upload still match, but an earlier converter gave a different scan.
+    let mut older: Value = serde_json::from_str(&published).unwrap();
+    older.as_object_mut().unwrap().remove("checksum");
+    older["items"][0]["detail"] = json!("Earlier instructions");
+    older["checksum"] = json!(tether_fleet_client::skill::digest(
+        older.to_string().as_bytes()
+    ));
+    let older = serde_json::to_string_pretty(&older).unwrap();
+    file(&world, REPORT, &older);
+    let (refused, trace) = run(original());
+    assert_eq!(refused.code, 2);
+    assert!(refused.stderr.contains("The import report changed"));
+    assert!(trace.actions().is_empty());
+    assert_eq!(read(&world, REPORT), older);
+    assert_eq!(read(&world, FLOW), candidate);
+    assert_eq!(starts(&world), 1);
+}
+
+#[test]
 fn resuming_an_older_or_changed_report_preserves_the_saved_files() {
     const REPORT_PATH: &str = ".tether/import/main.report.json";
     const FLOW_PATH: &str = ".tether/flows/main.yaml";

@@ -886,6 +886,10 @@ It cannot detect a replacement file with identical metadata. If the hub address 
 or an earlier report lacks this evidence, keep the old output for review and start a
 fresh import with a different `--out`.
 
+If you converted a file and later added a step that needs help, the earlier flow stays
+in place until the new one passes replay. Repeat `--finish-with` to resume a saved
+candidate. Running the old flow cannot verify the new steps.
+
 | State | Meaning | What the same command does next |
 | --- | --- | --- |
 | `finished` | The flow passed its replay and is saved. | Skips it. |
