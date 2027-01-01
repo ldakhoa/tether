@@ -671,6 +671,10 @@ even if the record is gone. A held state lock or a slot parked as `state_left` a
 prevents `empty --apply` from reporting a clean pool. The exit status is then 1.
 Stop any remaining worker and review the affected slot before trying again.
 
+If another command holds the worker or simulator state lock during a reuse check,
+the supervisor waits and checks again. A busy lock alone does not park an empty slot.
+A remaining device or cleanup marker still prevents reuse.
+
 The pool stays drained, and the supervisor fills nothing until it is opened again. To empty this
 Mac and open it again:
 
