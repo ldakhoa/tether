@@ -45,6 +45,22 @@ struct LakesideDemoTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func theCanvasDemoChecksTheSelectedEmulator(longContent: Bool) async throws {
+        try await withDefaults([DemoContent.canvasKey: true, DemoContent.longContentKey: longContent]) { defaults in
+            let backend = DemoContent.backend(options: Self.app, defaults: defaults)
+            let devices = try await backend.devices()
+            let emulator = try #require(devices.first { $0.kind == .emulator })
+            let generation = try #require(emulator.emulatorGeneration)
+            #expect(!generation.isEmpty)
+            let session = try await backend.openEmulatorSession(for: emulator.id, generation: generation)
+            #expect(session.device.emulatorGeneration == generation)
+            await #expect(throws: DeviceError.deviceNotFound(emulator.id.rawValue)) {
+                try await backend.openEmulatorSession(for: emulator.id, generation: "another")
+            }
+        }
+    }
+
     @Test(arguments: LakesideScreens.Screen.allCases)
     func eachBundledPictureFitsItsScreen(_ screen: LakesideScreens.Screen) throws {
         let screens = LakesideScreens.main

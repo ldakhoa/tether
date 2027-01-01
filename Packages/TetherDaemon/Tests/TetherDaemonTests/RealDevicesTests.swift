@@ -63,6 +63,31 @@ struct RealDevicesTests {
         }
     }
 
+    @Test func aDemoEmulatorKeepsItsGenerationOnlyWithinOneBackend() async throws {
+        let state = URL(filePath: NSTemporaryDirectory()).appending(path: "tether-demo-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: state) }
+        let settings = DaemonAppControl(file: state.appending(path: "Settings.json"))
+        let options = try DaemonOptions.parse(["--demo", "--android-only"], environment: [:])
+        func makeBackend() throws -> any DeviceBackend {
+            let list = Daemon.backends(for: options, state: state, settings: settings, physical: nil)
+            return try #require(list.first)
+        }
+        let backend = try makeBackend()
+        let devices = try await backend.devices()
+        let phone = try #require(devices.first { $0.isBooted })
+        let tablet = try #require(devices.first { !$0.isBooted })
+        let phoneGeneration = try #require(phone.emulatorGeneration)
+        let tabletGeneration = try #require(tablet.emulatorGeneration)
+        #expect(!phoneGeneration.isEmpty && !tabletGeneration.isEmpty && phoneGeneration != tabletGeneration)
+        try await backend.boot(tablet.id)
+        let session = try await backend.openEmulatorSession(for: tablet.id, generation: tabletGeneration)
+        #expect(session.device.emulatorGeneration == tabletGeneration)
+        let next = try makeBackend()
+        await #expect(throws: DeviceError.deviceNotFound(phone.id.rawValue)) {
+            try await next.openEmulatorSession(for: phone.id, generation: phoneGeneration)
+        }
+    }
+
     @Test func theJoiningLineSaysWhetherTheyAreOffered() {
         var leftOut = DaemonHub.StatusReporter(hub: hub, realDevices: false)
         let line = leftOut.next(.connecting)
