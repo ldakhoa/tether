@@ -116,11 +116,16 @@ checks the session and shutdown marker through reload, then ends that session.
 On failure, the picture check reports whether the click reached Start, the page
 showed a start failure and the active device still had its marker.
 
-All three suites exercise keyboard input on disposable
-iOS simulators. During the seven-minute readiness check, a timeout listing the
-simulators allows one fresh listing. The check discards the partial response,
-verifies the same guest and requires three new quick responses before continuing.
-It never repeats a boot or an edit.
+All three suites exercise keyboard input on disposable iOS simulators. After
+boot, the Mac must have a spare CPU across five consecutive five-second
+intervals before the guest check and again after the guest responds. Both waits
+share 20 minutes. The job reports the host and guest timings separately.
+
+The guest check has seven minutes from its first listing. If a listing times
+out, the check discards the partial response and allows one fresh listing
+within the same deadline. It verifies the same guest and requires three new
+quick responses. A second timeout stops the check. It never repeats a boot
+or an edit.
 
 The approved profile taps the code field by identifier, as in
 the native delegate test. Both profiles wait for three readings of the same
