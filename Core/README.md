@@ -37,7 +37,8 @@ Core/
                                 the Mac's load sampler, and the limits of the session grace
                                 period, the load limit and the agents' cap
   crates/tether-linux-host      `tether-linux-daemon`, what `tether serve` runs on Linux: tether-core's
-                                tools over the same socket (docs/standalone.md#on-linux)
+                                tools over the same socket, private Android slots and an optional
+                                loopback browser page (docs/standalone.md#on-linux)
   crates/tether-x86sim          iOS simulators on Linux through a separately installed x86sim: the
                                 ones a person keeps, and the session tether-fleet's workers use
   crates/tether-scratch         temporary folders for the tests, removed when the test program ends

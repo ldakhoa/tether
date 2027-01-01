@@ -84,7 +84,14 @@ The app supplies its preferences, automation and window controls. The daemon sup
 └─────────────────────────┘  └──────────────────────────┘  └─────────────────────────┘
 ```
 
-On Linux, `tether serve` runs a third, smaller host: [`tether-linux-daemon`](../Core/crates/tether-linux-host/src/main.rs), written in Rust. It serves `tether-core`'s tools over the same socket for the iOS simulators of a separately installed x86sim launcher ([`tether-x86sim`](../Core/crates/tether-x86sim/src/lib.rs)). It has no browser page, recorder, capture proxy or inspectors. [What it can do](standalone.md#on-linux)
+On Linux, `tether serve` starts [`tether-linux-daemon`](../Core/crates/tether-linux-host/src/main.rs).
+It serves `tether-core` tools on the private socket. Each selected Android slot uses
+one [`AndroidHost`](../Core/crates/tether-android-host/src/host.rs) with its own state,
+emulator and recovery records. The optional [Android page](standalone.md#pair-a-browser-on-linux)
+uses the shared `tether-remote` protocol on loopback, with one paired browser in control.
+An independent [`tether-x86sim`](../Core/crates/tether-x86sim/src/lib.rs) backend can
+list and drive iOS simulators from a separately installed launcher. The Linux host has
+no recorder or capture proxy. [Linux setup](standalone.md#on-linux)
 
 The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same core, backends, recorder, proxy, browser page, and optional Fleet hub link, with three differences:
 

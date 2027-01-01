@@ -32,8 +32,9 @@ commands after step 1 then run from `build/standalone/bin`.
 
 ## On Linux
 
-`tether serve` also runs on x86-64 Linux, as an early build from source. It lets the `tether`
-command and MCP agents control iPhone and iPad simulators that run through
+Build `tether serve` from source on x86-64 Linux to run private Android emulators with
+the CLI, MCP or an optional paired browser. The CLI and MCP can also control iPhone
+and iPad simulators that run through
 [x86Sim](https://github.com/x86sim/x86sim), a separate project. Tether supplies neither x86Sim nor
 Apple's simulator runtimes. Check that your use of them is authorized under the applicable Apple
 agreements.
