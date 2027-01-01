@@ -6,6 +6,17 @@ approval prompts as `tether tap`. Start with a booted device and the app already
 [run on a fleet](#run-on-a-fleet) to select a device and install a library build. Tether doesn't
 reset the device or clear app data automatically.
 
+On the Mac canvas, choose **Compare Devices**, select both devices and add or start
+the pair. A failed start leaves the other device running. Once both are ready, paste
+a reviewed YAML flow and choose **Run on Both**. The app runs its bundled command
+through its own local agent socket. **Inspect** reveals the chosen device. After
+resetting a failed fixture, confirm the reset to rerun from step one. The private
+flow copy and results live in a temporary folder. Keep secrets out of pasted YAML.
+
+Use `--each-device --exact-devices` with the IDs of booted simulators or emulators
+to prevent matching by name. The [paired browser canvas](remote.md#the-canvas)
+also compares a subset of YAML steps on two devices.
+
 ```yaml
 version: 1
 name: Create a note

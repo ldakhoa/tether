@@ -119,6 +119,7 @@ struct DeviceCanvasControls: View {
         GlassEffectContainer {
             GlassCapsule {
                 DeviceCanvasAddMenu(canvas: canvas)
+                CanvasComparisonButton(canvas: canvas)
                 Button {
                     canvas.arrange()
                 } label: {

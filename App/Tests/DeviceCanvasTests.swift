@@ -113,6 +113,29 @@ struct DeviceCanvasModelTests {
         try body(defaults)
     }
 
+    @Test func comparingUsesOnlyTheBundledClientAndExactLocalTargets() {
+        let socket = URL.temporaryDirectory.appending(path: "test.sock")
+        let file = URL.temporaryDirectory.appending(path: "fixture.yaml")
+        let request = CanvasComparison.request(socket: socket, file: file, ids: ["a", "d"], failure: nil)
+        #expect(!request.inheritEnvironment)
+        #expect(request.arguments.suffix(6) == ["--device", "a", "--device", "d", "--each-device", "--exact-devices"])
+        let retry = CanvasComparison.request(socket: socket, file: file, ids: ["d"], failure: "failure.json")
+        #expect(retry.arguments.suffix(5) == ["--device", "d", "--rerun-failed", "failure.json", "--after-reset"])
+    }
+
+    @Test func aComparisonChecksTheWholePairBeforeAddingEitherDevice() {
+        let (devices, canvas) = make()
+        for second: DeviceID in ["a", "c", "missing"] {
+            canvas.startComparison(["a", second])
+            #expect(canvas.members.isEmpty)
+        }
+        #expect(canvas.comparisonPair(["a", "f"])?.filter { !$0.isBooted }.map(\.id) == ["f"])
+        canvas.startComparison(["a", "d"])
+        #expect(canvas.members == ["a", "d"])
+        devices.apply(Self.list.filter { $0.id != "d" })
+        #expect(canvas.comparisonPair(["a", "d"]) == nil)
+    }
+
     @Test func showingAnEmptyCanvasTakesUpToFourRunningDevicesInSidebarOrder() {
         let (devices, canvas) = make()
         canvas.show()
