@@ -89,7 +89,7 @@ the browser project. Add the WebAssembly target and the matching wasm-bindgen CL
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked -j 4
 WITH_WEB=1 Scripts/build-standalone-linux.sh
-build/standalone-linux/bin/tether serve --android-only --boot-avd left=phone@android-35 --web-port 48632
+build/standalone-linux/bin/tether serve --android-only --boot-avd left=phone@android-35 --port 48632
 ```
 
 Open `http://localhost:48632/`. Read the code from the private file named in the terminal.
@@ -104,7 +104,7 @@ a [comparison](remote.md#the-canvas). For APK upload, the host checks the file t
 chunk order, recipient and package manifest. Pairing grants no install approval.
 Only on an isolated host where every caller and the paired browser is trusted, start with
 `--allow install_app` to authorize uploads for that run. Otherwise use the CLI for a
-prompted install before pairing. Keep browser assets beside `bin`. Omit `--web-port`
+prompted install before pairing. Keep browser assets beside `bin`. Omit `--port`
 to leave the page off.
 
 ### Windows 11 x64 with WSL 2

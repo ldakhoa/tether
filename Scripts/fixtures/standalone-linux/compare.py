@@ -19,12 +19,21 @@ def check(folder, binaries, apk):
     args = [program, "serve", "--no-web", "--state-dir", str(folder / "state"), "--json"]
     if apk:
         args.remove("--no-web")
-        args.extend(["--web-port", "48632"])
+        args.extend(["--port", "48632"])
         env["ANDROID_HOME"] = os.environ["ANDROID_HOME"]
         args.extend(["--android-only", "--boot-avd", "left=small-phone@android-35",
                      "--allow", "install_app"])
         subprocess.run([env["TETHER_DAEMON"], "--check-android"], env=env, check=True)
     else:
+        # Exercise the CLI-to-daemon mapping of both browser and Android arguments
+        # without discovery, an SDK, a KVM device or a real launcher.
+        missing = str(folder / "missing-sdk")
+        offline = subprocess.run([program, "serve", "--android-only", "--port", "48632",
+                                  "--boot-avd", "left=small-phone@android-35"],
+                                 cwd=folder, env=dict(env, ANDROID_HOME=missing, ANDROID_SDK_ROOT=missing),
+                                 capture_output=True, timeout=15)
+        assert offline.returncode == 1 and b"Android SDK" in offline.stderr
+        assert not socket.exists()
         fixture = ROOT / "Core/crates/tether-x86sim/tests/fixtures/launcher.py"
         link = folder / "launcher"
         link.symlink_to(fixture)

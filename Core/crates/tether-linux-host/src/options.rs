@@ -20,7 +20,7 @@ pub struct Options {
     pub slots: Vec<crate::android::Slot>,
 }
 
-const NO_PAGE: &str = "The packaged Linux page requires --android-only with --web-port on localhost. Otherwise use --no-web.";
+const NO_PAGE: &str = "The packaged Linux page requires tether serve --android-only with --port on localhost. Otherwise use --no-web.";
 
 impl Options {
     pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {

@@ -5,7 +5,8 @@ What Tether can do with each kind of device, cell by cell. The README has a
 sections below it say how simulators, emulators and foldables are managed.
 The table describes the Mac host. The [standalone Linux host](standalone.md#private-android-emulators)
 offers private Android emulators with lifecycle, APK installation, launch, screenshots,
-element inspection and input through the CLI and MCP.
+element inspection and input through the CLI and MCP. Its optional [paired page](standalone.md#pair-a-browser-on-linux)
+streams Android over loopback and accepts touch input and APK uploads.
 The iOS simulator column describes a Mac. Fleet's [experimental single-use iPhone
 worker](fleet-disposable-workers.md#experimental-single-use-iphone-worker) offers agents
 screenshots, elements, taps, swipes, text and basic app operations only.
