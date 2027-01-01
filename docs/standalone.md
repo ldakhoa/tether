@@ -121,7 +121,9 @@ Use the Linux package inside an x86-64 WSL 2 distribution. Keep its state, SDK, 
 socket in the distribution’s Linux filesystem. Set `ANDROID_HOME` there. Check nested
 virtualization with `test -c /dev/kvm`, `"$ANDROID_HOME/emulator/emulator" -accel-check`
 and the diagnostic above. Windows must expose hardware virtualization to the guest.
-Run the same commands inside WSL. With WSL 2 localhost forwarding enabled, open
+Run the same commands inside WSL. When several slots are requested, Tether starts
+one emulator at a time to reduce contention during cold boot. Once started, the
+emulators can run a comparison together. With WSL 2 localhost forwarding enabled, open
 `http://localhost:48632/` in the Windows browser and pair with the code from inside
 WSL. Select the intended emulator and use Add Apps to send a trusted APK from Windows
 when the host allows installation. After a restart, use the same Linux state folder,

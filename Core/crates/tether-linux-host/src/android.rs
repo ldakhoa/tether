@@ -49,6 +49,11 @@ impl Slot {
     }
 }
 
+fn in_wsl() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .is_ok_and(|s| s.to_lowercase().contains("microsoft"))
+}
+
 pub fn check_installation(state: &Path, slots: &[Slot]) -> Result<Sdk, String> {
     if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         return Err("Standalone Android requires x86-64 Linux and KVM.".into());
@@ -60,9 +65,7 @@ pub fn check_installation(state: &Path, slots: &[Slot]) -> Result<Sdk, String> {
             .find(|p| p.is_dir())
             .unwrap_or(Path::new(".")),
     );
-    if std::fs::read_to_string("/proc/sys/kernel/osrelease")
-        .is_ok_and(|s| s.to_lowercase().contains("microsoft"))
-    {
+    if in_wsl() {
         inputs.wsl = Some(check::Distribution {
             systemd: Path::new("/run/systemd/system").exists(),
         });
@@ -173,10 +176,25 @@ async fn prepare_one(root: &Path, slot: &Slot, sdk: &Sdk) -> Result<Instance, St
 
 pub fn boot(instances: &[Instance], json: bool) -> tokio::task::JoinSet<()> {
     let mut jobs = tokio::task::JoinSet::new();
+    // Two simultaneous cold starts under nested virtualization can leave
+    // Android's system UI unresponsive even after the launcher first draws.
+    // Limit just these starts. Both running devices remain usable together.
+    let turns = in_wsl().then(|| Arc::new(tokio::sync::Mutex::new(())));
     for Instance { host, id, slot } in instances {
         let (host, id, slot) = (host.clone(), id.clone(), slot.clone());
+        let selected = host
+            .registered_device()
+            .filter(|(device, token)| device.id == id && !token.is_empty());
+        let turns = turns.clone();
         jobs.spawn(async move {
-            let result = host.boot(&id).await;
+            let _turn = match turns {
+                Some(turns) => Some(turns.lock_owned().await),
+                None => None,
+            };
+            let result = match selected {
+                Some((_, token)) => tether_core::device::with_registration(&id, &token, host.boot(&id)).await,
+                None => Err(tether_core::model::DeviceError::DeviceNotFound(id.clone())),
+            };
             let state = if result.is_ok() { "booted" } else { "failed" };
             if json {
                 println!("{}",serde_json::json!({"event":"android","slot":slot,"device":id,"state":state}));
