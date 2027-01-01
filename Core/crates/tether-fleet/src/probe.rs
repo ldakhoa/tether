@@ -30,13 +30,13 @@ pub fn read_while(
     limit: usize,
     active: &mut dyn FnMut(Duration) -> bool,
 ) -> Option<(bool, String)> {
+    let start = Instant::now();
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let start = Instant::now();
     let result = (|| {
         let mut pipe = child.stdout.take()?;
         let flags = fcntl_getfl(&pipe).ok()?;

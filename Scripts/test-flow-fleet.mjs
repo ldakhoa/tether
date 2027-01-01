@@ -23,7 +23,7 @@ import {
     waitForNativeBoot,
 } from './fixtures/fleet-shutdown.mjs'
 import { assertShutdownComplete, readMcpReply, checkedMcpText, suiteExit } from './fixtures/fleet-diagnostics.mjs'
-import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
+import { admissionSample, inventorySample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -1701,6 +1701,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('suite driver to confirm its native device', async () => {
             if (child.exitCode !== null || child.signalCode !== null) {
                 await Promise.race([child.done, delay(1000)])
+                const inventory = inventorySample(child.errors)
+                if (inventory) progress('Simulator inventory timing ' + JSON.stringify(inventory))
                 const proof = ownershipSample(child.errors)
                 if (proof) progress('Ownership timing ' + JSON.stringify(proof))
                 for (const label of suiteDiagnostics(child.errors)) progress('Suite CLI ' + label)
@@ -1994,6 +1996,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         context.diagnostic('Ownership timing ' + JSON.stringify(proof))
         const timing = admissionSample(child.errors)
         assert.ok(timing, 'missing or ambiguous admission sample')
+        if (!android) {
+            const inventory = inventorySample(child.errors)
+            assert.ok(inventory, 'missing or ambiguous simulator inventory sample')
+            context.diagnostic('Simulator inventory timing ' + JSON.stringify(inventory))
+        }
         assert.equal(timing.bootRequestUs === null, warm)
         context.diagnostic('Fleet suite timing ' + JSON.stringify({
             platform: android ? 'android' : 'ios', warm, ...timing, width: frame.width, height: frame.height,

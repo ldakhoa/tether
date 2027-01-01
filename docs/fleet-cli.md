@@ -1345,6 +1345,13 @@ was requested. These durations use a monotonic clock, in microseconds.
 They exclude the later test command. A sample alone cannot establish a
 successful run. Check exit status and cleanup separately.
 
+For iOS, `--timings` also writes a `tether-fleet: Inventory ` JSON line after
+the simulator lookup that precedes driver launch, even when that lookup
+fails. `elapsedUs` measures the lookup in microseconds, including time
+spent checking the hold. `proofAttempts` counts those ownership checks.
+The CLI makes one fresh lookup at this stage, separate from initial device
+selection. A failed or late reply stops the run before the driver starts.
+
 With the same flag, after the command's release attempt the CLI writes
 a separate `tether-fleet: Ownership ` JSON line. `checks` counts proofs
 before, during and after the command, excluding admission. `maxReplyUs`
@@ -1664,11 +1671,11 @@ after relaunch and reinstall. It never reads the contents. An existing item
 fails the check before the probe writes anything.
 
 Each private lease also checks the fixture app's disk-backed HTTP response
-cache independently of the login cookie. The first launch must find no entry
-for the same synthetic URL on either lease. It makes one HTTP exchange with
-its own temporary IPv4 loopback listener and caches the verified response.
-After relaunch and in-place reinstall the probe must find that response in
-the cache with the listener closed. The fixture also checks the simulator's
+cache independently of the login cookie. The first launch must find no
+inherited cache directory. It chooses a temporary IPv4 loopback port for
+that lease, makes one HTTP exchange and caches the verified response.
+After relaunch and in-place reinstall the probe must find that response
+at the same URL with the listener closed. The fixture also checks the simulator's
 launch environment outside the app container. Tether's proxy address fields
 must start unset. The driver sets them to a loopback marker on the private
 simulator and the next two app launches must see it. No routing library

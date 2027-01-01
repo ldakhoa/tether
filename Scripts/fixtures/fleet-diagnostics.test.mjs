@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics, suiteExit } from './fleet-diagnostics.mjs'
+import { admissionSample, inventorySample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics, suiteExit } from './fleet-diagnostics.mjs'
 
 test('the live suite distinguishes command admission from losing a running hold', () => {
     const cli = new URL('../../Core/crates/tether-fleet-client/src/session.rs', import.meta.url)
@@ -112,6 +112,24 @@ test('suite timings exclude unrelated output and reject ambiguous or unsafe samp
     for (const patch of [{ grants: 0 }, { requestToGrantUs: -1 }, { token: 'private' },
         { bootRequestUs: 'secret' }, { bootRequestUs: undefined }, { bootRequestUs: 1e19 }]) {
         assert.equal(admissionSample(prefix + JSON.stringify({ ...sample, ...patch })), undefined)
+    }
+})
+
+test('simulator inventory accepts one complete numeric sample even if admission never finished', () => {
+    const prefix = 'tether-fleet: Inventory '
+    const sample = { elapsedUs: 60_000_003, proofAttempts: 5 }
+    const line = prefix + JSON.stringify(sample)
+    assert.deepEqual(inventorySample('private\r\n' + line +
+        '\r\ntether-fleet: Simulator inventory deadline exceeded.\r\n'), sample)
+    const fast = { elapsedUs: 42, proofAttempts: 0 }
+    assert.deepEqual(inventorySample(prefix + JSON.stringify(fast) + '\n'), fast)
+    for (const bad of [line, 'driver ' + line + '\n', line + '\n' + line + '\n', line + '\n' + prefix,
+        prefix + '{\n', line + ' private\n', line.replace('{', '{"elapsedUs":1,') + '\n']) {
+        assert.equal(inventorySample(bad), undefined)
+    }
+    for (const patch of [{ elapsedUs: -1 }, { elapsedUs: 'private' }, { elapsedUs: 1e19 },
+        { proofAttempts: -1 }, { proofAttempts: 1.5 }, { proofAttempts: undefined }, { tag: 'private' }]) {
+        assert.equal(inventorySample(prefix + JSON.stringify({ ...sample, ...patch }) + '\n'), undefined)
     }
 })
 

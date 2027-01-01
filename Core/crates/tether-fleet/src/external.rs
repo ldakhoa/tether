@@ -20,7 +20,7 @@ pub const OPTIONS: &[Opt] = &[
     ),
     Opt::flag(
         "timings",
-        "Print local device grant and boot timings to stderr as JSON.",
+        "Print local grant, boot, simulator lookup and ownership timings to stderr as JSON.",
     ),
     Opt::value("mac", "name", "Fleet name of the local Mac."),
     Opt::value("device", "name", "Exact Fleet device name."),
@@ -166,11 +166,25 @@ fn read_simulators(
     limit: Duration,
     active: &mut dyn FnMut(Duration) -> bool,
 ) -> Result<Vec<(String, String)>, String> {
-    let start = std::time::Instant::now();
-    match probe::read_while(command, limit, 8 * 1024 * 1024, active) {
+    let start = Instant::now();
+    let reply = probe::read_while(command, limit, 8 * 1024 * 1024, active);
+    inventory_result(reply, shutdown, start.elapsed(), limit)
+}
+
+fn inventory_result(
+    reply: Option<(bool, String)>,
+    shutdown: bool,
+    elapsed: Duration,
+    limit: Duration,
+) -> Result<Vec<(String, String)>, String> {
+    // A successful exit can become visible after the last poll. Never
+    // use a late listing as evidence for dispatch.
+    if elapsed >= limit {
+        return Err("Simulator inventory deadline exceeded.".into());
+    }
+    match reply {
         Some((true, json)) => simulators(&json, shutdown),
         Some((false, _)) => Err("Cannot list available simulators with simctl.".into()),
-        None if start.elapsed() >= limit => Err("Simulator inventory deadline exceeded.".into()),
         None => Err("Cannot read simulator inventory.".into()),
     }
 }
@@ -274,6 +288,28 @@ fn emulators(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_complete_inventory_still_has_to_arrive_before_the_deadline() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        let limit = Duration::from_secs(60);
+        let payload = serde_json::json!({
+            "devices": {"ios": [{"udid": id, "state": "Booted"}]}
+        });
+        let read =
+            |elapsed| inventory_result(Some((true, payload.to_string())), false, elapsed, limit);
+        assert_eq!(
+            read(limit - Duration::from_millis(1)).unwrap(),
+            vec![(id.to_owned(), id.to_owned())]
+        );
+        for elapsed in [limit, limit + Duration::from_millis(1)] {
+            assert_eq!(
+                read(elapsed),
+                Err("Simulator inventory deadline exceeded.".into())
+            );
+        }
+    }
+
     #[test]
     fn inventory_errors_do_not_expose_output_or_retry() {
         let root = tempfile::tempdir().unwrap();

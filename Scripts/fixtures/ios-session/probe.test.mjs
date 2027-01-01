@@ -102,7 +102,7 @@ test('slow commands share one deadline and never start another operation after e
         return ''
     }
     await assert.rejects(checkLogin(id, name, list(row), execute, () => elapsed),
-        { message: 'worker check: ios install seed deadline' })
+        { message: 'worker check: ios bootstatus seed timeout' })
     assert.deepEqual(calls, [['bootstatus', 120_000]])
 })
 

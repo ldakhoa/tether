@@ -57,7 +57,7 @@ const privateReceipt = mode => mode === 'seed'
     ? 'seeded-v2-cookie-private-network-seeded' : 'resumed-v2-cookie-private-network-retained'
 const pending = 'seeded-v2-cookie-private-network-pending'
 
-function privateProbe(t, { sync = () => '0', report = privateReceipt } = {}) {
+function privateProbe(t, { sync = () => '0', report = privateReceipt, terminate } = {}) {
     const { root, set, row } = fixture(t)
     const cwd = process.cwd()
     process.chdir(root)
@@ -80,6 +80,7 @@ function privateProbe(t, { sync = () => '0', report = privateReceipt } = {}) {
             assert.deepEqual(args.slice(5), ['launchctl', 'setenv', 'TETHER_PROXY_HOST', '127.0.0.1', 'TETHER_PROXY_PORT', '1'])
         }
         if (command === 'get_app_container') return sandbox
+        if (command === 'terminate') terminate?.(launches.at(-1), options.timeout)
         if (command === 'launch') {
             assert.deepEqual(markers, ['private-pasteboard', 'private-network'])
             launches.push(mode)
@@ -91,13 +92,62 @@ function privateProbe(t, { sync = () => '0', report = privateReceipt } = {}) {
     return { commands, launches, run }
 }
 
+for (const margin of [1, 0]) {
+    test('the last terminate must finish before its deadline, margin ' + margin + ' ms', async t => {
+        let elapsed = 0
+        const replies = []
+        const { run, launches, commands } = privateProbe(t, {
+            terminate(mode, timeout) {
+                replies.push([mode, timeout])
+                if (mode === 'reinstall') elapsed += timeout - margin
+            },
+        })
+        const result = run(() => elapsed)
+        if (margin) await result
+        else await assert.rejects(result, { message: 'worker check: ios terminate reinstall timeout' })
+        assert.deepEqual(launches, ['seed', 'resume', 'reinstall'])
+        assert.deepEqual(replies, [['seed', 120_000], ['resume', 120_000], ['reinstall', 120_000]])
+        assert.equal(commands.at(-1), 'terminate')
+    })
+}
+
+test('even a shorter final terminate must fit the remaining lease budget', async t => {
+    let elapsed = 0
+    const replies = []
+    const { run, commands } = privateProbe(t, {
+        report(mode) {
+            elapsed += mode === 'seed' ? 200_000 : 100_000
+            return privateReceipt(mode)
+        },
+        terminate(mode, timeout) {
+            replies.push([mode, timeout])
+            if (mode === 'reinstall') elapsed += timeout
+        },
+    })
+    await assert.rejects(run(() => elapsed), { message: 'worker check: ios terminate reinstall timeout' })
+    assert.deepEqual(replies, [['seed', 120_000], ['resume', 120_000], ['reinstall', 80_000]])
+    assert.equal(elapsed, 480_000)
+    assert.equal(commands.at(-1), 'terminate')
+})
+
+test('a late reply to the sync check cannot authorize launch', async t => {
+    let elapsed = 0
+    const { run, launches, commands } = privateProbe(t, { sync: () => {
+        elapsed += 5000
+        return '0'
+    } })
+    await assert.rejects(run(() => elapsed), { message: 'worker check: ios pasteboard sync deadline' })
+    assert.deepEqual(launches, [])
+    assert.equal(commands.at(-1), 'sync')
+})
+
 test('a slow sync check cannot extend the shared deadline or start the app', async t => {
     let elapsed = 0
     const { run, launches } = privateProbe(t, { sync: () => {
         elapsed = 480_000
         return '0'
     } })
-    await assert.rejects(run(() => elapsed), { message: 'worker check: ios launch seed deadline' })
+    await assert.rejects(run(() => elapsed), { message: 'worker check: ios pasteboard sync deadline' })
     assert.deepEqual(launches, [])
 })
 
