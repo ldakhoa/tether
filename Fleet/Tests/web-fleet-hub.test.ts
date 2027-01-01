@@ -1877,8 +1877,8 @@ test('Watch keeps failures in their own flow attempts after a shorter retry and 
     [[groups[0].id, 2], [groups[1].id, 1]]);
 });
 
-test('Watch keeps the first failure seen by a viewer who missed step 1', () => {
-  const { context, socket } = watchPage();
+test('Watch keeps the first failure seen by a viewer who missed step 1', async () => {
+  const { context, socket } = await watchPage();
   vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
   const first = { flow: 1, step: 1, action: 'tap', status: 'running' };
   const second = { ...first, step: 2 };
