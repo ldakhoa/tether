@@ -59,7 +59,12 @@ struct StoppedMirrorsTests {
         )
         #expect(mirror.phase == .stopped)
         mirror.reconnect()
-        #expect(await changes.first { _ in true } == false)
+        var stopped: Bool?
+        for await value in changes {
+            stopped = value
+            break
+        }
+        #expect(stopped == false)
         #expect(mirror.phase != .stopped)
     }
 
