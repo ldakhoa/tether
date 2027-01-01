@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
-import { compare, pause } from './screen.mjs'
+import { androidIssue, compare, pause } from './screen.mjs'
 
 const run = promisify(execFile)
 
@@ -23,7 +23,7 @@ export function pinEmulator({ pid, port }, find) {
 }
 
 // Let both reads finish even when one fails. A driver error can contain
-// private output, so keep counts and durations only.
+// private output. Only the capture helper supplies safe details.
 async function sample(reads, remaining, name, work) {
     try { remaining() } catch { return }
     const record = reads.get(name) ?? { failed: 0, longest: 0 }
@@ -33,14 +33,31 @@ async function sample(reads, remaining, name, work) {
         const result = await work()
         remaining()
         return result
-    } catch {
+    } catch (error) {
         record.failed++
+        const issue = androidIssue(error)
+        if (issue) {
+            const issues = record.issues ??= new Map()
+            const count = (issues.get(issue.stage)?.count ?? 0) + 1
+            issues.set(issue.stage, { count, detail: issue.detail })
+        }
     } finally {
         record.longest = Math.max(record.longest, Math.ceil(performance.now() - start))
     }
 }
 
-export async function dashboard({ origin, password, until, captureAndroid, decode, resumed, guest }) {
+function readSummary(reads) {
+    const lines = []
+    for (const [name, record] of reads) {
+        lines.push(`${name} ${record.failed} failed, longest ${record.longest} ms`)
+        for (const [stage, { count, detail }] of record.issues ?? []) {
+            lines.push(`${stage} ${count}, last ${detail}`)
+        }
+    }
+    return lines.join(', ')
+}
+
+export async function dashboard({ origin, password, until, readDevice, decode, resumed, guest, say }) {
     let path = ''
     const request = async (route, body, method = body ? 'POST' : 'GET', timeout = 50_000) => {
         const transfer = Math.min(timeout, 45_000)
@@ -147,19 +164,23 @@ export async function dashboard({ origin, password, until, captureAndroid, decod
         // display against its own launcher, even when the pair looks alike.
         const settled = async (label, seconds, home, moved) => {
             const values = pair => pair ? pair.map(n => n.toFixed(1)).join(', ') : 'n/a'
-            let previous, complete = 0, matching = 0, last = 'no pair'
+            let result, previous, complete = 0, matching = 0, last = 'no pair'
             const reads = new Map()
             try {
-                return await observe(label, seconds, async remaining => {
+                result = await observe(label, seconds, async remaining => {
                     const read = (name, work) => sample(reads, remaining, name, work)
                     const before = previous
                     previous = undefined
+                    const capture = async () => {
+                        const frame = await read('Android read', () => readDevice(remaining))
+                        if (frame) return read('Android decode', () => decode(frame.pixels, frame.input, remaining))
+                    }
                     const [device, png] = await Promise.all([
-                        read('android', () => captureAndroid(remaining)),
-                        read('browser', () => request('/element/' + canvas[element] + '/screenshot', undefined, 'GET', remaining())),
+                        capture(),
+                        read('browser read', () => request('/element/' + canvas[element] + '/screenshot', undefined, 'GET', remaining())),
                     ])
                     if (!device || !png) return
-                    const shown = await read('decode', () => decode(Buffer.from(png, 'base64'), 'png', remaining))
+                    const shown = await read('browser decode', () => decode(Buffer.from(png, 'base64'), 'png', remaining))
                     if (!shown) return
                     const { apart, spread } = compare(shown, device)
                     const contrast = Math.min(spread, compare(device, shown).spread)
@@ -182,10 +203,11 @@ export async function dashboard({ origin, password, until, captureAndroid, decod
                 // Closing Chrome can itself retire the device.
                 let target = 'guest present'
                 try { guest() } catch { target = 'guest lost' }
-                const detail = [...reads].map(([name, r]) => `${name} ${r.failed} failed, longest ${r.longest} ms`)
                 throw Error(`${label} took more than ${seconds} s (${complete} complete, ${matching} matching, ` +
-                    `last ${last}, ${target}, ${detail.join(', ')})`)
+                    `last ${last}, ${target}, ${readSummary(reads)})`)
             }
+            if ([...reads.values()].some(r => r.failed)) say(`Recovered ${label} (${readSummary(reads)})`)
+            return result
         }
         const home = await settled('the same launcher in the browser and Android', 25)
         const size = await request('/element/' + canvas[element] + '/rect')

@@ -42,20 +42,33 @@ export function jpegSize(data) {
     throw new Error('a JPEG file without a size')
 }
 
+// WebDriver and child process errors can include private output. Only keep
+// details that we made here from fixed labels and numbers.
+const captureIssues = new WeakMap()
+export function androidIssue(error) {
+    return captureIssues.get(error)
+}
+
+function captureError(stage, detail) {
+    const error = new Error(detail)
+    captureIssues.set(error, { stage, detail })
+    return error
+}
+
 // Android 35 screencap without -p on the little-endian emulator images.
 // The four words give width, height, pixel format and color space. Each row
 // contains exactly width pixels, even if the display buffer has a longer stride.
 export function rawAndroid(bytes) {
-    if (bytes.length < 16) throw new Error('incomplete Android screenshot header')
+    if (bytes.length < 16) throw captureError('header', 'incomplete Android screenshot header')
     const width = bytes.readUInt32LE(0), height = bytes.readUInt32LE(4)
     const format = bytes.readUInt32LE(8), color = bytes.readUInt32LE(12)
-    if ((format !== 1 && format !== 2) || color > 2) throw new Error('unsupported Android screenshot format')
+    if ((format !== 1 && format !== 2) || color > 2) throw captureError('format', 'unsupported Android screenshot format')
     if (!width || !height || width > 8192 || height > 8192) {
-        throw new Error('unexpected Android screenshot dimensions')
+        throw captureError('dimensions', 'unexpected Android screenshot dimensions')
     }
     const expected = 16 + 4 * width * height
     if (bytes.length !== expected) {
-        throw new Error('unexpected Android screenshot size for ' + width + 'x' + height +
+        throw captureError('size', 'unexpected Android screenshot size for ' + width + 'x' + height +
             ': received ' + bytes.length + ' bytes, expected ' + expected)
     }
     const input = { size: `${width}x${height}`, format: format === 1 ? 'rgba' : 'rgb0' }
@@ -73,7 +86,7 @@ export async function readAndroid(adb, env, remaining) {
     } catch (failure) {
         // An execFile error includes the command and its output. Keep only counts.
         const status = failure.killed ? 'stopped' : Number.isInteger(failure.code) ? 'exit ' + failure.code : 'failed'
-        const error = new Error('Android capture ' + status + ' (' + (failure.stdout?.length ?? 0) +
+        const error = captureError('adb', 'Android capture ' + status + ' (' + (failure.stdout?.length ?? 0) +
             ' bytes of output, ' + (failure.stderr?.length ?? 0) + ' bytes of diagnostics)')
         error.killed = failure.killed
         throw error
