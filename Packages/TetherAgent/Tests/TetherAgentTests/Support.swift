@@ -263,6 +263,18 @@ final class Fixture: Sendable {
     let handoff: ScriptedHandoff
     let recording: FakeRecordingService
     let server: TetherAgentServer
+    /// A running emulator whose installation the backend can verify, including
+    /// when a call waits for another agent or the person's approval.
+    static func runningEmulator(
+        id: DeviceID, name: String, osVersion: String, modelName: String, backendID: String
+    ) -> DeviceDescriptor {
+        var device = DeviceDescriptor(
+            id: id, name: name, kind: .emulator, platform: .android, osVersion: osVersion,
+            modelName: modelName, state: .booted, backendID: backendID)
+        device.emulatorGeneration = "original"
+        return device
+    }
+
     /// What a fleet link of this fixture lets agents reach.
     var fleetAgents: HubLink.Agents { .init(server: server, state: folder) }
 

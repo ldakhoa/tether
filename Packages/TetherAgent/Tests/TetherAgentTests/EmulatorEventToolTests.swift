@@ -9,9 +9,8 @@ import TetherCoreTesting
 /// the device.
 @Suite struct EmulatorEventToolTests {
     @Test func aCallAndAMessageReachTheEmulatorsSession() async throws {
-        let emulator = DeviceDescriptor(
-            id: "Test_Pixel", name: "Test Pixel", kind: .emulator, platform: .android, osVersion: "16",
-            modelName: "Pixel 9", state: .booted, backendID: "android")
+        let emulator = Fixture.runningEmulator(
+            id: "Test_Pixel", name: "Test Pixel", osVersion: "16", modelName: "Pixel 9", backendID: "android")
         let android = FakeBackend(id: "android", displayName: "Android", devices: [emulator])
         let fixture = Fixture(registryBackends: { [$0, android] })
         let client = try await fixture.started()

@@ -9,10 +9,8 @@ import TetherCoreTesting
 @Suite("Person input")
 struct PersonInputToolTests {
     /// Its own device: the count is kept for the whole process, and other suites run beside this one.
-    private static let device = DeviceDescriptor(
-        id: "TEST-SHARED", name: "Shared Pixel", kind: .emulator, platform: .android, osVersion: "10",
-        modelName: "Pixel 5", modelIdentifier: nil, state: .booted, backendID: "fake"
-    )
+    private static let device = Fixture.runningEmulator(
+        id: "TEST-SHARED", name: "Shared Pixel", osVersion: "10", modelName: "Pixel 5", backendID: "fake")
 
     @Test func aTapByCoordinatesIsRefusedOnceAPersonUsedTheDevice() async throws {
         let fixture = Fixture(registryBackends: { _ in [FakeBackend(devices: [Self.device])] })
