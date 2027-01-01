@@ -47,6 +47,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - run: python3 -B Scripts/ci/test_overlap_tests.py
       # A pull request is checked out as a merge, whose first parent is the branch it goes to.
       # The tests that read docs/ or fixtures outside Core run in Scripts/check.sh, whatever changed.
       - name: Look for changes that reach the Fleet programs
@@ -154,9 +155,14 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             Core/target
-          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          # No cache has this name, so the newest one is found.
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
+            core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-
             core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Reuse the crates this pull request did not change
+        if: github.event_name == 'pull_request'
+        run: python3 -B Scripts/ci/source_times.py restore
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: github.event_name != 'pull_request'
@@ -170,10 +176,33 @@ jobs:
           restore-keys: |
             core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
 
-      - name: Checks
-        run: Scripts/check.sh
+      # Cargo runs one test program after another, and most of them spend their time waiting. On a
+      # pull request they run side by side first, and check.sh gets each result when Cargo starts
+      # that program. Whatever has no result runs then. After the merge they run one by one.
+      - name: Let Cargo ask for results that are there already
+        if: github.event_name == 'pull_request'
+        run: |
+          {
+            echo "TETHER_CI_TEST_RESULTS=$RUNNER_TEMP/test-results"
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=python3 -B $PWD/Scripts/ci/overlap_tests.py run"
+          } >> "$GITHUB_ENV"
 
-  # Builds only when the dependencies changed or the cache is gone.
+      # One step, because the variables GitHub sets for a step are part of what a result is for.
+      - name: Checks
+        id: checks
+        run: |
+          if [[ -n "${TETHER_CI_TEST_RESULTS:-}" ]]; then
+            python3 -B Scripts/ci/overlap_tests.py ahead || echo '::warning::Not every test ran ahead.'
+          fi
+          Scripts/check.sh
+
+      - name: Look for results that nothing asked for
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          CHECKS: ${{ steps.checks.outcome }}
+        run: python3 -B Scripts/ci/overlap_tests.py left
+
+  # Builds only what changed since the last one, and nothing when Core/ is as it was.
   linux-cache:
     name: Keep the pull requests' Linux cache
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -188,7 +217,10 @@ jobs:
           persist-credentials: false
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
-      - name: Look for a cache of these dependencies
+      - name: Identify the sources
+        id: core
+        run: echo "tree=$(git rev-parse HEAD:Core)" >> "$GITHUB_OUTPUT"
+      - name: Look for a cache of these sources
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -198,13 +230,26 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             Core/target
-          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-${{ steps.core.outputs.tree }}
+      # Only from the same dependencies, or the cache would gather every version there ever was.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            Core/target
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-${{ steps.core.outputs.tree }}
+          restore-keys: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-
+      # With the same arguments, or Cargo would build again on the pull request.
       - name: Compile what Scripts/check.sh compiles
         if: steps.cache.outputs.cache-hit != 'true'
-        working-directory: Core
         run: |
-          cargo clippy --locked -j 4 --workspace --all-targets
-          cargo test --locked -j 4 --workspace --no-run
+          python3 -B Scripts/ci/source_times.py restore
+          (cd Core && cargo clippy --locked -j 4 --workspace --all-targets -- -D warnings)
+          (cd Core && cargo test --locked -j 4 --workspace --no-run)
+          python3 -B Scripts/ci/source_times.py record
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.cache.outputs.cache-hit != 'true'
         with:
@@ -213,4 +258,4 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             Core/target
-          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}
+          key: core-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Core/Cargo.lock') }}-${{ steps.core.outputs.tree }}

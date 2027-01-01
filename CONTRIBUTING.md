@@ -298,6 +298,13 @@ fixtures and most workflows. Such a change to Rust code is first built on a Mac 
 Shared build inputs and unknown files select the full Swift suite. When only package tests need the Mac, SwiftPM checks their manifests and
 dependencies, and the job skips the Rust bindings if no package links them.
 
+On a pull request the Rust test programs run side by side before `Scripts/check.sh` starts, and it
+gets each result when Cargo comes to that program ([`Scripts/ci/overlap_tests.py`](Scripts/ci/overlap_tests.py)).
+Every test still runs in full, and one that fails beside others fails the check. A test must
+therefore not claim a fixed port or a shared file, and a program that needs the whole processor is
+listed there as `ALONE`. Crates the pull request did not change come from the newest build of `main`. After the merge and in
+`make check` the programs run one after another.
+
 The Rules workflow runs [`Scripts/check-rules.mjs`](Scripts/check-rules.mjs), which you can run
 yourself with `node Scripts/check-rules.mjs --base origin/main`:
 
@@ -316,7 +323,9 @@ Mac. When a change touches those parts, run the Swift workflow by hand on its br
 
 The Swift jobs build the Rust libraries optimized but without link-time optimization, and save
 them before the tests start, so that a retry or a push that leaves the Rust code alone does not
-build them again. Only the standalone check uses the profile people install.
+build them again. Without such a build, a pull request starts from the newest one of `main`, also
+when it changes a manifest or the lock file. Only the standalone check uses the profile people
+install.
 
 If GitHub assigned a job no Mac and nothing else failed, a workflow on the default branch runs
 the missing jobs again, up to four times. It skips closed or superseded pull requests, commits
