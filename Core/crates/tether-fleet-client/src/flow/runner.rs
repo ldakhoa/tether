@@ -181,7 +181,7 @@ pub fn execute(
     for (index, case) in cases.iter_mut().enumerate() {
         let slot = index % queues.len();
         let driver = &queues[slot].0.driver;
-        if options.each_device || case.original.is_some() || options.devices.len() == 1 {
+        if case.comparison.is_some() {
             case.device = Some(names[slot].clone());
         }
         if let Err(message) =

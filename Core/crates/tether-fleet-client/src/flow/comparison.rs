@@ -62,7 +62,14 @@ pub(super) fn prepare(
             && p.values("var").is_empty()
             && p.value("typing").is_none()
             && flow.clear_targets().next().is_none();
-        case.device = Some(p.values("device")[i % p.values("device").len()].clone());
+        case.compared = true;
+        let slot = i % p.values("device").len();
+        if private && path.is_none() {
+            // Never store a private selection, even for a skipped flow or a setup error.
+            case.device = Some(format!("Device {}", slot + 1));
+            continue;
+        }
+        case.device = Some(p.values("device")[slot].clone());
         case.comparison = Some(if let Some(path) = path {
             let file = Path::new(path);
             let invalid = "Choose the original comparison's product failure, unchanged flow and exact device ID.";

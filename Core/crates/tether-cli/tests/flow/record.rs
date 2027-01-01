@@ -1438,3 +1438,131 @@ fn distributes_selected_flows_once_and_preserves_per_device_order_and_holds() {
     assert_eq!(launches("FAKE-IPAD"), ["com.apple.Preferences"]);
     assert_eq!(posts.last().unwrap().1["status"], "aborted");
 }
+
+#[test]
+fn comparison_reports_the_reached_prefix_with_failure_evidence_to_fleet() {
+    let world = two_booted();
+    for id in ["FAKE-IPHONE", "FAKE-IPAD"] {
+        world.backend.fake_session(id).unwrap().set_ui_tree(
+            UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+                UiElement::new("Button", Rect::new(20., 100., 150., 30.))
+                    .label("Save")
+                    .identifier("submit"),
+            ]),
+        );
+    }
+    for (step, evidence) in [
+        ("tap: Savee", "suggestions"),
+        (
+            "tap: Save\n    expect: {appear: [{text: Success}]}",
+            "expectations",
+        ),
+    ] {
+        std::fs::write(
+            world.folder().join("compare.yml"),
+            format!(
+                "steps:\n  - visible: Save\n  - visible: Save\n  - {step}\n  - visible: Done\n"
+            ),
+        )
+        .unwrap();
+        let (ran, posts) = record(
+            &world,
+            &[
+                "compare.yml",
+                "--each-device",
+                "--device",
+                "FAKE-IPHONE",
+                "--device",
+                "FAKE-IPAD",
+                "--within",
+                "0.001",
+                "--share-selectors",
+            ],
+            &[],
+            |_| None,
+        );
+        assert_eq!(ran.code, 1, "{}", ran.stderr);
+        let results: Vec<_> = posts
+            .iter()
+            .filter(|(p, _)| p.ends_with("/flows/0") || p.ends_with("/flows/1"))
+            .collect();
+        assert_eq!(results.len(), 2);
+        for (i, (_, body)) in results.iter().enumerate() {
+            assert_eq!(ran.json()["flows"][i]["steps"][3]["status"], "not_reached");
+            assert_eq!(body["failureKind"], "product");
+            let rows = body["steps"].as_array().unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row["status"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["passed", "passed", "failed"]
+            );
+            assert_eq!(rows[2]["index"], 2);
+            assert!(!rows[2][evidence].as_array().unwrap().is_empty());
+            if evidence == "suggestions" {
+                assert_eq!(rows[2]["selectorPath"], "/steps/2/tap");
+            }
+        }
+    }
+}
+
+#[test]
+fn private_comparisons_and_single_device_exports_keep_recipients_private() {
+    let world = two_booted();
+    std::fs::write(
+        world.folder().join("private.yml"),
+        "steps: [{type: {secret: EXAMPLE_INPUT}}, {visible: Missing}, {button: home}]",
+    )
+    .unwrap();
+    for compare in [false, true] {
+        let mut args = vec![
+            "private.yml",
+            "--device",
+            "FAKE-IPHONE",
+            "--secret",
+            "EXAMPLE_INPUT",
+            "--within",
+            "0.001",
+            "--junit",
+            "private.xml",
+            "--summary",
+            "summary.md",
+        ];
+        if compare {
+            args.extend(["--each-device", "--device", "FAKE-IPAD"]);
+        }
+        let (ran, posts) = record(&world, &args, &[("EXAMPLE_INPUT", "private-value")], |_| {
+            None
+        });
+        assert_eq!(ran.code, 1, "{}", ran.stderr);
+        let junit = std::fs::read_to_string(world.folder().join("private.xml")).unwrap();
+        let summary = std::fs::read_to_string(world.folder().join("summary.md")).unwrap();
+        let mut exported = format!("{} {junit} {summary} {}", ran.stdout, json!(posts));
+        for case in ran.json()["flows"].as_array().unwrap() {
+            let folder = world.folder().join(case["artifacts"].as_str().unwrap());
+            assert!(!folder.join("screen.png").exists());
+            exported.push_str(&std::fs::read_to_string(folder.join("failure.json")).unwrap());
+        }
+        for value in [
+            "private-value",
+            "Fake iPhone",
+            "Fake iPad",
+            "FAKE-IPHONE",
+            "FAKE-IPAD",
+        ] {
+            assert!(!exported.contains(value));
+        }
+        let report = ran.json();
+        if compare {
+            for i in 0..2 {
+                let label = format!("Device {}", i + 1);
+                assert_eq!(report["flows"][i]["device"], label);
+                assert!(junit.contains(&label));
+                assert_eq!(report["flows"][i]["steps"][2]["status"], "not_reached");
+            }
+        } else {
+            assert!(report["flows"][0].get("device").is_none());
+            assert!(junit.contains(r#"<testsuite name="tether""#));
+        }
+    }
+}

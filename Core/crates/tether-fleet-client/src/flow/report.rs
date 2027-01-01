@@ -42,6 +42,9 @@ pub(super) struct Attempt {
 pub struct Case {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) comparison: Option<super::comparison::Target>,
+    /// Private comparisons have a timeline and an ordinal but no recipient receipt.
+    #[serde(skip)]
+    pub(super) compared: bool,
     #[serde(skip)]
     pub(super) original: Option<PathBuf>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -84,6 +87,7 @@ impl Case {
     pub fn skipped(path: &str) -> Self {
         Self {
             comparison: None,
+            compared: false,
             original: None,
             attempts: Vec::new(),
             flaky: false,
@@ -181,8 +185,19 @@ impl Case {
         self.problem = Some(problem);
     }
 
+    /// Comparison timelines include the rest of the file for local display. The hub
+    /// needs the actual last step to attach expectations and selector suggestions.
+    pub(super) fn reached_steps(&self) -> &[StepResult] {
+        let count = self
+            .steps
+            .iter()
+            .take_while(|step| step.status != "not_reached")
+            .count();
+        &self.steps[..count]
+    }
+
     pub(super) fn complete_steps(&mut self, flow: &Flow) {
-        if self.comparison.is_some() {
+        if self.compared {
             for step in &flow.steps[self.steps.len()..] {
                 self.steps.push(StepResult {
                     name: step.name.clone(),
@@ -499,7 +514,7 @@ fn markdown(
         text.push_str(&format!(
             "| {} | {result} | {} | {} ms |\n",
             index + 1,
-            case.steps.len(),
+            case.reached_steps().len(),
             case.duration_ms
         ));
     }
@@ -641,7 +656,7 @@ pub(super) fn finish_run(
                 if case.flaky { "flaky" } else { case.status },
                 case.name
             );
-            if case.comparison.is_some() {
+            if case.compared {
                 for (i, step) in case.steps.iter().enumerate() {
                     println!(
                         "  {}. {} — {} ({} ms)",

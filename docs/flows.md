@@ -111,6 +111,9 @@ Android, write a file per platform and run each on its own device. `--each-devic
 
 The JSON `divergences` array gives the first differing step per file and each device’s status.
 A step that never ran is `not_reached`, or `skipped` for a filtered flow. Its duration is zero.
+When recording to Fleet, Tether sends only the steps it reached. The failed step keeps its
+evidence. Private comparisons label devices by selection order (`Device 1`, `Device 2`) and
+omit recipient IDs and retry receipts. Ordinary local runs keep the single JUnit suite.
 Comparisons disable automatic retries. For example, put both Lakeside apps on the listing in
 English, with the local success scenario and confirmation off. Use the IDs from `tether devices`.
 
