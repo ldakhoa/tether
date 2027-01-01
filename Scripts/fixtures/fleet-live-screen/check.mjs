@@ -177,9 +177,10 @@ async function decode(data, codec, remaining, turn = '') {
     assert.equal(stdout.length, WIDE * HIGH, 'expected one complete picture')
     return stdout
 }
+const readDevice = remaining => readAndroid(adb, env, remaining)
 async function captureAndroid(remaining, turn = '') {
     // Keep PNG compression on a busy emulator out of the 15 s comparison.
-    const { input, pixels } = await readAndroid(adb, env, remaining)
+    const { input, pixels } = await readDevice(remaining)
     return decode(pixels, input, remaining, turn)
 }
 /// Until the screen stands still.
@@ -476,7 +477,7 @@ try {
         assert.equal(account.status, 200)
         const tokenId = (await account.json()).tokens.find(one => one.name === 'Watcher').id
         const web = process.env.CHECK_WEB
-        const id = web ? await dashboard({ origin, password, until, captureAndroid, decode, resumed, guest }) : bookingId()
+        const id = web ? await dashboard({ origin, password, until, readDevice, decode, resumed, guest, say }) : bookingId()
         const booking = new URL('/api/account/bookings/' + id, origin)
         if (!web) {
             guest()

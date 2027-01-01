@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { dashboard, pinEmulator } from './browser.mjs'
+import { rawAndroid, readAndroid } from './screen.mjs'
 
 // Exercise the actual WebDriver sequence with independent Android and browser pictures.
 // A six-level change clears the drawer threshold but still fits the cross-display tolerance.
@@ -11,9 +12,9 @@ const element = name => ({ 'element-6066-11e4-a52e-4f735466cecf': name })
 
 function browser(t, {
     start = [pair(home)], open = [pair(drawer)], end = [pair(home)], delay = 0, refused, activity = 'launcher',
-    afterBack = () => 0, guest = () => {}, close = () => {},
+    beforeSwipe = () => 0, afterBack = () => 0, guest = () => {}, close = () => {},
 } = {}) {
-    const actions = []
+    const actions = [], reports = []
     let now = 0, device = 0, shown = 0
     const frame = index => {
         const samples = [start, open, end][actions.length]
@@ -21,9 +22,9 @@ function browser(t, {
     }
     // Concurrent reads share the same start time on this clock.
     const read = async (stage, index, budget = Infinity) => {
-        if (actions.length !== 2) return
+        if (actions.length === 1) return
         const started = now
-        const elapsed = await afterBack(stage, index)
+        const elapsed = await (actions.length ? afterBack : beforeSwipe)(stage, index)
         now = Math.max(now, started + Math.min(elapsed ?? 0, budget))
         if (elapsed >= budget) throw Error('read timed out')
     }
@@ -75,12 +76,17 @@ function browser(t, {
             now += 500
         }
     }
-    const captureAndroid = async remaining => {
+    const readDevice = async remaining => {
         const index = device++
         await read('android', index, remaining())
-        return frame(index).device
+        return { pixels: frame(index).device, input: { format: 'rgba', size: '1x2' } }
     }
-    const decode = async data => {
+    const decode = async (data, input, remaining) => {
+        if (input !== 'png') {
+            assert.deepEqual(input, { format: 'rgba', size: '1x2' })
+            await read('Android decode', device - 1, remaining())
+            return data
+        }
         await read('decode', shown - 1)
         if (actions.length === 2 && shown === 2) now += delay
         return data
@@ -90,14 +96,60 @@ function browser(t, {
         return activity
     }
     const run = () => dashboard({ origin: 'http://127.0.0.1', password: 'test', until,
-        captureAndroid, decode, resumed, guest: () => guest(actions.length) })
-    return { run, actions }
+        readDevice, decode, resumed, guest: () => guest(actions.length), say: line => reports.push(line) })
+    return { run, actions, reports }
 }
 
 test('a swipe and one Back return the browser and Android to the launcher', async t => {
-    const { run, actions } = browser(t)
+    const { run, actions, reports } = browser(t)
     await run()
     assert.deepEqual(actions, ['swipe', 'back'])
+    assert.deepEqual(reports, [])
+})
+
+test('an Android read failure between launcher matches requires two fresh pairs before input', async t => {
+    let reads = 0
+    const { run, actions, reports } = browser(t, {
+        beforeSwipe: (stage, index) => {
+            if (stage !== 'android') return
+            reads++
+            if (index === 1) rawAndroid(Buffer.alloc(8))
+            if (index === 2) throw Error('private output')
+        },
+    })
+    await run()
+    assert.equal(reads, 5)
+    assert.equal(reports.length, 1)
+    assert.match(reports[0], /launcher.*Android read 2 failed.*header 1/)
+    assert.doesNotMatch(reports[0], /private output/)
+    assert.deepEqual(actions, ['swipe', 'back'])
+})
+
+test('launcher failures distinguish the command and raw frame without disclosing child output', async t => {
+    const short = Buffer.alloc(19)
+    for (const offset of [0, 4, 8]) short.writeUInt32LE(1, offset)
+    const refused = () => [process.execPath, '-e',
+        'process.stderr.write("private"); process.stdout.write("output"); process.exitCode = 7']
+    const { run, actions, reports } = browser(t, {
+        start: [pair(home, boot)],
+        beforeSwipe: (stage, index) => {
+            if (stage !== 'android' || !index) return
+            if (index === 1) return readAndroid(refused, {}, () => 5000)
+            if (index === 2) rawAndroid(Buffer.alloc(8))
+            if (index === 3) throw Object.assign(Error('private driver output'), { stage: 'adb' })
+            rawAndroid(short)
+        },
+    })
+    await assert.rejects(run(), error => {
+        assert.match(error.message, /launcher.*25 s.*1 complete, 0 matching.*Android read 49 failed/)
+        assert.match(error.message, /adb 1.*exit 7.*6 bytes of output, 7 bytes of diagnostics/)
+        assert.match(error.message, /header 1/)
+        assert.match(error.message, /size 46.*received 19 bytes, expected 20/)
+        assert.doesNotMatch(error.message, /private|stderr|process\./)
+        return true
+    })
+    assert.deepEqual(reports, [])
+    assert.deepEqual(actions, [])
 })
 
 test('the first matching frame can precede a settled launcher, drawer and return', async t => {
@@ -140,7 +192,7 @@ for (const [name, stuck] of [['Android', pair(home, drawer)], ['browser', pair(d
 test('a single launcher frame after Back cannot hide a stuck drawer', async t => {
     const { run, actions } = browser(t, { end: [pair(home), pair(drawer)] })
     // A final poll after expiry never started either read.
-    await assert.rejects(run(), /Back returns.*android 0 failed.*browser 0 failed/)
+    await assert.rejects(run(), /Back returns.*Android read 0 failed.*browser read 0 failed/)
     assert.deepEqual(actions, ['swipe', 'back'])
 })
 
@@ -193,8 +245,11 @@ test('a failed capture waits for its partner and breaks the sequence of steady p
     assert.deepEqual(actions, ['swipe', 'back'])
 })
 
-for (const failing of ['android', 'browser', 'decode', 'activity']) {
-    test('report a failed ' + failing + ' read without echoing the underlying error', async t => {
+for (const [failing, label] of [
+    ['android', 'Android read'], ['Android decode', 'Android decode'],
+    ['browser', 'browser read'], ['decode', 'browser decode'], ['activity', 'activity'],
+]) {
+    test('report a failed ' + label + ' without echoing the underlying error', async t => {
         const { run, actions } = browser(t, {
             afterBack: (stage, index) => {
                 if (stage === failing && index > 0) throw Error('private driver output')
@@ -202,7 +257,7 @@ for (const failing of ['android', 'browser', 'decode', 'activity']) {
         })
         await assert.rejects(run(), error => {
             assert.match(error.message, /Back returns.*20 s.*1 matching/)
-            assert.match(error.message, new RegExp(failing + ' [1-9][0-9]* failed'))
+            assert.match(error.message, new RegExp(label + ' [1-9][0-9]* failed'))
             assert.doesNotMatch(error.message, /private driver output/)
             return true
         })
@@ -210,7 +265,7 @@ for (const failing of ['android', 'browser', 'decode', 'activity']) {
     })
 }
 
-for (const stage of ['decode', 'activity']) {
+for (const stage of ['Android decode', 'decode', 'activity']) {
     test('a late ' + stage + ' result cannot count as the second matching pair', async t => {
         const { run, actions } = browser(t, {
             afterBack: (name, index) => name === stage && index === 1 ? 19_500 : 0,
