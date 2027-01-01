@@ -857,7 +857,9 @@ only after its exact bytes pass on a second, single-use device.
 Review the suggested `next` command in the JSON. An import keeps explicit `--minutes` and
 `--limit` values and omits `--yes`. A dropped test's suggestion includes `--accept-dropped`
 for all pending dropped tests in the same inputs.
-Resume with the same app, platform and build. Check every Swift method separately,
+Resume with the same hub address, app, platform and build. If the hub address changes or
+the report lacks upload evidence, preserve the output and use a new `--out` folder.
+Check every Swift method separately,
 including typed app declarations and later assignments in setup. Treat missing checks
 and skipped tests as incomplete. Preserve edited candidates and reports for the person.
 

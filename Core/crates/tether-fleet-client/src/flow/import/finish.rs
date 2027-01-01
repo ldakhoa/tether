@@ -75,7 +75,7 @@ enum State {
     Deferred,
 }
 
-const REVIEW_TARGET: &str = "The saved import does not establish the same app, platform and build. Review the earlier output and import in a new folder with --out.";
+const REVIEW_TARGET: &str = "The saved import does not establish the same hub, app, platform and build. Review the earlier output and import in a new folder with --out.";
 const SOURCE_CHANGED: &str = "The source changed during the run. Nothing was published.";
 const CANDIDATE_CHANGED: &str = "The candidate flow changed. Nothing was published.";
 
@@ -84,24 +84,29 @@ struct Target {
     app: String,
     platform: String,
     build: i64,
+    // Older reports can still be read, but cannot identify a saved upload.
+    #[serde(default)]
+    upload: String,
 }
 
 impl Target {
     fn selected(fleet: &Fleet) -> Result<Self, &'static str> {
+        let build = fleet.build.as_ref().ok_or("Missing build.")?;
         Ok(Self {
-            app: fleet.bundle().ok_or("Missing build.")?.to_owned(),
+            app: build.bundle.clone(),
             platform: fleet
                 .build_platform()
                 .ok_or("Missing build platform.")?
                 .to_owned(),
-            build: fleet.build.as_ref().ok_or("Missing build.")?.id,
+            build: build.id,
+            upload: build.upload.clone(),
         })
     }
 
     fn recheck(&self, fleet: &Fleet) -> Result<(), &'static str> {
         if Self::selected(fleet)? != *self {
             return Err(
-                "The selected build changed. Review its app and platform before continuing.",
+                "The selected build changed. Review the hub, app and platform before continuing.",
             );
         }
         Ok(())

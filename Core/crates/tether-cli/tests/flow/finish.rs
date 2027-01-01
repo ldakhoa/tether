@@ -12,10 +12,21 @@ fn element(id: &str) -> Value {
 
 fn hub() -> Hub {
     let mut hub = Hub::default();
+    hub.build["uploaded_at"] = json!(1_700_000_000);
+    hub.build["binary"] = json!({"version_name":"1.0","build_number":"42"});
     hub.devices[0]["revision"] = json!("R".repeat(43));
     hub.devices[0]["capabilities"] = json!(["agents_only", "single_use"]);
     hub.elements = vec![element("open"), element("home")];
     hub
+}
+
+/// Give each CLI process fresh device state at the original hub address.
+fn same_hub(world: &World) -> impl Fn() -> Hub {
+    let listener = Hub::listen(world);
+    move || Hub {
+        listener: Some(listener.clone()),
+        ..hub()
+    }
 }
 
 /// The program: one line of `answers` for each line it reads.
@@ -94,6 +105,7 @@ fn every_source_format_becomes_a_flow_whose_replayed_bytes_are_published() {
         ),
     ] {
         let world = allow();
+        let hub = same_hub(&world);
         file(&world, source, text);
         let mut check = json!({"visible":{"id":"home"}});
         if format == "maestro" {
@@ -358,6 +370,7 @@ fn a_checked_import_needs_the_same_state_and_source_for_promotion() {
 fn a_stopped_unit_resumes_with_its_source_and_job_limit() {
     const SOURCE: &str = "def test_first():\n    assert driver.find_element(AppiumBy.ID, 'home').is_displayed()\ndef test_second():\n    assert driver.find_element(AppiumBy.ID, 'open').is_displayed()\n";
     let world = allow();
+    let hub = same_hub(&world);
     file(&world, "main.py", SOURCE);
     let run = |answers: &[&str]| {
         let program = agent(&world, answers);
@@ -426,6 +439,7 @@ fn a_stopped_unit_resumes_with_its_source_and_job_limit() {
 #[test]
 fn a_missing_secret_is_typed_by_a_later_run_without_the_agent_and_reaches_nobody() {
     let world = allow();
+    let hub = same_hub(&world);
     file(
         &world,
         "main.py",
@@ -508,6 +522,7 @@ fn editing_a_saved_candidate_during_replay_preserves_the_edit() {
     const REPORT: &str = ".tether/import/main.report.json";
     const CANDIDATE: &str = ".tether/import/main.candidate.yaml";
     let world = allow();
+    let hub = same_hub(&world);
     file(&world, "main.py", PYTHON);
     let program = agent(
         &world,
@@ -548,6 +563,7 @@ fn editing_a_saved_candidate_during_replay_preserves_the_edit() {
 #[test]
 fn dropped_assertions_wait_for_a_person_and_then_pass_the_same_replay() {
     let world = allow();
+    let hub = same_hub(&world);
     file(
         &world,
         "main.py",
@@ -627,6 +643,7 @@ fn an_interrupt_during_a_step_releases_the_device_and_ends_the_program() {
 #[test]
 fn finishing_swift_tests_keeps_each_prompt_and_checkpoint_with_its_method() {
     let world = allow();
+    let hub = same_hub(&world);
     file(
         &world,
         "Notes.swift",
@@ -913,6 +930,7 @@ fn assisted_swift_refuses_a_literal_other_app_despite_comments_or_visibility() {
 #[test]
 fn a_saved_success_for_a_different_app_cannot_finish_this_selection() {
     let world = allow();
+    let hub = same_hub(&world);
     file(&world, "main.py", PYTHON);
     let program = agent(
         &world,
@@ -950,11 +968,88 @@ fn a_saved_success_for_a_different_app_cannot_finish_this_selection() {
 }
 
 #[test]
+fn a_saved_candidate_and_success_require_the_original_hub_and_upload() {
+    const REPORT_PATH: &str = ".tether/import/main.report.json";
+    const CANDIDATE: &str = ".tether/import/main.candidate.yaml";
+    const FLOW: &str = ".tether/flows/main.yaml";
+    let world = allow();
+    let original = same_hub(&world);
+    file(&world, "main.py", PYTHON);
+    let program = agent(
+        &world,
+        &[r#"{"step":{"visible":{"id":"home"}},"covers":[3]}"#, DONE],
+    );
+    let run = |device| {
+        finish(
+            device,
+            &world,
+            "appium",
+            "main.py",
+            &program,
+            &["--yes"],
+            &[],
+        )
+    };
+    let mut first = original();
+    first.close = "disconnect_device";
+    let (captured, _) = run(first);
+    assert_eq!(captured.code, 1, "{} {}", captured.stdout, captured.stderr);
+    assert_eq!(captured.json()["units"][0]["state"], "captured");
+    let yaml = read(&world, CANDIDATE);
+    assert!(yaml.contains("home"));
+    for path in [CANDIDATE, FLOW] {
+        let saved = read(&world, REPORT_PATH);
+        for private in ["127.0.0.1", "http://", CONTROL, REPORT] {
+            assert!(!saved.contains(private));
+        }
+        for case in [
+            "hub",
+            "bytes",
+            "uploaded_at",
+            "version",
+            "number",
+            "missing",
+        ] {
+            let mut other = original();
+            match case {
+                "hub" => other = hub(), // Same build metadata, different origin.
+                "bytes" => other.build["bytes"] = json!(513),
+                "uploaded_at" => other.build["uploaded_at"] = json!(1_700_000_001),
+                "version" => other.build["binary"]["version_name"] = json!("1.1"),
+                "number" => other.build["binary"]["build_number"] = json!("43"),
+                _ => other.build["binary"] = Value::Null,
+            }
+            let (refused, trace) = run(other);
+            assert_eq!(
+                refused.code, 2,
+                "{path} {case}: {} {}",
+                refused.stdout, refused.stderr
+            );
+            assert!(refused.stderr.contains("--out"));
+            assert!(trace.actions().is_empty());
+            assert_eq!(read(&world, REPORT_PATH), saved);
+            assert_eq!(read(&world, path), yaml);
+            assert_eq!(starts(&world), 1);
+        }
+        let mut reviewed = original();
+        reviewed.build["version_name"] = json!("Review copy");
+        reviewed.build["build_number"] = json!("A");
+        reviewed.build["status_label"] = json!("In Progress");
+        let (same, trace) = run(reviewed);
+        assert_eq!(same.code, 0, "{} {}", same.stdout, same.stderr);
+        assert_eq!(trace.actions().is_empty(), path == FLOW);
+        assert_eq!(read(&world, FLOW), yaml);
+        assert_eq!(starts(&world), 1);
+    }
+}
+
+#[test]
 fn resuming_an_older_or_changed_report_preserves_the_saved_files() {
     const REPORT_PATH: &str = ".tether/import/main.report.json";
     const FLOW_PATH: &str = ".tether/flows/main.yaml";
     const CANDIDATE: &str = ".tether/import/main.candidate.yaml";
     let world = allow();
+    let hub = same_hub(&world);
     file(&world, "main.py", PYTHON);
     let program = agent(
         &world,
@@ -993,11 +1088,14 @@ fn resuming_an_older_or_changed_report_preserves_the_saved_files() {
     assert_eq!(first.code, 0, "{} {}", first.stdout, first.stderr);
     let original: Value = serde_json::from_str(&read(&world, REPORT_PATH)).unwrap();
     let flow = read(&world, FLOW_PATH);
-    assert_eq!(
-        original["finish"]["units"][0]["target"],
-        json!({"app":"com.example.Notes","platform":"ios","build":7})
-    );
-    for case in ["legacy", "new-scan", "build", "yaml", "captured", "dropped"] {
+    let target = &original["finish"]["units"][0]["target"];
+    assert_eq!(target["app"], "com.example.Notes");
+    assert_eq!(target["platform"], "ios");
+    assert_eq!(target["build"], 7);
+    assert_eq!(target["upload"].as_str().unwrap().len(), 64);
+    for case in [
+        "legacy", "new-scan", "upload", "build", "yaml", "captured", "dropped",
+    ] {
         let mut report = original.clone();
         report.as_object_mut().unwrap().remove("checksum");
         let mut yaml = flow.clone();
@@ -1016,6 +1114,12 @@ fn resuming_an_older_or_changed_report_preserves_the_saved_files() {
                 if case == "new-scan" {
                     report["items"][0]["detail"] = json!("Earlier review instructions");
                 }
+            }
+            "upload" => {
+                report["finish"]["units"][0]["target"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("upload");
             }
             "build" => report["finish"]["units"][0]["target"]["build"] = json!(8),
             _ => {
