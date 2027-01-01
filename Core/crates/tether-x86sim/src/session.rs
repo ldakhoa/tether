@@ -3,26 +3,43 @@
 //! x86sim's JSON and comma-separated gestures use upright screen points. Never
 //! send separate numeric arguments (those would be unrotated framebuffer pixels).
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use image::{DynamicImage, RgbImage};
 use serde::Deserialize;
-use tether_android_host::session::encode_screenshot;
-use tether_core::device::DeviceSession;
+use tether_android_host::session::{encode_picture, encode_screenshot};
+use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
+use tether_core::app_files::{AppContainer, AppFileEntry};
+use tether_core::device::{DeviceSession, edge_swipe};
+use tether_core::locale::{DeviceLocale, LocaleChange};
 use tether_core::model::{
     AppInfo, AppLaunchOptions, Capabilities, DeviceDescriptor, DeviceError, DeviceResult,
-    DisplayInfo, EncodedScreenshot, HardwareButton, HidKey, ImageFormat, ImageResolution,
-    KeyModifiers, Keystroke, Point, Rect, ScreenshotRequest, UiElement,
+    DeviceUtility, DiagnosticReport, DisplayInfo, EncodedScreenshot, HardwareButton, HidKey,
+    ImageFormat, ImageResolution, KeyModifiers, KeyPhase, Keystroke, LogEntry, LogFilter, Point,
+    Rect, ScreenshotRequest, Size, SystemAction, TouchPhase, TouchPoint, UiElement,
 };
+use tether_core::orientation::DeviceOrientation;
+use tether_core::settings::{DeviceSetting, DeviceSettingsState, GeoLocation};
+use tether_core::user_defaults::DomainContents;
 use tokio::sync::{Mutex, MutexGuard};
 
+use crate::control::Control;
+use crate::failure;
 use crate::launcher::path_text;
-use crate::{capabilities, failure};
+use crate::live::Live;
+use crate::ring::Frame;
 
 /// The dash of a US keyboard, by its HID usage.
 const MINUS: HidKey = HidKey(0x2d);
+const KEY_C: HidKey = HidKey(0x06);
+const KEY_V: HidKey = HidKey(0x19);
+const KEY_X: HidKey = HidKey(0x1b);
+
+/// How long a tap and a press of a button take.
+const PRESS: Duration = Duration::from_millis(60);
 
 const WRONG: &str = "Cannot verify the identity of this simulator.";
 
@@ -38,6 +55,19 @@ pub trait Phone: Send + Sync {
     /// A private folder for screenshots on their way.
     fn scratch(&self) -> &Path;
     fn state(&self) -> &SessionState;
+    /// What a session can do with this phone.
+    fn capabilities(&self) -> Capabilities {
+        crate::capabilities()
+    }
+    /// The phone's screen and input, when this process may use them directly. Without them every
+    /// picture and every touch is a launcher command.
+    fn live(&self) -> Option<&Live> {
+        None
+    }
+    /// The phone's settings, files and logs, when they are this session's to change.
+    fn control(&self) -> Option<&Control> {
+        None
+    }
     /// Runs one launcher command on this phone.
     async fn phone(&self, args: &[&str], seconds: u64) -> DeviceResult<Vec<u8>>;
 }
@@ -89,9 +119,32 @@ struct Element {
     frame: [f64; 4],
 }
 
+impl Snapshot {
+    /// The display's size in points, upright for a phone held upright.
+    fn native(&self) -> DeviceResult<Size> {
+        let [width, height] = self.screen;
+        Ok(held(self.rot)?.upright_size(Size::new(width, height)))
+    }
+}
+
+/// How the phone is held for an interface that stands upright after this turn.
+fn held(turn: u16) -> DeviceResult<DeviceOrientation> {
+    match turn {
+        0 => Ok(DeviceOrientation::Portrait),
+        90 => Ok(DeviceOrientation::LandscapeLeft),
+        180 => Ok(DeviceOrientation::PortraitUpsideDown),
+        270 => Ok(DeviceOrientation::LandscapeRight),
+        _ => Err(failure("Invalid simulator geometry.")),
+    }
+}
+
 impl Element {
-    fn into_ui(self) -> UiElement {
+    /// The element with its place on a display of `native` points.
+    fn into_ui(self, native: Size) -> DeviceResult<UiElement> {
         let [x, y, w, h] = self.frame;
+        let held = held(self.rot)?;
+        let corner = |x, y| held.native_point(Point::new(x, y), native);
+        let (a, b) = (corner(x, y), corner(x + w, y + h));
         let mut traits = vec![];
         if self.selected {
             traits.push("selected".into());
@@ -110,17 +163,22 @@ impl Element {
             "image" => "Image",
             other => other,
         };
-        UiElement {
+        Ok(UiElement {
             role: role.into(),
             label: self.label,
             value: self.value,
             identifier: self.id,
             hint: self.hint,
-            frame: Rect::new(x, y, w, h),
+            frame: Rect::new(
+                a.x.min(b.x),
+                a.y.min(b.y),
+                (a.x - b.x).abs(),
+                (a.y - b.y).abs(),
+            ),
             is_enabled: self.enabled.unwrap_or(true) && !self.covered,
             traits,
             children: vec![],
-        }
+        })
     }
 }
 
@@ -162,7 +220,7 @@ impl<P: Phone + ?Sized + 'static> Session<P> {
         {
             return Err(failure(WRONG));
         }
-        if snap.rot != 0 {
+        if snap.rot != 0 && self.0.live().is_none() {
             return Err(DeviceError::Unsupported(
                 "a rotated simulator screen".into(),
             ));
@@ -170,19 +228,18 @@ impl<P: Phone + ?Sized + 'static> Session<P> {
         if !snap.screen.iter().all(|v| (1.0..=8192.0).contains(v)) {
             return Err(failure("Invalid simulator geometry."));
         }
-        if let Some(info) = self.0.state().display.get() {
-            let size = info.point_size();
-            if snap.screen != [size.width, size.height] {
-                return Err(DeviceError::Unsupported(
-                    "a change of simulator screen size or orientation".into(),
-                ));
-            }
+        if let Some(info) = self.0.state().display.get()
+            && snap.native()? != info.point_size()
+        {
+            return Err(DeviceError::Unsupported(
+                "a change of simulator screen size or orientation".into(),
+            ));
         }
         Ok(snap)
     }
 
     async fn frame(&self) -> DeviceResult<(Vec<u8>, DisplayInfo)> {
-        let [width, height] = self.snapshot().await?.screen;
+        let Size { width, height } = self.snapshot().await?.native()?;
         let dir = tempfile::tempdir_in(self.0.scratch())
             .map_err(|_| failure("Cannot create a private screenshot folder."))?;
         let file = dir.path().join("screen.png");
@@ -202,35 +259,35 @@ impl<P: Phone + ?Sized + 'static> Session<P> {
                 bytes.try_into().map_err(|_| invalid())?,
             )))
         };
-        let pixel_width = dimension(16)?;
-        let pixel_height = dimension(20)?;
-        let scale = pixel_width / width;
-        if !(1.0..=4.0).contains(&scale)
-            || pixel_width * pixel_height > 20_000_000.0
-            || pixel_height / height != scale
-        {
-            return Err(invalid());
-        }
-        Ok((
-            png,
-            DisplayInfo {
-                pixel_width,
-                pixel_height,
-                scale,
-            },
-        ))
+        let info = geometry(dimension(16)?, dimension(20)?, Size::new(width, height))?;
+        Ok((png, info))
     }
 
     async fn capture(
         &self,
         request: ScreenshotRequest,
     ) -> DeviceResult<(EncodedScreenshot, DisplayInfo)> {
-        let (png, info) = self.frame().await?;
-        let image =
-            tokio::task::spawn_blocking(move || encode_screenshot(&png, 0, &request, info.scale))
+        let encoded = if let Some(ring) = self.0.live().and_then(Live::ring) {
+            let frame = tokio::time::timeout(Duration::from_secs(5), ring.next(0))
                 .await
-                .map_err(|_| failure("Could not encode simulator screenshot."))??;
-        Ok((image, info))
+                .map_err(|_| DeviceError::TimedOut("the simulator's picture".into()))??;
+            let points = match self.display_info() {
+                Some(info) => info.point_size(),
+                None => self.snapshot().await?.native()?,
+            };
+            let info = geometry(f64::from(frame.width), f64::from(frame.height), points)?;
+            tokio::task::spawn_blocking(move || {
+                Ok((encode_picture(picture(&frame), &request, info.scale)?, info))
+            })
+        } else {
+            let (png, info) = self.frame().await?;
+            tokio::task::spawn_blocking(move || {
+                Ok((encode_screenshot(&png, 0, &request, info.scale)?, info))
+            })
+        };
+        encoded
+            .await
+            .map_err(|_| failure("Could not encode simulator screenshot."))?
     }
 
     /// Measures the screen, once, and proves that a first picture decodes before anyone relies on
@@ -255,6 +312,30 @@ impl<P: Phone + ?Sized + 'static> Session<P> {
             return Err(failure("Point outside the simulator screen."));
         }
         Ok(format!("{},{}", p.x, p.y))
+    }
+
+    /// The phone's input, if this process may use it directly.
+    fn live(&self) -> DeviceResult<Option<&Live>> {
+        if self.0.available() {
+            Ok(self.0.live())
+        } else {
+            Err(DeviceError::Cancelled)
+        }
+    }
+
+    /// The same for what only works that way.
+    fn direct(&self, what: &str) -> DeviceResult<&Live> {
+        self.live()?
+            .ok_or_else(|| DeviceError::Unsupported(what.into()))
+    }
+
+    fn control(&self, what: &str) -> DeviceResult<&Control> {
+        if !self.0.available() {
+            return Err(DeviceError::Cancelled);
+        }
+        self.0
+            .control()
+            .ok_or_else(|| DeviceError::Unsupported(what.into()))
     }
 
     async fn key(&self, stroke: Keystroke) -> DeviceResult<()> {
@@ -308,6 +389,35 @@ impl<P: Phone + ?Sized + 'static> Session<P> {
     }
 }
 
+/// The display a picture of this size shows, which is `points` large.
+fn geometry(pixel_width: f64, pixel_height: f64, points: Size) -> DeviceResult<DisplayInfo> {
+    let scale = pixel_width / points.width;
+    if !(1.0..=4.0).contains(&scale)
+        || pixel_width * pixel_height > 20_000_000.0
+        || pixel_height / points.height != scale
+    {
+        return Err(failure("Invalid simulator screenshot."));
+    }
+    Ok(DisplayInfo {
+        pixel_width,
+        pixel_height,
+        scale,
+    })
+}
+
+fn picture(frame: &Frame) -> DynamicImage {
+    let row = frame.width as usize * 4;
+    let pixels = frame
+        .rows
+        .chunks_exact(frame.stride as usize)
+        .flat_map(|stride| stride[..row].as_chunks::<4>().0)
+        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
+        .collect();
+    RgbImage::from_raw(frame.width, frame.height, pixels)
+        .unwrap_or_default()
+        .into()
+}
+
 #[async_trait]
 impl<P: Phone + ?Sized + 'static> DeviceSession for Session<P> {
     fn device(&self) -> DeviceDescriptor {
@@ -315,7 +425,15 @@ impl<P: Phone + ?Sized + 'static> DeviceSession for Session<P> {
     }
 
     fn capabilities(&self) -> Capabilities {
-        capabilities()
+        self.0.capabilities()
+    }
+
+    fn orientation(&self) -> DeviceOrientation {
+        self.0.live().map(Live::orientation).unwrap_or_default()
+    }
+
+    async fn rotate_to(&self, orientation: DeviceOrientation) -> DeviceResult<()> {
+        self.direct("rotation")?.rotate_to(orientation).await
     }
 
     fn display_info(&self) -> Option<DisplayInfo> {
@@ -330,19 +448,37 @@ impl<P: Phone + ?Sized + 'static> DeviceSession for Session<P> {
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
         let _guard = self.access().await?;
         let snap = self.snapshot().await?;
-        let [w, h] = snap.screen;
-        Ok(
-            UiElement::new("Application", Rect::new(0., 0., w, h)).children(
-                snap.elements
-                    .into_iter()
-                    .filter(|e| !e.covered && e.rot == 0)
-                    .map(Element::into_ui)
-                    .collect(),
-            ),
-        )
+        let size = snap.native()?;
+        let turned = self.0.live().is_some();
+        let screen = Rect::new(0., 0., size.width, size.height);
+        let elements = snap
+            .elements
+            .into_iter()
+            .filter(|element| !element.covered && (turned || element.rot == 0))
+            .map(|element| element.into_ui(size));
+        Ok(UiElement::new("Application", screen).children(elements.collect::<Result<_, _>>()?))
+    }
+
+    async fn send_touch(&self, phase: TouchPhase, at: Point) -> DeviceResult<()> {
+        self.send_touches(&[TouchPoint::new(0, phase, at)]).await
+    }
+
+    async fn send_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
+        let size = self
+            .display_info()
+            .ok_or_else(|| failure(WRONG))?
+            .point_size();
+        self.direct("touch input")?
+            .input()
+            .touches(touches, size)
+            .await
     }
 
     async fn tap(&self, at: Point) -> DeviceResult<()> {
+        if self.live()?.is_some() {
+            self.point(at)?;
+            return self.long_press(at, PRESS).await;
+        }
         let _guard = self.access().await?;
         let point = self.point(at)?;
         self.snapshot().await?;
@@ -353,6 +489,9 @@ impl<P: Phone + ?Sized + 'static> DeviceSession for Session<P> {
     }
 
     async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
+        if self.live()?.is_some() {
+            return self.stroke(&[from, to], duration).await;
+        }
         let _guard = self.access().await?;
         let (a, b) = (self.point(from)?, self.point(to)?);
         self.snapshot().await?;
@@ -372,12 +511,38 @@ impl<P: Phone + ?Sized + 'static> DeviceSession for Session<P> {
             .map(drop)
     }
 
+    async fn send_key(&self, key: HidKey, phase: KeyPhase) -> DeviceResult<()> {
+        self.direct("keyboard input")?.input().key(key, phase).await
+    }
+
     async fn press(&self, keystroke: Keystroke) -> DeviceResult<()> {
+        if let Some(live) = self.live()? {
+            return live.press(keystroke).await;
+        }
         let _guard = self.access().await?;
         self.key(keystroke).await
     }
 
+    async fn perform(&self, action: SystemAction) -> DeviceResult<()> {
+        if action == SystemAction::Shake {
+            return self.direct("shake")?.input().send("shake").await;
+        }
+        let size = self.display_info().map(|info| info.point_size());
+        let Some((from, to)) = size.and_then(|size| edge_swipe(action, size)) else {
+            return Err(DeviceError::Unsupported(action.raw_name().into()));
+        };
+        self.swipe(from, to, Duration::from_millis(300)).await
+    }
+
+    async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {
+        let live = self.direct(&format!("holding the {} button", button.raw_name()))?;
+        live.hold(button, duration).await
+    }
+
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
+        if let Some(live) = self.live()? {
+            return live.hold(button, PRESS).await;
+        }
         let _guard = self.access().await?;
         let args: &[&str] = match button {
             HardwareButton::Home => &["home"],
@@ -448,6 +613,11 @@ impl<P: Phone + ?Sized + 'static> DeviceSession for Session<P> {
     }
 
     async fn launch_app(&self, id: &str, options: &AppLaunchOptions) -> DeviceResult<Option<i32>> {
+        if let Ok(control) = self.control("launching apps")
+            && options.android_extras.is_empty()
+        {
+            return control.launch(bundle(id)?, options).await;
+        }
         let _guard = self.access().await?;
         if !options.environment.is_empty()
             || !options.arguments.is_empty()
@@ -480,5 +650,240 @@ impl<P: Phone + ?Sized + 'static> DeviceSession for Session<P> {
             .phone(&["uninstall", bundle(id)?], 60)
             .await
             .map(drop)
+    }
+
+    // MARK: Beyond the screen
+
+    async fn running_apps(&self) -> DeviceResult<Vec<String>> {
+        self.control("telling which apps run")?.running_apps().await
+    }
+
+    async fn toggle_keyboard(&self) -> DeviceResult<()> {
+        let control = self.control("showing and hiding the keyboard")?;
+        control.run(&["keyboard", "software", "toggle"], 30).await
+    }
+
+    async fn open_url(&self, url: &str) -> DeviceResult<()> {
+        let control = self.control("opening URLs")?;
+        if url.is_empty() || url.starts_with('-') {
+            return Err(failure("This is not a URL."));
+        }
+        control.run(&["openurl", url], 60).await
+    }
+
+    async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
+        self.control("reading settings")?.settings().await
+    }
+
+    async fn apply_setting(&self, setting: DeviceSetting) -> DeviceResult<()> {
+        self.control("changing settings")?.apply(setting).await
+    }
+
+    async fn set_simulated_location(&self, location: Option<GeoLocation>) -> DeviceResult<()> {
+        let control = self.control("simulating a location")?;
+        control.go_to(location).await
+    }
+
+    async fn play_route(&self, route: &[GeoLocation], speed: f64) -> DeviceResult<()> {
+        let control = self.control("simulating a location")?;
+        control.follow(route, speed).await
+    }
+
+    async fn send_push_notification(&self, payload: &[u8], app: &str) -> DeviceResult<()> {
+        let control = self.control("sending push notifications")?;
+        control.push(payload, bundle(app)?).await
+    }
+
+    async fn change_permission(
+        &self,
+        change: PermissionChange,
+        service: PrivacyService,
+        app: Option<&str>,
+    ) -> DeviceResult<()> {
+        let control = self.control("changing permissions")?;
+        let app = app.map(bundle).transpose()?;
+        control.change_permission(change, service, app).await
+    }
+
+    async fn list_app_permissions(&self, app: Option<&str>) -> DeviceResult<serde_json::Value> {
+        self.control("listing permissions")?.permissions(app)
+    }
+
+    async fn set_status_bar_override(&self, bar: Option<&StatusBarOverride>) -> DeviceResult<()> {
+        let control = self.control("overriding the status bar")?;
+        control.status_bar(bar).await
+    }
+
+    async fn reset_keychain(&self) -> DeviceResult<()> {
+        let control = self.control("resetting the keychain")?;
+        control.run(&["keychain", "reset"], 60).await
+    }
+
+    async fn simulate_memory_warning(&self) -> DeviceResult<()> {
+        let control = self.control("simulating a memory warning")?;
+        control.run(&["memwarn"], 30).await
+    }
+
+    async fn set_ca_debug(&self, option: &str, enabled: bool) -> DeviceResult<()> {
+        let control = self.control("setting a Core Animation debug option")?;
+        if option != "debug_slow_animations" {
+            return Err(DeviceError::Unsupported(
+                "the color overlays of Core Animation on Linux".into(),
+            ));
+        }
+        control.slow_animations(enabled).await
+    }
+
+    async fn device_utility(&self, request: &DeviceUtility) -> DeviceResult<String> {
+        self.control("device controls")?.utility(request).await
+    }
+
+    async fn add_media(&self, paths: &[String]) -> DeviceResult<()> {
+        self.control("importing media")?.add_media(paths).await
+    }
+
+    fn clipboard_unavailable(&self) -> Option<String> {
+        let reached = self.0.control().is_some();
+        (!reached).then(|| "Tether cannot reach this device's clipboard.".into())
+    }
+
+    async fn clipboard_text(&self) -> DeviceResult<String> {
+        self.control("reading the clipboard")?.clipboard().await
+    }
+
+    async fn pasteboard_text(&self) -> DeviceResult<Option<String>> {
+        let text = self.control("reading the pasteboard")?.clipboard().await?;
+        Ok(Some(text).filter(|text| !text.is_empty()))
+    }
+
+    async fn set_clipboard_text(&self, text: &str) -> DeviceResult<()> {
+        let control = self.control("writing the clipboard")?;
+        control.set_clipboard(text).await
+    }
+
+    async fn paste_text(&self, text: &str, insert: bool) -> DeviceResult<()> {
+        self.control("pasting text")?.set_clipboard(text).await?;
+        if insert {
+            self.press(Keystroke::new(KEY_V, KeyModifiers::COMMAND))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn copy_selection(&self, cut: bool) -> DeviceResult<Option<String>> {
+        let control = self.control("copying")?;
+        let key = if cut { KEY_X } else { KEY_C };
+        let copy = self.press(Keystroke::new(key, KeyModifiers::COMMAND));
+        control.copied(copy).await
+    }
+
+    async fn clear_app_data(&self, app: &str) -> DeviceResult<()> {
+        let control = self.control("clearing app data")?;
+        control.clear_app(bundle(app)?).await
+    }
+
+    async fn download_app_data(&self, app: &str, folder: &Path) -> DeviceResult<PathBuf> {
+        let control = self.control("downloading app data")?;
+        control.download(bundle(app)?, folder).await
+    }
+
+    async fn diagnostic_reports(&self) -> DeviceResult<Vec<DiagnosticReport>> {
+        Ok(self.control("crash reports")?.reports())
+    }
+
+    async fn read_diagnostic_report(&self, id: &str) -> DeviceResult<Vec<u8>> {
+        self.control("crash reports")?.report(id)
+    }
+
+    async fn recent_logs(
+        &self,
+        filter: &LogFilter,
+        interval: Duration,
+        limit: u32,
+    ) -> DeviceResult<Vec<LogEntry>> {
+        let control = self.control("device logs")?;
+        control.logs(filter, interval, limit).await
+    }
+
+    async fn locale(&self) -> DeviceResult<DeviceLocale> {
+        self.control("reading the language")?.locale().await
+    }
+
+    async fn set_locale(&self, locale: &DeviceLocale) -> DeviceResult<LocaleChange> {
+        let control = self.control("changing the language")?;
+        control.set_locale(locale).await
+    }
+
+    async fn user_defaults(
+        &self,
+        app: &str,
+        domain: Option<&str>,
+    ) -> DeviceResult<Vec<DomainContents>> {
+        let control = self.control("reading an app's preferences")?;
+        control.defaults(bundle(app)?, domain).await
+    }
+
+    async fn set_user_default(
+        &self,
+        app: &str,
+        domain: Option<&str>,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> DeviceResult<()> {
+        let control = self.control("changing an app's preferences")?;
+        control.set_default(bundle(app)?, domain, key, value).await
+    }
+
+    async fn remove_user_default(
+        &self,
+        app: &str,
+        domain: Option<&str>,
+        key: &str,
+    ) -> DeviceResult<bool> {
+        let control = self.control("changing an app's preferences")?;
+        control.remove_default(bundle(app)?, domain, key).await
+    }
+
+    async fn list_app_files(
+        &self,
+        app: &str,
+        container: &AppContainer,
+        path: &str,
+    ) -> DeviceResult<Vec<AppFileEntry>> {
+        let control = self.control("listing an app's files")?;
+        control.files(bundle(app)?, container, path).await
+    }
+
+    async fn app_file_info(
+        &self,
+        app: &str,
+        container: &AppContainer,
+        path: &str,
+    ) -> DeviceResult<Option<AppFileEntry>> {
+        let control = self.control("reading an app's files")?;
+        control.file(bundle(app)?, container, path).await
+    }
+
+    async fn pull_app_file(
+        &self,
+        app: &str,
+        container: &AppContainer,
+        path: &str,
+        to: &Path,
+        limit: Option<u64>,
+    ) -> DeviceResult<u64> {
+        let control = self.control("reading an app's files")?;
+        control.pull(bundle(app)?, container, path, to, limit).await
+    }
+
+    async fn push_app_file(
+        &self,
+        app: &str,
+        container: &AppContainer,
+        path: &str,
+        from: &Path,
+    ) -> DeviceResult<()> {
+        let control = self.control("writing an app's files")?;
+        control.push_file(bundle(app)?, container, path, from).await
     }
 }

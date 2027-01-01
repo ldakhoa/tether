@@ -12,11 +12,11 @@ use std::time::Duration;
 
 use serde_json::json;
 use tether_core::device::{DeviceBackend, DeviceRegistry};
-use tether_core::host::NoObserver;
+use tether_core::host::{NoObserver, RecordingService};
 use tether_core::server::AgentServer;
 use tether_core::tools::ToolHost;
 use tether_mcp::AppIdentity;
-use tether_x86sim::LocalSimulators;
+use tether_x86sim::{LocalSimulators, Recordings};
 use tokio::signal::unix::{SignalKind, signal};
 
 use approvals::Approvals;
@@ -72,14 +72,15 @@ async fn serve(options: Options) -> Result<(), String> {
         .map_err(|error| format!("Cannot create a folder for screenshots: {error}"))?;
 
     let launcher = find_launcher(environment)?;
-    let backends: Vec<Arc<dyn DeviceBackend>> = launcher
+    let simulators = launcher.as_ref().map(|program| {
+        Arc::new(LocalSimulators::new(
+            program.clone(),
+            scratch.path().to_owned(),
+        ))
+    });
+    let backends = simulators
         .iter()
-        .map(|program| {
-            Arc::new(LocalSimulators::new(
-                program.clone(),
-                scratch.path().to_owned(),
-            )) as Arc<dyn DeviceBackend>
-        })
+        .map(|simulators| simulators.clone() as Arc<dyn DeviceBackend>)
         .collect();
     let mut host = ToolHost::new(
         DeviceRegistry::new(backends),
@@ -89,6 +90,10 @@ async fn serve(options: Options) -> Result<(), String> {
         Arc::new(NoObserver),
     );
     host.headless = true;
+    host.recording = simulators.map(|simulators| {
+        let movies = home.join("Videos").join("Tether");
+        Arc::new(Recordings::new(simulators, movies)) as Arc<dyn RecordingService>
+    });
     let server = AgentServer::starting(host, socket, env!("CARGO_PKG_VERSION"));
     server.start().await.map_err(|error| error.to_string())?;
     announce(options.json, server.socket_path(), launcher.as_deref());

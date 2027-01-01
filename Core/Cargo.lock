@@ -3266,6 +3266,12 @@ name = "tether-x86sim"
 version = "0.9.0"
 dependencies = [
  "async-trait",
+ "base64",
+ "chrono",
+ "image",
+ "libc",
+ "plist",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -3273,6 +3279,7 @@ dependencies = [
  "tether-core",
  "tokio",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]

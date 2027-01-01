@@ -1,5 +1,6 @@
 //! The iPhone and iPad simulators a person keeps on this machine. Tether lists, starts and
-//! stops them and controls the running ones. It never creates or deletes any.
+//! stops them, controls the running ones, and makes, copies and removes them ([`crate::manage`])
+//! when it is asked to.
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
@@ -10,12 +11,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tether_core::device::{DeviceBackend, DeviceSession};
 use tether_core::model::{
-    DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceResult, DeviceState,
+    Capabilities, DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceResult,
+    DeviceState, SimulatorCatalog,
 };
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+use crate::control::Control;
 use crate::launcher::{Launcher, Listed, path_text};
+use crate::live::Live;
+use crate::ring::Ring;
 use crate::session::{Phone, Session, SessionState};
 use crate::{failure, is_worker_name};
 
@@ -24,7 +29,7 @@ use crate::{failure, is_worker_name};
 const FRESH: Duration = Duration::from_secs(2);
 
 pub struct LocalSimulators {
-    launcher: Launcher,
+    pub(crate) launcher: Launcher,
     listed: Mutex<Option<(Instant, Vec<Listed>)>>,
     sessions: Mutex<HashMap<String, Arc<LocalPhone>>>,
 }
@@ -39,7 +44,7 @@ impl LocalSimulators {
         }
     }
 
-    async fn phones(&self, refresh: bool) -> DeviceResult<Vec<Listed>> {
+    pub(crate) async fn phones(&self, refresh: bool) -> DeviceResult<Vec<Listed>> {
         let mut listed = self.listed.lock().await;
         if !refresh
             && let Some((at, phones)) = listed.as_ref()
@@ -57,12 +62,23 @@ impl LocalSimulators {
         Ok(phones)
     }
 
-    async fn find(&self, id: &str, refresh: bool) -> DeviceResult<Listed> {
+    pub(crate) async fn find(&self, id: &str, refresh: bool) -> DeviceResult<Listed> {
         self.phones(refresh)
             .await?
             .into_iter()
             .find(|phone| phone.id == id)
             .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))
+    }
+
+    /// Forgets what is known of a phone that is not what it was.
+    pub(crate) async fn changed(&self, id: &str) {
+        self.sessions.lock().await.remove(id);
+        self.listed.lock().await.take();
+    }
+
+    /// The pictures of a phone somebody opened a session with, if it says where they are.
+    pub async fn screen(&self, id: &str) -> Option<Arc<Ring>> {
+        self.sessions.lock().await.get(id)?.live.ring().cloned()
     }
 }
 
@@ -124,6 +140,8 @@ struct LocalPhone {
     /// Keeping the folder open keeps its inode from naming another phone made at the same path.
     folder: File,
     state: SessionState,
+    live: Live,
+    control: Control,
 }
 
 impl LocalPhone {
@@ -136,6 +154,8 @@ impl LocalPhone {
             folder: File::open(&listed.path)
                 .map_err(|_| failure("Cannot open the simulator's folder."))?,
             state: SessionState::default(),
+            live: Live::new(&listed.path),
+            control: Control::new(launcher, &listed.path),
         })
     }
 }
@@ -163,6 +183,28 @@ impl Phone for LocalPhone {
 
     fn state(&self) -> &SessionState {
         &self.state
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        use Capabilities as C;
+        crate::capabilities()
+            | C::MULTI_TOUCH
+            | C::ROTATION
+            | C::SYSTEM_ACTIONS
+            | C::OPEN_URL
+            | C::SETTINGS
+            | C::LOCATION
+            | C::LOGS
+            | C::APP_DATA
+            | C::DIAGNOSTIC_REPORTS
+    }
+
+    fn live(&self) -> Option<&Live> {
+        Some(&self.live)
+    }
+
+    fn control(&self) -> Option<&Control> {
+        Some(&self.control)
     }
 
     async fn phone(&self, args: &[&str], seconds: u64) -> DeviceResult<Vec<u8>> {
@@ -199,10 +241,39 @@ impl DeviceBackend for LocalSimulators {
             let phone = LocalPhone::new(&self.launcher, &listed)?;
             phone.phone(&["stop"], 60).await?;
         }
-        self.sessions.lock().await.remove(id);
         // The next list says that it is off.
-        self.listed.lock().await.take();
+        self.changed(id).await;
         Ok(())
+    }
+
+    async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {
+        self.catalog().await
+    }
+
+    async fn create_simulator(
+        &self,
+        name: &str,
+        model: &str,
+        version: Option<&str>,
+        _temporary: bool,
+    ) -> DeviceResult<DeviceDescriptor> {
+        self.create(name, model, version).await
+    }
+
+    async fn rename_device(&self, id: &str, name: &str) -> DeviceResult<()> {
+        self.rename(id, name).await
+    }
+
+    async fn clone_simulator(&self, id: &str, name: &str) -> DeviceResult<DeviceDescriptor> {
+        self.clone(id, name).await
+    }
+
+    async fn erase_simulator(&self, id: &str) -> DeviceResult<()> {
+        self.erase(id).await
+    }
+
+    async fn delete_device(&self, id: &str) -> DeviceResult<()> {
+        self.delete(id).await
     }
 
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
@@ -226,5 +297,5 @@ impl DeviceBackend for LocalSimulators {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

@@ -75,10 +75,12 @@ needed.
 
 | On Linux | |
 | --- | --- |
-| Works | List, start and stop simulators, screenshots, accessible elements, taps, swipes, text, keys, Home, Lock, the App Switcher and the volume buttons, and installing, launching and removing simulator builds |
-| Not yet in the window | Long press and pinch, what an agent is doing, video smoother than a run of screenshots, and the Mac app's inspectors beyond the list of elements |
-| Not yet | The browser page, real iPhones and iPads, Android devices, recording, logs, network capture, `--demo`, joining a fleet |
-| Limits | Portrait only. Create and delete simulators in x86Sim |
+| Works | Screenshots, accessible elements, touch, keyboard, buttons and rotation. Starting, creating, duplicating, renaming, erasing and deleting simulators. Installing and launching apps, their files and preferences. Appearance, text size, contrast, language, time zone, location and routes, status bar, Face ID and Touch ID, push notifications and permissions. Logs, crash reports and recording |
+| Not yet in the window | Long press and pinch, what an agent is doing, video smoother than a run of screenshots, and the Mac app's inspectors beyond the list of elements. The `tether` command and agents can use the rest |
+| Not yet | The browser page, real iPhones and iPads, Android devices, network capture, `--demo`, joining a fleet |
+| x86Sim can't | Simulate a camera, change notification permissions, list delivered notifications, edit contacts, color blended or misaligned layers, set the Liquid Glass tint |
+
+Recordings need `ffmpeg` and go to `~/Videos/Tether`.
 
 An app in the simulator is not isolated from your machine or its network, and x86Sim receives typed
 text as a command argument, which other programs on the machine can read. Only run builds you trust

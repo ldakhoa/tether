@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -18,7 +18,7 @@ const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 
 /// How a command ended that ran to its end.
 pub struct Finished {
-    pub status: std::process::ExitStatus,
+    pub status: ExitStatus,
     pub output: Vec<u8>,
 }
 
@@ -67,7 +67,34 @@ impl Launcher {
         ended: Option<&CancellationToken>,
         errors: Option<&File>,
     ) -> DeviceResult<Finished> {
-        let mut output = self.capture()?;
+        let (status, mut output) = self
+            .execute(args, seconds, ended, errors, Stdio::null())
+            .await?;
+        let mut bytes = Vec::new();
+        output
+            .rewind()
+            .and_then(|()| output.take(MAX_OUTPUT + 1).read_to_end(&mut bytes))
+            .map_err(|_| unreadable())?;
+        if bytes.len() as u64 > MAX_OUTPUT {
+            return Err(failure("Simulator output exceeded the limit."));
+        }
+        Ok(Finished {
+            status,
+            output: bytes,
+        })
+    }
+
+    /// Runs one command with `input` as its standard input and returns how it ended and the file
+    /// with what it printed.
+    pub(crate) async fn execute(
+        &self,
+        args: &[&str],
+        seconds: u64,
+        ended: Option<&CancellationToken>,
+        errors: Option<&File>,
+        input: Stdio,
+    ) -> DeviceResult<(ExitStatus, File)> {
+        let output = self.capture()?;
         let mut command = Command::new(&self.program);
         // Never pass hub credentials, device overrides or an agent's environment through.
         command.env_clear();
@@ -88,7 +115,7 @@ impl Launcher {
         }
         command
             .args(args)
-            .stdin(Stdio::null())
+            .stdin(input)
             .stderr(match errors {
                 Some(file) => Stdio::from(
                     file.try_clone()
@@ -117,18 +144,7 @@ impl Launcher {
                 result.map_err(|_| DeviceError::TimedOut(format!("x86sim {}", operation(args))))?
                 .map_err(|_| failure("Could not run the configured x86sim executable."))?,
         };
-        let mut bytes = Vec::new();
-        output
-            .rewind()
-            .and_then(|()| output.take(MAX_OUTPUT + 1).read_to_end(&mut bytes))
-            .map_err(|_| failure("Could not read simulator output."))?;
-        if bytes.len() as u64 > MAX_OUTPUT {
-            return Err(failure("Simulator output exceeded the limit."));
-        }
-        Ok(Finished {
-            status,
-            output: bytes,
-        })
+        Ok((status, output))
     }
 
     /// The phones the launcher lists.
@@ -143,8 +159,12 @@ impl Launcher {
     }
 }
 
+pub(crate) fn unreadable() -> DeviceError {
+    failure("Could not read simulator output.")
+}
+
 /// The error for a command that ended without success.
-pub fn refused(args: &[&str], status: std::process::ExitStatus) -> DeviceError {
+pub fn refused(args: &[&str], status: ExitStatus) -> DeviceError {
     DeviceError::OperationFailed(format!("x86sim {} failed ({status}).", operation(args)))
 }
 

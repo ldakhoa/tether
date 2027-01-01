@@ -84,7 +84,7 @@ The app supplies its preferences, automation and window controls. The daemon sup
 └─────────────────────────┘  └──────────────────────────┘  └─────────────────────────┘
 ```
 
-On Linux, `tether serve` runs a third, smaller host: [`tether-linux-daemon`](../Core/crates/tether-linux-host/src/main.rs), written in Rust. It serves `tether-core`'s tools over the same socket for the iOS simulators of a separately installed x86sim launcher ([`tether-x86sim`](../Core/crates/tether-x86sim/src/lib.rs)). It has no browser page, recorder, capture proxy or inspectors. The window, [`tether-window`](../Linux/README.md), is a client of that socket like any agent, and starts the host when none runs. [What it can do](standalone.md#on-linux)
+On Linux, `tether serve` runs a third, smaller host: [`tether-linux-daemon`](../Core/crates/tether-linux-host/src/main.rs), written in Rust. It serves `tether-core`'s tools over the same socket for the iOS simulators of a separately installed x86sim launcher ([`tether-x86sim`](../Core/crates/tether-x86sim/src/lib.rs)), which also records them. The host has no browser page, capture proxy or inspectors. The window, [`tether-window`](../Linux/README.md), is a client of that socket like any agent, and starts the host when none runs. [What it can do](standalone.md#on-linux)
 
 The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same core, backends, recorder, proxy, browser page, and optional Fleet hub link, with three differences:
 

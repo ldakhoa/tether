@@ -5,14 +5,24 @@
 //! a person keeps on their own machine; a Fleet worker makes a phone for each lease instead and
 //! keeps track of it itself (`tether-fleet`).
 
+mod containers;
+pub mod control;
+mod input;
 pub mod launcher;
+pub mod live;
 pub mod local;
+mod manage;
+mod permissions;
+pub mod recording;
+mod reports;
+pub mod ring;
 pub mod session;
 
 use tether_core::model::{Capabilities, DeviceError};
 
 pub use launcher::Launcher;
 pub use local::LocalSimulators;
+pub use recording::Recordings;
 pub use session::{Phone, Session};
 
 /// How the names of a Fleet worker's phones start. Such a phone belongs to one lease.
