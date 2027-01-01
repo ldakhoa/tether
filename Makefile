@@ -33,6 +33,8 @@ IOS_WORKSPACE := iOS/TetherMobile.xcworkspace
 APP := $(DERIVED)/Build/Products/Debug/Tether.app
 CORE_FRAMEWORK := Packages/TetherAgent/Frameworks/TetherCoreRust.xcframework
 REMOTE_FRAMEWORK := Packages/TetherRemote/Frameworks/TetherRemoteRust.xcframework
+# The package tests share one build folder, which compiles each package once for all that use it.
+SWIFT_SCRATCH := $(or $(TETHER_CI_SWIFT_SCRATCH),$(CURDIR)/.build/packages)
 # The project signs ad hoc, so the app builds without an Apple developer account. macOS then
 # takes every rebuilt app for a new one and asks again for camera access (the live mirror of a
 # device on USB) and the other permissions. With TETHER_DEVELOPMENT_TEAM set, the app is signed
@@ -179,7 +181,7 @@ clean: ## Delete local build products and keep Cargo's cache
 	rm -rf $(DERIVED) Core/build $(CORE_FRAMEWORK) $(REMOTE_FRAMEWORK) \
 		Packages/TetherSimulator/SimCamera/build Packages/TetherSimulator/SimSandbox/build \
 		Packages/TetherViewProbe/Probe/build \
-		Packages/TetherAndroid/Agent/build
+		Packages/TetherAndroid/Agent/build .build/packages
 
 ##@ Check
 
@@ -240,8 +242,7 @@ test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore,
 		[[ -d $$tests ]] || { echo "error: no package with tests at $$(dirname "$$tests")" >&2; exit 1; }; \
 		package="$$(dirname "$$tests")"; \
 		echo "==> $$package"; \
-		options=(); \
-		if [[ -n "$${TETHER_CI_SWIFT_SCRATCH:-}" ]]; then options+=(--scratch-path "$$TETHER_CI_SWIFT_SCRATCH"); fi; \
+		options=(--scratch-path "$(SWIFT_SCRATCH)"); \
 		case "$$package" in Packages/TetherCore|Packages/TetherInspector|Packages/TetherRecording|Packages/TetherRemote) options+=(--no-parallel) ;; esac; \
 		(cd "$$package" && $(if $(GITHUB_ACTIONS),../../Scripts/report-stuck.py --after 600) ../../$(HEAVY) swift test -j $(JOBS) "$${options[@]}" -Xswiftc -warnings-as-errors \
 			$(if $(FILTER),--filter '$(FILTER)',)) || failed+=("$$(basename "$$package")"); \

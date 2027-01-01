@@ -40,8 +40,10 @@ a Mac of your own the wrappers cost nothing.
 - For a job of a few seconds on code that is already built, such as one filtered `swift test` or
   `cargo test --lib`, use `Scripts/heavy.sh --quick <command>` with `-j 4` (`node --test` takes
   `--test-concurrency=4`). It runs beside the heavy command instead of behind it, one quick job at
-  a time, and is stopped after two minutes. Cargo still makes it wait while another command
-  compiles into the same target folder. Never use it for a full build, a whole test suite or a
+  a time, and is stopped after two minutes. What `make test-packages` built is in the checkout's
+  `.build/packages`: pass that folder with `--scratch-path`, and the same `-Xswiftc
+  -warnings-as-errors`, or Swift compiles the package again. Cargo and Swift still make it wait
+  while another command uses the same build folder. Never use it for a full build, a whole test suite or a
   timing measurement; to measure time, use `Scripts/heavy.sh --alone <command>`, which keeps quick
   jobs out. Commands that are not safe beside a build, such as `cargo test` without `--lib`, wait
   their turn; `heavy.sh` lists the ones that are.
@@ -79,8 +81,9 @@ TETHER_RUST_FAST=1 Scripts/heavy.sh Scripts/build-remote-core.sh  # make remote-
 (cd Core && ../Scripts/heavy.sh cargo test -j 8 --workspace)
 (cd Core && ../Scripts/heavy.sh cargo clippy -j 8 --workspace --all-targets -- -D warnings)
 (cd Core && cargo fmt --all --check)
-# make test-packages, each package in Packages/:
-(cd Packages/TetherCore && ../../Scripts/heavy.sh swift test -j 8 -Xswiftc -warnings-as-errors)
+# make test-packages, each package in Packages/ with the same build folder:
+(cd Packages/TetherCore && ../../Scripts/heavy.sh swift test --scratch-path ../../.build/packages \
+  -j 8 -Xswiftc -warnings-as-errors)
 Scripts/heavy.sh tuist generate --no-open       # make generate
 # make test-app:
 Scripts/heavy.sh xcodebuild -jobs 8 -workspace Tether.xcworkspace -scheme Tether \

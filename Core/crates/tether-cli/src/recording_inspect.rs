@@ -59,11 +59,12 @@ fn helper() -> Result<PathBuf, String> {
         .chain(executable.parent())
         .flat_map(Path::ancestors)
         .flat_map(|root| {
-            ["release", "debug"].map(|configuration| {
-                root.join("Packages/TetherRecording/.build")
-                    .join(configuration)
-                    .join(HELPER)
-            })
+            [
+                "Packages/TetherRecording/.build/release",
+                ".build/packages/debug",
+                "Packages/TetherRecording/.build/debug",
+            ]
+            .map(|folder| root.join(folder).join(HELPER))
         });
     siblings
         .chain(in_path)
