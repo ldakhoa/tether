@@ -3,7 +3,7 @@
 You can run the `tether` CLI, `tether-mcp`, `tether-daemon` and the paired browser UI completely
 independently without installing or opening `Tether.app`. The host needs macOS 26 or later and
 Xcode for iOS simulators. Homebrew and npm ship Apple silicon binaries. For an Intel host, see
-[Intel Macs](#intel-macs).
+[Intel Macs](#intel-macs). An early host with fewer features runs [on Linux](#on-linux).
 
 What the browser page does is in [Remote control](remote.md), and the commands are in
 [The `tether` command](cli.md).
@@ -29,6 +29,51 @@ with [`tether update`](fleet-operations.md#update-tether), which restarts it too
 [standalone installation guide](../Tools/tether-distribution/README.md) has the details and how a
 release is packaged. To build the same tools from source instead, follow the steps below; the
 commands after step 1 then run from `build/standalone/bin`.
+
+## On Linux
+
+`tether serve` also runs on x86-64 Linux, as an early build from source. It lets the `tether`
+command and MCP agents control iPhone and iPad simulators that run through
+[x86Sim](https://github.com/x86sim/x86sim), a separate project. Tether supplies neither x86Sim nor
+Apple's simulator runtimes. Check that your use of them is authorized under the applicable Apple
+agreements.
+
+Install x86Sim and create a simulator with it first. Then build Tether with
+[rustup](https://rustup.rs) from the repository root:
+
+```sh
+(cd Core && cargo build --release -p tether-cli -p tether-mcp -p tether-linux-host)
+export PATH="$PWD/Core/target/release:$PATH"
+tether serve
+```
+
+In another terminal:
+
+```sh
+tether devices
+tether boot "Work iPhone"
+tether elements --refs
+tether tap @e1 --settle
+```
+
+`tether serve` looks for `x86sim` on your PATH. If it is elsewhere, such as an AppImage, set
+`TETHER_X86SIM` to its full path. To connect an agent, register `Core/target/release/tether-mcp`
+as in [Connect an MCP agent](#4-connect-an-mcp-agent-without-tetherapp). It starts the host when
+needed.
+
+| On Linux | |
+| --- | --- |
+| Works | List, start and stop simulators, screenshots, accessible elements, taps, swipes, text, and installing, launching and removing simulator builds |
+| Not yet | The browser page and any window, real iPhones and iPads, Android devices, recording, logs, network capture, `--demo`, joining a fleet |
+| Limits | Portrait only. Text can't start with a dash. Create and delete simulators in x86Sim |
+
+An app in the simulator is not isolated from your machine or its network, and x86Sim receives typed
+text as a command argument, which other programs on the machine can read. Only run builds you trust
+and keep secrets out of test input. Simulators that a [Fleet worker](fleet-disposable-workers.md#experimental-single-use-iphone-worker)
+made on the same machine are not listed.
+
+To lend Android emulators from a Linux machine to a team, use
+[`tether-fleet`](fleet-disposable-workers.md#workers-on-a-linux-machine) instead.
 
 ## 1. Build the standalone tools
 

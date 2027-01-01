@@ -1,7 +1,10 @@
+//! One running phone as a [`DeviceSession`].
+//!
 //! x86sim's JSON and comma-separated gestures use upright screen points. Never
 //! send separate numeric arguments (those would be unrotated framebuffer pixels).
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -10,12 +13,50 @@ use tether_android_host::session::encode_screenshot;
 use tether_core::device::DeviceSession;
 use tether_core::model::{
     AppInfo, AppLaunchOptions, Capabilities, DeviceDescriptor, DeviceError, DeviceResult,
-    DisplayInfo, EncodedScreenshot, ImageFormat, ImageResolution, Point, Rect, ScreenshotRequest,
-    UiElement,
+    DisplayInfo, EncodedScreenshot, HardwareButton, HidKey, ImageFormat, ImageResolution,
+    KeyModifiers, Keystroke, Point, Rect, ScreenshotRequest, UiElement,
 };
-use tokio::sync::MutexGuard;
+use tokio::sync::{Mutex, MutexGuard};
 
-use super::{Guest, Simulator, WRONG, capabilities, cli::path_text, failure};
+use crate::launcher::path_text;
+use crate::{capabilities, failure};
+
+/// The dash of a US keyboard, by its HID usage.
+const MINUS: HidKey = HidKey(0x2d);
+
+const WRONG: &str = "Cannot verify the identity of this simulator.";
+
+/// What a session needs to know about its phone. Whoever implements it answers for the phone's
+/// identity: commands go to no other phone.
+#[async_trait]
+pub trait Phone: Send + Sync {
+    /// The name the launcher lists it under, which its answers have to carry.
+    fn name(&self) -> &str;
+    fn descriptor(&self) -> DeviceDescriptor;
+    /// Whether the phone is still the one this session was opened for, and may be used.
+    fn available(&self) -> bool;
+    /// A private folder for screenshots on their way.
+    fn scratch(&self) -> &Path;
+    fn state(&self) -> &SessionState;
+    /// Runs one launcher command on this phone.
+    async fn phone(&self, args: &[&str], seconds: u64) -> DeviceResult<Vec<u8>>;
+}
+
+/// What a session remembers of its phone: one command runs at a time, on a screen measured once.
+#[derive(Default)]
+pub struct SessionState {
+    gate: Mutex<()>,
+    display: OnceLock<DisplayInfo>,
+}
+
+impl SessionState {
+    /// Waits for the command that runs now, and keeps the next one from starting.
+    pub async fn hold(&self) -> MutexGuard<'_, ()> {
+        self.gate.lock().await
+    }
+}
+
+pub struct Session<P: ?Sized>(pub Arc<P>);
 
 #[derive(Deserialize)]
 struct Snapshot {
@@ -102,21 +143,21 @@ fn bundle(id: &str) -> DeviceResult<&str> {
     Ok(id)
 }
 
-impl Simulator {
+impl<P: Phone + ?Sized + 'static> Session<P> {
     async fn access(&self) -> DeviceResult<MutexGuard<'_, ()>> {
-        let guard = self.gate.lock().await;
-        if !self.runs(&self.device().id) {
+        let guard = self.0.state().hold().await;
+        if !self.0.available() {
             return Err(DeviceError::Cancelled);
         }
         Ok(guard)
     }
 
     async fn snapshot(&self) -> DeviceResult<Snapshot> {
-        let bytes = self.phone(&["snapshot", "--json"], 20).await?;
+        let bytes = self.0.phone(&["snapshot", "--json"], 20).await?;
         let snap: Snapshot =
             serde_json::from_slice(&bytes).map_err(|_| failure("Invalid simulator snapshot."))?;
         if snap.schema != 1
-            || snap.phone != self.name
+            || snap.phone != self.0.name()
             || snap.platform.as_deref().is_some_and(|p| p != "ios")
         {
             return Err(failure(WRONG));
@@ -129,7 +170,7 @@ impl Simulator {
         if !snap.screen.iter().all(|v| (1.0..=8192.0).contains(v)) {
             return Err(failure("Invalid simulator geometry."));
         }
-        if let Some(info) = self.display.get() {
+        if let Some(info) = self.0.state().display.get() {
             let size = info.point_size();
             if snap.screen != [size.width, size.height] {
                 return Err(DeviceError::Unsupported(
@@ -142,10 +183,10 @@ impl Simulator {
 
     async fn frame(&self) -> DeviceResult<(Vec<u8>, DisplayInfo)> {
         let [width, height] = self.snapshot().await?.screen;
-        let dir = tempfile::tempdir_in(&self.state)
+        let dir = tempfile::tempdir_in(self.0.scratch())
             .map_err(|_| failure("Cannot create a private screenshot folder."))?;
         let file = dir.path().join("screen.png");
-        self.phone(&["screenshot", path_text(&file)?], 20).await?;
+        self.0.phone(&["screenshot", path_text(&file)?], 20).await?;
         let invalid = || failure("Invalid simulator screenshot.");
         let meta = file.symlink_metadata().map_err(|_| invalid())?;
         if !meta.is_file() || meta.len() > 32 * 1024 * 1024 {
@@ -192,14 +233,17 @@ impl Simulator {
         Ok((image, info))
     }
 
-    pub(super) async fn measure(&self) -> DeviceResult<()> {
-        // Prove the initial picture decodes before the hub can assign this worker.
+    /// Measures the screen, once, and proves that a first picture decodes before anyone relies on
+    /// this phone.
+    pub async fn measure(&self) -> DeviceResult<()> {
         let check =
             ScreenshotRequest::new(ImageFormat::Png, ImageResolution::Points).limited(Some(8));
         let (_, info) = self.capture(check).await?;
-        self.display
+        self.0
+            .state()
+            .display
             .set(info)
-            .map_err(|_| failure("Simulator already started."))
+            .map_err(|_| failure("Simulator already measured."))
     }
 
     fn point(&self, p: Point) -> DeviceResult<String> {
@@ -213,11 +257,30 @@ impl Simulator {
         Ok(format!("{},{}", p.x, p.y))
     }
 
+    async fn key(&self, stroke: Keystroke) -> DeviceResult<()> {
+        let held = [
+            (KeyModifiers::CONTROL, "ctrl+"),
+            (KeyModifiers::OPTION, "alt+"),
+            (KeyModifiers::SHIFT, "shift+"),
+            (KeyModifiers::COMMAND, "cmd+"),
+        ];
+        let mut combination: String = held
+            .iter()
+            .filter(|(modifier, _)| stroke.modifiers.contains(*modifier))
+            .map(|(_, name)| *name)
+            .collect();
+        combination.push_str(&format!("{:#04x}", stroke.key.0));
+        self.0
+            .phone(&["key", &combination, "--after", "none"], 15)
+            .await
+            .map(drop)
+    }
+
     async fn apps(&self) -> DeviceResult<Vec<AppInfo>> {
-        let bytes = self.phone(&["listapps", "--json"], 30).await?;
+        let bytes = self.0.phone(&["listapps", "--json"], 30).await?;
         let list: Apps =
             serde_json::from_slice(&bytes).map_err(|_| failure("Invalid simulator app list."))?;
-        if list.schema != 1 || list.phone != self.name {
+        if list.schema != 1 || list.phone != self.0.name() {
             return Err(failure(WRONG));
         }
         Ok(list
@@ -246,9 +309,9 @@ impl Simulator {
 }
 
 #[async_trait]
-impl DeviceSession for Simulator {
+impl<P: Phone + ?Sized + 'static> DeviceSession for Session<P> {
     fn device(&self) -> DeviceDescriptor {
-        self.device().clone()
+        self.0.descriptor()
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -256,7 +319,7 @@ impl DeviceSession for Simulator {
     }
 
     fn display_info(&self) -> Option<DisplayInfo> {
-        self.display.get().copied()
+        self.0.state().display.get().copied()
     }
 
     async fn screenshot(&self, request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
@@ -283,7 +346,8 @@ impl DeviceSession for Simulator {
         let _guard = self.access().await?;
         let point = self.point(at)?;
         self.snapshot().await?;
-        self.phone(&["tap", &point, "--after", "none"], 15)
+        self.0
+            .phone(&["tap", &point, "--after", "none"], 15)
             .await
             .map(drop)
     }
@@ -292,30 +356,61 @@ impl DeviceSession for Simulator {
         let _guard = self.access().await?;
         let (a, b) = (self.point(from)?, self.point(to)?);
         self.snapshot().await?;
-        self.phone(
-            &[
-                "swipe",
-                &a,
-                &b,
-                &duration.as_millis().to_string(),
-                "--after",
-                "none",
-            ],
-            30,
-        )
-        .await
-        .map(drop)
+        self.0
+            .phone(
+                &[
+                    "swipe",
+                    &a,
+                    &b,
+                    &duration.as_millis().to_string(),
+                    "--after",
+                    "none",
+                ],
+                30,
+            )
+            .await
+            .map(drop)
+    }
+
+    async fn press(&self, keystroke: Keystroke) -> DeviceResult<()> {
+        let _guard = self.access().await?;
+        self.key(keystroke).await
+    }
+
+    async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
+        let _guard = self.access().await?;
+        let args: &[&str] = match button {
+            HardwareButton::Home => &["home"],
+            HardwareButton::Lock => &["lock"],
+            HardwareButton::AppSwitcher => &["appswitcher"],
+            HardwareButton::VolumeUp => &["button", "volup"],
+            HardwareButton::VolumeDown => &["button", "voldown"],
+            HardwareButton::Siri => &["button", "siri"],
+            HardwareButton::Side | HardwareButton::Action => {
+                return Err(DeviceError::Unsupported(format!(
+                    "the {} button",
+                    button.raw_name()
+                )));
+            }
+        };
+        self.0.phone(args, 15).await.map(drop)
     }
 
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
         let _guard = self.access().await?;
-        // The launcher interprets flags anywhere in argv.
-        if text.starts_with('-') || text.contains('\0') {
-            return Err(DeviceError::Unsupported(
-                "text beginning with a dash or containing NUL".into(),
-            ));
+        if text.contains('\0') {
+            return Err(DeviceError::Unsupported("typing NUL".into()));
         }
-        self.phone(&["type", text, "--after", "none"], 30)
+        // The launcher interprets flags anywhere in argv, so a dash in front is typed as a key.
+        let rest = text.trim_start_matches('-');
+        for _ in 0..text.len() - rest.len() {
+            self.key(Keystroke::plain(MINUS)).await?;
+        }
+        if rest.is_empty() {
+            return Ok(());
+        }
+        self.0
+            .phone(&["type", rest, "--after", "none"], 30)
             .await
             .map(drop)
     }
@@ -346,7 +441,8 @@ impl DeviceSession for Simulator {
                 "installing this simulator build".into(),
             ));
         }
-        self.phone(&["install", path_text(path)?], 120)
+        self.0
+            .phone(&["install", path_text(path)?], 120)
             .await
             .map(drop)
     }
@@ -366,17 +462,23 @@ impl DeviceSession for Simulator {
             args.push("--terminate-running-process");
         }
         args.push(bundle(id)?);
-        self.phone(&args, 30).await?;
+        self.0.phone(&args, 30).await?;
         Ok(None)
     }
 
     async fn terminate_app(&self, id: &str) -> DeviceResult<()> {
         let _guard = self.access().await?;
-        self.phone(&["terminate", bundle(id)?], 30).await.map(drop)
+        self.0
+            .phone(&["terminate", bundle(id)?], 30)
+            .await
+            .map(drop)
     }
 
     async fn uninstall_app(&self, id: &str) -> DeviceResult<()> {
         let _guard = self.access().await?;
-        self.phone(&["uninstall", bundle(id)?], 60).await.map(drop)
+        self.0
+            .phone(&["uninstall", bundle(id)?], 60)
+            .await
+            .map(drop)
     }
 }

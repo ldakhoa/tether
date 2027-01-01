@@ -1,7 +1,6 @@
 //! One external iOS simulator per Fleet worker. Never acquire, reset or release a
 //! member of another pool. A failed ownership check leaves the slot occupied.
 mod cli;
-mod session;
 
 use std::fs::File;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -10,20 +9,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use serde::Deserialize;
 use tether_core::device::{DeviceBackend, DeviceSession};
 use tether_core::model::{
-    Capabilities, DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceResult,
-    DeviceState, DisplayInfo,
+    DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceResult, DeviceState,
 };
 use tether_device_agent::device_capabilities;
 use tether_hub_link::device_traits::{DeviceTraits, ModelSource, RETENTION_DISCARDED, model_key};
 use tether_hub_link::protocol::DeviceSummary;
-use tokio::sync::Mutex;
+use tether_x86sim::launcher::{Launcher, Listed, path_text};
+use tether_x86sim::session::SessionState;
+use tether_x86sim::{Phone, Session, capabilities};
 
 use super::hold::Guest;
 use crate::workers::store;
-use cli::path_text;
 
 pub const RECORD: &str = "X86SimDevice";
 const WRONG: &str = "Cannot verify the identity of this worker's simulator.";
@@ -75,28 +73,6 @@ impl Config {
     }
 }
 
-#[derive(Deserialize)]
-struct Inventory {
-    schema: u32,
-    phones: Vec<Phone>,
-}
-
-#[derive(Deserialize)]
-struct Phone {
-    id: String,
-    name: String,
-    path: PathBuf,
-    kind: String,
-    model: String,
-    os: String,
-    state: String,
-    hung: bool,
-    #[serde(default)]
-    paused: bool,
-    responsive: Option<bool>,
-    input: Option<String>,
-}
-
 struct Owned {
     path: PathBuf,
     // Keeping the directory open prevents inode reuse while this worker lives.
@@ -105,6 +81,7 @@ struct Owned {
 
 pub struct Simulator {
     config: Config,
+    launcher: Launcher,
     state: PathBuf,
     name: String,
     folder: String,
@@ -114,13 +91,7 @@ pub struct Simulator {
     create_rejected: AtomicBool,
     ready: AtomicBool,
     ended: tokio_util::sync::CancellationToken,
-    gate: Mutex<()>,
-    display: OnceLock<DisplayInfo>,
-}
-
-fn capabilities() -> Capabilities {
-    use Capabilities as C;
-    C::DISPLAY | C::TOUCH | C::KEYBOARD | C::UI_TREE | C::APPS
+    session: SessionState,
 }
 
 impl Simulator {
@@ -132,12 +103,15 @@ impl Simulator {
         {
             return Err("--x86sim requires the path to an installed executable.".into());
         }
-        // x86sim lowercases and truncates the folder slug to 24 characters.
-        let name = format!(
-            "TetherTest-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..13]
-        );
+        let name = tether_x86sim::worker_name(&uuid::Uuid::new_v4().simple().to_string());
+        let launcher = Launcher::new(config.program.clone(), state.to_owned());
+        #[cfg(test)]
+        let launcher = match &config.fixture {
+            Some(script) => launcher.with_python_script(script.clone()),
+            None => launcher,
+        };
         Ok(Self {
+            launcher,
             config,
             state: state.to_owned(),
             folder: format!("device-a64-{}", name.to_ascii_lowercase()),
@@ -148,19 +122,12 @@ impl Simulator {
             create_rejected: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             ended: Default::default(),
-            gate: Mutex::new(()),
-            display: OnceLock::new(),
+            session: SessionState::default(),
         })
     }
 
-    async fn inventory(&self) -> DeviceResult<Option<Phone>> {
-        let bytes = self.run(&["device", "list", "--json"], 20).await?;
-        let inventory: Inventory =
-            serde_json::from_slice(&bytes).map_err(|_| failure("Invalid simulator inventory."))?;
-        if inventory.schema != 1 {
-            return Err(failure("Unsupported simulator inventory version."));
-        }
-        let mut matches = inventory.phones.into_iter().filter(|p| {
+    async fn inventory(&self) -> DeviceResult<Option<Listed>> {
+        let mut matches = self.launcher.inventory().await?.into_iter().filter(|p| {
             p.id == self.folder
                 || p.name.eq_ignore_ascii_case(&self.name)
                 || p.path.file_name() == Some(self.folder.as_ref())
@@ -190,7 +157,7 @@ impl Simulator {
         Ok(&owned.path)
     }
 
-    async fn inspect(&self) -> DeviceResult<Phone> {
+    async fn inspect(&self) -> DeviceResult<Listed> {
         let p = self.inventory().await?.ok_or_else(|| failure(WRONG))?;
         if p.id != self.folder
             || p.name != self.name
@@ -223,7 +190,7 @@ impl Simulator {
             args.extend(["--os", version]);
         }
         args.push(&self.name);
-        let output = self.run(&args, 180).await?;
+        let output = self.run_create(&args, 180).await?;
         let path = PathBuf::from(
             std::str::from_utf8(&output)
                 .map_err(|_| failure(WRONG))?
@@ -269,7 +236,7 @@ impl Simulator {
             .expect("only a provisioned simulator can start")
     }
 
-    pub async fn start(&self) -> Result<DeviceSummary, String> {
+    pub async fn start(self: &Arc<Self>) -> Result<DeviceSummary, String> {
         self.boot_phone().await.map_err(|e| e.to_string())?;
         let device = self.device();
         self.ready.store(true, Ordering::Release);
@@ -298,19 +265,14 @@ impl Simulator {
         })
     }
 
-    async fn boot_phone(&self) -> DeviceResult<()> {
-        self.phone(&["start"], 180).await?;
-        self.phone(&["wait", "home", "150"], 165).await?;
+    async fn boot_phone(self: &Arc<Self>) -> DeviceResult<()> {
+        self.on_phone(&["start"], 180).await?;
+        self.on_phone(&["wait", "home", "150"], 165).await?;
         let p = self.inspect().await?;
-        if p.state != "running"
-            || p.hung
-            || p.paused
-            || p.responsive == Some(false)
-            || p.input.as_deref().is_some_and(|s| s != "ready")
-        {
+        if !p.is_ready() {
             return Err(failure("Simulator did not become ready for input."));
         }
-        self.measure().await
+        Session(self.clone()).measure().await
     }
 
     /// An external launcher can exit while its directory is still present. Do not
@@ -319,9 +281,7 @@ impl Simulator {
         let mut failed = false;
         loop {
             tokio::time::sleep(interval).await;
-            if self.inspect().await.is_ok_and(|p| {
-                p.state == "running" && !p.hung && !p.paused && p.responsive != Some(false)
-            }) {
+            if self.inspect().await.is_ok_and(|p| p.is_alive()) {
                 failed = false;
             } else if failed {
                 return;
@@ -333,7 +293,7 @@ impl Simulator {
 
     pub async fn retire(&self) -> Result<(), String> {
         self.end_access();
-        let _guard = self.gate.lock().await;
+        let _guard = self.session.hold().await;
         if !self.recorded.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -388,6 +348,33 @@ impl Guest for Simulator {
     }
 }
 
+#[async_trait]
+impl Phone for Simulator {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn descriptor(&self) -> DeviceDescriptor {
+        self.device().clone()
+    }
+
+    fn available(&self) -> bool {
+        self.runs(&self.device().id)
+    }
+
+    fn scratch(&self) -> &Path {
+        &self.state
+    }
+
+    fn state(&self) -> &SessionState {
+        &self.session
+    }
+
+    async fn phone(&self, args: &[&str], seconds: u64) -> DeviceResult<Vec<u8>> {
+        self.on_phone(args, seconds).await
+    }
+}
+
 pub struct Backend(pub Arc<Simulator>);
 
 #[async_trait]
@@ -404,7 +391,7 @@ impl DeviceBackend for Backend {
         if !self.0.runs(id) {
             return Err(DeviceError::DeviceNotFound(id.into()));
         }
-        Ok(self.0.clone())
+        Ok(Arc::new(Session(self.0.clone())))
     }
 }
 
