@@ -140,6 +140,25 @@ export function admissionSample(stderr) {
     } catch {}
 }
 
+// A failed inventory may be the only timing available. Require one whole
+// CLI record and never forward arbitrary output from the driver.
+export function inventorySample(stderr) {
+    const prefix = 'tether-fleet: Inventory '
+    const lines = stderr.split(/\r?\n/)
+    if (lines.pop().startsWith(prefix)) return
+    const records = lines.filter(line => line.startsWith(prefix))
+    if (records.length !== 1) return
+    try {
+        const text = records[0].slice(prefix.length)
+        const value = JSON.parse(text)
+        const { elapsedUs, proofAttempts } = value
+        if (Object.keys(value).length !== 2 || JSON.stringify(value) !== text
+            || !Number.isSafeInteger(elapsedUs) || elapsedUs < 0
+            || !Number.isSafeInteger(proofAttempts) || proofAttempts < 0) return
+        return { elapsedUs, proofAttempts }
+    } catch {}
+}
+
 // Foreground commands share stderr. Never copy their strings into CI logs.
 export function ownershipSample(stderr) {
     const prefix = 'tether-fleet: Ownership '

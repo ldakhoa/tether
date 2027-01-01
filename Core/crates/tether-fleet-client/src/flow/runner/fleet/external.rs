@@ -502,17 +502,32 @@ pub fn external_with_progress(
         device.prepare(&fleet, &drained).map_err(fault)?;
         reason = "Local device identification failed.";
         // Installation and admission can take minutes. Resolve the current serial again.
+        let started = Instant::now();
+        let mut proof_attempts = 0_u64;
         let current = refresh_inventory(
             &fleet.stop,
             Instant::now,
             |remaining| {
+                proof_attempts += 1;
                 device
                     .matches_local(&held, remaining, &mut ProofTiming::default())?
                     .then_some(())
                     .ok_or(MISMATCH)
             },
             |active| inventory(row.is_emulator(), false, active),
-        )?;
+        );
+        // Admission timings require a successful match. Report the read
+        // separately even when it times out before the driver can start.
+        if parsed.has("timings") && !row.is_emulator() {
+            diagnostic!(
+                "Inventory {}",
+                json!({
+                    "elapsedUs": started.elapsed().as_micros(),
+                    "proofAttempts": proof_attempts,
+                })
+            );
+        }
+        let current = current?;
         let (id, native) = identify(&current, &nonce, &tag)?;
         if native.is_empty() {
             return Err(MISMATCH.into());
