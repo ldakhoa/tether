@@ -1,108 +1,130 @@
 # Tether documentation
 
-All user, operator and architecture guides in `docs/`, grouped by task. Start with the
-[README](../README.md) for an overview and installation.
+Every guide, grouped by what you want to do. For an overview and installation, start with the
+[README](../README.md).
 
-## Core guides
+- [Use Tether on a Mac](#use-tether-on-a-mac)
+- [Preview a SwiftUI app without a Mac](#preview-a-swiftui-app-without-a-mac)
+- [Write and run flows](#write-and-run-flows)
+- [Tether Fleet](#tether-fleet): [start](#start), [use devices](#use-devices-and-builds),
+  [connect agents and CI](#connect-agents-and-ci), [host devices](#host-devices),
+  [run the hub](#run-the-hub), [look something up](#look-something-up)
+- [Change Tether](#change-tether)
 
-- [Devices: what works where](devices.md): full feature matrix for iOS simulators, real iPhones
-  and iPads, Android emulators and real Android devices, plus device management, the canvas and
-  iPhone Duo.
-- [The `tether` command](cli.md): CLI commands, element targeting, `tether watch` in a terminal,
-  exit statuses, approvals and `tether tunnel`.
-- [Benchmarks](benchmarks.md): one confirmed tap against WebDriverAgent, Appium and XcodeBuildMCP,
-  how long whole tasks take three agents, before and after, with `run_steps` and with `run_goal`,
-  how evenly and how soon the live mirror shows a device's pictures, and how many full and slim
-  simulators fit on a Mac.
+## Use Tether on a Mac
+
+- [Devices: what works where](devices.md): the full feature table for simulators, emulators and
+  real devices, device management, the canvas and iPhone Duo.
+- [The `tether` command](cli.md): commands, element targeting, the live screen in a terminal,
+  exit statuses and approvals.
+- [Agent tool reference](../Core/crates/tether-cli/skill/tether/reference.md): every MCP tool and
+  its arguments.
 - [Inspecting views and web pages](inspecting.md): the View Inspector, the Web Inspector and
   visual reviews.
-- [Remote control: the companion app and the browser page](remote.md): the paired browser page,
-  copy/paste, device sound, browser microphone, recording and the iOS companion app.
-- [Tether without the Mac app](standalone.md): running `tether serve`, `tether-daemon` and
-  `tether-mcp` standalone, including Intel Mac source builds and real devices.
+- [Remote control](remote.md): the browser page and the iPhone and iPad companion app.
+- [Tether without the Mac app](standalone.md): install and run the command-line tools and the
+  browser page on their own, on a remote Mac or in CI.
+- [URLSession metrics](../Packages/TetherNetworkMetrics/README.md): network summaries from a Debug
+  app on an iOS simulator, without a proxy.
+- [Benchmarks](benchmarks.md): tap and agent task timings, the live mirror, and how many simulators
+  fit on a Mac.
 
-## YAML flows and automation
+## Preview a SwiftUI app without a Mac
 
-- [Running a flow](flows.md): write, validate, import, capture and run declarative YAML flows on
-  one device or across a fleet.
-- [Videos on flow reports](run-videos.md): record silent MP4 videos for each flow in a fleet run
-  and replay failures step by step.
-- [Review webhooks](review-hooks.md): notify an external service when a build review becomes Done
-  or Rejected.
+- [Tether Preview](../Tools/tether-preview/README.md): open a SwiftUI app in Tether from a cloud
+  session or a Linux computer.
+- [The SwiftUI compiler](../Tools/tether-preview/swiftui/README.md): set it up, load each edit into
+  the running app, and what it does not support.
+- [Claude Code plugin](../Tools/tether-preview/claude-plugin/README.md) and
+  [Codex plugin](../Tools/tether-preview/codex-plugin/README.md): add Tether Preview to your agent.
 
-## Tether Fleet: getting started and setup
+## Write and run flows
 
-- [Evaluate Fleet with one Mac](fleet-pilot.md) with a browser reviewer and a trusted simulator build.
-- [Review benchmarks](fleet-benchmarks.md) for a build upload and links to a request and a comment.
-- [Share simulators with your team](team-simulators.md): quick start for creating a first fleet,
-  inviting teammates and testing a build in a browser.
-- [A fleet: one address for a team, many Macs behind it](fleet.md): how a fleet works and the full
-  map of Fleet guides.
-- [Running the hub](fleet-hub.md): start `tether-hub` or `tether hub`, configure HTTPS and run the
-  container image.
-- [Adding and watching Macs](fleet-macs.md): join Macs to a hub, opt in USB real devices and read
-  each Mac's load.
-- [Adding people](fleet-people.md): invite teammates with individual accounts or shared
-  invitations.
-- [Trusted reverse proxies for a fleet hub](fleet-proxy.md): configure proxy headers and rate
-  limits behind a reverse proxy.
+- [Running a flow](flows.md): write, check, import, capture and run YAML flows on one device or
+  across a fleet.
+- [Flow runs](fleet-runs.md): read reports on a fleet and start suites from the command line or an
+  agent.
+- [Videos on flow reports](run-videos.md): attach a silent video to each flow in a fleet run.
 
-## Tether Fleet: using and automating
+## Tether Fleet
 
-- [Builds and reviews](fleet-builds.md): upload iOS simulator archives and Android APKs, test them
-  and review results.
-- [Using a device in the browser](fleet-sessions.md): open a device, one person per device, grace
-  periods and admission limits when a Mac is full.
-- [Offline tests on iPhone and iPad simulators](simulator-network.md): set up the optional signed
-  macOS Network Extension (`Tether Network.app`) to block new external connections in a fleet
-  browser session.
-- [Flow runs](fleet-runs.md): browse flow reports, filter results and start suites from the CLI or
-  an agent.
-- [Connect agents and CI to a fleet](fleet-agents.md): scoped tokens, Fleet MCP configuration and
-  a CI recipe.
+### Start
+
+- [How a fleet works](fleet.md): the parts of a fleet, what each system can do and the requirements.
+- [Lend and borrow devices](fleet-lend-and-borrow.md): one command lends a Mac's simulators and
+  emulators, one borrows a device by its name.
+- [Share simulators with your team](team-simulators.md): join a fleet, or set up the first one and
+  test a build.
+- [Review an iOS build with one Mac](fleet-pilot.md): try a review with one teammate.
+
+### Use devices and builds
+
+- [Using a device in the browser](fleet-sessions.md): open or book a device, and what happens when
+  it is taken or a Mac is full.
+- [Builds and reviews](fleet-builds.md): upload builds, test them and review the results.
+- [Offline tests on iPhone and iPad simulators](simulator-network.md): block new external
+  connections on the simulator you hold.
+- [Review webhooks](review-hooks.md): notify a service when a build's review changes.
+
+### Connect agents and CI
+
+- [Connect agents and CI to a fleet](fleet-agents.md): the short path from a working fleet to an
+  agent or a CI job.
+- [The `tether-fleet` command](fleet-cli.md): use a fleet from Linux or macOS without installing
+  the host.
+- [Device control for agents and CI](fleet-device-control.md): allow it, limit it by pool and watch
+  the devices live.
+- [Files, ports and adb of a held device](fleet-files-and-ports.md): copy files to a device and
+  reach a development server from it.
 - [A tool with its own remote protocol](fleet-gateway.md): let another device automation tool use
-  the fleet's devices through `tether-gateway`.
-- [Device control for agents and CI](fleet-device-control.md): let agents and CI control virtual
-  devices, limit them by pool and watch them live.
+  the fleet through `tether-gateway`.
+
+### Host devices
+
+- [Adding and watching Macs](fleet-macs.md): join Macs, share real devices, install runtimes and
+  images, and read each Mac's load.
+- [Capacity and single-use workers](fleet-disposable-workers.md): give each booking a new simulator
+  or emulator on a Mac, a Linux machine or [a Windows PC](fleet-disposable-workers.md#a-windows-pc).
+- [Lab phones for agents and CI](fleet-lab-phones.md): enroll real phones, lend them by pool and
+  clean them after each hold.
+
+### Run the hub
+
+- [Running the hub](fleet-hub.md): install and start the hub, its settings and the container image.
+- [Adding people](fleet-people.md): accounts, shared invitations and company sign-in.
+- [HTTPS for Fleet](fleet-access.md): certificates, private networks and SSH tunnels.
+- [Trusted reverse proxies](fleet-proxy.md): proxy headers, sign-in through a company proxy and
+  forward proxies.
 - [Your own rule for who gets a device](fleet-admission.md): refuse or reorder claims with a small
   program, and limit how many devices a token holds.
-- [Lab phones for agents and CI](fleet-lab-phones.md): enroll real iPhones, iPads and Android
-  phones on a Mac, lend them to agents by pool and clean them after each hold.
-- [A Windows PC](fleet-disposable-workers.md#a-windows-pc): lend single-use Android emulators to
-  agents and CI from inside WSL 2.
-- [Capacity and single-use workers](fleet-disposable-workers.md): cap concurrent workers and run
-  clean disposable simulators or emulators.
-- [The `tether-fleet` command](fleet-cli.md): upload builds, run flows, serve Fleet MCP and check
-  hosts from Linux or macOS without installing the Mac host.
+- [Operating a fleet](fleet-operations.md): services, backups, usage, upgrades and removal.
+- [Fleet alerts](fleet-alerts.md): tell Slack or a webhook when something needs a person.
+- [Troubleshoot a fleet](fleet-troubleshooting.md): what each message means and what to do.
 
-## Tether Fleet: operating and reference
+### Look something up
 
-- [Operating a fleet](fleet-operations.md): run the hub as a service, backups, upgrades and
-  removal.
-- [Fleet configuration reference](fleet-configuration.md): every flag, environment variable, state
-  file and fixed limit of the hub, a Mac and `tether-fleet`.
-- [Fleet security](fleet-security.md): trust boundaries, credentials, what the hub can and cannot
-  see, and session isolation.
-- [Troubleshoot a fleet](fleet-troubleshooting.md): hub messages, Macs that do not connect,
-  sign-in, devices and CI.
+- [Fleet security](fleet-security.md): who is trusted with what, credentials and what the hub sees.
+- [Fleet configuration](fleet-configuration.md): every option, variable, state file and fixed limit.
+- [Fleet HTTP API](fleet-api.md): every route a script can call.
+- [Fleet device protocol](fleet-device-protocol.md) and [the lease channel](fleet-lease-channel.md):
+  the two connections of a held device, for writing a client of your own.
+- [Node client](../Fleet/Client/README.md): use a fleet from JavaScript or TypeScript.
+- [Review benchmarks](fleet-benchmarks.md): how long it takes to open a review.
 
-## Architecture and package references
+## Change Tether
 
-- [How Tether works](architecture.md): host processes, device backends, local and remote
-  video/audio pipelines, Rust core, Tether Fleet and the build pipeline.
-- [Rust core (`Core/README.md`)](../Core/README.md): crates, tap routing with Jev, protocol
-  versions and Rust checks.
-- [Agent tool reference (`reference.md`)](../Core/crates/tether-cli/skill/tether/reference.md):
-  every MCP tool and its arguments.
-- [Fleet dashboard (`Fleet/README.md`)](../Fleet/README.md): developing and testing the hub's
-  React dashboard.
-- [Standalone daemon (`Packages/TetherDaemon/README.md`)](../Packages/TetherDaemon/README.md):
-  `tether-daemon` binaries, options and hosting modes.
-- [URLSession metrics (`Packages/TetherNetworkMetrics/README.md`)](../Packages/TetherNetworkMetrics/README.md):
-  opt-in Debug network summaries on iOS simulators without a proxy.
-- [Product (`PRODUCT.md`)](PRODUCT.md): who Tether is for and the rules that decide what a feature
-  does, for whoever changes it.
-- [Design (`DESIGN.md`)](DESIGN.md): Tether's design philosophy and visual language, for the Mac app,
-  the iPhone and iPad app, the browser page and the Fleet dashboard.
-- [Contributing (`CONTRIBUTING.md`)](../CONTRIBUTING.md): building, live checks, repository layout
-  and sending a change.
+- [Contributing](../CONTRIBUTING.md): building, checks, the repository's layout and sending a change.
+- [Product](PRODUCT.md): who Tether is for and the rules that decide what a feature does.
+- [Design](DESIGN.md): how Tether looks and behaves on each surface.
+- [How Tether works](architecture.md): host processes, device backends, mirroring, the Rust core and
+  the build pipeline.
+- [Rust core](../Core/README.md): crates, tap routing, protocol versions and checks.
+- [Fleet architecture handbook](fleet-architecture.md): how the hub, the Macs and the runners work
+  together. Its chapters are the [C4 views](fleet-architecture-c4.md),
+  [runtime sequences](fleet-architecture-runtime.md), [data model](fleet-architecture-data.md),
+  [deployment and capacity](fleet-architecture-operations.md) and
+  [decision records](fleet-architecture-decisions.md).
+- [Fleet dashboard](../Fleet/README.md): develop and test the hub's web page.
+- [Standalone daemon](../Packages/TetherDaemon/README.md): `tether-daemon` binaries and hosting modes.
+- [How Tether Preview works](../Tools/tether-preview/ARCHITECTURE.md): from Swift source to the app
+  in the browser.
