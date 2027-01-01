@@ -18,6 +18,32 @@ export async function exerciseAndRelease(exercise, release) {
     if (errors.length) throw errors[0]
 }
 
+export async function measureTaps(input, check, taps, { call, platform, keyboard, diagnostic }) {
+    try {
+        return await input.measure(check, () => call('tap', { x: 120, y: 240 }), taps)
+    } catch (error) {
+        if (keyboard && platform === 'ios') {
+            // A cold accessibility read can keep the device busy after the
+            // client stops waiting. Leave it free for the one disconnect.
+            diagnostic('Pulse Watch ' + JSON.stringify(input.observation()))
+        } else if (keyboard) {
+            // The observation is optional. A closed Watch or a
+            // missing tree must not hide the original tap error.
+            try {
+                check()
+                const tree = JSON.stringify(await call('query_ui_tree'))
+                diagnostic('Pulse controls ' + JSON.stringify({
+                    field: tree.includes('Pulse input'), target: tree.includes('Fleet timing target'),
+                    hidden: tree.includes('Pulse keyboard hidden'), shown: tree.includes('Pulse keyboard visible'),
+                }))
+            } catch {
+                diagnostic('Pulse controls unavailable after the failed tap')
+            }
+        }
+        throw error
+    }
+}
+
 // A tool error can contain private screen text. Only name exact static
 // client failures, never the reply itself or a partial match.
 export function frameRefusal(text) {
