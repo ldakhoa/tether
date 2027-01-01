@@ -72,12 +72,12 @@ Tether 在 Mac 应用和浏览器中都能以最高 **60 fps** 镜像设备屏�
 
 Tether 把 Swift 源代码编译成 WebAssembly，并在浏览器标签页里的 iPhone、iPad 或 iPhone Duo 上打开应用。借助热重载，每次修改都会载入正在运行的应用。大多数修改会让应用停留在当前界面，并保留状态。
 
-![Claude 修改 Lakeside 的按钮颜色，添加选择入住晚数的控件，再把晚数显示在按钮上。正在运行的应用每次都会更新，并保留已选的 5 晚。](App/Screenshots/preview-hot-reload.webp)
+![Lakeside 在 Tether Preview 的 iPhone 上运行。修改源代码后，按钮颜色改变，出现选择入住晚数的控件，按钮上也显示晚数。应用保留了已选的 5 晚。](App/Screenshots/preview-hot-reload.webp)
 
-Claude Code 会话实录，经过加速和剪辑。
+应用运行时，先后保存了三次源代码修改。画面为实时录制。
 
 - **Claude Code 网页版：** [添加一次插件](Tools/tether-preview/claude-plugin/README.md#set-up-once)，然后说 “Preview my app in Tether on iPhone Duo.”
-- **Codex Cloud：** 要使用热重载，请让 Codex [设置 Tether 自己的编译器](Tools/tether-preview/swiftui/README.md#from-a-cloud-session)，并使用 `--browser` 运行 [`build.py watch`](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app)。[Tether Preview 插件](Tools/tether-preview/README.md#with-the-tether-preview-plugin)也能打开应用，但它使用 Codex 的编译器，每次修改都需要重新构建。
+- **Codex Cloud：** 要使用热重载，请让 Codex [设置 Tether 自己的编译器](Tools/tether-preview/swiftui/README.md#set-up-once)，并使用 `--browser` 运行 [`build.py watch`](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app)。[Tether Preview 插件](Tools/tether-preview/README.md#with-the-tether-preview-plugin)也能打开应用，但它使用 Codex 的编译器，每次修改都需要重新构建。
 - **自己的 Linux 电脑：** [设置编译器](Tools/tether-preview/swiftui/README.md#set-up-once)，然后[监视源代码](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app)。
 
 应用界面由独立实现的 SwiftUI 绘制，不是 Apple 的 SwiftUI，只支持部分 API。暂不支持 Swift 软件包依赖和包含多个 target 的项目。发布前，请在模拟器中检查应用。[全部限制](Tools/tether-preview/swiftui/README.md#limits)
@@ -160,7 +160,7 @@ Fleet 默认在 Mac 上运行 iOS 模拟器。单独安装启动器后，智能�
 - **测试不同布局。** 更改文字大小、折叠 iPhone Duo 模拟器，或在三维视图中检查界面层级。
 - **重复执行测试。** 在 CI 中用 `tether` CLI 构建应用、按标签点击并保存截图。
 - **查看远程构建。** 在浏览器中操作云端 Mac 上的设备，无需在本地重新构建应用。
-- **没有 Mac 也能预览 SwiftUI。** 让云端的 Claude Code 或 Codex 在 [Tether Preview](#tether-preview) 中打开你的应用。你可以在浏览器里点击、输入和折叠，并在正在运行的应用中看到每次修改。
+- **没有 Mac 也能预览 SwiftUI。** 让云端的 Claude Code 或 Codex 在 [Tether Preview](#tether-preview) 中打开你的应用。你可以在浏览器里点击、输入和折叠。在 Claude Code 中，或在 Codex Cloud 和 Linux 上使用 Tether 自己的编译器时，热重载会把每次修改载入正在运行的应用。
 
 <details open>
 <summary>确认一次点击需要多长时间？</summary>

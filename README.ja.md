@@ -72,12 +72,12 @@ Mac アプリでもブラウザでも、最大 **60 fps** でデバイスの画�
 
 Tether は Swift のソースを WebAssembly にコンパイルし、ブラウザのタブに表示した iPhone、iPad、iPhone Duo でアプリを開きます。ホットリロードにより、変更は実行中のアプリに読み込まれます。ほとんどの変更では、表示中の画面と状態がそのまま残ります。
 
-![Claude が Lakeside のボタンの色を変え、宿泊数を選ぶ操作を追加し、ボタンに宿泊数を表示する様子。実行中のアプリは毎回更新され、選んだ 5 泊もそのまま残ります。](App/Screenshots/preview-hot-reload.webp)
+![Tether Preview の iPhone で動く Lakeside。ソースの変更により、ボタンの色が変わり、宿泊数を選ぶ操作が加わり、ボタンに宿泊数が表示されます。選んだ 5 泊はそのまま残ります。](App/Screenshots/preview-hot-reload.webp)
 
-実際の Claude Code のセッションを録画し、早送りして編集したものです。
+アプリの実行中にソースの変更を 3 回保存しました。実際の速度で録画しています。
 
 - **Claude Code のウェブ版：** [プラグインを一度追加](Tools/tether-preview/claude-plugin/README.md#set-up-once)し、“Preview my app in Tether on iPhone Duo.” と頼みます。
-- **Codex Cloud：** ホットリロードを使うには、[Tether のコンパイラをセットアップ](Tools/tether-preview/swiftui/README.md#from-a-cloud-session)し、`--browser` を付けて [`build.py watch`](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app) を実行するよう Codex に頼みます。[Tether Preview プラグイン](Tools/tether-preview/README.md#with-the-tether-preview-plugin)でもアプリを開けますが、Codex のコンパイラを使うため、変更のたびにビルドし直す必要があります。
+- **Codex Cloud：** ホットリロードを使うには、[Tether のコンパイラをセットアップ](Tools/tether-preview/swiftui/README.md#set-up-once)し、`--browser` を付けて [`build.py watch`](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app) を実行するよう Codex に頼みます。[Tether Preview プラグイン](Tools/tether-preview/README.md#with-the-tether-preview-plugin)でもアプリを開けますが、Codex のコンパイラを使うため、変更のたびにビルドし直す必要があります。
 - **手元の Linux：** [コンパイラをセットアップ](Tools/tether-preview/swiftui/README.md#set-up-once)し、[ソースの変更を監視](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app)します。
 
 アプリの描画には Apple の SwiftUI ではなく独立した実装を使い、対応する API は一部です。Swift パッケージへの依存や、複数のターゲットを持つプロジェクトには対応していません。公開する前にシミュレータで確認してください。[すべての制限](Tools/tether-preview/swiftui/README.md#limits)
@@ -160,7 +160,7 @@ Fleet では通常、Mac で iOS シミュレータを実行します。別途�
 - **レイアウトを試す。** 文字サイズを変えたり、iPhone Duo シミュレータを折りたたんだり、ビューを 3D で調べたりできます。
 - **テストを繰り返す。** CI で `tether` CLI を使ってアプリをビルドし、ラベルを指定してタップし、スクリーンショットを保存できます。
 - **リモートビルドを確認する。** 手元でビルドし直さずに、ブラウザからクラウド Mac のデバイスを操作できます。
-- **Mac なしで SwiftUI をプレビューする。** クラウドの Claude Code や Codex に頼んで、アプリを [Tether Preview](#tether-preview) で開けます。ブラウザでタップ、入力、折りたたみを試せ、変更は実行中のアプリに反映されます。
+- **Mac なしで SwiftUI をプレビューする。** クラウドの Claude Code や Codex に頼んで、アプリを [Tether Preview](#tether-preview) で開けます。ブラウザでタップ、入力、折りたたみを試せます。Claude Code のほか、Codex Cloud や Linux で Tether のコンパイラを使う場合は、ホットリロードで変更が実行中のアプリに読み込まれます。
 
 <details open>
 <summary>タップの結果を確認するまでの時間</summary>

@@ -208,8 +208,8 @@ package until approval.
   elements on them), `Screenshots/` (demo-mode images, whose devices all show Lakeside,
   `browser-dark.webp`, which shows the browser page's own demo,
   `agent-sign-in.webp`, the recording `Tools/LakesideDemo/record.sh` makes of a simulator
-  created for it, and `preview-hot-reload.webp`, an edited recording of Lakeside in Tether
-  Preview beside a Claude Code session; `README.md` shows them and the landing page shows crops of them).
+  created for it, and `preview-hot-reload.webp`, a recording of Tether Preview's page while
+  edits of Lakeside are saved; `README.md` shows them and the landing page shows crops of them).
 - `Packages/`: Swift packages the app and standalone daemon link, one per concern: `TetherCore`
   (device model, sessions, identity, and how a live mirror's frames are shown), `TetherSimulator`,
   `TetherAndroid`, `TetherPhysical` (real devices and the input driver), `TetherAgent` (the bridge

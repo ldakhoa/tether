@@ -72,12 +72,12 @@ With [four demo devices](docs/benchmarks.md#in-the-app) on the canvas, the Mac a
 
 Tether compiles your Swift source to WebAssembly and opens the app on an iPhone, iPad or iPhone Duo in a browser tab. With hot reload, each edit loads into the running app. Most edits keep the app on the same screen, with its state.
 
-![Claude changes the Lakeside app’s button color, adds a control for the number of nights and shows the nights on the button. The running app updates each time and still shows the 5 nights that were chosen.](App/Screenshots/preview-hot-reload.webp)
+![Lakeside runs on an iPhone in Tether Preview. Edits to its source change the button’s color, add a control for the number of nights and show the nights on the button. The app keeps the 5 nights that were chosen.](App/Screenshots/preview-hot-reload.webp)
 
-A recorded Claude Code session, sped up and edited.
+Three edits to the app’s source, each saved while the app runs. Recorded in real time.
 
 - **Claude Code on the web:** [Add the plugin once](Tools/tether-preview/claude-plugin/README.md#set-up-once), then ask “Preview my app in Tether on iPhone Duo.”
-- **Codex Cloud:** For hot reload, ask Codex to [set up Tether’s own compiler](Tools/tether-preview/swiftui/README.md#from-a-cloud-session) and run [`build.py watch`](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app) with `--browser`. The [Tether Preview plugin](Tools/tether-preview/README.md#with-the-tether-preview-plugin) opens your app too, but it uses Codex’s compiler, which needs a new build for each edit.
+- **Codex Cloud:** For hot reload, ask Codex to [set up Tether’s own compiler](Tools/tether-preview/swiftui/README.md#set-up-once) and run [`build.py watch`](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app) with `--browser`. The [Tether Preview plugin](Tools/tether-preview/README.md#with-the-tether-preview-plugin) opens your app too, but it uses Codex’s compiler, which needs a new build for each edit.
 - **Your Linux computer:** [Set up the compiler](Tools/tether-preview/swiftui/README.md#set-up-once), then [watch your source](Tools/tether-preview/swiftui/README.md#see-each-edit-in-the-running-app).
 
 An independent implementation of SwiftUI draws the app, not Apple’s, and it covers only part of the API. Swift package dependencies and projects with more than one target aren’t supported. Check your app in a simulator before you ship. [All limits](Tools/tether-preview/swiftui/README.md#limits)
@@ -160,7 +160,7 @@ Ask your agent to reproduce a checkout bug. Watch each tap in the mirror and fol
 - **Test different layouts.** Change text size, fold an iPhone Duo simulator or inspect a view in 3D.
 - **Repeat a test.** Use the `tether` CLI to build your app, tap by label and save a screenshot in CI.
 - **Check a remote build.** Control devices on a cloud Mac from your browser without rebuilding the app locally.
-- **Preview SwiftUI without a Mac.** Ask Claude Code or Codex in the cloud to open your app in [Tether Preview](#tether-preview). Tap, type and fold it in a browser, and see each edit in the running app.
+- **Preview SwiftUI without a Mac.** Ask Claude Code or Codex in the cloud to open your app in [Tether Preview](#tether-preview). Tap, type and fold it in a browser. With hot reload, in Claude Code or with Tether’s own compiler in Codex Cloud and on Linux, each edit loads into the running app.
 
 <details open>
 <summary>How fast is a confirmed tap?</summary>
