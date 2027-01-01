@@ -148,17 +148,27 @@ class Engine:
             self.assets = Part(self.next(), "assets", data)
         self.others = found
 
+    def generated(self, files):
+        try:
+            return build.generated_sources(self.runtime.source, self.source, files, self.work / "generated")
+        except subprocess.CalledProcessError as error:
+            raise CompileError(f"{Path(error.cmd[0]).name} could not read the app's catalogs or data models. "
+                               "The output of the watch command says why.") from None
+
     def parse(self, files):
         """Every file's declarations. A file is only read again once it has changed."""
         result = {}
         for name, path in files.items():
-            data = path.read_bytes()
+            data = build.read_source(path)
             kept = self.parsed.get(name)
             if not kept or kept[0] != data:
+                copy = self.work / "read" / name
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(data)
                 try:
-                    kept = data, plan.parse(path, TARGET)
+                    kept = data, plan.parse(copy, TARGET)
                 except SyntaxError as error:
-                    raise CompileError(readable(str(error), path.parent)) from None
+                    raise CompileError(readable(str(error), self.work / "read")) from None
                 self.parsed[name] = kept
             result[name] = kept[1]
         self.parsed = {name: self.parsed[name] for name in result}
@@ -173,6 +183,7 @@ class Engine:
         to load it, or None."""
         self.read_assets()
         files = build.swift_sources(self.source)
+        files |= self.generated(files)
         now = self.parse(files)
         texts = self.texts()
         if self.latest is not None and texts == self.latest_texts:
@@ -310,11 +321,10 @@ class Engine:
         (self.work / "outputs.json").write_text(json.dumps(outputs))
         shared = ["-module-name", MODULE, *([] if Path("main.swift") in files else ["-parse-as-library"])]
         frontend = [part for flag in REPLACEABLE for part in ("-Xfrontend", flag)]
-        arguments = list(self.arguments)
-        for flag in ("-plugin-path", "-load-plugin-executable"):
-            # The driver has no use for these itself.
-            at = arguments.index(flag)
-            arguments[at:at + 2] = ["-Xfrontend", flag, "-Xfrontend", arguments[at + 1]]
+        arguments, parts = [], iter(self.arguments)
+        for part in parts:
+            # The driver has no use for plugins itself.
+            arguments += ["-Xfrontend", part, "-Xfrontend", next(parts)] if "-plugin-" in part else [part]
         # An older version's, or from a run that was stopped. The one that a kept engine knows stays
         # until a later run, because this one may be stopped too.
         for path in self.work.glob("module*"):

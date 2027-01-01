@@ -20,6 +20,7 @@ import sys
 import tempfile
 
 import build
+from hot.plan import LANGUAGE
 
 HERE = Path(__file__).resolve().parent
 TARGET = "wasm32-unknown-wasip1"
@@ -28,11 +29,13 @@ PAGE = 65536
 LIBRARIES = ("swiftCore", "swift_Concurrency", "swift_StringProcessing", "swift_RegexParser", "swiftRegexBuilder",
              "swiftObservation", "swiftSynchronization", "swiftSwiftOnoneSupport", "swiftWASILibc",
              "swift_Builtin_float", "swift_Volatile", "FoundationEssentials")
+OPTIMIZED = ("-Xswiftc", "-Osize")
 # What is kept of the build: its place there, and in the kit.
 KIT = {"out/Products/Debug-webassembly-wasm32/*.swiftmodule": "modules",
-       "out/Products/Debug*/SwiftUIWebMacros": "macros",
+       "out/Products/Debug*/[!B]*Macros": "macros",  # not BridgeJSMacros, which apps have no use for
        "out/Intermediates.noindex/GeneratedModuleMaps-web*/WebObjCBlocks.modulemap": "maps",
        "checkouts/JavaScriptKit": ".",
+       "checkouts/swift-toolchain-sqlite/Sources/CSQLite/include": "SQLite",
        "plugins/PackageToJS/outputs/Package/*": "package"}
 # The runtime's own additions, which are in this folder.
 ADDED = ("Sources/SwiftUIWebCore/Hot/HotReload.swift", "Packages/WebGraphics/Sources/WebGraphicsCanvas/HotAssets.swift")
@@ -155,9 +158,9 @@ def archive_symbols(path):
 
 
 def patched(cache):
-    """A copy of the pinned runtime with the changes above."""
+    """A copy of the pinned runtime with the patch that every app gets and the changes above."""
     pinned = build.fetch_runtime(cache)
-    texts = {}
+    texts = build.patched_files(pinned)
     for name, old, new, count in RUNTIME_CHANGES:
         text = texts.get(name) or (pinned / name).read_text()
         if text.count(old) != count:
@@ -166,16 +169,7 @@ def patched(cache):
     texts.update({name: (HERE / Path(name).name).read_text() for name in ADDED})
     # Another commit needs a copy of its own, and so does another list of files to change.
     names = repr((build.RUNTIME_COMMIT, sorted(texts))).encode()
-    copy = cache / "hot" / f"runtime-{hashlib.sha256(names).hexdigest()[:16]}"
-    if not copy.exists():
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        build.run("git", "clone", "--quiet", str(pinned), str(copy))
-    for name, text in texts.items():
-        # Only a file that differs, so that only what depends on it is compiled again.
-        if not (copy / name).is_file() or (copy / name).read_text() != text:
-            (copy / name).parent.mkdir(exist_ok=True)
-            (copy / name).write_text(text)
-    return copy
+    return build.copy_runtime(pinned, cache / "hot" / f"runtime-{hashlib.sha256(names).hexdigest()[:16]}", texts)
 
 
 @contextmanager
@@ -197,8 +191,8 @@ class Runtime:
         added = [(HERE / Path(name).name).read_text() for name in ADDED]
         # Which build this is. Code that is linked for one does not fit another. `patched` names its
         # copy after some of the same, so the kit never points into an older one.
-        self.key = hashlib.sha256(repr((build.RUNTIME_COMMIT, build.MANIFEST, build.SDK, RUNTIME_CHANGES, added, LIBRARIES,
-                                        STUB, KIT)).encode()).hexdigest()
+        self.key = hashlib.sha256(repr((build.RUNTIME_COMMIT, build.RUNTIME_PATCH.read_text(), build.MANIFEST, build.FRAMEWORKS,
+                                        build.SDK, RUNTIME_CHANGES, added, LIBRARIES, OPTIMIZED, STUB, KIT)).encode()).hexdigest()
         with alone(self.folder):
             self.source = patched(cache)
             found = subprocess.run(["swift", "sdk", "configure", build.SDK, TARGET, "--show-configuration"],
@@ -230,9 +224,11 @@ class Runtime:
         flags = [f"-l{name}" for name in LIBRARIES] + [f"@{needed}"]
         for flag in ("--export-all", "--export-table", "--growable-table", "--export=__stack_pointer"):
             flags += ["-Xlinker", flag]
-        (project / "Package.swift").write_text(build.manifest(self.source, build.TRAITS).replace(
+        (project / "Package.swift").write_text(build.manifest(self.source, build.TRAITS, build.FRAMEWORKS).replace(
             '"stack-size=4194304"', '"stack-size=4194304", ' + ", ".join(map(json.dumps, flags))))
-        output = build.compile_app(self.source, project, True)
+        # A debug build, which leaves out nothing that an app could use, but optimized: a page of two
+        # thirds the size that also draws faster.
+        output = build.compile_app(self.source, project, True, OPTIMIZED)
         wasm = build.strip((output / "PreviewApp.wasm").read_bytes())
         _, symbols, memory, table = read_module(wasm)
         # Only what compiling an app needs is kept. The rest is more than a gigabyte.
@@ -263,11 +259,13 @@ class Runtime:
     def arguments(self, modules):
         """For the compiler. `modules` is where it keeps modules it has made for imports."""
         maps = sorted((self.kit / "JavaScriptKit/Sources").glob("*/include/module.modulemap"))
+        maps += [self.kit / "SQLite/include/module.modulemap"]
         maps += [p for p in sorted(self.source.rglob("include/module.modulemap")) if ".build" not in p.parts]
         maps += sorted((self.kit / "maps").iterdir())
         plugins = Path(shutil.which("swiftc")).resolve().parents[1] / "lib/swift/host/plugins"
         return ["-target", TARGET, "-sdk", self.paths["sdkRootPath"], "-resource-dir", str(self.resources),
-                "-I", str(self.kit / "modules"), "-swift-version", "5", "-Onone", "-suppress-warnings",
+                "-I", str(self.kit / "modules"), *LANGUAGE, "-Onone", "-suppress-warnings",
                 "-module-cache-path", str(modules), "-plugin-path", str(plugins),
-                "-load-plugin-executable", f"{self.kit / 'macros/SwiftUIWebMacros'}#SwiftUIWebMacros",
+                *(part for path in sorted((self.kit / "macros").iterdir())
+                  for part in ("-load-plugin-executable", f"{path}#{path.name}")),
                 *(part for path in maps for part in ("-Xcc", f"-fmodule-map-file={path}"))]

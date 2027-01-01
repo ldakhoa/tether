@@ -9,8 +9,9 @@ edited, and `build.py share` does it for a page that others have open. The guide
 
 [runtime.py](runtime.py) builds SwiftUIWeb, the implementation of SwiftUI that draws the app, into a
 page without an app. That takes a few minutes, once for all apps and until the pinned version
-changes. It has every optional part of the runtime and all of Swift's libraries, so that no app and
-no edit needs another build. An app is then only its own code, which
+changes. It has every optional part of the runtime, every framework in `FRAMEWORKS`
+([build.py](../build.py)) and all of Swift's libraries, so that no app and no edit needs another
+build. It is optimized for size, and the app is not. An app is then only its own code, which
 [engine.py](engine.py) compiles into a WebAssembly module for that page.
 
 ## What an edit becomes
@@ -35,8 +36,9 @@ so this also works for an app that stops as it opens.
 
 1. The app is compiled with `-enable-implicit-dynamic` and `-enable-private-imports`, so a function
    can be replaced from another module. The runtime exports every symbol. It is built from a copy of
-   the pinned SwiftUIWeb with the changes listed in `RUNTIME_CHANGES` and with
-   [HotReload.swift](HotReload.swift) and [HotAssets.swift](HotAssets.swift).
+   the pinned SwiftUIWeb with the [patch](../swiftui-web.patch) that `build` applies too, with the
+   changes listed in `RUNTIME_CHANGES` and with [HotReload.swift](HotReload.swift) and
+   [HotAssets.swift](HotAssets.swift).
 2. `wasm-ld` links each module at an address after everything the page has already.
    [hot.js](hot.js) keeps that memory and that part of the function table free. A relocatable
    (`-shared`) module does not work: the linker writes Swift's relative pointers wrong there. Each
@@ -76,5 +78,5 @@ These start over:
 - Memory of replaced code is not given back. When the space kept for it is used up, the app is
   opened again.
 - A change to a type that most files use, such as the app's model, compiles most files.
-- The cache folder keeps the runtime in `hot/kit`, about 160 MB, and the state of each shared page in
+- The cache folder keeps the runtime in `hot/kit`, about 350 MB, and the state of each shared page in
   `hot/shares`.

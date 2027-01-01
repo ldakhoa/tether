@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
 import { displaySearch } from '../../../Packages/TetherRemote/Web/src/preview/preview.ts';
 import { chord, edit, framesFromPage, isScreen } from './screen.js';
-import { choose, fitScale, readLayout, screenSize, toggleFold, writeLayout } from './viewer.js';
+import { choose, fitScale, readLayout, safeArea, screenSize, toggleFold, writeLayout } from './viewer.js';
 
 test('a layout survives the reload that Tether performs', () => {
   for (const layout of [
@@ -22,6 +22,20 @@ test('rotation and folding change the size of the screen', () => {
     { width: 951, height: 669 });
   assert.deepEqual(screenSize(readLayout('?device=foldable&orientation=portrait&fold=folded')),
     { width: 466, height: 678 });
+});
+
+test('every drawn display keeps its edges clear, and a page of its own does not', () => {
+  for (const device of ['phone', 'tablet', 'foldable']) {
+    for (const landscape of [false, true]) {
+      for (const folded of [false, device === 'foldable']) {
+        const { width, height } = screenSize({ device, landscape, folded });
+        const [top, left, bottom, right] = safeArea(width, height);
+        assert.ok(bottom > 0 && top + bottom < height && left + right < width, `${width}x${height}`);
+      }
+    }
+  }
+  assert.deepEqual(safeArea(402, 874), [62, 0, 34, 0]);
+  assert.deepEqual(safeArea(390, 664), [0, 0, 0, 0]);
 });
 
 test('the foldable uses the layouts that Tether starts and names', () => {

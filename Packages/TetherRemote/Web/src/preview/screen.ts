@@ -36,6 +36,16 @@ export function pointer(phase: TouchPhase, point: Point, orientation: Orientatio
   return { action: 'pointer', phase, ...nativeToUpright(point, orientation) };
 }
 
+// What the keys from usage 4 on write on a US keyboard, alone and with Shift. A space is a key that
+// writes nothing, or that the app gets as a key.
+const WRITTEN = ['abcdefghijklmnopqrstuvwxyz1234567890     -=[]\\ ;\'`,./',
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()     _+{}| :"~<>?'] as const;
+
+/** The character that a key writes. `modifiers` are the protocol's: Shift is 1. */
+export function written(usage: number, modifiers: number): string {
+  return modifiers & ~1 ? '' : (WRITTEN[modifiers & 1 ? 1 : 0][usage - 4] ?? '').trim();
+}
+
 // The page's normal decoder applies the orientation. Screenshots stay upright.
 export async function nativeFrame(jpeg: Blob, { native, orientation }: Display): Promise<Uint8Array> {
   const turns = quarterTurns(orientation);

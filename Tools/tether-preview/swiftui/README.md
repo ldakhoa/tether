@@ -79,9 +79,20 @@ printed:
 build/tether-preview --swift-port 3211 --build-id "$build" --name Stay
 ```
 
-Pass one Swift file, or the source folder of one app target. Its asset catalogs and fonts come
-along. After an edit, build again and serve the new ID on another port. A failed build leaves the
-earlier ones as they were.
+Pass one Swift file, or the source folder of one app target. Its asset catalogs, fonts and Core Data
+models come along, and colors and images have the names that Xcode gives them, such as
+`Color(.accent)`. After an edit, build again and serve the new ID on another port. A failed build
+leaves the earlier ones as they were.
+
+The source is compiled as for an iPhone simulator: `#if os(iOS)` and
+`targetEnvironment(simulator)` are true, and so is `#if DEBUG` unless you add `--release`. It can
+import most of Apple's frameworks that SwiftUI apps use, among them Charts, MapKit, SwiftData,
+StoreKit, WidgetKit, AVFoundation, SceneKit and CryptoKit. They come from SwiftUIWeb as well. Some
+work, such as Charts, and others only let the app compile, such as HealthKit. SwiftUIWeb's
+[support table](https://iamcgn.github.io/swiftui-web/progress/) says which.
+
+Each device keeps its edges clear as iOS does: bars, sheets and text stay below the Dynamic Island
+and above the home indicator, while backgrounds and lists go on under them.
 
 The first build of an app takes a few minutes, later ones only compile the edit. Add `--release`
 for a page that is about half the size and starts sooner; its first build takes about three times
@@ -140,7 +151,7 @@ these files in a private Artifact. Notes can't be saved for an agent from an exp
 ./build.py share path/to/App stay-page --name Stay --device iphone
 ```
 
-The first run writes a folder like the one above, about 32 MB because it has the whole runtime. Edit
+The first run writes a folder like the one above, about 30 MB because it has the whole runtime. Edit
 the app and run the same command again. It compiles the edit and brings the folder up to date, and
 says so if there is nothing to do. How an open page gets the edit depends on where the folder is:
 
@@ -158,8 +169,10 @@ Use `export` for a finished app that has to load fast.
 ## Limits
 
 - Package dependencies, Xcode build settings and more than one target are not read.
-- `#if os(iOS)` is false, because the app is compiled for WebAssembly.
-- The page has no network access. UserDefaults and files last until the app is reloaded.
+- WebAssembly has no Objective-C, so code with `#selector` does not compile.
+- The page has no network access: a map has no tiles and a web view stays empty. UserDefaults and
+  files last until the app is reloaded.
+- On iPhone Duo, an app's bars stay at the top and bottom. iOS moves them to the side.
 - SF Symbols are drawn with Lucide icons and Apple's fonts are never included.
 - SwiftUIWeb's [support table](https://iamcgn.github.io/swiftui-web/progress/) lists what it covers.
 

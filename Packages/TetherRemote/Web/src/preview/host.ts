@@ -10,7 +10,7 @@ import { listen } from './agent.ts';
 import { editEvent, editNews, onEditNews } from './edits.ts';
 import { persist, simulators, source } from './live.ts';
 import { review } from './reviews.ts';
-import { pointer, watchTab } from './screen.ts';
+import { pointer, watchTab, written } from './screen.ts';
 import { sidebarDevice, simulator, type Simulator } from './simulators.ts';
 import { call, tools } from './tools.ts';
 import { hostName } from './transport.ts';
@@ -120,10 +120,8 @@ export function startHost(): DemoHostLike {
               if (!device?.streams.size) return;
               const key = keys.find(item => usageForCode(item) === message.usage);
               if (key) await device.input({ action: 'key', key });
-              const character = 'abcdefghijklmnopqrstuvwxyz1234567890'[message.usage - 4];
-              if (character && !(message.modifiers & 14)) {
-                await device.input({ action: 'type', text: message.modifiers & 1 ? character.toUpperCase() : character });
-              }
+              const text = written(message.usage, message.modifiers);
+              if (text) await device.input({ action: 'type', text });
               return;
             }
             case 'screenshot': {

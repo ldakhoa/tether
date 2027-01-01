@@ -36,7 +36,10 @@ SDK_URL = (f"https://download.swift.org/swift-{SWIFT_VERSION}-release/wasm-sdk/"
 SDK_SHA256 = "01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734"
 # An independent implementation of SwiftUI's API that draws to a canvas (Apache-2.0).
 RUNTIME_URL = "https://github.com/iamcgn/swiftui-web.git"
-RUNTIME_COMMIT = "04671a9fe09b4c8df5e0d6b5aba94c4ef45bb279"
+RUNTIME_COMMIT = "1da50450b54f9fe21adcc2d2c6fd75a0657f832b"
+# What Tether changes in it: an app keeps clear of the camera and the home indicator of a drawn device,
+# and a text field shows what is typed when only the field reads the text from an observable model.
+RUNTIME_PATCH = HERE / "swiftui-web.patch"
 # What Tether Preview requires of the page it embeds.
 SANDBOX = "sandbox allow-scripts; connect-src 'none'; base-uri 'none'; form-action 'none'"
 DEVICES = {"iphone": "phone", "iphone-duo": "duo", "ipad": "tablet"}
@@ -63,14 +66,35 @@ let package = Package(
                 .product(name: "SwiftUIWebCanvas", package: "SwiftUIWeb"),
                 .product(name: "Foundation", package: "Shadows", condition: .when(platforms: [.wasi])),
                 .product(name: "Combine", package: "Shadows", condition: .when(platforms: [.wasi])),
-            ],
-            swiftSettings: [.swiftLanguageMode(.v5)],
+%(frameworks)s            ],
+            swiftSettings: [.swiftLanguageMode(.v5), .enableUpcomingFeature("BareSlashRegexLiterals")],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-z", "-Xlinker", "stack-size=4194304"],
                                           .when(platforms: [.wasi]))]
         ),
     ]
 )
 """
+
+# SwiftUIWeb's stand-ins for Apple's other frameworks, by the package that has them.
+FRAMEWORKS = {name: package for package, names in {
+    "SwiftUIWeb": """
+        ActivityKit AppIntents ARKit AudioToolbox AuthenticationServices AVFAudio AVFoundation AVKit BackgroundTasks
+        Charts CloudKit Contacts ContactsUI CoreHaptics CoreMotion CoreSpotlight CoreTelephony CoreTransferable CryptoKit
+        EventKit EventKitUI FoundationModels GameKit HealthKit Intents IntentsUI JavaScriptCore LinkPresentation MapKit
+        MediaPlayer NaturalLanguage PDFKit PencilKit Photos PhotosUI QuickLook SceneKit Speech SpriteKit SQLite3 StoreKit
+        SwiftData TipKit Translation WatchConnectivity WeatherKit WebKit WidgetKit""",
+    "Shadows": """
+        Accelerate CommonCrypto Compression CoreData CoreFoundation CoreGraphics CoreImage CoreServices CoreText Dispatch
+        ImageIO LocalAuthentication Metal MetalKit MobileCoreServices Network os OSLog QuartzCore SafariServices Security
+        simd Symbols SystemConfiguration UniformTypeIdentifiers Vision""",
+}.items() for name in names.split()}
+# Not a product of its own: the smallest one that brings it.
+PRODUCTS = {"CoreLocation": "WeatherKit"}
+IMPORT = re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|package|internal|fileprivate|private)\s+)?import\s+"
+                    r"(?:(?:struct|class|enum|protocol|typealias|func|var|let)\s+)?(\w+)", re.M)
+
+CONDITION = re.compile(rb"^[ \t]*#(?:if|elseif)\b.*", re.M)
+SIMULATOR = re.compile(rb"\bos\(\s*iOS\s*\)|\btargetEnvironment\(\s*simulator\s*\)")
 
 
 def run(*command, cwd=None, capture=False):
@@ -107,6 +131,56 @@ def swift_sources(source):
     return files
 
 
+def read_source(path):
+    """A Swift file as Xcode compiles it for an iPhone simulator. Here `os(iOS)` would be false, because
+    the code becomes WebAssembly. Every line and column stays where it is."""
+    return CONDITION.sub(lambda line: SIMULATOR.sub(lambda name: b"true".ljust(len(name[0])), line[0]),
+                         path.read_bytes())
+
+
+# What Xcode writes for a target beside its source: the names of its colors and images, and the classes
+# of its Core Data models. The runtime has a tool for each. Tool: options, what comes before the files
+# it reads, and their kinds.
+GENERATORS = {"AssetSymbolsGen": (["--extensions"], [], {".xcassets"}),
+              "CoreDataModelGen": ([], ["PreviewApp"], {".xcdatamodeld", ".xcdatamodel", ".xcmappingmodel"})}
+COLORS = re.compile(r"^[ \t]*(?:\w+\s+)*extension\s+(?:SwiftUI\.)?(?:Color|ShapeStyle)\b[^{]*\{(.*?)^[ \t]*\}", re.M | re.S)
+
+
+def generator(runtime, name):
+    """One of these tools, compiled once for this computer."""
+    tool = cache_folder() / "tools" / RUNTIME_COMMIT / name
+    if not tool.is_file():
+        tool.parent.mkdir(parents=True, exist_ok=True)
+        sdk = ["-sdk", run("xcrun", "--sdk", "macosx", "--show-sdk-path", capture=True).strip()] if sys.platform == "darwin" else []
+        with tempfile.TemporaryDirectory(dir=tool.parent) as work:
+            run("swiftc", *sdk, str(runtime / "Sources" / name / "main.swift"), "-o", str(Path(work) / name))
+            (Path(work) / name).rename(tool)
+    return tool
+
+
+def generated_sources(runtime, source, files, folder):
+    """Like `swift_sources`, for what Xcode adds to the app. It is written to `folder`."""
+    made = {}
+    for name, (options, before, kinds) in GENERATORS.items() if source.is_dir() else ():
+        found = sorted(path for path in source.rglob("*") if path.suffix in kinds and path.parent.suffix not in kinds
+                       and not SKIPPED.intersection(path.relative_to(source).parts))
+        if not found:
+            continue
+        path = folder / f"Tether{name}.swift"
+        folder.mkdir(parents=True, exist_ok=True)
+        run(str(generator(runtime, name)), *options, str(path), *before, *map(str, found))
+        made[Path(path.name)] = path
+    symbols = made.get(Path("TetherAssetSymbolsGen.swift"))
+    if symbols:
+        # An app may have its own `Color.brand` for the catalog's color of that name.
+        own = {name for path in files.values() for body in COLORS.findall(path.read_text(errors="replace"))
+               for name in re.findall(r"\bstatic\s+(?:let|var)\s+`?(\w+)", body)}
+        text = symbols.read_text()
+        symbols.write_text(re.sub(r"^ *static var `?(\w+)`?: SwiftUI\.Color .*\n",
+                                  lambda line: "" if line[1] in own else line[0], text, flags=re.M))
+    return made
+
+
 def check_entry(files):
     # `main.swift` or one @main type. Two usually means tests or a second target came along.
     entries = [str(name) for name, path in files.items()
@@ -127,19 +201,28 @@ def sync(files, target):
         elif path.relative_to(target) not in files:
             path.unlink()
     for name, path in files.items():
-        data, copy = path.read_bytes(), target / name
+        data, copy = read_source(path), target / name
         if not copy.is_file() or copy.read_bytes() != data:
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.write_bytes(data)
 
 
-def manifest(runtime, traits):
+def needed_frameworks(files):
+    """The ones of `FRAMEWORKS` that the source imports, so that a page has no others."""
+    imported = {name for path in files.values() for name in IMPORT.findall(path.read_text(errors="replace"))}
+    return {PRODUCTS.get(name, name) for name in imported} & set(FRAMEWORKS)
+
+
+def manifest(runtime, traits, frameworks=()):
+    only = {"Shadows": ", condition: .when(platforms: [.wasi])"}
     def listed(package):
         names = [name for name, packages in traits.items() if package in packages]
         return ", traits: " + json.dumps(names) if names else ""
     return MANIFEST % {
         "runtime": json.dumps(str(runtime)), "shadows": json.dumps(str(runtime / "Packages/Shadows")),
         "ui_traits": listed("SwiftUIWeb"), "shadow_traits": listed("Shadows"),
+        "frameworks": "".join(f'                .product(name: "{name}", package: "{FRAMEWORKS[name]}"{only.get(FRAMEWORKS[name], "")}),\n'
+                              for name in sorted(frameworks)),
     }
 
 
@@ -171,6 +254,40 @@ def fetch_runtime(cache):
     return folder
 
 
+def patched_files(pinned):
+    """The files that the patch changes, by their path in the runtime, with what they have after it."""
+    names = re.findall(r"^\+\+\+ b/(.+)$", RUNTIME_PATCH.read_text(), re.M)
+    with tempfile.TemporaryDirectory() as work:
+        for name in names:
+            (Path(work) / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(pinned / name, Path(work) / name)
+        # A repository of its own, or Git could take the paths for ones of a folder around it.
+        run("git", "init", "--quiet", work)
+        run("git", "apply", str(RUNTIME_PATCH), cwd=work)
+        return {name: (Path(work) / name).read_text() for name in names}
+
+
+def copy_runtime(pinned, copy, texts):
+    """The pinned runtime in another folder, with these files in place of its own."""
+    if not copy.exists():
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        run("git", "clone", "--quiet", str(pinned), str(copy))
+    for name, text in texts.items():
+        # Only a file that differs, so that only what depends on it is compiled again.
+        if not (copy / name).is_file() or (copy / name).read_text() != text:
+            (copy / name).parent.mkdir(exist_ok=True)
+            (copy / name).write_text(text)
+    return copy
+
+
+def patched_runtime(cache):
+    """The runtime that `build` compiles an app with. Another patch gets another copy, because the
+    compiler does not always see what a changed type means for files that stay as they were."""
+    pinned = fetch_runtime(cache)
+    key = hashlib.sha256(RUNTIME_PATCH.read_bytes()).hexdigest()[:16]
+    return copy_runtime(pinned, cache / f"{RUNTIME_COMMIT}-{key}", patched_files(pinned))
+
+
 def check_tools():
     if not shutil.which("swift"):
         raise ValueError("Swift is not installed. On Linux, run Tools/tether-preview/swiftui/setup-linux.sh.")
@@ -183,10 +300,10 @@ def check_tools():
         run("swift", "sdk", "install", SDK_URL, "--checksum", SDK_SHA256)
 
 
-def compile_app(runtime, project, debug):
+def compile_app(runtime, project, debug, options=()):
     command = ["swift", "package", "--disable-sandbox", "--swift-sdk", SDK, "--scratch-path", ".build/wasm"]
     if debug:
-        command += ["js", "--debug-info-format", "none"]
+        command += [*options, "js", "--debug-info-format", "none"]
     else:
         # Drop the public declarations that the app never calls.
         command += ["-c", "release", "-Xswiftc", "-Osize", "-Xswiftc", "-Xfrontend",
@@ -263,7 +380,7 @@ def read_assets(runtime, source, work):
 
 def licenses(runtime, kit):
     modules = HERE / "node_modules/@bjorn3/browser_wasi_shim"
-    parts = [("SwiftUIWeb", runtime / "NOTICE"), ("SwiftUIWeb", runtime / "LICENSE"), ("JavaScriptKit", kit)]
+    parts = [("SwiftUIWeb, with changes by Tether", runtime / "NOTICE"), ("SwiftUIWeb", runtime / "LICENSE"), ("JavaScriptKit", kit)]
     parts += [("browser_wasi_shim", path) for path in sorted(modules.glob("LICENSE*"))]
     texts = [f"{name}\n\n{path.read_text().strip()}" for name, path in parts]
     texts.append("Swift standard library\n\nhttps://www.swift.org/LICENSE.txt\n"
@@ -404,12 +521,13 @@ def build(source, output, name, debug):
     check_entry(files)
     check_tools()
     cache = cache_folder()
-    runtime = fetch_runtime(cache)
+    runtime = patched_runtime(cache)
     # One project for each app and configuration, so that the next build only compiles the edit.
-    key = hashlib.sha256(f"{source}\n{RUNTIME_COMMIT}\n{debug}".encode()).hexdigest()[:16]
+    key = hashlib.sha256(f"{source}\n{runtime.name}\n{debug}".encode()).hexdigest()[:16]
     project = cache / "apps" / key
+    files |= generated_sources(runtime, source, files, project / "Generated")
     sync(files, project / "Sources/PreviewApp")
-    text = manifest(runtime, needed_traits(runtime, source))
+    text = manifest(runtime, needed_traits(runtime, source), needed_frameworks(files))
     if not (project / "Package.swift").is_file() or (project / "Package.swift").read_text() != text:
         (project / "Package.swift").write_text(text)
     package = compile_app(runtime, project, debug)
