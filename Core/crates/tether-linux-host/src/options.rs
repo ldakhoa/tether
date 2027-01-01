@@ -16,15 +16,17 @@ pub struct Options {
     pub json: bool,
     pub android_only: bool,
     pub check_android: bool,
+    pub web_port: Option<u16>,
     pub slots: Vec<crate::android::Slot>,
 }
 
-const NO_PAGE: &str = "The browser page is not available on Linux yet. Use --no-web.";
+const NO_PAGE: &str = "The packaged Linux page requires --android-only with --web-port on localhost. Otherwise use --no-web.";
 
 impl Options {
     pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut options = Self::default();
         let mut arguments = arguments.into_iter();
+        let mut page = false;
         while let Some(argument) = arguments.next() {
             let mut value = || {
                 arguments
@@ -46,11 +48,13 @@ impl Options {
                 "--state-dir" => options.state_dir = Some(value()?.into()),
                 "--allow" => options.allow = allowed(&value()?)?,
                 "--json" => options.json = true,
-                // Nothing to do: this host never asks in a terminal of its own, has no real
-                // devices, and has no page that could be available.
+                // A Linux page requires an explicit loopback port.
                 "--detached" | "--no-real-devices" | "--session-web-if-available" => {}
-                "--web" | "--web-port" | "--web-root" | "--web-api-only" | "--network"
-                | "--tailscale" | "--allow-host" | "--session-pair" => return Err(NO_PAGE.into()),
+                "--web" | "--session-pair" => page = true,
+                "--web-port" => options.web_port = Some(value()?.parse().map_err(|_| NO_PAGE)?),
+                "--web-root" | "--web-api-only" | "--network" | "--tailscale" | "--allow-host" => {
+                    return Err(NO_PAGE.into());
+                }
                 "--demo" => {
                     return Err("The demo devices are not available on Linux yet.".into());
                 }
@@ -64,6 +68,11 @@ impl Options {
                 }
                 other => return Err(format!("{other} is not available on Linux yet.")),
             }
+        }
+        if (page || options.web_port.is_some())
+            && (!options.android_only || options.web_port.is_none())
+        {
+            return Err(NO_PAGE.into());
         }
         if options.android_only && options.slots.is_empty() && !options.check_android {
             return Err("Select a private emulator with --boot-avd left=phone@android-35.".into());

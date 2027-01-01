@@ -1252,6 +1252,9 @@ Use `tether-linux-daemon --check-android` before a requested private boot. With 
 an installed image, `tether serve --no-web --android-only --boot-avd left=phone@android-35`
 creates one disposable emulator. Wait for its boot result, then select its exact ID. Use the
 same socket for MCP. Never assume a restarted host has the previous device.
+With the packaged web assets, `--web-port 48632` in place of `--no-web` enables the
+loopback page. Keep the pairing file private. The browser has control until it
+disconnects. Recheck the device and the fixture before resuming any flow.
 
 ## Repeatable checks
 

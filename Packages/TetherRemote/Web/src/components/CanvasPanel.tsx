@@ -205,11 +205,11 @@ export function CanvasPanel(props: CanvasPanelProps) {
   }, [apply]);
 
   const reveal = useCallback((id: string) => {
-      const index = membersRef.current.findIndex((member) => member.id === id);
-      const box = boxesRef.current[index];
-      if (!box) return;
-      const next = revealBox(viewportRef.current, box, viewSize());
-      if (!sameViewport(next, viewportRef.current)) apply(next, false);
+    const index = membersRef.current.findIndex((member) => member.id === id);
+    const box = boxesRef.current[index];
+    if (!box) return;
+    const next = revealBox(viewportRef.current, box, viewSize());
+    if (!sameViewport(next, viewportRef.current)) apply(next, false);
   }, [apply]);
 
   useImperativeHandle(handleRef, () => ({

@@ -67,9 +67,9 @@ every caller of that socket is trusted to install software.
 tether devices
 tether install "$APK" --device "$ID"
 tether launch com.example.lakeside --device "$ID" --restart -- -LakesideSignedIn YES
-tether wait-for --id reserve --within 30 --device "$ID"
+tether wait-for --id com.example.lakeside:id/reserve --within 30 --device "$ID"
 tether elements --device "$ID"
-tether tap --id reserve --device "$ID"
+tether tap --id com.example.lakeside:id/reserve --device "$ID"
 tether wait-for "View trip" --device "$ID"
 tether shutdown "$ID"
 ```
@@ -80,14 +80,45 @@ processes after a crash. Recovery requires proof of ownership. A fresh host issu
 Use `python3 Scripts/fixtures/standalone-linux/compare.py build/standalone-linux/bin` for
 a synthetic launcher check without KVM.
 
+### Pair a browser on Linux
+
+To package the page, use Node.js 22.18 or later and pnpm with the versions declared in
+the browser project. Add the WebAssembly target and the matching wasm-bindgen CLI.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked -j 4
+WITH_WEB=1 Scripts/build-standalone-linux.sh
+build/standalone-linux/bin/tether serve --android-only --boot-avd left=phone@android-35 --web-port 48632
+```
+
+Open `http://localhost:48632/`. Read the code from the private file named in the terminal.
+The code expires after five minutes or one successful pairing. Keep that file private.
+The same browser can reconnect until the host exits. Restarting creates a fresh identity.
+The page binds only to IPv4 loopback. The host accepts a single connected browser, which
+takes control of the selected Android slots until disconnect. Close the tab to resume CLI or
+agent work. Check the screen before retrying anything interrupted by a handoff.
+
+Use Auto or MJPEG video. Open a running device for touch, buttons, text, inspection or
+a [comparison](remote.md#the-canvas). For APK upload, the host checks the file type,
+chunk order, recipient and package manifest. Pairing grants no install approval.
+Only on an isolated host where every caller and the paired browser is trusted, start with
+`--allow install_app` to authorize uploads for that run. Otherwise use the CLI for a
+prompted install before pairing. Keep browser assets beside `bin`. Omit `--web-port`
+to leave the page off.
+
 ### Windows 11 x64 with WSL 2
 
 Use the Linux package inside an x86-64 WSL 2 distribution. Keep its state, SDK, APK and
 socket in the distribution’s Linux filesystem. Set `ANDROID_HOME` there. Check nested
 virtualization with `test -c /dev/kvm`, `"$ANDROID_HOME/emulator/emulator" -accel-check`
 and the diagnostic above. Windows must expose hardware virtualization to the guest.
-Run the same commands inside WSL. Native Windows and a Windows browser connection are
-not supported by this package.
+Run the same commands inside WSL. With WSL 2 localhost forwarding enabled, open
+`http://localhost:48632/` in the Windows browser and pair with the code from inside
+WSL. Select the intended emulator and use Add Apps to send a trusted APK from Windows
+when the host allows installation. After a restart, use the same Linux state folder,
+repeat the KVM check and pair again. This path needs nested virtualization. There is
+no native Windows binary.
 
 ### Optional iOS simulators
 
@@ -116,8 +147,8 @@ needed.
 
 | On Linux | |
 | --- | --- |
-| Works | List, start and stop simulators, screenshots, accessible elements, taps, swipes, text, and installing, launching and removing simulator builds |
-| Not yet | The browser page and any window, real iPhones and iPads, connected Android phones, recording, logs, network capture, `--demo`, joining a fleet |
+| Works | Private Android slots with optional paired browser control. List, start and stop simulators, screenshots, accessible elements, taps, swipes, text, and installing, launching and removing simulator builds |
+| Not yet | Browser control of x86Sim, native windows, real iPhones and iPads, connected Android phones, recording, logs, network capture, `--demo`, joining a fleet |
 | Limits | Portrait only for x86Sim. Create and delete simulators in x86Sim |
 
 An app in the simulator is not isolated from your machine or its network, and x86Sim receives typed

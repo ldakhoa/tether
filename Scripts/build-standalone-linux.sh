@@ -21,3 +21,17 @@ for program in tether tether-linux-daemon tether-mcp; do
 done
 install -m 0644 LICENSE "$out/LICENSE"
 install -m 0644 docs/standalone.md "$out/standalone.md"
+
+if [[ ${WITH_WEB:-0} == 1 ]]; then
+    page=Packages/TetherRemote/Web
+    assets=Packages/TetherRemote/Sources/TetherRemoteHost/Web
+    cargo build --manifest-path Core/Cargo.toml --locked --target-dir "$target" -j "$jobs" \
+        --target wasm32-unknown-unknown --profile wasm-release -p tether-remote-wasm -p tether-h264-wasm
+    for module in tether_remote_wasm tether_h264_wasm; do
+        wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir "$page/src/pkg" \
+            "$target/wasm32-unknown-unknown/wasm-release/$module.wasm"
+    done
+    (cd "$page" && pnpm install --frozen-lockfile && pnpm run build:remote)
+    mkdir -p "$out/web"
+    cp -R "$assets/index.html" "$assets/assets" "$assets/THIRD-PARTY-LICENSES.txt" "$out/web/"
+fi

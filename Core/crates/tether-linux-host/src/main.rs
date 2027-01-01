@@ -4,6 +4,7 @@
 mod android;
 mod approvals;
 mod options;
+mod web;
 
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -105,11 +106,36 @@ async fn serve(options: Options) -> Result<(), String> {
         Arc::new(NoObserver),
     );
     host.headless = true;
+    let control = Arc::new(web::Control::default());
+    if options.web_port.is_some() {
+        host.holds = Some(control.clone());
+    }
     let server = AgentServer::starting(host, socket, env!("CARGO_PKG_VERSION"));
     if let Err(error) = server.start().await {
         android::stop(&instances).await?;
         return Err(error.to_string());
     }
+    let page = if let Some(port) = options.web_port {
+        match web::start(
+            port,
+            scratch.path(),
+            &instances,
+            server.host().clone(),
+            control,
+            options.json,
+        )
+        .await
+        {
+            Ok(page) => Some(page),
+            Err(reason) => {
+                server.stop().await;
+                android::stop(&instances).await?;
+                return Err(reason);
+            }
+        }
+    } else {
+        None
+    };
     announce(options.json, server.socket_path(), launcher.as_deref());
 
     let _boots = android::boot(&instances, options.json);
@@ -119,6 +145,7 @@ async fn serve(options: Options) -> Result<(), String> {
         _ = terminate.recv() => {}
         () = gone(supervisor) => {}
     }
+    drop(page);
     server.stop().await;
     android::stop(&instances).await
 }
