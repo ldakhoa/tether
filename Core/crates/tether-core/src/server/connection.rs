@@ -230,6 +230,7 @@ pub fn mcp_tool(tool: Tool) -> rmcp::model::Tool {
             | Tool::LaunchApp
             | Tool::Batch
             | Tool::RunSteps
+            | Tool::RunOnDevices
             | Tool::GetAlert
     ) {
         let mut meta = rmcp::model::MetaObject::new();

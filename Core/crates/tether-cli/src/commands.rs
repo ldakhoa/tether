@@ -172,6 +172,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("rotate", "rotate"),
     ("batch", "batch"),
     ("run_steps", "steps"),
+    ("run_on_devices", "steps"),
     ("run_goal", "goal"),
     ("request_user", "ask"),
     ("unlock_device", "unlock"),
@@ -3660,7 +3661,8 @@ fn json_screens(args: &mut Map<String, Value>) {
     }
 }
 
-/// Text commands for `run_steps`: from a file, from stdin with `-`, or given with `--text`.
+/// Text commands for `run_steps`: from a file, from stdin with `-`, or given with `--text`. With
+/// `--device` more than once, for `run_on_devices`.
 fn run_steps(p: &Parsed) -> Built {
     let text = match (p.value("text"), p.positionals.first()) {
         (Some(_), Some(_)) => return Err("give a file of commands or --text, not both".into()),
@@ -3670,10 +3672,14 @@ fn run_steps(p: &Parsed) -> Built {
             return Err("missing commands: a file of them, - for stdin, or --text".into());
         }
     };
-    plan(
-        "run_steps",
-        Map::from_iter([("commands".into(), Value::String(text))]),
-    )
+    let mut args = Map::from_iter([("commands".into(), Value::String(text))]);
+    let devices = p.values("device");
+    if devices.len() < 2 {
+        return plan("run_steps", args);
+    }
+    let devices = devices.iter().map(|device| json!({"device": device}));
+    args.insert("devices".into(), devices.collect());
+    plan("run_on_devices", args)
 }
 
 /// A goal in words for `run_goal`; `--agent` is read when the connection is made (see
@@ -6880,8 +6886,8 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
             "The commands themselves, one per line, instead of a file.",
         )],
         max_positionals: 1,
-        notes: "Commands: tap <target>, fill <target> \"<text>\", type \"<text>\", back, hide_keyboard, scroll <down|up|left|right> [until <target>], wait <target> [value \"<text>\"] [gone], alert <accept|dismiss|\"label\">, launch \"<app>\". A target is #identifier, @eN or a \"label\". Every line is read before any runs. The run stops when a command leaves the page, or the next tap or fill finds its element missing or disabled; a failed command stops it. Prints a line per command, what any page the run came to and left showed, and the screen it ends on with refs.",
-        example: "tether steps --text 'fill #email \"someone@example.com\"\ntap \"Sign In\"'\n  tether steps login.txt",
+        notes: "Commands: tap <target>, fill <target> \"<text>\", type \"<text>\", back, hide_keyboard, scroll <down|up|left|right> [until <target>], wait <target> [value \"<text>\"] [gone], alert <accept|dismiss|\"label\">, launch \"<app>\". A target is #identifier, @eN or a \"label\". Every line is read before any runs. The run stops when a command leaves the page, or the next tap or fill finds its element missing or disabled; a failed command stops it. Prints a line per command, what any page the run came to and left showed, and the screen it ends on with refs. Repeat --device to run the same commands on 2 to 8 devices at the same time.",
+        example: "tether steps --text 'fill #email \"someone@example.com\"\ntap \"Sign In\"'\n  tether steps login.txt\n  tether steps login.txt --device 'Test iPhone' --device 'Test Pixel'",
         build: run_steps,
     },
     Cmd {
@@ -11172,6 +11178,11 @@ mod tests {
             &["steps", "--text", "back"],
             "run_steps",
             json!({"commands": "back"}),
+        );
+        maps(
+            &["steps", "--text", "back", "--device", "A", "--device", "B"],
+            "run_on_devices",
+            json!({"commands": "back", "devices": [{"device": "A"}, {"device": "B"}]}),
         );
         assert!(refused("steps", &[path, "--text", "back"]).contains("not both"));
         std::fs::remove_file(&file).unwrap();
