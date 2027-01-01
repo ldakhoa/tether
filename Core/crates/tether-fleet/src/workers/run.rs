@@ -1510,7 +1510,12 @@ impl Supervisor {
             if self.begin_save(index, marker_left, now) {
                 continue;
             }
-            if !marker_left && recover::left_nothing(&self.file, slot, &recover::System) {
+            let empty = !marker_left
+                && match recover::check_empty(&self.file, slot, &recover::System) {
+                    Some(empty) => empty,
+                    None => continue,
+                };
+            if empty {
                 let record = &mut self.slots[index];
                 record.pid = None;
                 record.set(State::Free, now, Some("nothing_left"));
@@ -1610,16 +1615,20 @@ impl Supervisor {
     /// A free or missing record alone cannot authorize starting over an earlier guest.
     fn can_use(&mut self, index: usize, now: u64) -> bool {
         let slot = index as u8 + 1;
-        if worker_running(&self.file, slot, None) {
-            self.slots[index].set(State::Unknown, now, Some("state_in_use"));
-            return false;
+        let empty = if worker_running(&self.file, slot, None) {
+            None
+        } else {
+            recover::check_empty(&self.file, slot, &recover::System)
+        };
+        match empty {
+            Some(true) => return true,
+            None => self.slots[index].set(State::Unknown, now, Some("state_in_use")),
+            Some(false) => {
+                recover::park_unexplained(&mut self.slots[index], now);
+                self.park(index);
+            }
         }
-        if !recover::left_nothing(&self.file, slot, &recover::System) {
-            recover::park_unexplained(&mut self.slots[index], now);
-            self.park(index);
-            return false;
-        }
-        true
+        false
     }
 
     fn spawn(&mut self, slot: u8, target: usize, warm: bool, now: u64) {
@@ -1867,5 +1876,111 @@ pub fn phase_of(record: &SlotRecord) -> Option<(Phase, u64)> {
         State::Retiring if record.reason.as_deref() == Some(SAVING) => None,
         State::Retiring => Some((Phase::Retiring, record.retiring_at?)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // No process, signal handlers or host discovery. Exercise the supervisor's
+    // normal final read and slot decision against a private, empty test pool.
+    fn worker(root: &Path) -> Supervisor {
+        let file: WorkersFile = serde_json::from_value(json!({
+            "version":1, "hub":"http://127.0.0.1:9", "pool":root.join("pool"),
+            "state":root.join("state"), "tokens":root.join("tokens"),
+            "limits":{"total":1}, "targets":[]
+        }))
+        .unwrap();
+        for dir in [
+            &file.pool,
+            &file.state,
+            &file.state.join("slots"),
+            &file.slot_dir(1),
+            &file.daemon_state(1),
+        ] {
+            store::ensure_dir(dir).unwrap();
+        }
+        let locks = take_locks(&file).unwrap().unwrap();
+        let mut record = SlotRecord::default();
+        record.set(State::Provisioning, 1, None);
+        Supervisor {
+            path: root.join("workers.json"),
+            stamp: None,
+            file_problem: None,
+            file_read: 0,
+            timing: file.timing().unwrap(),
+            platforms: Vec::new(),
+            baselines: Vec::new(),
+            stale: BTreeMap::new(),
+            stale_read: 0,
+            asking: None,
+            slots: vec![record],
+            saved: vec![Vec::new()],
+            slot_locks: vec![DirLock::try_take(&file.slot_dir(1)).unwrap()],
+            processes: vec![Process::None],
+            readers: vec![Reader::top()],
+            abandoned: vec![false],
+            saves: vec![None],
+            removing: Removing::default(),
+            updating: Updating::new(&file),
+            learning: Learning::load(paths::kinds(&file), &file),
+            targets: BTreeMap::new(),
+            learned: Learned::load(&paths::learned(&file)),
+            learned_dirty: false,
+            last_spawn: None,
+            normal_since: Some(0),
+            readings: Readings::default(),
+            draining_since: None,
+            at_once: false,
+            emptying: None,
+            signals_seen: 0,
+            last_decision: ("starting", None),
+            boot: None,
+            status_written: (Vec::new(), 0),
+            teller: tell::Teller::new(&file),
+            told: Told::load(&paths::told(&file)),
+            shortfalls: Shortfalls::default(),
+            watch: foreign::Watch::default(),
+            looking: None,
+            looked: 0,
+            settled: Settled::default(),
+            json: false,
+            file,
+            _locks: locks,
+        }
+    }
+
+    #[test]
+    fn a_busy_simulator_set_defers_reuse_until_the_slot_can_be_checked() {
+        for leftover in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut supervisor = worker(root.path());
+            supervisor.slots[0].set(State::Free, 1, None);
+            let set = supervisor.file.daemon_state(1).join(recover::SIMULATORS);
+            store::ensure_dir(&set).unwrap();
+            let lock = DirLock::try_take(&set).unwrap().unwrap();
+            // A preview can be checking the set even after the worker state probe.
+            assert!(!worker_running(&supervisor.file, 1, None));
+            supervisor.adopt(0, 2);
+            assert_eq!(supervisor.slots[0].state, State::Unknown);
+            supervisor.recheck_unknown(70_000);
+            assert_eq!(supervisor.slots[0].state, State::Unknown);
+            assert!(supervisor.slot_locks[0].is_some());
+
+            if leftover {
+                store::ensure_dir(&set.join(".tether-pending")).unwrap();
+            }
+            drop(lock);
+            supervisor.recheck_unknown(70_001);
+            if leftover {
+                assert_eq!(supervisor.slots[0].state, State::Parked);
+                assert!(supervisor.slot_locks[0].is_none());
+                assert!(set.join(".tether-pending").is_dir());
+            } else {
+                assert_eq!(supervisor.slots[0].state, State::Free);
+                assert!(supervisor.can_use(0, 70_002));
+            }
+        }
     }
 }
