@@ -158,6 +158,10 @@ async fn a_mistake_for_one_device_refuses_the_call_before_any_is_touched() {
             "belongs to one device's screen",
         ),
         (
+            json!({"devices": both, "commands": "fill @e2 \"hunter2\""}),
+            "line 1 (fill @e2 (text hidden)) of the shared commands",
+        ),
+        (
             json!({"devices": both, "commands": "tap \"Next\"\ndone \"Yes\""}),
             "ends a goal",
         ),
@@ -182,6 +186,7 @@ async fn a_mistake_for_one_device_refuses_the_call_before_any_is_touched() {
         let failure = h.call("run_on_devices", arguments).await.unwrap_err();
         assert!(!matches!(failure, ToolFailure::Cancelled));
         assert!(failure.to_string().contains(says), "{failure}");
+        assert!(!failure.to_string().contains("hunter2"), "{failure}");
     }
     let mut devices = sample_devices("fake");
     devices[1].state = DeviceState::Shutdown;

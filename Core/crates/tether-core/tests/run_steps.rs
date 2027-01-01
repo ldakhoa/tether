@@ -219,13 +219,24 @@ async fn a_run_never_repeats_a_password() {
     // A field that is not there could be a mistyped name of the password's.
     let missing = run("fill #pasword \"hunter2\"").await;
     assert!(missing.contains("fill #pasword (text hidden)"), "{missing}");
-    let malformed = run("fill #password hunter2").await;
-    assert!(
-        malformed.contains("line 1 (\"fill …\") is not a fill command"),
-        "{malformed}"
-    );
-    for text in [filled, missing, malformed] {
+    for text in [filled, missing] {
         assert!(!text.contains("hunter2"), "{text}");
+    }
+    for (line, shown) in [
+        ("fill #password hunter2", "fill …"),
+        ("- fill #password hunter2", "fill …"),
+        ("1. type \"hunter2", "type …"),
+        ("2) Type hunter2", "Type …"),
+        ("type_text \"hunter2\"", "type_text …"),
+        ("hunter2\"", "…"),
+        ("type:hunter2", "…"),
+    ] {
+        let refused = run(line).await;
+        assert!(
+            refused.contains(&format!("line 1 (\"{shown}\") ")),
+            "{refused}"
+        );
+        assert!(!refused.contains("hunter2"), "{refused}");
     }
 }
 
@@ -317,7 +328,7 @@ async fn a_line_that_is_not_a_command_refuses_everything() {
         panic!("expected a refusal");
     };
     assert!(
-        message.starts_with("run_steps: line 2 (\"now press the yearly button\") is not a command"),
+        message.starts_with("run_steps: line 2 (\"now …\") is not a command"),
         "{message}"
     );
     assert!(message.ends_with("Nothing was done."), "{message}");

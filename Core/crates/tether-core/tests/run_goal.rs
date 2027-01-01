@@ -724,12 +724,12 @@ async fn prose_stops_the_reply_and_two_replies_with_nothing_to_run_end_the_goal(
     assert_eq!(taps(&h), 1);
     let sent = script.sent();
     assert!(
-        sent[1].starts_with("Line 2 of your reply (\"Now I will press next.\") is not a command: \"now\" is not one of the commands; it and the lines after it did not run."),
+        sent[1].starts_with("Line 2 of your reply (\"Now …\") is not a command: \"now\" is not one of the commands; it and the lines after it did not run."),
         "{}",
         sent[1]
     );
     assert!(
-        sent[2].starts_with("Line 1 of your reply (\"I think the plan is chosen.\")"),
+        sent[2].starts_with("Line 1 of your reply (\"I …\")"),
         "{}",
         sent[2]
     );
