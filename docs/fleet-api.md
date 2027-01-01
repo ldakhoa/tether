@@ -3908,10 +3908,11 @@ cancelled does not stop the installation. If nobody lets a booking install the s
 `installs_off`, and its sentence says who has to act.
 
 `match.device` and `match.os` say it as a person does: `iPhone 17 Pro` and `27.1`. The hub compares the
-name with the models the token may use and those a Mac can make. The exact name or model key wins;
-otherwise every word has to occur in it, and one word without a digit, such as `iPad`, is a family. The
-booking is then for that one model. What nobody can give is refused at once, with a sentence that names
-what there is: `unknown_model`, `ambiguous_model` or `system_not_installed`.
+name with the models the token may use and those a Mac can make. A model key such as
+`apple/iphone-17` must match a reported or catalog key exactly. For a friendly name, the exact name
+wins. Otherwise every word must match. One word without a digit, such as `iPad`, names a family.
+The hub explains an unavailable or ambiguous choice with `unknown_model`, `ambiguous_model` or
+`system_not_installed`.
 
 A booking with `untilMyTurn` has no longest wait. It keeps its place for as long as its owner reads the
 receipt: after 15 seconds without that it is passed over and keeps its place, and after a minute it is

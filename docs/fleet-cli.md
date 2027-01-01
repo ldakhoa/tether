@@ -1941,8 +1941,9 @@ that acts on a held device works on a borrowed one:
 | Ends at the latest | `--keep-for`, or the hub's longest hold | After its lease; renewed only with `--keep` |
 
 - **The name** is compared with the models of the devices your token may use and with those a Mac can
-  make. The exact name wins. Otherwise every word has to occur in it; one word without a digit, such
-  as `iPad`, is a family. If several models fit, the answer names them.
+  make. A model key such as `apple/iphone-17` must match a reported or catalog key exactly.
+  For a friendly name, the exact name wins. Otherwise every word must match. One word without a
+  digit, such as `iPad`, names a family. If several models fit, the answer names them.
 - **`--os`** takes `27.1`, `27`, `26.2+`, `26-27` or `api35`. Without it the newest installed system
   is taken.
 - **More filters**: `--platform`, `--pool` and `--tag` narrow the choice as in
