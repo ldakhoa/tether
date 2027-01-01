@@ -73,7 +73,7 @@ impl Teller {
         } else {
             self.waiting.extend(events);
         }
-        if self.spool.save_ends(&saves).is_err() {
+        if self.spool.keep_save_ends(&saves).is_err() {
             self.waiting.extend(saves);
         }
     }
@@ -85,7 +85,7 @@ pub fn at_once(file: &WorkersFile, events: &[HostEvent]) -> bool {
     if let [event] = events
         && event.event == HostEventKind::BaselineSaveEnded
     {
-        return spool.save_ends(events).is_ok();
+        return spool.keep_save_ends(events).is_ok();
     }
     (0..TRIES).any(|_| spool.add(events).is_ok())
 }
