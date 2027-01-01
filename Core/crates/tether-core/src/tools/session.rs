@@ -27,7 +27,7 @@ mod step_runner;
 mod unlock;
 use crate::activity::ActivityRecorder;
 use crate::ax_refs::RefOwner;
-use crate::device::{current_cancellation, with_cancellation};
+use crate::device::{Recipient, current_cancellation, with_cancellation};
 use crate::device_holds::{DeviceHolds, StartTurn, WorkPermit};
 use crate::host::{
     ActivityOutcome, AgentClient, ApprovalDecision, ApprovalRequest, HandoffOutcome, HandoffReason,
@@ -157,7 +157,7 @@ pub struct ToolSession {
     watching: WatchRuns,
     /// A script connection captures its only possible recipient during the handshake.
     /// A failed lookup cannot become a successful one halfway through the script.
-    script: OnceLock<Option<(String, String)>>,
+    script: OnceLock<Option<Recipient>>,
     /// Set by [`ToolSession::installs_sent_file`].
     sent_file: OnceLock<String>,
     /// Set by [`ToolSession::allow_lease_operation`]: the hold's file, and the one call that may
@@ -390,7 +390,7 @@ impl ToolSession {
             Ok(device) => registry
                 .selection_registration(&device.id)
                 .await
-                .map(|token| (device.id, token)),
+                .map(|token| Recipient::new(device.id, token)),
             Err(_) => None,
         };
         let _ = self.script.set(selected);
@@ -1556,26 +1556,31 @@ impl ToolSession {
             registry.check_recipient(device).await?;
         }
         if let Some(script) = self.script.get() {
-            let Some((id, token)) = script else {
+            let Some(selected) = script else {
                 return Err(ToolFailure::Failed(
                     "Could not verify the script's original device.".into(),
                 ));
             };
-            if id != &device.id || registry.selection_registration(id).await.as_ref() != Some(token)
-            {
+            let (id, token) = selected.snapshot();
+            if id != device.id || registry.call_registration(device).await? != Some(token) {
                 return Err(ToolFailure::Failed(
                     "The script's device changed. Check it before starting again.".into(),
                 ));
             }
-            return crate::device::with_registration(id, token, call).await;
+            return selected.clone().during(call).await;
         }
         if crate::device::recipient().is_none()
             && self.virtual_device.is_none()
-            && (exact || tool.needs_approval() || matches!(tool, Tool::Batch | Tool::RunSteps))
+            && (exact
+                || tool.needs_approval()
+                || needs_turn(&parsed)
+                || matches!(
+                    tool,
+                    Tool::Batch | Tool::RunSteps | Tool::RunGoal | Tool::RestartDevice
+                ))
             && let Some(token) = registry.call_registration(device).await?
         {
-            // A batch or command list can ask partway through. Pin the whole call
-            // before any step waits on a hold, another tool or the person's answer.
+            // Select before waiting for a hold, a device turn or an approval.
             return crate::device::with_registration(&device.id, &token, call).await;
         }
         call.await
@@ -2146,18 +2151,10 @@ impl ToolSession {
         };
         match device {
             Some(device)
-                if !holds_turn
-                    && (self.virtual_device.is_some()
-                        || tool.is_serialized()
-                        || matches!(
-                            call,
-                            ToolCall::DescribeUi { refs: true, .. }
-                                | ToolCall::DescribeUi { reach: Some(_), .. }
-                        )
-                        // Changing the text size is input to the device; reading is not.
-                        || matches!(call, ToolCall::Accessibility(audit) if audit.options.largest_text)) =>
+                if !holds_turn && (self.virtual_device.is_some() || needs_turn(parsed)) =>
             {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+                self.host.registry.check_recipient(device).await?;
                 // A person may have taken the device while this call waited for its turn (behind
                 // another connection's run, say): ask its holder again, under the turn, before
                 // the call reaches it. A pinned session asks its lease below.
@@ -3882,6 +3879,16 @@ fn starts_device(call: &ToolCall, device: &DeviceDescriptor) -> bool {
         }
         _ => false,
     }
+}
+
+/// Use the same rule when capturing the device and when waiting for its turn.
+fn needs_turn(parsed: &ParsedCall) -> bool {
+    parsed.tool.is_serialized()
+        || matches!(
+            &parsed.call,
+            ToolCall::DescribeUi { refs: true, .. } | ToolCall::DescribeUi { reach: Some(_), .. }
+        )
+        || matches!(&parsed.call, ToolCall::Accessibility(audit) if audit.options.largest_text)
 }
 
 /// Why a holder may not run `tool` on a lab phone, or None when it may. A lab phone is somebody's

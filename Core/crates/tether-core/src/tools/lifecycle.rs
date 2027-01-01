@@ -270,13 +270,10 @@ pub(super) async fn finish(
 ) -> Result<ToolOutput, ToolFailure> {
     // Dropping the handle leaves the task running. A new task does not inherit
     // task locals. Carry the selected recipient, but not caller cancellation.
-    let task =
-        match crate::device::recipient() {
-            Some((id, registration)) => tokio::spawn(async move {
-                crate::device::with_registration(&id, &registration, work).await
-            }),
-            None => tokio::spawn(work),
-        };
+    let task = match crate::device::selected_recipient() {
+        Some(selected) => tokio::spawn(selected.during(work)),
+        None => tokio::spawn(work),
+    };
     unless_cancelled(task)
         .await?
         .map_err(|error| ToolFailure::Failed(format!("The device operation stopped: {error}")))?

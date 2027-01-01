@@ -167,12 +167,46 @@ pub enum HostState {
     },
 }
 
+/// Keep the AVD directory open across a restart. The emulator resolves a
+/// name through a separate pointer file, which must still name that folder.
+struct AvdFiles {
+    folder: std::fs::File,
+    pointer: Vec<u8>,
+}
+
+impl AvdFiles {
+    fn pin(avd: &Avd) -> std::io::Result<Self> {
+        Ok(Self {
+            folder: std::fs::File::open(&avd.folder)?,
+            pointer: std::fs::read(avd.folder.with_extension("ini"))?,
+        })
+    }
+
+    fn current(&self, avd: &Avd) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let pointer = avd.folder.with_extension("ini");
+        let (Ok(now), Ok(held), Ok(file)) = (
+            avd.folder.symlink_metadata(),
+            self.folder.metadata(),
+            pointer.symlink_metadata(),
+        ) else {
+            return false;
+        };
+        now.is_dir()
+            && (now.dev(), now.ino()) == (held.dev(), held.ino())
+            && file.is_file()
+            && file.len() == self.pointer.len() as u64
+            && std::fs::read(pointer).is_ok_and(|contents| contents == self.pointer)
+    }
+}
+
 #[derive(Clone)]
 struct Prepared {
     // Reserve the registration for this start before publishing the stopped row.
     // A failed start may be retried. A completed stop retires the registration.
     registration: String,
     avd: Avd,
+    files: Arc<AvdFiles>,
     spec: AvdSpec,
     /// The host chose the GPU mode, so a start that fails with the GPU tries the CPU.
     automatic: bool,
@@ -436,14 +470,23 @@ impl AndroidHost {
     /// Ends the sessions of the running device and shuts it down; its files stay. Only for a
     /// device made with [`AndroidHost::prepare`].
     pub async fn power_off(&self, id: &str) -> Result<(), HostError> {
-        self.stop_selected(id, None).await
+        self.stop_selected(id, None).await.map(drop)
     }
 
-    async fn stop_selected(&self, id: &str, registration: Option<&str>) -> Result<(), HostError> {
+    async fn stop_selected(
+        &self,
+        id: &str,
+        registration: Option<&str>,
+    ) -> Result<String, HostError> {
         let (held, prepared) = {
             let mut phase = self.inner.phase();
             let prepared = match &*phase {
-                Phase::Prepared(prepared) if prepared.avd.name == id => return Ok(()),
+                Phase::Prepared(prepared) if prepared.avd.name == id => {
+                    if registration.is_some_and(|token| token != prepared.registration) {
+                        return Err(DeviceError::DeviceNotFound(id.into()).into());
+                    }
+                    return Ok(prepared.registration.clone());
+                }
                 Phase::Running(held) if held.lease.id == id => {
                     if registration.is_some_and(|token| token != held.session.registration()) {
                         return Err(DeviceError::DeviceNotFound(id.into()).into());
@@ -752,12 +795,13 @@ impl Inner {
             if let Some(fill) = fill {
                 fill(&avd.folder).map_err(HostError::Setup)?;
             }
-            Ok(avd)
+            let files = Arc::new(AvdFiles::pin(&avd)?);
+            Ok((avd, files))
         })
         .await
         .unwrap_or_else(|error| Err(HostError::Setup(error.to_string())));
-        let avd = match made.and_then(|avd| self.check_admitted().map(|()| avd)) {
-            Ok(avd) => avd,
+        let (avd, files) = match made.and_then(|made| self.check_admitted().map(|()| made)) {
+            Ok(made) => made,
             Err(error) => {
                 let _ = self.clean_up(&name, None).await;
                 return Err(error);
@@ -775,6 +819,7 @@ impl Inner {
         self.set(Phase::Prepared(Arc::new(Prepared {
             registration: uuid::Uuid::new_v4().to_string(),
             avd,
+            files,
             spec,
             automatic: request.gpu.is_none(),
             descriptor,
@@ -787,7 +832,9 @@ impl Inner {
     async fn start_prepared(self: Arc<Self>, prepared: Arc<Prepared>) -> Result<Lease, HostError> {
         let id = prepared.avd.name.clone();
         let mut spec = prepared.spec.clone();
-        let mut attempt = self.launch(&prepared.avd, &spec).await;
+        let mut attempt = self
+            .launch(&prepared.avd, &spec, Some(&prepared.files))
+            .await;
         if let Err(failed) = &mut attempt
             && failed.ended
             && prepared.automatic
@@ -801,7 +848,9 @@ impl Inner {
             let emulator = failed.emulator.take().map(|emulator| *emulator);
             self.halt(&id, emulator).await?;
             spec.gpu = GpuMode::Software;
-            attempt = self.launch(&prepared.avd, &spec).await;
+            attempt = self
+                .launch(&prepared.avd, &spec, Some(&prepared.files))
+                .await;
         }
         let (error, emulator) = match attempt {
             Ok(emulator) => match self
@@ -834,7 +883,7 @@ impl Inner {
         self: Arc<Self>,
         held: Box<Held>,
         prepared: Arc<Prepared>,
-    ) -> Result<(), HostError> {
+    ) -> Result<String, HostError> {
         let Held {
             lease,
             session,
@@ -844,9 +893,12 @@ impl Inner {
         end_session(&lease.id, &session).await;
         self.halt(&lease.id, Some(emulator)).await?;
         let mut prepared = prepared;
-        Arc::make_mut(&mut prepared).registration = uuid::Uuid::new_v4().to_string();
+        // Issue the successor here, while the same AVD is still ours. Do
+        // not look up the slot again after another task could have reused it.
+        let next = uuid::Uuid::new_v4().to_string();
+        Arc::make_mut(&mut prepared).registration = next.clone();
         self.set(Phase::Prepared(prepared));
-        Ok(())
+        Ok(next)
     }
 
     /// Stops `emulator`, when there is one. The host is stuck with it when that fails; otherwise
@@ -906,7 +958,7 @@ impl Inner {
                 return Err((error, false));
             }
         };
-        match self.launch(&avd, spec).await {
+        match self.launch(&avd, spec, None).await {
             Ok(emulator) => Ok(emulator),
             Err(failed) => {
                 let left = failed.emulator.map(|emulator| *emulator);
@@ -918,7 +970,12 @@ impl Inner {
 
     /// Starts the emulator of a device that exists and waits for Android. Changes no state and
     /// removes nothing: that is the caller's, also after a failure.
-    async fn launch(&self, avd: &Avd, spec: &AvdSpec) -> Result<Emulator, Failed> {
+    async fn launch(
+        &self,
+        avd: &Avd,
+        spec: &AvdSpec,
+        files: Option<&AvdFiles>,
+    ) -> Result<Emulator, Failed> {
         let folder = self.options.ports_folder.clone();
         let consoles = self.options.consoles.clone();
         let grpc = self.options.grpc;
@@ -928,6 +985,11 @@ impl Inner {
             .and_then(|result| result)?;
         self.check_admitted()?;
         (self.room)(spec.memory_mb)?;
+        // Reserving ports may have waited. Check immediately before launch,
+        // including the fallback to software rendering.
+        if files.is_some_and(|held| !held.current(avd)) {
+            return Err(HostError::Device(DeviceError::DeviceNotFound(avd.name.clone())).into());
+        }
         let mut emulator = Emulator::launch(
             &self.world,
             &self.sdk,
@@ -1164,7 +1226,10 @@ impl DeviceBackend for AndroidHost {
 
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
         let selected = tether_core::device::expected_registration(id)?;
-        self.stop_selected(id, selected.as_deref()).await?;
+        let next = self.stop_selected(id, selected.as_deref()).await?;
+        if let Some(token) = selected {
+            tether_core::device::stopped_registration(id, &token, next)?;
+        }
         Ok(())
     }
 
@@ -1454,6 +1519,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_device_that_runs_already_needs_no_boot() {
+        running_device(false).await;
+    }
+
+    #[tokio::test]
+    async fn the_caller_that_stops_an_emulator_receives_only_its_own_successor() {
+        running_device(true).await;
+    }
+
+    async fn running_device(replace: bool) {
         let folder = tempfile::tempdir().unwrap();
         let host = host(folder.path(), Duration::from_secs(1));
         let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
@@ -1502,13 +1576,76 @@ mod tests {
                 .is_err()
         );
         assert!(process.is_alive());
-        host.power_off(&id).await.unwrap();
+        if replace {
+            tether_core::device::with_registration(&id, &running, async {
+                host.shutdown(&id).await.unwrap();
+                let next = tether_core::device::expected_registration(&id)
+                    .unwrap()
+                    .unwrap();
+                assert_ne!(next, running);
+                assert_eq!(host.registered_device().unwrap().1, next);
+                // Neither the cold boot of a restart nor the recovery boot
+                // after an unsupported wipe may reach a replacement slot.
+                {
+                    let mut phase = host.inner.phase();
+                    let Phase::Prepared(p) = &mut *phase else {
+                        panic!("not prepared")
+                    };
+                    Arc::make_mut(p).registration = uuid::Uuid::new_v4().to_string();
+                }
+                assert!(matches!(
+                    host.cold_boot(&id).await,
+                    Err(DeviceError::DeviceNotFound(_))
+                ));
+                assert!(matches!(
+                    host.boot(&id).await,
+                    Err(DeviceError::DeviceNotFound(_))
+                ));
+                assert!(matches!(
+                    host.shutdown(&id).await,
+                    Err(DeviceError::DeviceNotFound(_))
+                ));
+            })
+            .await;
+        } else {
+            host.power_off(&id).await.unwrap();
+        }
         assert_ne!(host.registered_device().unwrap().1, running);
         assert!(matches!(
             host.start_selected(&id, Some(&running)).await,
             Err(HostError::Device(DeviceError::DeviceNotFound(_)))
         ));
         assert_eq!(host.state(), HostState::Prepared { id });
+    }
+
+    #[tokio::test]
+    async fn the_same_registration_cannot_start_a_replaced_avd() {
+        for redirect in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let host = host(folder.path(), Duration::from_secs(1));
+            let id = host.prepare(&request(), None).await.unwrap().descriptor.id;
+            let token = host.registered_device().unwrap().1;
+            let home = host.inner.world.avd_home();
+            if redirect {
+                fs::write(home.join(format!("{id}.ini")), "path=other.avd\n").unwrap();
+            } else {
+                let avd = home.join(format!("{id}.avd"));
+                fs::rename(&avd, home.join("old")).unwrap();
+                fs::create_dir(&avd).unwrap();
+            }
+            tether_core::device::with_registration(&id, &token, async {
+                assert!(matches!(
+                    host.cold_boot(&id).await,
+                    Err(DeviceError::DeviceNotFound(_))
+                ));
+                assert!(matches!(
+                    host.boot(&id).await,
+                    Err(DeviceError::DeviceNotFound(_))
+                ));
+            })
+            .await;
+            assert_eq!(host.state(), HostState::Prepared { id });
+        }
     }
 
     #[tokio::test]

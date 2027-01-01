@@ -2,6 +2,8 @@
 import argparse
 import json
 import os
+import pty
+import signal
 from pathlib import Path
 import select
 import subprocess
@@ -140,6 +142,46 @@ def check(folder, binaries, apk):
             assert "View trip" in call("elements", "--device", left)
             print("Failed-only rerun passed. Left stayed on View trip", flush=True)
 
+    def check_failed_erase(device):
+        # Both disposable backends refuse to wipe data. Exercise their actual
+        # approval and recovery paths, on this test's isolated socket only.
+        assert socket.is_socket() and env["TETHER_MCP_NO_LAUNCH"] == "1"
+        child, tty = pty.fork()
+        if child == 0:
+            os.chdir(folder)
+            os.execve(program, [program, "erase", device], env)
+        output = b""
+        answered = False
+        deadline = time.monotonic() + 240
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([tty], [], [], remaining)[0]:
+                    raise TimeoutError("The disposable erase check did not finish")
+                try:
+                    data = os.read(tty, 4096)
+                except OSError:
+                    break  # Linux reports a closed child terminal with EIO.
+                if not data:
+                    break
+                output += data
+                if not answered and output.rstrip().endswith(b"Allow it this once? [y/N]"):
+                    assert b"Erase all content and settings" in output
+                    assert b"(" + device.encode() + b")" in output
+                    os.write(tty, b"y\n")
+                    answered = True
+        except BaseException:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+        finally:
+            os.close(tty)
+            _, status = os.waitpid(child, 0)
+        assert answered and os.waitstatus_to_exitcode(status) == 1
+        assert b"was not erased" in output and b"It was started again." in output
+
     def compare():
         flow = folder / "login.yaml"
         flow.write_text("steps:\n  - visible: {label: Sign In, within: 1}\n  - tap: {id: button}\n  - visible: Done\n")
@@ -198,6 +240,28 @@ def check(folder, binaries, apk):
                 if stream.poll() is None:
                     stream.kill()
                     stream.wait(timeout=10)
+
+        # Restart retires the running session. Only this operation can continue
+        # on the same folder, including a later step on the replay connection.
+        restart = json.dumps({"tool": "restart_device"}) + "\n" + tap + "\n"
+        script = folder / "restart.jsonl"
+        script.write_text(restart)
+        for streamed in [False, True]:
+            before = (folder / "events").read_text().splitlines()
+            if streamed:
+                result = subprocess.run([program, "replay", "-", "--stream", "--device", "Tablet"],
+                                        input=restart, cwd=folder, env=env, capture_output=True,
+                                        text=True, timeout=30)
+                assert result.returncode == 0 and len(result.stdout.splitlines()) == 2
+            else:
+                call("replay", str(script), "--device", "Tablet")
+            later = (folder / "events").read_text().splitlines()[len(before):]
+            commands = [json.loads(line) for line in later if '"--phone"' in line]
+            assert all(cmd[1] == str(tablet) for cmd in commands)
+            assert [cmd[2] for cmd in commands if cmd[2] in ("stop", "start", "wait", "tap")] == [
+                "stop", "start", "wait", "tap"]
+        check_failed_erase(tablet.name)
+        assert (tablet / "running").exists() and (tablet / "tapped").exists()
 
     def review_builds():
         # One private home and launcher across daemon launches, with separate build identities.
@@ -259,8 +323,14 @@ def check(folder, binaries, apk):
                             verify_install(device)
                         print("Recovered with two new emulators. Both installs passed", flush=True)
                         compare_android(target, other)
-                        call("shutdown", other)
                         call("shutdown", target)
+                        call("restart", other)
+                        verify_install(other)
+                        print("Managed Android restart preserved the app", flush=True)
+                        check_failed_erase(other)
+                        verify_install(other)
+                        print("Unsupported erase restored the same Android emulator", flush=True)
+                        call("shutdown", other)
                 else:
                     compare()
             finally:

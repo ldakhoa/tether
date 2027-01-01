@@ -30,19 +30,68 @@ tokio::task_local! {
 
     /// A resolved recipient for this call, including its nested batches and approval waits.
     /// Only narrows dispatch. The usual permissions, holds and approval still apply.
-    static RECIPIENT: (String, String);
+    static RECIPIENT: Recipient;
 }
 
-/// Keep every session opened by this call on the same device presence. Scope the
-/// future, not the connection, since parallel calls can have different recipients.
+/// One tool operation, or one replay. A successful stop can retire its running
+/// registration. Only the backend that stopped it may pass its successor to
+/// this operation. Other calls, picks and receipts keep their original tokens.
+#[derive(Clone)]
+pub(crate) struct Recipient {
+    id: String,
+    registration: Arc<std::sync::Mutex<String>>,
+}
+
+impl Recipient {
+    pub(crate) fn new(id: String, registration: String) -> Self {
+        Self {
+            id,
+            registration: Arc::new(std::sync::Mutex::new(registration)),
+        }
+    }
+
+    fn token(&self) -> std::sync::MutexGuard<'_, String> {
+        self.registration
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+    }
+
+    pub(crate) fn snapshot(&self) -> (String, String) {
+        (self.id.clone(), self.token().clone())
+    }
+
+    pub(crate) async fn during<F: Future>(self, work: F) -> F::Output {
+        RECIPIENT.scope(self, work).await
+    }
+}
+
+/// Keep every session opened by this call on the same device presence.
 pub async fn with_registration<F: Future>(id: &str, registration: &str, future: F) -> F::Output {
-    RECIPIENT
-        .scope((id.to_owned(), registration.to_owned()), future)
+    Recipient::new(id.to_owned(), registration.to_owned())
+        .during(future)
         .await
 }
 
-pub(crate) fn recipient() -> Option<(String, String)> {
+pub(crate) fn selected_recipient() -> Option<Recipient> {
     RECIPIENT.try_with(Clone::clone).ok()
+}
+
+pub(crate) fn recipient() -> Option<(String, String)> {
+    RECIPIENT.try_with(Recipient::snapshot).ok()
+}
+
+/// A backend calls this after a verified stop with the new registration it
+/// issued for those very same files. Never acquire a successor by ID lookup.
+pub fn stopped_registration(id: &str, previous: &str, next: String) -> DeviceResult<()> {
+    let Some(selected) = selected_recipient() else {
+        return Ok(());
+    };
+    let mut token = selected.token();
+    if selected.id != id || token.as_str() != previous || next.is_empty() {
+        return Err(DeviceError::DeviceNotFound(id.into()));
+    }
+    *token = next;
+    Ok(())
 }
 
 /// Backends that start a stopped device must check the selected registration

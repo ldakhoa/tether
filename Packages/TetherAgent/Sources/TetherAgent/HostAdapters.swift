@@ -107,7 +107,9 @@ final class RegistryDeviceHost: FfiDeviceHost {
     }
 
     func boot(deviceId: String, reviewRegistration: String? = nil) async throws {
-        try await bridging { try await registry.boot(DeviceID(deviceId), reviewRegistration: reviewRegistration) }
+        try await bridging {
+            try await registry.boot(DeviceID(deviceId), reviewRegistration: reviewRegistration, allowRunning: true)
+        }
     }
 
     func servicesMatch(deviceId: String, profile: String, running: Bool) async throws -> Bool {

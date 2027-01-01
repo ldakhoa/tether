@@ -360,18 +360,24 @@ public actor DeviceRegistry {
         return device.isSlim && device.serviceTier == tier
     }
 
-    public func boot(_ id: DeviceID, options: BootOptions = BootOptions(), reviewRegistration: String? = nil) async throws {
+    public func boot(
+        _ id: DeviceID, options: BootOptions = BootOptions(), reviewRegistration: String? = nil, allowRunning: Bool = false
+    ) async throws {
         let owner = try await backend(owning: id)
-        // A browser start can wait its turn. Check after the last suspension before boot.
+        let key = id.rawValue.lowercased()
+        try checkNotStarting(key)
+        // A start can wait its turn. Check after the last suspension before boot.
         if let reviewRegistration {
             guard let entry = exactPresence(id), entry.reviewID == reviewRegistration,
                   entry.kind == .simulator || entry.kind == .emulator,
-                  entry.report.withLock({ $0?.state }) == .shutdown else {
+                  let state = entry.report.withLock({ $0?.state }) else {
                 throw DeviceError.deviceNotFound(id.rawValue)
             }
+            // Plain boot on the selected device is idempotent. A reviewed
+            // browser start and a restart still require the stopped state.
+            if allowRunning, state == .booted, options == BootOptions() { return }
+            guard state == .shutdown else { throw DeviceError.deviceNotFound(id.rawValue) }
         }
-        let key = id.rawValue.lowercased()
-        try checkNotStarting(key)
         var options = options
         options.policy = nil
         options.timeouts = timeouts == .standard ? nil : timeouts

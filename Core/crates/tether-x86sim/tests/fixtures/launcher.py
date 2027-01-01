@@ -51,6 +51,9 @@ if command == "start":
 assert (folder / "running").exists()
 if command == "stop":
     (folder / "running").unlink()
+    if flag("replace-on-stop"):
+        folder.rename(root / "retired")
+        folder.mkdir()
 elif command == "wait":
     assert rest == ["home", "150"]
 elif command == "snapshot":

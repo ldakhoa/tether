@@ -237,9 +237,11 @@ recording off for secrets. Recording and both forms of replay refuse `run_on_dev
 embedded recipient lists. Run multi-device commands directly.
 
 The current host checks the selected device when replay connects, including for streamed
-input. Replacing it stops the script, even if the replacement uses its name and ID. This
-also applies to an action waiting for approval inside a batch. When names match, check
-the ID in the prompt. Use labels or identifiers that will still be valid. Replay asks for
+input. The script can restart that device and continue when the host verifies the same
+simulator or emulator. Listing devices during startup keeps the selection. A replacement
+stops the script, even if it uses the same name and ID. Direct commands waiting for
+a device and batch steps waiting for approval also keep their original selection.
+When names match, check the ID in the prompt. Use labels or identifiers that will still be valid. Replay asks for
 the usual approvals and stops at the first failure. Only replay files you trust.
 
 For an interactive client, `tether replay - --stream` keeps one session open. Send one

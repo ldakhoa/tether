@@ -60,19 +60,14 @@ impl LocalSimulators {
             else {
                 return false;
             };
-            if phone.descriptor.state == DeviceState::Shutdown {
-                // A script may reserve the stopped folder before asking to boot it.
-                // Refresh the description without changing the pinned directory.
-                if row.is_ready() {
-                    let Some(phone) = Arc::get_mut(phone) else {
-                        return false;
-                    };
-                    phone.descriptor.state = DeviceState::Booted;
-                }
-                row.state == "off" || row.is_alive()
-            } else {
-                row.is_alive()
+            // A launcher waiting for home keeps a reference to the starting
+            // phone. Publish a fresh descriptor without invalidating that owner.
+            if row.state == "off" && phone.descriptor.state != DeviceState::Shutdown {
+                *phone = Arc::new(phone.transition(DeviceState::Shutdown));
+            } else if row.is_ready() && phone.descriptor.state != DeviceState::Booted {
+                *phone = Arc::new(phone.transition(DeviceState::Booted));
             }
+            matches!(row.state.as_str(), "off" | "starting" | "stopping") || row.is_alive()
         });
         *listed = Some((Instant::now(), phones.clone()));
         Ok(phones)
@@ -180,13 +175,34 @@ struct LocalPhone {
     descriptor: DeviceDescriptor,
     path: PathBuf,
     /// Keeping the folder open keeps its inode from naming another phone made at the same path.
-    folder: File,
+    folder: Arc<File>,
     state: SessionState,
 }
 
 impl LocalPhone {
     fn matches(&self, row: &Listed) -> bool {
         self.available() && self.path == row.path && self.name() == row.name
+    }
+
+    /// Only a continuous listing of the same open directory can share this
+    /// handle. Stopping invalidates old session state, including failure receipts.
+    fn transition(&self, state: DeviceState) -> Self {
+        let registration = if state == DeviceState::Shutdown {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            self.registration.clone()
+        };
+        Self {
+            registration,
+            launcher: self.launcher.clone(),
+            descriptor: DeviceDescriptor {
+                state,
+                ..self.descriptor.clone()
+            },
+            path: self.path.clone(),
+            folder: self.folder.clone(),
+            state: SessionState::default(),
+        }
     }
 
     fn new(launcher: &Launcher, listed: &Listed) -> DeviceResult<Self> {
@@ -196,8 +212,10 @@ impl LocalPhone {
             descriptor: describe(listed)
                 .ok_or_else(|| DeviceError::DeviceNotFound(listed.id.clone()))?,
             path: listed.path.clone(),
-            folder: File::open(&listed.path)
-                .map_err(|_| failure("Cannot open the simulator's folder."))?,
+            folder: Arc::new(
+                File::open(&listed.path)
+                    .map_err(|_| failure("Cannot open the simulator's folder."))?,
+            ),
             state: SessionState::default(),
         })
     }
@@ -254,24 +272,48 @@ impl DeviceBackend for LocalSimulators {
             phone.phone(&["start"], 180).await?;
             phone.phone(&["wait", "home", "150"], 165).await?;
         }
-        drop(phone);
-        if !self.find(id, true).await?.is_ready() {
+        let ready = self.find(id, true).await?;
+        if !ready.is_ready() {
             return Err(failure("The simulator did not become ready for input."));
+        }
+        if !phone.matches(&ready)
+            || !self
+                .sessions
+                .lock()
+                .await
+                .get(id)
+                .is_some_and(|now| now.registration == phone.registration)
+        {
+            return Err(DeviceError::DeviceNotFound(id.into()));
         }
         Ok(())
     }
 
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
         let listed = self.find(id, true).await?;
-        if listed.state != "off" {
-            let token = tether_core::device::expected_registration(id)?;
-            let phone = self.registered(id, token.as_deref(), false).await?;
-            phone.phone(&["stop"], 60).await?;
+        let token = tether_core::device::expected_registration(id)?;
+        let phone = self.registered(id, token.as_deref(), false).await?;
+        if listed.state == "off" {
+            return Ok(());
         }
-        self.sessions.lock().await.remove(id);
-        // The next list says that it is off.
-        self.listed.lock().await.take();
-        Ok(())
+        phone.phone(&["stop"], 60).await?;
+        let stopped = self.find(id, true).await?;
+        // Even if another client already refreshed the inventory, only the
+        // same still-open directory can supply this operation's next token.
+        let sessions = self.sessions.lock().await;
+        let next = sessions
+            .get(id)
+            .filter(|next| {
+                stopped.state == "off"
+                    && phone.matches(&stopped)
+                    && Arc::ptr_eq(&phone.folder, &next.folder)
+            })
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))?;
+        tether_core::device::stopped_registration(
+            id,
+            &phone.registration,
+            next.registration.clone(),
+        )
     }
 
     async fn device_registration(&self, id: &str) -> DeviceResult<Option<String>> {

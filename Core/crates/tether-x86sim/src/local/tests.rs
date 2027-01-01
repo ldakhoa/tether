@@ -214,3 +214,216 @@ async fn starting_a_selected_folder_preserves_the_identity_but_replacing_it_neve
     assert!(!folder.join("running").exists());
     assert_eq!(events(&root).matches("\"start\"").count(), 1);
 }
+
+mod lifecycle {
+    use super::*;
+    use serde_json::json;
+    use tether_core::device::{DeviceRegistry, with_registration};
+    use tether_core::host::{
+        AgentClient, ApprovalDecision, ApprovalProvider, ApprovalRequest, FixedApprovals,
+        NoObserver,
+    };
+    use tether_core::tools::{ToolHost, ToolSession};
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct Question {
+        asked: Notify,
+        release: Notify,
+    }
+
+    #[async_trait]
+    impl ApprovalProvider for Question {
+        async fn decide(&self, question: ApprovalRequest) -> ApprovalDecision {
+            assert_eq!(question.device_id.as_deref(), Some(WORK));
+            self.asked.notify_one();
+            self.release.notified().await;
+            ApprovalDecision::Deny
+        }
+    }
+
+    fn host(
+        simulators: Arc<LocalSimulators>,
+        approval: Arc<dyn ApprovalProvider>,
+    ) -> Arc<ToolHost> {
+        Arc::new(ToolHost::new(
+            DeviceRegistry::new(vec![simulators]),
+            approval,
+            Arc::new(NoObserver),
+        ))
+    }
+
+    async fn queued(tool: &str, replace: bool) {
+        let (root, simulators) = setup();
+        let folder = root.path().join(WORK);
+        let pending = Arc::new(Question::default());
+        let simulators = Arc::new(simulators);
+        simulators.devices(true).await.unwrap();
+        if tool != "boot_device" {
+            simulators.boot(WORK).await.unwrap();
+        }
+        let host = host(simulators.clone(), pending.clone());
+        let first = ToolSession::new(host.clone(), AgentClient::new("Batch"));
+        let second = ToolSession::new(host, AgentClient::new("Queued"));
+        let batch_args = json!({"device":WORK,"steps":[
+            {"tool":"uninstall_app","arguments":{"bundle_id":"com.example.Fixture"}}
+        ]});
+        let batch = first.call("batch", batch_args.as_object().unwrap());
+        tokio::pin!(batch);
+        tokio::select! {
+            result = &mut batch => panic!("expected the batch to ask first: {result:?}"),
+            _ = pending.asked.notified() => {}
+        }
+        // A warm inventory lets the second call reach the held turn in one poll.
+        simulators.devices(true).await.unwrap();
+        let args = if tool == "tap" {
+            json!({"device":WORK,"x":40,"y":100})
+        } else {
+            json!({"device":WORK})
+        };
+        let call = second.call(tool, args.as_object().unwrap());
+        tokio::pin!(call);
+        tokio::select! {
+            biased;
+            result = &mut call => panic!("{tool} ran ahead of the batch: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        let already = events(&root).len();
+        if replace {
+            fs::rename(&folder, root.path().join("retired")).unwrap();
+            fs::create_dir(&folder).unwrap();
+            if tool != "boot_device" {
+                fs::write(folder.join("running"), "").unwrap();
+            }
+        }
+        pending.release.notify_one();
+        assert!(!batch.await.is_ok_and(|out| !out.is_error));
+        let result = call.await;
+        let log = events(&root);
+        let later = &log[already..];
+        if replace {
+            assert!(
+                !later.contains("\"--phone\""),
+                "{tool} reached the replacement"
+            );
+            assert!(!result.is_ok_and(|out| !out.is_error), "{tool}");
+        } else {
+            assert!(result.is_ok_and(|out| !out.is_error), "{tool}");
+            for action in ["start", "stop", "wait", "tap"] {
+                let expected = match action {
+                    "start" | "wait" => matches!(tool, "boot_device" | "restart_device"),
+                    "stop" => matches!(tool, "shutdown_device" | "restart_device"),
+                    _ => tool == "tap",
+                };
+                assert_eq!(
+                    later.matches(&format!("\"{action}\"")).count(),
+                    usize::from(expected),
+                    "{tool} {action}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_boot_waits_for_the_original_registration() {
+        for replace in [false, true] {
+            queued("boot_device", replace).await;
+        }
+    }
+    #[tokio::test]
+    async fn direct_shutdown_waits_for_the_original_registration() {
+        for replace in [false, true] {
+            queued("shutdown_device", replace).await;
+        }
+    }
+    #[tokio::test]
+    async fn direct_restart_waits_for_the_original_registration() {
+        for replace in [false, true] {
+            queued("restart_device", replace).await;
+        }
+    }
+    #[tokio::test]
+    async fn direct_input_waits_for_the_original_registration() {
+        for replace in [false, true] {
+            queued("tap", replace).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn listing_during_startup_preserves_only_the_original_folder() {
+        for replace in [false, true] {
+            let (root, simulators) = setup();
+            let token = simulators.device_registration(WORK).await.unwrap().unwrap();
+            // While boot waits for home, it holds this very reference.
+            let starting = simulators
+                .registered(WORK, Some(&token), false)
+                .await
+                .unwrap();
+            starting.phone(&["start"], 10).await.unwrap();
+            let folder = root.path().join(WORK);
+            if replace {
+                fs::rename(&folder, root.path().join("retired")).unwrap();
+                fs::create_dir(&folder).unwrap();
+                fs::write(folder.join("running"), "").unwrap();
+            }
+            simulators.devices(true).await.unwrap();
+            drop(starting);
+            let opened = simulators.open_registered_session(WORK, &token).await;
+            assert_eq!(opened.is_ok(), !replace);
+            if let Ok(session) = opened {
+                assert!(session.device().is_booted());
+                session.tap(Point::new(40., 100.)).await.unwrap();
+            }
+            assert_eq!(folder.join("tapped").exists(), !replace);
+        }
+    }
+
+    async fn cycle(tool: &str, replace: bool) {
+        let (root, simulators) = setup();
+        let simulators = Arc::new(simulators);
+        simulators.boot(WORK).await.unwrap();
+        let before = simulators.device_registration(WORK).await.unwrap().unwrap();
+        let host = host(
+            simulators.clone(),
+            Arc::new(FixedApprovals(ApprovalDecision::AllowOnce)),
+        );
+        let caller = ToolSession::new(host, AgentClient::new("Test"));
+        let args = json!({"device": WORK});
+        if replace {
+            fs::write(root.path().join("replace-on-stop"), "").unwrap();
+        }
+        let offset = events(&root).len();
+        let result =
+            with_registration(WORK, &before, caller.call(tool, args.as_object().unwrap())).await;
+        let log = events(&root);
+        let later = &log[offset..];
+        assert_eq!(later.matches("\"stop\"").count(), 1);
+        assert_eq!(later.matches("\"start\"").count(), usize::from(!replace));
+        assert_eq!(later.matches("\"wait\"").count(), usize::from(!replace));
+        assert_eq!(root.path().join(WORK).join("running").exists(), !replace);
+        assert_eq!(
+            result.is_ok_and(|r| !r.is_error),
+            !replace && tool == "restart_device"
+        );
+        assert!(
+            simulators
+                .open_registered_session(WORK, &before)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restart_can_boot_the_device_it_stopped_but_no_other() {
+        for replace in [false, true] {
+            cycle("restart_device", replace).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_erase_restores_only_the_device_it_stopped() {
+        for replace in [false, true] {
+            cycle("erase_device", replace).await;
+        }
+    }
+}
