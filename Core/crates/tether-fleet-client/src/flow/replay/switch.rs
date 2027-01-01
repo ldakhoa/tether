@@ -1,4 +1,5 @@
 use super::*;
+use tether_core::testing::switch_clock;
 
 fn control(checked: bool) -> Value {
     json!({"ref":"@e1", "identifier":"sound","label":"Private label","role":"Switch","enabled":true,
@@ -10,17 +11,20 @@ fn screen(elements: Value) -> Value {
 }
 
 fn play(steps: &str, call: impl FnMut(Request) -> Result<String, &'static str>) -> (bool, String) {
-    let result = connected_online(
-        Source::Inline(format!("steps: [{steps}]")),
-        &CancellationToken::new(),
-        None,
-        FleetPolicy::default(),
-        call,
-    )
+    let result = switch_clock::paused(|| {
+        connected_online(
+            Source::Inline(format!("steps: [{steps}]")),
+            &CancellationToken::new(),
+            None,
+            FleetPolicy::default(),
+            call,
+        )
+    })
     .unwrap();
-    let report = json!(result).to_string();
-    assert!(!report.contains("Private label"));
-    (result.is_error == Some(true), report)
+    let message = json!(result);
+    assert!(!message.to_string().contains("Private label"));
+    let report = message["content"][0]["text"].as_str().unwrap();
+    (result.is_error == Some(true), report.to_owned())
 }
 
 #[test]
@@ -221,8 +225,10 @@ fn a_refusal_a_lost_receipt_a_takeover_and_a_wrong_result_are_distinct_and_final
             }
             Ok(screen(json!([control(false)])).to_string())
         });
-        assert!(
-            failed && report.contains(expected) && report.contains("state_change"),
+        assert!(failed, "{failure}: {report}");
+        let case: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(
+            case["steps"][0]["state_change"], expected,
             "{failure}: {report}"
         );
         assert_eq!(presses, 1);
@@ -255,32 +261,35 @@ fn after_press(
     let cancel = CancellationToken::new();
     let mut presses = 0;
     let mut observations = 0;
-    let case = run_connected(
-        &flow,
-        &Bindings::new(),
-        &cancel,
-        None,
-        FleetPolicy::default(),
-        &mut |request| match request.tool.as_str() {
-            PREPARE_NETWORK => Ok(NETWORK_READY.into()),
-            "tap" => {
-                assert_eq!(request.arguments["if_checked"], false);
-                presses += 1;
-                Ok(json!({"reach":"verified"}).to_string())
-            }
-            "query_ui_tree" => {
-                let checked = if presses == 0 {
-                    false
-                } else {
-                    observations += 1;
-                    observe(observations, &cancel)?
-                };
-                Ok(screen(json!([control(checked)])).to_string())
-            }
-            _ => panic!("unexpected operation"),
-        },
-        |_, _, _| Ok(()),
-    )
+    let mut reply = |request: Request| match request.tool.as_str() {
+        PREPARE_NETWORK => Ok(NETWORK_READY.into()),
+        "tap" => {
+            assert_eq!(request.arguments["if_checked"], false);
+            presses += 1;
+            Ok(json!({"reach":"verified"}).to_string())
+        }
+        "query_ui_tree" => {
+            let checked = if presses == 0 {
+                false
+            } else {
+                observations += 1;
+                observe(observations, &cancel)?
+            };
+            Ok(screen(json!([control(checked)])).to_string())
+        }
+        _ => panic!("unexpected operation"),
+    };
+    let case = switch_clock::paused(|| {
+        run_connected(
+            &flow,
+            &Bindings::new(),
+            &cancel,
+            None,
+            FleetPolicy::default(),
+            &mut reply,
+            |_, _, _| Ok(()),
+        )
+    })
     .unwrap();
     assert_eq!(presses, 1);
     assert!(observations > 0);
@@ -299,10 +308,15 @@ fn assert_uncertain(case: super::super::Case) {
 
 #[test]
 fn a_late_wrong_read_cannot_authorize_a_retry() {
-    assert_uncertain(after_press(|_, _| {
-        std::thread::sleep(Duration::from_secs(1));
-        Ok(false)
-    }));
+    // The first two reads cost one 200 ms poll. The first read after the
+    // press is late if it takes the remaining 800 ms, even at equality.
+    for millis in [800, 801] {
+        assert_uncertain(after_press(|read, _| {
+            assert_eq!(read, 1);
+            switch_clock::advance(Duration::from_millis(millis));
+            Ok(false)
+        }));
+    }
 }
 
 #[test]
@@ -311,7 +325,7 @@ fn a_late_read_after_a_timely_wrong_value_still_blocks_a_retry() {
     let case = after_press(|count, _| {
         reads = count;
         if count == 2 {
-            std::thread::sleep(Duration::from_secs(1));
+            switch_clock::advance(Duration::from_secs(1));
         }
         Ok(false)
     });
@@ -321,12 +335,15 @@ fn a_late_read_after_a_timely_wrong_value_still_blocks_a_retry() {
 
 #[test]
 fn cancellation_during_the_confirming_read_cannot_claim_success() {
+    let mut reads = 0;
     assert_uncertain(after_press(|read, cancel| {
+        reads = read;
         if read == 2 {
             cancel.cancel();
         }
         Ok(true)
     }));
+    assert_eq!(reads, 2);
 }
 
 #[test]
@@ -341,10 +358,20 @@ fn timely_observations_still_distinguish_a_change_from_a_wrong_state() {
     assert_eq!(changed.steps[0].evidence.state_change, Some("changed"));
     assert_eq!(changed.steps[0].evidence.effect, Some("confirmed"));
 
-    let wrong = after_press(|_, _| Ok(false));
-    assert_eq!(wrong.last_outcome(), "product");
-    assert_eq!(wrong.steps[0].evidence.state_change, Some("failed"));
-    assert_eq!(wrong.steps[0].evidence.effect, Some("failed"));
+    // Repeated timely wrong observations and one ending 1 ms before the
+    // deadline must both produce a definite failure, with no second press.
+    for (duration, expected_reads) in [(0, 4), (799, 1)] {
+        let mut reads = 0;
+        let wrong = after_press(|read, _| {
+            reads = read;
+            switch_clock::advance(Duration::from_millis(duration));
+            Ok(false)
+        });
+        assert_eq!(reads, expected_reads);
+        assert_eq!(wrong.last_outcome(), "product");
+        assert_eq!(wrong.steps[0].evidence.state_change, Some("failed"));
+        assert_eq!(wrong.steps[0].evidence.effect, Some("failed"));
+    }
 }
 
 #[test]
