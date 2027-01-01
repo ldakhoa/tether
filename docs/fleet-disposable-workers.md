@@ -553,18 +553,21 @@ way first, and `worker.events-dropped` says how many. While no worker of the
 pool is connected, such as after `worker empty`, the events wait there.
 
 If the event file cannot take a save result, the supervisor and recovery commands
-try a second private folder in the same pool, `.tether-save-ends`. It can hold up to
-256 results and 256 KiB. The supervisor retries on its next pass, including after
-a restart. It sends the same result with the same event ID, without saving the
-device again or delaying the release of its slot.
+try a second private folder in the same pool, `.tether-save-ends`. Its retry file
+holds up to 256 results and 256 KiB. If another process has the event or retry
+directory locked, a command can leave its answers in a separate file in the retry
+folder. There is room for 16 such files, each with up to 16 answers and 16 KiB.
+The supervisor checks the retry file and then these batches on its next pass,
+including after a restart. It sends the same result with the same event ID,
+without saving the device again or delaying the release of its slot.
 
 If a worker cannot read the private event file, it leaves that file in place.
 Check the owner and permissions of both folders and their files. Restore private
 access for the worker before retrying. The worker can then send the earlier
 answers and drain the retry file.
 
-Keep the folder with the pool. A full or damaged retry file can prevent a new result
-from reaching disk. If neither write succeeds, a running supervisor can retry from
+Keep the folder with the pool. Full or damaged files can prevent a new result
+from reaching disk. If no write succeeds, a running supervisor can retry from
 memory. That queue holds 256 events and gives save results priority over ordinary
 events. If all 256 entries are save results, it drops the new event and counts
 the loss. Stopping the supervisor or ending a recovery command can lose any

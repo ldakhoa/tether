@@ -480,6 +480,54 @@ mod tests {
         assert_eq!(*machine.deleted.borrow(), [UDID]);
     }
 
+    fn locked_delivery(folder: &str, manual: bool) {
+        let save = request(Stage::Accepted);
+        let world = held(&save);
+        let file = &world.file;
+        let record = load_slot(file, 1);
+        let path = file.pool.join(folder);
+        store::ensure_dir(&path).unwrap();
+        let lock = store::DirLock::try_take(&path).unwrap().unwrap();
+        if manual {
+            drop_request(file, 1, &record);
+        } else {
+            let mut teller = tell::Teller::new(file);
+            teller.tell(ended(3000, 1, &record, &save, &Ok("a".repeat(64))));
+            teller.pass_on();
+            forget(file, 1);
+        }
+        assert_eq!(left(file, 1), None);
+        assert!(tell::waiting(file).is_empty());
+        drop(lock);
+
+        let mut restarted = tell::Teller::new(file);
+        restarted.pass_on();
+        restarted.pass_on();
+        let told = tell::waiting(file);
+        assert_eq!(told.len(), 1, "{folder} manual={manual}");
+        assert_eq!(told[0]["more"]["save"], save.save);
+        if manual {
+            assert_eq!(told[0]["reason"], reason::INTERRUPTED);
+            assert!(told[0]["more"]["digest"].is_null());
+        } else {
+            assert_eq!(told[0]["at"], 3);
+            assert_eq!(told[0]["reason"], SAVED);
+            assert_eq!(told[0]["more"]["digest"], "a".repeat(64));
+        }
+    }
+
+    #[test]
+    fn save_delivery_survives_a_locked_directory_when_recovery_exits() {
+        locked_delivery(".tether-events", true);
+        locked_delivery(".tether-save-ends", true);
+    }
+
+    #[test]
+    fn save_delivery_survives_a_locked_directory_when_the_supervisor_exits() {
+        locked_delivery(".tether-save-ends", false);
+        locked_delivery(".tether-events", false);
+    }
+
     #[test]
     fn save_delivery_after_manual_recovery_never_holds_up_release() {
         for blocked in [false, true] {

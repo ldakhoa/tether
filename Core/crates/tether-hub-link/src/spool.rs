@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use ring::digest::{SHA256, digest};
 use rustix::fs::{
-    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, flock, fstat, fsync, mkdirat, openat,
-    renameat, statat, unlinkat,
+    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, fstat, fsync,
+    mkdirat, openat, renameat, renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,9 @@ pub const PATIENCE: Duration = Duration::from_millis(100);
 const IN_POOL: &str = ".tether-events";
 /// A private retry file for completed saves only, made when the normal spool is busy.
 const SAVE_ENDS: &str = ".tether-save-ends";
+/// One immutable batch per possible concurrent recovery. Together they have the
+/// same limits as a retry file. Only a busy directory needs this extra space.
+const HANDOFFS: usize = 16;
 const FILE: &str = "events.json";
 const NEXT: &str = "events.new";
 /// Locked for the moment of a change.
@@ -251,27 +254,23 @@ impl Spool {
     /// apart from the slot that is about to be reused. No release waits for a lock.
     /// Passing an empty slice retries only the answers already on disk.
     pub fn save_ends(&self, events: &[HostEvent]) -> Result<(), Busy> {
+        self.deliver(events, false)
+    }
+
+    /// As with save_ends, but a command that can exit after releasing a slot
+    /// also leaves its answers on disk when another process holds the directory.
+    pub fn keep_save_ends(&self, events: &[HostEvent]) -> Result<(), Busy> {
+        self.deliver(events, true)
+    }
+
+    fn deliver(&self, events: &[HostEvent], keep: bool) -> Result<(), Busy> {
         if !self.pool || !events.iter().all(save_end) {
             return Err(Busy);
         }
         let pool = private_dir(CWD, self.folder.parent().ok_or(Busy)?).map_err(|_| Busy)?;
-        let publish = |answers: &mut Stored| {
-            if answers.events.is_empty() {
-                return Ok(());
-            }
-            let folder = subfolder(&pool, IN_POOL)?;
-            let mut retry = Vec::new();
-            self.change_in(&folder, Duration::ZERO, |stored| {
-                retry = stored.publish(&answers.events)?;
-                if retry.len() == answers.events.len() {
-                    return Err(Busy);
-                }
-                Ok(())
-            })?;
-            fsync(&folder).map_err(|_| Busy)?;
-            answers.events = retry;
-            if answers.events.is_empty() {
-                Ok(())
+        let locked = |error| {
+            if keep && error == Errno::WOULDBLOCK && !events.is_empty() {
+                hand_off(&pool, events)
             } else {
                 Err(Busy)
             }
@@ -280,7 +279,6 @@ impl Spool {
         fresh.merge_saves(events);
         // An unreadable retry may hold an earlier answer for the same save.
         // The caller must keep new answers. An empty pass has nothing to keep.
-        let unreadable = || if events.is_empty() { Ok(()) } else { Err(Busy) };
         let folder = match private_dir(&pool, Path::new(SAVE_ENDS)) {
             Ok(folder) => folder,
             Err(Errno::NOENT) if events.is_empty() => return Ok(()),
@@ -290,40 +288,91 @@ impl Spool {
                 // may have created the retry folder since we looked.
                 let primary = subfolder(&pool, IN_POOL).ok();
                 if let Some(folder) = &primary {
-                    flock(folder, FlockOperation::NonBlockingLockExclusive).map_err(|_| Busy)?;
+                    if let Err(error) = flock(folder, FlockOperation::NonBlockingLockExclusive) {
+                        return locked(error);
+                    }
                     if matches!(
                         statat(&pool, SAVE_ENDS, AtFlags::SYMLINK_NOFOLLOW),
                         Err(Errno::NOENT)
-                    ) && publish(&mut fresh).is_ok()
+                    ) && self.publish_saves(&pool, &mut fresh).is_ok()
                     {
                         return Ok(());
                     }
                 }
                 subfolder(&pool, SAVE_ENDS)?
             }
-            Err(Errno::NOTDIR) => return publish(&mut fresh),
-            Err(_) => return unreadable(),
+            Err(Errno::NOTDIR) => return self.publish_saves(&pool, &mut fresh),
+            Err(_) if events.is_empty() => return Ok(()),
+            Err(_) => return Err(Busy),
         };
         // A busy writer may already hold an earlier answer for this save.
-        flock(&folder, FlockOperation::NonBlockingLockExclusive).map_err(|_| Busy)?;
+        if let Err(error) = flock(&folder, FlockOperation::NonBlockingLockExclusive) {
+            return locked(error);
+        }
+
+        // The retry file is older than the handoffs. Process both before a
+        // new answer, and retire only the immutable files we actually read.
+        let (waiting, names) = handoffs(&pool, &folder)?;
+        if !names.is_empty() {
+            fresh
+                .events
+                .retain(|e| !waiting.events.iter().any(|old| id(old) == id(e)));
+            self.retry_saves(&pool, &folder, waiting)?;
+            for name in names {
+                unlinkat(&folder, name.as_str(), AtFlags::empty()).map_err(|_| Busy)?;
+            }
+            fsync(&folder).map_err(|_| Busy)?;
+            if fresh.events.is_empty() {
+                return Ok(());
+            }
+        }
+        self.retry_saves(&pool, &folder, fresh)
+    }
+
+    /// Remove from the batch only what reached the synced primary spool.
+    fn publish_saves(&self, pool: &OwnedFd, answers: &mut Stored) -> Result<(), Busy> {
+        if answers.events.is_empty() {
+            return Ok(());
+        }
+        let folder = subfolder(pool, IN_POOL)?;
+        let mut retry = Vec::new();
+        self.change_in(&folder, Duration::ZERO, |stored| {
+            retry = stored.publish(&answers.events)?;
+            if retry.len() == answers.events.len() {
+                return Err(Busy);
+            }
+            Ok(())
+        })?;
+        fsync(&folder).map_err(|_| Busy)?;
+        answers.events = retry;
+        if answers.events.is_empty() {
+            Ok(())
+        } else {
+            Err(Busy)
+        }
+    }
+
+    /// The caller holds the retry folder lock. Earlier retries always come first.
+    fn retry_saves(&self, pool: &OwnedFd, folder: &OwnedFd, mut fresh: Stored) -> Result<(), Busy> {
         // A different or damaged file must neither block the normal route
         // nor be overwritten or forwarded.
-        let mut pending = match pending_saves(&pool, &folder) {
+        let mut pending = match pending_saves(pool, folder, FILE) {
             Ok(Some(stored)) => stored,
-            Ok(None) => return publish(&mut fresh),
-            Err(Busy) => return unreadable(),
+            Ok(None) => return self.publish_saves(pool, &mut fresh),
+            Err(Busy) if fresh.events.is_empty() => return Ok(()),
+            Err(Busy) => return Err(Busy),
         };
         let before = pending.events.clone();
         pending.merge_saves(&fresh.events);
         // Only a synced write takes answers out of this batch.
-        let _ = publish(&mut pending);
+        let _ = self.publish_saves(pool, &mut pending);
         if pending.events == before {
             return Ok(());
         }
         // If the new answers cannot all fit, still retire the retries that
         // made it onto the durable pool spool. The caller keeps the new ones.
         let encode = |pending: &mut Stored| {
-            pending.pool = save_check(&pool, &pending.events)?;
+            pending.pool = save_check(pool, &pending.events)?;
             serde_json::to_vec(&pending).map_err(|_| Busy)
         };
         let mut bytes = encode(&mut pending)?;
@@ -338,11 +387,11 @@ impl Spool {
             bytes = encode(&mut pending)?;
         }
         if pending.events.is_empty() {
-            let _ = unlinkat(&folder, FILE, AtFlags::empty());
-            let _ = fsync(&folder);
+            let _ = unlinkat(folder, FILE, AtFlags::empty());
+            let _ = fsync(folder);
         } else {
-            write_file(&folder, NEXT, FILE, &bytes, OFlags::EXCL).ok_or(Busy)?;
-            fsync(&folder).map_err(|_| Busy)?;
+            write_file(folder, NEXT, FILE, &bytes, WriteMode::Retry).ok_or(Busy)?;
+            fsync(folder).map_err(|_| Busy)?;
         }
         if full { Err(Busy) } else { Ok(()) }
     }
@@ -450,10 +499,70 @@ fn save_check(pool: &OwnedFd, events: &[HostEvent]) -> Result<String, Busy> {
     Ok(checksum(&body))
 }
 
+/// A recovery command has no next pass. Deposit a bounded batch without
+/// touching the journals or waiting for the writer that may have an older answer.
+/// Separate names let several slots finish while the same directory is locked.
+fn hand_off(pool: &OwnedFd, events: &[HostEvent]) -> Result<(), Busy> {
+    let folder = subfolder(pool, SAVE_ENDS)?;
+    let (waiting, _) = handoffs(pool, &folder)?;
+    let mut fresh = Stored::default();
+    fresh.merge_saves(events);
+    fresh
+        .events
+        .retain(|e| !waiting.events.iter().any(|old| id(old) == id(e)));
+    let mut places = 0..HANDOFFS;
+    for batch in fresh.events.chunks(EVENTS / HANDOFFS) {
+        let stored = Stored {
+            version: 1,
+            pool: save_check(pool, batch)?,
+            events: batch.to_vec(),
+            dropped: 0,
+        };
+        let bytes = serde_json::to_vec(&stored).map_err(|_| Busy)?;
+        if bytes.len() > BYTES / HANDOFFS
+            || !places.any(|i| {
+                let name = format!("waiting-{i}.json");
+                if !matches!(
+                    statat(&folder, name.as_str(), AtFlags::SYMLINK_NOFOLLOW),
+                    Err(Errno::NOENT)
+                ) {
+                    return false;
+                }
+                write_file(
+                    &folder,
+                    &format!("waiting-{i}.new"),
+                    &name,
+                    &bytes,
+                    WriteMode::Handoff,
+                )
+                .is_some()
+            })
+        {
+            return Err(Busy);
+        }
+    }
+    fsync(&folder).map_err(|_| Busy)
+}
+
+fn handoffs(pool: &OwnedFd, folder: &OwnedFd) -> Result<(Stored, Vec<String>), Busy> {
+    let mut answers = Stored::default();
+    let mut names = Vec::new();
+    for i in 0..HANDOFFS {
+        let name = format!("waiting-{i}.json");
+        if let Some(batch) = pending_saves(pool, folder, &name)?
+            && !batch.events.is_empty()
+        {
+            answers.merge_saves(&batch.events);
+            names.push(name);
+        }
+    }
+    Ok((answers, names))
+}
+
 /// None means the entry is known to be foreign or damaged. A failed
 /// inspection cannot establish that, so the caller must try again.
-fn pending_saves(pool: &OwnedFd, folder: &OwnedFd) -> Result<Option<Stored>, Busy> {
-    match statat(folder, FILE, AtFlags::SYMLINK_NOFOLLOW) {
+fn pending_saves(pool: &OwnedFd, folder: &OwnedFd, name: &str) -> Result<Option<Stored>, Busy> {
+    match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => {
             return Ok(Some(Stored {
                 version: 1,
@@ -463,16 +572,39 @@ fn pending_saves(pool: &OwnedFd, folder: &OwnedFd) -> Result<Option<Stored>, Bus
         Ok(info) if FileType::from_raw_mode(info.st_mode) != FileType::RegularFile => {
             return Ok(None);
         }
-        Ok(info) if info.st_nlink == 1 => {}
-        _ => return Err(Busy),
+        Ok(_) => {}
+        Err(_) => return Err(Busy),
     }
-    let bytes = private_bytes(folder, FILE, BYTES).ok_or(Busy)?;
+    let file = match open_for_read(folder, name) {
+        Ok(file) => file,
+        Err(Errno::NOENT) if name != FILE => return Ok(None),
+        Err(_) => return Err(Busy),
+    };
+    read_answers(pool, file, if name == FILE { 1 } else { HANDOFFS })
+}
+
+// A reader can retire a handoff and a second producer can reuse its name
+// during inspection. Validate and read the same open file throughout.
+fn read_answers(pool: &OwnedFd, file: OwnedFd, parts: usize) -> Result<Option<Stored>, Busy> {
+    let info = fstat(&file).map_err(|_| Busy)?;
+    if FileType::from_raw_mode(info.st_mode) != FileType::RegularFile
+        || (parts == HANDOFFS && info.st_nlink == 0)
+    {
+        return Ok(None);
+    }
+    if info.st_nlink != 1 {
+        return Err(Busy);
+    }
+    let bytes = read_private(file, BYTES / parts).ok_or(Busy)?;
+    if bytes.len() > BYTES / parts {
+        return Ok(None);
+    }
     let Ok(stored) = serde_json::from_slice::<Stored>(&bytes) else {
         return Ok(None);
     };
     if stored.version != 1
         || stored.dropped != 0
-        || stored.events.len() > EVENTS
+        || stored.events.len() > EVENTS / parts
         || !stored.events.iter().all(save_end)
         || stored.pool != save_check(pool, &stored.events)?
         || serde_json::to_vec(&stored).map_err(|_| Busy)? != bytes
@@ -485,7 +617,13 @@ fn pending_saves(pool: &OwnedFd, folder: &OwnedFd) -> Result<Option<Stored>, Bus
 /// Writes `bytes` as the private file `name` in `folder`, whole or not at all, by way of `next`.
 /// One caller at a time uses that name.
 pub(crate) fn replace(folder: &OwnedFd, next: &str, name: &str, bytes: &[u8]) -> Option<()> {
-    write_file(folder, next, name, bytes, OFlags::TRUNC)
+    write_file(folder, next, name, bytes, WriteMode::Replace)
+}
+
+enum WriteMode {
+    Replace,
+    Retry,
+    Handoff,
 }
 
 fn write_file(
@@ -493,8 +631,12 @@ fn write_file(
     next: &str,
     name: &str,
     bytes: &[u8],
-    creation: OFlags,
+    mode: WriteMode,
 ) -> Option<()> {
+    let creation = match mode {
+        WriteMode::Replace => OFlags::TRUNC,
+        WriteMode::Retry | WriteMode::Handoff => OFlags::EXCL,
+    };
     let file = openat(
         folder,
         next,
@@ -508,11 +650,15 @@ fn write_file(
     )
     .ok()?;
     let mut file = File::from(file);
+    let commit = || match mode {
+        WriteMode::Handoff => renameat_with(folder, next, folder, name, RenameFlags::NOREPLACE),
+        _ => renameat(folder, next, folder, name),
+    };
     if file
         .write_all(bytes)
         .and_then(|()| file.sync_data())
         .is_ok()
-        && renameat(folder, next, folder, name).is_ok()
+        && commit().is_ok()
     {
         return Some(());
     }
@@ -525,13 +671,19 @@ fn write_file(
 /// The first `most` bytes of the file `name` in `folder` and one more, if it is a private file of
 /// this account.
 pub(crate) fn private_bytes(folder: &OwnedFd, name: &str, most: usize) -> Option<Vec<u8>> {
-    let file = openat(
+    read_private(open_for_read(folder, name).ok()?, most)
+}
+
+fn open_for_read(folder: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+    openat(
         folder,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .ok()?;
+}
+
+fn read_private(file: OwnedFd, most: usize) -> Option<Vec<u8>> {
     let info = fstat(&file).ok()?;
     if FileType::from_raw_mode(info.st_mode) != FileType::RegularFile
         || info.st_uid != rustix::process::geteuid().as_raw()
@@ -810,6 +962,159 @@ mod tests {
         for (mut actual, expected) in sent.into_iter().zip([first, save(2)]) {
             assert!(actual.more.as_mut().unwrap().pool.take().is_some());
             assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn save_delivery_uses_the_original_retry_then_the_handoff_before_new_answers() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        let pool = private_dir(CWD, root.path()).unwrap();
+        let primary = subfolder(&pool, IN_POOL).unwrap();
+        let lock = lock_file(&primary, LOCK).unwrap();
+        flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+        spool.save_ends(&[save(1)]).unwrap();
+
+        let folder = subfolder(&pool, SAVE_ENDS).unwrap();
+        flock(&folder, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let later = |n| {
+            let mut event = save(n);
+            event.at += 1;
+            event.reason = Some("interrupted".into());
+            event.more.as_mut().unwrap().digest = None;
+            event
+        };
+        spool.keep_save_ends(&[later(1), save(2)]).unwrap();
+        spool.keep_save_ends(&[later(2)]).unwrap();
+        let (waiting, names) = handoffs(&pool, &folder).unwrap();
+        assert_eq!(waiting.events, [later(1), save(2)]);
+        assert_eq!(names.len(), 1);
+        drop(folder);
+
+        // The primary is still locked. All three answers must now be in the retry file.
+        spool.keep_save_ends(&[later(2), save(3)]).unwrap();
+        let folder = subfolder(&pool, SAVE_ENDS).unwrap();
+        assert!(handoffs(&pool, &folder).unwrap().1.is_empty());
+        let retry = pending_saves(&pool, &folder, FILE).unwrap().unwrap();
+        assert_eq!(retry.events, [save(1), save(2), save(3)]);
+        drop(lock);
+        Spool::of_pool(root.path()).save_ends(&[]).unwrap();
+        assert_eq!(spool.oldest(EVENTS).0.len(), 3);
+    }
+
+    #[test]
+    fn save_delivery_reads_one_snapshot_even_when_a_handoff_name_is_reused() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        let pool = private_dir(CWD, root.path()).unwrap();
+        let folder = subfolder(&pool, SAVE_ENDS).unwrap();
+        flock(&folder, FlockOperation::NonBlockingLockExclusive).unwrap();
+        spool.keep_save_ends(&[save(1)]).unwrap();
+        let old = open_for_read(&folder, "waiting-0.json").unwrap();
+        drop(folder);
+        spool.save_ends(&[]).unwrap();
+
+        let folder = subfolder(&pool, SAVE_ENDS).unwrap();
+        flock(&folder, FlockOperation::NonBlockingLockExclusive).unwrap();
+        spool.keep_save_ends(&[save(2)]).unwrap();
+        assert!(read_answers(&pool, old, HANDOFFS).unwrap().is_none());
+        let current = pending_saves(&pool, &folder, "waiting-0.json")
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.events, [save(2)]);
+        spool.keep_save_ends(&[save(3)]).unwrap();
+        drop(folder);
+        spool.save_ends(&[]).unwrap();
+        let sent = spool.oldest(EVENTS).0;
+        assert_eq!(sent.len(), 3);
+        for (i, answer) in sent.iter().enumerate() {
+            assert_eq!(id(answer), id(&save(i + 1)));
+        }
+    }
+
+    #[test]
+    fn save_delivery_concurrent_recoveries_have_separate_bounded_handoffs() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        let pool = private_dir(CWD, root.path()).unwrap();
+        let folder = subfolder(&pool, SAVE_ENDS).unwrap();
+        flock(&folder, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let mut large = save(1);
+        large.device = Some("x".repeat(BYTES / HANDOFFS));
+        assert_eq!(spool.keep_save_ends(&[large]), Err(Busy));
+        assert_eq!(spool.keep_save_ends(&[event(1)]), Err(Busy));
+
+        let start = std::sync::Barrier::new(HANDOFFS);
+        std::thread::scope(|group| {
+            for i in 1..=HANDOFFS {
+                let (start, spool) = (&start, &spool);
+                group.spawn(move || {
+                    start.wait();
+                    spool.keep_save_ends(&[save(i)]).unwrap();
+                });
+            }
+        });
+        assert_eq!(spool.keep_save_ends(&[save(HANDOFFS + 1)]), Err(Busy));
+        let (waiting, names) = handoffs(&pool, &folder).unwrap();
+        assert_eq!(waiting.events.len(), HANDOFFS);
+        assert_eq!(names.len(), HANDOFFS);
+        for name in names {
+            let info = std::fs::metadata(root.path().join(SAVE_ENDS).join(name)).unwrap();
+            assert_eq!(info.permissions().mode() & 0o777, 0o600);
+            assert!(info.len() <= (BYTES / HANDOFFS) as u64);
+        }
+        drop(folder);
+        spool.save_ends(&[]).unwrap();
+        let (mut sent, lost) = spool.oldest(EVENTS);
+        assert_eq!((sent.len(), lost), (HANDOFFS, 0));
+        for actual in &mut sent {
+            assert!(actual.more.as_mut().unwrap().pool.take().is_some());
+        }
+        for i in 1..=HANDOFFS {
+            assert!(sent.contains(&save(i)));
+        }
+    }
+
+    #[test]
+    fn save_delivery_retains_handoffs_through_a_full_retry_and_ignores_foreign_files() {
+        let root = a_pool();
+        let spool = Spool::of_pool(root.path());
+        let pool = private_dir(CWD, root.path()).unwrap();
+        let primary = subfolder(&pool, IN_POOL).unwrap();
+        let lock = lock_file(&primary, LOCK).unwrap();
+        flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+        spool
+            .save_ends(&(1..=EVENTS).map(save).collect::<Vec<_>>())
+            .unwrap();
+        let folder = subfolder(&pool, SAVE_ENDS).unwrap();
+        let retry = root.path().join(SAVE_ENDS);
+        let foreign = retry.join("waiting-0.json");
+        let unrelated = retry.join("waiting-1.new");
+        for path in [&foreign, &unrelated] {
+            std::fs::write(path, b"untouched").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        flock(&folder, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let last = save(EVENTS + 1);
+        spool.keep_save_ends(std::slice::from_ref(&last)).unwrap();
+        drop(folder);
+        let handoff = retry.join("waiting-2.json");
+        let copy = std::fs::read(&handoff).unwrap();
+        assert_eq!(spool.save_ends(&[]), Err(Busy));
+        assert_eq!(std::fs::read(&handoff).unwrap(), copy);
+        drop(lock);
+
+        // The first batch moves to the primary. The handoff is durable in events.json.
+        spool.save_ends(&[]).unwrap();
+        assert!(!handoff.exists());
+        let sent = spool.oldest(EVENTS).0;
+        assert_eq!(sent.len(), EVENTS);
+        spool.remove(&[id(&sent[0]).unwrap().clone()], 0).unwrap();
+        spool.save_ends(&[]).unwrap();
+        assert_eq!(id(spool.oldest(EVENTS).0.last().unwrap()), id(&last));
+        for path in [&foreign, &unrelated] {
+            assert_eq!(std::fs::read(path).unwrap(), b"untouched");
         }
     }
 
